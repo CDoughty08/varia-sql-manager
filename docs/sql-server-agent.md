@@ -113,7 +113,9 @@ keep their place.
 - **Kept from last session** shows until the server connects and the document is read again; its popover says what the
   document waits for.
 - **Disconnected** takes the place of the object's own state while the server is not connected, in the header and in a job's
-  Vitals. Its popover, like Kept from last session's then, has **Reconnect…**. What was last read and unsaved changes stay.
+  Vitals, and of the live state in Job Activity Monitor, the overview, the Log File Viewer and a run's page. Its popover, like
+  Kept from last session's then, has **Reconnect…**. What was last read and unsaved changes stay; the lists of Job Activity
+  Monitor and the Log File Viewer are read again once the server is back.
 - **Commands in the header** follow their own document, also while a tab in another group or window is the active one
   (`document-args.ts`).
 - **Narrow headers** give way in order: the path a step at a time (the server's name last), the words after the title,
@@ -526,8 +528,8 @@ so Varia never writes a cut command or a renumbering it could not see.
 
 One scroll with the package, its parameters, environment, 32-bit runtime and logging. A command Varia cannot read field
 by field, such as the T-SQL of a step whose type you changed, is edited as text. **Choose a package…** beside it clears
-the text and opens the fields on the package; the notification's Undo puts the text back. Once the text can be read,
-the button is **Show as fields**.
+the text and opens the fields on the package; the notification's Undo puts the text back, and goes as soon as the step has a
+command again. Once the text can be read, the button is **Show as fields**.
 
 The package is one combobox (`SsisPackagePicker`) holding its `\SSISDB\Folder\Project\Package` path.
 
@@ -732,11 +734,11 @@ what stops Save) on two lines that are cut rather than wrapped, and the selected
 - **Free-slot check** (sysadmin): this schedule's next runs, each lasting the job's usual duration (the median of its
   last 10 successful runs, or a minute when it has none, never under a second), against the runs of every other enabled
   job's schedules lasting theirs.
-- **Shared schedules.** A notice above the fields names the other jobs (the first 8, with the rest in a card under the
-  fields), counts those the login cannot see and says a change applies to them too, with **Copy for this job only**
+- **Shared schedules.** A notice above the fields names the other jobs on one line (an **Also used by** card under the
+  fields lists them all), counts those the login cannot see and says a change applies to them too, with **Copy for this job only**
   (detach the shared one as read, add a copy that keeps the edits). Once its name, Enabled or timing changes, the notice
-  turns into a warning in the same place and at the same height, so no field moves; for a rename alone it says the other
-  jobs take the new name, not that their runs change. Copy keeps a changed name (an unchanged one gets "(copy)").
+  turns into a warning in the same place. Neither that nor the read that names the jobs changes its height, so no field
+  moves; for a rename alone it says the other jobs take the new name, not that their runs change. Copy keeps a changed name (an unchanged one gets "(copy)").
 - **Rights.** A schedule the login neither owns nor may change is read-only with Copy, in an **Also used by** card. One msdb hides from the login
   (another login's, below SQLAgentReaderRole) can be neither removed nor copied, since `sp_detach_schedule` could not
   find it.
@@ -856,9 +858,10 @@ whose read has the links) and when schedules run.
   the read after another save lets it pass over someone else's change. A STALE save reads again and shows their change
   with yours on top, to save again. Closing asks Save / Don't Save; Save saves each changed schedule in turn and stops
   at the first refused. Only a save under way stops the close.
-- **Shared schedules.** A schedule more than one job uses has a notice above its fields naming those jobs, each a link
-  (the first 8; the rest are counted), and saying which are still being read or could not be listed. A change to the
-  name, Enabled or timing turns it into a warning in the same place and at the same height, and Save reads "Save ·
+- **Shared schedules.** A schedule more than one job uses has a notice above its fields naming those jobs, each a link,
+  on one line (its tooltip and Jobs using it list them all), and saying which are still being read or could not be listed. A
+  change to the name, Enabled or timing turns it into a warning in the same place. Its height stays the same through that, the
+  read of the jobs and another Attach. Save reads "Save ·
   changes n jobs", counting the draft's attaches and detaches and the jobs the login cannot see. For a schedule that only
   the draft's Attach makes shared, the warning is under the fields. **Save as new schedule** moves the edits to a new schedule's draft (named "… (copy)" unless the name was changed) and returns the
   shared one to its settings as read, keeping its job attaches and detaches. The new schedule starts with no jobs:

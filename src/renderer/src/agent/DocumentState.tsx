@@ -20,15 +20,19 @@ interface Props {
   readonly children?: ReactNode
 }
 export const disconnectedText = 'The server was disconnected. This is what was last read from it, and your changes stay here.'
+/** The same of a page that follows the server and holds no changes: the overview and a run keep what they read, and the lists of Job
+ *  Activity Monitor and the Log File Viewer go with the connection. */
+export const disconnectedViewText = 'The server was disconnected. This is what was last read from it.'
+export const disconnectedListText = 'The server was disconnected. The list is read again once it is back.'
 
 /** Whether the document's server is connected, kept current: a disconnect changes nothing of the document's own. */
-export function useDocumentLive(service: { live(id: string): boolean }, id: string): boolean {
+export function useDocumentLive(service: { live(id: string): boolean } | { isLive(id: string): boolean }, id: string): boolean {
   const { connections, documents } = useWorkbench()
   const subscribe = useCallback((listener: () => void) => {
     const stops = [connections.subscribe(listener), documents.subscribe(listener)]
     return () => stops.forEach(stop => stop())
   }, [connections, documents])
-  const live = () => service.live(id)
+  const live = () => 'isLive' in service ? service.isLive(id) : service.live(id)
   return useSyncExternalStore(subscribe, live, live)
 }
 /** The last save is not read back, and no read is under way that may still do it (as after every save): the header says so until one lands. */
@@ -45,7 +49,7 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
 export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, live = true, children }: Props) {
   return <>
     {kept ? live ? <NoticeChip {...keptChip} text={kept} /> : <ReconnectChip {...keptChip} text={kept} />
-      : !live ? <ReconnectChip label="Disconnected" about="Server disconnected" text={disconnectedText} />
+      : !live ? <DisconnectedChip text={disconnectedText} />
       : unread ? <StatusPill tone="warning" label={unreadLabel} title={`${unreadLabel}: this could not be read again after the last save, so it may not show what the server has now.`} />
       : children}
     <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
@@ -74,6 +78,11 @@ export function NoticeChip({ label, about, text, action }: { readonly label: str
       </button></div>}
     </>}
   </StateChipPopover>
+}
+
+/** The mark every Agent document shows in place of its live state while its server is not connected. */
+export function DisconnectedChip({ label = 'Disconnected', text }: { readonly label?: string; readonly text: string }) {
+  return <ReconnectChip label={label} about="Server disconnected" text={text} />
 }
 
 /** A NoticeChip about the document's server being gone: Reconnect connects it again, and the focus stays with the document. */

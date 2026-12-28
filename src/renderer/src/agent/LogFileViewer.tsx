@@ -29,7 +29,7 @@ import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
 import { agentDocumentArgs } from './document-args'
-import { NoticeChip } from './DocumentState'
+import { DisconnectedChip, disconnectedListText, NoticeChip, useDocumentLive } from './DocumentState'
 import { JobToolbarMenu, type JobMenuItem } from './JobToolbar'
 import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
 
@@ -714,6 +714,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const serverLive = useSyncExternalStore(serverHandle?.subscribe ?? noSubscribe, serverHandle?.getSnapshot ?? noLiveSnapshot, serverHandle?.getSnapshot ?? noLiveSnapshot)
   const agentLogLive = useSyncExternalStore(agentLogHandle?.subscribe ?? noSubscribe, agentLogHandle?.getSnapshot ?? noLiveSnapshot, agentLogHandle?.getSnapshot ?? noLiveSnapshot)
+  const connected = useDocumentLive(service, documentId)
   const [copied, setCopied] = useState(false)
   const [sourcesOpen, setSourcesOpen] = useState(true)
   const [textDrafting, setTextDrafting] = useState(false)
@@ -957,11 +958,11 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   return <DocumentFrame id={`lfv-${documentId}`} title={logViewerTitle} subtitle={subtitle}
     crumbs={[{ label: state.label }, { label: crumbArea }]}
     state={<>
-      <LivePill {...pill} />
+      {connected ? <LivePill {...pill} /> : <DisconnectedChip text={disconnectedListText} />}
       {/* They come and go while people read, so they are in the header: the filters and lists keep their place. */}
       {banner && <NoticeChip label={banner.label} about="SQL Server Agent" text={banner.text} />}
       {failureChip && <NoticeChip label="History not read" about="Job history" text={failureChip.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
-      <span className="visually-hidden" role="status">{[banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
+      <span className="visually-hidden" role="status">{[connected ? undefined : disconnectedListText, banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
     </>}
     tools={tools} verbs={verbs} attributes={{ 'data-lfv': documentId }} body={body} />
 }

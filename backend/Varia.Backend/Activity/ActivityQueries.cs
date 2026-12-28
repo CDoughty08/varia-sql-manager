@@ -49,19 +49,6 @@ internal sealed class LruMap<TKey, TValue>(int capacity, IEqualityComparer<TKey>
     }
 }
 
-/// <summary>Compares handles by content.</summary>
-internal sealed class HandleComparer : IEqualityComparer<byte[]>
-{
-    public static readonly HandleComparer Instance = new();
-    public bool Equals(byte[]? left, byte[]? right) => left is null ? right is null : right is not null && left.AsSpan().SequenceEqual(right);
-    public int GetHashCode(byte[] handle)
-    {
-        var hash = new HashCode();
-        hash.AddBytes(handle);
-        return hash.ToHashCode();
-    }
-}
-
 /// <summary>A statement of a cached plan: its sql_handle, offsets and plan_handle. The handles are the arrays the stats row
 /// read, compared by content, so a key costs no text.</summary>
 internal readonly struct StatementKey(byte[] sql, int start, int end, byte[]? plan) : IEquatable<StatementKey>
@@ -214,8 +201,9 @@ internal sealed class QueryDeltas(int capacity)
     }
 }
 
-/// <summary>A statement's text and database, or nulls for one SQL Server no longer has (the plan left the cache).</summary>
-internal sealed record QueryText(string? Statement, string? Database);
+/// <summary>A statement's text and database, and whether its batch is one of Varia's own (<see cref="OwnSql"/>), or nulls for one SQL
+/// Server no longer has (the plan left the cache). They are kept and dropped together, so a text that is known always says whose it is.</summary>
+internal sealed record QueryText(string? Statement, string? Database, bool? Own = null);
 
 /// <summary>The query statistics probe's rows (Recent Expensive Queries), built from its statements' results. The stats
 /// statement reads the statements whose last execution ended since the previous sample (a long one that started before it
@@ -240,8 +228,6 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
     private readonly ActivityRowWriter writer = new(catalog.Table("recentQueries"));
     private readonly QueryDeltas deltas = new((int)catalog.Limit("queryDeltaKeys"));
     private readonly LruMap<StatementKey, QueryText> texts = new((int)catalog.Limit("textCache"));
-    /// <summary>Whether a text is one of Varia's own (OwnSql), by its sql_handle: every statement and plan of it shares the handle.</summary>
-    private readonly LruMap<byte[], bool> own = new((int)catalog.Limit("textCache"), HandleComparer.Instance);
     /// <summary>The rows the last <see cref="Rows"/> built whose text had not arrived: the filter box does not match the
     /// placeholder. A new set each sample, so a predicate built from one never sees another's rows.</summary>
     private HashSet<LiveRow> loading = new(ReferenceEqualityComparer.Instance);
@@ -258,9 +244,7 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
     {
         deltas.Clear();
         previous = null;
-        if (!texts) return;
-        this.texts.Clear();
-        own.Clear();
+        if (texts) this.texts.Clear();
     }
 
     /// <summary>The stats statement's @since for a sample whose clock statement read <paramref name="now"/> (the server's local
@@ -324,7 +308,7 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
     {
         var found = false;
         foreach (var statement in group.Statements)
-            if (own.TryGet(statement.Key.Sql, out var varia))
+            if (Text(statement.Key)?.Own is { } varia)
             {
                 if (!varia) return false;
                 found = true;
@@ -434,10 +418,10 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
         foreach (var request in batch)
         {
             var row = found.GetValueOrDefault(request.Slot);
-            if (row is not null && result.Int(row, "own") is { } varia) own.Set(request.Statement.Key.Sql, varia == 1);
             texts.Set(request.Statement.Key, row is null ? new(null, null)
                 : new(ActivityRowWriter.OneLine(result.Text(row, "statement_text"), catalog.Limit("statementChars")),
-                    result.Text(row, "database_name") ?? (result.Int(row, "dbid") is { } dbid ? dbid.ToString(CultureInfo.InvariantCulture) : null)));
+                    result.Text(row, "database_name") ?? (result.Int(row, "dbid") is { } dbid ? dbid.ToString(CultureInfo.InvariantCulture) : null),
+                    result.Int(row, "own") is { } varia ? varia == 1 : null));
         }
     }
 

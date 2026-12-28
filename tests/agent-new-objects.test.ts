@@ -32,7 +32,9 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { stylesheetRules } from './fixtures/css-rules'
 import { dropDisabledFocus } from './fixtures/focus'
-import { disconnectedText } from '../src/renderer/src/agent/DocumentState'
+import { disconnectedListText, disconnectedText, disconnectedViewText } from '../src/renderer/src/agent/DocumentState'
+import FleetJobActivity from '../src/renderer/src/agent/FleetJobActivity'
+import LogFileViewer from '../src/renderer/src/agent/LogFileViewer'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -137,6 +139,19 @@ const documentCases: readonly Pick<Case, 'title' | 'document' | 'open'>[] = [
   { title: 'Operators and Notifications', document: OperatorsDocument, open: f => f.operatorsDocuments.open('c1', { kind: 'agent' }) },
   { title: 'Schedules', document: SchedulesDocument, open: f => f.schedules.open('c1') }
 ]
+/** The Agent pages that follow the server, with the buttons of their headers. */
+const livePages: readonly { readonly title: string; readonly document: ComponentType<{ documentId: string }>; readonly open: (fixture: Fixture) => string; readonly verbs: readonly string[] }[] = [
+  { title: 'Agent Overview', document: AgentOverview, open: f => f.agentOverview.open('c1'), verbs: ['Check again'] },
+  { title: 'Job Activity Monitor', document: JobActivityMonitor as ComponentType<{ documentId: string }>, open: f => f.jobActivity.open('c1'), verbs: ['Refresh'] },
+  { title: 'Log File Viewer', document: LogFileViewer, open: f => f.logViewer.open('c1'), verbs: ['Refresh'] },
+  { title: 'Fleet Job Activity', document: FleetJobActivity, open: f => f.fleetJobActivity.open(), verbs: ['Refresh'] }
+]
+const disconnect = async (fixture: Fixture) => { await act(async () => { fixture.connections.markLostBefore(2); await settled() }) }
+/** Presses a header chip and gives its popover's Reconnect…. */
+async function reconnectOf(host: HTMLElement, chip: string, about: string): Promise<HTMLButtonElement | undefined> {
+  await act(async () => { headerButton(host, chip)!.click(); await settled() })
+  return [...window.document.querySelectorAll<HTMLButtonElement>(`[aria-label="${about}"] button`)].find(button => button.textContent === 'Reconnect…')
+}
 const headerButton = (host: HTMLElement, text: string) => [...host.querySelectorAll<HTMLButtonElement>('.document-header button')].find(button => button.textContent === text)
 
 describe('an Agent document\'s header', () => {
@@ -167,18 +182,96 @@ describe('an Agent document\'s header', () => {
     const { fixture, host } = await shown(item)
     const heading = host.querySelector<HTMLElement>('.document-heading')!, before = heading.textContent
     expect(before).not.toContain('Disconnected')
-    await act(async () => { fixture.connections.markLostBefore(2); await settled() })
-    const chip = headerButton(host, 'Disconnected')!
+    await disconnect(fixture)
     expect(heading.querySelectorAll('.status-pill')).toHaveLength(0)
     expect(heading.querySelector('[role="status"]')?.textContent).toBe(disconnectedText)
     if (item.title === 'Schedules') expect(headerButton(host, 'New schedule')!.disabled).toBe(true)
-    await act(async () => { chip.click(); await settled() })
-    const reconnect = [...window.document.querySelectorAll<HTMLButtonElement>('[aria-label="Server disconnected"] button')].find(button => button.textContent === 'Reconnect…')!
+    if (item.title === 'Operators and Notifications') expect(headerButton(host, 'New Operator')!.disabled).toBe(true)
+    const reconnect = (await reconnectOf(host, 'Disconnected', 'Server disconnected'))!
     expect(reconnect.disabled).toBe(false)
     await act(async () => { reconnect.click(); await settled() })
     expect(fixture.host.reconnect).toHaveBeenCalledWith('c1', { keepFocus: true })
     await act(async () => { fixture.connect(connectionInfo('c1', 2)); await settled() })
     expect(heading.textContent).toBe(before)
+  })
+  it.each(livePages)('of $title keeps its commands while a query of another engine is active beside it', async ({ document, open, verbs }) => {
+    const fixture = workbench()
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile: { platform: 'windows', engineEdition: 3, msdbAccess: true, sysadmin: true, userRole: false, readerRole: false, operatorRole: false, purgeHistory: true, serverServices: true, sessions: true, alterAnyCredential: true, clustered: false, databaseMail: true } } } as never)
+    const id = open(fixture)
+    await settled()
+    const host = await mount(fixture, document, id)
+    const enabled = () => verbs.map(verb => [verb, headerButton(host, verb)?.disabled])
+    expect(enabled()).toEqual(verbs.map(verb => [verb, false]))
+    await act(async () => { fixture.documents.newQuery('', undefined, null, undefined, false, 'bigquery'); await settled() })
+    expect(fixture.context.get().activeDocumentProvider).toBe('bigquery')
+    expect(enabled()).toEqual(verbs.map(verb => [verb, false]))
+  })
+  it.each(livePages.filter(({ title }) => title !== 'Fleet Job Activity'))('of $title says Disconnected in place of its live state, with Reconnect', async ({ title, document, open }) => {
+    const fixture = workbench(), id = open(fixture)
+    await settled()
+    const host = await mount(fixture, document, id), said = () => [...host.querySelectorAll('.document-header [role="status"]')].some(item => item.textContent === (title === 'Agent Overview' ? disconnectedViewText : disconnectedListText))
+    const pills = () => host.querySelectorAll('.document-heading .status-pill, .document-heading .live-pill, .agent-overview-status').length
+    expect([headerButton(host, 'Disconnected'), said()]).toEqual([undefined, false])
+    expect(pills()).toBeGreaterThan(0)
+    await disconnect(fixture)
+    expect([pills(), said()]).toEqual([0, true])
+    const reconnect = (await reconnectOf(host, 'Disconnected', 'Server disconnected'))!
+    await act(async () => { reconnect.click(); await settled() })
+    expect(fixture.host.reconnect).toHaveBeenCalledWith('c1', { keepFocus: true })
+    await act(async () => { fixture.connect(connectionInfo('c1', 2)); await settled() })
+    expect([headerButton(host, 'Disconnected'), said()]).toEqual([undefined, false])
+  })
+  it('turns Duplicate off with New schedule while the server is gone', async () => {
+    const schedule: AgentScheduleRecord = { ...defaultSchedule(20261122, 'Nightly'), id: 4, jobCount: 0, owner: 'sa', version: 1, modified: '2026-11-20T01:02:03.456' }
+    const fixture = workbench({ agentSchedules: { ...schedulesModel, schedules: [schedule] } }), id = fixture.schedules.open('c1')
+    await settled()
+    fixture.schedules.select(id, '4')
+    const host = await mount(fixture, SchedulesDocument, id)
+    const duplicate = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent!.startsWith('Duplicate'))!.disabled
+    expect(duplicate()).toBe(false)
+    await disconnect(fixture)
+    expect(duplicate()).toBe(true)
+  })
+  it("says Disconnected in a job's Vitals too", async () => {
+    const fixture = workbench({ agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true } as unknown as AgentJobDocumentModel })
+    const id = fixture.jobDocuments.openJob('c1', 'Nightly')
+    await settled()
+    const host = await mount(fixture, JobDocument, id)
+    const state = () => [...host.querySelectorAll('[id$="-vitals"] .status-pill')].map(pill => pill.textContent)
+    expect(state()).not.toContain('Disconnected')
+    await disconnect(fixture)
+    expect(state()).toContain('Disconnected')
+  })
+  it('offers Reconnect on the chip of changes kept from the last session', async () => {
+    const first = workbench({ agentJobDocument: { ...jobModel, job: nightly, alerts: [], alertsEditable: true } as unknown as AgentJobDocumentModel })
+    const kept = first.jobDocuments.openJob('c1', 'Nightly')
+    await settled()
+    first.jobDocuments.updateDraft(kept, { description: 'Mine' })
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    const id = fixture.documents.reopenKept('agentJob', { name: 'Job Properties - Nightly', state: first.documents.keepCustom(kept)!, targetId: '00000000-0000-4000-8000-000000000001' }).id
+    const host = await mount(fixture, JobDocument, id)
+    expect(headerButton(host, 'Disconnected')).toBeUndefined()
+    expect(await reconnectOf(host, 'Kept from last session', 'Unsaved changes from last session')).toBeDefined()
+  })
+  it('never opens a new object on another server than its document\'s', async () => {
+    const fixture = workbench(), id = fixture.operatorsDocuments.open('c1', { kind: 'agent' })
+    await settled()
+    await disconnect(fixture)
+    fixture.connect(connectionInfo('c2', 2))
+    await settled()
+    expect(fixture.commands.isEnabled('agent.newOperator', { tabId: id })).toBe(false)
+    await fixture.commands.execute('agent.newOperator', { tabId: id }, 'toolbar')
+    await settled()
+    expect(fixture.documents.getSnapshot().documents.filter(document => document.connectionId === 'c2')).toEqual([])
+    // From the palette, which names no server, it opens on the one connected.
+    expect(fixture.commands.isEnabled('agent.newOperator')).toBe(true)
+    // View History of a monitor whose server is gone would look its jobs up on the other one.
+    const monitor = fixture.jobActivity.open('c2')
+    fixture.connections.markLostBefore(3)
+    fixture.connect(connectionInfo('c3', 3))
+    expect(fixture.commands.unavailableReason('agent.viewHistory', { tabId: monitor })).toBe('Reconnect to the server to view its history.')
   })
 })
 

@@ -279,6 +279,20 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     await act(async () => { service.updateStep(id, step().key, { command: '' }); await settled() })
     expect(picker()).toBeNull()
     expect(button('Show as fields')).toBeDefined()
+    // Undo is for the command it left empty: once the step has another, giving the old one back would lose it, whatever its type.
+    for (const next of [{ command: '/ISSERVER "\\"\\SSISDB\\Sales\\Load.dtsx\\""' }, { subsystem: 'TSQL', command: 'SELECT 4;' }] as const) {
+      await act(async () => { service.updateStep(id, step().key, { subsystem: 'SSIS', command: 'SELECT 3;' }); await settled() })
+      await act(async () => { button('Choose a package…')!.click(); await settled() })
+      expect(offer()).toBeDefined()
+      if ('subsystem' in next) {
+        // A change of type alone leaves it empty, so the text is still there to have back.
+        await act(async () => { service.updateStep(id, step().key, { subsystem: next.subsystem }); await settled() })
+        expect([step().command, offer() !== undefined]).toEqual(['', true])
+      }
+      await act(async () => { service.updateStep(id, step().key, { command: next.command }); await settled() })
+      expect([step().command, offer(), service.get(id)!.clearedText]).toEqual([next.command, undefined, undefined])
+    }
+    await act(async () => { service.updateStep(id, step().key, { subsystem: 'SSIS' }); await settled() })
     // A deleted step takes its offer along.
     await act(async () => { service.updateStep(id, step().key, { command: 'SELECT 3;' }); await settled() })
     await act(async () => { button('Choose a package…')!.click(); await settled() })

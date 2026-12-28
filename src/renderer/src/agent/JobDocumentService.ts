@@ -139,7 +139,7 @@ export interface JobDocumentState {
   readonly flowBefore?: 'last'
   /** The last delete, for its notification and Undo until Save or Reload. */
   readonly deletion?: StepDeletion
-  /** The text a step's package fields took the place of, for its notification and Undo until Save or Reload. */
+  /** The text a step's package fields took the place of, for its notification and Undo until the step has a command again, Save or Reload. */
   readonly clearedText?: { readonly key: string; readonly command: string }
   /** The selected step's Parse: running, or its errors (none: it parsed). */
   readonly parse?: JobStepParse
@@ -2404,6 +2404,9 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state || this.disposed) return
     const next = { ...state, ...patch } as JobDocumentState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
+    // The text on offer is for the command it left empty: one chosen or written since would be lost to it.
+    const cleared = next.clearedText
+    if (cleared && next.draft?.steps.steps.find(step => step.key === cleared.key)?.command) delete (next as Record<string, unknown>).clearedText
     this.put(next)
     if (state.deletion && !next.deletion) this.options.notices?.dismissByKey(stepDeletionToastKey(id), { silent: true })
     if (state.clearedText && !next.clearedText) this.options.notices?.dismissByKey(stepTextToastKey(id), { silent: true })

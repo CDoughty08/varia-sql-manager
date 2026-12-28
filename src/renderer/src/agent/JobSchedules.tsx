@@ -15,7 +15,7 @@ import { useFocusNext } from '../kit/held-focus'
 import ResizableSplit from '../kit/ResizableSplit'
 import SearchField from '../kit/SearchField'
 import ScheduleEditor from './ScheduleEditor'
-import SharedScheduleNotice, { noticeNames } from './SharedScheduleNotice'
+import SharedScheduleNotice from './SharedScheduleNotice'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 
 /** How many shared schedules the pick lists at once; the search narrows the rest. */
@@ -173,7 +173,7 @@ function EntryEditor(props: DetailProps & { readonly entry: JobScheduleEntry; re
   const readOnly = !changeable ? record && (record.version === undefined || !record.modified) && model.sysadmin ? jobScheduleText.unread
     : record?.owner ? jobScheduleText.readOnly(record.owner) : jobScheduleText.unknownOwner : undefined
   // A shared schedule that may be changed has a notice above its fields, which names the other jobs, offers the copy and warns once it is
-  // changed. The card under them lists the jobs of one that may not, and every job where the notice names only some.
+  // changed. The card under them lists every job, as the notice's one line of names is cut.
   // The count is the job's read and the names the shared read, which can be newer: the larger counts, so neither undercounts the other.
   const otherCount = otherCountOf(state, model, entry, record)
   const shared = !!record && otherCount > 0 && !readOnly
@@ -183,15 +183,15 @@ function EntryEditor(props: DetailProps & { readonly entry: JobScheduleEntry; re
   const unseen = shared && others !== undefined ? Math.max(0, otherCount - others.length) : 0
   // Sysadmin's read lists every job, so one it does not name is one Varia could not list, not one the login cannot see.
   const unseenText = !unseen ? '' : state.shared?.model?.links ? jobScheduleText.sharedEditedUnlisted(unseen) : jobScheduleText.sharedEditedUnseen(unseen)
-  const notice = shared ? <SharedScheduleNotice edited={!scheduleEdited(record, entry.fields) ? undefined : scheduleRunsEdited(record, entry.fields) ? 'runs' : 'renamed'} title={jobScheduleText.sharedEdited(otherCount)}
-    leads={{ quiet: jobScheduleText.sharedQuiet(otherCount), runs: jobScheduleText.sharedEditedRuns(otherCount), renamed: jobScheduleText.sharedEditedRenamed(otherCount) }}
+  const notice = shared ? <SharedScheduleNotice edited={!scheduleEdited(record, entry.fields) ? undefined : scheduleRunsEdited(record, entry.fields) ? 'runs' : 'renamed'} count={otherCount}
+    words={count => ({ title: jobScheduleText.sharedEdited(count), quiet: jobScheduleText.sharedQuiet(count), runs: jobScheduleText.sharedEditedRuns(count), renamed: jobScheduleText.sharedEditedRenamed(count) })}
     jobs={others ?? []} unnamed={unseenText} note={jobsFailed ? jobScheduleText.jobsReadFailed : jobsReading ? jobScheduleText.jobsReading : undefined}>
     <button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.copySchedule(state.id, entry.key))}><Icon name="copy" />{jobScheduleText.copy}</button>
   </SharedScheduleNotice> : undefined
-  const aside = record && (readOnly || (others?.length ?? 0) > noticeNames) ? <section aria-label="Also used by">
+  const aside = record && (readOnly || otherCount > 0) ? <section aria-label="Also used by">
     <h4>Also used by <span className="field-note">{otherCount} {otherCount === 1 ? 'job' : 'jobs'}</span></h4>
     {others?.length ? <ul className="agent-schedule-jobs">{others.map(job => <li key={job.id}><Icon name="agent-job" />{job.name}{job.enabled ? '' : <span className="field-note"> · job disabled</span>}</li>)}</ul>
-      : otherCount > 0 && <p className="field-note">{jobsFailed || state.shared?.model?.links ? jobScheduleText.jobsReadFailed : jobsReading ? jobScheduleText.jobsReading : jobScheduleText.onlyYourJobs}</p>}
+      : otherCount > 0 && <p className="field-note">{jobsFailed || state.shared?.model?.links ? jobScheduleText.jobsReadFailed : jobsReading ? jobScheduleText.jobsReading : others && jobScheduleText.onlyYourJobs}</p>}
     {readOnly && <><p className="field-note"><Icon name="lock" />{readOnly}</p>
       <button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.copySchedule(state.id, entry.key))}><Icon name="copy" />{jobScheduleText.copy}</button></>}
   </section> : undefined

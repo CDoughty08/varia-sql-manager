@@ -266,7 +266,7 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
   </>
   const tools = model?.sysadmin ? <span className="agent-operators-tools">
     <button type="button" disabled={!operatorsDocuments.canReload(state.id) || !model.alerts || state.changes > 0} title={state.changes > 0 ? agentObjectText.saveFirst : undefined} onClick={() => setDialog('recommended')}><Icon name="add" />Add Recommended Alerts…</button>
-    <button type="button" onClick={() => void commands.execute('agent.newOperator', { tabId: state.id }, 'toolbar')}><Icon name="add" />New Operator</button>
+    <button type="button" disabled={!live} onClick={() => void commands.execute('agent.newOperator', { tabId: state.id }, 'toolbar')}><Icon name="add" />New Operator</button>
   </span> : null
   return <>
     <ObjectInspectorFrame id={`agent-operators-${state.id}`} surface="full" title="Operators and notifications"

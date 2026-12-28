@@ -51,6 +51,24 @@ internal static class OwnSessionChecks
             check(cancelled && server.Sessions.Count == 2 && host.OwnSessions(sid).Contains(server.Sessions.Max()),
                 "a pooled session whose identity check was cancelled counts as Varia's own while it waits in the pool");
         }
+
+        // No connect timeout and a server that never answers the login: looking for its session ends all the same.
+        var endless = service.Register(server.ConnectionString.Replace("Connect Timeout=30", "Connect Timeout=0", StringComparison.Ordinal) + ";Workstation ID=endless", ServerProfile.Fallback("16.00.1000"), "master");
+        service.LeftoverBudget = TimeSpan.FromMilliseconds(250);
+        var silent = server.HoldLogins();
+        using (var cancel = new CancellationTokenSource())
+        {
+            await using var connection = host.PoolConnection(endless, null, Suffix);
+            var open = host.OpenAsync(connection, cancel.Token);
+            await server.LoginWaiting.WaitAsync(TimeSpan.FromSeconds(30));
+            cancel.Cancel();
+            try { await open.WaitAsync(TimeSpan.FromSeconds(30)); }
+            catch (OperationCanceledException) { }
+        }
+        var looked = service.FindingLeftovers;
+        var ended = SpinWait.SpinUntil(() => service.FindingLeftovers == 0, 30_000);
+        check(looked == 1 && ended && server.Sessions.Count == 2, $"the session of a login that is never answered is not looked for without end: {looked}, {service.FindingLeftovers}");
+        silent.TrySetResult();
     }
 
     /// <summary>Enough of TDS 7.4 for SqlClient to log in without encryption: each login gets the next session id, in its answer's packet
@@ -60,7 +78,7 @@ internal static class OwnSessionChecks
         private readonly TcpListener listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource stop = new();
         private readonly ConcurrentQueue<int> sessions = new();
-        private readonly TaskCompletionSource waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Task accepting;
         private Task gate = Task.CompletedTask;
         private int lastSession = 53;
@@ -74,11 +92,12 @@ internal static class OwnSessionChecks
         public string ConnectionString => $"Data Source=tcp:127.0.0.1,{((IPEndPoint)listener.LocalEndpoint).Port};User ID=reader;Password=unused-offline;Encrypt=Optional;Connect Timeout=30;Connect Retry Count=0;Application Name=Varia Checks";
         /// <summary>The ids of the sessions that logged in.</summary>
         public IReadOnlyCollection<int> Sessions => sessions;
-        /// <summary>A login arrived and is held.</summary>
+        /// <summary>A login arrived since they were last held, and is held.</summary>
         public Task LoginWaiting => waiting.Task;
         public TaskCompletionSource HoldLogins()
         {
             var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
             gate = held.Task;
             return held;
         }

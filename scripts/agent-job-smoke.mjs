@@ -299,6 +299,11 @@ try {
   await expect(documentTab(page, 'Schedules - server-a')).toHaveAttribute('aria-selected', 'true')
   const grid = page.getByRole('table', { name: 'Schedules', exact: true })
   await expect(grid.getByRole('button', { name: 'Weekly reports', exact: true })).toBeVisible()
+  // Every column fits beside the details in a 1440 px window.
+  const gridSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1440, 900)
+  await expect.poll(() => grid.evaluate(table => table.offsetWidth - table.parentElement.clientWidth), { message: 'the schedules list needs no sideways scroll at 1440 px' }).toBeLessThanOrEqual(0)
+  await resizeContent(app, page, ...gridSize)
   const nightlySwitch = grid.getByRole('switch', { name: 'Enabled: Nightly 02:30', exact: true })
   // Saving…, the outcome and the read after it all appear beside the grid, never above it: the switch stays under the pointer.
   await nightlySwitch.scrollIntoViewIfNeeded()

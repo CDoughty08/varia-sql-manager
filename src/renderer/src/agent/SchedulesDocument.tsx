@@ -67,8 +67,8 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
   const sysadmin = !!state.model?.links
   const unseenText = !unseen ? '' : listed && !sysadmin ? schedulesText.sharedUnseen(unseen) : schedulesText.sharedUnread(unseen, jobsRead !== 'loading')
   const sharedNotice = (sharedAsRead || sharedCount > 0) && record ? <SharedScheduleNotice edited={!sharedCount ? undefined : service.sharedEditChangesRuns(state.id) ? 'runs' : 'renamed'}
-    title={schedulesText.shared(Math.max(2, used))} leads={{ quiet: schedulesText.sharedQuiet, runs: schedulesText.sharedRuns, renamed: schedulesText.sharedRenamed }}
-    jobs={jobs} reserve={(service.jobsOf(state.id, record.id)?.length ?? 0) > jobs.length ? service.jobsOf(state.id, record.id)! : jobs} unnamed={unseenText} over={used > 1 ? undefined : schedulesText.sharedOver}
+    count={Math.max(2, used)} words={count => ({ title: schedulesText.shared(count), quiet: schedulesText.sharedQuiet, runs: schedulesText.sharedRuns, renamed: schedulesText.sharedRenamed })}
+    jobs={jobs} unnamed={unseenText} over={used > 1 ? undefined : schedulesText.sharedOver}
     job={job => <button type="button" className="agent-schedules-link inline" onClick={() => service.openJob(state.id, job.name)}>{job.name}</button>}>
     <button type="button" disabled={busy || !sharedCount} onClick={() => service.saveAsNew(state.id)}><Icon name="copy" />{schedulesText.saveAsNew}</button>
   </SharedScheduleNotice> : undefined

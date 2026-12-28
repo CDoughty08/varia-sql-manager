@@ -379,7 +379,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             }
             catch (Exception error)
             {
-                if (started && !opened && token.IsCancellationRequested && owner is { Own: true, Pooled: true }) RecordLeftover(owner);
+                if (started && !opened && token.IsCancellationRequested && owner is { Own: true, Pooled: true, Finding: false }) RecordLeftover(owner);
                 abandoned = ConnectionFailures.HasPendingAbandonedOpen(connection);
                 if (abandoned && owner is not null) owner.Abandoned = true;
                 // Retire untrusted sessions, but do not evict unrelated healthy pool members for cancellation or a lost socket.
@@ -516,6 +516,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         internal string? PoolSettings { get; init; }
         /// <summary>The session its last open was given was not one of Varia's own known ones before.</summary>
         internal bool NewSession { get; set; }
+        /// <summary>Opened by <see cref="RecordLeftoverAsync"/>, whose time limit is no reason to look for another session.</summary>
+        internal bool Finding { get; set; }
         private readonly Lock cleanupGate = new();
         private int opening;
         private int abandoned;
@@ -623,11 +625,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private readonly Dictionary<(string ConnectionId, string Settings), bool> leftovers = [];
     /// <summary>The most sessions taken from a pool at once to find the left-over one.</summary>
     private const int LeftoverLimit = 8;
+    /// <summary>How long finding one may take in all: a profile's connect timeout may be 0, no limit, or an hour. The checks set it.</summary>
+    internal TimeSpan LeftoverBudget { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>The pools whose left-over session is being looked for (the checks wait for none).</summary>
+    internal int FindingLeftovers { get { lock (leftovers) return leftovers.Count; } }
 
     /// <summary>SqlClient does not stop a login that a pooled open waits for: a cancelled open leaves it to finish, and its session goes to
     /// the pool without any connection having been given its id, so the Activity Monitor would list it as a stranger's. The pool answers
     /// opens in turn, so one that nobody cancels is given that session: it is recorded and goes back to the pool. Where the login failed
-    /// the pool answers with that failure, and there is nothing to record.</summary>
+    /// the pool answers with that failure, and there is nothing to record; one that takes longer than <see cref="LeftoverBudget"/> is let be.</summary>
     private void RecordLeftover(Owner owner)
     {
         var key = (owner.ConnectionId, owner.PoolSettings!);
@@ -653,6 +659,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     {
         // Sessions already known may be idle in the pool too: they are held until the unknown one comes.
         var held = new List<SqlConnection>();
+        using var limit = new CancellationTokenSource(LeftoverBudget);
         try
         {
             bool found;
@@ -661,7 +668,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 // Refused once the connection id is disconnected.
                 var connection = Owned(new SqlConnection(owner.PoolSettings), owner.ConnectionId);
                 held.Add(connection);
-                await Open(connection, CancellationToken.None);
+                if (owners.TryGetValue(connection, out var finding)) finding.Finding = true;
+                await Open(connection, limit.Token);
                 found = !owners.TryGetValue(connection, out var given) || given.NewSession;
             }
             while (!found && held.Count < LeftoverLimit);
@@ -1751,12 +1759,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         return await ReadDatabasesAsync(connection, token);
     }
 
+    internal const string DatabasesSql = OwnSql.Marker + "SELECT name, CONVERT(bit, CASE WHEN database_id <= 4 THEN 1 ELSE 0 END), CONVERT(bit, CASE WHEN source_database_id IS NOT NULL THEN 1 ELSE 0 END) FROM sys.databases WHERE HAS_DBACCESS(name) = 1 ORDER BY name;";
     private static async Task<List<DatabaseInfo>> ReadDatabasesAsync(SqlConnection connection, CancellationToken token)
     {
         await using var command = connection.CreateCommand();
         // The caller's token carries the deadline; a CommandTimeout expiring with it could desynchronise the connection.
         command.CommandTimeout = 0;
-        command.CommandText = OwnSql.Marker + "SELECT name, CONVERT(bit, CASE WHEN database_id <= 4 THEN 1 ELSE 0 END), CONVERT(bit, CASE WHEN source_database_id IS NOT NULL THEN 1 ELSE 0 END) FROM sys.databases WHERE HAS_DBACCESS(name) = 1 ORDER BY name;";
+        command.CommandText = DatabasesSql;
         await using var reader = await command.ExecuteReaderAsync(token);
         var result = new List<DatabaseInfo>();
         while (await reader.ReadAsync(token)) result.Add(new(reader.GetString(0), reader.GetBoolean(1), reader.GetBoolean(2)));

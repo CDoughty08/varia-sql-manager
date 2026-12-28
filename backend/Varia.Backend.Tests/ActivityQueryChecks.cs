@@ -430,8 +430,6 @@ internal static class ActivityQueryChecks
             "a sample that ends during its text statements (the budget ran out) leaves the next one without rates, never a window that hides the lost one's work");
     }
 
-    /// <summary>M2 + H11: RecentQueries ranks by the selected sort metric before slicing to shownHashes (200),
-    /// and ActivityReader re-ranks cached query groups in memory with zero SQL (including while paused).</summary>
     /// <summary>Varia's own statements: every background read carries the marker the text statement looks for, their groups are left out
     /// before the rows are cut, the freed places' texts are read within the sample's bound, and the switch reads nothing.</summary>
     private static void VariasOwn(Action<bool, string> check)
@@ -440,7 +438,8 @@ internal static class ActivityQueryChecks
         [
             ("Activity Monitor", ActivitySql.Prologue), ("live", LiveSql.UncommittedPrologue), ("live committed", LiveSql.CommittedPrologue), ("Object Explorer", CatalogSql.Prologue),
             ("search index", Search.ObjectSearchSql.Prologue), ("deadlocks", DeadlockSql.Prologue), ("Query Store", QueryStore.QueryStoreSql.Prologue),
-            ("SSIS profile", Ssis.SsisSql.ProfilePrologue), ("SSIS", Ssis.SsisSql.ReadPrologue(true)), ("SSIS dirty", Ssis.SsisSql.ReadPrologue(false)), ("columns", SqlService.ColumnsSql)
+            ("SSIS profile", Ssis.SsisSql.ProfilePrologue), ("SSIS", Ssis.SsisSql.ReadPrologue(true)), ("SSIS dirty", Ssis.SsisSql.ReadPrologue(false)), ("columns", SqlService.ColumnsSql),
+            ("databases", SqlService.DatabasesSql), ("server profile", ServerProfile.ProbeSql)
         ];
         using var called = new SqlCommand();
         Search.ObjectSearchService.InDatabase(called, "Sales", perDatabase: false, "SELECT 1;");
@@ -479,6 +478,27 @@ internal static class ActivityQueryChecks
         var theirs = new[] { Request(0, 2) };
         mixed.AddTexts(theirs, Result(text, [Answer(theirs[0], 0)]));
         check(before == 1 && mixed.Rerank(pair, null, showVaria: false).Shown.Count == 2, "a query somebody else runs too is not Varia's own, and one whose text is gone still shows");
+
+        // The switch on for so long that other texts fill the cache: whose a query is goes and stays with its text, so turning it off
+        // leaves none of Varia's own that keep running.
+        var busy = new ActivityQueryRows(Catalog);
+        var varias = Enumerable.Range(1, 10);
+        QuerySample Sampled(int tick, bool showVaria)
+        {
+            var at = Noon.AddSeconds(30 * tick);
+            var built = busy.Apply(Result(stats, varias.Select(id => Row(id, id, 10 * (tick + 1), lastRun: at, cpuEach: 1_000_000 - id))
+                .Concat(Enumerable.Range(0, 150).Select(index => 1_000 + tick * 150 + index).Select(id => Row(id, id, 5, lastRun: at)))), 30_000L * tick, at, spills: true, showVaria: showVaria);
+            foreach (var batch in busy.TextBatches(built)) busy.AddTexts(batch, Result(text, batch.Select(request => Answer(request, Hash(request) <= 10 ? 1 : 0))));
+            built = busy.Rerank(built, null, showVaria);
+            busy.Rows(built);
+            return built;
+        }
+        int Varias(QuerySample from) => from.Shown.Count(group => (group.Hash & 0xffffffff) == 0 && System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((uint)(group.Hash >> 32)) <= 10);
+        var ticksOn = (int)Catalog.Limit("textCache") / 150 + 3;
+        var on = Enumerable.Range(0, ticksOn).Select(tick => Sampled(tick, showVaria: true)).ToList();
+        var off = busy.Rerank(on[^1], null, showVaria: false);
+        check(Varias(on[^1]) == 10 && busy.Texts == (int)Catalog.Limit("textCache") && Varias(off) == 0 && Varias(Sampled(ticksOn, showVaria: false)) == 0,
+            $"Varia's own leave with the switch after more other texts were read than are kept: {Varias(on[^1])} with it, {Varias(off)} without it");
 
         // Through the reader: the places Varia's own leave are filled and their texts read in the same sample, and turning the switch
         // on shows the rows again with no SQL.
@@ -525,6 +545,8 @@ internal static class ActivityQueryChecks
             $"the reader leaves Varia's own out unless the filter shows them, and the switch rebuilds the last sample with no SQL: {read.More}, {shown.More}, {again.More} more after {sent}");
     }
 
+    /// <summary>M2 + H11: RecentQueries ranks by the selected sort metric before slicing to shownHashes (200),
+    /// and ActivityReader re-ranks cached query groups in memory with zero SQL (including while paused).</summary>
     private static void RankAndRecompute(Action<bool, string> check)
     {
         var stats = Statement("stats");
