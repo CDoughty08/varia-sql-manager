@@ -785,10 +785,22 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(ddl?.status).toBe('ready')
       // The read a reconnect makes fails twice, then answers.
       read.mockResolvedValueOnce({ ok: false, error: 'Unavailable' }).mockResolvedValueOnce({ ok: false, error: 'Still unavailable' })
+      const page = () => [...el.querySelector('[role="tablist"]')!.closest('.document-frame')!.children].map(child => child.className), before = page()
       await act(async () => { await bigQueryProperties.refresh(docId, { keepDdl: true }) })
-      await press('Retry')
+      // The page read before keeps its place: the failure is a chip in the header, with its message and Retry behind it.
+      expect(page()).toEqual(before)
+      expect(el.querySelector('.document-banner')).toBeNull()
+      expect([...el.querySelectorAll('.document-header [role="status"]')].map(status => status.textContent)).toContain('Refresh failed. Unavailable')
+      const retry = async () => {
+        await press('Refresh failed')
+        const popover = document.querySelector('.state-chip-popover[aria-label="Refresh failed"]')!
+        await act(async () => { [...popover.querySelectorAll('button')].find(button => button.textContent === 'Retry')!.click(); await new Promise(resolve => setImmediate(resolve)) })
+        expect(document.querySelector('.state-chip-popover')).toBeNull()
+      }
+      await retry()
       expect(bigQueryProperties.view(docId)).toMatchObject({ error: 'Still unavailable', ddl })
-      await press('Retry')
+      await retry()
+      expect(el.querySelector('.document-kept-chip')).toBeNull()
       expect(bigQueryProperties.view(docId)).toMatchObject({ error: undefined, ddl })
       await press('Refresh')
       expect(bigQueryProperties.view(docId)!.ddl).toBeUndefined()
