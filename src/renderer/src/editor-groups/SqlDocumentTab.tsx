@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
 import { targetServerName, type ConnectionTarget } from '../../../shared/connection-targets'
 import { environmentPreset, environmentTag } from '../../../shared/environments'
+import { ssisDocumentKinds } from '../../../shared/ssis/catalog'
 import { connectionPresets } from '../../../shared/theme/connection-colors'
 import { isElement } from '../core/focus'
 import { nextFrame } from '../core/frame'
@@ -46,11 +47,13 @@ export function tabTooltip(tab: QueryTab): string {
   return `${what}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
 }
 
-const pageFirstKinds: readonly QueryTab['kind'][] = ['activityMonitor', 'deadlocks', 'queryStore', 'agentOverview', 'agentJobActivity', 'agentLogViewer', 'agentSchedules', 'agentOperators', 'ssisOperations', 'bigQueryJobs']
-/** The tab name of a server's own page (monitoring, Agent, Operations, Job History) as its page and what the page is on ("Query Store", " - AppData · server"); undefined for any other name. */
+const pageFirstKinds: readonly QueryTab['kind'][] = ['activityMonitor', 'deadlocks', 'queryStore', 'agentOverview', 'agentJobActivity', 'agentLogViewer', 'agentSchedules', 'agentOperators', 'ssisOperations', 'bigQueryJobs',
+  'tableDesigner', 'databaseProperties', 'tableProperties', 'restoreDatabase', 'objectDiff', 'agentJob', 'agentJobDiff', 'agentAlert', 'agentOperator', 'agentProxy', 'credential', 'ssisCatalogProperties', ...ssisDocumentKinds]
+/** The tab name of a server's or an object's own page (monitoring, Agent, properties, a designer, a comparison) as its page and what the page is on
+ *  ("Query Store", " - AppData · server"; "Diff:", " dbo.Orders"); undefined for any other name. */
 export function tabNameParts(tab: Pick<QueryTab, 'kind' | 'name'>): readonly [page: string, on: string] | undefined {
-  const at = pageFirstKinds.includes(tab.kind) ? tab.name.indexOf(' - ') : -1
-  return at > 0 ? [tab.name.slice(0, at), tab.name.slice(at)] : undefined
+  const page = pageFirstKinds.includes(tab.kind) ? /^[^·]+?(?= - |(?<=:) )/.exec(tab.name)?.[0] : undefined
+  return page === undefined ? undefined : [page, tab.name.slice(page.length)]
 }
 function TabName({ tab }: { readonly tab: QueryTab }) {
   const parts = tabNameParts(tab)

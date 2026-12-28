@@ -8,7 +8,7 @@ import { useQueryCommands } from '../QueryBar'
 import Icon from '../Icon'
 import type { IconId } from '../../../shared/icons'
 import { useTicker } from '../core/useTicker'
-import { observeResize, windowOf } from '../core/windows'
+import { observeResize, watchCovered, windowOf } from '../core/windows'
 import { waitingQueryOf } from '../core/focus'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useCanceling } from './use-canceling'
@@ -482,9 +482,11 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
     const watch = observeResize([box, source.closest<HTMLElement>('.output-toolbar') ?? source], place)
     page.addEventListener('pointerdown', outside, true)
     page.addEventListener('focusin', outside, true)
+    const covered = watchCovered(source, () => setOpened(false))
     win.addEventListener('resize', place)
     return () => {
       watch.dispose()
+      covered.dispose()
       page.removeEventListener('pointerdown', outside, true)
       page.removeEventListener('focusin', outside, true)
       win.removeEventListener('resize', place)

@@ -39,7 +39,7 @@ it('shows the variable that a request to open the Variables pane names', async (
   await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { ...fixture, platform: 'win32' } as unknown as Workbench, children: createElement(SsisStudioShell, { active: true }) })); await settle() })
   const ask = (name?: string) => act(async () => { fixture.ssisStudio.requestOpenPackageVariables(undefined, 'pkg-1', 'Nightly', name); await settle() })
   await ask('User::BatchDate')
-  expect(reveal).toHaveBeenLastCalledWith('variables', { raise: true })
+  expect(reveal).toHaveBeenLastCalledWith('variables', { focus: true })
   await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Variable name BatchDate'))
   await ask('User::Region')
   await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Variable name Region'))

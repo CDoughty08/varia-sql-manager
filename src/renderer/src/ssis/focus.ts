@@ -6,6 +6,8 @@ export interface SsisFocusHost {
   readonly body: () => Element | null
   /** A modal dialog, the quick input or a menu has focus, and keeps it (focusHeld). */
   readonly focusHeld: () => boolean
+  /** Whether the request being made leaves the focus with what has it by the next frame (focusYields). */
+  readonly yields?: () => boolean
   /** Counts the user's clicks and keys (windows.inputRevision). */
   readonly input: () => number
   /** Runs the callback after React has drawn the latest state (the next frame); returns a cancel function. */
@@ -47,13 +49,14 @@ export function ssisFocuser(documents: Documents, host: SsisFocusHost): { readon
   let waiting: (() => void) | undefined
   let cancelFrame: (() => void) | undefined
   const stop = () => { waiting?.(); waiting = undefined; cancelFrame?.(); cancelFrame = undefined }
-  const attempt = (id: string, input: number, from?: Element | null) => {
+  const attempt = (id: string, input: number, yields: boolean, from?: Element | null) => {
     cancelFrame = host.frame(() => {
       cancelFrame = undefined
       if (host.focusHeld()) return
       const root = host.root(id)
       if (!root) return
       const active = host.activeElement()
+      if (yields && active !== host.body() && active !== null) return
       // A later attempt focuses only if nothing else took focus, and the user did nothing where it was, meanwhile.
       if (from !== undefined && active !== host.body() && active !== null && (active !== from || host.input() !== input)) return
       const control = target(root, active)
@@ -63,10 +66,10 @@ export function ssisFocuser(documents: Documents, host: SsisFocusHost): { readon
         const state = documents.get(id)
         if (state?.loading) return
         stop()
-        if (state) attempt(id, input, active)
+        if (state) attempt(id, input, false, active)
       })
       waiting = unsubscribe
     })
   }
-  return { focus: id => { stop(); attempt(id, host.input()) }, dispose: stop }
+  return { focus: id => { stop(); attempt(id, host.input(), !!host.yields?.()) }, dispose: stop }
 }

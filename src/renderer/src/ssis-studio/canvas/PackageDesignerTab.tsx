@@ -15,6 +15,7 @@ import { ssisRunIsOver } from '../../../../shared/ssis-studio/execution'
 import { ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
 import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
+import { focusNowhere } from '../../core/focus'
 import { observeResize } from '../../core/windows'
 import ModalPortal from '../../kit/ModalPortal'
 import ReservedLabel from '../../kit/ReservedLabel'
@@ -93,6 +94,7 @@ import { minimapToggleProps } from './useMinimapFits'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
+import { focusContent } from '../document-focus'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import ConnectionManagersTray from '../ConnectionManagersTray'
 import DataViewerPanel from '../DataViewerPanel'
@@ -3200,6 +3202,16 @@ export default function PackageDesignerTab({
       for (const d of disposers) d.dispose()
     }
   }, [designerSurfaceReady])
+
+  // The surface just shown takes the keyboard that went with the one it replaced: a canvas now hidden, or a button of the bar over it.
+  const shownSubTabRef = useRef(subTab)
+  useLayoutEffect(() => {
+    if (shownSubTabRef.current === subTab) return
+    shownSubTabRef.current = subTab
+    const area = designerRootRef.current, focused = area?.ownerDocument.activeElement
+    if (!active || !area || !focusNowhere(focused, area) && !(focused && area.contains(focused) && focused.closest('[hidden]'))) return
+    focusContent(area)
+  }, [active, subTab])
 
   const bottomDockSpecs = useMemo(() => ([
     { id: 'dataViewer' as const, storageKey: 'ssis.pkg.dataViewer', bounds: DATA_VIEWER_BOUNDS, open: dataViewerOpen },

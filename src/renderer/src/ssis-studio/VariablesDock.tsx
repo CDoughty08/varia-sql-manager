@@ -14,6 +14,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
 import PaneMenuButton from '../PaneMenuButton'
+import PaneKeyboard from './properties/PaneKeyboard'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import {
@@ -269,7 +270,7 @@ export default function VariablesDock({
     if (row) rowsRef.current?.children[filteredUserRows.indexOf(row)]?.querySelector('input')?.focus()
   }, [activeStore, packageId, filteredUserRows, session.reveal, loading])
 
-  return <section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
+  return <><PaneKeyboard pane="variables" /><section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
@@ -295,7 +296,7 @@ export default function VariablesDock({
           </select>
         </label>
 
-        <SearchField className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
+        <SearchField data-pane-focus className="ssis-dock-search" label="Filter package variables" placeholder="Filter variables…" value={filter} onChange={text => activeStore.setFilter(packageId, text)} />
 
         <label {...overflowItem} className="ssis-sys-toggle">
           <input
@@ -498,5 +499,5 @@ export default function VariablesDock({
         </tbody>
       </table>
     </div>
-  </section>
+  </section></>
 }

@@ -2,8 +2,10 @@ import type { EditorPopoutBounds } from '../../../shared/editor-groups'
 import { editorPopoutLimits } from '../../../shared/popouts'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { nextFrame } from '../core/frame'
+import { firstFocus } from '../core/start-focus'
 import type { Disposable } from '../core/types'
 import type { PopoutWindowKind } from '../core/windows'
+import { keptSize } from '../popouts/kept-size'
 import { preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
 import { EditorStatusService } from '../services/editor-status'
 import { clampPopoutCoordinate, clampPopoutSize } from './layout-bounds'
@@ -73,8 +75,8 @@ export function measureWindowBounds(record: EditorPopoutRecord): EditorPopoutBou
   return {
     x: clampPopoutCoordinate(rawX),
     y: clampPopoutCoordinate(rawY),
-    width: clampPopoutSize(view.innerWidth * scale, editorPopoutLimits.minWidth),
-    height: clampPopoutSize(view.innerHeight * scale, editorPopoutLimits.minHeight)
+    width: keptSize(clampPopoutSize(view.innerWidth * scale, editorPopoutLimits.minWidth), record.asked.width),
+    height: keptSize(clampPopoutSize(view.innerHeight * scale, editorPopoutLimits.minHeight), record.asked.height)
   }
 }
 
@@ -158,6 +160,8 @@ export interface BuildPopoutRecordOptions {
   readonly suppressInitialFocus?: boolean
   /** Whether to keep the window when the user closes it, to ask about something first. */
   readonly holdsClose: () => boolean
+  /** Gives the keyboard to what a window restored behind the active one shows, once the user first comes to it. */
+  readonly onFirstFocus?: () => void
   readonly onClosed: () => void
 }
 
@@ -181,6 +185,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     try { target.removeEventListener('pointerdown', clearSuppress, true) } catch {}
   }
   const beforeUnload = (event: BeforeUnloadEvent) => { if (options.holdsClose()) event.preventDefault() }
+  const first = suppressInitialFocus && options.onFirstFocus ? firstFocus(target, options.onFirstFocus) : undefined
   const resized = () => { record.bounds = measureWindowBounds(record) }
   const record: EditorPopoutRecord = {
     id: options.id,
@@ -189,6 +194,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     root: frame.root,
     status,
     bounds: options.dipBounds,
+    asked: options.dipBounds,
     pendingInit: options.pendingInit,
     ...(suppressInitialFocus ? { suppressInitialFocus: true, refocusMainOnInitialFocus: false } : {}),
     title: frame.setTitle,
@@ -201,6 +207,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
         try { target.removeEventListener('focus', onInitialFocus) } catch {}
         try { target.removeEventListener('pointerdown', clearSuppress, true) } catch {}
       }
+      first?.dispose()
       status.dispose()
       listeners.dispose()
       frame.dispose()
@@ -213,6 +220,8 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     target.addEventListener('focus', onInitialFocus)
     target.addEventListener('pointerdown', clearSuppress, true)
     focusTimer = setTimeout(clearSuppress, 2000)
+    // After the listener above, which keeps the focus that opening the window gave it from counting.
+    first?.wait()
   }
   return record
 }

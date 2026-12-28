@@ -6,7 +6,7 @@ import { focusOutput } from '../contributions/output-focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useGridSetting, usePanelShown } from './useGridSetting'
 import { useCommandEnabled } from '../core/useCommand'
-import { observeResize, windows } from '../core/windows'
+import { observeResize, watchCovered, windows } from '../core/windows'
 import { documentProvider } from '../documents'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { columnTitle } from '../grid/selection'
@@ -525,6 +525,7 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
     const owner = trigger.closest('[data-output-owner]')
     owner?.addEventListener('varia-dismiss-output', onBlur)
     const adoption = windows.onDidAdopt(() => { if (trigger.ownerDocument.body !== host) openChangeRef.current(false) })
+    const covered = watchCovered(trigger, onBlur)
     doc.addEventListener('pointerdown', onPointerDown, true)
     view?.addEventListener('blur', onBlur)
     return () => {
@@ -532,6 +533,7 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
       doc.removeEventListener('pointerdown', onPointerDown, true)
       view?.removeEventListener('blur', onBlur)
       adoption.dispose()
+      covered.dispose()
     }
   }, [open, host])
 
