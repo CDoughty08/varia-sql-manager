@@ -217,10 +217,6 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
                 _pendingStatuses.Clear();
                 _pendingClosures.Clear();
             }
-            else if (_pendingClosures.Count > 0)
-            {
-                _pendingClosures.Clear();
-            }
             if (_pendingRowCounts.Count > 0)
             {
                 rowCounts = [.. _pendingRowCounts.Values];

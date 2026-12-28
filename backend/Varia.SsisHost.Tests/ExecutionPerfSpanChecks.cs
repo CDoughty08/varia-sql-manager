@@ -31,6 +31,7 @@ internal static class ExecutionPerfSpanChecks
     {
         CheckSub50MsCoalescedTerminalTimestamps(check);
         CheckLoopIterationAggregation(check);
+        CheckPassNeverEndsAfterTheNextStarts(check);
         CheckMaxSpansCapAndTruncation(check);
         CheckRowsPerSecAndMultiHopAccounting(check);
         CheckParentRefIdResolutionUnclosedFlushAndRetryStatus(check);
@@ -130,6 +131,27 @@ internal static class ExecutionPerfSpanChecks
 
         var containerStat = perf.NodeStats.FirstOrDefault(s => s.NodeId == loopContainer.ID);
         check(containerStat is not null && containerStat.Kind == "ForEachLoop" && containerStat.ExecutionCount == 1, "ForEachLoop container aggregated cleanly");
+    }
+
+    private static void CheckPassNeverEndsAfterTheNextStarts(Action<bool, string> check)
+    {
+        using var batcher = new ExecutionEventBatcher("run-rounding", (_, _) => { }, flushIntervalMs: 0);
+        var bridge = new DtsEventsBridge(batcher, () => false, runStartTicks: Stopwatch.GetTimestamp());
+        var task = new FakeExecutable { ID = "{66666666-6666-6666-6666-666666666666}", RefId = @"Package\Loop\Step", Name = "Step" };
+        // Passes of a fraction of a millisecond land on every rounding of start, end and duration.
+        for (var i = 0; i < 400; i++)
+        {
+            var until = Stopwatch.GetTimestamp() + Stopwatch.Frequency * (3 + i % 7) / 10_000;
+            bridge.Invoke("OnPreExecute", new object?[] { task, true });
+            while (Stopwatch.GetTimestamp() < until) { }
+            bridge.Invoke("OnPostExecute", new object?[] { task, true });
+        }
+
+        var spans = bridge.GetPerformanceOutcome().Spans;
+        check(spans.Count == 400 && spans.All(s => s.DurationMs == s.EndedAtMs - s.StartedAtMs),
+            "A pass's duration is its rounded end minus its rounded start");
+        check(Enumerable.Range(1, spans.Count - 1).All(i => spans[i - 1].EndedAtMs <= spans[i].StartedAtMs),
+            "A pass never ends after the next pass of the same task starts");
     }
 
     private static void CheckMaxSpansCapAndTruncation(Action<bool, string> check)

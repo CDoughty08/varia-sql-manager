@@ -331,10 +331,6 @@ internal sealed class ExecutionEventBatcher : IDisposable
                 pendingStatuses.Clear();
                 pendingClosures.Clear();
             }
-            else if (pendingClosures.Count > 0)
-            {
-                pendingClosures.Clear();
-            }
             if (pendingRowCounts.Count > 0)
             {
                 rowCounts = new List<RowCountItem>(pendingRowCounts.Values);

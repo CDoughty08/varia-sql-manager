@@ -196,7 +196,6 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     private sealed class ActiveSpanStart
     {
         public ActiveSpanStart(
-            long startTicks,
             long startedAtMs,
             string nodeId,
             string? parentNodeId,
@@ -206,7 +205,6 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             string kind,
             long baseTaskRows)
         {
-            StartTicks = startTicks;
             StartedAtMs = startedAtMs;
             NodeId = nodeId;
             ParentNodeId = parentNodeId;
@@ -217,7 +215,6 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             BaseTaskRows = baseTaskRows;
         }
 
-        public long StartTicks { get; }
         public long StartedAtMs { get; }
         public string NodeId { get; }
         public string? ParentNodeId { get; }
@@ -312,15 +309,13 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     {
         // Flush any still-open active spans (e.g. cancelled/aborted runs or OnTaskFailed without OnPostExecute)
         // so aborted tasks are still represented in spans & nodeStats.
-        var flushTicks = Stopwatch.GetTimestamp();
-        var flushMs = ToElapsedMsSinceRunStart(flushTicks);
+        var flushMs = ToElapsedMsSinceRunStart(Stopwatch.GetTimestamp());
         foreach (var kvp in activeSpans)
         {
             while (kvp.Value.TryPop(out var active))
             {
-                var elapsedSec = (flushTicks - active.StartTicks) / (double)Stopwatch.Frequency;
-                var durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
-                var endedAtMs = Math.Max(flushMs, active.StartedAtMs + durationMs);
+                var endedAtMs = Math.Max(flushMs, active.StartedAtMs);
+                var durationMs = endedAtMs - active.StartedAtMs;
                 var isFailed = IsNodeFailed(active.ExecutableId, active.ExecutablePath, active.ExecutableName)
                     || IsNodeFailed(active.NodeId, null, null);
                 var flushStatus = isFailed ? "failed" : "cancelled";
@@ -514,8 +509,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         var key = id ?? refId ?? name;
         if (string.IsNullOrWhiteSpace(key)) return;
 
-        var nowTicks = Stopwatch.GetTimestamp();
-        var startedAtMs = ToElapsedMsSinceRunStart(nowTicks);
+        var startedAtMs = ToElapsedMsSinceRunStart(Stopwatch.GetTimestamp());
         // Clear any prior failure flag for this node so a subsequent succeeding loop iteration is not marked failed.
         ClearFailed(id, refId, name);
         var nodeId = Clip(key!.Trim(), ExecutionEventBatcher.MaxSourceChars);
@@ -531,7 +525,6 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         activeSpans
             .GetOrAdd(key!, _ => new ConcurrentStack<ActiveSpanStart>())
             .Push(new ActiveSpanStart(
-                startTicks: nowTicks,
                 startedAtMs: startedAtMs,
                 nodeId: nodeId,
                 parentNodeId: parentNodeId,
@@ -553,8 +546,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         var key = id ?? refId ?? name;
         if (string.IsNullOrWhiteSpace(key)) return;
 
-        var endTicks = Stopwatch.GetTimestamp();
-        var rawEndedAtMs = ToElapsedMsSinceRunStart(endTicks);
+        var rawEndedAtMs = ToElapsedMsSinceRunStart(Stopwatch.GetTimestamp());
 
         ActiveSpanStart? activeStart = null;
         if (activeSpans.TryGetValue(key!, out var stack) && stack.TryPop(out var popped))
@@ -562,22 +554,10 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             activeStart = popped;
         }
 
-        long startedAtMs;
-        long durationMs;
-        long endedAtMs;
-        if (activeStart is not null)
-        {
-            startedAtMs = activeStart.StartedAtMs;
-            var elapsedSec = (endTicks - activeStart.StartTicks) / (double)Stopwatch.Frequency;
-            durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
-            endedAtMs = Math.Max(rawEndedAtMs, startedAtMs + durationMs);
-        }
-        else
-        {
-            startedAtMs = rawEndedAtMs;
-            durationMs = 0L;
-            endedAtMs = rawEndedAtMs;
-        }
+        // The duration comes from the rounded times: rounding it on its own could put the end after the next pass's start.
+        var startedAtMs = activeStart?.StartedAtMs ?? rawEndedAtMs;
+        var endedAtMs = Math.Max(rawEndedAtMs, startedAtMs);
+        var durationMs = endedAtMs - startedAtMs;
 
         var failed = (id is not null && failedNodes.ContainsKey(id))
             || (refId is not null && failedNodes.ContainsKey(refId))
@@ -646,22 +626,10 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         long? durationMs = null;
         if (!string.IsNullOrWhiteSpace(key))
         {
-            var nowTicks = Stopwatch.GetTimestamp();
-            var nowMs = ToElapsedMsSinceRunStart(nowTicks);
-            endedAtMs = nowMs;
-            if (activeSpans.TryGetValue(key!, out var stack) && stack.TryPeek(out var active))
-            {
-                startedAtMs = active.StartedAtMs;
-                var elapsedSec = (nowTicks - active.StartTicks) / (double)Stopwatch.Frequency;
-                durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
-                if (endedAtMs.Value < startedAtMs.Value + durationMs.Value)
-                    endedAtMs = startedAtMs.Value + durationMs.Value;
-            }
-            else
-            {
-                startedAtMs = nowMs;
-                durationMs = 0L;
-            }
+            var nowMs = ToElapsedMsSinceRunStart(Stopwatch.GetTimestamp());
+            startedAtMs = activeSpans.TryGetValue(key!, out var stack) && stack.TryPeek(out var active) ? active.StartedAtMs : nowMs;
+            endedAtMs = Math.Max(nowMs, startedAtMs.Value);
+            durationMs = endedAtMs - startedAtMs;
         }
         batcher.EnqueueNodeStatus(id, refId, name, "failed", durationMs, startedAtMs, endedAtMs);
         batcher.EnqueueLog("error", name ?? id ?? "Task", $"Task '{name ?? id ?? "Task"}' failed.");

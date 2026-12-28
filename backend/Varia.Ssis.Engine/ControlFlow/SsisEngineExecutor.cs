@@ -274,7 +274,7 @@ public sealed class SsisEngineExecutor
         return new SsisExecutionResult(
             Succeeded: status == SsisExecutionStatus.Succeeded,
             Status: status,
-            ElapsedMs: endedAtMs,
+            ElapsedMs: Math.Max(0, endedAtMs - startedAtMs),
             ErrorCount: telemetry.ErrorCount,
             WarningCount: telemetry.WarningCount,
             Message: finalMessage,

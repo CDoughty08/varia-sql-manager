@@ -162,7 +162,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
     public const int MaxMessageChars = 2_048;
 
     private readonly object _gate = new();
-    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly Stopwatch _clock;
     private readonly List<ExecutionEventEntry> _events = [];
     private readonly List<ExecutionNodeStateUpdate> _nodeStates = [];
     private readonly Dictionary<string, ExecutionNodeStateUpdate> _latestNodeStates = new(StringComparer.OrdinalIgnoreCase);
@@ -186,6 +186,8 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         IEnumerable<string>? secretsToScrub = null)
     {
         _downstream = downstream;
+        // A child package reports into its parent's collector, so its times count from the start of the whole run.
+        _clock = (downstream as SsisExecutionTelemetryCollector)?._clock ?? Stopwatch.StartNew();
         if (secretsToScrub is not null)
         {
             foreach (var s in secretsToScrub)

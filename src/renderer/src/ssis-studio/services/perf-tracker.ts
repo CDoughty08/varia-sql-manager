@@ -35,7 +35,8 @@ export interface MutableLiveSpan {
   readonly iterationIndex: number
   rowsProcessed: number | null
   hostOrigin: string | null
-  hasHostStart?: boolean
+  /** The start the host reported, before any clamping; it identifies the run among this node's runs. */
+  hostStartMs?: number
   syntheticEnd?: boolean
 }
 

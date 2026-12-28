@@ -34,6 +34,7 @@ internal static class SsisEngineControlFlowChecks
         await CheckExecuteSqlTaskAsync(check);
         await CheckFileSystemAndExecuteProcessAsync(check);
         await CheckExecutePackageAndMailFtpAsync(check);
+        await CheckChildPackageClockAsync(check);
         await CheckTierBScriptInProcessAndUnloadAsync(check);
         await CheckTelemetrySecretScrubbingAndProtectionFailClosedAsync(check);
         await CheckAdversarialRegressionsAsync(check);
@@ -523,6 +524,47 @@ internal static class SsisEngineControlFlowChecks
         });
         check(!resStop.Succeeded && Equals(resStop.FinalVariables["User::ErrorLog"], "SEQ_ERR;"),
             "Event handler OnError setting System::Propagate=FALSE stops bubbling to Package handler");
+    }
+
+    private static async Task CheckChildPackageClockAsync(Action<bool, string> check)
+    {
+        var child = new DtsxPackage
+        {
+            ObjectName = "Child",
+            DtsId = "{41000000-0000-0000-0000-000000000002}",
+            Executables = { new DtsxExecutable { ObjectName = "Step", DtsId = "{41000000-0000-0000-0000-000000000003}", CreationName = "Varia.Test.SecondCallFails" } },
+        };
+        DtsxExecutable Call(string name) => new()
+        {
+            ObjectName = name,
+            CreationName = "Microsoft.ExecutePackageTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                new XElement("ExecutePackageTask", new XElement("UseProjectReference", "True"), new XElement("PackageName", "Child.dtsx"))),
+        };
+        var parent = new DtsxPackage
+        {
+            ObjectName = "Parent",
+            DtsId = "{41000000-0000-0000-0000-000000000001}",
+            Executables = { Call("First"), Call("Second") },
+            PrecedenceConstraints = { new DtsxPrecedenceConstraint { From = "First", To = "Second", Value = 0 } },
+        };
+        var events = new List<ExecutionEventEntry>();
+        var states = new List<ExecutionNodeStateUpdate>();
+        var spans = new List<ExecutionPerfSpan>();
+        var result = await new SsisEngineExecutor().ExecutePackageAsync(parent, new SsisExecutionOptions
+        {
+            CustomTaskRunners = [new SecondCallFailsTaskRunner()],
+            TelemetrySink = new TestTelemetrySink(events, states, spans),
+            ProjectPackages = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase) { ["Child.dtsx"] = child },
+        });
+
+        var step = states.Where(s => s.Name == "Step").ToList();
+        check(!result.Succeeded && step.Select(s => s.Status).SequenceEqual(["running", "succeeded", "running", "failed"]),
+            "A child package called twice reports both runs of its task: " + string.Join(", ", step.Select(s => s.Status)));
+        check(step.Count == 4 && step[1].EndedAtMs >= 20 && step[2].StartedAtMs >= step[1].EndedAtMs && step[3].EndedAtMs >= step[2].StartedAtMs,
+            "A child package's times count from the start of the whole run, not from 0 at each call");
+        var stepSpans = spans.Where(s => s.ExecutableName == "Step").ToList();
+        check(stepSpans.Count == 2 && stepSpans[1].StartedAtMs >= stepSpans[0].EndedAtMs, "A child package's spans count from the start of the whole run");
     }
 
     private static DtsxPackage BuildEventPropagationPackage(bool stopPropagationInSequence)
@@ -1973,6 +2015,22 @@ internal static class SsisEngineControlFlowChecks
 
         public Task<SsisTaskExecutionOutcome> ExecuteAsync(SsisTaskExecutionContext context, CancellationToken cancellationToken) =>
             Task.FromResult(SsisTaskExecutionOutcome.Failure($"Controlled failure in '{context.Executable.ObjectName}'.", errorCode: 50001));
+    }
+
+    /// <summary>The first call ends once its clock has moved on, so that a clock restarted for the second call shows.</summary>
+    private sealed class SecondCallFailsTaskRunner : ISsisTaskRunner
+    {
+        private int _calls;
+
+        public bool CanHandle(DtsxExecutable executable) =>
+            string.Equals(executable.CreationName, "Varia.Test.SecondCallFails", StringComparison.OrdinalIgnoreCase);
+
+        public async Task<SsisTaskExecutionOutcome> ExecuteAsync(SsisTaskExecutionContext context, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _calls) > 1) return SsisTaskExecutionOutcome.Failure("Second call.");
+            while (context.RuntimeState.Telemetry.ElapsedMs < 20) await Task.Delay(1, cancellationToken);
+            return SsisTaskExecutionOutcome.Success();
+        }
     }
 
     private sealed class ThrowingTestTaskRunner : ISsisTaskRunner

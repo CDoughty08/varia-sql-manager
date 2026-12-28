@@ -2367,4 +2367,72 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     expect(snap.executionsByPackage['pkg-clock-l']?.nodeStatuses['{L2}']).toBe('running')
     expect(reducer.livePerfRunsByPackage.get('pkg-clock-l')?.activeByNodeKey.get('{l2}')).toHaveLength(1)
   })
+
+  describe('runs whose reported times overlap the last recorded end', () => {
+    type Update = Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>['updates'][number]
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    const run = { runId: 'run-overlap', packageId: 'pkg-overlap' }
+    const running = (startedAtMs: number): Update => ({ executableId: '{T}', name: 'Task', status: 'running', startedAtMs })
+    const ended = (status: 'succeeded' | 'failed', startedAtMs: number, endedAtMs: number): Update =>
+      ({ executableId: '{T}', name: 'Task', status, startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs })
+    const start = () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(t0)
+      const reducer = new SsisExecutionEventReducer({ isWorkspaceEverOpened: () => false, trackLocalLongRun: () => {}, releaseLocalLongRun: () => {} })
+      let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+        { type: 'started', ...run, packageName: 'Overlap.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+      ])
+      return (atMs: number, ...updates: Update[]) => {
+        vi.setSystemTime(t0 + atMs)
+        snap = reducer.reduceExecutionEventBatch(snap, [{ type: 'nodeStatus', ...run, updates }])
+        const perf = snap.perfByPackage[run.packageId]!
+        return {
+          status: snap.executionsByPackage[run.packageId]?.nodeStatuses['{T}'],
+          peak: perf.peakParallelism,
+          total: perf.nodeMetrics.find(m => m.nodeId === '{T}')!.totalDurationMs,
+          spans: perf.spans.map(s => [s.startedAtMs, s.endedAtMs, s.status])
+        }
+      }
+    }
+
+    it('shows a pass that starts a rounding step before the last end', () => {
+      const send = start()
+      expect(send(50, ended('succeeded', 11, 13), running(12))).toMatchObject({ status: 'running', peak: 1, spans: [[11, 13, 'succeeded'], [13, 50, 'running']] })
+      expect(send(9_000, ended('succeeded', 12, 9_000))).toMatchObject({ status: 'succeeded', peak: 1, spans: [[11, 13, 'succeeded'], [13, 9_000, 'succeeded']] })
+    })
+
+    it('settles and counts a pass that also ends by the last end', () => {
+      const open = start()
+      open(50, ended('succeeded', 11, 13), running(12))
+      expect(open(60, ended('failed', 12, 13))).toMatchObject({ status: 'failed', spans: [[11, 13, 'succeeded'], [13, 13, 'failed']] })
+      const coalesced = start()
+      expect(coalesced(50, ended('succeeded', 11, 13), ended('failed', 12, 13))).toMatchObject({ status: 'failed', spans: [[11, 13, 'succeeded'], [13, 13, 'failed']] })
+    })
+
+    it('keeps the status of every run when a host counts from 0 again', () => {
+      const send = start()
+      expect(send(1_100, running(5), ended('succeeded', 5, 1_000), running(6)).status).toBe('running')
+      expect(send(1_800, ended('failed', 6, 700)).status).toBe('failed')
+      const third = send(1_900, running(7))
+      expect(third).toMatchObject({ status: 'running', peak: 1 })
+      expect(third.spans).toHaveLength(3)
+      expect(third.total).toBeLessThanOrEqual(1_900)
+    })
+
+    it('keeps the failure and the count of overlapping event handler runs', () => {
+      const send = start()
+      send(20, running(10), running(12), running(14))
+      expect(send(50, ended('succeeded', 10, 50), ended('failed', 12, 49)).status).toBe('failed')
+      expect(send(80, ended('succeeded', 14, 80))).toEqual({
+        status: 'succeeded', peak: 1, total: 70, spans: [[10, 12, 'succeeded'], [12, 14, 'failed'], [14, 80, 'succeeded']]
+      })
+    })
+
+    it('marks an earlier run failed without ending the run that is open', () => {
+      const send = start()
+      expect(send(60, running(10), running(40), ended('failed', 10, 30))).toMatchObject({
+        status: 'running', spans: [[10, 40, 'failed'], [40, 60, 'running']]
+      })
+    })
+  })
 })

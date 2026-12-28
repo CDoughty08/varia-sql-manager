@@ -44,13 +44,13 @@ function recordHostClosedEnd(tracker: LivePerfRunTracker, nodeKey: string, endMs
 
 function recordSyntheticClosedSpan(tracker: LivePerfRunTracker, nodeKey: string, span: MutableLiveSpan): void {
   if (!span.syntheticEnd || span.endedAtMs === null) return
-  if (!span.hasHostStart) {
+  if (span.hostStartMs === undefined) {
     const prev = tracker.maxRendererClosedEndByNodeKey.get(nodeKey)
     if (prev === undefined || span.endedAtMs > prev) tracker.maxRendererClosedEndByNodeKey.set(nodeKey, span.endedAtMs)
   }
   if (span.endedAtMs <= span.startedAtMs) return
   const existing = tracker.lastSyntheticSpanByNodeKey.get(nodeKey)
-  if (existing?.syntheticEnd && existing.hasHostStart && !span.hasHostStart) return
+  if (existing?.syntheticEnd && existing.hostStartMs !== undefined && span.hostStartMs === undefined) return
   tracker.lastSyntheticSpanByNodeKey.set(nodeKey, span)
 }
 
@@ -68,6 +68,15 @@ function trimSyntheticClosedSpan(
     tracker.lastSyntheticSpanByNodeKey.delete(nodeKey)
     recordHostClosedEnd(tracker, nodeKey, nextHostStartMs)
   }
+}
+
+/** The closed span of the run that the host said started at `hostStartMs`. */
+function findClosedRun(tracker: LivePerfRunTracker, nodeKey: string, hostStartMs: number): MutableLiveSpan | undefined {
+  for (let i = tracker.spans.length - 1; i >= 0; i--) {
+    const span = tracker.spans[i]!
+    if (span.nodeId.toLowerCase() === nodeKey && span.hostStartMs === hostStartMs && span.endedAtMs !== null) return span
+  }
+  return undefined
 }
 
 function writeNodeStatusKeys(
@@ -120,25 +129,24 @@ export function reduceNodeStatusUpdates(
       const top = stack && stack.length > 0 ? stack[stack.length - 1] : undefined
       const hasHostStart = u.startedAtMs !== undefined
       const rendererFloor = maxDefined(lastHostClosedEnd, maxDefined(tracker.maxRendererClosedEndByNodeKey.get(nodeKey), lastClosed?.endedAtMs ?? undefined))
-      const startedAtMs = hasHostStart
-        ? Math.max(0, Math.round(u.startedAtMs!))
-        : Math.max(rendererFloor ?? 0, nowRelMs)
+      const hostStartMs = hasHostStart ? Math.max(0, Math.round(u.startedAtMs!)) : undefined
+      let startedAtMs = hostStartMs ?? Math.max(rendererFloor ?? 0, nowRelMs)
       if (top) {
-        if (hasHostStart && !top.hasHostStart && startedAtMs <= top.startedAtMs) {
-          if (lastHostClosedEnd !== undefined && startedAtMs < lastHostClosedEnd) continue
+        if (hasHostStart && top.hostStartMs === undefined && startedAtMs <= top.startedAtMs) {
           trimSyntheticClosedSpan(tracker, nodeKey, startedAtMs)
           const hostFloor = tracker.lastHostClosedEndByNodeKey.get(nodeKey)
           top.startedAtMs = hostFloor !== undefined ? Math.max(hostFloor, startedAtMs) : startedAtMs
-          top.hasHostStart = true
+          top.hostStartMs = hostStartMs
           writeNodeStatusKeys(updated, u)
           continue
         }
-        if (startedAtMs <= top.startedAtMs) {
+        if (startedAtMs <= (hasHostStart ? top.hostStartMs ?? top.startedAtMs : top.startedAtMs)) {
           writeNodeStatusKeys(updated, u)
           continue
         }
-        // One executable cannot run twice at once inside its package; if status coalescing hid a completion,
-        // close the prior open span at the new start before opening the next.
+        // An executable of the control flow never runs twice at once, so a new start means that status coalescing hid
+        // the completion: close the open span there. Tasks of an event handler can overlap when parallel tasks raise the
+        // same event; they are drawn one after the other, and their late completions are settled below.
         const closed = closeOpenSpans(stack, startedAtMs, !hasHostStart)
         if (closed) {
           tracker.lastClosedSpanByNodeKey.set(nodeKey, closed)
@@ -146,9 +154,11 @@ export function reduceNodeStatusUpdates(
           else recordSyntheticClosedSpan(tracker, nodeKey, closed)
         }
       } else if (hasHostStart) {
-        if (lastHostClosedEnd !== undefined && startedAtMs < lastHostClosedEnd) continue
         trimSyntheticClosedSpan(tracker, nodeKey, startedAtMs)
       }
+      // A run can report a start before the last recorded end (rounding, or an overlapping event handler). It is still a
+      // run, so it is shown from that end on instead of being dropped.
+      if (hasHostStart) startedAtMs = Math.max(startedAtMs, tracker.lastHostClosedEndByNodeKey.get(nodeKey) ?? 0)
       writeNodeStatusKeys(updated, u)
       const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
       tracker.iterCountByNodeKey.set(nodeKey, iter)
@@ -167,7 +177,7 @@ export function reduceNodeStatusUpdates(
         iterationIndex: iter,
         rowsProcessed: null,
         hostOrigin: u.hostOrigin ?? null,
-        hasHostStart
+        ...(hostStartMs !== undefined ? { hostStartMs } : {})
       }
       if (!stack) { stack = []; tracker.activeByNodeKey.set(nodeKey, stack) }
       stack.push(span)
@@ -184,8 +194,9 @@ export function reduceNodeStatusUpdates(
       if (top) {
         if (
           effectiveEnd !== undefined
+          && (rawStart === undefined || rawStart !== top.hostStartMs)
           && (
-            (top.hasHostStart === true
+            (top.hostStartMs !== undefined
               && effectiveEnd < top.startedAtMs
               && (rawStart === undefined || rawStart < top.startedAtMs))
             || (lastHostClosedEnd !== undefined
@@ -195,6 +206,9 @@ export function reduceNodeStatusUpdates(
                 : Math.max(0, effectiveEnd - (rawDurInput ?? 0)) < lastHostClosedEnd))
           )
         ) {
+          // An earlier run's completion: the run that is open stays open, and a failure still shows on its own span.
+          const earlier = u.status === 'failed' && rawStart !== undefined ? findClosedRun(tracker, nodeKey, rawStart) : undefined
+          if (earlier) earlier.status = 'failed'
           continue
         }
         writeNodeStatusKeys(updated, u)
@@ -204,15 +218,15 @@ export function reduceNodeStatusUpdates(
           trimSyntheticClosedSpan(tracker, nodeKey, rawStart)
           const hostFloor = tracker.lastHostClosedEndByNodeKey.get(nodeKey)
           popped.startedAtMs = hostFloor !== undefined ? Math.max(hostFloor, rawStart) : rawStart
-          popped.hasHostStart = true
-        } else if (rawEnd !== undefined && !popped.hasHostStart) {
+          popped.hostStartMs = Math.max(popped.hostStartMs ?? 0, rawStart)
+        } else if (rawEnd !== undefined && popped.hostStartMs === undefined) {
           const derivedStart = Math.max(0, rawEnd - (rawDurInput ?? 0))
           trimSyntheticClosedSpan(tracker, nodeKey, derivedStart)
           const hostFloor = tracker.lastHostClosedEndByNodeKey.get(nodeKey)
           popped.startedAtMs = hostFloor !== undefined ? Math.max(hostFloor, derivedStart) : derivedStart
-          popped.hasHostStart = true
+          popped.hostStartMs = derivedStart
         }
-        const endIsHost = rawEnd !== undefined || (rawDurInput !== undefined && popped.hasHostStart === true)
+        const endIsHost = rawEnd !== undefined || (rawDurInput !== undefined && popped.hostStartMs !== undefined)
         const end = effectiveEnd !== undefined
           ? Math.max(popped.startedAtMs, effectiveEnd)
           : rawDurInput !== undefined
@@ -228,16 +242,16 @@ export function reduceNodeStatusUpdates(
         if (endIsHost) recordHostClosedEnd(tracker, nodeKey, end)
         else recordSyntheticClosedSpan(tracker, nodeKey, popped)
       } else {
-        // Deduplicate repeated terminal notifications for the same invocation (e.g. OnTaskFailed + OnPostExecute).
+        // A second completion of the last closed run (e.g. OnTaskFailed + OnPostExecute) updates its span.
         if (
           lastClosed
           && !lastClosed.syntheticEnd
           && rawStart !== undefined
-          && rawStart === lastClosed.startedAtMs
+          && rawStart === lastClosed.hostStartMs
           && (rawEnd !== undefined || rawDurInput !== undefined)
         ) {
           writeNodeStatusKeys(updated, u)
-          lastClosed.status = u.status
+          if (lastClosed.status !== 'failed') lastClosed.status = u.status
           const prevEnd = lastClosed.endedAtMs ?? lastClosed.startedAtMs
           const end = rawEnd !== undefined
             ? Math.max(prevEnd, rawEnd)
@@ -250,16 +264,15 @@ export function reduceNodeStatusUpdates(
           recordHostClosedEnd(tracker, nodeKey, end)
           continue
         }
-        // Ignore stale out-of-order terminal updates that ended inside or before the last host-closed span.
-        if (
-          lastHostClosedEnd !== undefined
-          && effectiveEnd !== undefined
-          && effectiveEnd <= lastHostClosedEnd
-          && (rawStart === undefined || rawStart < lastHostClosedEnd)
-        ) {
-          continue
-        }
         writeNodeStatusKeys(updated, u)
+        // The completion of a run whose span a later start already closed: it is counted, only its outcome is new.
+        if (effectiveEnd !== undefined && rawStart !== undefined && lastHostClosedEnd !== undefined && rawStart < lastHostClosedEnd) {
+          const earlier = findClosedRun(tracker, nodeKey, rawStart)
+          if (earlier) {
+            if (earlier.status !== 'failed') earlier.status = u.status
+            continue
+          }
+        }
         const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
         tracker.iterCountByNodeKey.set(nodeKey, iter)
         const rawDur = rawDurInput !== undefined
@@ -303,7 +316,7 @@ export function reduceNodeStatusUpdates(
           iterationIndex: iter,
           rowsProcessed: null,
           hostOrigin: u.hostOrigin ?? null,
-          hasHostStart: usedHostStart,
+          ...(usedHostStart ? { hostStartMs: rawStart } : {}),
           syntheticEnd: !endIsHost
         }
         tracker.lastClosedSpanByNodeKey.set(nodeKey, span)
