@@ -56,7 +56,7 @@ export function themeMenuItems(theme: Pick<ThemeState, 'preference' | 'themes'>)
 
 export interface MenuServiceOptions {
   readonly platform: Platform
-  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'execute' | 'onWillExecute' | 'reportError'> & Partial<Pick<CommandService, 'titleFor'>>
+  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'execute' | 'onWillExecute' | 'reportError'> & Partial<Pick<CommandService, 'titleFor' | 'unavailableReason' | 'reportWarning'>>
   /** Static and state keys, for menu conditions and enablement. */
   readonly context: { getState(workspace?: WorkspaceId): ContextKeys }
   /** Main window's workspace, so the menubar never flips when an opposite-workspace popout has focus. */
@@ -191,7 +191,7 @@ export class MenuService implements Disposable {
       closed: reason => this.closed(reason)
     })
     this.access = new MenubarAccess(options.platform)
-    if (options.style === 'native' && options.api) this.native = new NativeMenuPresenter({ api: options.api, commands: options.commands, ...(options.timers ? { timers: options.timers } : {}) })
+    if (options.style === 'native' && options.api) this.native = new NativeMenuPresenter({ api: options.api, commands: { execute: async (id, args, source) => !this.refused(id, args) && options.commands.execute(id, args, source) }, ...(options.timers ? { timers: options.timers } : {}) })
     const unsubscribe = this.controller.subscribe(() => this.ownershipChanged())
     this.subscriptions = [
       { dispose: unsubscribe },
@@ -547,8 +547,16 @@ export class MenuService implements Disposable {
   private activate(item: ResolvedCommandItem, source: 'menubar' | 'context' | null): void {
     this.options.focus.restore(this.restoreTarget)
     if (source === 'menubar') this.options.onMenubarCommand?.(item.id)
-    if (this.options.commands.isEnabled(item.id, item.args)) void this.options.commands.execute(item.id, item.args, 'menu')
-    else this.options.commands.reportError(unavailableMessage(item.title))
+    const { commands } = this.options
+    if (commands.isEnabled(item.id, item.args)) void commands.execute(item.id, item.args, 'menu')
+    else if (!this.refused(item.id, item.args)) commands.reportError(unavailableMessage(item.title))
+  }
+  /** Whether a chosen item does not apply and its command says why: what the menu is for was still being read as it showed. */
+  private refused(id: CommandId, args: CommandArgs | undefined): boolean {
+    const { commands } = this.options, reason = commands.isEnabled(id, args) ? undefined : commands.unavailableReason?.(id, args)
+    if (!reason || !commands.reportWarning) return false
+    commands.reportWarning(reason)
+    return true
   }
   private closed(reason: CloseReason): void {
     this.tabbedIn = false

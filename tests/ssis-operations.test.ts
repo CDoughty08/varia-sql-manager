@@ -504,7 +504,7 @@ describe('Integration Services Operations documents', () => {
     expect([open(), context.getState().ssisOperationStoppable]).toEqual([true, true])
     revision('106')
     service.chooseHighlighted(id)
-    // The Failed tile: a sample still on its way may take the row first, and then its neighbour stays as it is.
+    // The Failed tile: a read already under way ends first with the old filters' rows, which settle nothing.
     service.setFilters(id, { ...service.get(id)!.filters, statuses: [4] })
     revision('106', false)
     expect([grid.cleared, open()]).toEqual([0, true])
@@ -518,6 +518,26 @@ describe('Integration Services Operations documents', () => {
     expect(copies.map(command => [commands.isEnabled(command, target), commands.unavailableReason(command, target)])).toEqual(copies.map(() => [false, operationsText.copyNothing]))
     grid.snapshot('103')
     expect(copies.map(command => commands.isEnabled(command, target))).toEqual([true, true])
+  })
+  it('grays Stop Operation and Open in an open row menu once the row turns out to be one they do not fit', async () => {
+    const { operations: service, handle, commands, menus } = operations()
+    const id = service.open('c1', 'operations')
+    handle().set({ status: 'live' })
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    const target = { kind: 'ssisOperations', tabId: id } as const, args = { target, tabId: id }
+    const states = () => (['ssis.stopOperation', 'ssis.openExecution'] as const).map(command => menus.resolve('ssis.operation.context', target).flatMap(item => item.kind === 'command' && item.id === command ? [item.enabled] : []))
+    expect(service.readMenuTarget(target)).toBeUndefined()
+    // A finished validation, whose cells take a moment: everything is offered until they are there.
+    let arrive!: () => void
+    grid.select('103', ['103', 'Validate package', 'Failed', 'F', 'P', 'Load.dtsx', ''], new Promise<void>(resolve => { arrive = resolve }))
+    const read = service.readMenuTarget(target)
+    expect([states(), commands.unavailableReason('ssis.stopOperation', args)]).toEqual([[[true], [true]], undefined])
+    arrive()
+    expect(await read).toBe(target)
+    expect(states()).toEqual([[false], [false]])
+    expect(commands.unavailableReason('ssis.stopOperation', args)).toBe(operationsText.notStoppable(103))
+    expect(service.readMenuTarget(target)).toBeUndefined()
   })
   it('keeps a choice through a refresh of the list while its row is still the active one, and never moves it to another', async () => {
     const { operations: service, panes } = operations()

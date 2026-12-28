@@ -282,7 +282,7 @@ describe('live event schemas', () => {
       { ended: 'sourceEnded', kept: Array.from({ length: 65 }, (_, index) => index + 1), ticks: 0, elapsedMs: 0 }
     ]) expect(ok(liveEndSchema, value), JSON.stringify(value).slice(0, 60)).toBe(false)
     expect(ok(liveUpdateResultSchema, { applied: true, probes: [{ probe: 'debug.synthetic.table', intervalMs: 1000, effectiveIntervalMs: 2000, paused: false }] })).toBe(true)
-    expect([true, false].map(rereads => ok(liveUpdateResultSchema, { applied: true, probes: [{ probe: 'debug.synthetic.table', intervalMs: 1000, effectiveIntervalMs: 2000, paused: true, rereads }] }))).toEqual([true, false])
+    expect([1, 0].map(rereads => ok(liveUpdateResultSchema, { applied: true, probes: [{ probe: 'debug.synthetic.table', intervalMs: 1000, effectiveIntervalMs: 2000, paused: true, rereads }] }))).toEqual([true, false])
     expect(ok(liveUpdateResultSchema, { applied: false, probes: [] })).toBe(false)
   })
 })

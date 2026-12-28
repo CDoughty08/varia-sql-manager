@@ -78,6 +78,9 @@ internal sealed class LiveProbeState(LiveProbeJson spec, int intervalMs)
     public long? AskedAt { get; set; }
     /// <summary>A manual refresh (live.update with Refresh = true) requested a fresh read of this probe.</summary>
     public bool RefreshRequested { get; set; }
+    /// <summary>The updates that only a new read of the probe answers, counted, and the newest of them its rows answer.</summary>
+    public int Rereads { get; set; }
+    public int Answers { get; set; }
     public long LastSampleAt { get; set; } = -1;
     /// <summary>The next sample follows a pause: rates restart (gap resumed).</summary>
     public bool Resumed { get; set; }
@@ -98,9 +101,9 @@ internal sealed class LiveProbeState(LiveProbeJson spec, int intervalMs)
 
 /// <summary>A due probe as the sampler sees it: its gap marker, the slots it missed, the time since its last sample, the
 /// settings an update may change (as they were when it came due: sort, track lists, view and filter), its statement budget,
-/// and the interval in force.</summary>
+/// the interval in force, and the updates counted in Rereads that came before it.</summary>
 internal sealed record LiveDue(LiveProbeState Probe, string? Gap, int? Skipped, long? ElapsedMs, LiveSortArgs[]? Sort, IReadOnlyDictionary<int, LiveTrackArgs> Tracks,
-    int BudgetMs = 0, int EffectiveIntervalMs = 0, long TakenAt = 0, string? View = null, LiveFilterArgs? Filter = null, bool Refresh = false);
+    int BudgetMs = 0, int EffectiveIntervalMs = 0, long TakenAt = 0, string? View = null, LiveFilterArgs? Filter = null, bool Refresh = false, int Rereads = 0);
 /// <summary>One tick's samples and errors; Spid when the source opened a new session for it, Cursors where its append
 /// tables settled (the resume token follows them), and Unrecomputed for probes whose in-memory Recompute found no cache
 /// (e.g. after Reset) so the scheduler falls back to a SQL reread.</summary>
@@ -410,7 +413,7 @@ internal sealed class LiveSubscription : IDisposable
             // The settings an update may change, as they are now: the sampler reads them outside the lock.
             // A first sample has no slots before it to miss, however long the opened frame waited for its acknowledgement.
             due.Add(new LiveDue(probe, gap, missed > 0 && probe.LastSampleAt >= 0 ? missed : null, probe.LastSampleAt < 0 ? null : now - probe.LastSampleAt, probe.Sort,
-                new Dictionary<int, LiveTrackArgs>(probe.Tracks), probe.BudgetMs, probe.EffectiveIntervalMs, now, probe.View, probe.Filter, refresh));
+                new Dictionary<int, LiveTrackArgs>(probe.Tracks), probe.BudgetMs, probe.EffectiveIntervalMs, now, probe.View, probe.Filter, refresh, probe.Rereads));
             probe.DueAt += (long)(missed + 1) * period;
             probe.LastSampleAt = now;
             probe.AskedAt = null;
@@ -485,7 +488,7 @@ internal sealed class LiveSubscription : IDisposable
         {
             var samples = new List<LiveSample>();
             foreach (var sample in batch.Samples)
-                if (Probes.Find(probe => probe.Spec.Id == sample.Probe) is { } probe) samples.Add(sample with { EffectiveIntervalMs = InForce(probe), Resorted = true });
+                if (Probes.Find(probe => probe.Spec.Id == sample.Probe) is { } probe) samples.Add(sample with { EffectiveIntervalMs = InForce(probe), Resorted = true, Answers = Answered(probe) });
             var errors = new List<LiveProbeError>();
             foreach (var error in batch.Errors)
                 if (Probes.Find(probe => probe.Spec.Id == error.Probe) is { } probe)
@@ -493,6 +496,8 @@ internal sealed class LiveSubscription : IDisposable
             return new(samples, errors);
         }
     }
+
+    private static int? Answered(LiveProbeState probe) => probe.Answers > 0 ? probe.Answers : null;
 
     /// <summary>Schedules each due probe by what its sample did, and returns the batch as the tick sends it: every sample
     /// with the interval now in force, every error with when the probe tries again. A sample clears the failures, feeds the
@@ -534,7 +539,10 @@ internal sealed class LiveSubscription : IDisposable
                     // says whether it has rates: a source also starts again from a baseline after a failed first attempt or a lost
                     // connection, which the schedule cannot see. A baseline has no earlier slots to have skipped.
                     if (sample.Gap is "baseline" or "resumed" && Sampler.HasRates) probe.DueAt = Math.Min(probe.DueAt, item.TakenAt + Math.Min(PeriodOf(probe), QuickMs));
-                    samples.Add(sample with { EffectiveIntervalMs = Reported(probe, item, shared), Skipped = sample.Gap == "baseline" ? null : sample.Skipped });
+                    // An update that came while this sample was read is answered by a later one, unless the rows read answer it too.
+                    var answers = Math.Max(probe.Answers, item.Rereads);
+                    if (sample.Tables is not null || sample.Append is not null) probe.Answers = answers;
+                    samples.Add(sample with { EffectiveIntervalMs = Reported(probe, item, shared), Skipped = sample.Gap == "baseline" ? null : sample.Skipped, Answers = answers > 0 ? answers : null });
                 }
                 if (error is null) continue;
                 int retry;
@@ -759,6 +767,17 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
             if (subscription.Ending) throw new RequestException("CANCELLED", "This live view is ending.");
             var now = Now;
             var rereads = new HashSet<string>(StringComparer.Ordinal);
+            void Reread(LiveProbeState probe)
+            {
+                if (rereads.Add(probe.Spec.Id)) probe.Rereads++;
+                subscription.Reread(probe, now);
+            }
+            // The rows held, or being read, answer the update, and with it every one before.
+            void Recompute(LiveProbeState probe)
+            {
+                probe.Recompute = true;
+                if (!rereads.Contains(probe.Spec.Id)) probe.Answers = probe.Rereads;
+            }
             foreach (var (patch, state) in states)
             {
                 if (patch.IntervalMs is { } interval) subscription.SetInterval(state, Clamp(state.Spec, interval));
@@ -785,8 +804,8 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 }
                 if (viewOrFilterChanged)
                 {
-                    if (subscription.Sampler.CanRecomputeProbe(state.Spec.Id)) state.Recompute = true;
-                    else { rereads.Add(state.Spec.Id); subscription.Reread(state, now); }
+                    if (subscription.Sampler.CanRecomputeProbe(state.Spec.Id)) Recompute(state);
+                    else Reread(state);
                 }
             }
             foreach (var track in args.Track ?? []) subscription.Probes.Find(probe => probe.Spec.Id == track.Probe)!.Tracks[track.Table] = track;
@@ -797,14 +816,14 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 // read again as a view or filter change does, so their rows match without waiting out an interval.
                 foreach (var probe in subscription.Probes)
                 {
-                    if (plan.Recomputes.Contains(probe.Spec.Id)) probe.Recompute = true;
-                    else if (plan.Rereads?.Contains(probe.Spec.Id) ?? true) { probe.Recompute = false; rereads.Add(probe.Spec.Id); subscription.Reread(probe, now); }
+                    if (plan.Recomputes.Contains(probe.Spec.Id)) Recompute(probe);
+                    else if (plan.Rereads?.Contains(probe.Spec.Id) ?? true) { probe.Recompute = false; Reread(probe); }
                 }
             }
             if (args.Paused is { } all) subscription.SetPaused(all, now);
             if (args.Refresh is true) subscription.Refresh(now);
             subscription.Signal();
-            return new LiveUpdateResult(true, [.. subscription.Probes.Select(probe => new LiveProbeApplied(probe.Spec.Id, probe.IntervalMs, LiveSubscription.InForce(probe), subscription.Paused || probe.Paused, rereads.Contains(probe.Spec.Id) ? true : null))]);
+            return new LiveUpdateResult(true, [.. subscription.Probes.Select(probe => new LiveProbeApplied(probe.Spec.Id, probe.IntervalMs, LiveSubscription.InForce(probe), subscription.Paused || probe.Paused, rereads.Contains(probe.Spec.Id) ? probe.Rereads : null))]);
         }
     }
 

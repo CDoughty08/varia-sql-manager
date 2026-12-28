@@ -1579,6 +1579,18 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
   /** What a menu opened on a row of the list does first (MenuService's `opens`): its commands act on the row that is highlighted. */
   readonly menuOpens = (target: MenuTarget): void => { if (target.kind === 'ssisOperations') this.chooseHighlighted(target.tabId) }
+  /** The target of a menu opened on a row whose operation is still being read, once it is: every item is offered until then, and
+   *  the open menu then greys those that do not fit it. Undefined where nothing is left to read. */
+  readMenuTarget(target: MenuTarget): Promise<MenuTarget> | undefined {
+    if (target.kind !== 'ssisOperations' || !this.grids.has(target.tabId)) return undefined
+    const id = target.tabId, reading = () => !!this.get(id)?.selected?.pending || this.choiceUnread(id)
+    return reading() ? this.choiceRead(id, reading).then(() => target) : undefined
+  }
+  /** Why Stop Operation does not apply to the operation chosen in the list, once it is read; undefined where that is not why. */
+  stopRefused(id: string): string | undefined {
+    const state = this.get(id), selected = state?.selected
+    return selected && !selected.pending && this.live(id) && this.actionPlace(id)?.kind === 'list' && !operationStoppable(selected.type, selected.status) ? operationsText.notStoppable(selected.id) : undefined
+  }
   /** Enter, or a menu opened on the highlighted row, chooses it: a refresh may have moved the highlight there by itself. */
   chooseHighlighted(id: string): void {
     const { table, activeKey } = this.grids.get(id)?.grid.getSnapshot() ?? {}
@@ -1655,13 +1667,13 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (!guard || this.get(id)?.selected || table?.mode !== 'snapshot' || row === undefined || table.departed?.includes(row)) return false
     return key === undefined ? !!guard.table : key === guard.key
   }
-  /** Waits for that row's operation: whether the same choice, and no later one, has it. */
-  private choiceRead(id: string): Promise<boolean> {
+  /** Waits for that row's operation, or for what `reading` says is still read of it: whether the same choice, and no later one, has it. */
+  private choiceRead(id: string, reading = () => this.choiceUnread(id)): Promise<boolean> {
     const entry = this.grids.get(id)!, serial = this.choices.get(id)
     return new Promise(resolve => {
       const check = () => {
         const same = this.grids.get(id) === entry && this.choices.get(id) === serial
-        if (same && this.choiceUnread(id)) return
+        if (same && reading()) return
         finish(same && !!this.get(id)?.selected)
       }
       const finish = (read: boolean) => { clearTimeout(timer); stopState(); stopGrid(); resolve(read) }

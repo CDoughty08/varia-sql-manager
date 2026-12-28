@@ -298,7 +298,10 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
       run: args => ssisProperties.refresh(args?.tabId ?? documents.getSnapshot().activeId)
     }),
     ...operationsPresets.map(preset => commands.register(operationsPresetSpecs[preset].command, open(preset))),
-    commands.register('ssis.stopOperation', on(id => operations.requestStop(id), id => operations.stoppable(id))),
+    commands.register('ssis.stopOperation', {
+      ...on(id => operations.requestStop(id), id => operations.stoppable(id)),
+      unavailable: args => { const id = documentOf(args); return id ? operations.stopRefused(id) : undefined }
+    }),
     commands.register('ssis.refreshOperations', {
       ...on(id => operations.refreshPlace(id), id => operations.placeRefreshable(id)),
       unavailable: args => { const id = documentOf(args); return id && operations.actionPlace(id)?.kind === 'list' && operations.paused(id) ? operationsText.resumeFirst : undefined }

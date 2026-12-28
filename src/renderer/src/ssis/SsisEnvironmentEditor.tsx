@@ -20,7 +20,7 @@ import {
   type SsisParameter,
   type SsisProjectModel
 } from '../../../shared/ssis/schema.ts'
-import { ssisValueProblem, ssisValueRule } from '../../../shared/ssis/values.ts'
+import { ssisValueNote, ssisValueProblem, ssisValueRule } from '../../../shared/ssis/values.ts'
 import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { GrownGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
@@ -47,13 +47,16 @@ const valueAria = (id: string, dataType: string, value: string) => {
   const error = typedProblem(dataType, value)
   return fieldAria(id, error ? { error } : { note: ssisValueRule(dataType) })
 }
+const longestValueNote = ssisEnvironmentVariableDataTypes.map(type => ssisValueNote(type) ?? '').reduce((longest, note) => note.length > longest.length ? note : longest)
 /** Under a typed value's field, what it must be: a note that turns into the error, so typing moves nothing. `listed`: the field is
- *  a list of its values. `reserve` keeps the line for a type that needs none, where the type can still be changed. */
+ *  a list of its values. `reserve` keeps the longest note's room, where the type can still be changed: another type moves nothing either. */
 function ValueRule({ id, dataType, value, listed, reserve }: { readonly id: string; readonly dataType: string; readonly value: string; readonly listed: boolean; readonly reserve?: boolean }) {
-  const rule = listed ? undefined : ssisValueRule(dataType)
-  if (!rule) return reserve ? <p className="property-field-note property-field-reserve" data-reserve={'\u00a0'} aria-hidden="true" /> : null
-  const wrong = !!typedProblem(dataType, value)
-  return <p className={wrong ? 'property-field-error' : 'property-field-note'} id={`${id}-${wrong ? 'error' : 'note'}`}><Icon name={wrong ? 'error' : 'info'} />{rule}</p>
+  const rule = listed ? undefined : ssisValueRule(dataType), note = ssisValueNote(dataType), wrong = !!typedProblem(dataType, value)
+  const line = rule && <p className={wrong ? 'property-field-error' : 'property-field-note'} id={`${id}-${wrong ? 'error' : 'note'}`} title={note === rule ? undefined : rule}>
+    <Icon name={wrong ? 'error' : 'info'} />{note === rule ? rule : <><span aria-hidden="true">{note}</span><span className="visually-hidden">{rule}</span></>}
+  </p>
+  if (!reserve) return line || null
+  return <div className="ssis-value-rule">{line}<p className="property-field-note property-field-reserve" data-reserve={longestValueNote} aria-hidden="true" /></div>
 }
 
 /** Per-step status list rendered after multi-step SSISDB writes (no outer transaction). */

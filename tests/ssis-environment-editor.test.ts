@@ -710,6 +710,12 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     expect(fixture.api.executeSsis).not.toHaveBeenCalled()
     act(() => { setInputValue(field('-var-value'), ' 42 ') })
     expect(read('-var-value')).toEqual([whole, null, false])
+    // Every type keeps the room of the longest note, which a narrow form wraps. Int64's limits are in the tooltip and for a screen reader.
+    const line = () => field('-var-value').parentElement!.querySelector('p')!, room = () => container.querySelector<HTMLElement>('.ssis-value-rule > .property-field-reserve')!.dataset.reserve
+    expect(room()).toBe(whole)
+    act(() => { type.value = 'Int64'; type.dispatchEvent(new Event('change', { bubbles: true })) })
+    const limits = 'Enter a whole number from -9,223,372,036,854,775,808 to 9,223,372,036,854,775,807.'
+    expect([line().title, line().querySelector('.visually-hidden')?.textContent, line().querySelector('[aria-hidden="true"]:not(.codicon)')?.textContent, room()]).toEqual([limits, limits, 'Enter a whole number that fits Int64.', whole])
 
     act(() => button(container, 'Cancel').click())
     choose('Limit')

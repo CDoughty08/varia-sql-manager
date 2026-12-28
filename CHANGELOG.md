@@ -65,6 +65,7 @@
 - **Filters of a paused Operations list that did nothing:** The list kept its old rows, or said that no operations match, without saying why. The header now says that the filters apply when you resume, and Refresh is gray while the list is paused.
 - **SSIS values of the wrong type were noticed only by the server:** Text such as "abc" for a whole number, or "next week" for a date, is now marked as you type in Execute Package, with a note of what the value must be, and Execute stays off until you correct it. Adding a variable to an environment, changing its value, binding a parameter and entering a sensitive value while cloning an environment work the same way.
 - **Find and Export pushed the rows of a Data Viewer down:** With both open, half of the visible rows were gone. The Find box now floats over the end of the column headers, and Export asks for the format in a small window above its button. A notification says how the export ended, and also when Pause, Resume, Next Buffer or Detach fails.
+- **Stop Operation offered for an operation that had ended:** The menu of a finished operation in Operations showed Stop Operation as available when the operation was not selected yet, and choosing it said that something had changed. Stop Operation and Open now turn gray in the open menu when they do not fit the operation.
 
 ## [0.13.2] - 2026-12-26
 

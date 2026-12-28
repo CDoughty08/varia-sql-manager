@@ -21,6 +21,9 @@ export function ssisValueRule(dataType: string): string | undefined {
   }
 }
 
+/** The rule in one line of a form: a signed 64-bit type's limits are wider than the field, and its tooltip has them. */
+export const ssisValueNote = (dataType: string): string | undefined => dataType === 'Int64' ? 'Enter a whole number that fits Int64.' : ssisValueRule(dataType)
+
 /** The rule for a `value` it refuses, in the few words a table cell has room for: what this text lacks, not the whole rule. */
 export function ssisValueHint(dataType: string, value: string): string | undefined {
   const text = value.trim(), range = Object.hasOwn(wholeRanges, dataType) ? wholeRanges[dataType] : undefined

@@ -566,8 +566,10 @@ class Handle implements LiveHandle {
   private argsInFlightSeq = 0
   private readonly probeArgsApplied = new Map<LiveProbeId, number>()
   private readonly probeArgsSampled = new Map<LiveProbeId, number>()
-  /** The newest args the backend took that only a read of the probe answers. */
-  private readonly probeArgsUnread = new Map<LiveProbeId, number>()
+  /** The newest args the backend took that only a read of the probe answers (`rereads`: what the samples that do so reach). */
+  private readonly probeArgsUnread = new Map<LiveProbeId, { readonly seq: number; readonly rereads: number }>()
+  /** The `answers` of the rows each probe shows; absent until its subscription's first. */
+  private readonly probeAnswers = new Map<LiveProbeId, number>()
   private refreshOnArgs = false
   private refreshArgsSeq = 0
   private readonly whileHidden: 'statusOnly' | undefined
@@ -824,11 +826,11 @@ class Handle implements LiveHandle {
       if (series > 0 && !this.rings.has(probe.probe)) { this.rings.set(probe.probe, new MetricRing(2, series)); rings = true }
     }
     if (this.status === 'connecting') this.status = this.runningStatus(record)
-    if (this.filtersMatch(record.sent)) {
-      this.argsAckSeq = Math.max(this.argsAckSeq, this.argsSeq)
-      // A new subscription holds no rows to answer them from.
-      for (const probe of this.settings.keys()) this.probeArgsUnread.set(probe, this.argsAckSeq)
-    }
+    const taken = this.filtersMatch(record.sent)
+    if (taken) this.argsAckSeq = Math.max(this.argsAckSeq, this.argsSeq)
+    // A new subscription holds no rows to answer them from, and counts anew.
+    this.probeAnswers.clear()
+    for (const probe of this.settings.keys()) this.probeArgsUnread.set(probe, { seq: taken ? this.argsAckSeq : this.probeArgsUnread.get(probe)?.seq ?? 0, rereads: 0 })
     if (rings) this.service.rebalance()
     record.becameReady(true)
   }
@@ -872,10 +874,13 @@ class Handle implements LiveHandle {
           ...entry.diff ? { diff: entry.diff } : {}, ...entry.tracked ? { tracked: { ...entry.tracked, ...keys ? { keys } : {} } } : {}, ...entry.departed ? { departed: entry.departed } : {}
         })
       }
-      if (!sample.resorted) this.probeArgsSampled.set(sample.probe, this.argsAckSeq)
+      // Rows read before the update, or only sorted again since, do not answer it, though they come after it.
+      const answers = sample.answers ?? 0, answered = answers >= (this.probeArgsUnread.get(sample.probe)?.rereads ?? 0)
+      if (!sample.resorted && answered) this.probeArgsSampled.set(sample.probe, this.argsAckSeq)
       if (sample.tables?.length || sample.append?.length) {
+        this.probeAnswers.set(sample.probe, answers)
         const applied = sample.resorted && this.argsInFlightSeq > 0 ? this.argsInFlightSeq : this.argsAckSeq
-        if (applied > (this.probeArgsApplied.get(sample.probe) ?? 0)) this.probeArgsApplied.set(sample.probe, applied)
+        if (answered && applied > (this.probeArgsApplied.get(sample.probe) ?? 0)) this.probeArgsApplied.set(sample.probe, applied)
       }
       for (const entry of sample.append ?? []) {
         this.setTable(sample.probe, {
@@ -1208,13 +1213,23 @@ class Handle implements LiveHandle {
         if (tracksFilterOrArgs) {
           if (patch?.args && this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
           this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
-          for (const entry of result.value.probes) if (entry.rereads) this.probeArgsUnread.set(entry.probe, argsSeq)
+          for (const { probe, rereads } of result.value.probes) if (rereads) this.unread(probe, argsSeq, rereads)
         }
         record.sent = sent
         for (const [key, track] of tracks) record.tracked.set(key, track.seq)
         this.accepted(record, result.value)
       }
     })
+  }
+
+  /** The update of args `seq` needs a read of `probe`, which a sample that came before the update's answer may already hold. */
+  private unread(probe: LiveProbeId, seq: number, rereads: number): void {
+    this.probeArgsUnread.set(probe, { seq, rereads })
+    const applied = this.probeArgsApplied.get(probe) ?? 0
+    if ((this.probeAnswers.get(probe) ?? 0) >= rereads) {
+      this.probeArgsApplied.set(probe, Math.max(applied, seq))
+      this.probeArgsSampled.set(probe, Math.max(this.probeArgsSampled.get(probe) ?? 0, seq))
+    } else if (applied >= seq) this.probeArgsApplied.set(probe, seq - 1) // Held rows sorted again meanwhile had passed for the answer.
   }
 
   /** A probe's new interval says when its next sample is late, never that the last one was: a shorter one counts from now,
@@ -1484,7 +1499,7 @@ class Handle implements LiveHandle {
         state, intervalMs: settings.intervalMs, effectiveIntervalMs: runtime.effectiveIntervalMs ?? want.intervalMs,
         ...runtime.lastSampleAt !== undefined ? { lastSampleAt: runtime.lastSampleAt } : {}, ...runtime.lateAfterMs !== undefined ? { lateAfterMs: runtime.lateAfterMs } : {}, ...runtime.costMs !== undefined ? { costMs: runtime.costMs } : {},
         ...runtime.error ? { error: runtime.error } : {}, ...runtime.opened?.reason ? { reason: runtime.opened.reason } : {}, ...runtime.opened?.note ? { note: runtime.opened.note } : {},
-        ...(this.probeArgsUnread.get(probe) ?? 0) > (this.probeArgsApplied.get(probe) ?? 0) ? { argsWait: true as const } : {}
+        ...(this.probeArgsUnread.get(probe)?.seq ?? 0) > (this.probeArgsApplied.get(probe) ?? 0) ? { argsWait: true as const } : {}
       }
     }
     // A pause the backend has not taken back (a refused resume) is nobody's wish: it reads Paused, with the error.

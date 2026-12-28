@@ -644,9 +644,13 @@ describe('LiveService', () => {
     makeService()
     const probe = 'debug.synthetic.table', connection = owner({ connectionId: 'c1' })
     const handle = service.open(spec([probe]), connection.value)
-    let fake = client.last, seq = 0
-    const answer = (rereads: boolean) => { fake.answer = () => ({ ok: true, value: { applied: true, probes: [{ probe, intervalMs: 1000, effectiveIntervalMs: 1000, paused: true, ...rereads ? { rereads: true as const } : {} }] } }) }
-    const tick = (resorted?: true) => deliver(fake, { type: 'live.tick', seq: ++seq, sampledAt: seq * 1000, samples: [{ probe, costMs: 1, effectiveIntervalMs: 1000, ...resorted ? { resorted } : {}, tables: [{ table: 0, revision: seq, descriptor: descriptor(seq) }] }] })
+    let fake = client.last, seq = 0, reads = 0
+    const answer = (rereads: boolean) => {
+      if (rereads) reads++
+      fake.answer = () => ({ ok: true, value: { applied: true, probes: [{ probe, intervalMs: 1000, effectiveIntervalMs: 1000, paused: true, ...rereads ? { rereads: reads } : {} }] } })
+    }
+    /** `answers`: the newest of the counted updates its rows were read for, the latest unless given. */
+    const tick = (resorted?: true, answers = reads) => deliver(fake, { type: 'live.tick', seq: ++seq, sampledAt: seq * 1000, samples: [{ probe, costMs: 1, effectiveIntervalMs: 1000, ...resorted ? { resorted } : {}, ...answers ? { answers } : {}, tables: [{ table: 0, revision: seq, descriptor: descriptor(seq) }] }] })
     const waits = async () => { await settle(); return !!handle.getSnapshot().probes[probe].argsWait }
     deliver(fake, opened(fake))
     tick()
@@ -666,6 +670,11 @@ describe('LiveService', () => {
     expect(await waits()).toBe(false)
     fake.held.shift()!()
     expect(await waits()).toBe(true)
+    // A read under way when the update came ends after its answer, and a sort sends its rows again: neither answers it.
+    for (const resorted of [undefined, true] as const) {
+      tick(resorted, reads - 1)
+      expect([await waits(), handle.argsState?.(probe), handle.sampledSeq?.(probe)]).toEqual([true, { seq: 2, appliedSeq: 1 }, 0])
+    }
     // Back to what the held rows answer: it waits until they come.
     answer(false)
     handle.setArgs({ scope: 'mine' })
@@ -674,12 +683,26 @@ describe('LiveService', () => {
     expect(await waits()).toBe(true)
     tick(true)
     expect(await waits()).toBe(false)
-    // Args changed while disconnected go with the new subscription, which holds no rows.
+    // Rows sorted again while an update is on its way are no answer to it, and a sample read for it may come before the backend says so.
+    answer(true)
+    handle.setArgs({ scope: 'all' })
+    await settle()
+    tick(true, reads - 1)
+    fake.held.shift()!()
+    expect([await waits(), handle.argsState?.(probe)]).toEqual([true, { seq: 4, appliedSeq: 3 }])
+    answer(true)
+    handle.setArgs({ scope: 'mine' })
+    await settle()
+    tick()
+    fake.held.shift()!()
+    expect([await waits(), handle.argsState?.(probe), handle.sampledSeq?.(probe)]).toEqual([false, { seq: 5, appliedSeq: 5 }, 5])
+    // Args changed while disconnected go with the new subscription, which holds no rows and counts anew.
     connection.move(undefined)
     handle.setArgs({ scope: 'all' })
     connection.move('c2')
     await settle()
     fake = client.last
+    reads = 0
     deliver(fake, opened(fake))
     expect(await waits()).toBe(true)
     tick()

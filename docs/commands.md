@@ -1555,7 +1555,7 @@ Right-click a text field, including those in dialogs and the editor's find widge
 
 #### Integration Services Operations context menu (`ssis.operation.context`)
 
-Right-click the Integration Services Operations grid (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the selected operation and the document's rows.
+Right-click the Integration Services Operations grid (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the selected operation and the document's rows; Open and Stop Operation are grayed for an operation they do not fit once its row is read.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |

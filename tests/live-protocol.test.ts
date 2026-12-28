@@ -337,6 +337,11 @@ describe('live subscriptions through the results worker and ResultClient', () =>
       handle.setArgs({ ...window, kinds: ['validation'] })
       await expect.poll(waits).toBe(true)
       expect([handle.getSnapshot().status, answered()]).toEqual(['paused', false])
+      // A sort sends the rows held again, which still do not answer them.
+      const shown = handle.table(probe)
+      handle.setProbe(probe, { sort: [{ column: 'operationId', descending: false }] })
+      await expect.poll(() => handle.table(probe) !== shown).toBe(true)
+      expect([waits(), answered()]).toEqual([true, false])
       // Filters the held rows answer apply again, though nothing was read since.
       handle.setArgs({ ...window, kinds: ['execution'], statuses: [4] })
       await expect.poll(() => [answered(), waits()]).toEqual([true, false])

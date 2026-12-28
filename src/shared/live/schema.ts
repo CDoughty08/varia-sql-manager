@@ -180,6 +180,8 @@ export interface LiveSample<D = BackendResultDescriptor> {
   /** The probe's newest snapshot revisions again in a new sort (a live.update's sort), from the rows the backend holds: no
    *  statement ran, so it carries only tables, and it is not a sample (the probe's last sample time and cost stay). */
   resorted?: true
+  /** The newest of the updates `LiveUpdateResult.rereads` counts that the rows answer; absent before the first. */
+  answers?: number
 }
 export interface LiveOpenedEvent { type: 'live.opened'; seq: 0; source: LiveSourceId; band?: number; spid?: number; isolation?: 'readUncommitted' | 'readCommitted'; probes: LiveOpenedProbe[] }
 /** A tick. `shared`: the views reading the subscription's server, when this tick waited its turn to sample (or the server has
@@ -202,9 +204,10 @@ export interface LiveEnd {
   ticks: number
   elapsedMs: number
 }
-/** `rereads`: the update's args, view or filter change what the probe reads, so only its next read answers them, which a paused
- *  probe makes once it resumes. */
-export interface LiveUpdateResult { applied: true; probes: { probe: LiveProbeId; intervalMs: number; effectiveIntervalMs: number; paused: boolean; rereads?: true }[] }
+/** `rereads`: the update's args, view or filter change what the probe reads, so only a read begun after it answers them, which a
+ *  paused probe makes once it resumes. It counts the probe's updates of that kind, and a sample that answers this one says so in
+ *  its `answers`. */
+export interface LiveUpdateResult { applied: true; probes: { probe: LiveProbeId; intervalMs: number; effectiveIntervalMs: number; paused: boolean; rereads?: number }[] }
 
 /** The parts of a catalogue the schemas check against. */
 export interface LiveCatalogShape {
@@ -365,7 +368,8 @@ export function buildLiveSchemas(catalog: LiveCatalogShape, o: { test: boolean }
     append: z.array(appendSample).min(1).max(L.appendPerProbe).optional(),
     status: z.array(status).min(1).max(L.statuses).optional(),
     plan: livePlanFrameSchema.optional(),
-    resorted: z.literal(true).optional()
+    resorted: z.literal(true).optional(),
+    answers: z.number().int().min(1).optional()
   }).strict()
 
   /** What every sample may hold according to its probe's catalogue entry. */
@@ -448,7 +452,7 @@ export function buildLiveSchemas(catalog: LiveCatalogShape, o: { test: boolean }
 
   const updateResult = z.object({
     applied: z.literal(true),
-    probes: z.array(z.object({ probe: probeId, intervalMs: interval, effectiveIntervalMs: interval, paused: z.boolean(), rereads: z.literal(true).optional() }).strict()).max(L.probes)
+    probes: z.array(z.object({ probe: probeId, intervalMs: interval, effectiveIntervalMs: interval, paused: z.boolean(), rereads: z.number().int().min(1).optional() }).strict()).max(L.probes)
   }).strict()
 
   return {

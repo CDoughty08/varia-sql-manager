@@ -2067,6 +2067,7 @@ function wakeLive(live) {
     probe.dueAt += (missed + 1) * period
     probe.last = now
     probe.resumed = false
+    probe.answers = probe.rereads
     const n = ++probe.samples
     if (live.source === 'explorer') samples.push({ ...sample, ...explorerSample(live, probe) })
     else if (live.source === 'bigquery.jobs') samples.push({ ...sample, ...hintJobSample(live, probe) })
@@ -2093,7 +2094,7 @@ function wakeLive(live) {
   }
   if (samples.length === 0 && errors.length === 0) return wakeLive(live)
   live.sampledAt = Math.max(live.sampledAt + 1, Date.now())
-  sendLive(live, { type: 'live.tick', seq: ++live.seq, sampledAt: live.sampledAt, samples, ...(errors.length ? { errors } : {}) })
+  sendLive(live, { type: 'live.tick', seq: ++live.seq, sampledAt: live.sampledAt, samples: samples.map(sample => ({ ...sample, ...live.probes.get(sample.probe).answers ? { answers: live.probes.get(sample.probe).answers } : {} })), ...(errors.length ? { errors } : {}) })
   live.ticks++
   if (live.args.endAfterTicks && live.ticks >= live.args.endAfterTicks) { lives.delete(live.id); return live.end('sourceEnded') }
   if (live.missing) { lives.delete(live.id); return live.end('failed', live.missing) }
@@ -2152,14 +2153,14 @@ function ssisCovers(fetched, next) {
     && ['folder', 'project', 'package', 'caller', 'prefix'].every(name => fetched[name] === next[name])
 }
 /** One sample: stops on their way end Canceled, every fourth sample starts a new execution, then the window as a snapshot, the tiles and the newest id.
- *  `held`: the rows of the last sample again under narrower filters, which reads nothing. */
+ *  `held`: the rows of the last sample again, under narrower filters or in a new sort, which reads nothing. */
 function ssisSample(live, probe, n, held = false) {
   const catalog = ssisCatalogOf(live.connectionId)
-  if (!held) { catalog.samples++; probe.fetched = live.args }
+  if (!held) { catalog.samples++; probe.fetched = probe.shown = live.args }
   if (!held) for (const operation of catalog.operations) if (operation.status === 8 && operation.stopSample < catalog.samples) { operation.status = 3; operation.end = operation.start }
   // ssis-quiet in the control directory stops the arrivals, so a test can click a row that stays put.
   if (!held && catalog.samples % 4 === 0 && !(controlDirectory && existsSync(join(controlDirectory, 'ssis-quiet')))) catalog.operations.push({ id: catalog.next++, type: 200, status: 2, folder: 'Finance', project: 'Loads', package: 'Hourly.dtsx', object: 'Loads', start: operationTime(new Date()), end: null, caller: 'CORP\\etl', stoppedBy: null })
-  const rows = catalog.operations.filter(operation => ssisPasses(live.args, operation)).sort((a, b) => b.id - a.id).slice(0, live.args.limit ?? 1000)
+  const rows = catalog.operations.filter(operation => ssisPasses(probe.shown, operation)).sort((a, b) => b.id - a.id).slice(0, probe.shown.limit ?? 1000)
   const tone = status => operationStatuses.find(item => item.code === status)?.tone ?? null
   const text = operation => [String(operation.id), ssisLabel(operationTypes, operation.type), ssisLabel(operationStatuses, operation.status), operation.folder, operation.project, operation.package,
     operation.object, operation.start, operation.end, operation.end ? '0:01:00.000' : '0:00:30.000', operation.caller, operation.stoppedBy, 'SQL01', 'SQL01', tone(operation.status)]
@@ -2229,18 +2230,22 @@ function liveUpdate(id, params) {
   for (const track of params.track ?? []) live.probes.get(track.probe)?.tracks.set(track.table, track)
   if (params.args) live.args = live.source === 'bigquery.jobs' || live.source === 'ssis.operations' || live.source === 'agent.jobs' || live.source === 'agent.history' || live.source === 'agent.errorLog' || live.source === 'server.errorLog' || live.source === 'agent.overview' ? { ...params.args } : { ...live.args, ...params.args }
   const rereads = new Set()
+  const reread = probe => { rereads.add(probe.probe); probe.rereads = (probe.rereads ?? 0) + 1 }
   // New args read again at once, as the backend's Reread of every probe does; Operations narrows the rows it holds instead, also while paused.
   if (params.args) for (const probe of live.probes.values()) {
-    if (probe.probe === ssisOperationsProbe && probe.fetched && ssisCovers(probe.fetched, live.args)) probe.resort = true
-    else {
+    if (probe.probe === ssisOperationsProbe && probe.fetched && ssisCovers(probe.fetched, live.args)) {
+      probe.resort = true
+      probe.shown = live.args
+      probe.answers = probe.rereads
+    } else {
       probe.resort = false
-      rereads.add(probe.probe)
+      reread(probe)
       if (!probe.paused) probe.dueAt = Math.min(probe.dueAt, now)
     }
   }
   if (params.paused !== undefined) { if (live.paused && !params.paused) for (const probe of live.probes.values()) resume(probe); live.paused = params.paused }
   if (params.refresh) for (const probe of live.probes.values()) if (!probe.paused) probe.dueAt = Math.min(probe.dueAt, now)
-  respond(id, { applied: true, probes: [...live.probes.values()].map(probe => ({ probe: probe.probe, intervalMs: probe.intervalMs, effectiveIntervalMs: probe.intervalMs, paused: live.paused || !!probe.paused, ...rereads.has(probe.probe) ? { rereads: true } : {} })) })
+  respond(id, { applied: true, probes: [...live.probes.values()].map(probe => ({ probe: probe.probe, intervalMs: probe.intervalMs, effectiveIntervalMs: probe.intervalMs, paused: live.paused || !!probe.paused, ...rereads.has(probe.probe) ? { rereads: probe.rereads } : {} })) })
   wakeLive(live)
 }
 

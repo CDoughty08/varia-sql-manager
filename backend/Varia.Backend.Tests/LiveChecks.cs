@@ -440,7 +440,7 @@ internal static class LiveChecks
             host.Request(2, "live.update", new { subscriptionId = subscription, source = SyntheticSampler.Source, args = new { rows = 3 } });
             var updated = host.Next(FrameKind.Response);
             var after = Enumerable.Range(0, 4).Select(_ => TableOf(Next(host, 1, ref frame))).ToList();
-            static bool Rereads(Frame? answer) => Result(answer).GetProperty("probes")[0].TryGetProperty("rereads", out var rereads) && rereads.GetBoolean();
+            static bool Rereads(Frame? answer) => Result(answer).GetProperty("probes")[0].TryGetProperty("rereads", out var rereads) && rereads.GetInt32() == 1;
             host.Request(3, "live.update", new { subscriptionId = subscription, source = SyntheticSampler.Source, probes = new[] { new { probe = SyntheticSampler.TableProbe, intervalMs = 5000 } } });
             check(Rereads(updated) && !Rereads(host.Next(FrameKind.Response)), "live.update says which probes only a new read answers, and says nothing for a new interval");
             check(full.All(item => item.Table is not null) && ErrorCode(updated) is null

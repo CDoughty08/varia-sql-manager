@@ -4902,6 +4902,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .ssis-references-field > label, .ssis-references-label { padding-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
 /* What a typed value must be sits under its field, closer than the next field. */
 .ssis-references-field > .property-field-note, .ssis-references-field > .property-field-error { grid-column: 2; margin-top: calc(-1 * var(--varia-space-1)); }
+/* The note and the room of the longest one share a place. */
+.ssis-value-rule { display: grid; grid-column: 2; margin-top: calc(-1 * var(--varia-space-1)); }
+.ssis-value-rule > p { grid-area: 1 / 1; margin: 0; }
 .ssis-references-field > label.checkbox-label { color: var(--varia-foreground); }
 .ssis-references-picker { display: flex; flex-direction: column; min-width: 0; max-width: 44em; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); }
 .ssis-references-picker > .search-field { border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; }
