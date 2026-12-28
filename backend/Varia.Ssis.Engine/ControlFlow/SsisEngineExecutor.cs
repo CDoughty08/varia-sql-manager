@@ -389,7 +389,7 @@ public sealed class SsisEngineExecutor
                     {
                         var skippedExec = executables[i];
                         nodeOutcomes[i] = new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: true, Disabled: false, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
-                        state.Telemetry.RecordNodeState(skippedExec.DtsId, skippedExec.RefId, skippedExec.ObjectName, "skipped");
+                        state.Telemetry.RecordNodeState(skippedExec.DtsId, skippedExec.RefId, skippedExec.ObjectName, "skipped", nodeId: ResolveNodeId(skippedExec.DtsId, skippedExec.RefId, skippedExec.ObjectName), parentNodeId: containerNodeId, kind: ClassifyExecutableKind(skippedExec));
                         launchedAny = true;
                         continue;
                     }
@@ -423,7 +423,7 @@ public sealed class SsisEngineExecutor
                             {
                                 remaining++;
                                 var blockedExec = executables[i];
-                                state.Telemetry.RecordNodeState(blockedExec.DtsId, blockedExec.RefId, blockedExec.ObjectName, "failed");
+                                state.Telemetry.RecordNodeState(blockedExec.DtsId, blockedExec.RefId, blockedExec.ObjectName, "failed", nodeId: ResolveNodeId(blockedExec.DtsId, blockedExec.RefId, blockedExec.ObjectName), parentNodeId: containerNodeId, kind: ClassifyExecutableKind(blockedExec));
                             }
                         }
                         if (remaining > 0)
@@ -1407,7 +1407,11 @@ public sealed class SsisEngineExecutor
                 ReadOnly = true,
             });
 
-            var handlerNodeId = ResolveNodeId(handler.DtsId, handler.RefId, $"{frame.ObjectName}:{eventName}");
+            // No node is recorded for the handler itself, so in a child package its tasks belong to that package: under a node
+            // that is not there they would look like the caller's.
+            var handlerNodeId = state.Telemetry.IsChildPackage
+                ? ResolveNodeId(state.Package.DtsId, state.Package.RefId, state.Package.ObjectName)
+                : ResolveNodeId(handler.DtsId, handler.RefId, $"{frame.ObjectName}:{eventName}");
             if (handler.Executables.Count > 0)
             {
                 // Execute handler body without re-entering the same event handler recursively.
@@ -1912,6 +1916,7 @@ public sealed class SsisEngineExecutor
         if (IsForLoopContainer(exec)) return "ForLoop";
         if (IsForEachLoopContainer(exec)) return "ForEachLoop";
         if (exec.DataFlow is not null || MatchesType(exec, "Microsoft.Pipeline")) return "DataFlow";
+        if (ExecutePackageTaskRunner.IsExecutePackageTask(exec)) return "ExecutePackage";
         return "Task";
     }
 

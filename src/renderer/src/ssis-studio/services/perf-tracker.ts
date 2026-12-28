@@ -53,6 +53,8 @@ export interface LivePerfRunTracker {
   readonly lastHostClosedEndByNodeKey: Map<string, number>
   readonly maxRendererClosedEndByNodeKey: Map<string, number>
   readonly iterCountByNodeKey: Map<string, number>
+  /** How many of `spans` each node has. */
+  readonly keptSpansByNodeKey: Map<string, number>
   totalSpanCount: number
   spansTruncated: boolean
 }

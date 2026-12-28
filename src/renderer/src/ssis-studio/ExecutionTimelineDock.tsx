@@ -425,7 +425,7 @@ export default function ExecutionTimelineDock({
       {snapshot.spansTruncated && <span
         {...overflowFigure}
         className="ssis-pill warn ssis-gantt-kpi"
-        title={`Captured ${snapshot.totalSpanCount.toLocaleString()} spans. The timeline draws only the first ones${snapshot.warnings.length > 0 ? '; the note below says what the counts cover' : ''}.`}
+        title={`Captured ${snapshot.totalSpanCount.toLocaleString()} spans. The timeline draws only ${snapshot.spans.length.toLocaleString()} of them${snapshot.warnings.length > 0 ? '; the note below says what the counts cover' : ''}.`}
       >
         <Icon name="warning" />
         <span>Spans Truncated</span>

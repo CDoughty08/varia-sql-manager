@@ -36,6 +36,7 @@ internal static class SsisEngineControlFlowChecks
         await CheckExecutePackageAndMailFtpAsync(check);
         await CheckChildPackageClockAsync(check);
         await CheckChildPackageNodesAsync(check);
+        await CheckChildPackageTasksThatDoNotRunAsync(check);
         await CheckTierBScriptInProcessAndUnloadAsync(check);
         await CheckTelemetrySecretScrubbingAndProtectionFailClosedAsync(check);
         await CheckAdversarialRegressionsAsync(check);
@@ -642,6 +643,75 @@ internal static class SsisEngineControlFlowChecks
         var levels = recursive.Perf.NodeStats.Where(n => n.Kind == "Package").ToList();
         check(levels.Count == 4 && levels.All(n => n.TotalDurationMs <= recursive.ElapsedMs) && levels.Count(n => n.ParentNodeId is null) == 1,
             $"A package that calls itself has a row for each level ({levels.Count})");
+    }
+
+    /// <summary>
+    /// A copy of the calling package skips its call, as the last level of a recursion does, or cannot schedule it. Neither is
+    /// a state of the caller's task of the same id, which is running.
+    /// </summary>
+    private static async Task CheckChildPackageTasksThatDoNotRunAsync(Action<bool, string> check)
+    {
+        const string callId = "{43000000-0000-0000-0000-000000000004}";
+        static DtsxPackage Package(string name, string id, params DtsxPrecedenceConstraint[] constraints)
+        {
+            var start = MakeExpressionTask("Start", "@[User::I] = 1");
+            (start.RefId, start.DtsId) = (@"Package\Start", "{43000000-0000-0000-0000-000000000003}");
+            var log = MakeExpressionTask("Log", "@[User::I] = 2");
+            (log.RefId, log.DtsId) = (@"Package.EventHandlers[OnPreExecute]\Log", "{43000000-0000-0000-0000-000000000005}");
+            var package = new DtsxPackage
+            {
+                ObjectName = name,
+                DtsId = id,
+                RefId = "Package",
+                Variables = { MakeVar("I", 3, "0") },
+                EventHandlers = { new DtsxEventHandler { EventName = "OnPreExecute", RefId = "Package.EventHandlers[OnPreExecute]", Executables = { log } } },
+                Executables =
+                {
+                    start,
+                    new DtsxExecutable
+                    {
+                        ObjectName = "Call",
+                        RefId = @"Package\Call",
+                        DtsId = callId,
+                        CreationName = "Microsoft.ExecutePackageTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ExecutePackageTask", new XElement("UseProjectReference", "True"), new XElement("PackageName", "Copy.dtsx"))),
+                    },
+                },
+            };
+            package.PrecedenceConstraints.AddRange(constraints);
+            return package;
+        }
+        static DtsxPrecedenceConstraint Link(string from, string to, int value) => new() { From = from, To = to, Value = value };
+
+        foreach (var (expected, constraints) in new (string, DtsxPrecedenceConstraint[])[]
+        {
+            ("skipped", [Link("Start", "Call", 1)]),
+            ("failed", [Link("Start", "Call", 0), Link("Call", "Start", 0)]),
+        })
+        {
+            var states = new List<ExecutionNodeStateUpdate>();
+            var result = await new SsisEngineExecutor().ExecutePackageAsync(
+                Package("Caller", "{43000000-0000-0000-0000-000000000001}", Link("Start", "Call", 0)),
+                new SsisExecutionOptions
+                {
+                    TelemetrySink = new TestTelemetrySink([], states, []),
+                    ProjectPackages = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["Copy.dtsx"] = Package("Copy", "{43000000-0000-0000-0000-000000000002}", constraints),
+                    },
+                });
+            var calls = states.Where(s => s.ExecutableId == callId).ToList();
+            var copy = states.First(s => s.Name == "Copy").NodeId;
+            check(calls.Where(s => s.NodeId is null).Select(s => s.Status).SequenceEqual(["running", expected == "failed" ? "failed" : "succeeded"]),
+                $"A {expected} task of a child package is not a state of the caller's running task: " + string.Join(", ", calls.Select(s => $"{s.NodeId ?? "caller"} {s.Status}")));
+            check(copy is not null && calls.Where(s => s.NodeId is not null).ToList() is [{ Kind: "ExecutePackage" } own] && own.Status == expected && own.ParentNodeId == copy,
+                $"A {expected} task of a child package names its node, its parent and its kind");
+            var stats = result.Perf.NodeStats;
+            check(stats.Where(n => n.ExecutableName == "Log").All(n => n.NodeId.StartsWith("child-", StringComparison.Ordinal) == (n.ParentNodeId == copy))
+                && stats.Any(n => n.ExecutableName == "Log" && n.ParentNodeId == copy),
+                "A task of a child package's event handler belongs to that package");
+        }
     }
 
     private static DtsxPackage BuildEventPropagationPackage(bool stopPropagationInSequence)

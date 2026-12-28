@@ -1105,6 +1105,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             return "ExecuteSql";
         if (probe.IndexOf("ScriptTask", StringComparison.OrdinalIgnoreCase) >= 0)
             return "ScriptTask";
+        if (probe.IndexOf("ExecutePackageTask", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "ExecutePackage";
         if (string.Equals(typeName, "Package", StringComparison.OrdinalIgnoreCase)
             || probe.IndexOf("Microsoft.Package", StringComparison.OrdinalIgnoreCase) >= 0)
             return "Package";

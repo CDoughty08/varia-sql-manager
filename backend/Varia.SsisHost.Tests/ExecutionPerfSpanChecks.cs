@@ -193,6 +193,7 @@ internal static class ExecutionPerfSpanChecks
         check((string?)updates["{STEP}"]["parentNodeId"] == "{C}" && (string?)updates["{C}"]["parentNodeId"] == "{TWO}" && (string?)updates["{C}"]["kind"] == "Package"
             && !updates["{P}"].ContainsKey("parentNodeId"),
             "Status updates name the node that each executable runs in");
+        check((string?)updates["{ONE}"]["kind"] == "ExecutePackage", "A task that runs a package has its own kind");
     }
 
     private static void CheckMaxSpansCapAndTruncation(Action<bool, string> check)

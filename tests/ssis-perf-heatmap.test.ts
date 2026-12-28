@@ -2513,20 +2513,78 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
       expect(spans(20_000, at(step, 10, 19_990), at(caller, 0, 20_000))).toEqual([[0, 20_000, 'succeeded'], [4_000, 8_900, 'succeeded']])
     })
 
+    it('keeps the calling task running when the copied package skips its own task of the same id', () => {
+      const send = start()
+      send(60, at(caller, 0), at(step, 5), at(copy, 50))
+      const { perf, statuses } = send(5_000, { ...copyStep, parentNodeId: copy.nodeId, status: 'skipped' })
+      expect(perf.spans.filter(s => s.nodeId === '{STEP}').map(s => [s.startedAtMs, s.endedAtMs, s.status])).toEqual([[5, 5_000, 'running']])
+      expect(statuses['{STEP}']).toBe('running')
+    })
+
+    it('shows what starts after a loop that filled the timeline, as running and under its container', () => {
+      const send = start()
+      const passes = Array.from({ length: ssisPerfLimits.maxSpans + 500 }, (_, i) => [at(copyStep, i, i + 1)]).flat()
+      passes[7] = { ...passes[7]!, status: 'failed' }
+      send(3_000, at(caller, 0), at(copy, 0), ...passes)
+      const later = { executableId: '{LATER}', refId: 'Package\\Later', name: 'Later', kind: 'ForLoop' }
+      const inner = { executableId: '{INNER}', refId: 'Package\\Later\\Inner', name: 'Inner', kind: 'Task' }
+      const { perf, rows } = send(3_500, at(copy, 0, 3_000), at(later, 3_001), at(inner, 3_002))
+      expect(rows).toEqual(expect.arrayContaining(['Caller 1x running', '  Later 1x running', '    Inner 1x running']))
+      expect(perf.spans).toHaveLength(ssisPerfLimits.maxSpans)
+      expect(perf.spansTruncated).toBe(true)
+      expect(perf.totalSpanCount).toBe(ssisPerfLimits.maxSpans + 504)
+      expect(perf.warnings).toEqual(['2,000 of 2,504 spans shown. Counts and durations cover only those until the run ends.'])
+      expect(perf.nodeMetrics.find(m => m.nodeId === copyStep.nodeId)?.status).toBe('failed')
+      expect(perf.peakParallelism).toBe(1)
+      // The pass that runs now is shown too, in place of an earlier one.
+      const next = send(4_000, at(inner, 3_002, 3_600), at(inner, 3_700))
+      expect(next.rows).toContain('    Inner 2x running')
+      expect(next.perf.spans).toHaveLength(ssisPerfLimits.maxSpans)
+    })
+
+    it('does not count the tasks that call one package at the same time as work of their own', () => {
+      const call = (id: string) => ({ executableId: id, refId: `Package\\${id}`, name: id, kind: 'ExecutePackage' })
+      const same = { executableId: '{SAME}', refId: 'Package', name: 'Same', kind: 'Package', parentNodeId: '{A}' }
+      const inner = { executableId: '{INNER}', refId: 'Package\\Inner', name: 'Inner', kind: 'Task', parentNodeId: '{SAME}' }
+      const send = start()
+      expect(send(50, at(caller, 0), at(call('{A}'), 1), at(call('{B}'), 1)).perf.peakParallelism).toBe(2)
+      expect(send(1_000, at(same, 60), at(inner, 61)).perf.peakParallelism).toBe(1)
+
+      // After a long run the package, which ran twice, has only its totals.
+      const node = (nodeId: string, kind: string, parentNodeId: string | undefined, executionCount = 1) => ({
+        nodeId, kind, ...(parentNodeId ? { parentNodeId } : {}), executableName: nodeId, status: 'succeeded' as const,
+        minStartMs: 0, maxEndMs: 100, totalDurationMs: 100 * executionCount, executionCount
+      })
+      const pass = (index: number, startedAtMs: number) => ({
+        spanId: `{INNER}#${index}`, nodeId: '{INNER}', parentNodeId: '{SAME}', executableName: 'Inner', kind: 'Task', status: 'succeeded' as const,
+        startedAtMs, endedAtMs: startedAtMs + 10, durationMs: 10, iterationIndex: index
+      })
+      const perf = buildLocalPerfSnapshot({
+        ...run, packageName: 'Caller', status: 'succeeded', elapsedMs: 100, spansTruncated: true, totalSpanCount: 5_000,
+        spans: [pass(1, 0), pass(2, 5), pass(3, 20)],
+        nodeStats: [node('{P}', 'Package', undefined), node('{A}', 'ExecutePackage', '{P}'), node('{B}', 'ExecutePackage', '{P}'), node('{SAME}', 'Package', '{A}', 2), node('{INNER}', 'Task', '{SAME}', 4_000)]
+      })
+      expect(perf.peakParallelism).toBe(2)
+    })
+
     it('gives the same rows and peak from the totals after the run', () => {
       const nodes = [
-        { ...copyStep, kind: 'Task' }, copyWork, copy,
+        { ...copyStep, kind: 'Task' }, copyWork,
+        // A task of the copied package's event handler, named and identified like the caller's.
+        { ...copyStep, nodeId: 'child-1\\Package.EventHandlers[OnError]\\Step', parentNodeId: copy.nodeId, kind: 'Task' },
+        copy,
         { ...step, nodeId: 'Package\\Work\\Step', parentNodeId: 'Package\\Work', kind: 'Task', executablePath: step.refId },
         { ...work, nodeId: 'Package\\Work', parentNodeId: 'Package', kind: 'ForLoop', executablePath: work.refId },
         { ...caller, nodeId: 'Package', kind: 'Package', executablePath: 'Package' }
       ].map(({ refId: _refId, name, ...node }) => ({ ...node, executableName: name, status: 'succeeded' as const }))
+      const startOf = (node: { readonly nodeId: string }) => node.nodeId.includes('EventHandlers') ? 10 : 0
       const perf = buildLocalPerfSnapshot({
-        ...run, packageName: 'Caller', status: 'succeeded', elapsedMs: 10, spansTruncated: false, totalSpanCount: nodes.length,
-        spans: nodes.map(node => ({ ...node, spanId: `${node.nodeId}#1`, startedAtMs: 0, endedAtMs: 10, durationMs: 10, iterationIndex: 1 })),
-        nodeStats: nodes.map(node => ({ ...node, minStartMs: 0, maxEndMs: 10, totalDurationMs: 10, executionCount: 1 }))
+        ...run, packageName: 'Caller', status: 'succeeded', elapsedMs: 20, spansTruncated: false, totalSpanCount: nodes.length,
+        spans: nodes.map(node => ({ ...node, spanId: `${node.nodeId}#1`, startedAtMs: startOf(node), endedAtMs: startOf(node) + 10, durationMs: 10, iterationIndex: 1 })),
+        nodeStats: nodes.map(node => ({ ...node, minStartMs: startOf(node), maxEndMs: startOf(node) + 10, totalDurationMs: 10, executionCount: 1 }))
       })
       const rows = buildTimelineRows(perf, false, new Set())
-      expect(rows.map(row => [row.depth, row.name])).toEqual([[0, 'Caller'], [1, 'Work'], [2, 'Step'], [3, 'Copy'], [4, 'Work'], [5, 'Step']])
+      expect(rows.map(row => [row.depth, row.name])).toEqual([[0, 'Caller'], [1, 'Work'], [2, 'Step'], [3, 'Copy'], [4, 'Work'], [5, 'Step'], [4, 'Step']])
       expect(rows.every(row => row.isCriticalPath)).toBe(true)
       expect(perf.peakParallelism).toBe(1)
       expect(perf.heatMapByNodeId['{WORK}']?.nodeId).toBe('{WORK}')

@@ -300,6 +300,8 @@ export interface RawPerfInterval {
   readonly durationMs: number
   readonly isContainer?: boolean
   readonly isPackageRoot?: boolean
+  /** An Execute Package Task: while its package runs, it only waits. */
+  readonly callsPackage?: boolean
 }
 
 export function computeCriticalPath(spans: readonly RawPerfInterval[]): {
@@ -446,15 +448,37 @@ export function computeCriticalPath(spans: readonly RawPerfInterval[]): {
   return { criticalPathMs, criticalSpanIds, criticalNodeIds }
 }
 
-export function computePeakParallelism(spans: readonly RawPerfInterval[]): number {
+/** `nodes` are the run's nodes from their first start to their last end, for a run of which only some spans are kept. */
+export function computePeakParallelism(spans: readonly RawPerfInterval[], nodes: readonly RawPerfInterval[] = []): number {
   if (spans.length === 0) return 0
   const parentIds = new Set<string>()
-  for (const s of spans) {
+  const packages = new Set<string>()
+  const childPackages = new Map<string, { start: number; end: number }>()
+  for (const s of [...spans, ...nodes]) {
     if (s.parentNodeId) parentIds.add(s.parentNodeId.toLowerCase())
   }
-  let leaves = spans.filter(s => !s.isContainer && !parentIds.has(s.nodeId.toLowerCase()))
+  for (const list of [spans, nodes]) {
+    packages.clear()
+    for (const s of list) {
+      if (!s.isPackageRoot) continue
+      const key = s.nodeId.toLowerCase()
+      // A second run of the open package is a call of itself.
+      if (s.parentNodeId || packages.has(key)) {
+        const known = childPackages.get(key)
+        childPackages.set(key, { start: Math.min(known?.start ?? s.startedAtMs, s.startedAtMs), end: Math.max(known?.end ?? s.endedAtMs, s.endedAtMs) })
+      }
+      packages.add(key)
+    }
+  }
+  const calledPackages = [...childPackages.values()]
+  // A package that parallel tasks call can be listed under one of them only (a Windows host does not say which task called
+  // it), so any calling task counts as waiting while a child package runs.
+  const holdsOthers = (s: RawPerfInterval) => parentIds.has(s.nodeId.toLowerCase())
+    || s.callsPackage === true && calledPackages.some(p => p.start <= s.endedAtMs && p.end >= s.startedAtMs)
+  const innermost = spans.filter(s => !holdsOthers(s))
+  let leaves = innermost.filter(s => !s.isContainer)
   // Nothing but containers: the innermost ones count, not everything that holds them.
-  if (leaves.length === 0) leaves = spans.filter(s => !parentIds.has(s.nodeId.toLowerCase()))
+  if (leaves.length === 0) leaves = innermost
   if (leaves.length === 0) leaves = [...spans]
 
   const events: { readonly time: number; readonly delta: number }[] = []
@@ -715,7 +739,8 @@ export function buildLocalPerfSnapshot(input: {
     endedAtMs: s.endedAtMs,
     durationMs: s.durationMs,
     isContainer: isContainerKind(s.kind),
-    isPackageRoot: s.kind === 'Package'
+    isPackageRoot: s.kind === 'Package',
+    callsPackage: s.kind === 'ExecutePackage'
   }))
 
   // The spans kept of a long run are the first that ended, so its containers, which end last, are not among them. Each node
@@ -730,11 +755,12 @@ export function buildLocalPerfSnapshot(input: {
     endedAtMs: n.maxEndMs,
     durationMs: n.maxEndMs - n.minStartMs,
     isContainer: isContainerKind(n.kind),
-    isPackageRoot: n.kind === 'Package'
+    isPackageRoot: n.kind === 'Package',
+    callsPackage: n.kind === 'ExecutePackage'
   }))
   const critical = computeCriticalPath([...rawIntervals, ...standIns(unkept)])
   // Between the first start and the last end of a node that ran many times it did not run all along.
-  const peakParallelism = computePeakParallelism([...rawIntervals, ...standIns(unkept.filter(n => n.executionCount === 1))])
+  const peakParallelism = computePeakParallelism([...rawIntervals, ...standIns(unkept.filter(n => n.executionCount === 1))], standIns(input.nodeStats))
 
   const maxSpanEnd = rawIntervals.reduce((acc, s) => Math.max(acc, s.endedAtMs), 0)
   const totalDurationMs = Math.max(input.elapsedMs, maxSpanEnd)
@@ -912,7 +938,7 @@ export function buildLocalPerfSnapshot(input: {
   const warnings: string[] = []
   if (input.partialTotals) {
     if (input.spansTruncated || input.nodeStats.some(n => n.executionCount > 1)) {
-      warnings.push(`This run ended before its totals arrived. Counts and durations are partial, for the first ${input.spans.length.toLocaleString()} task runs only.`)
+      warnings.push(`This run ended before its totals arrived. Counts and durations are partial, for only ${input.spans.length.toLocaleString()} task runs.`)
     }
   } else if (input.spansTruncated) {
     warnings.push(`First ${ssisPerfLimits.maxSpans.toLocaleString()} of ${input.totalSpanCount.toLocaleString()} spans shown. Counts and durations are exact; Peak Parallelism covers only the spans shown.`)
@@ -1184,7 +1210,8 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     endedAtMs: s.status === 'running' ? Math.max(s.endedAtMs, totalDurationMs) + 1 : s.endedAtMs,
     durationMs: s.status === 'running' ? Math.max(1, s.durationMs) : s.durationMs,
     isContainer: isPerfContainerKind(s.kind),
-    isPackageRoot: s.kind === 'Package'
+    isPackageRoot: s.kind === 'Package',
+    callsPackage: s.kind === 'ExecutePackage'
   }))
   const peakParallelism = computePeakParallelism(parallelismIntervals)
 
@@ -1445,7 +1472,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
 
   const warnings: string[] = []
   if (spansTruncated) {
-    warnings.push(`First ${ssisPerfLimits.maxSpans.toLocaleString()} of ${totalSpanCount.toLocaleString()} spans shown. Counts and durations cover only those until the run ends.`)
+    warnings.push(`${ssisPerfLimits.maxSpans.toLocaleString()} of ${totalSpanCount.toLocaleString()} spans shown. Counts and durations cover only those until the run ends.`)
   }
 
   return {

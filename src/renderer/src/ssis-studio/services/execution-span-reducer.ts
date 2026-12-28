@@ -71,6 +71,38 @@ function trimSyntheticClosedSpan(
   }
 }
 
+/**
+ * Drops one closed pass of the task with the most of them, so that a loop never keeps what runs later out of the live view.
+ * The latest pass goes first, a failed one last, and a task never loses its only span.
+ */
+function dropRepeatedPass(tracker: LivePerfRunTracker): boolean {
+  const repeated = [...tracker.keptSpansByNodeKey].filter(([, kept]) => kept > 1).sort((a, b) => b[1] - a[1])
+  for (const [nodeKey, kept] of repeated) {
+    let at = -1
+    for (let i = tracker.spans.length - 1; i >= 0; i--) {
+      const span = tracker.spans[i]!
+      if (span.endedAtMs === null || span.nodeId.toLowerCase() !== nodeKey) continue
+      if (at < 0 || span.status !== 'failed') at = i
+      if (span.status !== 'failed') break
+    }
+    if (at < 0) continue
+    tracker.spans.splice(at, 1)
+    tracker.keptSpansByNodeKey.set(nodeKey, kept - 1)
+    return true
+  }
+  return false
+}
+
+function addSpan(tracker: LivePerfRunTracker, nodeKey: string, span: MutableLiveSpan): void {
+  tracker.totalSpanCount += 1
+  if (tracker.spans.length >= ssisPerfLimits.maxSpans) {
+    tracker.spansTruncated = true
+    if (!dropRepeatedPass(tracker)) return
+  }
+  tracker.spans.push(span)
+  tracker.keptSpansByNodeKey.set(nodeKey, (tracker.keptSpansByNodeKey.get(nodeKey) ?? 0) + 1)
+}
+
 /** The closed span of the run that the host said started at `hostStartMs`. */
 function findClosedRun(tracker: LivePerfRunTracker, nodeKey: string, hostStartMs: number): MutableLiveSpan | undefined {
   for (let i = tracker.spans.length - 1; i >= 0; i--) {
@@ -223,9 +255,7 @@ export function reduceNodeStatusUpdates(
       }
       if (!stack) { stack = []; tracker.activeByNodeKey.set(nodeKey, stack) }
       stack.push(span)
-      tracker.totalSpanCount += 1
-      if (tracker.spans.length < ssisPerfLimits.maxSpans) tracker.spans.push(span)
-      else tracker.spansTruncated = true
+      addSpan(tracker, nodeKey, span)
     } else {
       const stack = tracker.activeByNodeKey.get(nodeKey)
       const top = stack && stack.length > 0 ? stack[stack.length - 1] : undefined
@@ -248,8 +278,7 @@ export function reduceNodeStatusUpdates(
         } else if (tracker.spans.length < ssisPerfLimits.maxSpans) {
           const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
           tracker.iterCountByNodeKey.set(nodeKey, iter)
-          tracker.totalSpanCount += 1
-          tracker.spans.push({
+          addSpan(tracker, nodeKey, {
             spanId: `${canonicalNodeId}#${iter}`,
             nodeId: canonicalNodeId,
             parentNodeId,
@@ -403,9 +432,7 @@ export function reduceNodeStatusUpdates(
         tracker.lastClosedSpanByNodeKey.set(nodeKey, span)
         if (endIsHost) recordHostClosedEnd(tracker, nodeKey, end)
         else recordSyntheticClosedSpan(tracker, nodeKey, span)
-        tracker.totalSpanCount += 1
-        if (tracker.spans.length < ssisPerfLimits.maxSpans) tracker.spans.push(span)
-        else tracker.spansTruncated = true
+        addSpan(tracker, nodeKey, span)
       }
     }
   }

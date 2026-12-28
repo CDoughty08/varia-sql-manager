@@ -227,6 +227,9 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         }
     }
 
+    /// <summary>Whether this collects for a package that a task of another package runs.</summary>
+    internal bool IsChildPackage => _childScope is not null;
+
     /// <summary>The id in the whole run of a node of this collector's package.</summary>
     private string RunNodeId(string nodeId) => _childScope + nodeId.Trim();
 

@@ -105,6 +105,7 @@ export class SsisExecutionEventReducer {
       lastHostClosedEndByNodeKey: new Map(),
       maxRendererClosedEndByNodeKey: new Map(),
       iterCountByNodeKey: new Map(),
+      keptSpansByNodeKey: new Map(),
       totalSpanCount: 0,
       spansTruncated: false
     }
