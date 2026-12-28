@@ -374,30 +374,53 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     }
 
     /// <summary>
-    /// A condition, a loop, a transaction, a time limit, a connection or a catch can be there twice for one step: around it, and around
-    /// that or in the step itself. Who takes one away or changes it can have done so because of the other one. So if each side did that
-    /// to another one of the same kind, nobody has seen what is left.
+    /// A condition, a loop, a transaction, a time limit, a connection or a catch works on a step from any level: the step itself, or any
+    /// container around it. So what a step has of one kind is merged here as one thing, wherever it stands. There is a question if
+    /// each side took away or changed another one of two, if both took one away and only one of them put something in its place, or if a
+    /// side took something away that is still there from another level.
     /// </summary>
     void CompareLevels()
     {
         var lost = new HashSet<(string Step, string Kind)>();
+        var found = new List<(string Step, string Name, string Kind, string Mine, string Other, string Now)>();
         foreach (var step in merged.Root.All.Where(element => element is { Kind: ElementKind.Item, Item.IsRoot: false }))
         {
             if (!origin.ByKey.TryGetValue(step.Key, out var old) || !yours.ByKey.TryGetValue(step.Key, out var mine) || !theirs.ByKey.TryGetValue(step.Key, out var other)) continue;
-            List<Level> was = LevelsOf(old), now = LevelsOf(step), a = LevelsOf(mine), b = LevelsOf(other);
-            foreach (var kind in was.Select(level => level.Kind).Distinct())
+            List<Level> before = LevelsOf(old), after = LevelsOf(step), a = LevelsOf(mine), b = LevelsOf(other);
+            foreach (var kind in after.Concat(before).Select(level => level.Kind).Distinct())
             {
-                List<Level> my = Touched(a), its = Touched(b);
-                if (!my.Exists(one => !its.Exists(one.IsAt)) || !its.Exists(one => !my.Exists(one.IsAt))) continue;
+                List<Level> was = Of(before), now = Of(after), my = Of(a), its = Of(b);
+                List<Level> myOld = Without(was, my), itsOld = Without(was, its), myNew = Without(my, was), itsNew = Without(its, was);
+                var isEachAnother = myOld.Exists(one => !itsOld.Exists(one.IsAt)) && itsOld.Exists(one => !myOld.Exists(one.IsAt));
+                // Each side can also have it from another level than before, which counts for Keep going, where only the next level is seen.
+                var isGone = my.Count > 0 && its.Count > 0 && now.Count == 0;
+                // Both took the same one away, and only one side put something in its place. What it changed on another level is a change of its own.
+                var isReplaced = myOld.Exists(one => itsOld.Exists(one.IsAt))
+                    && Without(myNew, itsNew).Concat(Without(itsNew, myNew)).Any(one => now.Exists(one.IsSame) && was.TrueForAll(level => !level.IsAt(one) || myOld.Exists(level.IsAt) && itsOld.Exists(level.IsAt)));
+                var isStillThere = was.Exists(one => now.Exists(one.SaysSame) && my.Exists(one.SaysSame) != its.Exists(one.SaysSame));
+                // A loop in the same loop repeats the step for each item twice over, and neither side did that.
+                var isDoubled = kind is "loop" or "retry" && myNew.Exists(one => now.Exists(one.IsSame) && !its.Exists(one.IsAt) && itsNew.Exists(two => two.SaysSame(one) && now.Exists(two.IsSame) && !my.Exists(two.IsAt)));
+                if (!isEachAnother && !isGone && !isReplaced && !isStillThere && !isDoubled) continue;
                 lost.Add((step.Key, kind));
                 var isInside = false;
                 for (var at = step.Parent; at != null; at = at.Parent) isInside |= lost.Contains((at.Key, kind));
-                var left = now.Where(level => level.Kind == kind).Select(level => level.Said).ToList();
-                if (!isInside) questions.Add(new($"level {step.Key} {kind}", $"The {kind} for {Merger.Name(step)}", Say(my, a), Say(its, b), $"In the merged file, there is {(left.Count == 0 ? "none any more, neither in it nor around it" : "only " + string.Join(" and ", left))}"));
+                if (!isInside) found.Add((step.Key, Merger.Name(step), kind, Say(myOld, myNew, my), Say(itsOld, itsNew, its), $"In the merged file, there is {(now.Count == 0 ? "none any more, neither in it nor around it" : (isEachAnother ? "only " : isDoubled ? "" : "still ") + string.Join(" and ", now.Select(level => level.Said)))}"));
 
-                List<Level> Touched(List<Level> side) => [.. was.Where(level => level.Kind == kind && !side.Exists(level.IsSame))];
-                static string Say(List<Level> touched, List<Level> side) => string.Join(" and ", touched.Select(level => side.Find(level.IsAt) is { } changed ? $"changed {level.Said} to {changed.Said}" : $"took away {level.Said}"));
+                List<Level> Of(List<Level> all) => [.. all.Where(level => level.Kind == kind)];
+                static List<Level> Without(List<Level> all, List<Level> those) => [.. all.Where(level => !those.Exists(level.IsSame))];
+                static string Say(List<Level> old, List<Level> added, List<Level> side)
+                {
+                    var said = old.Select(level => side.Find(level.IsAt) is { } changed ? $"changed {level.Said} to {changed.Said}" : $"took away {level.Said}")
+                        .Concat(added.Where(level => !old.Exists(level.IsAt)).Select(level => $"put {level.Said} there")).ToList();
+                    return said.Count == 0 ? "did not change it" : string.Join(" and ", said);
+                }
             }
+        }
+        // For all steps of a container it is one question.
+        foreach (var same in found.GroupBy(one => (one.Kind, one.Mine, one.Other, one.Now)))
+        {
+            var steps = same.OrderBy(one => one.Step, StringComparer.Ordinal).ToList();
+            questions.Add(new($"level {string.Join(' ', steps.Select(one => one.Step))} {same.Key.Kind}", $"The {same.Key.Kind} for {string.Join(" and ", steps.Select(one => one.Name))}", same.Key.Mine, same.Key.Other, same.Key.Now));
         }
     }
 
@@ -405,13 +428,16 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     sealed record Level(string Kind, string Word, Element Owner, string Text, string Meaning, string Said)
     {
         public bool IsAt(Level other) => Kind == other.Kind && Word == other.Word && Owner.Key == other.Owner.Key;
-        public bool IsSame(Level other) => IsAt(other) && (Text == other.Text || Meaning == other.Meaning);
+        public bool IsSame(Level other) => IsAt(other) && SaysSame(other);
+        /// <summary>The same thing, also on another level.</summary>
+        public bool SaysSame(Level other) => Text == other.Text || Meaning == other.Meaning;
     }
 
     static List<Level> LevelsOf(Element step)
     {
         var all = new List<Level>();
-        Element? lane = null;
+        Element? lane = null, box = step.Parent;
+        while (box is { Kind: not ElementKind.Item, Parent: not null }) box = box.Parent;
         for (var at = step; at != null; at = at.Parent)
         {
             if (at.Kind == ElementKind.Lane) lane = at;
@@ -426,9 +452,9 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
                 all.Add(new(kind, kind, at, choice + string.Join(' ', parts.Select(part => part.Value.Raw)), choice + string.Join(' ', parts.Select(part => part.Value.Content)), Merger.Quote(at) + (choice.Length > 0 ? " with " + choice : "")));
             // A setting can also stand in the first line.
             if (kinds.Length == 0) foreach (var (word, part) in parts.Where(part => part.Key != "word")) all.Add(new(KindOf(word), word, at, part.Raw, part.Content, $"{part.Raw} of {Merger.Name(at)}"));
-            // Keep going does not reach into a container in the container, and what has a name is not there twice.
+            // Keep going does not reach into a container in the container, so only the next one counts. What has a name is not there twice.
             foreach (var setting in Merger.HowItRuns(at))
-                if (setting.Word != "keep-going" && !Version.HasNoOrder(setting)) all.Add(new(KindOf(setting.Word), setting.Word, at, setting.Children.Count == 0 ? setting.Head!.Raw : setting.Signature, setting.Children.Count == 0 ? setting.Head!.Content : setting.Signature, $"{Merger.Quote(setting)} of {Merger.Name(at)}"));
+                if ((setting.Word != "keep-going" || at == box) && !Version.HasNoOrder(setting)) all.Add(new(KindOf(setting.Word), setting.Word, at, setting.Children.Count == 0 ? setting.Head!.Raw : setting.Signature, setting.Children.Count == 0 ? setting.Head!.Content : setting.Signature, $"{Merger.Quote(setting)} of {Merger.Name(at)}"));
             if (Merger.HasCatch(at)) all.Add(new("catch", "catch", at, "", "", $"catch of {Merger.Name(at)}"));
             lane = null;
         }
@@ -524,8 +550,9 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
                 if (now.Found(value, value, runs, Run(runs, fails, items)) is not { } found || found == SourceTable.There) continue;
                 string? a = In(was, old, first, fails), b = In(known[0], mine, others[0], fails), c = In(known[1], other, others[1], fails);
                 bool my = IsRight(0, mine, b), its = IsRight(1, other, c);
-                // If the value is new, everyone who wrote it must find what he saw. Else what one side changed counts.
-                if (mine == null ? its : other == null ? my : old == null ? my && its : b == a ? its : c == a ? my : my || its) continue;
+                // If the value is new, everyone who wrote it must find what he saw. Else what one side changed counts. If one lets nobody
+                // fill a variable any more, and the other one another step, that is a question too.
+                if (mine == null ? its : other == null ? my : old == null ? my && its : b == a ? its : c == a ? my : (my || its) && (b == "by ") == (c == "by ")) continue;
                 var reader = value.Reading.Owner;
                 questions.Add(new("value " + key, $"What {NameOf(value.Reading)} gives to {value.Reading.Statement.Name} of {reader.Label} {When(fails, items)}", Say(mine, b), Say(other, c), $"In the merged file, {Called(reader)} runs then, and {Told(found)}"));
                 break;

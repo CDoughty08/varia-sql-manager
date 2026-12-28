@@ -372,7 +372,7 @@ static class Oracle
                     foreach (var box in now.Up.Where(at => at.Word == "switch" && put.Up.Any(one => one.Id == at.Id) && Lane(put, at.Id!) != Lane(was, at.Id!))) if (Cases(page, box.Id!) != Cases(merged, box.Id!)) faults.Add($"{tag} was put into {box.Id} with other cases");
                 }
             }
-            else if (now.Owner.Label != (mine ?? other)!.Owner.Label) faults.Add($"{tag} went to {now.Owner.Label}");
+            else if (!Follows(was?.Owner.Label, mine?.Owner.Label, other?.Owner.Label, now.Owner.Label)) faults.Add($"{tag} went to {now.Owner.Label}");
             if (!Follows(was?.Note, mine?.Note, other?.Note, now.Note)) faults.Add($"the note of {tag} is {now.Note}");
             if (!Follows(was?.Behind, mine?.Behind, other?.Behind, now.Behind)) faults.Add($"the comment of {tag} is {now.Behind}");
         }
@@ -492,10 +492,12 @@ static class Oracle
                 if (now is "there" or "unread") continue;
                 string? Finds(Page page, Page.Use? line, string? step) => line == null ? null : page.Finds(line, Failing(page, step));
                 string? was = Finds(origin, first, fails), my = Finds(yours, mine, fails), its = Finds(theirs, other, fails);
+                // Both changed it, and one of them so that no step fills it.
+                static bool IsNothing(string? finds) => finds == "filled by ";
                 // Where a side did not read it, the value must be there, or be one that this side can find there in another run.
                 bool Fits(Page page, Page.Use? line, string? finds) => finds == now || finds == "unread" && now != "nothing" && failures.Exists(step => Finds(page, line, step) == now);
                 bool fitsMine = Fits(yours, mine, my), fitsOther = Fits(theirs, other, its);
-                if (my == null && its == null || (my == null ? fitsOther : its == null ? fitsMine : was == null ? fitsMine && fitsOther : my == was ? fitsOther : its == was ? fitsMine : fitsMine || fitsOther)) continue;
+                if (my == null && its == null || (my == null ? fitsOther : its == null ? fitsMine : was == null ? fitsMine && fitsOther : my == was ? fitsOther : its == was ? fitsMine : (fitsMine || fitsOther) && IsNothing(my) == IsNothing(its))) continue;
                 faults.Add($"{key} finds {now} if {fails ?? "nothing"} fails");
             }
         }
@@ -560,9 +562,10 @@ static class Oracle
         }
 
         // A step can have a transaction, a time limit, a condition, a loop or a catch from any container around it. If both sides have one,
-        // there is still one. And if each side changed or took away another one of two, nobody has said that what is left is enough.
+        // there is still one. And if each side changed or took away another one of two, nobody has said that what is left is enough. What
+        // a side took away may also not be there again from another container, in the same words or in those that only the other side wrote.
         foreach (var step in merged.Items.Values.Where(item => item != merged.Root && yours.Items.ContainsKey(item.Id!) && theirs.Items.ContainsKey(item.Id!)))
-            foreach (var word in new[] { "one-transaction", "time-limit", "catch", "condition", "loop" })
+            foreach (var word in new[] { "one-transaction", "time-limit", "retry", "keep-going", "catch", "condition", "loop" })
             {
                 Dictionary<string, string> Has(Page page) => page.Items.TryGetValue(step.Id!, out var one) ? Twice(page, one, word).DistinctBy(level => level.Where).ToDictionary(level => level.Where, level => level.What) : [];
                 Dictionary<string, string> was = Has(origin), mine = Has(yours), other = Has(theirs), now = Has(merged);
@@ -570,6 +573,14 @@ static class Oracle
                 List<string> Other(Dictionary<string, string> page) => [.. was.Where(level => page.GetValueOrDefault(level.Key) != level.Value).Select(level => level.Key)];
                 List<string> my = Other(mine), its = Other(other), gone = Other(now);
                 if (my.Except(its).Intersect(gone).Any() && its.Except(my).Intersect(gone).Any()) faults.Add($"{step.Id} has a {word} on two levels, and each side changed another one");
+
+                foreach (var what in was.Values.Distinct().Where(what => now.ContainsValue(what) && mine.ContainsValue(what) != other.ContainsValue(what))) faults.Add($"{step.Id} still has {what}, which one side took away");
+                HashSet<string> open = [.. my.Intersect(its).Where(at => mine.GetValueOrDefault(at) != other.GetValueOrDefault(at))];
+                // What one side has and the other one does not, at a place that is new or that both touched.
+                List<KeyValuePair<string, string>> New(Dictionary<string, string> page, Dictionary<string, string> against) => [.. page.Where(level => (!was.ContainsKey(level.Key) || open.Contains(level.Key)) && against.GetValueOrDefault(level.Key) != level.Value && now.GetValueOrDefault(level.Key) == level.Value)];
+                List<KeyValuePair<string, string>> put = New(mine, other), also = New(other, mine);
+                if (open.Count > 0 && put.Count + also.Count > 0) faults.Add($"both took a {word} of {step.Id} away, and it has {string.Join(" and ", put.Concat(also).Select(level => level.Value))} again");
+                if (word is "loop" or "retry") foreach (var twice in put.Where(level => !other.ContainsKey(level.Key) && also.Exists(one => one.Value == level.Value && !mine.ContainsKey(one.Key)))) faults.Add($"{step.Id} is in {twice.Value} twice, once from each side");
             }
 
         // The graph may not fail with a step if a catch takes the error on both sides.
@@ -624,6 +635,8 @@ static class Oracle
         static IEnumerable<(string Where, string What)> Twice(Page page, Page.Block step, string word)
         {
             string? lane = null;
+            // Keep going counts only for what stands directly in the container.
+            var next = step.Up.Skip(1).FirstOrDefault(at => at.IsItem);
             foreach (var at in step.Up)
             {
                 if (at.IsLane)
@@ -635,7 +648,7 @@ static class Oracle
                 if (word == "condition" ? at.Word is "if" or "while" or "switch" : word == "loop" && (at.Word is "for-each" or "while"))
                     yield return (at.Id!, $"{at.Word} {(at.Word == "for-each" ? at.Property("in") : at.Words[1])} {lane}");
                 // One transaction keeps one connection too.
-                foreach (var line in at.Inside.Where(line => line.Word == word || word == "one-transaction" && line.Word == "keep-one-connection")) yield return ($"{at.Id} {line.Word}", line.Line);
+                foreach (var line in at.Inside.Where(line => line.Word == word && (word != "keep-going" || at == next) || word == "one-transaction" && line.Word == "keep-one-connection")) yield return ($"{at.Id} {line.Word}", line.Line);
                 lane = null;
             }
         }

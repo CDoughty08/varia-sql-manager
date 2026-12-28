@@ -501,6 +501,38 @@ static class CheckTests
         File("two binds with other names, one in a loop and one in its step", Levels("  bind x \"1\"", "", ""), Levels("", "", "      bind y \"1\""), Levels("", "", ""), Levels("  bind x \"1\"", "", "      bind y \"1\""));
         File("only one of two transactions taken away", Levels("", Inner1), Levels(Outer1, Inner1).Replace("step a id", "step a tool=t id"), Levels("", Inner1).Replace("step a id", "step a tool=t id"), Levels(Outer1, Inner1));
 
+        // --- What one side took away, and the other side put on another level ---
+
+        string Under(string p, string inner) => Graph([.. new[] { p, "step x id=x1", inner, "step a id=a1", inner.Length > 0 ? "}" : "", "}" }.Where(one => one.Length > 0)]);
+        const string P = "sequence p id=p1 {";
+        Asks("a condition moved outward, and taken away", Under("if \"late\" id=p1 {", ""), Under(P, ""), "level #a1 condition", "The condition for step a. You took away if \"late\" id=i1 and put if \"late\" id=p1 there. They took away if \"late\" id=i1. In the merged file, there is still if \"late\" id=p1", Under(P, "if \"late\" id=i1 {"));
+        Asks("the same, and the one further out has other words", Under("if \"late || last\" id=p1 {", ""), Under(P, ""), "level #a1 condition", "there is still if \"late || last\" id=p1", Under(P, "if \"late\" id=i1 {"));
+        Asks("the same condition put further out too, and taken away further in", Under("if \"late\" id=p1 {", "if \"late\" id=i1 {"), Under(P, ""), "level #a1 condition", "You put if \"late\" id=p1 there. They took away if \"late\" id=i1", Under(P, "if \"late\" id=i1 {"));
+        File("another condition put further out, and the one further in taken away", Under("if \"last\" id=p1 {", "if \"late\" id=i1 {"), Under(P, ""), Under("if \"last\" id=p1 {", ""), Under(P, "if \"late\" id=i1 {"));
+        string Pair(string p, string first, string last) => Graph([.. new[] { p, first, "step a id=a1", "step b id=b1", last, "}" }.Where(one => one.Length > 0)]);
+        Asks("the same with two steps is one question", Pair("if \"late\" id=p1 {", "", ""), Pair(P, "", ""), "level #a1 #b1 condition", "The condition for step a and step b. You took away", Pair(P, "if \"late\" id=i1 {", "}"));
+        File("a condition moved outward by both", Under("if \"late\" id=p1 {", ""), Under("if \"late\" id=p1 {", "").Replace("step x id", "step x tool=t id"), Under("if \"late\" id=p1 {", "").Replace("step x id", "step x tool=t id"), Under(P, "if \"late\" id=i1 {"));
+        string NextTo(string first, string second, bool isMoved) => Graph([.. new[] { first, "step x id=x1", isMoved ? "" : "step a id=a1", "}", second, "step y id=y1", isMoved ? "step a id=a1" : "", "}" }.Where(one => one.Length > 0)]);
+        foreach (var (kind, from, to) in new[] { ("condition", "if \"late\" id=i1 {", "if \"late\" id=i2 {"), ("loop", "for-each l in=\"x\" id=i1 {", "for-each k in=\"x\" id=i2 {"), ("time-limit", "sequence l id=i1 {\n    time-limit \"1h\"", "sequence k id=i2 {\n    time-limit \"2h\""), ("catch", "sequence l id=i1 {\n    catch {\n    }", "sequence k id=i2 {\n    catch {\n    }"), ("keep-going", "sequence l id=i1 {\n    keep-going #true", "sequence k id=i2 {\n    keep-going #true") })
+            Asks($"a step moved into another container with a {kind}, and the first one taken away", NextTo(from, to, true), NextTo("sequence l id=i1 {", to, false), $"level #a1 {kind}", $"The {kind} for step a. You took away", NextTo(from, to, false));
+        foreach (var setting in new[] { "time-limit \"1h\"", "retry 3", "connection warehouse", "one-transaction warehouse" })
+        {
+            Asks($"{setting} moved from a step to the container around it, and taken away", Levels("", "    " + setting), Levels("", ""), $"level #a1 {setting.Split(' ')[0]}", $"You took away {setting} of step a and put {setting} of sequence q there. They took away {setting} of step a. In the merged file, there is still {setting} of sequence q", Levels("", "", "      " + setting));
+            Asks($"{setting} moved further out, and taken away", Levels("  " + setting, ""), Levels("", ""), $"level #q1 {setting.Split(' ')[0]}", $"there is still {setting} of sequence p", Levels("", "    " + setting));
+        }
+        Asks("a time limit written as a property, and taken away", Levels("", "").Replace("a id", "a time-limit=\"1h\" id"), Levels("", ""), "level #a1 time-limit", "there is still time-limit=\"1h\" of step a", Levels("", "", Own3));
+        File("a time limit moved outward, and another name for the step", Levels(Outer3, ""), Levels("", "", Own3).Replace("step a id", "step z id"), Levels(Outer3, "").Replace("step a id", "step z id"), Levels("", "", Own3));
+        Asks("each side makes a loop over the same list, on another level", Levels("", "").Replace("sequence p id", "for-each p in=\"x\" id"), Levels("", "").Replace("sequence q id", "for-each q in=\"x\" id"), "level #q1 loop", "You put for-each p in=\"x\" id=p1 there. They put for-each q in=\"x\" id=q1 there. In the merged file, there is for-each q in=\"x\" id=q1 and for-each p in=\"x\" id=p1", Levels("", ""));
+        string KeptBy(bool isWhole, bool hasBox) => Graph([.. new[] { isWhole ? Keep : "", hasBox ? "sequence p id=p1 {\n    " + Keep : "", "step a id=a1", "step b id=b1", hasBox ? "}" : "" }.Where(one => one.Length > 0)]);
+        Asks("Keep going of the whole graph taken away, and the container unwrapped that has it too", KeptBy(true, false), KeptBy(false, true), "level #a1 #b1 keep-going", "In the merged file, there is none any more", KeptBy(true, true));
+        string OverList(string list, bool isOuter, bool isInner) => (isInner ? Levels("", "").Replace("sequence q id", $"for-each q in=\"{list}\" id") : Levels("", "")).Replace("sequence p id", isOuter ? $"for-each p in=\"{list}\" id" : "sequence p id");
+        File("each side makes a loop over another list", OverList("x", true, false), OverList("y", false, true), OverList("x", true, false).Replace("sequence q id", "for-each q in=\"y\" id"), Levels("", ""));
+        File("both make the same loop, and one of them another one in it", OverList("x", true, false), OverList("x", true, true), OverList("x", true, true), Levels("", ""));
+        Asks("each side adds the same retry on another level", Levels("  retry 3", ""), Levels("", "    retry 3"), "level #q1 retry", "there is retry 3 of sequence q and retry 3 of sequence p", Levels("", ""));
+        File("each side adds the same time limit on another level", Levels(Outer3, ""), Levels("", "  " + Outer3), Levels(Outer3, "  " + Outer3), Levels("", ""));
+        string Filled(string first, string second) => Graph([.. new[] { "var n value=0", "step a id=a1 {", first, "}", "step b id=b1 {", "  after a on=success", second, "}", "step c id=c1 {", "  after b on=success", "  bind v from=n", "}" }.Where(one => one.Length > 0)]);
+        Asks("a variable filled by another step, and by none", Filled("", "  into n"), Filled("", ""), "value #c1|bind = Text v /var n|", "You have it so that it has the value of step b. They have it so that no step has filled it. In the merged file, step c runs then, and it has the value of step b", Filled("  into n", ""));
+
         // --- An output that is not there ---
 
         string Hands(bool has, params string[] last) => Graph([.. new[] { "step s id=s1 {", "  output small", has ? "  output big" : "", "}" }.Where(one => one.Length > 0), .. last]);

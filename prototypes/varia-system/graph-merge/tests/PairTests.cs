@@ -275,6 +275,64 @@ static class PairTests
               } // k
             } // l
             """)),
+        ("two conditions beside each other", Graph("""
+            var n value=0
+            sequence p id=p1 {
+              if "late" id=i1 {
+                step a tool=t0 id=a1 {
+                  into n tag=v1
+                }
+                step x tool=t0 id=x1 {
+                  time-limit v2
+                }
+              } // if
+              if "late" id=i2 {
+                step y tool=t0 id=y1 {
+                  bind v3 "1"
+                }
+              } // if
+            } // p
+            step b tool=t0 id=b1 {
+              after p on=success
+              bind v4 from=n
+            }
+            """)),
+        ("two transactions beside each other", Graph("""
+            sequence p id=p1 {
+              one-transaction v1
+              step a tool=t0 id=a1 {
+                bind v2 "1"
+              }
+              catch {
+              }
+            } // p
+            sequence q id=q1 {
+              after p on=success
+              one-transaction v3
+              step b tool=t0 id=b1 {
+                bind v4 "1"
+              }
+              catch {
+              }
+            } // q
+            """)),
+        ("two loops beside each other", Graph("""
+            for-each l in="list" id=l1 {
+              keep-going #true
+              step a tool=t0 id=a1 {
+                bind v1 "1"
+              }
+              step x tool=t0 id=x1 {
+                bind v2 "1"
+              }
+            } // l
+            for-each k in="list" id=k1 {
+              keep-going #true
+              step b tool=t0 id=b1 {
+                bind v3 "1"
+              }
+            } // k
+            """)),
         (Rest, Graph("""
             var n value=0
             sequence p id=p1 {
@@ -293,17 +351,23 @@ static class PairTests
                 format v6 {
                   column v7
                 }
+                time-limit v11
               }
               catch {
               }
             } // p
             switch "x" id=i1 {
               case "one" {
-                if "late" id=i2 {
-                  step b tool=t0 id=b1 {
-                    bind v8 "1"
+                sequence r id=r1 {
+                  step g tool=t0 id=h1 {
+                    bind v12 "1"
                   }
-                } // if
+                  if "late" id=i2 {
+                    step b tool=t0 id=b1 {
+                      bind v8 "1"
+                    }
+                  } // if
+                } // r
               }
             } // switch
             dataflow f id=f1 {
@@ -434,6 +498,24 @@ static class PairTests
             }
             if (word == "catch" && lines[at + 1] == margin + "}") Do("take a catch away", $"take the catch in line {at + 1} away", null, _ => string.Join('\n', lines.Where((_, i) => i < at || i > at + 1)));
             if (word == "keep-going") Line("take Keep going away", at, null);
+            // What works on a step also does so from the container around it.
+            if (word is "one-transaction" or "keep-one-connection" or "time-limit" or "keep-going" or "if" or "for-each" && Outer(at) is var outer && outer > 0)
+            {
+                if (word is not ("if" or "for-each")) Do("move a setting outward", $"move line {at + 1} to line {outer + 1}", null, _ => string.Join('\n', lines.SelectMany((one, i) => i == at ? [] : i == outer ? new[] { one, $"{lines[outer][..(lines[outer].Length - lines[outer].TrimStart().Length)]}  {line.TrimStart()}" } : [one])));
+                else if (lines[outer].TrimStart().StartsWith("sequence ", StringComparison.Ordinal))
+                {
+                    // The container around it gets its words, and it goes.
+                    string id = line[line.IndexOf(" id=", StringComparison.Ordinal)..].Trim(' ', '{')[3..], space = lines[outer][..(lines[outer].Length - lines[outer].TrimStart().Length)];
+                    var own = lines[outer][lines[outer].IndexOf(" id=", StringComparison.Ordinal)..];
+                    var name = lines[outer].TrimStart().Split(' ')[1];
+                    Do("move a condition or loop outward", $"move line {at + 1} to line {outer + 1}", editor => editor.Unwrap(id), text => text.Replace($"{lines[outer]}\n", $"{space}{line.TrimStart()[..line.TrimStart().IndexOf(" id=", StringComparison.Ordinal)]}{own}\n").Replace($"\n{space}}} // {name}\n", $"\n{space}}} // {(word == "if" ? word : line.TrimStart().Split(' ')[1])}\n"));
+                }
+            }
+            if (word == "into") foreach (var to in items.Where(item => item.Word == "step" && item.Parent!.Word != "dataflow" && !item.Settings.Exists(node => node.Name == "into")))
+            {
+                var there = Array.FindIndex(lines, one => one.EndsWith($" id={to.Id} {{", StringComparison.Ordinal));
+                if (there >= 0) Do("fill a variable in another step", $"let {to.Name} fill what line {at + 1} fills", null, _ => string.Join('\n', lines.SelectMany((one, i) => i == at ? [] : i == there ? new[] { one, $"{one[..(one.Length - one.TrimStart().Length)]}  into n tag={tag}" } : [one])));
+            }
             if (word is "one-transaction" or "keep-one-connection" or "time-limit") Line("change what a container does", at, $"{line} \"{side}\"");
             if (word is "if" or "switch" or "for-each")
             {
@@ -491,6 +573,13 @@ static class PairTests
         // Every step whose value can be read there, because the reader runs only after its success.
         IEnumerable<string> Readable(GraphItem reader) => items.Where(from => from.Word == "step" && from != reader && Up(from).All(at => !at.IsLane) && from.Parent!.Word != "dataflow" && page.Waits(page.Items[reader.Id!], from.Id!) == 2)
             .Select(from => string.Join('.', Up(from).TakeWhile(at => !at.Contains(reader)).Reverse().Select(at => at.Name).Append("x")));
+
+        // The line of the container around what the line stands in, or around the line itself if it begins a container. -1 if there is none.
+        int Outer(int at)
+        {
+            int Around(int line) { while (line > 0) { var space = lines[line].Length - lines[line].TrimStart().Length; do line--; while (line > 0 && (lines[line].Length - lines[line].TrimStart().Length >= space || !lines[line].EndsWith('{'))); if (lines[line].Contains(" id=", StringComparison.Ordinal)) return line; } return -1; }
+            return lines[at].Contains(" id=", StringComparison.Ordinal) ? Around(at) : Around(Math.Max(0, Around(at)));
+        }
 
         void Set(string kind, GraphItem item, string setting)
         {
