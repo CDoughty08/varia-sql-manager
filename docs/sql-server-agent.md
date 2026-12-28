@@ -732,12 +732,12 @@ what stops Save) on two lines that are cut rather than wrapped, and the selected
 - **Free-slot check** (sysadmin): this schedule's next runs, each lasting the job's usual duration (the median of its
   last 10 successful runs, or a minute when it has none, never under a second), against the runs of every other enabled
   job's schedules lasting theirs.
-- **Shared schedules.** An **Also used by** card names the other jobs and says a change moves them too, with **Copy for
-  this job only** (detach the shared one as read, add a copy that keeps the edits). Once its name, Enabled or timing
-  changes, a warning banner takes the card's place, naming the other jobs and counting those the login cannot see. Its
-  Copy keeps a changed name (an unchanged one gets "(copy)"); for a rename alone it says the other jobs take the new
-  name, not that their runs change.
-- **Rights.** A schedule the login neither owns nor may change is read-only with Copy. One msdb hides from the login
+- **Shared schedules.** A notice above the fields names the other jobs (the first 8, with the rest in a card under the
+  fields), counts those the login cannot see and says a change applies to them too, with **Copy for this job only**
+  (detach the shared one as read, add a copy that keeps the edits). Once its name, Enabled or timing changes, the notice
+  turns into a warning in the same place and at the same height, so no field moves; for a rename alone it says the other
+  jobs take the new name, not that their runs change. Copy keeps a changed name (an unchanged one gets "(copy)").
+- **Rights.** A schedule the login neither owns nor may change is read-only with Copy, in an **Also used by** card. One msdb hides from the login
   (another login's, below SQLAgentReaderRole) can be neither removed nor copied, since `sp_detach_schedule` could not
   find it.
 - **Add** searches the shared schedules the login can see, whoever owns them, by name or by when they run ("night",
@@ -856,10 +856,11 @@ whose read has the links) and when schedules run.
   the read after another save lets it pass over someone else's change. A STALE save reads again and shows their change
   with yours on top, to save again. Closing asks Save / Don't Save; Save saves each changed schedule in turn and stops
   at the first refused. Only a save under way stops the close.
-- **Shared schedules.** A change to the name, Enabled or timing of a schedule more than one job will use (counting the
-  draft's attaches and detaches, and jobs the login cannot see) shows a warning banner naming those jobs, each a link,
-  says which are still being read or could not be listed, and Save reads "Save · changes n jobs". **Save as new
-  schedule** moves the edits to a new schedule's draft (named "… (copy)" unless the name was changed) and returns the
+- **Shared schedules.** A schedule more than one job uses has a notice above its fields naming those jobs, each a link
+  (the first 8; the rest are counted), and saying which are still being read or could not be listed. A change to the
+  name, Enabled or timing turns it into a warning in the same place and at the same height, and Save reads "Save ·
+  changes n jobs", counting the draft's attaches and detaches and the jobs the login cannot see. For a schedule that only
+  the draft's Attach makes shared, the warning is under the fields. **Save as new schedule** moves the edits to a new schedule's draft (named "… (copy)" unless the name was changed) and returns the
   shared one to its settings as read, keeping its job attaches and detaches. The new schedule starts with no jobs:
   attach the ones that should use it before Create. With another new schedule unsaved, it goes to that one first.
 - **Roles.** Below sysadmin the Enabled switch works on another login's schedule only for a member of

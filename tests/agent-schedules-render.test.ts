@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import JobSchedules from '../src/renderer/src/agent/JobSchedules'
+import SharedScheduleNotice, { noticeNames } from '../src/renderer/src/agent/SharedScheduleNotice'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
 import { scheduleJobNames, schedulesText } from '../src/renderer/src/agent/SchedulesService'
 import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
@@ -187,7 +188,7 @@ describe('The Schedules grid', () => {
     expect(progress()).toBe('')
   })
 
-  it('names the jobs that use each schedule, and warns once a shared schedule is edited, with Save as new schedule', async () => {
+  it('names the jobs that use each schedule, and turns its notice to a warning in place once a shared schedule is edited, with Save as new schedule', async () => {
     const job = (n: number, name: string) => ({ id: `0000000${n}-0000-4000-8000-000000000000`, name, enabled: true, owner: 'sa', version: 1 })
     const sysadmin: AgentSchedulesModel = {
       ...model, sysadmin: true,
@@ -217,12 +218,26 @@ describe('The Schedules grid', () => {
     expect(usedBy()[0].querySelector('.agent-schedule-shared')?.textContent).toBe('Shared')
     expect(usedBy()[0].getAttribute('title')).toBe('ETL – Sales load\nCopy of ETL – Sales load')
 
-    // Selecting a shared schedule shows no banner; changing its name does, naming both jobs, and Save says how many jobs it changes.
+    // Selecting a shared schedule names both jobs; an edit turns that into the warning, and Save says how many jobs it changes.
     await act(async () => { fixture.schedules.select(id, '1') })
     await settle()
     const banner = () => host.querySelector('[role="group"][aria-label="Shared schedule"]')
     const save = () => [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-detail-actions button')].at(-1)!
-    expect(banner()).toBeNull()
+    const line = () => banner()?.querySelector('p')?.textContent
+    // Unseen in the same place, every state's words at their full length: the notice is as tall before the edit as after it.
+    const kept = () => [...banner()!.querySelectorAll('[data-kept]')].map(item => item.textContent)
+    const wordings = [schedulesText.sharedQuiet, schedulesText.sharedRuns, schedulesText.sharedRenamed].map(lead => `Shared by 2 jobs. ${lead} ETL – Sales load, Copy of ETL – Sales load.`)
+    const newButton = () => [...banner()!.querySelectorAll('button')].find(button => button.textContent === 'Save as new schedule')!
+    expect(line()).toBe(wordings[0])
+    expect(kept()).toEqual(wordings)
+    expect([banner()!.hasAttribute('data-edited'), banner()!.querySelector('[role="alert"]'), newButton().disabled]).toEqual([false, null, true])
+    const rules = (selector: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations)
+    expect(rules('.agent-schedule-shared-lines > p')).toContainEqual({ property: 'grid-area', value: '1 / 1' })
+    expect(rules('.agent-schedule-shared-lines > [data-kept]')).toContainEqual({ property: 'visibility', value: 'hidden' })
+    // Its hidden alert stays inside it.
+    expect(rules('.agent-schedule-shared-banner')).toContainEqual({ property: 'position', value: 'relative' })
+    // The mark of an edited schedule asks for no width of the Name column.
+    expect(rules('.agent-schedules-grid .agent-schedules-name')).toEqual(expect.arrayContaining([{ property: 'width', value: '28%' }, { property: 'max-width', value: '0' }]))
     expect(save().textContent).toBe('Save')
     // The button keeps room for the words this schedule can show; the name gets the rest, and what is cut of it is in its tooltip.
     expect(save().dataset.reserve).toBe(schedulesText.saveShared(10))
@@ -234,7 +249,9 @@ describe('The Schedules grid', () => {
     expect(stylesheetRules().filter(rule => rule.selector === '.agent-schedules-row-name').flatMap(rule => rule.declarations)).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
     const draft = fixture.schedules.draft(id)!
     await act(async () => { fixture.schedules.update(id, { ...draft.fields, activeStartTime: 33000 }) })
-    expect(banner()?.textContent).toContain('Shared by 2 jobs. Saving changes when all of them run: ETL – Sales load, Copy of ETL – Sales load.')
+    expect(line()).toBe(wordings[1])
+    expect(kept()).toEqual(wordings)
+    expect([banner()!.hasAttribute('data-edited'), banner()!.querySelector('[role="alert"]')?.textContent, newButton().disabled]).toEqual([true, 'Shared by 2 jobs. Saving changes when all of them run.', false])
     expect(save().textContent).toBe('Save · changes 2 jobs')
 
     // A schedule one job uses is edited without the warning.
@@ -250,14 +267,28 @@ describe('The Schedules grid', () => {
     // Save as new schedule: the edits move to a new schedule's draft, and the shared one goes back to its settings as read.
     await act(async () => { fixture.schedules.select(id, '1') })
     await settle()
-    const saveAsNew = [...banner()!.querySelectorAll('button')].find(button => button.textContent === 'Save as new schedule')!
-    await act(async () => { saveAsNew.click() })
+    await act(async () => { newButton().click() })
     const state = fixture.schedules.get(id)!
     expect(state.selected).toBe('new')
     expect(state.drafts['1']).toBeUndefined()
     expect(state.drafts.new.fields).toMatchObject({ name: 'Nightly 02:00 (copy)', activeStartTime: 33000 })
     expect(documentToast(fixture.notifications, id)).toContain('Nightly 02:00 keeps its settings')
     expect(banner()).toBeNull()
+
+    // Attaching a second job in the draft puts the notice under the fields, once there is an edit to warn of: nothing above them moves.
+    const under = () => !!banner() && !!(banner()!.compareDocumentPosition(host.querySelector('.agent-schedule-editor')!) & Node.DOCUMENT_POSITION_PRECEDING)
+    await act(async () => { fixture.schedules.discard(id); fixture.schedules.select(id, '2'); fixture.schedules.discard(id) })
+    await settle()
+    await act(async () => { fixture.schedules.toggleJob(id, job(1, '').id, true) })
+    expect(banner()).toBeNull()
+    await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, name: 'Month start' }) })
+    expect([under(), line()]).toEqual([true, 'Shared by 2 jobs. Renaming it renames it for all of them: GL close extract, ETL – Sales load.'])
+    // One that a detach leaves to one job keeps its notice, and its room, until it is saved.
+    await act(async () => { fixture.schedules.discard(id); fixture.schedules.select(id, '1') })
+    await settle()
+    await act(async () => { fixture.schedules.toggleJob(id, job(1, '').id, false) })
+    expect([under(), line()]).toEqual([false, schedulesText.sharedOver])
+    expect(kept()).toEqual(wordings)
   })
 
   it('says what Unused counts under the list, so choosing the view moves no row, and keeps a sign of a change that is not read back', async () => {
@@ -483,12 +514,15 @@ describe('The Schedules grid', () => {
     fixture.jobDocuments.selectSchedule(id, 's:1')
     await draw()
     const banner = () => host.querySelector('[role="group"][aria-label="Shared schedule"]')
-    expect(banner()).toBeNull()
-    expect(host.querySelector('[aria-label="Also used by"]')?.textContent).toContain('2 jobs')
+    expect(banner()?.querySelector('p')?.textContent).toBe('Also used by 2 other jobs. A change here applies to them too: Backup, Report.')
+    expect(banner()?.querySelector('[role="alert"]')).toBeNull()
+    const kept = () => [...banner()!.querySelectorAll('[data-kept]')].map(item => item.textContent), before = kept()
+    expect(before).toHaveLength(3)
     fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
     await draw()
     expect(banner()?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too.')
     expect(banner()?.querySelector('p')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too: Backup, Report.')
+    expect(kept()).toEqual(before)
     expect(host.querySelector('[aria-label="Also used by"]')).toBeNull()
     // The row counts as the banner does (the shared read's two other jobs, though the job read said none).
     expect(host.querySelector('.agent-schedule-item')?.textContent).toContain('shared with 2 jobs')
@@ -535,12 +569,12 @@ describe('The Schedules grid', () => {
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
     fixture.jobDocuments.selectSchedule(id, 's:1')
     await draw()
-    // Before any shared read starts, nothing claims one is under way; while it runs, the card says so rather than listing only yours.
+    // Before any shared read starts, nothing claims one is under way; while it runs, the notice says so rather than listing only yours.
     expect(host.textContent).not.toContain('Reading which jobs use it')
     fixture.jobDocuments.ensureShared(id)
     await settle()
     await draw()
-    expect(host.querySelector('[aria-label="Also used by"]')?.textContent).toContain('Reading which jobs use it')
+    expect(host.querySelector('[role="group"][aria-label="Shared schedule"] p')?.textContent).toBe('Also used by 2 other jobs. A change here applies to them too. Reading which jobs use it…')
     expect(host.textContent).not.toContain('Only your own jobs are listed')
     fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
     await draw()
@@ -552,6 +586,22 @@ describe('The Schedules grid', () => {
     const banner = host.querySelector('[role="group"][aria-label="Shared schedule"]')
     expect(banner?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too.')
     expect(host.querySelector('.agent-schedule-item')?.textContent).toContain('shared with 2 jobs')
+  })
+
+  it('names a bounded number of jobs in the shared notice and marks the disabled ones', () => {
+    const text = (count: number, unnamed?: string) => {
+      const jobs = Array.from({ length: count }, (_, index) => ({ id: String(index), name: `Job ${index + 1}`, enabled: index > 0 }))
+      const host = document.createElement('div'), root = createRoot(host)
+      act(() => root.render(createElement(SharedScheduleNotice, { title: 'T.', leads: { quiet: 'Q:', runs: 'R:', renamed: 'N:' }, jobs, ...unnamed ? { unnamed } : {}, children: null })))
+      const words = host.querySelector('p')!.textContent
+      act(() => root.unmount())
+      return words
+    }
+    expect(text(0)).toBe('T. Q.')
+    expect(text(0, 'one job you cannot see')).toBe('T. Q: one job you cannot see.')
+    expect(text(1, 'one job you cannot see')).toBe('T. Q: Job 1 (disabled) and one job you cannot see.')
+    expect(text(noticeNames + 3)).toBe(`T. Q: Job 1 (disabled), ${Array.from({ length: noticeNames - 1 }, (_, index) => `Job ${index + 2}`).join(', ')}, and 3 more.`)
+    expect(text(noticeNames + 3, 'one job you cannot see')).toMatch(/Job 8, 3 more, and one job you cannot see\.$/)
   })
 
   it('words the Schedules banner for unseen and unread jobs, joins one name with "and", and opens a named job', async () => {

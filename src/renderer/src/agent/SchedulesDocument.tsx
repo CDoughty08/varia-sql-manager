@@ -26,6 +26,7 @@ import { errorInDocument } from './document-feedback'
 import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import ScheduleEditor from './ScheduleEditor'
 import SchedulesTimeline from './SchedulesTimeline'
+import SharedScheduleNotice from './SharedScheduleNotice'
 import { newScheduleKey, scheduleJobNames, schedulesText, timelineFiltered, visibleSchedules, type SchedulesMode, type SchedulesService, type SchedulesState, type SchedulesView } from './SchedulesService'
 
 function nextRunText(record: AgentScheduleRecord, model: AgentSchedulesModel, now: AgentMoment): { readonly text: string; readonly muted: boolean } {
@@ -56,14 +57,21 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
   const changes = service.changes(state.id), saveable = service.canSave(state.id), blocked = saveable ? undefined : service.saveBlocked(state.id)
   const busy = !!state.busy, save = saveVerbLabel(key !== newScheduleKey, changes)
   const idPrefix = `agent-schedules-${state.id}-${key}`
-  // A change to a schedule other jobs use moves them too: say so once it is edited, naming them (the owner's copied job changed its source's).
-  const sharedCount = service.sharedEdit(state.id)
-  const unseen = sharedCount && record ? Math.max(0, sharedCount - jobs.length) : 0
+  // A change to a schedule other jobs use moves them too: the notice names them, and warns once it is edited (the owner's copied job changed
+  // its source's). It is above the fields for a schedule shared as read; one the draft's Attach makes shared has it under them instead, so
+  // neither that Attach nor the first edit after it moves what is being used.
+  const sharedCount = service.sharedEdit(state.id), sharedAsRead = service.sharedAsRead(state.id)
+  const used = service.usedByJobs(state.id)
+  const unseen = used > 1 ? Math.max(0, used - jobs.length) : 0
   // Sysadmin's read lists every job: one it does not name is one Varia could not list, not one the login cannot see.
   const sysadmin = !!state.model?.links
   const unseenText = !unseen ? '' : listed && !sysadmin ? schedulesText.sharedUnseen(unseen) : schedulesText.sharedUnread(unseen, jobsRead !== 'loading')
-  const sharedLead = service.sharedEditChangesRuns(state.id) ? schedulesText.sharedRuns : schedulesText.sharedRenamed
-  const unseenJoin = jobs.length > 1 ? ', and ' : jobs.length ? ' and ' : ''
+  const sharedNotice = (sharedAsRead || sharedCount > 0) && record ? <SharedScheduleNotice edited={!sharedCount ? undefined : service.sharedEditChangesRuns(state.id) ? 'runs' : 'renamed'}
+    title={schedulesText.shared(Math.max(2, used))} leads={{ quiet: schedulesText.sharedQuiet, runs: schedulesText.sharedRuns, renamed: schedulesText.sharedRenamed }}
+    jobs={jobs} reserve={(service.jobsOf(state.id, record.id)?.length ?? 0) > jobs.length ? service.jobsOf(state.id, record.id)! : jobs} unnamed={unseenText} over={used > 1 ? undefined : schedulesText.sharedOver}
+    job={job => <button type="button" className="agent-schedules-link inline" onClick={() => service.openJob(state.id, job.name)}>{job.name}</button>}>
+    <button type="button" disabled={busy || !sharedCount} onClick={() => service.saveAsNew(state.id)}><Icon name="copy" />{schedulesText.saveAsNew}</button>
+  </SharedScheduleNotice> : undefined
   return <div className="agent-schedules-detail" role="region" aria-label={key === newScheduleKey ? 'New schedule' : `Schedule ${record?.name ?? ''}`}>
     <div className="agent-schedules-detail-head">
       <div className="agent-schedules-detail-title">
@@ -83,15 +91,7 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
     </div>
     <div className="agent-schedules-detail-body">
       {readOnly && <p className="field-note" role="note"><Icon name="lock" />{readOnly}</p>}
-      {sharedCount > 0 && <div className="agent-schedule-shared-banner" role="group" aria-label="Shared schedule">
-        <Icon name="warning" />
-        <span className="visually-hidden" role="alert">{`${schedulesText.shared(sharedCount)} ${sharedLead.replace(/:$/, '.')}`}</span>
-        <div>
-          <p><span aria-hidden="true"><strong>{schedulesText.shared(sharedCount)}</strong> {sharedLead}</span> {jobs.map((job, index) => <span key={job.id}>{index ? ', ' : ''}
-            <button type="button" className="agent-schedules-link inline" onClick={() => service.openJob(state.id, job.name)}>{job.name}</button></span>)}{unseenText && <span>{unseenJoin}{unseenText}</span>}.</p>
-          <button type="button" disabled={busy} onClick={() => service.saveAsNew(state.id)}><Icon name="copy" />{schedulesText.saveAsNew}</button>
-        </div>
-      </div>}
+      {sharedAsRead && sharedNotice}
       <ScheduleEditor idPrefix={idPrefix} fields={draft.fields} {...record ? { base: scheduleFieldsOf(record) } : {}} disabled={!!readOnly || busy}
         problems={service.shownProblems(state.id)} {...key === newScheduleKey ? { onLeaveName: () => service.leaveName(state.id) } : {}} now={now} platform={state.model?.platform} {...record ? { anchor: agentNextRun(state.model?.links, record.id, record, now) } : {}} onChange={fields => service.update(state.id, fields)}
         aside={<section aria-label="Jobs using it">
@@ -113,6 +113,7 @@ function Detail({ state, service }: { readonly state: SchedulesState; readonly s
             <button type="button" disabled={!attaching || busy} onClick={() => { service.toggleJob(state.id, attaching, true); setAttaching('') }}><Icon name="add" />Attach</button>
           </div>}
         </section>} />
+      {!sharedAsRead && sharedNotice}
       {state.confirmDelete && record && <div className="agent-schedules-confirm" role="alertdialog" aria-label="Delete schedule">
         <p>{schedulesText.deleteConfirm(record.name)}</p>
         {record.jobCount > 0 && <p className="field-note">{schedulesText.inUse(record.jobCount)}</p>}
@@ -163,7 +164,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
   const drafts = new Set(edited.split(',').filter(Boolean))
   const now = service.now(documentId)
   return <table className="agent-table borderless agent-schedules-grid" aria-label="Schedules" aria-rowcount={rows.length}>
-    <thead><tr><th scope="col">Name</th><th scope="col">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col">Used by</th><th scope="col" className="agent-schedules-next">Next Run</th><th scope="col">Owner</th></tr></thead>
+    <thead><tr><th scope="col" className="agent-schedules-name">Name</th><th scope="col">When</th><th scope="col">Enabled</th><th scope="col" className="num">Jobs</th><th scope="col">Used by</th><th scope="col" className="agent-schedules-next">Next Run</th><th scope="col">Owner</th></tr></thead>
     <tbody>
       {rows.map(record => {
         const key = String(record.id), selected = current === key
@@ -171,7 +172,7 @@ const ScheduleGrid = memo(function ScheduleGrid({ documentId, rows, selected: cu
         const switchId = `agent-schedules-${documentId}-enabled-${record.id}`
         const next = nextRunText(record, model, now)
         return <tr key={key} aria-selected={selected} data-disabled={record.enabled ? undefined : true} onClick={() => service.select(documentId, key)}>
-          <td title={record.name}><button type="button" className="agent-schedules-row" aria-current={selected || undefined} onClick={event => { event.stopPropagation(); service.select(documentId, key) }}>
+          <td className="agent-schedules-name" title={record.name}><button type="button" className="agent-schedules-row" aria-current={selected || undefined} onClick={event => { event.stopPropagation(); service.select(documentId, key) }}>
             <span className="agent-schedules-row-name">{record.name}</span>{drafts.has(key) && <span className="agent-schedule-tag"> · edited</span>}</button></td>
           <td>{scheduleWhen(record)}</td>
           <td onClick={event => event.stopPropagation()}>

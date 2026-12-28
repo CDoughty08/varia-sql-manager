@@ -6112,9 +6112,16 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .agent-schedules-attach { display: flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .agent-schedules-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-left: 2px solid var(--varia-errorForeground); }
 .agent-schedules-confirm p { flex-basis: 100%; margin: 0; }
-/* A shared schedule once edited: the jobs the change moves, with the way out (Save as new schedule, or Copy for this job only). */
-.agent-schedule-shared-banner { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-size: var(--varia-size-sm); }
-.agent-schedule-shared-banner > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-warningForeground); }
+/* A shared schedule: the jobs a change moves, a warning once there is one, with the way out (Save as new schedule, or Copy for this job only).
+   Its line lies over the unseen wordings of the other states, so the first edit changes neither its height nor the fields' place.
+   Positioned, so that its hidden alert scrolls with it rather than lengthening the page. */
+.agent-schedule-shared-banner { position: relative; display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-radius: var(--varia-radius-sm); box-shadow: inset 0 0 0 1px var(--varia-panel-border); font-size: var(--varia-size-sm); }
+.agent-schedule-shared-banner[data-edited] { box-shadow: none; background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); }
+.agent-schedule-shared-banner > [data-icon] { flex: none; margin-top: 2px; }
+.agent-schedule-shared-banner[data-edited] > [data-icon] { color: var(--varia-warningForeground); }
+.agent-schedule-shared-lines { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; }
+.agent-schedule-shared-lines > p { grid-area: 1 / 1; }
+.agent-schedule-shared-lines > [data-kept] { visibility: hidden; }
 .agent-schedule-shared-banner > div { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-2); min-width: 0; }
 .agent-schedule-shared-banner p { margin: 0; overflow-wrap: anywhere; }
 .agent-schedules-link.inline { margin-left: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; }
@@ -7924,6 +7931,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-grid-wrap { flex: 1; min-width: 0; min-height: 0; overflow: auto; border: 0; }
 .agent-schedules-note { padding: var(--varia-space-3) var(--varia-space-2); }
 .agent-schedules-grid th { font-weight: 600; }
+/* The name's share of the list, whatever the names and the mark of an edited one take: its text asks for no width, so an edit moves no column. */
+.agent-schedules-grid .agent-schedules-name { width: 28%; min-width: 24ch; max-width: 0; }
 /* As wide as a run's date and time, so switching a schedule off or on does not move the columns before it. */
 .agent-schedules-grid .agent-schedules-next { min-width: 22ch; }
 @media (forced-colors: none) {

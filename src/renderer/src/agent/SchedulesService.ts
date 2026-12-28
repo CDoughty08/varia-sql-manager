@@ -123,8 +123,10 @@ export const schedulesText = {
   copyName: (name: string) => `${name} (copy)`.slice(0, agentLimits.nameChars),
   openFailed: 'The job could not be opened.',
   shared: (count: number) => `Shared by ${count} jobs.`,
+  sharedQuiet: 'A change here applies to all of them:',
   sharedRuns: 'Saving changes when all of them run:',
   sharedRenamed: 'Renaming it renames it for all of them:',
+  sharedOver: 'No longer shared once you save.',
   usedByFailed: 'Which jobs use it could not be read.',
   sharedUnseen: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} you cannot see`,
   sharedUnread: (count: number, failed: boolean) => `${count === 1 ? 'one job' : `${count} jobs`} ${failed ? 'Varia could not list' : 'still being read'}`,
@@ -432,6 +434,11 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     if (!save || save.op !== 'update' || !record || this.readOnly(id, record) || (save.name === undefined && save.enabled === undefined && save.timing === undefined)) return 0
     const total = this.usedByJobs(id)
     return total > 1 ? total : 0
+  }
+  /** Whether more than one job uses the selected schedule as it was read, whatever the draft attaches or detaches. */
+  sharedAsRead(id: string): boolean {
+    const record = this.record(id, this.get(id)?.selected)
+    return !!record && !this.readOnly(id, record) && Math.max(record.jobCount, this.jobsOf(id, record.id)?.length ?? 0) > 1
   }
   /** How many jobs use the selected schedule once the draft is saved. */
   usedByJobs(id: string): number {
