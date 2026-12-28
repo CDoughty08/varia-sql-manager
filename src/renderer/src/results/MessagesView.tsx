@@ -24,6 +24,8 @@ const exactContentWidgetPreference = 0 // monaco.editor.ContentWidgetPositionPre
 const belowContentWidgetPreference = 2 // monaco.editor.ContentWidgetPositionPreference.BELOW
 const noInjectedCursorStops = 0 // monaco.editor.InjectedTextCursorStops.None
 const rightOverviewRulerLane = 4 // monaco.editor.OverviewRulerLane.Right
+/** monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges: a line appended after a message is not part of it. */
+const neverGrowsWhenTypingAtEdges = 1
 /** What the log keeps of a pane `height` high beside its jobs (`--dock-log` in styles.css). */
 export const logKeepsPx = (height: number) => Math.min(96, Math.max(56, height * 0.25))
 const minDockHeightPx = 110
@@ -146,7 +148,7 @@ function buildDecorationsForSpans(
           endLineNumber: span.startLine,
           endColumn: Math.min(span.targetPrefixLength + 1, model.getLineMaxColumn(span.startLine))
         },
-        options: { inlineClassName: 'messages-target-tag-inline' }
+        options: { stickiness: neverGrowsWhenTypingAtEdges, inlineClassName: 'messages-target-tag-inline' }
       })
     }
     if (span.kind === 'error') {
@@ -158,6 +160,7 @@ function buildDecorationsForSpans(
           endColumn
         },
         options: {
+          stickiness: neverGrowsWhenTypingAtEdges,
           inlineClassName: 'messages-error-text',
           linesDecorationsClassName: 'messages-error-gutter',
           ...errorColor ? { overviewRuler: { color: errorColor, position: rightOverviewRulerLane } } : {}
@@ -178,6 +181,7 @@ function buildDecorationsForSpans(
               endColumn: headerEndColumn
             },
             options: {
+              stickiness: neverGrowsWhenTypingAtEdges,
               after: {
                 content: ' ' + '\u00A0'.repeat(spacerChars),
                 inlineClassName: 'messages-link-spacer',
@@ -195,7 +199,7 @@ function buildDecorationsForSpans(
           endLineNumber: endLine,
           endColumn
         },
-        options: { inlineClassName: 'messages-notice-text' }
+        options: { stickiness: neverGrowsWhenTypingAtEdges, inlineClassName: 'messages-notice-text' }
       })
     }
   }

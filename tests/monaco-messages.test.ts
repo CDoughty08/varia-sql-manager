@@ -21,6 +21,8 @@ import { workbenchFixture } from './fixtures/workbench'
 // Monaco's own option defaults and line breaker, which its typings leave out.
 const monacoInternal = (path: string) => import(/* @vite-ignore */ `monaco-editor/editor/common/${path}`)
 const { EditorOptions } = await monacoInternal('config/editorOptions.js')
+const { IntervalNode, IntervalTree } = await monacoInternal('model/intervalTree.js')
+const { ModelDecorationOptions } = await monacoInternal('model/textModel.js')
 
 const cleanups = new Set<() => void>()
 afterEach(() => {
@@ -459,6 +461,38 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(lastWidget.getPosition()?.preference).toEqual([0])
     editor.scrollHeight = 10 + 19 + 19 + 10 // top padding + 2 visual lines + 10px bottom padding (wrapped spacer line)
     expect(lastWidget.getPosition()?.preference).toEqual([2])
+  })
+
+  it('keeps the completion time out of an error or notice that was the last message', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    cleanups.add(() => act(() => root.unmount()))
+    const last: [string, string, MessageEntry][] = [
+      ['error', 'messages-error-text', { text: 'Msg 8134, Level 16, State 1, Line 1\nDivide by zero error encountered.', kind: 'error', line: 1 }],
+      ['notice', 'messages-notice-text', { text: 'Messages were truncated by the display limit; later statistics or PRINT output may be omitted.', kind: 'info' }]
+    ]
+    for (const [name, className, entry] of last) {
+      const doc = f.documents.create(`${name}.sql`, 'SELECT 1/0;', 'master')
+      f.results.begin(doc.id, name)
+      const render = () => act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] }) })))
+      act(() => f.resultClient.emit(name, { type: 'messages', messages: [{ text: 'Before', kind: 'print' }, entry] }))
+      render()
+      const editor = fake.editors.at(-1)!, running = editor.model!.getValue()
+      const decoration = editor.decorations.find(item => item.options.inlineClassName === className)!
+      act(() => { void f.results.finish(doc.id, name, { summary: summaryOf([], { status: 'completedWithErrors', messages: [{ text: 'Before', kind: 'print' }, entry] }) }) })
+      render()
+      const finished = editor.model!.getValue()
+      expect(finished.startsWith(running)).toBe(true)
+      expect(finished.slice(running.length)).toContain('Completion time')
+      // Monaco's own decoration tree, as adding text at a decoration's end can make it grow.
+      const start = running.split('\n').slice(0, decoration.range.startLineNumber - 1).join('\n').length + 1
+      const node = new IntervalNode('drawn', start, running.length), tree = new IntervalTree()
+      node.setOptions(ModelDecorationOptions.createDynamic({ description: 'messages', ...decoration.options }))
+      tree.insert(node)
+      tree.acceptReplace(running.length, 0, finished.length - running.length, false)
+      tree.resolveNode(node, 1)
+      expect(finished.slice(node.start, node.end)).toBe(entry.text)
+    }
   })
 
   it('wires Ctrl+A (output.selectAll), context-menu selectedText, and messagesFocus excluding Find widget', () => {

@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Completion time in red:** When the last message of a run was an error, the completion time after it was drawn in red too while Messages was open. It now has the normal text color.
 
 ## [0.13.2] - 2026-12-26
 
