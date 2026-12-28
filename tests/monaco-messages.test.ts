@@ -11,7 +11,7 @@ import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targe
 import MessagesView, { logKeepsPx } from '../src/renderer/src/results/MessagesView'
 import { stylesheetRules } from './fixtures/css-rules'
 import OutputPane from '../src/renderer/src/results/OutputPane'
-import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
+import { buildMessagesDocument, findErrorSpanAtLine, MessagesDocumentBuilder, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
 import { messagesEditorOf } from '../src/renderer/src/results/messages-editor-registry'
 import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
@@ -291,6 +291,17 @@ describe('messages-document builder and indexing', () => {
     const visible = visibleErrorSpansWithLine(doc.errorSpans, [{ startLineNumber: 5_000, endLineNumber: 5_030 }])
     expect(visible.map(span => span.originalIndex)).toEqual([5_000])
     expect(visibleErrorSpansWithLine(doc.errorSpans, [{ startLineNumber: 1, endLineNumber: 40 }])).toEqual([])
+  })
+
+  it('finds the first error past the user\'s own cancel, which stays red', () => {
+    const entries: MessageEntry[] = [{ text: 'The query was canceled.', kind: 'error', targetKey: 'east' }, { text: 'Msg 8134\nDivide by zero error encountered.', kind: 'error', targetKey: 'west' }]
+    const items = entries.map((entry, originalIndex) => ({ entry, originalIndex })), builder = new MessagesDocumentBuilder()
+    builder.append(items)
+    for (const doc of [buildMessagesDocument(items, []), builder]) {
+      expect(doc.firstErrorLine).toBe(2)
+      expect(doc.errorSpans.map(span => span.startLine)).toEqual([1, 2])
+    }
+    expect(buildMessagesDocument(items.slice(0, 1), []).firstErrorLine).toBeUndefined()
   })
 
   it('tracks multi-server target prefix lengths for target label decoration', () => {
@@ -686,6 +697,8 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
 
   it('restores independent full and strip positions on remount, reveals the first error once per run and preserves Messages on Close Results', () => {
     const { f, tabId, render, lines } = messageViews()
+    // The user's own cancel before it is red too, but is not the error the strip points out.
+    lines[4] = { text: 'The query was canceled.', kind: 'error' }
     lines[29] = { text: 'Failure', kind: 'error' }
     const finish = (queryId: string) => {
       f.results.begin(tabId, queryId)

@@ -69,6 +69,9 @@ describe('pivot builder', () => {
     expect(error.textContent).toBe('Too many column groups.')
     expect(error.closest('section')!.querySelector('h3')!.textContent).toBe('Columns')
     expect(scrolled.mock.contexts.at(-1)).toBe(error)
+    // Right under the choice it is about, before the hint: a short form has room for these two alone.
+    expect(error.previousElementSibling!.getAttribute('aria-label')).toBe('Column group')
+    expect(error.nextElementSibling!.className).toBe('pivot-hint')
     // The explanations end the form, so the foot is as tall with them and an error as without.
     expect([...body.children].slice(-2).map(note => note.textContent)).toEqual(['The pivot reads the rows as the grid shows them, sorted and filtered.', 'Building again replaces Pivot of Result 1 once the new one is built.'])
     expect(foot.textContent).toBe('Build Pivot')

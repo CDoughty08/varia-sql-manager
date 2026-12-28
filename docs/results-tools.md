@@ -540,7 +540,8 @@ the changed, added and removed rows are; pressing a mark scrolls there. A sort o
 ## Tabs
 
 The toolbar's **Results as Tabs** button switches the current query between one group at a time and **Stacked**, which shows
-all groups together. You can also use **Results as Tabs** in the palette or the **Window** menu.
+all groups together. You can also use **Results as Tabs** in the palette or the **Window** menu. Stacked scrolls to a new
+comparison, which keeps its header and about four rows under its toolbar and notices.
 **Show results** (`queryResults.grid.layout`) in Options sets the default. The button is among the first buttons to
 fold in [narrow panes](#narrow-and-short-panes).
 
@@ -769,7 +770,7 @@ The **Messages** tab holds the run's log. A query that returns results also show
 
 A result that a cancel, a timeout or an error stopped early says which under its grid. The rows read before that stay.
 When the run also raised an error before the cancel or the timeout, the line names both, since either may have stopped it.
-In a multi-server run each server's result says how that server's part ended.
+In a multi-server run each server's result says how that server's part ended, or that a failure on another server stopped it.
 
 A multi-server run always has a Summary under **Results**, and a run whose results were discarded says so there. Their
 messages follow the same rules as those of a run with results. A successful run with no results but an actual plan opens
@@ -781,8 +782,7 @@ a run with only row counts, closing the strip removes its line, and the messages
 
 Drag the divider at the top of an open strip to resize it, or focus the divider and press **Up** and **Down** (with
 **Shift** for larger steps, **End** for the tallest). By itself the strip shows a few lines. You can make it taller, as
-long as a grid keeps its header and about four rows (a comparison, or a cut-off result among several stacked ones, may
-keep fewer). Double-click the divider, or press **Home**, to return to automatic sizing. The height belongs to the query
+long as a grid keeps its header and about four rows (a cut-off result among several stacked ones may keep fewer). Double-click the divider, or press **Home**, to return to automatic sizing. The height belongs to the query
 tab, and returns when a pane too short for it has room again. Until then the strip is shorter, or closes to its line if
 you didn't open it in this run. The divider doesn't respond while the pane has no room to move it.
 

@@ -214,6 +214,10 @@ describe('stacked result sets', () => {
     expect(value('.rg-strip', 'font')).toMatch(/\/16px /)
     expect(value('.rg-strip', 'border-top')).toMatch(/^1px solid/)
     expect(gridLimits.stripHeight).toBe(4 + 16 + 4 + 1)
+    // A comparison's toolbar and each of its notices, whose last one ends in the strip's border.
+    expect([value('.rg-compare-bar', 'height'), value('.rg-compare-bar', 'box-sizing')]).toEqual([gridLimits.comparisonBarHeight + 'px', 'border-box'])
+    expect([value('.rg-compare-notice', 'min-height'), value('.rg-compare-notice', 'box-sizing')]).toEqual([gridLimits.comparisonNoticeHeight - 1 + 'px', 'border-box'])
+    expect([value('.rg-compare-notice + .rg-compare-notice', 'border-top'), value('.rg-compare-notices', 'border-bottom')]).toEqual(['1px solid var(--varia-panel-border)', '1px solid var(--varia-panel-border)'])
     // ...and one line, however narrow the pane: a long sentence is cut short (its tooltip has it), never wrapped onto a row.
     expect([value('.rg-strip', 'white-space'), value('.rg-strip', 'overflow'), value('.rg-strip', 'text-overflow')]).toEqual(['nowrap', 'hidden', 'ellipsis'])
     // The Messages strip's line, and the least it takes open: three lines of 12 px messages at 1.7 and the log's padding.
@@ -284,5 +288,9 @@ describe('stacked result sets', () => {
     expect(revealScrollTop(layout, 0, below, 300)).toBe(0)
     expect(revealScrollTop(layout, 3, below, 300)).toBeUndefined()
     expect(revealScrollTop(layout, 9, 0, 300)).toBeUndefined()
+    // One taller than the view shows its start, from either side, and stays there.
+    expect(revealScrollTop(layout, 2, 0, 100)).toBe(layout.offsets[2])
+    expect(revealScrollTop(layout, 2, layout.offsets[3], 100)).toBe(layout.offsets[2])
+    expect(revealScrollTop(layout, 2, layout.offsets[2], 100)).toBeUndefined()
   })
 })

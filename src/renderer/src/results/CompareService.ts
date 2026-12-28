@@ -1302,6 +1302,11 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const hidden = dismissed.get(key)
     return hidden ? all.filter(notice => !hidden.has(noticeId(notice))) : all
   }
+  /** How many notices a result shows under its toolbar, for the room it needs: none for anything but a comparison. */
+  noticeCount(entry: Pick<ResultSetEntry, 'key' | 'descriptor'>): number {
+    const info = entry.descriptor.kind === 'diff' ? this.getSnapshot().info.get(setKey(entry.descriptor)) : undefined
+    return info ? this.visibleNotices(entry.key, info).length : 0
+  }
   /** Dismisses a notice of a comparison's strip: it stays hidden while its kind and text are unchanged (a change notice
    *  is cleared). */
   dismiss(key: EntryKey, notice: Pick<ComparisonNotice, 'kind' | 'text'>): void {

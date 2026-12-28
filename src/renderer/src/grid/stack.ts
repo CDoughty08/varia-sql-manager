@@ -27,7 +27,7 @@ export interface StackSizing {
   readonly content?: readonly (number | undefined)[]
   /** The sets shown as their caption alone. */
   readonly collapsed?: ReadonlySet<number>
-  /** Extra fixed chrome height (e.g. multi-server notice strips) above each set's grid, added to its minimum floor. */
+  /** Extra fixed chrome height (notice strips, a comparison's toolbar and line) around each set's grid, added to its minimum floor. */
   readonly extraMin?: readonly number[]
   /** Enforce the single-set minimum floor even without extra notice strips (e.g. multi-server stack with open Summary band). */
   readonly keepFloor?: boolean
@@ -170,16 +170,15 @@ export function mountedRange(layout: Pick<StackLayout, 'heights' | 'offsets'>, s
 }
 
 /**
- * Where the stack scrolls to bring grid `index` into view ('nearest'), or undefined when it is in view already or the
+ * Where the stack scrolls to bring grid `index` into view, its start at the top, or undefined when it is in view already or the
  * stack has no height yet: a layout made for a 0 px pane places the grids where they will not be, and the saved scroll
- * position restored once the pane has its height would undo the scroll anyway, so the reveal waits for the height.
+ * position restored once the pane has its height would undo the scroll anyway, so the reveal waits for the height. A grid
+ * taller than the view shows its start, where its name and toolbar are.
  */
 export function revealScrollTop(layout: Pick<StackLayout, 'heights' | 'offsets'>, index: number, scrollTop: number, viewportHeight: number): number | undefined {
   if (viewportHeight <= 0 || index < 0 || index >= layout.offsets.length) return undefined
   const top = layout.offsets[index], bottom = top + layout.heights[index]
-  if (top < scrollTop) return top
-  if (bottom > scrollTop + viewportHeight) return Math.max(top, bottom - viewportHeight)
-  return undefined
+  return top < scrollTop || top > scrollTop && bottom > scrollTop + viewportHeight ? top : undefined
 }
 
 /**

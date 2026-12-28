@@ -43,10 +43,18 @@ export async function checkClientStatistics(page, expect, run, live, app) {
   if (!live) {
     // At the output's default height only the grid scrolls: the notes line below it is in view.
     const height = (await outputPane(page).boundingBox()).height
+    const notes = outputPane(page).getByText('Measurement scope, comparison rules and unavailable timings', { exact: true }), scope = outputPane(page).getByText(/^Microsoft\.Data\.SqlClient measurements for this query connection only/)
     // And in the shorter pane a small window leaves.
     for (const size of [262, 196]) {
       await sizeOutput(page, size)
-      await expect(outputPane(page).getByText('Measurement scope, comparison rules and unavailable timings', { exact: true })).toBeInViewport({ ratio: 1 })
+      await expect(notes).toBeInViewport({ ratio: 1 })
+      // Opened, the notes take nothing from the grid: the line pressed stays, so a second press there closes them.
+      const at = await notes.boundingBox(), press = () => page.mouse.click(at.x + 20, at.y + at.height / 2)
+      await press()
+      await expect(scope).toBeVisible()
+      expect((await notes.boundingBox()).y).toBe(at.y)
+      await press()
+      await expect(scope).toBeHidden()
     }
     await sizeOutput(page, height)
   }

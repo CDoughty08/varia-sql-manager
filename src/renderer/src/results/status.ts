@@ -140,11 +140,15 @@ const isCancel = (entry: MessageEntry): boolean => entry.kind === 'error' && can
 /** An error to count and point out: not the user's own cancel, which the run's status says. */
 export const isRunError = (entry: MessageEntry): boolean => entry.kind === 'error' && !cancelSentences.has(entry.text)
 
+/** The other ends of a run, or of a server's part of one, that leave only an error to have stopped a result. */
+const endedByError: ReadonlySet<StatusKind | MultiQueryTargetPhase> = new Set(['failed', 'completedWithErrors', 'succeeded', 'committed', 'commitInDoubt'])
+
 /** Why a result stopped before its last row, from how its run (or its server's part of one) ended. A run that also raised
  *  errors names both, since either may have stopped this result. */
 export function incompleteText(status: StatusKind | MultiQueryTargetPhase, messages: readonly MessageEntry[]): string {
   const errors = messages.filter(isRunError).length
-  if (status === 'cancelled') {
+  // A Combined result goes by the whole run, which "had errors" when one of its servers was canceled.
+  if (status === 'cancelled' || status === 'completedWithErrors' && messages.some(isCancel)) {
     if (errors === 0) return 'Canceled. These are the rows read before that.'
     // A BigQuery job canceled from elsewhere says so in an error of its own.
     if (errors === 1 && !messages.some(isCancel)) return 'The query was canceled. These are the rows read before that. See Messages.'
@@ -152,7 +156,9 @@ export function incompleteText(status: StatusKind | MultiQueryTargetPhase, messa
   }
   // The timeout's own line in Messages is one of the errors.
   if (status === 'timedOut') return errors <= 1 ? 'The query timed out. These are the rows read before that. See Messages.' : 'An error or the timeout stopped this result before its last row. See Messages.'
-  if (status === 'failed' || status === 'completedWithErrors') return 'An error stopped this result before its last row. See Messages.'
+  if (status === 'rolledBack') return 'A failure on another server stopped this result. These are the rows read before that.'
+  // A server's part that ran to its end can hold a result whose own statement failed.
+  if (endedByError.has(status)) return 'An error stopped this result before its last row. See Messages.'
   if (status === 'detached' || status === 'superseded') return 'Varia stopped following the query. These are the rows read before that. See Messages.'
   return 'This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.'
 }

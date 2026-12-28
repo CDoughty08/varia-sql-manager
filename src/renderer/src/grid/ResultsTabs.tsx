@@ -8,7 +8,7 @@ import { isElement, pendingFocusedWindow } from '../core/focus'
 import { observeResize, windows } from '../core/windows'
 import { gridLimits as g } from './constants'
 import ResultGrid from './ResultGrid'
-import { batchText, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, ResultFacts, scrollbarSize, settledContent } from './ResultsStack'
+import { batchText, type ComparisonNoticeCounts, EntryNoticeBars, entryNoticesHeight, entryTotalBatches, FilterChips, multiSummaryMinHeight, PivotMark, ResultFacts, scrollbarSize, settledContent } from './ResultsStack'
 import { minGridHeight, revealLeft } from './stack'
 import { visibleColumnCount } from './hidden-columns'
 import { groupView, pickerRequests, selectedEntry, selectedGroup, selectedItem, topItems, type TopItem } from './result-picker'
@@ -111,10 +111,10 @@ export function showsViewRow(group: ReturnType<typeof selectedGroup>, sort?: Gri
   return (sort?.filters.length ?? 0) > 0
 }
 
-/** The room the Tabs layout needs before the Messages strip opens by itself: its tab row(s), any multi-server notice
+/** The room the Tabs layout needs before the Messages strip opens by itself: its tab row(s), any notice
  *  strips, a comparison's toolbar, and the selected grid at its minimum height (or its rows' height when settled and
  *  shorter). */
-export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> & Partial<Pick<TabResults, 'sorts' | 'groups' | 'comparisons' | 'multi' | 'activeSummary' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, grids?: ReadonlyMap<EntryKey, GridViewState>): number {
+export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> & Partial<Pick<TabResults, 'sorts' | 'groups' | 'comparisons' | 'multi' | 'activeSummary' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>> & ComparisonNoticeCounts, grids?: ReadonlyMap<EntryKey, GridViewState>): number {
   if (isSummaryActive(tab)) return g.resultTabsHeight + multiSummaryMinHeight
   const entry = selectedEntry(tab)
   if (!entry) return 0

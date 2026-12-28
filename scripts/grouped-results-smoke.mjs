@@ -472,6 +472,11 @@ try {
   await expect(builder.getByText(/^Building again replaces /)).toBeAttached()
   expect(await pivotFieldsHeight(page)).toBeGreaterThanOrEqual(100)
   await expect.poll(buildWhole).toBe(true)
+  // In the pane of a small window too, the choice and the reason are in view together.
+  await sizeOutput(page, 193)
+  await build()
+  await expect(builder.getByRole('status').filter({ hasText: 'The column group has 400 distinct values' })).toBeInViewport({ ratio: 0.9 })
+  await expect(builder.getByRole('combobox', { name: 'Column group', exact: true })).toBeInViewport({ ratio: 1 })
   // The named results again, with a Pivot: Build Pivot stays whole in the short pane too.
   await builder.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: '(None)' })
   await run(longNamed)

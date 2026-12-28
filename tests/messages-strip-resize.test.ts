@@ -114,10 +114,11 @@ describe('the room of an open Messages strip', () => {
     const one = { sets: sets.slice(0, 1), settled: new Map([[setKey(sets[0].descriptor), { rows: 1, strip: false }]]) }
     expect(stackRoom(one, new Set()).need).toBeLessThan(floor)
     expect(stackRoom(one, new Set()).least).toBe(floor + g.stripHeight)
-    // A lone comparison has its toolbar too. Among others its floor holds it, whatever the stack's height.
-    const compared = [{ ...sets[0], descriptor: { ...sets[0].descriptor, kind: 'diff' as const } }, ...sets.slice(1)]
-    expect(stackRoom({ ...tab, sets: compared.slice(0, 1) }, new Set())).toEqual({ need: floor, least: floor + g.stripHeight + g.comparisonBarHeight })
-    expect(stackRoom({ ...tab, sets: compared }, new Set()).least).toBe(floor + g.stripHeight)
+    // A comparison has its toolbar, the line under its grid and its notices too, on its own or among others.
+    const compared = [{ ...sets[0], descriptor: { ...sets[0].descriptor, kind: 'diff' as const } }, ...sets.slice(1)], bars = g.comparisonBarHeight + g.stripHeight
+    expect(stackRoom({ ...tab, sets: compared.slice(0, 1) }, new Set())).toEqual({ need: floor + bars, least: floor + bars })
+    expect(stackRoom({ ...tab, sets: compared }, new Set())).toEqual({ need: 3 * floor + bars + 2 * g.splitter, least: floor + bars })
+    expect(stackRoom({ ...tab, sets: compared, comparisonNotices: new Map([['k1', 2]]) }, new Set()).least).toBe(floor + bars + 2 * g.comparisonNoticeHeight)
   })
   it('leaves an open multi-server Summary band its room too', () => {
     const floor = minGridHeight(scrollbarSize()) + g.stripHeight

@@ -62,9 +62,28 @@ export function entryNotices(tab: Partial<Pick<TabResults, 'multi' | 'sets' | 's
   return notices
 }
 
-/** Exact total height (px) of notice strips rendered above `entry`'s grid (0 for ordinary single-server grids). */
-export function entryNoticesHeight(tab: Partial<Pick<TabResults, 'multi' | 'sets' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, entry: ResultSetEntry | undefined): number {
-  return entry ? entryNotices(tab, entry).length * multiNoticeHeight : 0
+/** How many notices each comparison shows under its toolbar, for the heights that count them (`useComparisonNotices`). */
+export interface ComparisonNoticeCounts { readonly comparisonNotices?: ReadonlyMap<EntryKey, number> }
+
+/** Exact total height (px) of notice strips rendered above `entry`'s grid, a comparison's own included (0 for ordinary
+ *  single-server grids). */
+export function entryNoticesHeight(tab: Partial<Pick<TabResults, 'multi' | 'sets' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>> & ComparisonNoticeCounts, entry: ResultSetEntry | undefined): number {
+  return entry ? entryNotices(tab, entry).length * multiNoticeHeight + (tab.comparisonNotices?.get(entry.key) ?? 0) * g.comparisonNoticeHeight : 0
+}
+
+/** What a stacked set shows besides its caption, rows and summary bar, for its least height: its notice strips and, for a
+ *  comparison, its toolbar and the line under its grid, which it always has. */
+const entryChromeHeight = (tab: Parameters<typeof entryNoticesHeight>[0], entry: ResultSetEntry): number =>
+  entryNoticesHeight(tab, entry) + (entry.descriptor.kind === 'diff' ? g.comparisonBarHeight + g.stripHeight : 0)
+
+/** The notices each comparison among `sets` shows now. The same map is returned until a count changes. */
+export function useComparisonNotices(sets: readonly ResultSetEntry[]): ReadonlyMap<EntryKey, number> {
+  const { compare } = useWorkbench()
+  const counts = useSyncExternalStore(compare.subscribe, () => sets.map(entry => compare.noticeCount(entry)).join())
+  return useMemo(() => {
+    const each = counts.split(',').map(Number)
+    return new Map(sets.flatMap((entry, at): [EntryKey, number][] => each[at] ? [[entry.key, each[at]]] : []))
+  }, [sets, counts])
 }
 
 /** Renders the notice strip(s) above a multi-server result grid, including Rebuild / Close actions for stale Combined views. */
@@ -174,9 +193,9 @@ function orderedMultiSets(tab: TabResults, selectedStmt: number | 'all'): readon
  * Each set's height sized to its rows once it has them all (`contentHeight`), undefined while it streams. A horizontal scroll
  * bar is counted unless the set's grid said its columns fit (`narrow`): a grid not yet shown might need one. A set drawn
  * transposed (`turned`) is sized by the rows it draws, which are its columns, with the strip it shows past the cap.
- * Multi-server notice strips above a grid are included in its settled height.
+ * Notice strips above a grid are included in its settled height.
  */
-export function settledContent(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, narrow?: ReadonlySet<EntryKey>, turned?: ReadonlySet<EntryKey>, entries: readonly ResultSetEntry[] = tab.sets): (number | undefined)[] {
+export function settledContent(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>> & ComparisonNoticeCounts, narrow?: ReadonlySet<EntryKey>, turned?: ReadonlySet<EntryKey>, entries: readonly ResultSetEntry[] = tab.sets): (number | undefined)[] {
   return entries.map(entry => {
     const set = tab.settled.get(setKey(entry.descriptor))
     if (!set) return undefined
@@ -214,9 +233,9 @@ export function weightsOf(sets: readonly ResultSetEntry[], weights: ReadonlyMap<
   return sets.map(entry => weights.get(entry.key) ?? mean)
 }
 /** The room a run's stack needs before it scrolls (`need`): every set at its floor (including multi-server summary/statement/notice
- *  strips, so short panes never starve grids). And the least it stays usable in (`least`): one set with its caption, header and
+ *  strips and a comparison's toolbar and lines, so short panes never starve grids). And the least it stays usable in (`least`): one set with its caption, header and
  *  four rows, however few it has (a shorter stack drops a lone set's caption), under an open Summary band, scrolling to the others. */
-export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>>, collapsed: ReadonlySet<EntryKey>, grids?: ReadonlyMap<EntryKey, GridViewState>, summaryOpen = false): { readonly need: number; readonly least: number } {
+export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pick<TabResults, 'sorts' | 'multi' | 'staleCombined' | 'combineWarnings' | 'combinedCounts'>> & ComparisonNoticeCounts, collapsed: ReadonlySet<EntryKey>, grids?: ReadonlyMap<EntryKey, GridViewState>, summaryOpen = false): { readonly need: number; readonly least: number } {
   const multi = hasMultiSummary(tab)
   const count = tab.sets.length
   if (count === 0) {
@@ -224,13 +243,13 @@ export function stackRoom(tab: Pick<TabResults, 'sets' | 'settled'> & Partial<Pi
     return { need: summary, least: summary }
   }
   const minHeight = minGridHeight(scrollbarSize()), content = settledContent(tab, undefined, grids && turnedEntries(tab.sets, grids)), places = collapsedPlaces(tab.sets, collapsed)
-  const extraMin = multi ? tab.sets.map(entry => entryNoticesHeight(tab, entry)) : undefined
+  const extraMin = tab.sets.map(entry => entryChromeHeight(tab, entry))
   const statements = multi && distinctStatementSlots(tab.sets).length > 1 ? multiStmtBarHeight : 0
   const multiChrome = multi ? multiStackHeaderHeight + statements : 0
-  const sizing = { content, collapsed: places, ...extraMin ? { extraMin } : {} }
-  const set = statements + setFloors(count, minHeight, { ...sizing, content: undefined }).reduce((most, floor) => Math.max(most, floor), 0)
-    // A lone set fills the stack, and its grid may show a strip (cut off, windowed, highlights) and a comparison's toolbar.
-    + g.stripHeight + (count === 1 && tab.sets[0].descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
+  const sizing = { content, collapsed: places, extraMin }
+  // A grid may show a strip (cut off, windowed, highlights), which only a comparison's floor counts already.
+  const set = statements + setFloors(count, minHeight, { ...sizing, content: undefined })
+    .reduce((most, floor, at) => Math.max(most, floor + (tab.sets[at].descriptor.kind === 'diff' ? 0 : g.stripHeight)), 0)
   return {
     need: multiChrome + stackMinimum(count, minHeight, sizing),
     least: multi && summaryOpen ? Math.min(set + multiSummaryBand.most, Math.ceil(set / (1 - multiSummaryBand.share))) : multi ? set + multiStackHeaderHeight : set
@@ -453,13 +472,15 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
   const minHeight = useMemo(() => minGridHeight(scrollbarSize()), [])
   const settled = tab.settled
   const sorts = tab.sorts
-  const content = useMemo(() => settledContent({ sets: tab.sets, settled, sorts, multi: tab.multi, staleCombined: tab.staleCombined, combineWarnings: tab.combineWarnings, combinedCounts: tab.combinedCounts }, narrow, turned, sets), [tab.sets, settled, sorts, tab.multi, tab.staleCombined, tab.combineWarnings, tab.combinedCounts, narrow, turned, sets])
+  const comparisonNotices = useComparisonNotices(tab.sets)
+  const content = useMemo(() => settledContent({ comparisonNotices, sets: tab.sets, settled, sorts, multi: tab.multi, staleCombined: tab.staleCombined, combineWarnings: tab.combineWarnings, combinedCounts: tab.combinedCounts }, narrow, turned, sets), [tab.sets, settled, sorts, tab.multi, tab.staleCombined, tab.combineWarnings, tab.combinedCounts, comparisonNotices, narrow, turned, sets])
   // By place, for the layout: what the stack keeps by entry key, over the entries as they are drawn.
   const weights = useMemo(() => weightsOf(sets, entryWeights), [sets, entryWeights])
   const collapsed = useMemo(() => collapsedPlaces(sets, collapsedEntries), [sets, collapsedEntries])
   // The grid F6 focuses: the one that last had the focus, else the first.
   const used = [focusedEntry, tab.focused].find(key => key !== undefined && sets.some(entry => entry.key === key)), focused = used ?? sets[0]?.key
-  const extraMin = useMemo(() => multi ? sets.map(entry => entryNoticesHeight(tab, entry)) : undefined, [multi, sets, tab])
+  // A lone set fills the stack, however short, so only its grid scrolls.
+  const extraMin = useMemo(() => multi || count > 1 ? sets.map(entry => entryChromeHeight({ ...tab, comparisonNotices }, entry)) : undefined, [multi, count, sets, tab, comparisonNotices])
   const layout = useMemo(() => stackLayout(paneHeight, count, weights, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {}, ...multi ? { keepFloor: true } : {} }), [paneHeight, count, weights, minHeight, content, collapsed, extraMin, multi])
   const floors = useMemo(() => setFloors(count, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {} }), [count, minHeight, content, collapsed, extraMin])
   const bare = !multi && count === 1 && !collapsed.has(0) && paneHeight > 0 && paneHeight < minHeight
@@ -673,6 +694,14 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     if (collapsedEntries.has(key)) toggle(key)
     stackReveal.current = key
   }, [])
+  // A new comparison goes last, often below what the stack shows: it is scrolled to, as Tabs selects it.
+  const compared = useRef({ view, comparisons: tab.comparisons })
+  useLayoutEffect(() => {
+    const known = compared.current
+    compared.current = { view, comparisons: tab.comparisons }
+    const made = known.view === view ? tab.comparisons.find(slot => !known.comparisons.some(item => item.key === slot.key)) : undefined
+    if (made) stackReveal.current = made.key
+  }, [view, tab.comparisons])
   const [revealTick, setRevealTick] = useState(0)
   type Reveal = ReturnType<typeof stackReveals.takeRequest>
   const revealAsked = useRef<Reveal>(undefined), commandFocus = useRef<Reveal>(undefined)

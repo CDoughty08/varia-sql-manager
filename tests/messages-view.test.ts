@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, createElement } from 'react'
@@ -127,6 +127,18 @@ describe('Messages and the status line', () => {
     // Only an error's own text is a cancel, not a script's print of the same words.
     expect(messagesSummary([{ text: 'The query was canceled.', kind: 'print' }]).readable).toBe(true)
   })
+  it('open the strip at the first error it counts, past the user\'s own cancel, without Monaco too', () => {
+    const f = workbenchFixture(), doc = f.documents.create('multi.sql', 'SELECT 1', 'master')
+    cleanups.add(f.dispose)
+    f.results.begin(doc.id, 'q')
+    void f.results.finish(doc.id, 'q', { summary: summaryOf([], { status: 'cancelled', messages: [{ text: 'The query was canceled.', kind: 'error' }, { text: 'Msg 8134\nDivide by zero error encountered.', kind: 'error' }] }) })
+    // Each message is 20 px tall.
+    const box = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) { return new DOMRect(0, this.matches('.message-entry') ? 20 * [...this.parentElement!.children].indexOf(this) : 0, 100, 20) })
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); box.mockRestore() })
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id], firstError: true }) })) })
+    expect(host.querySelector('[role="log"]')!.scrollTop).toBe(20)
+  })
   it('say how a result that stopped early was stopped, naming both causes when either may have', () => {
     const cancel = { text: cancelledSentence, kind: 'error' } as const, failed = { text: 'Msg 50000', kind: 'error' } as const, timeout = { text: 'The script exceeded its execution timeout.', kind: 'error' } as const
     expect(incompleteText('cancelled', [cancel])).toBe('Canceled. These are the rows read before that.')
@@ -135,10 +147,16 @@ describe('Messages and the status line', () => {
     expect(incompleteText('cancelled', [failed])).toBe('The query was canceled. These are the rows read before that. See Messages.')
     expect(incompleteText('timedOut', [timeout])).toBe('The query timed out. These are the rows read before that. See Messages.')
     expect(incompleteText('timedOut', [failed, timeout])).toBe('An error or the timeout stopped this result before its last row. See Messages.')
-    for (const status of ['failed', 'completedWithErrors'] as const) expect(incompleteText(status, [failed])).toBe('An error stopped this result before its last row. See Messages.')
+    // A server's part that went on to its end, or whose commit is in doubt, too.
+    for (const status of ['failed', 'completedWithErrors', 'succeeded', 'committed', 'commitInDoubt'] as const) expect(incompleteText(status, [failed])).toBe('An error stopped this result before its last row. See Messages.')
     for (const status of ['detached', 'superseded'] as const) expect(incompleteText(status, [])).toBe('Varia stopped following the query. These are the rows read before that. See Messages.')
+    // A coordinated transaction stops every server once one fails, which says nothing of its own for them.
+    expect(incompleteText('rolledBack', [])).toBe('A failure on another server stopped this result. These are the rows read before that.')
+    // A Combined result of a run that finished on one server and was canceled on another.
+    expect(incompleteText('completedWithErrors', [{ ...cancel, targetKey: 'east' }])).toBe('Canceled. These are the rows read before that.')
+    expect(incompleteText('completedWithErrors', [failed, cancel])).toBe('An error or the cancel stopped this result before its last row. See Messages.')
     // Still running: how it ends is not known yet.
-    expect(incompleteText('running', [])).toBe('This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.')
+    for (const status of ['running', 'committing', 'rollingBack'] as const) expect(incompleteText(status, [])).toBe('This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.')
   })
 })
 

@@ -11,9 +11,13 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ResultGridProps } from '../src/renderer/src/grid/ResultGrid'
 import ResultsStack, { collapsedPlaces, settledContent, stackNeed, turnedEntries, weightsOf } from '../src/renderer/src/grid/ResultsStack'
+import { gridLimits as g } from '../src/renderer/src/grid/constants'
+import { scrollbarSize } from '../src/renderer/src/grid/scrollbar'
+import { minGridHeight } from '../src/renderer/src/grid/stack'
 import { stackReveals } from '../src/renderer/src/grid/result-picker'
 import { ResultsService, setKey, type GridSort, type GridViewState, type ResultSetEntry } from '../src/renderer/src/results/ResultsService'
 import type { ResultView } from '../src/renderer/src/results/ResultClient'
+import { CompareService } from '../src/renderer/src/results/CompareService'
 import { PivotService } from '../src/renderer/src/results/PivotService'
 import type { TabSearch } from '../src/renderer/src/results/search'
 import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
@@ -81,7 +85,8 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   const reveal = (key: string) => act(() => { search = { t1: { reveal: (search.t1?.reveal ?? 0) + 1, revealEntry: key, marks: new Map() } }; for (const listener of [...listeners]) listener() })
   const commands = { execute: vi.fn(async () => true) }
   const pivot = new PivotService(results)
-  const workbench = { results, resultsSearch, commands, pivot } as unknown as Workbench
+  const compare = new CompareService(results)
+  const workbench = { results, resultsSearch, commands, pivot, compare } as unknown as Workbench
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -106,7 +111,7 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   const key = (name: string, place: number) => act(() => { all('.rs-splitter')[place].dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true })) })
   /** The grid a new search starts in, where a stack is on screen to say so. */
   const searchStart = () => { expect(shown.size).toBeLessThanOrEqual(1); return [...shown][0]?.() }
-  return { results, client, keys, commands, pivot, draw, reveal, searchStart, tracked: () => shown.size, names, grids, grid, focused, collapsed, heights, splitters, toggle, key, all }
+  return { results, client, keys, commands, pivot, compare, draw, reveal, searchStart, tracked: () => shown.size, names, grids, grid, focused, collapsed, heights, splitters, toggle, key, all }
 }
 
 describe('the stacked results', () => {
@@ -244,6 +249,40 @@ describe('the stacked results', () => {
     draw()
     expect(splitters().at(-1)).toBe('Resize Differences: Result 1 → Result 2')
     expect(container!.querySelectorAll('.rs-splitter')[4]?.getAttribute('aria-valuetext')).toMatch(/^Differences: Result 1 → Result 2 height \d+ pixels$/)
+  })
+
+  it('keep room for a header and four rows of a comparison under its toolbar and notices, however short the pane', () => {
+    const { results, compare, draw, heights } = fixture()
+    let notices = 0
+    const listeners = new Set<() => void>()
+    vi.spyOn(compare, 'subscribe').mockImplementation(listener => { listeners.add(listener); return () => listeners.delete(listener) })
+    vi.spyOn(compare, 'noticeCount').mockImplementation(entry => entry.descriptor.kind === 'diff' ? notices : 0)
+    paneHeight = 450
+    draw()
+    const stack = container!.querySelector<HTMLElement>('.rs-stack')!
+    expect(stack.scrollTop).toBe(0)
+    const key = results.addSet('t1', descriptor(901, { index: 0, kind: 'diff', rowsRead: 5, rowsStored: 5, rowsAvailable: 5 }), 'Differences: Result 1 → Result 2', ['1:1', '1:2'])!
+    draw()
+    // A new one is last, so the stack scrolls to it, once.
+    const top = parseFloat(container!.querySelector<HTMLElement>('.rs-item:last-of-type')!.style.top)
+    expect(top).toBeGreaterThan(paneHeight)
+    expect(stack.scrollTop).toBe(top)
+    // Its toolbar, the line under its grid and each notice are besides the least any other result has.
+    const least = heights()[0], bars = g.comparisonBarHeight + g.stripHeight
+    expect(least).toBe(minGridHeight(scrollbarSize()))
+    expect(heights().at(-1)).toBe(least + bars)
+    act(() => { notices = 2; for (const listener of [...listeners]) listener() })
+    expect(heights().at(-1)).toBe(least + bars + 2 * g.comparisonNoticeHeight)
+    // The stack asks the Messages strip for the same room.
+    const tab = results.getSnapshot().t1
+    expect(stackNeed({ ...tab, comparisonNotices: new Map([[key, 2]]) }, new Set()) - stackNeed(tab, new Set())).toBe(2 * g.comparisonNoticeHeight)
+    // On its own it fills the pane, so only its grid scrolls.
+    act(() => { for (const group of [...results.getSnapshot().t1.groups]) results.removeEntry('t1', group.table.key) })
+    paneHeight = 200
+    draw(true, false, false)
+    draw()
+    expect(results.getSnapshot().t1.sets.map(entry => entry.key)).toEqual([key])
+    expect(container!.querySelector<HTMLElement>('.rs-content')!.style.height).toBe('200px')
   })
 
   it('close a view by its caption\'s button, a Table\'s closing its group, moving the focus to the next caption, then the Results tab', () => {
@@ -503,7 +542,7 @@ describe('the stacked results', () => {
     results.begin('peek', 'q1', undefined, { bare: true })
     void results.finish('peek', 'q1', { summary: summaryOf([descriptor(1)]) })
     const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -788,7 +827,7 @@ describe('Round 5 multi-server statement-filtered close focus', () => {
     })
 
     const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -866,7 +905,7 @@ describe('Round 6 multi-server statement filter focus', () => {
     })
 
     const none = {}, resultsSearch = { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false, trackShown: () => ({ dispose() {} }) }
-    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, resultsSearch, commands: { execute: vi.fn(async () => true) }, pivot: new PivotService(results), compare: new CompareService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)

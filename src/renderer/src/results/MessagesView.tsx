@@ -975,7 +975,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     if (hasMonaco || !visible) return
     const element = logElementRef.current
     if (!element) return
-    const error = firstError ? filtered.findIndex(item => item.entry.kind === 'error') : -1
+    const error = firstError ? filtered.findIndex(item => isRunError(item.entry)) : -1
     if (error >= 0) {
       if (shownError.current === error) return
       shownError.current = error

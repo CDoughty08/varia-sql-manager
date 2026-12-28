@@ -216,6 +216,7 @@ describe('results as tabs', () => {
     // Result 3 has a Pivot, so it renders .rt-views and needs both tab rows; a comparison has its toolbar instead.
     expect(tabsNeed({ ...tab, focused: three })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)
     expect(tabsNeed({ ...tab, focused: diff })).toBe(g.resultTabsHeight + g.comparisonBarHeight + floor)
+    expect(tabsNeed({ ...tab, focused: diff, comparisonNotices: new Map([[diff, 2]]) })).toBe(g.resultTabsHeight + g.comparisonBarHeight + floor + 2 * g.comparisonNoticeHeight)
     expect(tabsNeed({ ...tab, sets: [], focused: undefined })).toBe(0)
     expect(one).toBeDefined()
   })
