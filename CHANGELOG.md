@@ -86,6 +86,7 @@
 - **An object chosen in the list of SSIS Properties not selected on the canvas:** The pane showed one task while **Edit**, **Rename** and **Disable** on the canvas still acted on another. Choosing a task, constraint, component or path there now also selects it on the design surface that is shown and brings it into view. While Properties is pinned, only the pane changes.
 - **Buttons cut off and the code out of sight in Semantic SSIS Diff:** In a small window the header now takes one or two rows, the counts stay on one line, the change filter becomes a list, and the diagram gives room to the code. The **Close** button is gone, because the document tab has one.
 - **Unreadable property table in Semantic SSIS Diff:** In a narrow pane the status lay on the new value, and values broke every few letters. The status now has room of its own, and the table scrolls sideways when the pane is too narrow for it.
+- **An empty Binding Contract panel beside shared scripts:** It took half the width of the code to say that there is nothing to bind. The panel now opens by itself only for a script with contract slots. **Bindings** still opens and closes it.
 
 ## [0.13.2] - 2026-12-26
 
