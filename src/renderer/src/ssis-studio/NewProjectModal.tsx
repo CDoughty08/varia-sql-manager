@@ -9,6 +9,7 @@ import {
   type SsisProtectionLevel,
   type SsisTargetServerVersion
 } from '../../../shared/ssis-studio/contracts'
+import { ssisProjectNameProblem } from '../../../shared/ssis-studio/project-name'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -46,6 +47,11 @@ function isPasswordProtection(level: SsisProtectionLevel): boolean {
   return level === 'EncryptSensitiveWithPassword' || level === 'EncryptAllWithPassword'
 }
 
+type ProjectField = 'solution' | 'project' | 'location' | 'password'
+type FieldErrors = Partial<Record<ProjectField, string>>
+/** From the top of the form down: the first with an error takes the focus. Location is chosen with its button. */
+const fieldControls: readonly (readonly [ProjectField, string])[] = [['solution', 'ssis-new-solution-name'], ['project', 'ssis-new-project-name'], ['location', 'ssis-new-location-browse'], ['password', 'ssis-new-password']]
+
 /**
  * Modal dialog to scaffold a new SSIS `.dtproj` project (either in a new `.sln` or added to the currently open solution)
  * with Clean-Git defaults, SQL Server 2019–2025 targeting, and OS-picked destination folder handles.
@@ -71,7 +77,13 @@ export default function NewProjectModal({
   const [rememberPassword, setRememberPassword] = useState(vaultAvailable)
   const [cleanGitMode, setCleanGitMode] = useState(true)
   const [busy, setBusy] = useState(false)
+  /** What is wrong with one field, shown under it; `error` is for what no field can answer for. */
+  const [errors, setErrors] = useState<FieldErrors>({})
   const [error, setError] = useState('')
+  const formRef = useRef<HTMLFormElement | null>(null)
+  const errorRef = useRef<HTMLParagraphElement | null>(null)
+  const submitRef = useRef<HTMLButtonElement | null>(null)
+  const focusErrorRef = useRef(false)
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
@@ -94,6 +106,33 @@ export default function NewProjectModal({
     nameEl.select()
   }, [nameEl])
 
+  useEffect(() => {
+    if (!focusErrorRef.current) return
+    focusErrorRef.current = false
+    const id = fieldControls.find(([field]) => errors[field])?.[1]
+    const control = id ? formRef.current?.querySelector<HTMLElement>(`#${id}`) : undefined
+    control?.focus()
+    control?.closest('.ssis-form-field')?.scrollIntoView({ block: 'nearest' })
+  }, [errors])
+
+  // Creating disables the pressed button, which loses the focus: after a failure it takes it back, with the message in view.
+  useEffect(() => {
+    if (!error) return
+    errorRef.current?.scrollIntoView({ block: 'nearest' })
+    const form = formRef.current, active = form?.ownerDocument.activeElement
+    if (form && (!active || active === form.ownerDocument.body || active === form)) submitRef.current?.focus({ preventScroll: true })
+  }, [error])
+
+  /** Once a field has an error, typing keeps it up to date and clears it when the value is right. */
+  const recheck = (field: ProjectField, problem: string | undefined) => {
+    setError('')
+    setErrors(current => {
+      if (!current[field]) return current
+      const { [field]: _cleared, ...rest } = current
+      return problem ? { ...rest, [field]: problem } : rest
+    })
+  }
+
   const close = () => {
     setPassword('')
     onClose()
@@ -105,9 +144,9 @@ export default function NewProjectModal({
     setError('')
     try {
       const picked = await onPickFolder()
-      if (aliveRef.current && picked) setFolder(picked)
+      if (aliveRef.current && picked) { setFolder(picked); recheck('location', undefined) }
     } catch (err) {
-      if (aliveRef.current) setError(err instanceof Error ? err.message : 'Could not select folder.')
+      if (aliveRef.current) setErrors(current => ({ ...current, location: err instanceof Error ? err.message : 'Could not select folder.' }))
     }
   }
 
@@ -117,12 +156,20 @@ export default function NewProjectModal({
     if (busy) return
     const trimmedProject = projectName.trim()
     const trimmedSolution = solutionName.trim()
-    if (!trimmedProject) { setError('Enter a project name.'); nameRef.current?.focus(); return }
-    if (mode === 'newSolution' && !trimmedSolution) { setError('Enter a solution name.'); return }
-    if (mode === 'newSolution' && !folder) { setError('Choose a destination folder using Browse.'); return }
-    if (needsPassword && !password) { setError('Enter an encryption password for the selected protection level.'); return }
-    setBusy(true)
+    const solutionProblem = mode === 'newSolution' ? ssisProjectNameProblem(trimmedSolution) : undefined
+    const projectProblem = ssisProjectNameProblem(trimmedProject)
+    const found: FieldErrors = {
+      ...(solutionProblem ? { solution: solutionProblem } : {}),
+      ...(projectProblem ? { project: projectProblem } : {}),
+      ...(mode === 'newSolution' && !folder ? { location: 'Choose a destination folder using Browse.' } : {}),
+      ...(needsPassword && !password ? { password: 'Enter an encryption password for the selected protection level.' } : {})
+    }
+    const refused = Object.keys(found).length > 0
+    focusErrorRef.current = refused
+    setErrors(found)
     setError('')
+    if (refused) return
+    setBusy(true)
     try {
       await onCreate({
         mode,
@@ -155,6 +202,7 @@ export default function NewProjectModal({
 
   return <DialogWindow kind="ssisNewProject" title="New SSIS Project" onClose={() => { if (!busy) close() }}>
     <form
+      ref={formRef}
       className="connection-modal ssis-modal ssis-new-project-modal"
       role="dialog"
       aria-modal="true"
@@ -178,7 +226,7 @@ export default function NewProjectModal({
           Scaffold a Clean-Git Integration Services project with canonical XML formatting, externalized scripts, and <code>.varia/</code> sidecar layouts.
         </p>
 
-        {canAddToSolution && <Segmented id="ssis-new-project-mode" label="Project destination" value={mode} disabled={busy} onChange={next => { setMode(next as typeof mode); setError('') }}
+        {canAddToSolution && <Segmented id="ssis-new-project-mode" label="Project destination" value={mode} disabled={busy} onChange={next => { setMode(next as typeof mode); setErrors({}); setError('') }}
           segments={[{ value: 'newSolution', label: 'New Solution' }, { value: 'addToSolution', label: `Add to ${openSolutionName || 'Open Solution'}` }]} />}
 
         <div className="ssis-form-grid">
@@ -191,8 +239,11 @@ export default function NewProjectModal({
               disabled={busy}
               autoComplete="off"
               spellCheck={false}
-              onChange={event => { setSolutionName(event.target.value); setError('') }}
+              aria-invalid={errors.solution ? true : undefined}
+              aria-describedby={errors.solution ? 'ssis-new-solution-error' : undefined}
+              onChange={event => { setSolutionName(event.target.value); recheck('solution', ssisProjectNameProblem(event.target.value.trim())) }}
             />
+            {errors.solution && <span id="ssis-new-solution-error" className="ssis-field-hint is-error" role="alert">{errors.solution}</span>}
           </div>}
 
           <div className="ssis-form-field">
@@ -205,8 +256,11 @@ export default function NewProjectModal({
               disabled={busy}
               autoComplete="off"
               spellCheck={false}
-              onChange={event => { setProjectName(event.target.value); setError('') }}
+              aria-invalid={errors.project ? true : undefined}
+              aria-describedby={errors.project ? 'ssis-new-project-error' : undefined}
+              onChange={event => { setProjectName(event.target.value); recheck('project', ssisProjectNameProblem(event.target.value.trim())) }}
             />
+            {errors.project && <span id="ssis-new-project-error" className="ssis-field-hint is-error" role="alert">{errors.project}</span>}
           </div>
 
           {mode === 'newSolution' && <div className="ssis-form-field ssis-form-span">
@@ -218,9 +272,12 @@ export default function NewProjectModal({
                 readOnly
                 value={folder?.displayPath ?? ''}
                 placeholder="Choose a destination folder…"
+                aria-invalid={errors.location ? true : undefined}
               />
               <button
+                id="ssis-new-location-browse"
                 type="button"
+                aria-describedby={errors.location ? 'ssis-new-location-error' : undefined}
                 className="ui-button"
                 data-control-variant="secondary"
                 disabled={busy}
@@ -230,6 +287,7 @@ export default function NewProjectModal({
                 <span>Browse…</span>
               </button>
             </div>
+            {errors.location && <span id="ssis-new-location-error" className="ssis-field-hint is-error" role="alert">{errors.location}</span>}
           </div>}
 
           <div className="ssis-form-field">
@@ -264,7 +322,7 @@ export default function NewProjectModal({
               id="ssis-new-protection"
               value={protectionLevel}
               disabled={busy}
-              onChange={event => { setProtectionLevel(event.target.value as SsisProtectionLevel); setError('') }}
+              onChange={event => { setProtectionLevel(event.target.value as SsisProtectionLevel); recheck('password', undefined) }}
             >
               {ssisProtectionLevels.map(level => <option key={level} value={level}>{protectionLabels[level]}</option>)}
             </select>
@@ -281,7 +339,9 @@ export default function NewProjectModal({
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="Password for project encryption"
-                onChange={event => { setPassword(event.target.value); setError('') }}
+                aria-invalid={errors.password ? true : undefined}
+                aria-describedby={errors.password ? 'ssis-new-password-error' : undefined}
+                onChange={event => { setPassword(event.target.value); recheck('password', undefined) }}
               />
               <button
                 type="button"
@@ -295,6 +355,7 @@ export default function NewProjectModal({
                 <span>{showPassword ? 'Hide' : 'Show'}</span>
               </button>
             </div>
+            {errors.password && <span id="ssis-new-password-error" className="ssis-field-hint is-error" role="alert">{errors.password}</span>}
             <label className="ssis-checkbox-row ssis-checkbox-sub">
               <input
                 type="checkbox"
@@ -321,11 +382,11 @@ export default function NewProjectModal({
           </label>
         </div>
 
-        {error && <p className="connect-error" role="alert">{error}</p>}
+        {error && <p ref={errorRef} className="connect-error" role="alert">{error}</p>}
       </div>
 
       <DialogFooter trailing={<>
-        <button className="ui-button primary" type="submit" disabled={busy}>
+        <button ref={submitRef} className="ui-button primary" type="submit" disabled={busy}>
           {busy ? 'Creating…' : 'Create Project'}
         </button>
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>Cancel</button>

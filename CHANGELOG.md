@@ -80,6 +80,7 @@
 - **Old text cut off in a comparison switched to side by side:** After an inline view, the old text ran past its edge while the new text wrapped. Both now wrap, in Semantic SSIS Diff, in the Tier B script preview, and with word wrap on also in object and Agent job comparisons.
 - **The Side-by-Side button in Semantic SSIS Diff:** It changed its width and moved the language list beside it, and a filter or a change without code put the layout back to the default. The button keeps its width, and the comparison tab keeps the layout you choose.
 - **Find in Solution not saying that an unloaded project was skipped:** It said there were no matches. It now names the unloaded projects it skipped, with a **Load** button that loads them and searches again, and says so when no project was searched. Quick Search also counts them.
+- **Errors in New SSIS Project half hidden behind the buttons:** Each error now stands under its field, and the first field with one gets the focus. A project or solution name with characters such as `/` or `?` is refused in the form, in plain words.
 
 ## [0.13.2] - 2026-12-26
 

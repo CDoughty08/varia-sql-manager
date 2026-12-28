@@ -8463,6 +8463,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-modal[tabindex="-1"]:focus { outline: none; }
 .ssis-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); align-items: end; }
 @media (max-width: 600px) { .ssis-form-grid { grid-template-columns: 1fr; } }
+/* An error under one of two fields side by side leaves the other where it is. */
+.ssis-new-project-modal .ssis-form-grid { align-items: start; }
+.ssis-form-field input[aria-invalid="true"]:not(:focus-visible) { border-color: var(--varia-errorForeground); }
+@media (forced-colors: active) { .ssis-form-field input[aria-invalid="true"]:not(:focus-visible) { outline: 2px dashed CanvasText; outline-offset: -2px; } }
 .ssis-form-span { grid-column: 1 / -1; }
 .ssis-form-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ssis-form-field > label:not(.ssis-checkbox-row) { display: inline-flex; align-items: center; height: 22px; min-height: 22px; line-height: var(--varia-line-xs); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
