@@ -24,6 +24,7 @@ export class WindowRegistry {
   private readonly adoptions = new Set<() => void>()
   private readonly windowListeners = new Set<() => void>()
   private readonly activeListeners = new Set<() => void>()
+  private readonly focusListeners = new Set<() => void>()
   private readonly inputListeners = new Set<(target: Window, event?: Event) => void>()
   private notifiedActive: Window | undefined
   constructor(readonly main: Window | undefined) {
@@ -75,7 +76,7 @@ export class WindowRegistry {
         try { listener(target, event) } catch (error) { onUnexpectedError(error) }
       }
     }
-    const focused = () => { this.focusVersion++; this.notifyActive() }
+    const focused = () => { this.focusVersion++; this.notifyActive(); for (const listener of [...this.focusListeners]) listener() }
     const events = ['pointerdown', 'keydown'] as const
     for (const event of events) target.addEventListener(event, used, true)
     target.addEventListener('focus', focused)
@@ -101,6 +102,11 @@ export class WindowRegistry {
   onDidChangeActive(listener: () => void): Disposable {
     this.activeListeners.add(listener)
     return { dispose: () => { this.activeListeners.delete(listener) } }
+  }
+  /** Fires when any registered window gets the focus, also when the user comes back to it from another application. */
+  onDidFocus(listener: () => void): Disposable {
+    this.focusListeners.add(listener)
+    return { dispose: () => { this.focusListeners.delete(listener) } }
   }
   /** Fires on capture-phase user input (`pointerdown` or `keydown`) in a tracked window, before keybindings and menus. */
   onDidInput(listener: (target: Window, event?: Event) => void): Disposable {

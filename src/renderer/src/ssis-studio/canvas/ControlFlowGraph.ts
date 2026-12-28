@@ -315,6 +315,11 @@ export function constraintBadgeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalO
   return ''
 }
 
+/** About half of a badge's drawn width, and how far to each side of its middle it can be clicked. */
+const badgeHalfWidth = (text: string) => 7 + text.length * 3
+const badgeReach = (text: string) => Math.max(28, 8 + text.length * 3.5)
+const onBadge = ({ badgeText, mid }: PlacedConstraint, x: number, y: number, reach: number) => badgeText !== '' && Math.abs(x - mid.x) <= reach && Math.abs(y - mid.y) <= 12
+
 function routeConstraint(
   pc: SsisPrecedenceConstraintDto,
   scopeKey: string,
@@ -371,6 +376,12 @@ function routeConstraint(
   }
 
   const mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
+  const badgeText = constraintBadgeText(pc, nameOutcome)
+  if (badgeText) {
+    // A badge can be wider than its line's own box, and it is drawn and hit only inside the constraint's.
+    minX = Math.min(minX, mid.x - badgeReach(badgeText))
+    maxX = Math.max(maxX, mid.x + badgeReach(badgeText))
+  }
   const prev = samples[samples.length - 2] ?? p0
   const endAngle = Math.atan2(p3.y - prev.y, p3.x - prev.x)
 
@@ -387,7 +398,7 @@ function routeConstraint(
     samples,
     mid,
     endAngle,
-    badgeText: constraintBadgeText(pc, nameOutcome),
+    badgeText,
     bounds: { x: minX - 10, y: minY - 10, width: Math.max(20, maxX - minX + 20), height: Math.max(20, maxY - minY + 20) }
   }
 }
@@ -910,14 +921,16 @@ export function hitTestScene(scene: ControlFlowScene, worldX: number, worldY: nu
   }
 
   // 5. Constraints before outer container background so edges inside containers are clickable!
+  // A badge comes before another constraint's line, which is drawn under it.
+  for (let i = scene.constraints.length - 1; i >= 0; i--) {
+    const edge = scene.constraints[i]!
+    if (onBadge(edge, worldX, worldY, badgeHalfWidth(edge.badgeText))) return { kind: 'constraint', constraintId: edge.id }
+  }
   const hitRadiusSq = 9 * 9
   for (let i = scene.constraints.length - 1; i >= 0; i--) {
     const edge = scene.constraints[i]!
     if (!pointInRect(worldX, worldY, edge.bounds, 12)) continue
-    // Badge midpoint hit
-    if (edge.badgeText && Math.abs(worldX - edge.mid.x) <= Math.max(28, 8 + edge.badgeText.length * 3.5) && Math.abs(worldY - edge.mid.y) <= 12) {
-      return { kind: 'constraint', constraintId: edge.id }
-    }
+    if (onBadge(edge, worldX, worldY, badgeReach(edge.badgeText))) return { kind: 'constraint', constraintId: edge.id }
     for (let s = 1; s < edge.samples.length; s++) {
       if (distToSegmentSq(worldX, worldY, edge.samples[s - 1]!, edge.samples[s]!) <= hitRadiusSq) {
         return { kind: 'constraint', constraintId: edge.id }

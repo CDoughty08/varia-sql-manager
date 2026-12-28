@@ -239,6 +239,29 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     expect(hits).not.toContain('{T2}')
   })
 
+  it('takes a click anywhere on a constraint\'s badge, also where it is wider than its straight line, and before another line under it', () => {
+    const load = makeTask('{A}', 'Load'), next = makeTask('{B}', 'Next')
+    const layout = { nodes: { [load.refId]: { x: 100, y: 0, width: 228, height: 64 }, [next.refId]: { x: 100, y: 200, width: 228, height: 64 } }, annotations: [] }
+    const edge = (id: string, overrides: Partial<SsisPrecedenceConstraintDto>) => makeConstraint(id, load.refId, next.refId, overrides)
+    for (const [overrides, reach] of [[{ value: 'Failure' }, 32], [{ value: 'Completion' }, 42], [{ value: 'Completion', evalOp: 'Expression', logicalAnd: false }, 77]] as const) {
+      const scene = buildControlFlowScene([load, next], [edge('{C}', overrides)], layout, 'Package', undefined, true)
+      const { mid, bounds } = scene.constraintById.get('{C}')!
+      for (const side of [-1, 1]) {
+        expect(hitTestScene(scene, mid.x + side * reach, mid.y), `${overrides.value} ${side * reach}`).toEqual({ kind: 'constraint', constraintId: '{C}' })
+        expect(hitTestScene(scene, mid.x + side * (reach + 2), mid.y)).toEqual({ kind: 'canvas' })
+      }
+      // What is out of the visible part is told by these bounds.
+      expect([bounds.x <= mid.x - reach, bounds.x + bounds.width >= mid.x + reach]).toEqual([true, true])
+    }
+    // Two constraints between the same tasks run side by side, so the word of the first lies over the line of the second.
+    const both = buildControlFlowScene([load, next], [edge('{C}', { value: 'Completion' }), edge('{E}', {})], layout, 'Package', undefined, true)
+    const under = both.constraintById.get('{E}')!.mid
+    expect(hitTestScene(both, under.x, under.y)).toEqual({ kind: 'constraint', constraintId: '{C}' })
+    // A short badge leaves the line beside it alone.
+    const short = buildControlFlowScene([load, next], [edge('{C}', { evalOp: 'Expression' }), edge('{E}', {})], layout)
+    expect(hitTestScene(short, under.x, under.y)).toEqual({ kind: 'constraint', constraintId: '{E}' })
+  })
+
   it('keeps the collapse toggle under the pointer when a container collapses and expands', () => {
     const wide = makeTask('{T1}', 'Far Right', 'ExecuteSql', 'Package\\Batch')
     const seq = makeContainer('{SEQ1}', 'Batch', 'Sequence', [wide])

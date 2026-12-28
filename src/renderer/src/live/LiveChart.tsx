@@ -10,7 +10,7 @@ import type { LocalTableData } from '../../../shared/results/local-table'
 import type { ChartSurface } from '../../../shared/theme/charts'
 import { cssVariable } from '../../../shared/theme/registry'
 import { onUnexpectedError } from '../core/errors'
-import { observeResize } from '../core/windows'
+import { observeResize, windows } from '../core/windows'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { gridLimits } from '../grid/constants'
 import { LocalGrid } from '../grid/LocalGrid'
@@ -80,9 +80,10 @@ export function useSystemColors(): SystemPalette | undefined {
     const sync = () => { const next = readSystemPalette(); setPalette(now => samePalette(now, next) ? now : next) }
     sync()
     const stop = browserChartEnvironment().observeForcedColors(sync)
-    // No event tells of another contrast theme chosen while forced colors stay on, but the window was left to choose it.
-    window.addEventListener('focus', sync)
-    return () => { stop(); window.removeEventListener('focus', sync) }
+    // No event tells of another contrast theme chosen while forced colors stay on, but Varia was left to choose it, and
+    // any of its windows can be the one the user comes back to.
+    const focus = windows.onDidFocus(sync)
+    return () => { stop(); focus.dispose() }
   }, [])
   return palette
 }
