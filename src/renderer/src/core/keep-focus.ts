@@ -25,11 +25,12 @@ export const focusOnChrome = (element: Element | null | undefined): boolean =>
   !element || element === element.ownerDocument.body || element.matches('.editor-groups .dv-groupview') || !!element.closest(chrome)
 
 /**
- * What may close, commit or give up its list as the keyboard leaves it: the quick input, a menu, and any text box or list of
- * the app's own (a tab's new name, a filter). Monaco's typing surface and its Find box stay as they are.
+ * What may close, commit or give up its list as the keyboard leaves it: the quick input, a menu, a popover, and any
+ * text box or list of the app's own (a tab's new name, a designer cell, a filter). Monaco's typing surface and its
+ * Find box stay as they are.
  */
-const leftBehind = (element: HTMLElement): boolean =>
-  !!element.closest(`${transientSurfaces}, [role="menu"], .rename-box`)
+export const leftBehind = (element: HTMLElement): boolean =>
+  !!element.closest(`${transientSurfaces}, [role="menu"], .rename-box, .state-chip-popover, [role="dialog"]:not([aria-modal="true"])`)
   || element.matches('input, textarea, select, [role="combobox"], [contenteditable="true"]') && !element.closest('.monaco-editor')
 
 /**

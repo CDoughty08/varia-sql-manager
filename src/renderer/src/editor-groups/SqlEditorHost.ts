@@ -210,11 +210,28 @@ export class SqlEditorHost {
     this.followStatus()
   }
 
-  /** SQL-specific focus routing: focuses an execution plan's `.plan-canvas` when shown, else its Monaco editor. */
+  /** SQL-specific focus routing: focuses an execution plan's or deadlock graph's visible canvas when shown, else its Monaco editor. */
   focusText(id: string): boolean {
-    const editor = this.workbench.documents.editorOf(id), element = editor?.getContainerDomNode()
-    const graph = isQueryDocument(this.workbench.documents.get(id)) ? undefined : element?.closest('.document-view')?.querySelector<HTMLElement>('.plan-canvas')
+    const doc = this.workbench.documents.get(id), editor = this.workbench.documents.editorOf(id), element = editor?.getContainerDomNode()
+    const view = element?.closest('.document-view')
+    const graph = isQueryDocument(doc) ? undefined : view?.querySelector<HTMLElement>('.plan-canvas, .deadlock-canvas-host')
     if (graph?.checkVisibility()) { focusWindowOf(graph); graph.focus(); return true }
+    if (doc?.kind === 'xdl' && view && !element?.checkVisibility()) {
+      const target = [
+        '.deadlock-viewer [role="listbox"] [role="option"][tabindex="0"]',
+        '.deadlock-viewer .deadlock-fallback-card',
+        '.deadlock-viewer button:not(:disabled)',
+        'button:not(:disabled)'
+      ].map(selector => view.querySelector<HTMLElement>(selector)).find(node => node?.checkVisibility())
+      if (target) { focusWindowOf(target); target.focus(); return true }
+    }
+    if (doc?.kind === 'sqlplan' && view && !element?.checkVisibility()) {
+      const target = [
+        '.plan-sql-view pre[tabindex="0"]',
+        '.plan-sql-view button:not(:disabled)'
+      ].map(selector => view.querySelector<HTMLElement>(selector)).find(node => node?.checkVisibility())
+      if (target) { focusWindowOf(target); target.focus(); return true }
+    }
     if (!editor || !element?.checkVisibility()) return false
     // A query waiting at its own prompt (cost, safety or Run Mode): the editor behind it is inert, so the prompt takes focus.
     if (focusQueryPrompt(element.closest('.query-split-host'))) return true

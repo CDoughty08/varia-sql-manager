@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Typing after opening a file:** Opening or re-activating a file from the toolbar, Ctrl+O, File › Open…, or File › Recent Files now moves keyboard focus into the opened file instead of leaving it on a tab, Object Explorer row, or toolbar button, and cancelling the toolbar's Open dialog keeps or returns focus to the active query.
 
 ## [0.13.2] - 2026-12-26
 

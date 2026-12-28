@@ -12,6 +12,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import DeadlockDocument from '../src/renderer/src/deadlocks/DeadlockDocument'
 import { DeadlockService } from '../src/renderer/src/deadlocks/DeadlockService'
 import RecentDeadlocksDocument from '../src/renderer/src/deadlocks/RecentDeadlocksDocument'
+import { SqlEditorHost } from '../src/renderer/src/editor-groups/SqlEditorHost'
 import { deadlocksGetResultSchema, type DeadlocksGetResult, type DeadlocksListResult } from '../src/shared/deadlocks/schema'
 import { liveErrorCodes } from '../src/shared/live/schema'
 import { documentFixture } from './fixtures/documents'
@@ -75,12 +76,106 @@ describe('File Open dialog preferred kind for deadlocks', () => {
     expect(openFileKindSchema.safeParse('exe').success).toBe(false)
   })
 
-  it('deadlocks.openFile command passes preferredKind=xdl to openSqlFiles', async () => {
+  it('deadlocks.openFile command passes preferredKind=xdl to openSqlFiles and focuses only when a file opens', async () => {
     const fixture = workbenchFixture()
-    const openSpy = vi.spyOn(fixture.api, 'openSqlFiles').mockResolvedValue({ ok: true, value: { files: [], errors: [] } })
-    await fixture.commands.execute('deadlocks.openFile', undefined, 'palette')
-    expect(openSpy).toHaveBeenCalledWith('xdl')
-    fixture.dispose()
+    const frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
+    try {
+      const focusSpy = vi.spyOn(fixture.documents, 'focusActive')
+      const openSpy = vi.spyOn(fixture.api, 'openSqlFiles').mockResolvedValueOnce({ ok: true, value: { files: [], errors: [] } })
+      await fixture.commands.execute('deadlocks.openFile', undefined, 'palette')
+      expect(openSpy).toHaveBeenCalledWith('xdl')
+      expect(focusSpy).not.toHaveBeenCalled()
+      expect(frames).toEqual([])
+
+      openSpy.mockResolvedValueOnce({
+        ok: true,
+        value: {
+          files: [{ id: 'xdl-1', path: 'C:/graph.xdl', name: 'graph.xdl', kind: 'xdl', content: '<deadlock-list/>', encoding: 'utf8', readOnly: false, eol: 'lf', mixedEol: false }],
+          errors: []
+        }
+      })
+      await fixture.commands.execute('deadlocks.openFile', undefined, 'palette')
+      expect(fixture.documents.active?.name).toBe('graph.xdl')
+      expect(focusSpy).toHaveBeenCalledTimes(1)
+      frames.shift()!()
+      expect(focusSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+      fixture.dispose()
+    }
+  })
+
+  it('SqlEditorHost.focusText moves DOM focus into an opened .xdl Graph view canvas or focusable viewer fallback when Monaco is hidden', () => {
+    const fixture = workbenchFixture()
+    const doc = fixture.documents.openText({ name: 'graph.xdl', text: sampleDeadlockXml, kind: 'xdl' })
+    const hostEl = document.createElement('div')
+    hostEl.className = 'document-view'
+    hostEl.innerHTML = `
+      <div class="plan-document-tools">
+        <button type="button" role="radio" class="seg-graph">Graph</button>
+        <button type="button" role="radio" class="seg-xml">XML source</button>
+      </div>
+      <div class="deadlock-viewer">
+        <div role="listbox">
+          <button type="button" role="option" tabindex="0" class="node-option">SPID 54</button>
+        </div>
+        <div class="deadlock-canvas-host" tabindex="0"></div>
+        <button type="button" class="open-xml-btn">Open XML</button>
+      </div>
+      <div class="editor-container" hidden><div class="editor-host"></div></div>`
+    document.body.append(hostEl)
+    const editorDom = hostEl.querySelector<HTMLElement>('.editor-host')!
+    const segGraph = hostEl.querySelector<HTMLElement>('.seg-graph')!
+    const canvas = hostEl.querySelector<HTMLElement>('.deadlock-canvas-host')!
+    const nodeOption = hostEl.querySelector<HTMLElement>('.node-option')!
+    const openXmlBtn = hostEl.querySelector<HTMLElement>('.open-xml-btn')!
+    // happy-dom lacks CSS visibility layout; stub checkVisibility to mirror Graph view (Monaco hidden, viewer visible).
+    editorDom.checkVisibility = () => false
+    for (const el of [segGraph, canvas, nodeOption, openXmlBtn]) el.checkVisibility = () => true
+    vi.spyOn(fixture.documents, 'editorOf').mockReturnValue({ getContainerDomNode: () => editorDom, focus: vi.fn() } as never)
+    const sqlHost = new SqlEditorHost(fixture as unknown as Workbench, () => true)
+    try {
+      expect(sqlHost.focusText(doc.id)).toBe(true)
+      expect(document.activeElement).toBe(canvas)
+
+      // Without a visible canvas (e.g. WebGL fallback), focuses the active node chip option, not .plan-document-tools or the unfocusable listbox div.
+      canvas.remove()
+      expect(sqlHost.focusText(doc.id)).toBe(true)
+      expect(document.activeElement).toBe(nodeOption)
+
+      // Empty or parse-error state without node chips focuses the viewer's action button rather than the segmented radio button.
+      nodeOption.remove()
+      expect(sqlHost.focusText(doc.id)).toBe(true)
+      expect(document.activeElement).toBe(openXmlBtn)
+
+      // A .sqlplan tab re-activated in Statement SQL view (both .plan-canvas and Monaco hidden) focuses .plan-sql-view.
+      const planDoc = fixture.documents.openText({ name: 'plan.sqlplan', text: '<ShowPlanXML/>', kind: 'sqlplan' })
+      const planHost = document.createElement('div')
+      planHost.className = 'document-view'
+      planHost.innerHTML = `
+        <div class="plan-canvas" hidden tabindex="0"></div>
+        <section class="plan-sql-view"><button type="button" class="back-btn">Back to graph</button><pre tabindex="0" class="plan-sql-pre">SELECT 1</pre></section>
+        <div class="editor-container" hidden><div class="editor-host"></div></div>`
+      document.body.append(planHost)
+      const planEditorDom = planHost.querySelector<HTMLElement>('.editor-host')!
+      const planCanvas = planHost.querySelector<HTMLElement>('.plan-canvas')!
+      const planSqlPre = planHost.querySelector<HTMLElement>('.plan-sql-pre')!
+      planEditorDom.checkVisibility = () => false
+      planCanvas.checkVisibility = () => false
+      planSqlPre.checkVisibility = () => true
+      vi.spyOn(fixture.documents, 'editorOf').mockImplementation(id => (id === planDoc.id ? { getContainerDomNode: () => planEditorDom, focus: vi.fn() } : { getContainerDomNode: () => editorDom, focus: vi.fn() }) as never)
+      try {
+        expect(sqlHost.focusText(planDoc.id)).toBe(true)
+        expect(document.activeElement).toBe(planSqlPre)
+      } finally {
+        planHost.remove()
+      }
+    } finally {
+      sqlHost.dispose()
+      hostEl.remove()
+      fixture.dispose()
+    }
   })
 })
 

@@ -1,3 +1,5 @@
+import { nextFrame } from '../core/frame'
+import { focusHeld, focusWhenDrawn } from '../core/modal'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf } from '../menus/targets'
@@ -74,7 +76,13 @@ export function deadlocksContribution({
     }),
     commands.register('deadlocks.openFile', {
       when: () => files.canRun(),
-      run: async () => { await files.open('xdl') }
+      run: async () => {
+        if (!await files.open('xdl')) return
+        const inSsis = () => typeof commands.effectiveWorkspace === 'function' && commands.effectiveWorkspace() === 'ssis'
+        if (inSsis()) return
+        if (!focusHeld()) documents.focusActive()
+        focusWhenDrawn(nextFrame, () => { if (!inSsis()) documents.focusActive() }, { preserveUserInput: true })
+      }
     })
   ]
 

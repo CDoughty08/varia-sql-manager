@@ -177,13 +177,13 @@ export const passiveMainChannelCommands: ReadonlySet<CommandId> = new Set<Comman
  */
 export function bindMainChannel(
   api: Pick<VariaApi, 'onFilesOpened' | 'onCommand'>,
-  { commands, files, onMenuCommand }: { readonly commands: Pick<Workbench['commands'], 'execute'>; readonly files: Pick<Workbench['files'], 'adopt' | 'release'>; readonly onMenuCommand?: (id: CommandId) => void },
+  { commands, files, onMenuCommand, onFilesAdopted }: { readonly commands: Pick<Workbench['commands'], 'execute'>; readonly files: Pick<Workbench['files'], 'adopt' | 'release'>; readonly onMenuCommand?: (id: CommandId) => void; readonly onFilesAdopted?: () => void },
   isFaulted: () => boolean
 ): Disposable {
   // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes first.
   const stopFilesOpened = api.onFilesOpened(opened => {
     if (isFaulted()) { void files.release(opened.files).catch(() => {}); return }
-    void files.adopt(opened)
+    void files.adopt(opened).then(adopted => { if (adopted && !isFaulted()) onFilesAdopted?.() })
   })
   const stopCommands = api.onCommand(id => {
     if (!isCommandId(id)) return
