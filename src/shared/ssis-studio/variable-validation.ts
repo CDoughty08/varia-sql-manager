@@ -50,7 +50,9 @@ const SIGNED_INT_PATTERN = /^[+-]?\d+$/
 const UNSIGNED_INT_PATTERN = /^(?:\+?\d+|-0+)$/
 const FLOAT_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 const DECIMAL_MAX_INT = 79_228_162_514_264_337_593_543_950_335n
-const GUID_PATTERN = /^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}|\([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\)|\{0x[0-9a-fA-F]{1,8},0x[0-9a-fA-F]{1,4},0x[0-9a-fA-F]{1,4},\{(?:0x[0-9a-fA-F]{1,2},){7}0x[0-9a-fA-F]{1,2}\}\})$/
+const GUID_STANDARD_PATTERN = /^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}|\([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\))$/
+const GUID_X_HEAD_PATTERN = /^\{0x[0-9a-fA-F]{1,8},0x[0-9a-fA-F]{1,4},0x[0-9a-fA-F]{1,4},\{([0-9a-fA-Fx,]+)\}\}$/
+const GUID_X_BYTE_PATTERN = /^0x[0-9a-fA-F]{1,2}$/
 
 const INT_BOUNDS: Readonly<Record<'i1' | 'i2' | 'i4' | 'i8' | 'ui1' | 'ui2' | 'ui4' | 'ui8', readonly [bigint, bigint, boolean]>> = {
   i1: [-128n, 127n, true],
@@ -357,6 +359,14 @@ function isValidSsisDateTime(trimmed: string): boolean {
   return false
 }
 
+function isValidSsisGuid(trimmed: string): boolean {
+  if (GUID_STANDARD_PATTERN.test(trimmed)) return true
+  const xMatch = GUID_X_HEAD_PATTERN.exec(trimmed)
+  if (!xMatch) return false
+  const bytes = xMatch[1]!.split(',')
+  return bytes.length === 8 && bytes.every(part => GUID_X_BYTE_PATTERN.test(part))
+}
+
 export function validateSsisDesignValue(
   raw: string | null | undefined,
   surface: 'variable' | 'projectParam',
@@ -408,7 +418,7 @@ export function validateSsisDesignValue(
     case 'datetime':
       return isValidSsisDateTime(trimmed) ? null : invalid
     case 'guid':
-      return GUID_PATTERN.test(trimmed) ? null : invalid
+      return isValidSsisGuid(trimmed) ? null : invalid
   }
 }
 
