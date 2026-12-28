@@ -157,6 +157,11 @@ describe('document frame markup', () => {
     // No crumbs, no controls: the title alone.
     expect(html(createElement(DocumentHeader, { id: 'd', title: 'Activity Monitor' }))).toBe('<header class="document-header"><div class="document-heading"><h1 class="document-title" id="d-title" title="Activity Monitor">Activity Monitor</h1></div></header>')
   })
+  it('keeps the verbs of New Database and Restore in a row of their own where they would wrap, as Stop alone would not', () => {
+    const narrow = ['@container (max-width: 640px)']
+    expect(valueOf('.document-header, .document-heading, .document-crumbs ol', 'flex-wrap', narrow)).toBe('wrap')
+    expect(valueOf('.document-frame:is([data-new-database], [data-restore]) .document-actions', 'flex', narrow)).toBe('1 1 100%')
+  })
   it('keeps room for the longest words of a verb whose label changes, and the worse of two problems', () => {
     expect([saveVerbLabel(true, 0), saveVerbLabel(true, 1), saveVerbLabel(true, 12), saveVerbLabel(false, 3)]).toEqual([
       { label: 'Save', reserve: 'Save · 10' }, { label: 'Save · 1 change', short: 'Save · 1', reserve: 'Save · 10' }, { label: 'Save · 12 changes', short: 'Save · 12', reserve: 'Save · 10' }, { label: 'Create' }
@@ -257,6 +262,12 @@ describe('document frame markup', () => {
     const noticed = html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', facts: [{ label: 'Folder', value: 'Finance' }], banner: createElement('p', null, 'Refresh failed.'), sections: frameSections, frame }))
     expect(noticed).toContain('</dl><div class="document-banner"><p>Refresh failed.</p></div><div class="document-body">')
     expect(html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', sections: frameSections, frame }))).not.toContain('document-banner')
+    // What an action said comes after the content, above the hint, so it moves nothing in it.
+    const said = html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', outcome: createElement('p', null, 'It failed.'), hint: createElement('p', null, 'A hint.'), sections: frameSections, frame }))
+    const at = (text: string) => { const index = said.indexOf(text); expect(index, text).toBeGreaterThan(-1); return index }
+    expect(at('<div class="document-outcome"><p>It failed.</p></div>')).toBeGreaterThan(at('document-sections'))
+    expect(at('A hint.')).toBeGreaterThan(at('It failed.'))
+    expect(html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', sections: frameSections, frame }))).not.toContain('document-outcome')
   })
   it('keeps the Script drawer\'s bar when it is closed, and shows each state of the script when it is open', () => {
     const drawer = (open: boolean, content: ScriptContent, notice?: string) => html(createElement(ScriptDrawer, { id: 'doc-3', open, size: 0.4, content, notice, onToggle: () => {}, onResize: () => {}, onDeliver: () => {} }))
