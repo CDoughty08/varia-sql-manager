@@ -262,7 +262,7 @@ public static class DataFlowPipelineEditor
                 {
                     ApplyOutputColumnUpdates(existing, edit.OutputColumns);
                 }
-                ApplyDetailedComponentEdits(existing, edit);
+                ApplyDetailedComponentEdits(existing, edit, preserveOmittedErrorOutputs: true);
                 comp = existing;
             }
             else
@@ -275,7 +275,7 @@ public static class DataFlowPipelineEditor
                 {
                     ApplyOutputColumnUpdates(created, edit.OutputColumns);
                 }
-                ApplyDetailedComponentEdits(created, edit);
+                ApplyDetailedComponentEdits(created, edit, preserveOmittedErrorOutputs: false);
                 comp = created;
             }
 
@@ -675,7 +675,7 @@ public static class DataFlowPipelineEditor
         return comp;
     }
 
-    private static void ApplyDetailedComponentEdits(DtsxPipelineComponent component, DataFlowComponentEdit edit)
+    private static void ApplyDetailedComponentEdits(DtsxPipelineComponent component, DataFlowComponentEdit edit, bool preserveOmittedErrorOutputs)
     {
         if (edit.Properties is not null)
         {
@@ -691,7 +691,7 @@ public static class DataFlowPipelineEditor
         }
         if (edit.OutputDetails is not null)
         {
-            ApplyOutputDetails(component, edit.OutputDetails);
+            ApplyOutputDetails(component, edit.OutputDetails, preserveOmittedErrorOutputs);
         }
     }
 
@@ -833,7 +833,7 @@ public static class DataFlowPipelineEditor
         component.Inputs.AddRange(merged);
     }
 
-    private static void ApplyOutputDetails(DtsxPipelineComponent component, IReadOnlyList<DataFlowOutputDetailEdit> incoming)
+    private static void ApplyOutputDetails(DtsxPipelineComponent component, IReadOnlyList<DataFlowOutputDetailEdit> incoming, bool preserveOmittedErrorOutputs)
     {
         var compRef = DataFlowComponentCatalog.ResolveComponentKey(component);
         var existingById = new Dictionary<string, DtsxComponentOutput>(StringComparer.OrdinalIgnoreCase);
@@ -882,12 +882,15 @@ public static class DataFlowPipelineEditor
             merged.Add(target);
         }
 
-        // Preserve any existing error output if incoming omitted error outputs.
-        foreach (var prev in component.Outputs)
+        // Preserve any existing error output on existing components when incoming omitted error outputs.
+        if (preserveOmittedErrorOutputs && !incoming.Any(o => o.IsErrorOut))
         {
-            if (prev.IsErrorOut && !claimed.Contains(prev))
+            foreach (var prev in component.Outputs)
             {
-                merged.Add(prev);
+                if (prev.IsErrorOut && !claimed.Contains(prev))
+                {
+                    merged.Add(prev);
+                }
             }
         }
 

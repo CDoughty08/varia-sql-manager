@@ -7,9 +7,11 @@ import {
   reparentExecutables, settleDroppedNodes, toggleContainerCollapsedLayoutOnly, type GraphScopeState
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import {
-  addDataFlowComponentFromToolbox, addDataFlowExtensionFromToolbox, addLibraryScriptComponentToDataFlow, applyPropagationSnapshotToModel, buildDataFlowScene, moveComponentsLayoutOnly,
-  settleDroppedComponents, type DataFlowModelState
+  DataFlowHistory, addDataFlowComponentFromToolbox, addDataFlowExtensionFromToolbox, addDataFlowPath, addLibraryScriptComponentToDataFlow,
+  applyPropagationSnapshotToModel, buildDataFlowScene, moveComponentsLayoutOnly, renameDataFlowComponent, settleDroppedComponents,
+  settleGrownComponents, type DataFlowModelState
 } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { makeRoomFor, nearestFreeOffset } from '../src/renderer/src/ssis-studio/canvas/free-spot'
 
 const spacing = { minX: 20, minY: 20, gapX: 26, gapY: 26 }
@@ -520,5 +522,379 @@ describe('dropping on the Data Flow canvas', () => {
       const rest = (state: DataFlowModelState) => scene(state).components.flatMap(({ id, x, y }) => id === dragged ? [] : [[id, x, y]])
       expect(rest(after), `round ${round}`).toEqual(rest(before))
     }
+  })
+
+  it('UI-018: inserting OLE DB Source, Lookup, and OLE DB Destination with Save after each never shifts any existing or saved component', () => {
+    const col = (compId: string, compName: string, name: string, isErrorColumn = false): SsisDataFlowColumnDto => ({
+      lineageId: `${compId}.Columns[${name}]`,
+      name,
+      dataType: 'i4',
+      formattedType: 'i4',
+      componentId: compId,
+      componentName: compName,
+      originComponentId: compId,
+      originComponentName: compName,
+      isErrorColumn,
+      isRenamed: false,
+      hasBrokenLineage: false
+    })
+
+    const backendCanonicalize = (components: readonly SsisDataFlowComponentDto[]): readonly SsisDataFlowComponentDto[] =>
+      components.map(comp => {
+        const errOut = comp.outputs.find(o => o.isErrorOut)
+        if (!errOut) return comp
+        const hasErrCode = comp.columns.some(c => c.name === 'ErrorCode')
+        const hasErrCol = comp.columns.some(c => c.name === 'ErrorColumn')
+        if (hasErrCode && hasErrCol) return comp
+        return {
+          ...comp,
+          columns: [
+            ...comp.columns,
+            ...(hasErrCode ? [] : [{
+              lineageId: `${errOut.refId}.Columns[ErrorCode]`,
+              name: 'ErrorCode',
+              dataType: 'i4',
+              formattedType: 'i4',
+              componentId: comp.id,
+              componentName: comp.name,
+              originComponentId: comp.id,
+              originComponentName: comp.name,
+              isErrorColumn: true,
+              isRenamed: false,
+              hasBrokenLineage: false
+            }]),
+            ...(hasErrCol ? [] : [{
+              lineageId: `${errOut.refId}.Columns[ErrorColumn]`,
+              name: 'ErrorColumn',
+              dataType: 'i4',
+              formattedType: 'i4',
+              componentId: comp.id,
+              componentName: comp.name,
+              originComponentId: comp.id,
+              originComponentName: comp.name,
+              isErrorColumn: true,
+              isRenamed: false,
+              hasBrokenLineage: false
+            }])
+          ]
+        }
+      })
+
+    const positionsOf = (state: DataFlowModelState) =>
+      Object.fromEntries(scene(state).components.map(c => [c.component.name, [c.x, c.y]]))
+
+    // Seed a LoadSales-style Data Flow: Src Orders -> Calc NetAmount -> Dst FactSales
+    const srcOrdersId = `${task}\\Src Orders`
+    const calcNetId = `${task}\\Calc NetAmount`
+    const dstSalesId = `${task}\\Dst FactSales`
+    const seed: DataFlowModelState = {
+      components: [
+        {
+          id: srcOrdersId, refId: srcOrdersId, name: 'Src Orders', componentClassId: 'Microsoft.OLEDBSource',
+          kind: 'OleDbSource', role: 'Source', displayLabel: 'OLE DB Source',
+          inputs: [],
+          outputs: [
+            { id: `${srcOrdersId}.Outputs[Out]`, refId: `${srcOrdersId}.Outputs[Out]`, name: 'Out', isErrorOut: false, columnCount: 2 },
+            { id: `${srcOrdersId}.Outputs[Err]`, refId: `${srcOrdersId}.Outputs[Err]`, name: 'Err', isErrorOut: true, columnCount: 2 }
+          ],
+          columns: [col(srcOrdersId, 'Src Orders', 'OrderId'), col(srcOrdersId, 'Src Orders', 'Qty'), col(srcOrdersId, 'Src Orders', 'ErrorCode', true), col(srcOrdersId, 'Src Orders', 'ErrorColumn', true)]
+        },
+        {
+          id: calcNetId, refId: calcNetId, name: 'Calc NetAmount', componentClassId: 'Microsoft.DerivedColumn',
+          kind: 'DerivedColumn', role: 'Transform', displayLabel: 'Derived Column',
+          inputs: [{ id: `${calcNetId}.Inputs[In]`, refId: `${calcNetId}.Inputs[In]`, name: 'In', isErrorOut: false, columnCount: 2 }],
+          outputs: [
+            { id: `${calcNetId}.Outputs[Out]`, refId: `${calcNetId}.Outputs[Out]`, name: 'Out', isErrorOut: false, columnCount: 1 },
+            { id: `${calcNetId}.Outputs[Err]`, refId: `${calcNetId}.Outputs[Err]`, name: 'Err', isErrorOut: true, columnCount: 2 }
+          ],
+          columns: [col(calcNetId, 'Calc NetAmount', 'NetAmount'), col(calcNetId, 'Calc NetAmount', 'ErrorCode', true), col(calcNetId, 'Calc NetAmount', 'ErrorColumn', true)]
+        },
+        {
+          id: dstSalesId, refId: dstSalesId, name: 'Dst FactSales', componentClassId: 'Microsoft.OLEDBDestination',
+          kind: 'OleDbDestination', role: 'Destination', displayLabel: 'OLE DB Destination',
+          inputs: [{ id: `${dstSalesId}.Inputs[In]`, refId: `${dstSalesId}.Inputs[In]`, name: 'In', isErrorOut: false, columnCount: 2 }],
+          outputs: [{ id: `${dstSalesId}.Outputs[Err]`, refId: `${dstSalesId}.Outputs[Err]`, name: 'Err', isErrorOut: true, columnCount: 2 }],
+          columns: [col(dstSalesId, 'Dst FactSales', 'OrderId'), col(dstSalesId, 'Dst FactSales', 'NetAmount'), col(dstSalesId, 'Dst FactSales', 'ErrorCode', true), col(dstSalesId, 'Dst FactSales', 'ErrorColumn', true)]
+        }
+      ],
+      paths: [],
+      layout: {
+        nodes: {
+          [srcOrdersId]: { x: 48, y: 180, width: 246, height: 108 },
+          [calcNetId]: { x: 430, y: 180, width: 246, height: 108 },
+          [dstSalesId]: { x: 812, y: 180, width: 246, height: 108 }
+        },
+        annotations: []
+      },
+      tracesByLineageId: {},
+      diagnostics: []
+    }
+
+    const hist = new DataFlowHistory(seed)
+    const initialPositions = positionsOf(hist.current)
+
+    // 1. Insert OLE DB Source near Calc NetAmount (reproducing toolbox double-click at ~58% zoom), then Save Data Flow
+    const step1 = addDataFlowComponentFromToolbox(hist.current, 'OleDbSource', { x: 450, y: 160 }, task)
+    expect(step1.created.columns.map(c => c.name)).toEqual(['ErrorCode', 'ErrorColumn'])
+    expect(step1.created.columns.every(c => c.isErrorColumn)).toBe(true)
+    hist.pushLogical(step1.state)
+    const beforeSave1 = positionsOf(hist.current)
+    expect(beforeSave1['Src Orders']).toEqual(initialPositions['Src Orders'])
+    expect(beforeSave1['Calc NetAmount']).toEqual(initialPositions['Calc NetAmount'])
+    expect(beforeSave1['Dst FactSales']).toEqual(initialPositions['Dst FactSales'])
+
+    hist.markLogicalSaved()
+    hist.markLayoutSaved()
+    hist.replaceCanonicalModelInPlace({ components: backendCanonicalize(hist.current.components) })
+    expect(positionsOf(hist.current)).toEqual(beforeSave1)
+
+    // 2. Insert Lookup, then Save Data Flow
+    const step2 = addDataFlowComponentFromToolbox(hist.current, 'Lookup', { x: 470, y: 180 }, task)
+    expect(step2.created.columns.map(c => c.name)).toEqual(['ErrorCode', 'ErrorColumn'])
+    hist.pushLogical(step2.state)
+    const beforeSave2 = positionsOf(hist.current)
+    for (const [name, pos] of Object.entries(beforeSave1)) {
+      expect(beforeSave2[name], `after Lookup insert, ${name} should not move`).toEqual(pos)
+    }
+
+    hist.markLogicalSaved()
+    hist.markLayoutSaved()
+    hist.replaceCanonicalModelInPlace({ components: backendCanonicalize(hist.current.components) })
+    expect(positionsOf(hist.current)).toEqual(beforeSave2)
+
+    // 3. Insert OLE DB Destination, then Save Data Flow
+    const step3 = addDataFlowComponentFromToolbox(hist.current, 'OleDbDestination', { x: 490, y: 200 }, task)
+    expect(step3.created.columns.map(c => c.name)).toEqual(['ErrorCode', 'ErrorColumn'])
+    hist.pushLogical(step3.state)
+    const beforeSave3 = positionsOf(hist.current)
+    for (const [name, pos] of Object.entries(beforeSave2)) {
+      expect(beforeSave3[name], `after OLE DB Destination insert, ${name} should not move`).toEqual(pos)
+    }
+
+    hist.markLogicalSaved()
+    hist.markLayoutSaved()
+    hist.replaceCanonicalModelInPlace({ components: backendCanonicalize(hist.current.components) })
+    expect(positionsOf(hist.current)).toEqual(beforeSave3)
+
+    // 4. Simulate closing and reopening the saved package from persisted layout + canonical components
+    const reopened = buildDataFlowScene(hist.current.components, hist.current.paths, hist.current.layout)
+    expect(Object.fromEntries(reopened.components.map(c => [c.component.name, [c.x, c.y]]))).toEqual(beforeSave3)
+  })
+
+  it('UI-018: populates ErrorCode/ErrorColumn matching backend across insert helpers, keeps data paths error-free, and cascades rename', () => {
+    const ext = addDataFlowExtensionFromToolbox(empty, {
+      id: 'ext-1',
+      name: 'Azure Source',
+      creationName: 'Acme.AzureSource, Acme',
+      role: 'source',
+      isThirdParty: true
+    }, { x: 40, y: 80 }, task)
+    expect(ext.created.columns.map(c => c.name)).toEqual(['ErrorCode', 'ErrorColumn'])
+    expect(ext.state.layout.nodes[ext.created.refId]?.height).toBeGreaterThan(56)
+
+    const libScript = addLibraryScriptComponentToDataFlow(ext.state, {
+      displayName: 'Normalize',
+      vstaProjectName: 'SC_0123456789abcdef0123456789abcdef'
+    }, { x: 440, y: 80 }, task)
+    expect(libScript.created.outputs.some(o => o.isErrorOut)).toBe(true)
+    expect(libScript.created.columns.map(c => c.name)).toEqual(['ErrorCode', 'ErrorColumn'])
+    expect(libScript.state.layout.nodes[libScript.created.refId]?.height).toBeGreaterThan(56)
+
+    // Non-error components (Sort, CopyColumn) have no error output or error columns
+    const sort = addDataFlowComponentFromToolbox(empty, 'Sort', { x: 40, y: 80 }, task)
+    expect(sort.created.columns).toHaveLength(0)
+    expect(sort.state.layout.nodes[sort.created.refId]?.height).toBe(56)
+    const copyCol = addDataFlowComponentFromToolbox(empty, 'CopyColumn', { x: 40, y: 80 }, task)
+    expect(copyCol.created.outputs.some(o => o.isErrorOut)).toBe(false)
+    expect(copyCol.created.columns).toHaveLength(0)
+    expect(copyCol.state.layout.nodes[copyCol.created.refId]?.height).toBe(56)
+
+    // ScriptComponent (Transform) starts with ErrorCode/ErrorColumn (86 px) and settles clear of neighbours
+    const scriptTx = addDataFlowComponentFromToolbox(flow, 'ScriptComponent', { x: 420, y: 60 }, task)
+    expect(scriptTx.created.columns.map(c => c.name)).toEqual(['ErrorCode', 'ErrorColumn'])
+    expect(scriptTx.state.layout.nodes[scriptTx.created.refId]?.height).toBe(86)
+    const [firstPlaced, secondPlaced, scriptPlaced] = scene(scriptTx.state).components
+    expect(at(scriptTx.state)).toEqual([[40, 80], [460, 80]])
+    expect(meets(scriptPlaced!, firstPlaced!) || meets(scriptPlaced!, secondPlaced!)).toBe(false)
+
+    // Data path from a newly inserted source carries no error columns; error path does
+    const s = addDataFlowComponentFromToolbox(empty, 'OleDbSource', { x: 40, y: 80 }, task)
+    const d = addDataFlowComponentFromToolbox(s.state, 'OleDbDestination', { x: 460, y: 80 }, task)
+    const dataPath = addDataFlowPath(d.state, s.created.id, false, d.created.id, task)
+    expect(dataPath.created?.carriedLineageIds).toEqual([])
+    const errPath = addDataFlowPath(d.state, s.created.id, true, d.created.id, task)
+    expect(errPath.created?.carriedLineageIds).toHaveLength(2)
+
+    // Renaming a component cascades its error column lineageIds, downstream columns, tracesByLineageId, diagnostics, and path carriedLineageIds
+    const errColLid = s.created.columns[0]!.lineageId
+    const withLineage: DataFlowModelState = {
+      ...errPath.state,
+      components: errPath.state.components.map(c => c.id === d.created.id
+        ? { ...c, columns: [...c.columns, { ...s.created.columns[0]!, componentId: d.created.id, componentName: d.created.name }] }
+        : c),
+      tracesByLineageId: {
+        [errColLid]: {
+          lineageId: errColLid,
+          columnName: 'ErrorCode',
+          formattedType: 'i4',
+          originComponentId: s.created.id,
+          originComponentName: s.created.name,
+          upstreamComponentIds: [s.created.id],
+          downstreamComponentIds: [d.created.id],
+          highlightedComponentIds: [s.created.id, d.created.id],
+          highlightedPathIds: [errPath.created!.id],
+          errorBranchPathIds: [errPath.created!.id],
+          highlightedLineageIds: [errColLid],
+          hops: [
+            {
+              componentId: s.created.id, componentName: s.created.name, componentRole: 'Source', componentKind: 'OleDbSource',
+              hopKind: 'errorBranch', direction: 'selected', lineageId: errColLid, columnName: 'ErrorCode', dataType: 'i4', isErrorBranch: true
+            }
+          ],
+          diagnostics: [{ code: 'W1', severity: 'warning', message: 'Warn', componentId: s.created.id, lineageId: errColLid }]
+        }
+      },
+      diagnostics: [{ code: 'W1', severity: 'warning', message: 'Warn', componentId: s.created.id, lineageId: errColLid }]
+    }
+    const renamed = renameDataFlowComponent(withLineage, s.created.id, 'Orders Source')
+    const renamedComp = renamed.components.find(c => c.id === s.created.id)!
+    const downstreamComp = renamed.components.find(c => c.id === d.created.id)!
+    const cascadedLid = renamedComp.columns[0]!.lineageId
+    expect(cascadedLid.startsWith(`${task}\\Orders Source.`)).toBe(true)
+    expect(renamedComp.columns.every(c => c.componentName === 'Orders Source' && c.originComponentName === 'Orders Source')).toBe(true)
+    expect(downstreamComp.columns.some(c => c.lineageId === cascadedLid && c.originComponentName === 'Orders Source')).toBe(true)
+    expect(renamed.paths[0]?.carriedLineageIds.every(id => id.startsWith(`${task}\\Orders Source.`))).toBe(true)
+    expect(renamed.tracesByLineageId?.[cascadedLid]?.lineageId).toBe(cascadedLid)
+    expect(renamed.tracesByLineageId?.[cascadedLid]?.originComponentName).toBe('Orders Source')
+    expect(renamed.tracesByLineageId?.[cascadedLid]?.highlightedLineageIds).toEqual([cascadedLid])
+    expect(renamed.tracesByLineageId?.[cascadedLid]?.hops[0]?.lineageId).toBe(cascadedLid)
+    expect(renamed.tracesByLineageId?.[cascadedLid]?.diagnostics[0]?.lineageId).toBe(cascadedLid)
+    expect(renamed.tracesByLineageId?.[errColLid]).toBeUndefined()
+    expect(renamed.diagnostics?.[0]?.lineageId).toBe(cascadedLid)
+  })
+
+  it('UI-018 safety net: replaceCanonicalModelInPlace moves only a component that grows on save, never its neighbours', () => {
+    // ScriptComponent (Source) starts at 56 px tall with columns: [], placed right above Dst FactSales (gap = 44 px).
+    // On save, backend adds ErrorCode/ErrorColumn (+30 px height), shrinking the gap to 14 px (< minY=36).
+    const dst = addDataFlowComponentFromToolbox(empty, 'OleDbDestination', { x: 400, y: 200 }, task)
+    const src = addDataFlowComponentFromToolbox(dst.state, 'ScriptComponent', { x: 400, y: 100 }, task, {
+      scriptRole: 'Source',
+      nameOverride: 'Script Source'
+    })
+    const hist = new DataFlowHistory(src.state)
+    const beforeScene = scene(hist.current)
+    const dstBefore = beforeScene.componentById.get(dst.created.id)!
+    const srcBefore = beforeScene.componentById.get(src.created.id)!
+    expect(srcBefore.height).toBe(56)
+    expect(dstBefore).toMatchObject({ x: 400, y: 200 })
+
+    const revBefore = hist.logicalRevision
+    const grownSrc: SsisDataFlowComponentDto = {
+      ...src.created,
+      columns: [
+        {
+          lineageId: `${src.created.refId}.Outputs[Err].Columns[ErrorCode]`,
+          name: 'ErrorCode', dataType: 'i4', formattedType: 'i4',
+          componentId: src.created.id, componentName: src.created.name,
+          originComponentId: src.created.id, originComponentName: src.created.name,
+          isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
+        },
+        {
+          lineageId: `${src.created.refId}.Outputs[Err].Columns[ErrorColumn]`,
+          name: 'ErrorColumn', dataType: 'i4', formattedType: 'i4',
+          componentId: src.created.id, componentName: src.created.name,
+          originComponentId: src.created.id, originComponentName: src.created.name,
+          isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
+        }
+      ]
+    }
+    hist.replaceCanonicalModelInPlace({
+      components: hist.current.components.map(c => c.id === src.created.id ? grownSrc : c)
+    })
+
+    // H-14: logicalRevision & dirty state stay untouched
+    expect(hist.logicalRevision).toBe(revBefore)
+    expect(hist.isLogicalDirty).toBe(false)
+
+    // Neighbour stays at exact prior (x, y); only the grown card moved to its nearest free spot
+    const afterScene = scene(hist.current)
+    const dstAfter = afterScene.componentById.get(dst.created.id)!
+    const srcAfter = afterScene.componentById.get(src.created.id)!
+    expect([dstAfter.x, dstAfter.y]).toEqual([dstBefore.x, dstBefore.y])
+    expect(srcAfter.height).toBe(86)
+    expect(srcAfter.y).toBe(dstBefore.y - 44 - 86)
+    expect(meets(srcAfter, dstAfter)).toBe(false)
+
+    // Reopening from the settled layout keeps every card at exact identical coordinates
+    const reopened = buildDataFlowScene(hist.current.components, hist.current.paths, hist.current.layout)
+    expect(reopened.componentById.get(dst.created.id)).toMatchObject({ x: dstBefore.x, y: dstBefore.y })
+    expect(reopened.componentById.get(src.created.id)).toMatchObject({ x: srcAfter.x, y: srcAfter.y })
+  })
+
+  it('UI-018 safety net: settles multiple simultaneously grown cards, matches id/refId case-insensitively, and is a no-op when clear', () => {
+    // Two 56px cards stacked directly above a fixed neighbour at y=300
+    const makeBare = (name: string, x: number, y: number): { readonly comp: SsisDataFlowComponentDto; readonly node: SsisNodeGeometryDto } => {
+      const id = `${task}\\${name}`
+      return {
+        comp: {
+          id, refId: id, name, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort',
+          inputs: [], outputs: [], columns: []
+        },
+        node: { x, y, width: 246, height: 56 }
+      }
+    }
+    const g1 = makeBare('Grown 1', 200, 100)
+    const g2 = makeBare('Grown 2', 200, 200)
+    const neighbour = makeBare('Neighbour', 200, 300)
+    const before: DataFlowModelState = {
+      components: [g1.comp, g2.comp, neighbour.comp],
+      paths: [],
+      layout: { nodes: { [g1.comp.refId]: g1.node, [g2.comp.refId]: g2.node, [neighbour.comp.refId]: neighbour.node }, annotations: [] }
+    }
+    const addCols = (comp: SsisDataFlowComponentDto): SsisDataFlowComponentDto => ({
+      ...comp,
+      columns: [
+        { lineageId: `${comp.id}.c1`, name: 'ColA', formattedType: 'i4', componentId: comp.id, componentName: comp.name, originComponentId: comp.id, originComponentName: comp.name, isErrorColumn: false, isRenamed: false, hasBrokenLineage: false },
+        { lineageId: `${comp.id}.c2`, name: 'ColB', formattedType: 'i4', componentId: comp.id, componentName: comp.name, originComponentId: comp.id, originComponentName: comp.name, isErrorColumn: false, isRenamed: false, hasBrokenLineage: false }
+      ]
+    })
+
+    const grownBoth: DataFlowModelState = {
+      ...before,
+      components: [addCols(g1.comp), addCols(g2.comp), neighbour.comp]
+    }
+    const settled = settleGrownComponents(before, grownBoth)
+    const afterScene = scene(settled)
+    const nAfter = afterScene.componentById.get(neighbour.comp.id)!
+    const g1After = afterScene.componentById.get(g1.comp.id)!
+    const g2After = afterScene.componentById.get(g2.comp.id)!
+    expect([nAfter.x, nAfter.y]).toEqual([200, 300])
+    expect(meets(g1After, g2After)).toBe(false)
+    expect(meets(g1After, nAfter)).toBe(false)
+    expect(meets(g2After, nAfter)).toBe(false)
+
+    // Case-insensitive id/refId canonicalization still recognizes existing neighbours and keeps them fixed
+    const upperNeighbour: SsisDataFlowComponentDto = {
+      ...neighbour.comp,
+      id: neighbour.comp.id.toUpperCase(),
+      refId: neighbour.comp.refId.toUpperCase()
+    }
+    const grownCaseDiff: DataFlowModelState = {
+      ...before,
+      components: [g1.comp, addCols(g2.comp), upperNeighbour]
+    }
+    const settledCase = settleGrownComponents(before, grownCaseDiff)
+    const caseScene = scene(settledCase)
+    expect([caseScene.componentById.get(upperNeighbour.id)!.x, caseScene.componentById.get(upperNeighbour.id)!.y]).toEqual([200, 300])
+    expect([caseScene.componentById.get(g1.comp.id)!.x, caseScene.componentById.get(g1.comp.id)!.y]).toEqual([200, 100])
+
+    // When a grown card has ample room below it, settleGrownComponents returns the original state reference unchanged
+    const loneBefore: DataFlowModelState = {
+      components: [g1.comp],
+      paths: [],
+      layout: { nodes: { [g1.comp.refId]: g1.node }, annotations: [] }
+    }
+    const loneAfter: DataFlowModelState = { ...loneBefore, components: [addCols(g1.comp)] }
+    expect(settleGrownComponents(loneBefore, loneAfter)).toBe(loneAfter)
   })
 })

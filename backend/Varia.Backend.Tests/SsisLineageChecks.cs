@@ -741,6 +741,97 @@ internal static class SsisLineageChecks
             && !string.IsNullOrWhiteSpace(emptyLidOutput.OutputColumns[1].LineageId),
             "ApplyOutputColumnUpdates does not collide on empty LineageId");
 
+        // 2b. UI-018 (M2): Newly created components with explicit OutputDetails keep exact declared outputs
+        //     (no spurious error output on ScriptComponent Source, no duplicate error output on 3rd-party extensions),
+        //     while existing components still preserve omitted error outputs.
+        var explicitOutTask = new DtsxExecutable
+        {
+            CreationName = "Microsoft.Pipeline",
+            ExecutableType = "Microsoft.Pipeline",
+            ObjectName = "DFT ExplicitOutputs",
+            RefId = "Package\\DFT ExplicitOutputs",
+            DtsId = "{EXPLICIT-OUT-1}",
+            DataFlow = new DtsxDataFlowPipeline()
+        };
+        DataFlowPipelineEditor.MergePipelineEdits(
+            explicitOutTask,
+            [
+                new DataFlowComponentEdit(
+                    Id: "Package\\DFT ExplicitOutputs\\API Reader",
+                    RefId: "Package\\DFT ExplicitOutputs\\API Reader",
+                    Name: "API Reader",
+                    ComponentClassId: "Microsoft.ManagedComponentHost",
+                    Description: null,
+                    Properties: [new DataFlowPropertyEdit("UserComponentTypeName", "Microsoft.ScriptComponentHost", "System.String")],
+                    InputDetails: [],
+                    OutputDetails: [new DataFlowOutputDetailEdit(
+                        Id: "Package\\DFT ExplicitOutputs\\API Reader.Outputs[Output 0]",
+                        Name: "Output 0",
+                        IsErrorOut: false,
+                        RefId: "Package\\DFT ExplicitOutputs\\API Reader.Outputs[Output 0]",
+                        OutputColumns: [],
+                        ExternalMetadataColumns: [])]),
+                new DataFlowComponentEdit(
+                    Id: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    RefId: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    Name: "Azure Source",
+                    ComponentClassId: "Microsoft.ManagedComponentHost",
+                    Description: null,
+                    Properties: [new DataFlowPropertyEdit("UserComponentTypeName", "Acme.AzureSource, Acme", "System.String")],
+                    InputDetails: [],
+                    OutputDetails: [
+                        new DataFlowOutputDetailEdit(
+                            Id: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Output]",
+                            Name: "Azure Source Output",
+                            IsErrorOut: false,
+                            RefId: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Output]",
+                            OutputColumns: [],
+                            ExternalMetadataColumns: []),
+                        new DataFlowOutputDetailEdit(
+                            Id: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Error Output]",
+                            Name: "Azure Source Error Output",
+                            IsErrorOut: true,
+                            RefId: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Error Output]",
+                            OutputColumns: [
+                                new DataFlowColumnDetailEdit("ErrorCode", DataType: "i4"),
+                                new DataFlowColumnDetailEdit("ErrorColumn", DataType: "i4"),
+                            ],
+                            ExternalMetadataColumns: []),
+                    ]),
+            ],
+            []);
+        var apiReader = explicitOutTask.DataFlow.Components.Single(c => c.Name == "API Reader");
+        var azureSrc = explicitOutTask.DataFlow.Components.Single(c => c.Name == "Azure Source");
+        check(apiReader.Outputs.Count == 1 && !apiReader.Outputs[0].IsErrorOut,
+            "UI-018: new ScriptComponent Source with explicit OutputDetails does not get a spurious error output");
+        check(azureSrc.Outputs.Count(o => o.IsErrorOut) == 1 && azureSrc.Outputs.Single(o => o.IsErrorOut).Name == "Azure Source Error Output",
+            "UI-018: new 3rd-party extension with explicit error output does not get a duplicate error output");
+
+        // Re-editing an existing component omitting error outputs still preserves its existing error output
+        DataFlowPipelineEditor.MergePipelineEdits(
+            explicitOutTask,
+            [
+                new DataFlowComponentEdit(
+                    Id: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    RefId: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    Name: "Azure Source",
+                    ComponentClassId: "Microsoft.ManagedComponentHost",
+                    Description: null,
+                    OutputDetails: [
+                        new DataFlowOutputDetailEdit(
+                            Id: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Output]",
+                            Name: "Azure Source Output",
+                            IsErrorOut: false,
+                            RefId: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Output]",
+                            OutputColumns: [],
+                            ExternalMetadataColumns: []),
+                    ]),
+            ],
+            []);
+        var azureSrcAfterEdit = explicitOutTask.DataFlow.Components.Single(c => c.Name == "Azure Source");
+        check(azureSrcAfterEdit.Outputs.Count(o => o.IsErrorOut) == 1,
+            "UI-018: editing an existing component while omitting error outputs still preserves its existing error output");
+
         // 3. High #3 + High #4 + Medium #9: Sidecar key parity without RefId, colliding names priority,
         //    and structured liveConnectionDescriber (no __TABLE__| hijacking + empty table / >128 length validation).
         var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-pr3b-reg-" + Guid.NewGuid().ToString("N"));

@@ -16,7 +16,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import { ControlFlowHistory, addExecutableFromToolbox } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
-import { DataFlowHistory, addDataFlowComponentFromToolbox } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { DataFlowHistory, addDataFlowComponentFromToolbox, buildDataFlowScene } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import {
   ScriptSessionStore,
   scriptFileKey,
@@ -429,6 +429,194 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(store.has('pkg-1')).toBe(false)
       expect(detachActiveDataViewers).toHaveBeenCalledWith('pkg-1')
       expect(scrubDataViewers).toHaveBeenCalledWith('pkg-1')
+    })
+
+    it('UI-018: keeps neighbour positions stable and persists adjusted layout when canonical save grows a component (Save Data Flow and package Save)', async () => {
+      const studio = createStudio()
+      const taskRef = 'Package\\LoadSales'
+      const savePackageLayout = vi.fn(async (_input: import('../src/shared/ssis-studio/graph').SsisSavePackageLayoutInput): Promise<SsisSavePackageLayoutResult> => ({ saved: true }))
+      let canonicalComponents: readonly import('../src/shared/ssis-studio/dataflow').SsisDataFlowComponentDto[] = []
+      const task2Ref = 'Package\\LoadSummary'
+      let task2Components: readonly import('../src/shared/ssis-studio/dataflow').SsisDataFlowComponentDto[] = []
+      const saveDataFlow = vi.fn(async (input: import('../src/shared/ssis-studio/dataflow').SsisSaveDataFlowInput): Promise<import('../src/shared/ssis-studio/dataflow').SsisSaveDataFlowResult> => {
+        const isTask2 = input.taskId === 'df-load-summary'
+        const resolvedRef = isTask2 ? task2Ref : taskRef
+        const resolvedComps = isTask2 ? task2Components : canonicalComponents
+        return {
+          saved: true,
+          layoutSaved: true,
+          componentCount: resolvedComps.length,
+          dataFlow: {
+            packageId: input.packageId,
+            packageName: 'LoadSales',
+            protectionLevel: 'DontSaveSensitive',
+            taskId: input.taskId,
+            taskName: isTask2 ? 'LoadSummary' : 'LoadSales',
+            taskRefId: resolvedRef,
+            components: resolvedComps,
+            paths: [],
+            hasCycles: false,
+            cycleComponentIds: [],
+            taskLayout: input.taskLayout ?? { nodes: {}, annotations: [] },
+            layout: {
+              schemaVersion: 1,
+              packageName: 'LoadSales',
+              seededFromDesignTime: false,
+              controlFlow: { nodes: {}, annotations: [] },
+              dataFlows: { [resolvedRef]: input.taskLayout ?? { nodes: {}, annotations: [] } },
+              eventHandlers: {}
+            },
+            tracesByLineageId: {},
+            diagnostics: []
+          }
+        }
+      })
+
+      const store = new PackageDesignerSessionStore({
+        savePackageGraph: vi.fn(async () => ({ saved: true, layoutSaved: true, executableCount: 1 })),
+        savePackageLayout,
+        saveDataFlow,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id),
+        detachActiveDataViewers: vi.fn(),
+        scrubDataViewers: vi.fn()
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      const session = store.ensure('pkg-sales', 'LoadSales.dtsx', 'proj-1')
+      session.loaded = true
+      session.authoritativeLayout = {
+        schemaVersion: 1,
+        packageName: 'LoadSales',
+        seededFromDesignTime: false,
+        controlFlow: { nodes: {}, annotations: [] },
+        dataFlows: {},
+        eventHandlers: {}
+      }
+
+      // Place Dst FactSales at (400, 200) and Script Source (56 px tall, no error output yet) at (400, 100) right above it.
+      const base = addDataFlowComponentFromToolbox({ components: [], paths: [], layout: { nodes: {}, annotations: [] } }, 'OleDbDestination', { x: 400, y: 200 }, taskRef)
+      const dfHist = new DataFlowHistory(base.state)
+      const added = addDataFlowComponentFromToolbox(dfHist.current, 'ScriptComponent', { x: 400, y: 100 }, taskRef, {
+        scriptRole: 'Source',
+        nameOverride: 'Script Source'
+      })
+      dfHist.pushLogical(added.state)
+
+      // Backend save adds ErrorCode & ErrorColumn to Script Source (+30 px height), which would otherwise push Dst FactSales down.
+      canonicalComponents = dfHist.current.components.map(c => c.id === added.created.id
+        ? {
+            ...c,
+            columns: [
+              {
+                lineageId: `${c.refId}.Outputs[Err].Columns[ErrorCode]`, name: 'ErrorCode', dataType: 'i4', formattedType: 'i4',
+                componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name,
+                isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
+              },
+              {
+                lineageId: `${c.refId}.Outputs[Err].Columns[ErrorColumn]`, name: 'ErrorColumn', dataType: 'i4', formattedType: 'i4',
+                componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name,
+                isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
+              }
+            ]
+          }
+        : c)
+
+      session.dataFlows.set('df-load-sales', {
+        history: dfHist,
+        taskMeta: { taskId: 'df-load-sales', taskName: 'LoadSales', taskRefId: taskRef },
+        tracesByLineageId: {},
+        diagnostics: [],
+        selectedComponents: new Set([added.created.id]),
+        selectedPaths: new Set(),
+        activeLineageId: null,
+        propagationPlan: null,
+        propagationPrevCols: [],
+        camera: { x: 0, y: 0, scale: 0.58 },
+        unsavedNewTask: false
+      })
+      // Add a second dirty Data Flow task (active) to verify saving Task 1 persists its settled layout
+      // immediately and is not cancelled when Task 2 saves or when the package tab closes immediately afterward.
+      const task2Hist = new DataFlowHistory({ components: [], paths: [], layout: { nodes: {}, annotations: [] } })
+      const task2Added = addDataFlowComponentFromToolbox(task2Hist.current, 'Sort', { x: 80, y: 80 }, task2Ref)
+      task2Hist.pushLogical(task2Added.state)
+      task2Components = task2Hist.current.components
+      session.activeDataFlowId = 'df-load-summary'
+      session.dataFlows.set('df-load-summary', {
+        history: task2Hist,
+        taskMeta: { taskId: 'df-load-summary', taskName: 'LoadSummary', taskRefId: task2Ref },
+        tracesByLineageId: {},
+        diagnostics: [],
+        selectedComponents: new Set([task2Added.created.id]),
+        selectedPaths: new Set(),
+        activeLineageId: null,
+        propagationPlan: null,
+        propagationPrevCols: [],
+        camera: { x: 0, y: 0, scale: 1 },
+        unsavedNewTask: false
+      })
+      store.syncDataFlowDirty('pkg-sales')
+
+      // Flush via package Save path (flushAllDirtyDataFlows -> saveDataFlowTask -> replaceCanonicalModelInPlace)
+      const ok = await store.flushAllDirtyDataFlows('pkg-sales')
+      expect(ok).toBe(true)
+      expect(dfHist.isLogicalDirty).toBe(false)
+
+      const afterScene = buildDataFlowScene(dfHist.current.components, dfHist.current.paths, dfHist.current.layout)
+      const dstAfter = afterScene.componentById.get(base.created.id)!
+      const srcAfter = afterScene.componentById.get(added.created.id)!
+      expect([dstAfter.x, dstAfter.y]).toEqual([400, 200])
+      expect(srcAfter.height).toBe(86)
+      expect(srcAfter.y).toBe(200 - 44 - 86)
+
+      // Settled layout was persisted BEFORE flushAllDirtyDataFlows resolved (no timer flush needed) and survives immediate close!
+      expect(savePackageLayout).toHaveBeenCalledTimes(1)
+      const persistedTaskLayout = savePackageLayout.mock.calls[0]?.[0]?.layout.dataFlows[taskRef]
+      expect(persistedTaskLayout?.nodes[added.created.refId]).toMatchObject({ x: srcAfter.x, y: srcAfter.y, height: 86 })
+
+      // If Task 1 settled-layout savePackageLayout rejects during a multi-task flushAllDirtyDataFlows,
+      // saving active Task 2 right after must NOT wipe Task 1's retained settled layout or dfSaveError!
+      savePackageLayout.mockRejectedValueOnce(new Error('disk full'))
+      const added2 = addDataFlowComponentFromToolbox(dfHist.current, 'ScriptComponent', { x: 400, y: 100 }, taskRef, {
+        scriptRole: 'Source',
+        nameOverride: 'Script Source 2'
+      })
+      dfHist.pushLogical(added2.state)
+      canonicalComponents = dfHist.current.components.map(c => c.id === added2.created.id
+        ? {
+            ...c,
+            columns: [
+              {
+                lineageId: `${c.refId}.Outputs[Err].Columns[ErrorCode]`, name: 'ErrorCode', dataType: 'i4', formattedType: 'i4',
+                componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name,
+                isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
+              },
+              {
+                lineageId: `${c.refId}.Outputs[Err].Columns[ErrorColumn]`, name: 'ErrorColumn', dataType: 'i4', formattedType: 'i4',
+                componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name,
+                isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
+              }
+            ]
+          }
+        : c)
+      const task2Added2 = addDataFlowComponentFromToolbox(task2Hist.current, 'Sort', { x: 440, y: 80 }, task2Ref)
+      task2Hist.pushLogical(task2Added2.state)
+      task2Components = task2Hist.current.components
+
+      expect(await store.flushAllDirtyDataFlows('pkg-sales')).toBe(true)
+      expect(dfHist.isLayoutDirty).toBe(true)
+      expect(session.dfSaveError).toBe('disk full')
+      expect(Object.keys(session.dfPendingLayout?.dataFlows ?? {})).toEqual([taskRef])
+
+      // Retrying Save on Task 1 alone clears both dfSaveError and dfPendingLayout (no phantom pending Task 2 entry)
+      canonicalComponents = dfHist.current.components
+      expect(await store.saveDataFlowTask('pkg-sales', 'df-load-sales')).toBe(true)
+      expect(session.dfSaveError).toBe('')
+      expect(session.dfPendingLayout).toBeNull()
+      expect(dfHist.isLayoutDirty).toBe(false)
+
+      store.disposePackage('pkg-sales')
+      expect(savePackageLayout).toHaveBeenCalledTimes(2)
     })
   })
 

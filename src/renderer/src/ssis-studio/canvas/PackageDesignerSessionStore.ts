@@ -167,7 +167,13 @@ export class PackageDesignerSessionStore implements Disposable {
     if (!session || session.disposed) return
     const nextSidecar = this.mergeDataFlowSidecarLayout(packageId, taskKey, nextTaskLayout)
     if (session.dfPendingLayoutTimer) clearTimeout(session.dfPendingLayoutTimer)
-    session.dfPendingLayout = nextSidecar
+    session.dfPendingLayout = {
+      ...nextSidecar,
+      dataFlows: {
+        ...(session.dfPendingLayout?.dataFlows ?? {}),
+        [taskKey]: nextTaskLayout
+      }
+    }
     const targetTaskId = options?.taskId ?? session.activeDataFlowId
     session.dfPendingLayoutTimer = setTimeout(() => {
       session.dfPendingLayoutTimer = null
@@ -405,18 +411,36 @@ export class PackageDesignerSessionStore implements Disposable {
       return existing.promise
     }
 
+    const stripPendingKeys = (pending: SsisLayoutSidecarDto | null, keys: readonly string[]): SsisLayoutSidecarDto | null => {
+      if (!pending) return null
+      const drop = new Set(keys.filter(Boolean))
+      if (!Object.keys(pending.dataFlows).some(k => drop.has(k))) return pending
+      const remaining: Record<string, SsisCanvasLayoutDto> = {}
+      let count = 0
+      for (const [k, v] of Object.entries(pending.dataFlows)) {
+        if (!drop.has(k)) {
+          remaining[k] = v
+          count++
+        }
+      }
+      return count > 0 ? { ...pending, dataFlows: remaining } : null
+    }
+
     const runSave = async (): Promise<boolean> => {
       const liveSess = session.dataFlows.get(targetTaskId)
       if (this.disposed || session.disposed || !liveSess) return true
       const liveHist = liveSess.history
-      if (targetTaskId === session.activeDataFlowId) {
-        this.cancelPendingDataFlowLayout(packageId)
+      const initialKeys = [liveSess.taskMeta.taskRefId, targetTaskId]
+      if (targetTaskId === session.activeDataFlowId && session.dfPendingLayoutTimer) {
+        clearTimeout(session.dfPendingLayoutTimer)
+        session.dfPendingLayoutTimer = null
       }
+      session.dfPendingLayout = stripPendingKeys(session.dfPendingLayout, initialKeys)
       const cur = liveHist.current
       const savedLogicalRev = liveHist.logicalRevision
       const savedLayoutRev = liveHist.layoutRevision
       session.dfSaving = true
-      session.dfSaveError = ''
+      if (!session.dfPendingLayout) session.dfSaveError = ''
       this.notify(packageId)
       try {
         if (liveSess.unsavedNewTask || session.history?.isLogicalDirty) {
@@ -453,8 +477,8 @@ export class PackageDesignerSessionStore implements Disposable {
         const layoutKey = updated.dataFlow.taskRefId || targetTaskId
         this.mergeDataFlowSidecarLayout(packageId, layoutKey, updated.dataFlow.taskLayout, updated.dataFlow.layout.seededFromDesignTime)
         liveHist.markLogicalSaved(savedLogicalRev)
-        liveHist.markLayoutSaved(savedLayoutRev)
         if (liveHist.logicalRevision === savedLogicalRev) {
+          const layoutBefore = liveHist.current.layout
           liveHist.replaceCanonicalModelInPlace({
             components: updated.dataFlow.components,
             paths: updated.dataFlow.paths,
@@ -463,6 +487,59 @@ export class PackageDesignerSessionStore implements Disposable {
           })
           liveSess.tracesByLineageId = updated.dataFlow.tracesByLineageId
           liveSess.diagnostics = updated.dataFlow.diagnostics
+          if (liveHist.current.layout !== layoutBefore) {
+            const settledLayoutRev = liveHist.layoutRevision
+            if (targetTaskId === session.activeDataFlowId && session.dfPendingLayoutTimer) {
+              clearTimeout(session.dfPendingLayoutTimer)
+              session.dfPendingLayoutTimer = null
+            }
+            const strippedPending = stripPendingKeys(session.dfPendingLayout, [layoutKey, targetTaskId])
+            session.dfPendingLayout = strippedPending
+            const mergedSidecar = this.mergeDataFlowSidecarLayout(
+              packageId,
+              layoutKey,
+              liveHist.current.layout,
+              updated.dataFlow.layout.seededFromDesignTime
+            )
+            const payload: SsisLayoutSidecarDto = {
+              ...mergedSidecar,
+              dataFlows: {
+                ...mergedSidecar.dataFlows,
+                ...(strippedPending?.dataFlows ?? {}),
+                [layoutKey]: liveHist.current.layout
+              }
+            }
+            let layoutSaveError: unknown = null
+            const layoutPersisted = await this.host.savePackageLayout({ packageId, layout: payload }).then(
+              () => true,
+              err => { layoutSaveError = err; return false }
+            )
+            if (this.disposed || session.disposed) return true
+            if (layoutPersisted) {
+              if (session.dfPendingLayout === strippedPending) {
+                session.dfPendingLayout = null
+                session.dfSaveError = ''
+              }
+              if (liveHist.layoutRevision === settledLayoutRev) {
+                liveHist.markLayoutSaved(settledLayoutRev)
+              }
+            } else {
+              liveHist.markLayoutDirty()
+              session.dfSaveError = layoutSaveError instanceof Error ? layoutSaveError.message : 'Could not save Data Flow layout sidecar.'
+              const failedDataFlows: Record<string, SsisCanvasLayoutDto> = {
+                ...(strippedPending?.dataFlows ?? {}),
+                ...(session.dfPendingLayout?.dataFlows ?? {}),
+                ...(liveHist.layoutRevision === settledLayoutRev ? { [layoutKey]: liveHist.current.layout } : {})
+              }
+              if (Object.keys(failedDataFlows).length > 0) {
+                session.dfPendingLayout = { ...mergedSidecar, dataFlows: failedDataFlows }
+              }
+            }
+          } else {
+            liveHist.markLayoutSaved(savedLayoutRev)
+          }
+        } else {
+          liveHist.markLayoutSaved(savedLayoutRev)
         }
         this.syncDataFlowDirty(packageId)
         session.dfSaving = false

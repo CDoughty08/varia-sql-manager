@@ -688,19 +688,19 @@ export default function DataFlowView({
       if (layoutTimerRef.current) {
         clearTimeout(layoutTimerRef.current)
         layoutTimerRef.current = null
-        const pending = pendingLayoutRef.current
-        pendingLayoutRef.current = null
-        if (pending) {
-          const auth = readAuthoritativeSidecar()
-          const merged: SsisLayoutSidecarDto = {
-            ...auth,
-            dataFlows: { ...auth.dataFlows, ...pending.dataFlows }
-          }
-          void ssisStudio.savePackageLayout({
-            packageId: packageGraph.packageId,
-            layout: merged
-          }).catch(() => {})
+      }
+      const pending = pendingLayoutRef.current
+      pendingLayoutRef.current = null
+      if (pending) {
+        const auth = readAuthoritativeSidecar()
+        const merged: SsisLayoutSidecarDto = {
+          ...auth,
+          dataFlows: { ...auth.dataFlows, ...pending.dataFlows }
         }
+        void ssisStudio.savePackageLayout({
+          packageId: packageGraph.packageId,
+          layout: merged
+        }).catch(() => {})
       }
       for (const entry of dirtyDisposersRef.current.values()) {
         entry.dispose()
@@ -867,7 +867,15 @@ export default function DataFlowView({
         const vp = { x: Math.round(vpCam.x), y: Math.round(vpCam.y), zoom: Math.round(vpCam.scale * 1000) / 1000 }
         const nextLayout: SsisCanvasLayoutDto = { ...prevHist.current.layout, viewport: vp }
         prevHist.replaceLayoutInPlace(nextLayout)
-        pendingLayoutRef.current = mergeTaskLayoutIntoSidecar(prevSess.taskMeta.taskRefId || prevTid!, nextLayout)
+        const prevKey = prevSess.taskMeta.taskRefId || prevTid!
+        const nextSidecar = mergeTaskLayoutIntoSidecar(prevKey, nextLayout)
+        pendingLayoutRef.current = {
+          ...nextSidecar,
+          dataFlows: {
+            ...(pendingLayoutRef.current?.dataFlows ?? {}),
+            [prevKey]: nextLayout
+          }
+        }
       }
     }
     snapshotActiveUiToSession()
@@ -1042,7 +1050,13 @@ export default function DataFlowView({
     const scheduledGen = loadGenerationRef.current
     const nextSidecar = mergeTaskLayoutIntoSidecar(layoutKey, nextTaskLayout)
     if (layoutTimerRef.current) clearTimeout(layoutTimerRef.current)
-    pendingLayoutRef.current = nextSidecar
+    pendingLayoutRef.current = {
+      ...nextSidecar,
+      dataFlows: {
+        ...(pendingLayoutRef.current?.dataFlows ?? {}),
+        [layoutKey]: nextTaskLayout
+      }
+    }
     layoutTimerRef.current = setTimeout(() => {
       layoutTimerRef.current = null
       const pending = pendingLayoutRef.current
@@ -1105,24 +1119,38 @@ export default function DataFlowView({
       return existing.promise
     }
 
+    const stripPendingKeys = (pending: SsisLayoutSidecarDto | null, keys: readonly string[]): SsisLayoutSidecarDto | null => {
+      if (!pending) return null
+      const drop = new Set(keys.filter(Boolean))
+      if (!Object.keys(pending.dataFlows).some(k => drop.has(k))) return pending
+      const remaining: Record<string, SsisCanvasLayoutDto> = {}
+      let count = 0
+      for (const [k, v] of Object.entries(pending.dataFlows)) {
+        if (!drop.has(k)) {
+          remaining[k] = v
+          count++
+        }
+      }
+      return count > 0 ? { ...pending, dataFlows: remaining } : null
+    }
+
     // C-10: Serialize all Data Flow saves for this package so two tasks never race on the same .dtsx file.
     const runSave = async (): Promise<boolean> => {
       const liveSess = taskSessionsRef.current.get(targetTaskId)
       if (!liveSess) return true
       const liveHist = liveSess.history
-      if (targetTaskId === currentSessionTaskIdRef.current) {
-        if (layoutTimerRef.current) {
-          clearTimeout(layoutTimerRef.current)
-          layoutTimerRef.current = null
-        }
-        pendingLayoutRef.current = null
+      const initialKeys = [liveSess.taskMeta.taskRefId, targetTaskId]
+      if (targetTaskId === currentSessionTaskIdRef.current && layoutTimerRef.current) {
+        clearTimeout(layoutTimerRef.current)
+        layoutTimerRef.current = null
       }
+      pendingLayoutRef.current = stripPendingKeys(pendingLayoutRef.current, initialKeys)
       const cur = liveHist.current
       const savedLogicalRev = liveHist.logicalRevision
       const savedLayoutRev = liveHist.layoutRevision
       if (mountedRef.current) {
         setSaving(true)
-        setSaveError('')
+        if (!pendingLayoutRef.current) setSaveError('')
       }
       try {
         // If this Data Flow task was newly added in Control Flow and hasn't been written to .dtsx yet, save package XML first!
@@ -1156,10 +1184,10 @@ export default function DataFlowView({
         const layoutKey = updated.dataFlow.taskRefId || targetTaskId
         mergeTaskLayoutIntoSidecar(layoutKey, updated.dataFlow.taskLayout, updated.dataFlow.layout.seededFromDesignTime)
         liveHist.markLogicalSaved(savedLogicalRev)
-        liveHist.markLayoutSaved(savedLayoutRev)
         // H-14: Sync backend-canonicalized components/paths/lineage/diagnostics back into DataFlowHistory & model
         // ONLY when no newer logical edits landed while saveDataFlow was in flight.
         if (liveHist.logicalRevision === savedLogicalRev) {
+          const layoutBefore = liveHist.current.layout
           liveHist.replaceCanonicalModelInPlace({
             components: updated.dataFlow.components,
             paths: updated.dataFlow.paths,
@@ -1175,6 +1203,58 @@ export default function DataFlowView({
             setTracesByLineageId(updated.dataFlow.tracesByLineageId)
             setDiagnostics(updated.dataFlow.diagnostics)
           }
+          if (liveHist.current.layout !== layoutBefore) {
+            const settledLayoutRev = liveHist.layoutRevision
+            if (targetTaskId === currentSessionTaskIdRef.current && layoutTimerRef.current) {
+              clearTimeout(layoutTimerRef.current)
+              layoutTimerRef.current = null
+            }
+            const strippedPending = stripPendingKeys(pendingLayoutRef.current, [layoutKey, targetTaskId])
+            pendingLayoutRef.current = strippedPending
+            const mergedSidecar = mergeTaskLayoutIntoSidecar(
+              layoutKey,
+              liveHist.current.layout,
+              updated.dataFlow.layout.seededFromDesignTime
+            )
+            const payload: SsisLayoutSidecarDto = {
+              ...mergedSidecar,
+              dataFlows: {
+                ...mergedSidecar.dataFlows,
+                ...(strippedPending?.dataFlows ?? {}),
+                [layoutKey]: liveHist.current.layout
+              }
+            }
+            let layoutSaveError: unknown = null
+            const layoutPersisted = await ssisStudio.savePackageLayout({ packageId: packageGraph.packageId, layout: payload }).then(
+              () => true,
+              err => { layoutSaveError = err; return false }
+            )
+            if (!mountedRef.current) return true
+            if (layoutPersisted) {
+              if (pendingLayoutRef.current === strippedPending) {
+                pendingLayoutRef.current = null
+                setSaveError('')
+              }
+              if (liveHist.layoutRevision === settledLayoutRev) {
+                liveHist.markLayoutSaved(settledLayoutRev)
+              }
+            } else {
+              liveHist.markLayoutDirty()
+              setSaveError(layoutSaveError instanceof Error ? layoutSaveError.message : 'Could not save Data Flow layout sidecar.')
+              const failedDataFlows: Record<string, SsisCanvasLayoutDto> = {
+                ...(strippedPending?.dataFlows ?? {}),
+                ...(pendingLayoutRef.current?.dataFlows ?? {}),
+                ...(liveHist.layoutRevision === settledLayoutRev ? { [layoutKey]: liveHist.current.layout } : {})
+              }
+              if (Object.keys(failedDataFlows).length > 0) {
+                pendingLayoutRef.current = { ...mergedSidecar, dataFlows: failedDataFlows }
+              }
+            }
+          } else {
+            liveHist.markLayoutSaved(savedLayoutRev)
+          }
+        } else {
+          liveHist.markLayoutSaved(savedLayoutRev)
         }
         syncDirtyRegistrations()
         setSaving(false)
@@ -2223,6 +2303,7 @@ export default function DataFlowView({
           const loaded = ofOpenTask(saved)
           const detachedComp = loaded.components.find(c => c.id === comp.id || (comp.refId && c.refId === comp.refId))
           if (targetHistory && targetHistory.logicalRevision === logicalRevBefore) {
+            const layoutBefore = targetHistory.current.layout
             if (targetHistory.isLogicalDirty && detachedComp) {
               // Preserve unsaved edits & Undo stack by updating only the detached component in place
               targetHistory.replaceCanonicalModelInPlace({
@@ -2237,6 +2318,9 @@ export default function DataFlowView({
                 tracesByLineageId: loaded.tracesByLineageId,
                 diagnostics: loaded.diagnostics
               })
+            }
+            if (targetHistory.current.layout !== layoutBefore) {
+              scheduleLayoutSave(targetHistory.current.layout)
             }
             const sess = taskSessionsRef.current.get(targetTaskId)
             if (sess) {
@@ -2256,7 +2340,7 @@ export default function DataFlowView({
         setSaveError(err instanceof Error ? err.message : 'Could not detach linked Script Component.')
       }
     })
-  }, [model, packageGraph.projectId, packageGraph.packageId, selectedComponents, ssisStudio, bindingDrawer, resolvedTaskId])
+  }, [model, packageGraph.projectId, packageGraph.packageId, selectedComponents, ssisStudio, bindingDrawer, resolvedTaskId, scheduleLayoutSave])
 
   const upstreamColumnOptions = useMemo<readonly UpstreamColumnOption[]>(() => {
     if (!model) return []

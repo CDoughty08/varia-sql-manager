@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Saving an SSIS Data Flow could shift components on the canvas:** Newly inserted Data Flow components now include their default `ErrorCode` and `ErrorColumn` error-output columns when placed so saving does not grow cards into neighbours; if a canonical save still enlarges a component, only the enlarged card moves to a free spot while the rest of the diagram stays put.
 
 ## [0.13.2] - 2026-12-26
 
