@@ -181,7 +181,7 @@ function documentMeta(
   }
 }
 
-function SsisProjectParamsPanel({ doc }: { readonly doc: SsisDocument }) {
+function SsisProjectParamsPanel({ doc, visible }: { readonly doc: SsisDocument; readonly visible: boolean }) {
   const shell = useContext(SsisShellActionsContext)!
   const { ssisStudio, ssisDocuments } = useWorkbench()
   const projectId = doc.projectId ?? ''
@@ -225,6 +225,7 @@ function SsisProjectParamsPanel({ doc }: { readonly doc: SsisDocument }) {
   return <ProjectParamsTab
     projectId={projectId}
     projectName={projectName}
+    visible={visible}
     sessionStore={ssisDocuments.projectParams}
     loadParams={loadParams}
     saveParams={saveParams}
@@ -443,8 +444,9 @@ function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; reado
 
 function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api: IDockviewPanelProps['api'] }) {
   const shell = useContext(SsisShellActionsContext)!
-  const { ssisDocuments, ssisEditorGroups } = useWorkbench()
+  const { ssisDocuments, ssisEditorGroups, ssisPanes } = useWorkbench()
   const doc = useServiceSelector(ssisDocuments, s => s.documents.find(item => item.id === id))
+  const editorVisible = useServiceSelector(ssisPanes, panes => panes.editor)
   const inPopout = useServiceSelector(ssisEditorGroups, snap => snap.groups.some(g => g.windowId !== null && g.documents.includes(id)))
   const [panelVisible, setPanelVisible] = useState(() => api.isVisible)
   useEffect(() => {
@@ -464,7 +466,7 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
       sessionStore={ssisDocuments.packages}
     />}
     {doc.kind === 'script' && <SsisScriptPanel doc={doc} />}
-    {doc.kind === 'projectParams' && <SsisProjectParamsPanel doc={doc} />}
+    {doc.kind === 'projectParams' && <SsisProjectParamsPanel doc={doc} visible={panelVisible && (editorVisible || inPopout)} />}
     {doc.kind === 'envMatrix' && <SsisEnvMatrixPanel doc={doc} />}
     {doc.kind === 'connections' && <SsisConnectionManagersPanel doc={doc} />}
     {doc.kind === 'overview' && <SolutionOverviewTab

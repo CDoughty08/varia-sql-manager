@@ -6,7 +6,7 @@ import type {
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
-import { formatValidationSummary, refusalAfterEdit, refusedRow, validateVariableRows, type SsisRowRefusal } from '../../../../shared/ssis-studio/variable-validation'
+import { formatValidationSummary, refusalAfterEdit, refusedIssue, refusedRow, validateVariableRows, type RowValidationIssue, type SsisRowRefusal } from '../../../../shared/ssis-studio/variable-validation'
 import { saveFailureText } from '../services/changed-files'
 
 export interface EditableVariableRow {
@@ -98,8 +98,8 @@ export interface VariablesPackageSession {
   error: string
   /** The user has been told of a refused save. */
   refused: boolean
-  /** The pane still has to bring what the last save refused into view; a new object for each refusal. */
-  showRefusal?: object
+  /** What the last save refused first, until the pane has given it the focus; a new object for each refusal. */
+  showRefusal?: RowValidationIssue
   counter: number
   loadSeq: number
   dirtyDisposer: Disposable | null
@@ -231,12 +231,12 @@ export class VariablesSessionStore implements Disposable {
   }
 
   /** Whoever asked for the save: its button, a shortcut or the question on closing. */
-  private refuseSave(session: VariablesPackageSession, message: string): void {
-    session.showRefusal = {}
-    this.refuse(session, message)
+  private refuseSave(session: VariablesPackageSession, issues: readonly RowValidationIssue[]): void {
+    session.showRefusal = issues[0]
+    this.refuse(session, formatValidationSummary('package variables', issues))
   }
 
-  /** The pane has shown what the last save refused. */
+  /** The pane has given the focus to what the last save refused. */
   refusalShown(packageId: string): void {
     const session = this.sessions.get(packageId)
     if (session) session.showRefusal = undefined
@@ -392,7 +392,7 @@ export class VariablesSessionStore implements Disposable {
     if (!session || session.disposed) return true
     const { issues } = validateVariableRows(session.rows)
     if (issues.length > 0) {
-      this.refuseSave(session, formatValidationSummary('package variables', issues))
+      this.refuseSave(session, issues)
       return false
     }
     const sent = session.rows
@@ -437,7 +437,7 @@ export class VariablesSessionStore implements Disposable {
         if (refused) {
           // A row edited while the save ran is no longer the one refused.
           session.rows = session.rows.map(row => row === refused.row ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
-          this.refuseSave(session, formatValidationSummary('package variables', [{ label: `${refused.row.namespace}::${refused.row.name.trim()}`, message: refused.refusal.message }]))
+          this.refuseSave(session, [refusedIssue(refused, `${refused.row.namespace}::${refused.row.name.trim()}`)])
         } else {
           this.endRefusal(session)
           session.error = saveFailureText(err, 'Could not save package variables.')
@@ -506,7 +506,10 @@ export class VariablesSessionStore implements Disposable {
   /** Asks the pane, bound to this package, to show one variable. */
   revealVariable(packageId: string, qualifiedName: string): void {
     if (this.bound?.packageId !== packageId) return
-    this.ensure(this.bound.projectId, packageId, this.bound.packageName).reveal = { qualifiedName }
+    const session = this.ensure(this.bound.projectId, packageId, this.bound.packageName)
+    session.reveal = { qualifiedName }
+    // The later request gets the focus.
+    session.showRefusal = undefined
     this.notify(packageId)
   }
 

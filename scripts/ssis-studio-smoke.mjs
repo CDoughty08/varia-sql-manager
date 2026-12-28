@@ -988,6 +988,13 @@ try {
   await threshold.press('d')
   await expect(varsRefusal).toHaveCount(0)
   expect(await varsLayout()).toEqual(varsBefore)
+  // Refused behind another tab, the save has its field focused once the pane is in front, over the press on its tab.
+  await nativeLayout('ssisWindow.search')
+  await expect(threshold).toBeHidden()
+  await nativeLayout('file.saveAll')
+  await expect(varsRefusal).toBeVisible()
+  await ssisPaneTab(page, 'variables').click()
+  await expect(threshold).toBeFocused()
   await threshold.fill('500')
   await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(varsBar.getByRole('button', { name: 'Saved', exact: true })).toBeVisible()

@@ -9,10 +9,12 @@ import type { SsisDirtyDocument } from '../../services/files'
 import {
   formatValidationSummary,
   refusalAfterEdit,
+  refusedIssue,
   refusedRow,
   validateProjectParamRows,
   validateSsisDesignValue,
   validateSsisName,
+  type RowValidationIssue,
   type SsisRowRefusal
 } from '../../../../shared/ssis-studio/variable-validation'
 
@@ -89,8 +91,8 @@ export interface ProjectParamsSession {
   error: string
   /** The user has been told of a refused save or secret. */
   refused: boolean
-  /** The pane still has to bring what the last save refused into view; a new object for each refusal. */
-  showRefusal?: object
+  /** What the last save refused first, until the pane has given it the focus; a new object for each refusal. */
+  showRefusal?: RowValidationIssue
   notice: string
   filter: string
   envPreset: string
@@ -201,12 +203,12 @@ export class ProjectParamsSessionStore implements Disposable {
   }
 
   /** Whoever asked for the save: its button, a shortcut or the question on closing. */
-  private refuseSave(session: ProjectParamsSession, message: string): void {
-    session.showRefusal = {}
-    this.refuse(session, message)
+  private refuseSave(session: ProjectParamsSession, issues: readonly RowValidationIssue[]): void {
+    session.showRefusal = issues[0]
+    this.refuse(session, formatValidationSummary('Project.params', issues))
   }
 
-  /** The pane has shown what the last save refused. */
+  /** The pane has given the focus to what the last save refused. */
   refusalShown(projectId: string): void {
     const session = this.sessions.get(projectId)
     if (session) session.showRefusal = undefined
@@ -279,7 +281,7 @@ export class ProjectParamsSessionStore implements Disposable {
     if (!session || session.disposed) return true
     const { issues } = validateProjectParamRows(session.rows)
     if (issues.length > 0) {
-      this.refuseSave(session, formatValidationSummary('Project.params', issues))
+      this.refuseSave(session, issues)
       return false
     }
     const sent = session.rows
@@ -330,7 +332,7 @@ export class ProjectParamsSessionStore implements Disposable {
         if (refused) {
           // A row edited while the save ran is no longer the one refused.
           session.rows = session.rows.map(row => row === refused.row ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
-          this.refuseSave(session, formatValidationSummary('Project.params', [{ label: `$Project::${refused.row.name.trim()}`, message: refused.refusal.message }]))
+          this.refuseSave(session, [refusedIssue(refused, `$Project::${refused.row.name.trim()}`)])
         } else {
           this.endRefusal(session)
           session.error = err instanceof Error ? err.message : 'Failed to save Project.params.'

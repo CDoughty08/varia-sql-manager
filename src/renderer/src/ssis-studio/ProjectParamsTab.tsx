@@ -20,10 +20,13 @@ import {
   ProjectParamsSessionStore,
   type EditableParamRow
 } from './params/ProjectParamsSessionStore'
+import { useRefusedField } from './refused-field'
 
 export interface ProjectParamsTabProps {
   readonly projectId: string
   readonly projectName: string
+  /** Whether the pane is the one in front, so that a field in it can take the focus. */
+  readonly visible?: boolean
   readonly loadParams: (projectId: string) => Promise<SsisProjectParamsSnapshot>
   readonly saveParams: (input: {
     readonly projectId: string
@@ -58,11 +61,10 @@ function protectionBadge(level: SsisProtectionLevel): { readonly label: string; 
   }
 }
 
-const invalidField = '[data-row-field="true"][aria-invalid="true"]'
-
 export default function ProjectParamsTab({
   projectId,
   projectName,
+  visible = true,
   loadParams,
   saveParams,
   setSecret,
@@ -193,18 +195,6 @@ export default function ProjectParamsTab({
   } = session
   const validation = useMemo(() => validateProjectParamRows(rows), [rows])
 
-  // Once the marks of a refused save are drawn. A filter may hide the marked row: this runs again when it is cleared.
-  useEffect(() => {
-    if (!showRefusal) return
-    const field = sectionRef.current?.querySelector<HTMLElement>(invalidField)
-    if (!field && validation.marked && filter) {
-      activeStore.setFilter(projectId, '')
-      return
-    }
-    activeStore.refusalShown(projectId)
-    field?.focus()
-    // Only a refusal moves the focus, not a later edit.
-  }, [showRefusal, filter])
   const envPresets = [
     ...(ssisdbEnvName && ssisdbOverrides ? [{ value: 'custom', label: `SSISDB Ref: ${ssisdbEnvName}` }] : []),
     { value: 'none', label: 'Design Defaults (Local)' },
@@ -273,6 +263,11 @@ export default function ProjectParamsTab({
         || (r.value && r.value.toLowerCase().includes(q))
     })
   }, [filter, rows])
+
+  useRefusedField(sectionRef, visible, showRefusal, validation, filteredRows, {
+    clearFilters: () => activeStore.setFilter(projectId, ''),
+    shown: () => activeStore.refusalShown(projectId)
+  })
 
   const sensitiveCount = rows.filter(r => r.sensitive).length
   const requiredCount = rows.filter(r => r.required).length
@@ -414,14 +409,14 @@ export default function ProjectParamsTab({
             const secretValueError = isEditingSecret && secretDraft.length > 0
               ? validateSsisDesignValue(secretDraft, 'projectParam', row.dataType)
               : null
-            return <tr key={row.localKey} data-param-name={row.name}>
+            return <tr key={row.localKey} data-row-key={row.localKey} data-param-name={row.name}>
               <td className="ssis-cell-mono">
                 <div className="ssis-param-name-cell">
                   <span className="ssis-ns-prefix">$Project::</span>
                   <input
                     type="text"
                     className="ui-field ssis-grid-input"
-                    data-row-field="true"
+                    data-row-field="name"
                     aria-label={`Parameter name ${row.name}`}
                     aria-invalid={nameError ? true : undefined}
                     title={nameError ?? undefined}
@@ -433,7 +428,7 @@ export default function ProjectParamsTab({
               <td>
                 <select
                   className="ui-field ssis-grid-select"
-                  data-row-field="true"
+                  data-row-field="type"
                   aria-label={`Data type for ${row.name}`}
                   aria-invalid={typeError ? true : undefined}
                   title={typeError ?? undefined}
@@ -508,7 +503,7 @@ export default function ProjectParamsTab({
                   </>}
                 </div> : row.dataType === 3 ? <select
                   className="ui-field ssis-grid-select"
-                  data-row-field="true"
+                  data-row-field="value"
                   aria-label={`Value for ${row.name}`}
                   aria-invalid={valueError ? true : undefined}
                   title={valueError ?? undefined}
@@ -521,7 +516,7 @@ export default function ProjectParamsTab({
                 </select> : <input
                   type="text"
                   className="ui-field ssis-grid-input ssis-val-input"
-                  data-row-field="true"
+                  data-row-field="value"
                   aria-label={`Value for ${row.name}`}
                   aria-invalid={valueError ? true : undefined}
                   title={valueError ?? undefined}

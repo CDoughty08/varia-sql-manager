@@ -3,6 +3,9 @@ import { ssisProjectParamType, ssisVariableType } from './data-types.ts'
 
 export type SsisValueSurface = 'variable' | 'projectParam'
 
+/** The fields of a row that can be marked. */
+export type RowField = 'name' | 'type' | 'value'
+
 /** What the backend refused about a row at the last save: kept with the row until the field is edited. */
 export interface SsisRowRefusal {
   readonly field: 'name' | 'value'
@@ -10,6 +13,9 @@ export interface SsisRowRefusal {
 }
 
 export interface RowValidationIssue {
+  readonly localKey: string
+  /** The field of the row that is marked for it. */
+  readonly field: RowField
   readonly label: string
   readonly message: string
 }
@@ -25,7 +31,6 @@ export interface RowsValidation {
   readonly byKey: ReadonlyMap<string, RowValidation>
   /** What stops a save. An earlier refusal by the backend marks its row but does not: only the backend can tell whether it still holds. */
   readonly issues: readonly RowValidationIssue[]
-  readonly marked: boolean
 }
 
 export const MAX_SSIS_NAME_CHARS = 256
@@ -90,24 +95,22 @@ function validateRows<R extends ValidationInputRow>(rows: readonly R[], rules: R
   const issues: RowValidationIssue[] = []
   const counts = new Map<string, number>()
   for (const row of rows) counts.set(rules.key(row), (counts.get(rules.key(row)) ?? 0) + 1)
-  let marked = false
 
   for (const [index, row] of rows.entries()) {
     const nameError = validateSsisName(row.name, rules.nameLabel) ?? (counts.get(rules.key(row))! > 1 ? rules.duplicate(row) : null)
     const valueError = rules.hasValue(row) ? validateSsisDesignValue(row.value, rules.surface, row.dataType) : null
     const label = row.name.trim() ? rules.label(row) : `row ${index + 1}`
-    for (const message of [nameError, valueError]) if (message) issues.push({ label, message })
+    if (nameError) issues.push({ localKey: row.localKey, field: 'name', label, message: nameError })
+    if (valueError) issues.push({ localKey: row.localKey, field: 'value', label, message: valueError })
 
     const refused = (field: SsisRowRefusal['field']) => row.refusal?.field === field ? row.refusal.message : null
-    const validation: RowValidation = {
+    byKey.set(row.localKey, {
       nameError: nameError ?? refused('name'),
       typeError: row.sensitive ? refused('value') : null,
       valueError: valueError ?? (row.sensitive ? null : refused('value'))
-    }
-    byKey.set(row.localKey, validation)
-    marked ||= Object.values(validation).some(error => error !== null)
+    })
   }
-  return { byKey, issues, marked }
+  return { byKey, issues }
 }
 
 export function validateVariableRows(rows: readonly VariableValidationInputRow[]): RowsValidation {
@@ -141,6 +144,11 @@ export function refusedRow<R extends ValidationInputRow>(rows: readonly R[], sur
   if (details.field === 'name') return { row, refusal: { field: 'name', message: message || 'The name was refused.' } }
   const { name, ssisType } = typeOf(surface, row.dataType)
   return { row, refusal: { field: 'value', message: `${row.sensitive ? 'The secret value' : 'Value'} is not a valid ${name} (${ssisType}).` } }
+}
+
+/** What the backend refused, as an issue of the row under the name the notification gives it. */
+export function refusedIssue({ row, refusal }: { readonly row: ValidationInputRow, readonly refusal: SsisRowRefusal }, label: string): RowValidationIssue {
+  return { localKey: row.localKey, field: refusal.field === 'value' && row.sensitive ? 'type' : refusal.field, label, message: refusal.message }
 }
 
 const refusalInputs: Readonly<Record<SsisRowRefusal['field'], readonly string[]>> = {

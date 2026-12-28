@@ -22,6 +22,7 @@ import {
   VariablesSessionStore,
   type EditableVariableRow
 } from './variables/VariablesSessionStore'
+import { useRefusedField } from './refused-field'
 
 export interface VariablesDockProps {
   readonly projectId?: string
@@ -31,6 +32,8 @@ export interface VariablesDockProps {
   readonly activePackageName?: string
   /** The tab in front beside the pane is this package's, so a narrow bar need not name it. */
   readonly packageInFront?: boolean
+  /** Whether the pane is the one in front, so that a field in it can take the focus. */
+  readonly visible?: boolean
   readonly loadVariables: (projectId: string | undefined, packageId: string) => Promise<SsisPackageVariablesSnapshot>
   readonly saveVariables: (input: {
     readonly projectId?: string
@@ -54,14 +57,13 @@ function scopeKindLabel(kind: SsisScopeKind): string {
   }
 }
 
-const invalidField = '[data-row-field="true"][aria-invalid="true"]'
-
 export default function VariablesDock({
   projectId,
   packageId,
   packageName,
   activePackageName,
   packageInFront,
+  visible = true,
   loadVariables,
   saveVariables,
   evaluateExpression,
@@ -156,20 +158,6 @@ export default function VariablesDock({
   } = session
 
   const validation = useMemo(() => validateVariableRows(rows), [rows])
-
-  // Once the marks of a refused save are drawn. A filter may hide the marked row: this runs again when it is cleared.
-  useEffect(() => {
-    if (!showRefusal) return
-    const field = sectionRef.current?.querySelector<HTMLElement>(invalidField)
-    if (!field && validation.marked && (filter || scopeFilter !== 'all')) {
-      activeStore.setScopeFilter(packageId, 'all')
-      activeStore.setFilter(packageId, '')
-      return
-    }
-    activeStore.refusalShown(packageId)
-    field?.focus()
-    // Only a refusal moves the focus, not a later edit.
-  }, [showRefusal, filter, scopeFilter])
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
@@ -281,6 +269,14 @@ export default function VariablesDock({
         || v.previewValue.toLowerCase().includes(q)
     })
   }, [filter, showSystem, snapshot])
+
+  useRefusedField(sectionRef, visible, showRefusal, validation, filteredUserRows, {
+    clearFilters: () => {
+      activeStore.setScopeFilter(packageId, 'all')
+      activeStore.setFilter(packageId, '')
+    },
+    shown: () => activeStore.refusalShown(packageId)
+  })
 
   // A jump to a variable lands on its name, once its row is there.
   const rowsRef = useRef<HTMLTableSectionElement>(null)
@@ -405,14 +401,14 @@ export default function VariablesDock({
               const hasTypeOption = ssisVariableTypes.some(t => t.code === row.dataType)
               const fallbackTypeInfo = hasTypeOption ? null : ssisVariableType(row.dataType)
               const boolSelectValue = row.dataType === 11 ? normalizeSsisBoolOption(row.value) : null
-              return <tr key={row.localKey} data-var-name={`${row.namespace}::${row.name}`}>
+              return <tr key={row.localKey} data-row-key={row.localKey} data-var-name={`${row.namespace}::${row.name}`}>
                 <td className="ssis-cell-mono">
                   <div className="ssis-param-name-cell">
                     <span className="ssis-ns-prefix">{row.namespace}::</span>
                     <input
                       type="text"
                       className="ui-field ssis-grid-input"
-                      data-row-field="true"
+                      data-row-field="name"
                       aria-label={`Variable name ${row.name}`}
                       aria-invalid={nameError ? true : undefined}
                       title={nameError ?? undefined}
@@ -446,7 +442,7 @@ export default function VariablesDock({
                 <td>
                   <select
                     className="ui-field ssis-grid-select"
-                    data-row-field="true"
+                    data-row-field="type"
                     aria-label={`Data type for ${row.name}`}
                     aria-invalid={typeError ? true : undefined}
                     title={typeError ?? undefined}
@@ -476,7 +472,7 @@ export default function VariablesDock({
                       : row.dataType === 11
                         ? <select
                             className="ui-field ssis-grid-select"
-                            data-row-field="true"
+                            data-row-field="value"
                             aria-label={`Value for ${row.name}`}
                             aria-invalid={valueError ? true : undefined}
                             title={valueError ?? undefined}
@@ -490,7 +486,7 @@ export default function VariablesDock({
                         : <input
                             type="text"
                             className="ui-field ssis-grid-input ssis-val-input"
-                            data-row-field="true"
+                            data-row-field="value"
                             aria-label={`Value for ${row.name}`}
                             aria-invalid={valueError ? true : undefined}
                             title={valueError ?? undefined}

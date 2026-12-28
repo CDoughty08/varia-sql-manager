@@ -973,6 +973,73 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(document.activeElement).toBe(secret)
   })
 
+  it('focuses the field the notification names, also when another wrong row passes the filter or the pane is behind another tab', async () => {
+    const registered = { registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} }
+    const mountPane = (draw: (visible: boolean) => ReturnType<typeof createElement>) => {
+      const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+      const show = (visible: boolean) => act(async () => { root.render(draw(visible)) })
+      cleanups.push(() => { act(() => { root.unmount() }) })
+      return { host, show }
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    const frame = () => act(async () => { vi.advanceTimersByTime(50) })
+
+    const base = varsSnapshot.variables[0]!
+    const variable = { ...base, dataType: 3, value: '5', sensitive: false, evaluateAsExpression: false, expression: '' }
+    const vars: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: [
+      { ...variable, id: 'v1', dtsId: '{V1}', name: 'BatchDate' },
+      { ...variable, id: 'v2', dtsId: '{V2}', name: 'RowThreshold' }
+    ] }
+    const variables = new VariablesSessionStore({ loadVariables: async () => vars, saveVariables: async () => vars, ...registered })
+    const pane = mountPane(visible => createElement(VariablesDock, { projectId: 'p', packageId: 'k', packageName: 'LoadSales.dtsx', visible, loadVariables: async () => vars, saveVariables: async () => vars, sessionStore: variables }))
+    const parameter = { dataType: 9, dataTypeName: 'Int32', sensitive: false, required: false, hasValue: true, value: '1', description: '' }
+    const params: SsisProjectParamsSnapshot = { projectKey: 'p', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false, parameters: [
+      { ...parameter, id: '{P1}', name: 'BatchDate' },
+      { ...parameter, id: '{P2}', name: 'RowThreshold' }
+    ] }
+    const store = new ProjectParamsSessionStore({ loadParams: async () => params, saveParams: async () => params, setSecret: async () => true, ...registered })
+    const tab = mountPane(visible => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesETL', visible, loadParams: async () => params, saveParams: async () => params, setSecret: async () => true, sessionStore: store }))
+
+    for (const { pane: { host, show }, name, filterLabel, save } of [
+      { pane, name: 'Variable name', filterLabel: 'Filter package variables', save: () => variables.save('k') },
+      { pane: tab, name: 'Parameter name', filterLabel: 'Filter project parameters', save: () => store.save('p') }
+    ]) {
+      await show(true)
+      const input = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
+      const filter = input(filterLabel)!, wrongName = () => input(`${name} BatchDate]`)
+      const refuse = () => act(async () => { expect(await save()).toBe(false) })
+      act(() => { setInputValue(input(`${name} BatchDate`)!, 'BatchDate]') })
+      act(() => { setInputValue(input('Value for RowThreshold')!, 'abc') })
+      act(() => { setInputValue(filter, 'RowThreshold') })
+      expect(wrongName()).toBeNull()
+      await refuse()
+      expect(filter.value).toBe('')
+      expect(document.activeElement).toBe(wrongName())
+
+      // Behind another tab the request waits, and the press that shows the pane moves the focus before the field takes it.
+      const elsewhere = document.body.appendChild(document.createElement('button'))
+      elsewhere.focus()
+      await show(false)
+      await refuse()
+      await frame()
+      expect(document.activeElement).toBe(elsewhere)
+      await show(true)
+      elsewhere.focus()
+      await frame()
+      expect(document.activeElement).toBe(wrongName())
+
+      // Once only, and not after an edit.
+      elsewhere.focus()
+      await show(false); await show(true); await frame()
+      expect(document.activeElement).toBe(elsewhere)
+      await show(false)
+      await refuse()
+      act(() => { setInputValue(wrongName()!, 'BatchDate') })
+      await show(true); await frame()
+      expect(document.activeElement).toBe(elsewhere)
+    }
+  })
+
   it('does not mark a row that was edited while the backend was refusing it', async () => {
     const loaded: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: varsSnapshot.variables.slice(0, 1) }
     let refuse!: () => void
