@@ -6,7 +6,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import { codiconClass } from '../../../shared/icons'
 import Icon from '../Icon'
 import { checkText, useRowCopy, type CopyRows } from '../grid/row-copy'
-import { selectorPress, TableDesignerService, type DesignerColumn, type DesignerState } from './TableDesignerService'
+import { cellPress, selectorPress, TableDesignerService, type DesignerColumn, type DesignerState } from './TableDesignerService'
 
 /** Every row has one height, so only the rows in view (and a few more) are rendered. */
 export const designerRowHeight = 22
@@ -141,7 +141,10 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
         event.preventDefault()
         commit()
         const next = col + (event.shiftKey ? -1 : 1)
-        move(next < 0 ? Math.max(0, row - 1) : next >= columns.length ? Math.min(count - 1, row + 1) : row, columns[(next + columns.length) % columns.length])
+        const atStart = next < 0 && row === 0
+        const nextRow = next < 0 ? Math.max(0, row - 1) : next >= columns.length ? Math.min(count - 1, row + 1) : row
+        const nextCol = atStart ? columns[0] : columns[(next + columns.length) % columns.length]
+        move(nextRow, nextCol)
         focusGrid()
       }
       return
@@ -168,7 +171,7 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
       }
       case 'F2': case 'Enter': begin(row, column); break
       case ' ':
-        if (column === 'nulls' && row < state.rows.length && editable) service.toggleNulls(id, row)
+        if (column === 'nulls' && row < state.rows.length && editable) { move(row, column); service.toggleNulls(id, row) }
         else handled = false
         break
       default:
@@ -184,6 +187,9 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
   const selector = (event: ReactPointerEvent, row: number) => {
     const mode = selectorPress(event, platform, state.selected.includes(state.rows[row]?.key ?? -1))
     if (mode) service.select(id, row, mode)
+  }
+  const pressCell = (event: ReactPointerEvent, row: number, column: DesignerColumn) => {
+    if (cellPress(event, platform, state.selected.includes(state.rows[row]?.key ?? -1)) === 'move') move(row, column)
   }
   const current = state.current
   const activeId = `${id}-cell-${current.row}-${current.column}`
@@ -213,14 +219,14 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
                 'aria-describedby': problem ? cellId + '-problem' : undefined, 'data-active': (index === current.row && column === current.column) || undefined, 'data-invalid': problem ? true : undefined }
               if (column === 'nulls') {
                 const locked = !row || service.nullsLocked(state, row)
-                return <span key={column} {...common} className="designer-cell designer-nulls" onPointerDown={() => move(index, column)}>
+                return <span key={column} {...common} className="designer-cell designer-nulls" onPointerDown={event => pressCell(event, index, column)}>
                   {row && <input type="checkbox" tabIndex={-1} aria-label={`Allow Nulls for ${row.name || 'the unnamed column'}`} checked={row.allowNulls} disabled={!editable || locked}
                     onChange={() => { service.toggleNulls(id, index); focusGrid() }} />}
                   {problem && <span className={'designer-problem ' + codiconClass('error')} id={cellId + '-problem'} role="img" aria-label={problem} title={problem} />}
                 </span>
               }
               const text = row ? (column === 'name' ? row.name : row.typeText) : ''
-              return <span key={column} {...common} className={`designer-cell designer-${column}`} onPointerDown={() => move(index, column)} onDoubleClick={() => begin(index, column)}>
+              return <span key={column} {...common} className={`designer-cell designer-${column}`} onPointerDown={event => pressCell(event, index, column)} onDoubleClick={() => begin(index, column)}>
                 {isEditing
                   ? <input className="designer-editor" autoFocus aria-label={headers[column]} value={editing.text} list={column === 'type' ? `${id}-types` : undefined} spellCheck={false}
                     onChange={event => setEditing({ ...editing, text: event.target.value })} onBlur={() => commit()}

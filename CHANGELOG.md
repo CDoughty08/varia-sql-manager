@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Table Designer column commands acting on an earlier selected row:** Clicking a cell or moving to one with the keyboard now ends any earlier row-header selection so Delete Column, Set Primary Key and Copy act on the row you are on; right-clicking a cell inside selected rows keeps that selection for the designer menu.
 
 ## [0.13.2] - 2026-12-26
 

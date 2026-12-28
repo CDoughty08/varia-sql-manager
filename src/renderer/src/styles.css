@@ -4225,6 +4225,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .designer-cell { position: relative; display: flex; align-items: center; min-width: 0; padding: 0 6px; border-right: 1px solid var(--varia-resultsGrid-gridlines); }
 .designer-cell[data-active] { outline: 1px solid var(--varia-resultsGrid-activeCellBorder); outline-offset: -1px; }
 .designer-nulls { justify-content: center; }
+.designer-nulls input:disabled { pointer-events: none; }
 .designer-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .designer-editor { flex: 1; min-width: 0; height: 20px; padding: 0 4px; border-radius: 0; }
 .designer-problem { flex: none; margin-left: 4px; color: var(--varia-errorForeground); }
