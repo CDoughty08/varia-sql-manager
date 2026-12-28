@@ -1495,6 +1495,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `autoHide`, tuck into the persistent status-bar `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` and clear of a popover open above the status bar (`useToastClearance`, which every such popover calls; pressed, the stack stays put until the click; never
     mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
     window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
+    A sort, filter, highlight or Combined rebuild that failed is an error toast (`ResultsService.fail`); the results toolbar's 8 s notice
+    (`ResultsService.notify`) says only plain facts.
     A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.
     SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
   - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in

@@ -3,6 +3,7 @@ import { mainDocument, windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 
 const savedKey = (tabId: string) => `results.saved:${tabId}`
+const failedKey = (tabId: string, entry: string) => `results.failed:${tabId}:${entry}`
 
 function focusLastToast(): void {
   const activeDoc = windows.activeDocument()
@@ -18,7 +19,8 @@ function focusLastToast(): void {
   }
 }
 
-/** Announce each save outcome once, in the originating Results view if visible, otherwise in a toast. */
+/** Announce each save outcome once, in the originating Results view if visible, otherwise in a toast. A sort, filter or
+ *  rebuild that failed is always a toast: it is an error, and its reason can be long. */
 export function notificationsContribution({ commands, notifications, events, documents, output, results }: Pick<Workbench, 'commands' | 'notifications' | 'events' | 'documents' | 'output' | 'results'>): Disposable {
   const registrations = [
     commands.register('notifications.focus', {
@@ -36,6 +38,14 @@ export function notificationsContribution({ commands, notifications, events, doc
   ]
   const saved = events.subscribe(event => {
     if (event.type === 'documents.closed') notifications.dropActions(savedKey(event.tabId))
+    if (event.type === 'results.failed') {
+      const name = documents.get(event.tabId)?.name
+      notifications.notify({
+        severity: 'error', message: name && !output.onScreen(event.tabId, 'results') ? `${name}: ${event.text}` : event.text, whole: true, key: failedKey(event.tabId, event.entry),
+        report: { ...event.code ? { code: event.code } : {}, ...name ? { context: name } : {} }
+      })
+      return
+    }
     if (event.type !== 'results.saved') return
     const current = !!documents.get(event.tabId) && results.hasSaveSource(event)
     if (current && output.onScreen(event.tabId, 'results')) {

@@ -612,7 +612,7 @@ BigQuery" in their tooltips.
 
 - **Estimate first.** Before each one, `bigquery.dryRun` estimates it (free) and the cost prompts of Cost › Before Execute
   apply as they do to Execute: above the threshold, or an incomplete estimate. A declined prompt runs nothing and the
-  grid keeps what it showed; the estimate reads a checklist's ticks without fixing them, and only the query fixes them; a failed estimate says why in the toolbar and runs nothing. The query's job, rows and cost
+  grid keeps what it showed; the estimate reads a checklist's ticks without fixing them, and only the query fixes them; a failed estimate says why in a notification and runs nothing. The query's job, rows and cost
   go to Messages.
 - **Sort.** Up to 16 keys, ascending with NULLs first and descending with NULLs last, as the in-memory sort orders them.
   BigQuery cannot order ARRAY, STRUCT, GEOGRAPHY, JSON, RANGE or INTERVAL columns: their sort button says so and refuses,

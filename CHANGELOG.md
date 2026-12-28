@@ -10,6 +10,7 @@
 - **Last row lost behind Messages:** With the Messages section open under the grid, hiding and showing the output or switching query tabs scrolled the grid up from its last rows. It now keeps its place, also after moving the output to the right and back.
 - **Pin as Baseline and Compare Results in the palette:** Right after a run they were not available until you clicked a grid, and did not say why. They now take the first result when no grid was used yet. When they or Compare with Previous Result can't run, they say why.
 - **Canceling a query counted as an error:** Your own cancel no longer adds to the error count or puts an error mark on Messages. The line under the grid now says that the query was canceled, timed out or stopped on an error, instead of listing all three.
+- **Failed sorts and filters:** The reason was cut off in grey text beside "Completed" and went away after a few seconds. It is now an error notification with the whole text that stays until you dismiss it. Failed highlights and Combined rebuilds are shown the same way.
 
 ## [0.13.2] - 2026-12-26
 

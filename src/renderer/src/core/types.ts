@@ -85,6 +85,8 @@ export type WorkbenchEvent =
   | { type: 'session.ended'; tabId: string }
   /** Save Results As completed or was cancelled after the dialog. An abandoned dialog is silent. */
   | ({ type: 'results.saved'; text: string; cancelled?: true } & SavedResultSource)
+  /** Work over a tab's result (a sort, a filter, building Combined again) failed: the whole sentence, and the error's code. */
+  | { type: 'results.failed'; tabId: string; entry: string; text: string; code?: string }
   /** Object Explorer reloaded a server, a databases folder, or another node of the connection, because the user asked. */
   | { type: 'explorer.refreshed'; connectionId: string; scope: 'server' | 'databases' | 'other'; nodeId: number }
   /** SSIS Studio "Open in SQL Workbench" bridge carrying sanitized connection target metadata (never raw passwords). */

@@ -32,11 +32,14 @@ function fixture(o: { client?: ReturnType<typeof fakeResultClient>; sortText?: (
   const documents = { openText: vi.fn<DocumentService['openText']>(o => ({ id: 'doc', name: o.name, kind: o.kind, database: '', dirty: false, savedVersionId: 1 })) }
   const clock = { now: 1000 }
   const service = new ResultsService({ client, api, events, documents, frame: callback => { frames.push(callback) }, timers: timers.timers, now: () => clock.now, newId: () => `job-${++ids}`, ...o })
+  /** What the last failed sort or filter said, in its notification. */
+  const failed: { text?: string } = {}
+  events.subscribe(event => { if (event.type === 'results.failed') failed.text = event.text })
   const published = { count: 0 }
   service.subscribe(() => { published.count++ })
   const flush = () => { for (const callback of frames.splice(0)) callback() }
   const tab = (id = 't1') => service.getSnapshot()[id]
-  return { client, events, timers, api, service, published, flush, tab, progress, documents, clock }
+  return { client, events, timers, api, service, published, flush, tab, progress, documents, clock, failed }
 }
 
 describe('results service', () => {
@@ -218,13 +221,13 @@ describe('results service', () => {
     // A summary is enough when its messages' events were dropped; an error that ended the run without one opens it too.
     service.finish('t1', 'q2', { summary: summaryOf([descriptor(2)], { messages: [{ text: 'Table \'t\'. Scan count 1, logical reads 2.', kind: 'server' }, { text: 'printed', kind: 'print' }] }) })
     expect(tab().strip).toBe(true)
-    service.begin('t1', 'q3')
-    service.finish('t1', 'q3', { error: 'The SQL backend stopped while this script was running. It was not re-run.', code: 'BACKEND_LOST' })
-    expect(tab().strip).toBe(true)
     // The user's own cancel is no error to show.
     service.begin('t1', 'q2b')
     service.finish('t1', 'q2b', { summary: summaryOf([descriptor(3)], { status: 'cancelled', messages: [{ text: cancelledSentence, kind: 'error' }] }) })
     expect(tab().strip).toBe(false)
+    service.begin('t1', 'q3')
+    service.finish('t1', 'q3', { error: 'The SQL backend stopped while this script was running. It was not re-run.', code: 'BACKEND_LOST' })
+    expect(tab().strip).toBe(true)
     // Opened by the user, it starts open in the next run; another tab keeps its own.
     service.begin('t1', 'q4')
     service.setStrip('t1', true)
@@ -1937,7 +1940,7 @@ describe('results service sorting', () => {
     expect(await keys()).toBeUndefined()
   })
   it('keeps the last view and says why when a sort fails, and closes a view a newer sort overtook', async () => {
-    const { service, handle, flush, tab, timers } = sorted()
+    const { service, handle, flush, tab, timers, failed } = sorted()
     const view = fakeView(handle, 1, [{ column: 0, descending: false, mode: 'value' }])
     handle.sort.mockResolvedValueOnce(view)
     service.sortBy('t1', keyAt(service, 't1', 0), 0, 'ascending')
@@ -1947,7 +1950,7 @@ describe('results service sorting', () => {
     await settle()
     flush()
     expect(tab().sorts.get(keyAt(service, 't1', 0))).toEqual({ keys: view.keys, filters: [], applied: [], view, sorting: false, approximate: false, stale: false })
-    expect(tab().jobNotice).toBe('Could not sort the results: The results use more memory than the result budget allows.')
+    expect(failed.text).toBe('Could not sort the results: The results use more memory than the result budget allows.')
     // A second sort while one is built is held off, not queued: the first goes on and shows.
     const slow = deferred<ResultView>(), late = fakeView(handle, 2, [])
     handle.sort.mockReturnValueOnce(slow.promise)
@@ -2431,7 +2434,7 @@ describe('results service filters', () => {
 
   it('refuses a selection across more columns than a grid takes filters, and says so when the filters would not fit', async () => {
     const columns = Array.from({ length: 20 }, (_, index) => ({ name: 'c' + index, dataType: 'int', wire: 'text' as const }))
-    const { service, handle, select, tab, flush } = filtered(10, columns as ResultColumn[])
+    const { service, handle, select, failed, flush } = filtered(10, columns as ResultColumn[])
     const key = keyAt(service, 't1', 0)
     handle.sort.mockResolvedValue(resolvedView(handle, 1, []))
     select([{ top: 0, bottom: 0, left: 0, right: 19 }])
@@ -2447,11 +2450,11 @@ describe('results service filters', () => {
     expect(service.filterSelection('t1', key, 'in')).toBe(false)
     expect(handle.sort.mock.calls.length).toBe(calls)
     flush()
-    expect(tab().jobNotice).toBe('Could not filter the results: a grid takes at most 16 filters. Remove some first.')
+    expect(failed.text).toBe('Could not filter the results: a grid takes at most 16 filters. Remove some first.')
   })
 
   it('goes back to the last view and its filters when a filter fails, and builds a stale view again with its resolved filters', async () => {
-    const { service, handle, select, flush, tab } = filtered()
+    const { service, handle, select, flush, tab, failed } = filtered()
     select([{ top: 1, bottom: 1, left: 0, right: 0 }])
     const resolved = [{ op: 'in' as const, column: 0, rows: [1], nulls: false }]
     // Built from the rows sealed so far, and the set finished meanwhile: it is built again from every row, with the filter
@@ -2474,7 +2477,7 @@ describe('results service filters', () => {
     flush()
     expect(tab().sorts.get(keyAt(service, 't1', 0))).toMatchObject({ view: whole, sorting: false, filters: [{ filter: resolved[0] }] })
     expect(tab().sorts.get(keyAt(service, 't1', 0))?.filters).toHaveLength(1)
-    expect(tab().jobNotice).toBe('Could not filter the results: Select at most 4,096 different values to filter by.')
+    expect(failed.text).toBe('Could not filter the results: Select at most 4,096 different values to filter by.')
   })
 
   it('leaves a diff\'s hidden suffix out of duplicate rows', () => {
@@ -2665,7 +2668,7 @@ describe('results service filters', () => {
     })
 
     it('is one of the grid\'s 16 filters', async () => {
-      const { service, handle, select, flush, tab } = wide()
+      const { service, handle, select, flush, failed } = wide()
       const key = keyAt(service, 't1', 0)
       resolving(handle)
       const full = 'Could not filter the results: a grid takes at most 16 filters. Remove one first.'
@@ -2683,7 +2686,7 @@ describe('results service filters', () => {
       await settle()
       expect(service.filterSelection('t1', key, 'in')).toBe(false)
       flush()
-      expect(tab().jobNotice).toBe(full)
+      expect(failed.text).toBe(full)
       select([{ top: 5, bottom: 7, left: 0, right: 0 }])
       await settle()
       expect(service.keepSelectedRows('t1', key)).toBe(true)
@@ -2695,19 +2698,19 @@ describe('results service filters', () => {
       select([{ top: 0, bottom: 0, left: 15, right: 15 }])
       await settle()
       expect(service.filterSelection('t1', key, 'in')).toBe(true)
-      service.notify('t1', '')
+      delete failed.text
       select([{ top: 5, bottom: 7, left: 0, right: 0 }])
       const calls = handle.sort.mock.calls.length
       await settle()
       expect(service.keepSelectedRows('t1', key)).toBe(false)
       expect(handle.sort.mock.calls.length).toBe(calls)
       flush()
-      expect(tab().jobNotice).toBe(full)
+      expect(failed.text).toBe(full)
     })
   })
 
   it('takes at most 16 filters, saying so, and filters only by selections whose runs of rows fit a request', async () => {
-    const { service, handle, select, flush, tab } = filtered(1000, Array.from({ length: 17 }, (_, at): ResultColumn => ({ name: `c${at}`, dataType: 'int', wire: 'text', nullable: true })))
+    const { service, handle, select, flush, failed } = filtered(1000, Array.from({ length: 17 }, (_, at): ResultColumn => ({ name: `c${at}`, dataType: 'int', wire: 'text', nullable: true })))
     handle.sort.mockImplementation(async (_keys, o) => resolvedView(handle, 1, (o?.filters ?? []).map((filter): ResolvedViewFilter => filter.op === 'duplicates' || filter.op === 'groups' || filter.op === 'keepRows' || filter.op === 'kind' ? filter as ResolvedViewFilter : { op: filter.op, column: filter.column, rows: 'rows' in filter ? filter.rows : [0], nulls: 'nulls' in filter ? !!filter.nulls : false })))
     for (let column = 0; column < 16; column++) {
       select([{ top: 0, bottom: 0, left: column, right: column }])
@@ -2721,7 +2724,7 @@ describe('results service filters', () => {
     expect(service.filterSelection('t1', keyAt(service, 't1', 0), 'in')).toBe(false)
     expect(handle.sort.mock.calls.length).toBe(calls)
     flush()
-    expect(tab().jobNotice).toBe('Could not filter the results: a grid takes at most 16 filters. Remove one first.')
+    expect(failed.text).toBe('Could not filter the results: a grid takes at most 16 filters. Remove one first.')
     expect(service.sortOf('t1', keyAt(service, 't1', 0))?.filters).toHaveLength(16)
     // Replacing a filter of the same kind still works at the limit.
     select([{ top: 2, bottom: 2, left: 3, right: 3 }])
@@ -2742,7 +2745,7 @@ describe('results service filters', () => {
   })
 
   it('names a view\'s filters only onto that view, reads only labels not yet named, and says a failed replacement could not filter', async () => {
-    const { service, handle, select, flush, tab } = filtered()
+    const { service, handle, select, flush, failed } = filtered()
     const reads = vi.fn(handle.getWindow)
     handle.getWindow = reads
     let release = () => {}
@@ -2783,7 +2786,7 @@ describe('results service filters', () => {
     service.filterSelection('t1', keyAt(service, 't1', 0), 'in')
     await settle()
     flush()
-    expect(tab().jobNotice).toBe('Could not filter the results: No room.')
+    expect(failed.text).toBe('Could not filter the results: No room.')
     expect(service.sortOf('t1', keyAt(service, 't1', 0))?.filters).toHaveLength(2)
   })
 
@@ -3125,7 +3128,7 @@ describe('results service busy state', () => {
   })
 
   it('cancels with the strip or Escape, keeping the previous view and saying so; a failure drops the operation silently', async () => {
-    const { service, handle, key, ops, flush, tab, timers } = busy()
+    const { service, handle, key, ops, flush, failed, timers } = busy()
     const first = fakeView(handle, 1, [{ column: 0, descending: false, mode: 'value' }])
     handle.sort.mockResolvedValueOnce(first)
     service.sortBy('t1', key, 0, 'ascending')
@@ -3157,7 +3160,7 @@ describe('results service busy state', () => {
     await settle()
     flush()
     expect(ops()).toMatchObject({ items: [], notice: '' })
-    expect(tab().jobNotice).toBe('Could not sort the results: Not enough memory.')
+    expect(failed.text).toBe('Could not sort the results: Not enough memory.')
     expect(service.holdsOff('t1', key)).toBe(false)
     // Closing the tab forgets what its operations said.
     service.release('t1')
