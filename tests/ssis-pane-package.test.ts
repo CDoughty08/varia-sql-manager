@@ -9,6 +9,7 @@ import { SsisVariablesPane } from '../src/renderer/src/ssis-studio/SsisOuterPane
 import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
 import { emptySsisWorkspace, initialSsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
+import { useSavePane } from '../src/renderer/src/ssis-studio/use-save-pane'
 import { panePackagePlace } from '../src/renderer/src/ssis-studio/properties/pane-package'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -52,6 +53,8 @@ it('names that package in Properties, Column Lineage and Variables, and gives wa
     const text = ['.ssis-lineage-package', '.ssis-properties-pane .pane-header'].map(selector => host.querySelector(selector)?.textContent)
     // A narrow Variables bar leaves the name out while it is marked as in front.
     const inFront = host.querySelector('.ssis-dock-pkg-name')!.classList.contains('is-front')
+    act(() => { host.querySelector('.ssis-variables-dock')!.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
+    expect(workbench.ssisStudio.setActivePanel).toHaveBeenLastCalledWith('ssis-variables-dock')
     act(() => { root.unmount() })
     return [...text, inFront]
   }
@@ -59,6 +62,24 @@ it('names that package in Properties, Column Lineage and Variables, and gives wa
   // A tab that is no package, such as Overview or Project.params.
   expect(render([main('overview', ['overview', 'pkg:sales'])])).toEqual(['LoadSales.dtsx', 'PropertiesLoadSales.dtsx', false])
   expect(render([main('pkg:demo'), { id: 'g2', documents: ['pkg:sales'], active: 'pkg:sales', windowId: 'w1' }])).toEqual(['LoadSales.dtsx, in another window', 'PropertiesLoadSales.dtsx, in another window', false])
+})
+
+it('saves what is edited in Properties and Variables while the focus is there', () => {
+  let activePanelId: string | null = 'ssis-pkg-sales'
+  const ssisStudio = { getSnapshot: () => ({ activePanelId }), setActivePanel: (id: string | null) => { activePanelId = id } }
+  const Pane = ({ id }: { id: 'ssis-properties-dock' | 'ssis-variables-dock' }) => createElement('section', { ...useSavePane(ssisStudio as never, id) }, createElement('input'))
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  act(() => { root.render([createElement(Pane, { key: 'p', id: 'ssis-properties-dock' }), createElement(Pane, { key: 'v', id: 'ssis-variables-dock' }), createElement('div', { key: 'm', role: 'menubar', tabIndex: 0 }), createElement('button', { key: 'b' })]) })
+  const [properties, variables] = host.querySelectorAll('input')
+  const focus = (element: HTMLElement) => { act(() => element.focus()); return activePanelId }
+  expect([focus(properties!), focus(variables!), focus(host.querySelector<HTMLElement>('[role=menubar]')!)]).toEqual(['ssis-properties-dock', 'ssis-variables-dock', 'ssis-variables-dock'])
+  expect([focus(variables!), focus(host.querySelector('button')!)]).toEqual(['ssis-variables-dock', null])
+  focus(variables!)
+  act(() => { root.unmount() })
+  expect(activePanelId).toBeNull()
+  host.remove()
 })
 
 it('keeps the active popped-out package when interacting with docked SSIS follower panes, .dv-tab headers, follower-owned menus, and menubar', async () => {

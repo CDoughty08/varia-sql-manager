@@ -35,6 +35,7 @@ import {
   type SsisPropertyDraft,
   type SsisPropertyObjectOption
 } from './properties-store'
+import { useSavePane } from '../use-save-pane'
 import SsisProjectPasswordModal from './SsisProjectPasswordModal'
 import SsisPropertiesObjectPicker from './SsisPropertiesObjectPicker'
 import PanePackageName from './PanePackageName'
@@ -106,13 +107,6 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   const projectRefreshSig = ownerProject
     ? `${ownerProject.state}|${ownerProject.protectionLevel}|${ownerProject.targetServerVersion ?? ''}|${ownerProject.packages.length}|${ownerProject.connectionManagers.length}`
     : ''
-
-  // Clear activePanelId on unmount so Ctrl+S / File › Save never stays stuck on an unmounted Properties pane.
-  useEffect(() => () => {
-    if (ssisStudio.getSnapshot().activePanelId === 'ssis-properties-dock') {
-      ssisStudio.setActivePanel(null)
-    }
-  }, [ssisStudio])
 
   // If a closed package with a clean draft is later opened in a designer, switch cleanly to the live source.
   useEffect(() => {
@@ -586,27 +580,14 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   // An object inside a package is read by its designer alone; the package itself is read from its file.
   const failure = loadError || (notRead && target?.kind !== 'package' ? openFailure : undefined)
 
-  const handleFocusCapture = useCallback(() => {
-    ssisStudio.setActivePanel('ssis-properties-dock')
-  }, [ssisStudio])
-
-  const handleBlurCapture = useCallback((event: React.FocusEvent<HTMLElement>) => {
-    const nextFocus = event.relatedTarget as HTMLElement | null
-    if (nextFocus && event.currentTarget.contains(nextFocus)) return
-    // Keep activePanelId when focus moves into menus (e.g. clicking File › Save) or native window chrome.
-    if (!nextFocus || nextFocus.closest('[role="menubar"], [role="menu"], [role="menuitem"], .menu-bar')) return
-    if (ssisStudio.getSnapshot().activePanelId === 'ssis-properties-dock') {
-      ssisStudio.setActivePanel(null)
-    }
-  }, [ssisStudio])
+  const savePane = useSavePane(ssisStudio, 'ssis-properties-dock')
 
   return <section
     ref={paneRef}
     className="ssis-properties-pane"
     aria-label="Properties"
     tabIndex={-1}
-    onFocusCapture={handleFocusCapture}
-    onBlurCapture={handleBlurCapture}
+    {...savePane}
   >
     <div className="explorer-header pane-header" role="toolbar" aria-label="Properties toolbar">
       <span className="ssis-props-header-lines">

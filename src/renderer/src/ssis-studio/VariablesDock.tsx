@@ -19,6 +19,7 @@ import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import { useRefusedNameFocus } from './use-refused-name'
+import { useSavePane } from './use-save-pane'
 import {
   variableNameProblems,
   VariablesSessionStore,
@@ -72,6 +73,7 @@ export default function VariablesDock({
 }: VariablesDockProps) {
   const workbench = useOptionalWorkbench()
   const sectionRef = useRef<HTMLElement | null>(null)
+  const savePane = useSavePane(workbench?.ssisStudio, 'ssis-variables-dock')
   const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
   activePackageRef.current = packageId
@@ -289,7 +291,7 @@ export default function VariablesDock({
     })
   }, [filter, showSystem, snapshot])
 
-  return <section ref={sectionRef} className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
+  return <section ref={sectionRef} className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1} {...savePane}>
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
