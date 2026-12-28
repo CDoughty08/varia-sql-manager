@@ -436,10 +436,20 @@ try {
   await expect.poll(async () => await x('explorer') > await x('editor')).toBe(true)
   await expect(outputPane(page)).toHaveCount(0)
   await expect(layoutError(page)).toHaveCount(0)
+  // The keyboard goes to the query that shows again, from the dialog and from the menu.
+  const closeBoth = async () => {
+    for (const id of ['explorer', 'editor']) await closePaneButton(page, id).click()
+    await expect(emptyState(dockEmpty(page)).getByRole('button', { name: 'Open Query editor', exact: true })).toBeFocused()
+  }
+  await closeBoth()
   await manage()
   await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Default layout restored.')
   await done()
+  await expect(editorTextbox(page)).toBeFocused()
+  await closeBoth()
+  await menu('layout.reset')
+  await expect(editorTextbox(page)).toBeFocused()
   console.log('Layout checks: docked split layouts persist across restarts, and legacy floatingGroups fold into the grid on import.')
   // A window-level release or interrupted workspace drag must restore the nested editor's pointer input.
   for (const signal of ['pointerup', 'pointercancel', 'blur', 'Escape', 'missed-release']) {

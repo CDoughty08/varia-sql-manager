@@ -439,6 +439,33 @@ describe('DockShell shared outer dock', () => {
     await drawFrames()
     expect(document.activeElement).toBe(lineage)
   })
+  it('keeps the keyboard in its panel, or one that shows, as a whole layout is reset or loaded', async () => {
+    const layout = defaultSsisLayout(1280, 800), { solutionExplorer: _closed, ...panels } = layout.panels
+    const editorOnly = { ...layout, panels: { editor: panels.editor }, activeGroup: undefined, grid: { ...layout.grid, root: { type: 'branch', size: 800, data: [{ type: 'leaf', size: 1280, data: { id: 'editor-group', views: ['editor'], activeView: 'editor' } }] } } } as unknown as SsisWorkspaceLayout
+    const { handleRef, host } = mountSsisDockShell({ saved: [{ id: crypto.randomUUID(), name: 'Editor only', layout: editorOnly }] })
+    await flushMicrotasks()
+    const handle = handleRef.current!, buttons = paneButtons(host, { solutionExplorer: 'se', editor: 'ed' })
+    const run = async (step: () => void) => { act(step); await drawFrames(); return document.activeElement }
+    for (const id of ssisPaneIds) await run(() => handle.close(id))
+    expect(document.activeElement).toBe(host.querySelector('.dock-empty button'))
+    expect(await run(() => handle.reset())).toBe(buttons.get('editor'))
+    // The panel that had it shows again: Chromium takes the focus from an element that is moved in the page.
+    buttons.get('solutionExplorer')!.focus()
+    expect(await run(() => { handle.reset(); buttons.get('solutionExplorer')!.blur() })).toBe(buttons.get('solutionExplorer'))
+    // From the dialog, which has the focus until Done: the layout loaded closes the panel that had it before.
+    const press = (name: string) => run(() => [...document.querySelectorAll<HTMLButtonElement>('.layout-dialog button')].find(button => button.textContent === name)!.click())
+    await run(() => handle.manage('load'))
+    await press('Load layout')
+    expect(handle.location('solutionExplorer')).toBe('closed')
+    expect(document.activeElement?.closest('.layout-dialog')).toBeTruthy()
+    await press('Done')
+    expect(document.activeElement).toBe(buttons.get('editor'))
+    // One that changes nothing for it gives the focus back.
+    await run(() => handle.reveal('solutionExplorer', { focus: true }))
+    await run(() => handle.manage('load'))
+    await press('Done')
+    expect(document.activeElement).toBe(buttons.get('solutionExplorer'))
+  })
   it('keeps the keyboard in a window whose panel closes beside another, and in the main window once a window is gone', async () => {
     const child = childWindow()
     vi.spyOn(window, 'open').mockReturnValue(child.view)
@@ -767,7 +794,7 @@ describe('DockShell shared outer dock', () => {
       // Dockview reports layout changes a task later.
       const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve)); await Promise.resolve() })
       await settle()
-      return { store, api, front, settle, pane: () => pane }
+      return { host: shell.host, store, api, front, settle, pane: () => pane }
     }
 
     it('gives its place back when the Data Flow is left', async () => {
@@ -790,6 +817,18 @@ describe('DockShell shared outer dock', () => {
       expect(api.activeGroup).toBe(designer.group)
       act(() => store.show('a'))
       expect(front()).toBe('columnLineage')
+    })
+
+    it('leaves the keyboard to the designer: the user did not ask for the pane', async () => {
+      const { host, store, front } = await mountWithLineage('properties'), toFront = vi.spyOn(window, 'focus')
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+      const lineage = paneButtons(host, { columnLineage: 'lineage' }).get('columnLineage')!
+      expect(document.activeElement).toBe(document.body)
+      act(() => store.show('a'))
+      await drawFrames()
+      expect(front()).toBe('columnLineage')
+      expect(document.activeElement).not.toBe(lineage)
+      expect(toFront).not.toHaveBeenCalled()
     })
 
     it('gives its place back too after a column was chosen in the Data Flow', async () => {

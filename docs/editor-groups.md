@@ -240,7 +240,8 @@ those panels and any Explorer window. Both actions leave query groups, OS query 
 alone. A layout with both panels closed stays empty. Use the Window menu to reopen either panel.
 
 When a panel closes or moves into a window of its own, the keyboard goes to a panel that still shows, the query first, or
-to the empty workspace's button. A panel you open or move has it. SSIS Studio's panels do the same.
+to the empty workspace's button. A panel you open or move has it. Resetting or loading a layout leaves it in the panel
+that had it, or in one that shows. SSIS Studio's panels do the same.
 
 Varia keeps SQL layouts in `workspace-layouts-v4.json`. On upgrade, Varia reads the older `workspace-layouts.json`
 once and leaves it in place for older versions. Changes made there after upgrading stay separate. Loading an

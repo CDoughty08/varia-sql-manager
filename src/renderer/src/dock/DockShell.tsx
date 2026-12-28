@@ -342,12 +342,35 @@ function DockShellInner<
       const api = apiRef.current, area = root.current
       if (!api || !area || hiddenRef.current) return true
       const active = area.ownerDocument.activeElement
-      if (!focusLost() && !gone.some(id => paneHosts.hosts[id]?.contains(active))) return true
-      const shown = api.panels.map(panel => panel.id as TPaneId).filter(id => showing(api, id)), next = shown.find(id => id === 'editor') ?? shown[0]
-      if (!next) { area.querySelector<HTMLElement>('.dock-empty button')?.focus(); return !focusLost() }
-      if (next === 'editor' && inOtherWindow()) { focusOnReturn(); return true }
-      return enterPane(next)
+      return !focusLost() && !gone.some(id => paneHosts.hosts[id]?.contains(active)) || enterShown(api, area)
     })
+  }
+
+  /** One try at focus in a panel that shows: `first` if it does, else the editor, else any, else the empty workspace's button. */
+  function enterShown(api: DockviewApi, area: HTMLElement, first?: TPaneId): boolean {
+    const shown = api.panels.map(panel => panel.id as TPaneId).filter(id => showing(api, id))
+    const next = shown.find(id => id === first) ?? shown.find(id => id === 'editor') ?? shown[0]
+    if (!next) { area.querySelector<HTMLElement>('.dock-empty button')?.focus(); return !focusLost() }
+    if (next === 'editor' && inOtherWindow()) { focusOnReturn(); return true }
+    return enterPane(next)
+  }
+
+  /** Focus once a whole layout replaced the last one: back in the panel `held` that had it, else as `focusRemaining` has it.
+   *  All the frames are watched, as in `focusReturned`: each panel moved, and the empty workspace's button goes later. */
+  function focusRelaid(held: TPaneId | undefined) {
+    focusOnceDrawn('dock', () => {
+      const api = apiRef.current, area = root.current
+      if (api && area && focusLost()) enterShown(api, area, held)
+      return false
+    })
+  }
+
+  /** After the layout dialog: back to what had focus before it, or to a panel that shows when the layout chosen there closed or covered that. */
+  function focusAfterManager() {
+    const target = previousFocus.current, area = root.current
+    const there = target?.isConnected && !target.ownerDocument.defaultView?.closed && !parking.current?.contains(target) && target.checkVisibility?.({ visibilityProperty: true }) !== false
+    if (there && !(area && focusNowhere(target, area))) returnFocusTo(target)
+    else focusRemaining([])
   }
 
   function reveal(id: TPaneId, options?: { focus?: boolean; raise?: boolean; raiseInactive?: boolean }) {
@@ -443,6 +466,7 @@ function DockShellInner<
     const api = apiRef.current!
     const previous = snapshot()
     const width = api.width, height = api.height
+    const held = ready.current ? paneIds.find(id => paneHosts.hosts[id].ownerDocument === root.current?.ownerDocument && hasFocus(id)) : undefined
     restoring.current = true
     try {
       api.fromJSON(validated, { reuseExistingPanels: true })
@@ -453,10 +477,11 @@ function DockShellInner<
     } catch (err) {
       api.fromJSON(previous, { reuseExistingPanels: true })
       holdSavedWidths(api, previous)
+      if (ready.current) focusRelaid(held)
       throw err
     } finally { restoring.current = false }
     popoutManager.syncWindows(validated.windows ?? [])
-    if (ready.current) publishVisibility(api)
+    if (ready.current) { publishVisibility(api); focusRelaid(held) }
     changed()
   }
 
@@ -570,7 +595,7 @@ function DockShellInner<
   useEffect(() => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) }, [hidden])
   useEffect(() => {
     if (!managerMode) return
-    return () => returnFocusTo(previousFocus.current)
+    return () => focusAfterManager()
   }, [managerMode])
 
   function onReady(event: DockviewReadyEvent) {

@@ -24,7 +24,8 @@ export function useDataFlowLineagePane(shell: RefObject<WorkspaceShellHandle<Ssi
     if (showSeq !== lastShow.current) {
       lastShow.current = showSeq
       const before = new Map(api?.groups.map(group => [group, group.activePanel?.id]))
-      handle?.reveal('columnLineage', { raise: true })
+      // Not `raise`: the user asked for the Data Flow, so neither the keyboard nor the window in use goes to this pane.
+      handle?.reveal('columnLineage', { raiseInactive: true })
       const group = api?.getPanel('columnLineage')?.group
       const front = group && before.get(group)
       if (front && front !== 'columnLineage') covered.current = front

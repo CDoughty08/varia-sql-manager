@@ -590,6 +590,29 @@ describe('what the designers pass on', () => {
     expect(columnLineage.binding).toMatchObject({ unread: 'failed', components: [] })
   })
 
+  it('gives the keyboard to the surface that opens, when it was in the one that closes', async () => {
+    const { host } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, loadTask] }, 3)
+    const canvas = (name: string) => host.querySelector<HTMLElement>(`[aria-label="SSIS ${name} Canvas"]`)!
+    const tab = (name: string) => [...host.querySelectorAll<HTMLElement>('.ssis-sub-tab')].find(item => item.textContent!.includes(name))!
+    const open = (name: string) => act(async () => { tab(name).click() })
+    canvas('Control Flow').focus()
+    await open('Data Flow')
+    expect(document.activeElement).toBe(canvas('Data Flow'))
+    await open('Control Flow')
+    expect(document.activeElement).toBe(canvas('Control Flow'))
+    // One without a canvas has its tab.
+    await open('Event Handlers')
+    expect(document.activeElement).toBe(tab('Event Handlers'))
+    // Focus elsewhere stays: on a tab, or in another panel.
+    await open('Data Flow')
+    expect(document.activeElement).toBe(tab('Event Handlers'))
+    const other = document.body.appendChild(document.createElement('input'))
+    cleanups.push(() => other.remove())
+    other.focus()
+    await open('Control Flow')
+    expect(document.activeElement).toBe(other)
+  })
+
   it('says in the Event Handlers tab too that a small canvas has no minimap', async () => {
     const handler = { id: 'h', refId: 'Package.EventHandlers[OnError]', dtsId: '{h}', eventName: 'OnError', disabled: false, executables: [task('n', 'Notify', 'SendMail')], precedenceConstraints: [] }
     const { host, button, resize } = await mountDesigner('Control Flow', { ...nightly, eventHandlers: [handler] })
