@@ -24,6 +24,7 @@ export default function SsisColumnLineagePane() {
     <div className="ssis-lineage-package"><Icon name="ssis-package" /><PanePackageName pane="columnLineage" packageId={binding.packageId} /></div>
     <ColumnLineagePanel
       taskKey={binding.taskKey ?? binding.ownerKey}
+      unread={binding.unread}
       components={binding.components}
       tracesByLineageId={binding.tracesByLineageId}
       diagnostics={binding.diagnostics}

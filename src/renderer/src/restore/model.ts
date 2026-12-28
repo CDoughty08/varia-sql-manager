@@ -224,16 +224,31 @@ function writtenFileProblem(path: string, facts: RestoreFacts): string | undefin
   return /\.(mdf|ndf|ldf)$/i.test(key) ? 'Choose a file without a database file\'s extension (.mdf, .ndf or .ldf).' : undefined
 }
 
+/** What a restore still has to be given, both documents'. Its own field says it: a hint first, and an error once Script was
+ *  asked for (`scriptTried`) or, for the destination, the field was left empty. */
+export const restoreNeeds = {
+  devices: 'Add the backup files to restore from.', destination: 'Type the name of the database to restore to.', filesDatabase: 'Choose the database whose files to restore.'
+} as const
+const needs: ReadonlySet<string> = new Set(Object.values(restoreNeeds))
+/** The problems a section lists at its top: all but the needs its fields say. */
+export const listedProblems = (problems: readonly string[]): readonly string[] => problems.filter(problem => !needs.has(problem))
+/** The Device field's hint, or its error once the script was asked for. */
+export const devicesNeed = (draft: RestoreDraft, state: { readonly scriptTried?: true }): { readonly note?: string; readonly error?: string } =>
+  draft.source !== 'device' || draft.devices.length > 0 ? {} : state.scriptTried ? { error: restoreNeeds.devices } : { note: restoreNeeds.devices }
+/** Whether an empty destination is said as an error. */
+export const destinationNeeded = (draft: RestoreDraft, state: { readonly scriptTried?: true; readonly destinationLeft?: true }): boolean =>
+  !draft.destination.trim() && (!!state.scriptTried || !!state.destinationLeft)
+
 /** The problems that keep Script from writing the restore, by the section that shows them. */
 export interface DraftProblems { readonly general: readonly string[]; readonly files: readonly string[]; readonly options: readonly string[] }
 export function draftProblems(draft: RestoreDraft, facts: RestoreFacts, plan = draftPlan(draft, facts)): DraftProblems {
   const general: string[] = [], files: string[] = [], options: string[] = []
   const name = draft.destination
-  if (!name.trim()) general.push('Type the name of the database to restore to.')
+  if (!name.trim()) general.push(restoreNeeds.destination)
   else if (name.length > 128 || name.includes('\u0000')) general.push('A database name is 1 to 128 characters.')
   const target = restoreTargetProblem(name)
   if (target) general.push(target)
-  if (draft.source === 'device' && draft.devices.length === 0) general.push('Add the backup files to restore from.')
+  if (draft.source === 'device' && draft.devices.length === 0) general.push(restoreNeeds.devices)
   if (facts.sets.length > 0 && plan.problem) general.push(plan.problem)
   if (facts.sets.length > 0 && plan.ids.length === 0 && !plan.problem) general.push(restoreMessages.invalidPlan)
   if (plan.ids.length > restoreLimits.planSets) general.push(`A restore runs at most ${restoreLimits.planSets} backup sets.`)

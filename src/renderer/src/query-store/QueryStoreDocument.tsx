@@ -240,6 +240,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   }
 
   const qsOff = doc.options?.actualState === 0
+  // A refresh reads the overview before the queries, so the list is still on its way during both.
+  const ranking = doc.loadingOverview || doc.loadingRanked
 
   return (
     <div ref={attach} className="qs-root document-frame" data-query-store={documentId} {...heldFocus}>
@@ -278,7 +280,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
           type="button"
           className="document-verb"
           onClick={() => void queryStore.refresh(documentId)}
-          disabled={doc.disconnected || doc.loadingOverview || doc.loadingRanked}
+          disabled={doc.disconnected || ranking}
           title={doc.disconnected ? 'Connection lost' : 'Refresh Query Store data'}
         >
           <Icon name="refresh" />
@@ -430,17 +432,20 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                     <span className="qs-kpi-sub">
                       {doc.summary && doc.summary.failedForcedPlans > 0
                         ? `${doc.summary.failedForcedPlans.toLocaleString()} with force failures`
-                        : 'No force failures'}
+                        : doc.summary ? 'No force failures' : '—'}
                     </span>
                   </div>
                 </div>
 
-                <div className="qs-overview-jumps" role="group" aria-label="Open Query Store view">
-                  {(['regressed', 'topResource', 'tracked', 'forcedPlans'] as const).map(v => (
-                    <button key={v} type="button" className="qs-btn" disabled={qsOff || doc.disconnected} onClick={() => queryStore.setView(documentId, v)}>
-                      {queryStoreViewSpecs[v].label}
-                    </button>
-                  ))}
+                <div className="qs-overview-tools">
+                  <div className="qs-overview-jumps" role="group" aria-label="Open Query Store view">
+                    {(['regressed', 'topResource', 'tracked', 'forcedPlans'] as const).map(v => (
+                      <button key={v} type="button" className="qs-btn" disabled={qsOff || doc.disconnected} onClick={() => queryStore.setView(documentId, v)}>
+                        {queryStoreViewSpecs[v].label}
+                      </button>
+                    ))}
+                  </div>
+                  {ranking && <span className="qs-pane-meta">Loading…</span>}
                 </div>
 
                 <div className="qs-overview-grid">
@@ -449,7 +454,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                     label="Query Store configuration"
                     preset="page"
                     sortable={false}
-                    empty="No Query Store options available."
+                    empty={doc.loadingOverview ? 'Loading Query Store options…' : 'No Query Store options available.'}
                     suggestedName={`QueryStore_Options_${doc.database}`}
                   />
                 </div>
@@ -482,7 +487,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                     </StateChipPopover>
                   )}
                   <span className="qs-pane-meta">
-                    {doc.loadingRanked ? 'Loading…' : `${doc.rows.length.toLocaleString()} ${doc.rows.length === 1 ? 'query' : 'queries'}${doc.rowsTruncated ? ' (top 200 cap)' : ''}`}
+                    {ranking ? 'Loading…' : `${doc.rows.length.toLocaleString()} ${doc.rows.length === 1 ? 'query' : 'queries'}${doc.rowsTruncated ? ' (top 200 cap)' : ''}`}
                   </span>
                 </div>
               </div>
@@ -496,7 +501,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                   filterable
                   state={queryStore.gridState(documentId)}
                   rowKeys={rankedRowKeys}
-                  empty={doc.loadingRanked
+                  empty={ranking
                     ? 'Loading Query Store queries…'
                     : doc.view === 'regressed'
                       && doc.options?.staleQueryThresholdDays
@@ -520,7 +525,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             <section className="qs-detail-pane" aria-label="Selected query plans and execution plan">
               {doc.selectedQueryId === undefined ? (
                 <div className="qs-empty-surface">
-                  <EmptyState icon="execution-plan" title="No query selected" detail="Choose a query from the ranked list to inspect its execution plans, timeline, and force plan controls." />
+                  {ranking ? <EmptyState icon="loading" title="Loading queries…" />
+                    : <EmptyState icon="execution-plan" title="No query selected" detail="Choose a query from the ranked list to inspect its execution plans, timeline, and force plan controls." />}
                 </div>
               ) : doc.detailError ? (
                 <div className="qs-empty-surface">
