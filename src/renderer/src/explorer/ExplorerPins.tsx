@@ -34,7 +34,7 @@ export function PinnedItemActions({ rowId, label, onUnpin }: {
 
 /** Compact count & folder chrome rendered on Connection Folder group headers in Object Explorer. */
 export function ConnectionFolderBadge({ count, live }: { readonly count: number; readonly live: number }) {
-  const title = live === count
+  const title = !count ? 'No connections' : live === count
     ? `${count} connection${count === 1 ? '' : 's'} connected`
     : `${live} of ${count} connection${count === 1 ? '' : 's'} connected`
   return <span className="oe-folder-count" title={title} aria-hidden="true">

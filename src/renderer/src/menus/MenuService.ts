@@ -56,7 +56,7 @@ export function themeMenuItems(theme: Pick<ThemeState, 'preference' | 'themes'>)
 
 export interface MenuServiceOptions {
   readonly platform: Platform
-  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'execute' | 'onWillExecute' | 'reportError'> & Partial<Pick<CommandService, 'titleFor'>>
+  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'execute' | 'onWillExecute' | 'reportError'> & Partial<Pick<CommandService, 'titleFor' | 'unavailableReason' | 'reportWarning'>>
   /** Static and state keys, for menu conditions and enablement. */
   readonly context: { getState(workspace?: WorkspaceId): ContextKeys }
   /** Main window's workspace, so the menubar never flips when an opposite-workspace popout has focus. */
@@ -77,6 +77,8 @@ export interface MenuServiceOptions {
   readonly menubarRect?: (id: MenubarId) => Rect | undefined
   /** What context menus are for; without it, no context menu opens. */
   readonly targets?: MenuTargetService
+  /** A target's menu is about to open, with the focus there: what its commands act on is settled before they are judged. */
+  readonly opens?: (target: MenuTarget) => void
   /** For a target whose facts are still being read as its menu opens: the target with them, once they are (undefined when they could not be). */
   readonly settled?: (target: MenuTarget) => Promise<MenuTarget | undefined> | undefined
   /** The query editor's caret line, scrolled into view: a keyboard-opened editor menu opens below it. */
@@ -189,7 +191,7 @@ export class MenuService implements Disposable {
       closed: reason => this.closed(reason)
     })
     this.access = new MenubarAccess(options.platform)
-    if (options.style === 'native' && options.api) this.native = new NativeMenuPresenter({ api: options.api, commands: options.commands, ...(options.timers ? { timers: options.timers } : {}) })
+    if (options.style === 'native' && options.api) this.native = new NativeMenuPresenter({ api: options.api, commands: { execute: async (id, args, source) => !this.refused(id, args) && options.commands.execute(id, args, source) }, ...(options.timers ? { timers: options.timers } : {}) })
     const unsubscribe = this.controller.subscribe(() => this.ownershipChanged())
     this.subscriptions = [
       { dispose: unsubscribe },
@@ -435,6 +437,7 @@ export class MenuService implements Disposable {
     // synchronously before resolve() reads activeDocumentProvider.
     if (hit.onFocus) hit.onFocus()
     else hit.focus?.focus({ preventScroll: true })
+    this.options.opens?.(hit.target)
     const target = targets.refresh(hit.target), menu = menuForTarget[target.kind]
     const items = this.resolve(menu, target, hit.element.ownerDocument)
     if (!hasItems(items)) return false
@@ -544,8 +547,16 @@ export class MenuService implements Disposable {
   private activate(item: ResolvedCommandItem, source: 'menubar' | 'context' | null): void {
     this.options.focus.restore(this.restoreTarget)
     if (source === 'menubar') this.options.onMenubarCommand?.(item.id)
-    if (this.options.commands.isEnabled(item.id, item.args)) void this.options.commands.execute(item.id, item.args, 'menu')
-    else this.options.commands.reportError(unavailableMessage(item.title))
+    const { commands } = this.options
+    if (commands.isEnabled(item.id, item.args)) void commands.execute(item.id, item.args, 'menu')
+    else if (!this.refused(item.id, item.args)) commands.reportError(unavailableMessage(item.title))
+  }
+  /** Whether a chosen item does not apply and its command says why: what the menu is for was still being read as it showed. */
+  private refused(id: CommandId, args: CommandArgs | undefined): boolean {
+    const { commands } = this.options, reason = commands.isEnabled(id, args) ? undefined : commands.unavailableReason?.(id, args)
+    if (!reason || !commands.reportWarning) return false
+    commands.reportWarning(reason)
+    return true
   }
   private closed(reason: CloseReason): void {
     this.tabbedIn = false

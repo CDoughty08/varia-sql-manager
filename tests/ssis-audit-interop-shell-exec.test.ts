@@ -1133,6 +1133,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       validationStale: true,
       onRefreshLint: vi.fn(),
       onValidatePackage: vi.fn(),
+      canJumpToDiagnostic: item => !!item.nodeId,
       onJumpToDiagnostic: vi.fn()
     }))
     expect(probMounted.host.textContent).toContain('Package changed since last live COM validation')

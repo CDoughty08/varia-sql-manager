@@ -155,10 +155,17 @@ describe('query orchestration', () => {
     const prepared = await f.queries.prepareSessions('disconnect', [f.tab.id])
     expect(prepared?.plan.get(f.tab.id)).toBe('rollback')
     expect(f.queryApi.cancel).not.toHaveBeenCalled()
-    f.queryApi.cancel.mockImplementationOnce(async () => { pending.resolve({ ok: true, value: output({ status: 'cancelled' }) }); return { ok: true, value: { cancelled: true } } })
+    let shown: unknown
+    f.queryApi.cancel.mockImplementationOnce(async () => {
+      shown = f.queries.getSnapshot()[f.tab.id].running
+      pending.resolve({ ok: true, value: output({ status: 'cancelled' }) })
+      return { ok: true, value: { cancelled: true } }
+    })
     await f.queries.cancelPreparedSessions(prepared!)
     await run
     expect(f.queryApi.cancel).toHaveBeenCalledTimes(1)
+    // Shown as canceling meanwhile, as by Cancel.
+    expect(shown).toMatchObject({ canceling: true })
     expect(f.queries.isRunning(f.tab.id)).toBe(false)
   })
   it.each(['response', 'rejection'] as const)('fails strict cancellation on %s without treating acknowledgement as completion', async kind => {
@@ -171,6 +178,7 @@ describe('query orchestration', () => {
     else f.queryApi.cancel.mockRejectedValueOnce(new Error('Cancel transport failed.'))
     await expect(f.queries.cancelPreparedSessions(prepared!)).rejects.toThrow('outcome may be unknown')
     expect(f.queries.isRunning(f.tab.id)).toBe(true)
+    expect(f.queries.getSnapshot()[f.tab.id].running).not.toHaveProperty('canceling')
     pending.resolve({ ok: true, value: output() })
     await run
   })
@@ -658,6 +666,35 @@ describe('query orchestration', () => {
     await Promise.all([left, right])
     expect(queries.isConnectionRunning('server-a')).toBe(false)
   })
+  it('marks a run as canceling at once and until it ends, sends one cancel, and takes the mark back when the cancel fails', async () => {
+    const f = fixture(), execute = deferred<ApiResult<QueryResult>>(), cancel = deferred<ApiResult<{ cancelled: boolean }>>()
+    const announce = vi.fn(), running = () => f.queries.getSnapshot()[f.tab.id].running
+    Object.assign(f.results, { announce })
+    f.queryApi.execute.mockReturnValueOnce(execute.promise)
+    const run = f.queries.execute()
+    expect(running()).not.toHaveProperty('canceling')
+    f.queryApi.cancel.mockResolvedValueOnce({ ok: false, error: 'Cancel transport failed.' })
+    await f.queries.cancel()
+    expect(f.queries.getSnapshot()[f.tab.id].error).toBe('Cancel transport failed.')
+    expect(running()).not.toHaveProperty('canceling')
+    // Nothing found to stop: it can be asked again.
+    f.queryApi.cancel.mockResolvedValueOnce({ ok: true, value: { cancelled: false } })
+    await f.queries.cancel()
+    expect(running()).not.toHaveProperty('canceling')
+    f.queryApi.cancel.mockReturnValueOnce(cancel.promise)
+    const canceled = f.queries.cancel()
+    expect(running()).toMatchObject({ canceling: true })
+    expect(announce).toHaveBeenLastCalledWith(f.tab.id, 'Canceling the query.')
+    await f.queries.cancel()
+    cancel.resolve({ ok: true, value: { cancelled: true } })
+    await canceled
+    await f.queries.cancel()
+    expect(f.queryApi.cancel).toHaveBeenCalledTimes(3)
+    expect(running()).toMatchObject({ canceling: true })
+    execute.resolve({ ok: true, value: output({ status: 'cancelled' }) })
+    await run
+    expect(running()).toBeUndefined()
+  })
   it('retains failed-script partial output and reports transport errors separately', async () => {
     const { queries, queryApi, tab } = fixture()
     const partial = output({ status: 'failed', messages: [{ text: 'Earlier batch output', kind: 'info' }], error: { code: 'SQL_ERROR', message: 'Bad SQL', batchNumber: 2, iteration: 1 } })
@@ -723,6 +760,8 @@ describe('query orchestration', () => {
     expect(queries.isGated(f.tab.id)).toBe(false)
     // The gate ends in the update that sets the time: no bar can show the earlier one.
     expect(new Set(seen.map(String))).toEqual(new Set([',61000']))
+    // When Execute was pressed stays known: the running look tells from it whether the checks were seen (useRunLook).
+    expect(queries.getSnapshot()[f.tab.id].running?.requestedAt).toBe(1000)
     sent.resolve({ ok: true, value: output() })
     await execution
     queries.dispose()
@@ -1120,6 +1159,27 @@ describe('BigQuery execution', () => {
     // An ended session has no location left to switch away from.
     f.bus.emit({ type: 'session.ended', tabId: f.tab.id })
     expect(f.queries.sessionLocation(f.tab.id)).toBeUndefined()
+  })
+  it('knows when a table name may mean another table in its BigQuery session, until that session ends', async () => {
+    const f = fixture(), info = { tempTables: [], tempTableCount: 0, transaction: 'none' as const }
+    Object.assign(f.connection, { providerId: 'bigquery' })
+    const run = async (sql: string, session = true) => {
+      f.documents.getModel(f.tab.id)?.setValue(sql)
+      f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output(session ? { bigQuerySession: info } : {}) })
+      await f.queries.execute(f.tab.id)
+      return f.queries.sessionNamesChanged(f.tab.id)
+    }
+    expect(await run('SELECT 1')).toBe(false)
+    expect(await run("SET @@dataset_id = 'other'")).toBe(true)
+    // What a later run sends does not take it back; the end of the session does.
+    expect(await run('SELECT 1')).toBe(true)
+    f.bus.emit({ type: 'session.ended', tabId: f.tab.id })
+    expect(f.queries.sessionNamesChanged(f.tab.id)).toBe(false)
+    expect(await run('CREATE TEMP TABLE t AS SELECT 1')).toBe(true)
+    expect(await run('SELECT 1', false)).toBe(false)
+    // A run outside any session changes none.
+    f.documents.update(f.tab.id, { bigQueryMode: 'fresh' })
+    expect(await run('CREATE TEMP TABLE t AS SELECT 1', false)).toBe(false)
   })
   it("sends a selection's first column so BigQuery's [line:column] positions map back to the editor", async () => {
     const f = fixture()

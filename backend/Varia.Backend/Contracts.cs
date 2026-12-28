@@ -209,8 +209,8 @@ internal sealed record IndexMemoryDetail(int Connections, long Objects, int Text
 /// them the runtime keeps for reuse rather than returning to the operating system.</summary>
 internal sealed record ManagedHeap(long CommittedBytes, long FreeBytes);
 /// <summary>One line of the Messages tab: kind is "info" (Varia's row counts and notes), "print" (PRINT and RAISERROR with
-/// severity 10 or less), "server" (SQL Server's other informational messages: warnings, SET STATISTICS output, DBCC) or "error"
-/// (SQL errors, cancellation and timeout, shown in red).</summary>
+/// severity 10 or less), "server" (SQL Server's other informational messages: warnings, SET STATISTICS output, DBCC, and the note that a
+/// stopped BigQuery job may still run or be billed) or "error" (SQL errors, cancellation and timeout, shown in red).</summary>
 internal sealed record MessageEntry(string Text, string Kind, int? Line = null, string? TargetKey = null, string? Dialect = null);
 /// <summary>The query.execute summary: rows stay in the backend's result store and are read with results.read. CompletedAt
 /// is the backend's local time with 7 fractional digits, as SSMS prints "Completion time:". Status is completed, completedWithErrors

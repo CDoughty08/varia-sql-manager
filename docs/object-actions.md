@@ -177,6 +177,11 @@ OK runs the action; Cancel reads Stop while it runs, and Stop cancels the statem
 
 A dialog's messages (an error, a refusal, a notice) and a run's steps show under the page, so none of them moves its fields. When OK or
 Script finds something to correct, the dialog opens the page it is on and, in New Login and Login Properties, focuses and marks the field.
+In New Database, Restore and Table Properties, a field that is still to be filled in (a new file's or filegroup's name, the
+backup files under Device, the destination, a new property's name) is an error only once it is left empty or OK, Apply or
+Script is pressed; until then the page keeps the room of the message. New Database's OK and Table Properties' Apply stay available
+for such a row: pressing them says what is missing, and OK goes to the field. New Database's OK waits for the database's name, and
+Restore for its backup files and destination. A problem with a filegroup is listed under its own table.
 New Login opens with the caret in Login name, and its notes keep the room of the longest, so no choice moves a field.
 A notice goes with the next edit. A run you stop is shown with a stop icon in the warning color, never as an error, here and in the documents.
 
@@ -455,7 +460,8 @@ Long actions: Restore Database…, Restore Files and Filegroups…, Start SQL Se
 Database Properties opens as a document tab, one per database and connection (Properties on a database whose
 document is open brings that tab forward). Its header names the server and the database, shows the database's
 state in SMO's words ("Normal", "Restoring, Standby", "Normal, Read-Only"), and offers Refresh, Discard Changes and
-Apply (`Apply · n` with pending edits); Stop replaces them while the changes run. Its sections are SSMS's pages. General shows a Database Space
+Apply (`Apply · n` with pending edits); Stop replaces them while the changes run, with the keyboard focus if it was on one of them,
+and the focus goes back to Apply afterwards. Its sections are SSMS's pages. General shows a Database Space
 `RatioBar` (and a Memory-Optimized Objects `RatioBar` when allocated memory is reported) plus click-to-copy `FactGrid`
 groups for backups, name, status, owner, created, size, space available, number of users, memory-optimized memory
 and collation. Files and Filegroups list the database's files and filegroups read-only in this version, as natural-height
@@ -469,6 +475,15 @@ a number field, and what Varia does not change as text. A row's whole descriptio
 sections while the pointer or focus is in the row (cleared cleanly when switching sections), and as the label's tooltip; why a row is grayed and what is wrong
 with a value show under it, and a section with a problem is marked in the list. Changed values are bold and say
 "Changed" (part of the control's description for screen readers), and the tab shows unsaved changes.
+
+While the server is disconnected, or the SQL backend is gone, a **Disconnected** chip stands in place of the database's state. It says
+how to go on and offers **Reconnect**, Refresh and Apply give the reason in their tooltips, and the tab has the unplugged icon. The
+fields stay editable and the changes are kept, so Apply works again once the server is back. Table Properties, New Database and
+Restore Database do the same (`properties/Disconnected.tsx`).
+
+What a page reads or runs is said beside its title in the header (`agent/DocumentState.tsx`), never in a line above the page, which would
+push the page down and up again. New Database also says there, in a **No permission** chip, that the login may not create a database;
+its script can still be made.
 
 Apply (also File › Save, Ctrl+S, and the close prompt's Save, which bring the document forward with its Stop) is
 SSMS's OK that keeps the document open: it runs only the values that changed, reloads the Databases listing, and
@@ -585,10 +600,11 @@ A table's Properties opens Table Properties as a unified inspector document tab 
 (SQL Server's own and the special kinds included, as in SSMS), from Object Explorer or by promoting a table's Peek Card
 (`Open as Tab`, `Ctrl+Enter`, or `Ctrl+click`, which opens or focuses Table Properties on the matching canonical tab
 rather than opening a second competing Peek tab). Its header shows breadcrumbs (`server › database › Tables`), a
-`SQL Server` tag, semantic status pills (`System-versioned`, `Partitioned`, `Memory-optimized`, `Ledger`, `Change tracking`,
-`Read-only`), a Hero KPI strip (Rows, Total Space with an inline Data vs. Index bar, Columns and Indexes & Keys counts once
-loaded, and Partitions), a collapsible/resizable right **Vitals** rail with flat Data vs. Index storage breakdown, and
+`SQL Server` tag, semantic status pills (`System-versioned`, `Partitioned`, `Memory-optimized`, `Ledger`, `Change tracking`),
+a **Read-only** chip whose popover gives the reason, a Hero KPI strip (Rows, Total Space with an inline Data vs. Index bar, Partitions, and the Columns and
+Indexes & Keys counts, a dash until one of those tabs is opened), a collapsible/resizable right **Vitals** rail with flat Data vs. Index storage breakdown, and
 `Refresh`, `Discard Changes`, and `Apply` (`Apply · n` with pending edits) header verbs.
+While the table is read, all of these are there with placeholders, so nothing moves when it arrives.
 
 Its canonical tabs appear in unified order, with read-only catalog tabs lazy-loaded only on tab activation so opening
 Table Properties adds zero extra SQL round-trips:
@@ -646,7 +662,12 @@ the filegroup changes (Autogrow all files, Set the default filegroup, Make the f
 A failure after CREATE leaves the database, as SSMS does, and the steps say what completed. OK registers the
 `newDatabase` long run while it runs, and Stop cancels the running statement. On success the document closes, Object
 Explorer reloads the Databases folder (the one above System Databases, when it was opened on a system database) and
-selects the new database, and the toolbar's database list refreshes.
+selects the new database, and the toolbar's database list refreshes. The header says what the document is doing, and what OK said shows
+under the form, which stays in place: the message, and from two steps on a list of them by title. Both stay while you correct the form;
+Dismiss or the next OK removes them.
+
+A field too narrow for its path or file name shows the end, where the file's name is (New Database's and Restore's files, Restore's
+devices and folders, Attach's files); a backup device in the Select backup devices list loses its folder first, and the tooltip has the whole path.
 
 The builder has SQL Server compose CREATE DATABASE from one JSON parameter: names through `QUOTENAME`, file names and
 paths as N'' literals quoted on the server (`REPLACE` under `Latin1_General_BIN2`), sizes through `CONVERT` of typed
@@ -803,8 +824,9 @@ other database options do, where SMO writes one.
 
 ### Run
 
-Restore (SSMS's OK) reads the server again, then asks in the document when a fact calls for it, Restore first and Cancel
-last, the default (focused, drawn as the default, and Escape's answer; Restore is disabled while the bar asks):
+Restore (SSMS's OK) reads the server again, then asks under its own button, over the form, when a fact calls for it: Restore first
+and Cancel last, the default (focused, drawn as the default, and the answer of Escape, a press elsewhere and another tab in front;
+Restore is disabled while it asks). What the check found instead (a refusal, a failure) shows under the form. It asks about
 REPLACE over an existing database (which is left restoring if the run stops or fails part way, and whose contents are
 lost outright when it is not the database the backups are of: another name, or the same name with another recovery
 family, from another server or an earlier database of that name), a tail-log backup that could be taken but is off, and
@@ -814,7 +836,7 @@ the option is disabled, and not sent, for any other. SSMS asks none of these. It
 with the same request Script takes, as a long run (closing the tab or the window, Disconnect of the server and Restart
 SQL Backend are refused until it ends: Stop it first) on the long gate, and the Run panel lists its steps with the running
 RESTORE's STATS percent (`action.progress`), an overall percent (the sets done and the running set's percent, each set
-alike) and the time. Answering the bar moves focus to the Run panel's title (Restore, Stop) or back to the verb (Cancel,
+alike) and the time. Answering moves focus to the Run panel's title (Restore, Stop) or back to the verb (Cancel,
 Keep restoring).
 
 For a new destination, a login can restore with `CREATE DATABASE` in master, `CREATE ANY DATABASE` on the server,
@@ -847,7 +869,7 @@ with every name, path and number a parameter (`RestoreSql`):
 After a failure or Stop the compensations and the cleanup run in order under a fresh 30 s budget, and are listed only
 when they run. Varia never drops a database that existed (owner decision 5). Stop cancels the running statement in SQL
 Server; over a database that existed it asks first ("Stopping leaves <database> restoring and unusable until a restore
-finishes", Stop first and Keep restoring last, the default). A refusal SQL Server makes while it plans a RESTORE (3101, 3154, 3159, 3201, 4305…)
+finishes", under the Stop button in the same way, Stop first and Keep restoring last, the default). A refusal SQL Server makes while it plans a RESTORE (3101, 3154, 3159, 3201, 4305…)
 has not written to the database, so the compensations still run. The reply lists the steps, and the database's state and
 access as the run left it (`restored`: `sys.databases` read last; the access comes from the backup), or `absent` when no
 database has the name, or nothing when it could not be read (the panel then says to check Object Explorer). A Stop that

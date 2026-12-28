@@ -7,6 +7,7 @@ import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore, SavedResultSource } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
+import type { StackPlacement } from '../grid/stack'
 import { beginCopy, latestCopy, type CopyGeneration } from '../grid/copy-generation'
 import { blockRange, columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isEmptyRange, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
 import { MessagesViewState } from './messages-view-state'
@@ -18,7 +19,7 @@ import type { DocumentService, TextDocument } from '../services/documents'
 import type { DistinctList, ResultClient, ResultHandle, ResultView } from './ResultClient'
 import type { ResultKey } from './worker-protocol'
 import { sortKindOf } from '../../../shared/results/sort-kind'
-import { completionSentence, formatCount, plural, truncationLimitFor, type CellCapLimits } from './status'
+import { completionSentence, formatCount, isRunError, plural, truncationLimitFor, type CellCapLimits } from './status'
 import { columnFilterKind, conditionFilter, conditionKind, sameFilterFamily, type ColumnCondition } from './column-filter'
 import { retainedPlanLimits, type RetainedPlansService, type SnapshotSource } from '../plans/RetainedPlansService'
 import { orderPlanEntries } from '../plans/sources'
@@ -44,6 +45,8 @@ export type RunStatus = 'running' | QueryStatus | 'lost' | 'closed'
  * views, grid state, jobs) is kept by this key, so it stays with the entry when the entries around it come and go.
  */
 export type EntryKey = string
+/** What failed over a result (`ResultsService.fail`): a comparison is told apart by its other side, the old one. */
+export type ResultWork = 'sort' | 'filter' | 'highlight' | 'findHighlights' | 'pivot' | 'combined' | `compare:${EntryKey}`
 /**
  * One result set of the run, named everywhere by its `key` (the grid's `data-result-entry`), never by its place in the
  * list. `ordinal` is an original result's number in its run (`descriptor.index + 1`); a result Varia made (a pivot, a
@@ -346,6 +349,8 @@ export interface TabResults {
   readonly messages: readonly MessageEntry[]; readonly messagesTruncated: boolean; readonly rowsRead: number
   /** How many of `messages`, first, are Varia's own notices (a new session) rather than SQL Server's. */
   readonly notices: number
+  /** How many of `messages`, last, are lines written outside the run (`addMessage`, a load's): none says how the run went. */
+  readonly notes: number
   readonly completedBatches: number; readonly totalBatches: number; readonly summary?: QueryResult; readonly error?: string
   readonly view: OutputViewName; readonly manualView: boolean; readonly jobs: readonly ResultJob[]; readonly announcement: string
   /** Whether the Messages strip under the results is open: it opens itself when an error, PRINT or RAISERROR output arrives,
@@ -404,9 +409,13 @@ export interface TabResults {
   /** Combined result entries currently rebuilding via `results.combine`. */
   readonly combining?: ReadonlySet<EntryKey>
 }
+/** Where a grid near its end was scrolled to before it got taller, which moved it up, and the active row then: it goes back
+ *  there when it is shorter again. */
+export interface PushedView { readonly from: number; readonly activeRow: number | undefined }
 /** One grid's view, outside React and never in a snapshot: it survives tab switches, Ctrl+R and unmounting. */
 export interface GridViewState {
   topRow: number; virtualTop: number; scrollLeft: number; widths?: Float64Array
+  pushed?: PushedView
   userSized?: Set<number>; sized: boolean;
   /** The widths the first rows asked for, without the user's own (NaN for a column sized before them): what a re-run's grid
    *  starts from (ResultsService.keepWidths). */
@@ -415,6 +424,8 @@ export interface GridViewState {
   rowsBefore?: number
   /** The width the values of the column that fills the grid (`fillColumn`) ask for, which it never goes under. */
   fillBase?: number; selection?: GridSelection
+  /** The owner cleared the selection (GridView.clearSelection): no first cell becomes current until a press or a key selects. */
+  cleared?: boolean
   /** Opt-in for this comparison's statistics. A replacement result starts without it. */
   profileStatistics?: boolean
   /** A follow-tail grid (a live log): whether its last frame showed the last row. A grid built over a state with false
@@ -427,7 +438,7 @@ export interface GridViewState {
   /** What the transposed view keeps apart from the table's: its scroll offsets, the width its drawn columns share and the
    *  columns sized apart from it (grid/uniform-layout.ts), whether the first rows have set that width, and the name column's
    *  width once the user has sized it. The selection is the one above, in the result's rows and columns, in both. */
-  transposed?: { topRow: number; virtualTop: number; scrollLeft: number; width: number; overrides: Map<number, number>; sized: boolean; nameWidth?: number }
+  transposed?: { topRow: number; virtualTop: number; scrollLeft: number; pushed?: PushedView; width: number; overrides: Map<number, number>; sized: boolean; nameWidth?: number }
   /** Per-result-entry pinned, hidden and reordered column layout (independent of `hidden-columns.ts` protocol suffixes). */
   columnLayout?: ColumnLayoutState
   /** Display-coordinate selection while `columnLayout` is non-default, kept in sync with descriptor-space `selection`. */
@@ -436,11 +447,13 @@ export interface GridViewState {
 /**
  * A tab's stack, all of it by entry key: `weights` are the shares a splitter drag left (used while every entry of the run
  * has one), `focused` the entry whose grid last had the focus, `collapsed` the entries shown as their caption alone (a
- * caption toggles it), `grids` each grid's own state.
+ * caption toggles it), `grids` each grid's own state. `narrow` are the entries whose grids said their columns fit, and `held`
+ * the heights comparisons keep while they show something else, for a stack drawn again in a pane as tall.
  */
 export interface TabViewState {
   stackScrollTop: number; weights?: ReadonlyMap<EntryKey, number>; focused?: EntryKey
   grids: Map<EntryKey, GridViewState>; collapsed: ReadonlySet<EntryKey>
+  narrow?: ReadonlySet<EntryKey>; held?: StackPlacement
   /** The grid last focused in this query, even when a toolbar or a caption now has focus. */
   profiled?: { readonly entry: EntryKey; readonly ordinal?: number }
   /** One completed scan per query. Replace the map on success so neither a discarded result nor the
@@ -1750,7 +1763,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     } catch (error) {
       const current = this.runs.get(tabId)
       if (!abort.signal.aborted && !this.disposed && current === run && current.status !== 'closed' && current.status !== 'lost') {
-        this.notify(tabId, `Could not rebuild Combined: ${error instanceof Error ? error.message : String(error)}`)
+        this.fail(tabId, combinedKey, 'combined', `Could not rebuild Combined: ${error instanceof Error ? error.message : String(error)}`, error)
       }
       return undefined
     } finally {
@@ -2765,7 +2778,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   private addFilter(tabId: string, run: Run, index: EntryKey, others: readonly GridFilter[], item: GridFilter | readonly GridFilter[], at = others.length, built?: () => void): boolean {
     const items = Array.isArray(item) ? item as readonly GridFilter[] : [item as GridFilter]
     if (others.length + items.length > wire.views.maxFilters) {
-      this.notify(tabId, `Could not filter the results: a grid takes at most ${wire.views.maxFilters} filters. Remove ${others.length + items.length - wire.views.maxFilters === 1 ? 'one' : 'some'} first.`)
+      this.fail(tabId, index, 'filter', `Could not filter the results: a grid takes at most ${wire.views.maxFilters} filters. Remove ${others.length + items.length - wire.views.maxFilters === 1 ? 'one' : 'some'} first.`)
       return false
     }
     this.applyView(tabId, run, index, run.sorts.get(index)?.keys ?? [], [...others.slice(0, at), ...items, ...others.slice(at)], 'filter', built)
@@ -2831,7 +2844,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       return true
     }
     if ('rows' in filter && filter.rows.length > wire.views.maxFilterValues) {
-      this.notify(tabId, `Could not filter the results: a filter holds at most ${formatCount(wire.views.maxFilterValues)} values.`)
+      this.fail(tabId, index, 'filter', `Could not filter the results: a filter holds at most ${formatCount(wire.views.maxFilterValues)} values.`)
       return false
     }
     // A list of the grid's own result, or a BigQuery value list of it (whose own small result holds the values).
@@ -3095,11 +3108,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     run.settled.set(key, { rows, strip: descriptor.incomplete || descriptor.truncated !== undefined })
   }
 
-  /** An error, PRINT or RAISERROR output opens the strip, unless the user opened or closed it in this run. SQL Server's other
+  /** An error (not the user's own cancel), PRINT or RAISERROR output opens the strip, unless the user opened or closed it in this run. SQL Server's other
    *  messages (warnings, SET STATISTICS output) show in it without opening it. */
   private openStripFor(run: Run, entries: readonly MessageEntry[]): void {
     if (run.strip || run.stripManual) return
-    if (entries.some(entry => entry.kind === 'error' || entry.kind === 'print')) run.strip = true
+    if (entries.some(entry => isRunError(entry) || entry.kind === 'print')) run.strip = true
   }
 
   private totalRows(run: Run): number {
@@ -3393,6 +3406,12 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.noticeTimers.set(tabId, this.timers.setTimeout(() => { this.noticeTimers.delete(tabId); this.clearJobNotice(tabId) }, g.jobNoticeMs))
     this.schedule(tabId)
   }
+  /** Work the user asked for over a result failed: an error notification, which keeps the whole reason until it is dismissed.
+   *  It replaces only the notification of the same `work` on that result. `error` is what failed, or its code. The toolbar's notice (`notify`) is for plain facts: it is short, stands beside how the run went, and leaves by itself. */
+  fail(tabId: string, entry: EntryKey, work: ResultWork, text: string, error?: unknown): void {
+    const code = typeof error === 'string' ? error : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
+    this.events.emit({ type: 'results.failed', tabId, entry, work, text, ...code ? { code } : {} })
+  }
   private clearJobNotice(tabId: string): void {
     const timer = this.noticeTimers.get(tabId)
     if (timer !== undefined) this.timers.clearTimeout(timer)
@@ -3439,7 +3458,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   /**
    * Sends a grid's sort to the backend (each key with the text mode now chosen), replacing the view it has once the new one
    * is built; a newer sort of the same grid cancels this one. No keys closes the view. A failure keeps the last view and
-   * says why in the toolbar.
+   * says why in a notification.
    */
   private applySort(tabId: string, run: Run, index: EntryKey, keys: readonly ViewSortKey[]): void {
     this.applyView(tabId, run, index, keys, run.sorts.get(index)?.filters ?? [], 'sort')
@@ -3504,7 +3523,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       // The set finished while this view was built (refreshSorts skipped it): build it from every row now.
       if (!view.complete && set.handle.getSnapshot().state === 'complete') this.applyView(tabId, run, index, sort, resolved, action)
     }, (error: unknown) => {
-      // A failure is said by the toolbar's notice below, not the operation's.
+      // A failure is said by the notification below, not the operation's notice.
       ticket?.end('dropped')
       if (run.sorting.get(index) !== controller || this.runs.get(tabId) !== run) return
       run.sorting.delete(index)
@@ -3512,7 +3531,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       // A declined cost prompt ran nothing: the grid keeps what it showed, and nothing needs saying.
       if (error instanceof RemoteDeclined) return
       const reason = error instanceof Error ? error.message : 'The rows could not be sorted.'
-      this.notify(tabId, (action === 'filter' ? 'Could not filter the results: ' : 'Could not sort the results: ') + reason)
+      this.fail(tabId, index, action, (action === 'filter' ? 'Could not filter the results: ' : 'Could not sort the results: ') + reason, error)
     })
   }
 
@@ -3974,7 +3993,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     return {
       ...this.shapeOf(run), ...validFocused ? { focused } : {}, ...run.bare ? { bare: true as const } : {}, ...run.preview ? { preview: true as const } : {},
       queryId: run.queryId, startedAt: run.startedAt, status: run.status, sets: run.sets, planSets: run.planSets,
-      messages: notes.length || notices.length ? run.log!.entries : messages, notices: run.notices.length,
+      messages: notes.length || notices.length ? run.log!.entries : messages, notices: run.notices.length, notes: notes.length,
       messagesTruncated: run.messagesTruncated, rowsRead: this.totalRows(run), completedBatches: run.completedBatches, totalBatches: run.totalBatches,
       ...run.summary ? { summary: run.summary } : {}, ...run.error ? { error: run.error } : {}, view: run.view, manualView: run.manualView, strip: run.strip, stripChosen: run.stripManual, settled: run.settled,
       ...run.endedAt !== undefined ? { endedAt: run.endedAt } : {}, ...run.closedFrom ? { closedFrom: run.closedFrom } : {}, jobs: run.jobs, announcement: run.announcement, announced: run.announced,

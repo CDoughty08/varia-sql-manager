@@ -16,9 +16,10 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import Switch from '../kit/Switch'
 import { dateText } from '../properties/fields'
+import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
-import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import { credentialSections, type CredentialDocumentService, type CredentialDocumentState } from './CredentialDocumentService'
 
 const fieldId = (documentId: string, key: string) => `credential-${documentId}-${key}`
@@ -116,13 +117,15 @@ function UsedBySection({ state, model, draft }: Pick<SectionProps, 'state' | 'mo
 export default function CredentialDocument({ documentId }: { documentId: string }) {
   const { credentialDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(credentialDocuments)
+  const live = useDocumentLive(credentialDocuments, documentId)
   const state = documents[documentId]
   useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="credential-document" />
   const { model, draft } = state
+  const saved = state.target.kind === 'credential'
   const editable = credentialDocuments.canEdit(state.id), problems = credentialDocuments.shownProblems(state.id)
-  const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'credential.reload', args, label: 'Reload' }, { command: 'credential.save', args, ...saveVerbLabel(!!model?.credential, state.changes), reason: credentialDocuments.saveBlocked(state.id), emphasis: 'primary' }]
+  const args = agentDocumentArgs(state.id, 'activeDocumentIsCredential')
+  const verbs: Verb[] = [{ command: 'credential.reload', args, label: 'Reload' }, { command: 'credential.save', args, ...saveVerbLabel(!!model?.credential || (!model && saved), state.changes), reason: credentialDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const phaseLabel = state.phase === 'loading' ? 'Reading the credential…' : state.phase === 'saving' ? 'Saving the credential…' : undefined
   const content = (section: string) => {
     if (!model || !draft) return state.phase === 'loading' ? <Skeleton rows={4} label="Reading the credential" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the credential could not be read.' : ''}</p>
@@ -130,24 +133,24 @@ export default function CredentialDocument({ documentId }: { documentId: string 
     return section === 'credential' ? <CredentialSection {...props} /> : <UsedBySection state={state} model={model} draft={draft} />
   }
   const problem = state.error?.field ? 'error' : worstProblem(...credentialDocuments.markedProblems(state.id).map(item => item.severity))
-  const visibleSections = credentialSections.filter(section => section.id !== 'usedBy' || !!model?.credential)
+  // One being read is shown with it at once, as it has it once read.
+  const visibleSections = credentialSections.filter(section => section.id !== 'usedBy' || !!model?.credential || (!model && saved))
   const activeTab = visibleSections.some(section => section.id === state.frame.section) ? state.frame.section : 'credential'
   const tabs: InspectorTab[] = visibleSections.map(section => ({
     id: section.id,
     title: section.title,
     layout: 'flow',
-    ...section.id === 'credential' ? { keepMounted: true, modified: state.changes > 0, problem } : { count: model?.usedBy?.length },
+    ...section.id === 'credential' ? { keepMounted: true, modified: state.changes > 0, problem } : { count: model?.usedBy?.length, countRoom: saved },
     content: content(section.id)
   }))
-  const saved = state.target.kind === 'credential', name = model?.credential?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Credential')
+  const name = model?.credential?.name ?? (saved ? state.target.name : undefined) ?? (draft?.name || 'New Credential')
   const recovery = state.phase === 'loadFailed' || state.unread || state.error?.code === 'NOT_FOUND' ? [{ label: 'Reload', run: () => credentialDocuments.reload(state.id) }] : []
   const failure = errorInDocument(state)
   const banner = <>
     {failure && <InlineError message={failure.message} code={failure.code} context={`Credential ${name} on ${state.server}`} actions={recovery} />}
-    {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
   const header = { title: name, subtitle: model?.credential || saved ? 'Credential Properties' : 'New Credential', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Security' }, { label: 'Credentials' }] }
-  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`credential-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'credential', credentialDocuments.live(state.id))} />} verbs={verbs} banner={banner}
+  return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`credential-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'credential', live)} />} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => credentialDocuments.setFrame(state.id, selectSection(state.frame, visibleSections, id))}
     attributes={{ 'data-credential': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void credentialDocuments.deliver(state.id, destination) }}

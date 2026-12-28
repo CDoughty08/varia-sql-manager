@@ -308,7 +308,8 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       }
     }
   }
-  // Each row's id says which list it is from.
+  // Each row's id says which list it is from. Commands stand above the objects, so one that only has the letters of an
+  // object's name spread through its title is left out: Enter on a table's name goes to the table.
   const searchPicker = (): Picker => {
     const ssisMode = isSsisWorkspace()
     const queries = ssisMode ? [] : queryItems().map(item => ({ ...item, id: 'query:' + item.id, group: searchGroups.queries }))
@@ -318,7 +319,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
         ? 'Search SSIS symbols, SQL, expressions, parameters, connections, scripts and commands (type > for commands, ? for help)'
         : 'Search open queries, commands and objects (type > for commands, ? for help)',
       noun: 'items', sort: 'grouped', matchOnDescription: true,
-      items: [...queries, ...commandItems().map(item => ({ ...item, id: 'command:' + item.id, group: searchGroups.commands }))],
+      items: [...queries, ...commandItems().map(item => ({ ...item, id: 'command:' + item.id, group: searchGroups.commands, skipScattered: true }))],
       // The previous query, as in Go to Query, so Enter switches back.
       activeId: queries[1]?.id,
       onDidAccept: item => {

@@ -6,7 +6,8 @@
  * Work is linear in the capped label length.
  */
 export type MatchRange = readonly [start: number, end: number]
-export interface FuzzyMatch { readonly score: number; readonly ranges: readonly MatchRange[] }
+/** `scattered`: every query word matched only as a subsequence, letters spread through the label. */
+export interface FuzzyMatch { readonly score: number; readonly ranges: readonly MatchRange[]; readonly scattered?: true }
 export interface PreparedQuery { readonly words: readonly string[] }
 
 export const fuzzyLimits = { query: 256, words: 8, label: 512, keywords: 16, keyword: 64, occurrences: 32 } as const
@@ -99,7 +100,7 @@ function subsequence(word: string, { original, text }: Subject): FuzzyMatch | un
     if (index > 0) gaps += position - positions[index - 1] - 1
     ranges.push([position, position + 1])
   })
-  return { score: Math.max(1, Math.min(59, score - Math.min(gaps, 20))), ranges }
+  return { score: Math.max(1, Math.min(59, score - Math.min(gaps, 20))), ranges, scattered: true }
 }
 
 function matchWord(word: string, target: Subject, titleStart = 0, wordStartOnly = false): FuzzyMatch | undefined {
@@ -129,20 +130,23 @@ export function scoreQuery(query: string | PreparedQuery, label: string, keyword
   const { words } = typeof query === 'string' ? prepareQuery(query) : query
   if (!words.length) return { score: 0, ranges: [] }
   const target = subject(label.slice(0, fuzzyLimits.label))
-  let score = 0, ranges: MatchRange[] = [], keywordTargets: Subject[] | undefined
+  let score = 0, scattered = true, ranges: MatchRange[] = [], keywordTargets: Subject[] | undefined
   for (const word of words) {
     const match = matchWord(word, target, titleStart)
-    let keywordScore = 0
+    let keywordScore = 0, keywordScattered = true
     // A strong keyword match ("use" for Change Database…) beats a weak one in the label.
     if (!match || match.score < bestWordScore * keywordWeight) {
       keywordTargets ??= keywords.slice(0, fuzzyLimits.keywords).map(keyword => subject(keyword.slice(0, fuzzyLimits.keyword)))
-      for (const keyword of keywordTargets) keywordScore = Math.max(keywordScore, (matchWord(word, keyword, 0, true)?.score ?? 0) * keywordWeight)
+      for (const keyword of keywordTargets) {
+        const found = matchWord(word, keyword, 0, true)
+        if (found && found.score * keywordWeight > keywordScore) { keywordScore = found.score * keywordWeight; keywordScattered = !!found.scattered }
+      }
     }
-    if (match && match.score >= keywordScore) { score += match.score; ranges = ranges.concat(match.ranges) }
-    else if (keywordScore) score += keywordScore
+    if (match && match.score >= keywordScore) { score += match.score; ranges = ranges.concat(match.ranges); scattered &&= !!match.scattered }
+    else if (keywordScore) { score += keywordScore; scattered &&= keywordScattered }
     else return undefined
   }
-  return { score, ranges: mergeRanges(ranges, target.original.length) }
+  return { score, ranges: mergeRanges(ranges, target.original.length), ...scattered ? { scattered } : {} }
 }
 
 export interface RankedItem { readonly score: number; readonly label: string; readonly disabled?: boolean; readonly recentRank?: number }

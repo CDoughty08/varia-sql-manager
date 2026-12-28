@@ -9,8 +9,9 @@ import { connectionPresets } from '../../shared/theme/connection-colors'
 import EnvironmentTag from './EnvironmentTag'
 import Icon from './Icon'
 import { resolveMultiTargets } from './MultiTargetPopover'
-import { queryStatusModel, type MultiQueryStatusTarget } from './results/query-status'
+import { queryStatusModel, type MultiQueryStatusTarget, type QueryStatusModel } from './results/query-status'
 import type { TabResults } from './results/ResultsService'
+import { useRunLook } from './results/use-running-look'
 import type { LiveConnection } from './services/connections'
 import { liveBigQuerySession, liveQuerySession, type QueryState } from './services/queries'
 import { datasetOverride } from './BigQuerySessionChip'
@@ -18,7 +19,6 @@ import BigQuerySpendChip from './bigquery/BigQuerySpendChip'
 import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import { queryConnectionPresentation } from './query-connection'
 import { connectionEdge } from './status-bar-appearance'
-import { useUnsentRunWaiting } from './query-prompts'
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
 const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
@@ -100,10 +100,15 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   const presentation = queryConnectionPresentation(tab, connection, rememberedTargets.find(target => target.id === tab.targetId))
   const values = useServiceSnapshot(settings).values
   const query = useServiceSnapshot(queries)[tab.id]
-  const run = useServiceSnapshot(results)[tab.id]
-  const waiting = useUnsentRunWaiting(tab.id)
-  const running = !!query?.running && !waiting
-  const now = useTicker(running && variant === 'bar')
+  // One that was sent and is not seen running yet leaves what the bar said before it, also where that was what it waited for.
+  const { running, shown, waiting } = useRunLook(tab.id), starting = !!query?.running && !running && !(shown && query.running.gated)
+  const current = useServiceSnapshot(results)[tab.id], run = starting ? undefined : current
+  const canceling = !!query?.running?.canceling
+  // A run that only just started leaves what the bar said before it, so a quick one changes the text once, to its outcome.
+  const said = useRef<{ readonly tabId: string; readonly model: QueryStatusModel }>(undefined)
+  const saying = useRef<QueryStatusModel>(undefined)
+  useLayoutEffect(() => { if (!starting) said.current = saying.current && { tabId: tab.id, model: saying.current } })
+  const now = useTicker(running && variant === 'bar', 1000, run?.startedAt)
 
   const isMulti = !!tab.multiMode
   const multiResolved = isMulti ? resolveMultiTargets(tab, allConnections, rememberedTargets) : []
@@ -122,7 +127,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   if (bar && (!tab.id || isCustomKind(kind))) return <div className="query-status-bar" data-location={location} />
   if (kind !== 'sql') return <div className={className} role="status" aria-label="Query status" data-tone="value" data-location={location}><span>{kindInfo[kind].label}</span></div>
 
-  let model
+  let model: QueryStatusModel
   if (isMulti) {
     const statusTargets: MultiQueryStatusTarget[] = multiResolved.map(item => {
       const liveState = (item.target.targetId
@@ -144,10 +149,11 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
     model = queryStatusModel({
       multiMode: tab.multiMode,
       multiTargets: statusTargets,
-      multiStatus: deriveMultiStatus(running, run, query),
+      multiStatus: deriveMultiStatus(running || starting, run, query),
       database: tab.database,
       run,
       running,
+      canceling,
       waiting,
       now,
       settings: values,
@@ -159,8 +165,10 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
     // A BigQuery session's own default project or dataset is what applies, so the Dataset segment says that (Session defaults).
     const billing = connection?.options?.provider === 'bigquery' ? connection.options.project : undefined
     const override = connection?.providerId === 'bigquery' && !presentation.disconnected && !runsFresh(tab, values['queryExecution.bigQuery.queryMode']) ? datasetOverride(liveBigQuerySession(query, connection), billing, tab.database) : undefined
-    model = queryStatusModel({ connection: statusConnection, database: override?.text ?? tab.database, session, run, running, waiting, now, settings: values, variant })
+    model = queryStatusModel({ connection: statusConnection, database: override?.text ?? tab.database, session, run, running, canceling, waiting, now, settings: values, variant })
   }
+  if (starting && said.current?.tabId === tab.id) model = said.current.model
+  saying.current = model
 
   const quietReady = !bar && compact && model.tone === 'ready'
   const visibleSegments = !quietReady && isMulti

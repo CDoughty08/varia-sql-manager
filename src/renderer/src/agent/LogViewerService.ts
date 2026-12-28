@@ -221,6 +221,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
   private readonly truncatedSkipped = new Map<string, number>()
   private readonly emptySkipped = new Map<string, number>()
   private readonly removedReads = new Map<string, number>()
+  /** The view's args since the checked jobs or the window last changed, by document: a sample of older ones does not say those jobs have no runs. */
+  private readonly sourceSeqs = new Map<string, number>()
   private readonly runReads = new Map<string, number>()
   private readonly errorHandles = new Map<string, { readonly handle: LiveHandle; args: string; sqlKey: string; hadDays: boolean }>()
   private readonly entryGrids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number }>()
@@ -309,7 +311,12 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         if (!this.get(existing.id)?.serverErrorLogs) void this.readServerErrorLogs(existing.id)
         return existing.id
       }
-      this.setFilters(existing.id, { checked, run: undefined }, { pendingJob: where.jobName, note: undefined, ...where.errorLog !== undefined ? { logs: [where.errorLog], entry: undefined, serverLogs: [], serverEntry: undefined } : {} })
+      // What is asked for replaces every other source: job history shows no error log beside it. A server without SQL Server Agent has no
+      // job history, so there the SQL Server error logs stay.
+      this.setFilters(existing.id, { checked, run: undefined }, {
+        pendingJob: where.jobName, note: undefined, logs: where.errorLog !== undefined ? [where.errorLog] : [], entry: undefined,
+        ...hasAgent || where.errorLog !== undefined ? { serverLogs: [], serverEntry: undefined } : {}
+      })
       return existing.id
     }
     const label = connection.displayName || connection.server
@@ -452,6 +459,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.watches.delete(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
+    this.sourceSeqs.delete(id)
     this.services.get(id)?.dispose()
     this.services.delete(id)
   }
@@ -524,28 +532,41 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     return { ...code ? { code } : {}, message: denied ? logViewerText.denied : snapshot.ended?.message ?? snapshot.error?.message ?? logViewerText.failed, denied }
   }
 
+  /** Whether no sample has answered for the checked jobs and window yet, so a list without runs says nothing about them. */
+  runsAwaited(id: string): boolean {
+    const handle = this.handles.get(id)
+    return !!handle && (this.get(id)?.pendingJob !== undefined || !handle.table(agentHistoryProbe, 0) || (handle.sampledSeq?.(agentHistoryProbe) ?? Infinity) < (this.sourceSeqs.get(id) ?? 0))
+  }
+
   // --- Sources and filters -------------------------------------------------------------------------------------------------
 
   /** A job's checkbox; `undefined` the All jobs box. */
   toggleJob(id: string, job: string | undefined): void {
     const state = this.get(id)
     if (!state) return
-    if (job === undefined) { this.setFilters(id, { checked: state.checked === undefined ? [] : undefined, run: undefined }, { note: undefined }); return }
+    // What the user checks takes the place of a job still waiting for its id.
+    if (job === undefined) { this.setFilters(id, { checked: state.checked === undefined ? [] : undefined, run: undefined }, { note: undefined, pendingJob: undefined }); return }
     const key = job.toLowerCase()
     const all = state.jobs.map(item => item.id)
-    const current = state.checked ?? all
+    const waiting = this.pendingJobId(id)
+    const current = [...state.checked ?? all, ...waiting === undefined ? [] : [waiting]]
     const next = current.includes(key) ? current.filter(item => item !== key) : [...current, key]
     // Every job checked again reads as All jobs, which has no cap.
-    if (next.length === all.length && all.every(item => next.includes(item))) { this.setFilters(id, { checked: undefined, run: undefined }, { note: undefined }); return }
+    if (next.length === all.length && all.every(item => next.includes(item))) { this.setFilters(id, { checked: undefined, run: undefined }, { note: undefined, pendingJob: undefined }); return }
     if (next.length > agentLimits.historyJobs) { this.patch(id, { note: logViewerText.tooMany }); return }
-    this.setFilters(id, { checked: next, run: undefined }, { note: undefined })
+    this.setFilters(id, { checked: next, run: undefined }, { note: undefined, pendingJob: undefined })
+  }
+  /** The listed job a job node named, while the next sample has still to check it. */
+  pendingJobId(id: string): string | undefined {
+    const state = this.get(id), named = state?.pendingJob === undefined ? [] : state.jobs.filter(job => job.name === state.pendingJob)
+    return named.length === 1 ? named[0].id : undefined
   }
   /** Whether a job's box is checked, and the All jobs box's tristate. */
-  isChecked(id: string, job: string): boolean { const state = this.get(id); return !!state && (state.checked === undefined || state.checked.includes(job.toLowerCase())) }
+  isChecked(id: string, job: string): boolean { const state = this.get(id); return !!state && (state.checked === undefined || state.checked.includes(job.toLowerCase()) || this.pendingJobId(id) === job.toLowerCase()) }
   allChecked(id: string): boolean | 'mixed' {
     const state = this.get(id)
     if (!state || state.checked === undefined) return true
-    return state.checked.length === 0 ? false : 'mixed'
+    return state.checked.length === 0 && state.pendingJob === undefined ? false : 'mixed'
   }
   /** The jobs Delete History would act on: the checked ones (every listed job with All jobs checked). */
   checkedJobs(id: string): readonly HistoryJob[] {
@@ -574,6 +595,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
         stepGridState.topRow = 0
         stepGridState.virtualTop = 0
         stepGridState.scrollLeft = 0
+        delete stepGridState.pushed
         delete stepGridState.selection
         delete stepGridState.keys
         delete stepGridState.keysIn
@@ -607,6 +629,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     // SQL-reading changes (checked jobs, date window) carry refresh in the same update while live so load-guard slowdowns do not stall them;
     // in-memory changes (run selection, outcome, text, step) recompute immediately without SQL or refresh.
     handle.setArgs(nextArgs, sqlChanged && this.live(id) ? { refresh: true } : undefined)
+    const seq = sqlChanged ? handle.argsState?.(agentHistoryProbe).seq : undefined
+    if (seq !== undefined) this.sourceSeqs.set(id, seq)
     if (this.live(id)) {
       const status = handle.getSnapshot().status
       if (status === 'ended' || status === 'dormant') handle.refresh()
@@ -920,7 +944,9 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!state) return 'Open the Log File Viewer first.'
     if (state.confirm?.running) return 'Delete History is running.'
     const checked = this.checkedJobs(id)
+    const unread = state.pendingJob !== undefined || checked.length === 0 && state.checked?.length !== 0 && !this.handles.get(id)?.table(agentHistoryProbe, 2)
     return deleteHistoryUnavailable({
+      unread,
       role: this.role(id), purge: state.profile.status === 'ready' ? state.profile.profile.purgeHistory : undefined, checked: checked.length, live: this.live(id)
     })
   }
@@ -1217,8 +1243,8 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     if (!state) return
     if (source === 'jobs') {
       if (!state.hasAgent) return
-      const anyJobs = state.checked === undefined || state.checked.length > 0
-      this.setFilters(id, { checked: anyJobs ? [] : undefined, run: undefined }, { note: undefined })
+      const anyJobs = this.allChecked(id) !== false
+      this.setFilters(id, { checked: anyJobs ? [] : undefined, run: undefined }, { note: undefined, pendingJob: undefined })
       return
     }
     if (source === 'agent') {
@@ -1412,6 +1438,7 @@ export class LogViewerService extends SnapshotStore<LogViewerSnapshot> implement
     this.truncatedSkipped.delete(id)
     this.emptySkipped.delete(id)
     this.removedReads.delete(id)
+    this.sourceSeqs.delete(id)
     this.runReads.delete(id)
     this.gridStates.delete(`${id}:0`)
     this.gridStates.delete(`${id}:1`)

@@ -297,7 +297,9 @@ function cachedServerWithSsis(base: RowStatus | undefined, runningSsis: number):
     if (cached && cached.count === count) return cached.status
     const ssisChips = serverChips(undefined, undefined, count)
     if (!ssisChips.length) return base
-    const chips = [...base.chips, ...ssisChips]
+    // Healthy availability groups stay last, as serverChips puts them.
+    const healthy = base.chips.findIndex(chip => chip.id === 'availability' && chip.tone === 'success'), at = healthy < 0 ? base.chips.length : healthy
+    const chips = [...base.chips.slice(0, at), ...ssisChips, ...base.chips.slice(at)]
     const status: RowStatus = { chips, live: true, words: chips.map(chip => chip.words).join(', ') }
     mergedServerWithBase.set(base, { count, status })
     return status

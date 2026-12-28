@@ -17,6 +17,13 @@ const value = (selector: string, property: string) => base.filter(rule => rule.s
 const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
 
 describe('shared control styles', () => {
+  it('keeps the label of an accent-filled button readable under the pointer', () => {
+    // The shared button hover sets its own fill and text, so a rule that changes only the fill, or that loses to it, mixes the two.
+    const generic = 'button:hover:not(:disabled)', filled = allRules.filter(({ selector, declarations }) => selector !== generic && declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value === 'var(--varia-button-hoverBackground)'))
+    expect(filled.length).toBeGreaterThan(4)
+    expect(filled.filter(({ declarations }) => declarations.filter(({ property }) => property === 'color').at(-1)?.value !== 'var(--varia-button-foreground)').map(({ selector }) => selector)).toEqual([])
+    expect(filled.flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => compare(specificity(selector), specificity(generic)) < 0)).toEqual([])
+  })
   it('keeps the panels beside the grids still: their bars take the same room whatever they say, and a title gives way before its facts', () => {
     expect([value('.cell-preview-facts', 'height'), value('.cell-preview-facts', 'flex'), value('.cell-preview-facts', 'container')]).toEqual(['20px', '1 1 260px', 'cell-preview-facts / inline-size'])
     expect(value('.cell-preview-lang', 'width')).toBe('112px')
@@ -31,6 +38,24 @@ describe('shared control styles', () => {
       ['@container profile-head (max-width: 300px)', '.cell-preview-panel .profile-title', 'display: none']
     ])
     expect([value('.multi-target-head', 'grid-template-columns'), value('.multi-target-tags', 'grid-column')]).toEqual(['auto minmax(0, 1fr) auto', '1 / -1'])
+  })
+  it('keeps an extended property\'s bin level with its name and value, whose cell has room for a line under it', () => {
+    const cells = base.filter(({ selector }) => selector.startsWith('.properties-extended') && / td(?![\w-])/.test(selector)).flatMap(({ selector, declarations }) => declarations.filter(item => item.property === 'vertical-align').map(item => [selector, item.value]))
+    expect(cells).toEqual([['.properties-extended .object-dialog-grid td', 'top']])
+    // As tall as the fields beside it, the bin and Restore alike.
+    const button = base.find(rule => rule.selector === '.properties-extended .object-dialog-grid td > button')?.declarations
+    expect(button?.find(item => item.property === 'height')?.value).toBe('var(--varia-control)')
+  })
+  it('sets the servers of the Disconnect question apart, and keeps what belongs to one together', () => {
+    const value = (selector: string, property: string) => base.find(rule => rule.selector === selector)?.declarations.find(item => item.property === property)?.value
+    expect([value('.disconnect-servers > li + li', 'margin-top'), value('.disconnect-servers p', 'margin')]).toEqual(['var(--varia-space-3)', 'var(--varia-space-1) 0 0'])
+  })
+  it('keeps the red border of a field with an error under the pointer', () => {
+    // Any field's hover outranks one class and [aria-invalid], so it leaves fields with an error alone.
+    const hovers = base.filter(({ selector, declarations }) => /^(?:select|input|textarea\.property-input|\.new-database-cell):hover/.test(selector) && declarations.some(item => item.property === 'border-color'))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => selector.includes(':hover'))
+    expect(hovers).toHaveLength(4)
+    for (const selector of hovers) expect(selector).toContain('[aria-invalid="true"]')
   })
   it('shows Find\'s match count at Cell Preview\'s default width, by the class names Monaco has', () => {
     expect(value('.cell-preview-editor .monaco-editor .find-widget.reduced-find-widget:not(.narrow-find-widget) .matchesCount', 'display')).toBe('flex')
@@ -151,6 +176,29 @@ describe('shared control styles', () => {
     expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])
     expect(compare(specificity(search), specificity(hover))).toBeGreaterThan(0)
     expect(value('.ui-field[aria-invalid="true"]:focus-visible, .search-field:has(input[aria-invalid="true"]:focus-visible)', 'box-shadow')).toContain(red)
+  })
+  it('lets the actions of a BigQuery job card take another row before they leave the card', () => {
+    for (const row of ['.bq-job-card-actions', '.bq-job-dest-actions']) expect([value(row, 'flex-wrap'), value(row, 'flex-shrink'), value(row, 'flex'), value(row, 'min-width')], row).toEqual(['wrap', undefined, undefined, '0'])
+  })
+  it('keeps the header of BigQuery Properties at one height, and its path and name in place, when a failed refresh adds its chip', () => {
+    const own = (selector: string, property: string, narrow = false) => allRules.filter(rule => rule.selector === selector && rule.at.length > 0 === narrow).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    const chip = '.bq-props-failed > .state-chip-trigger.document-kept-chip'
+    // The kind, the pills and the chip share one line that is as tall without the chip.
+    expect([own('.bq-props-state', 'display'), own('.bq-props-state', 'flex-wrap'), own('.bq-props-state', 'min-height')]).toEqual(['flex', undefined, own(chip, 'height')])
+    expect(compare(specificity(chip), specificity('.state-chip-trigger.document-kept-chip'))).toBeGreaterThan(0)
+    expect(['grid-auto-flow', 'grid-template-columns', 'grid-auto-columns'].map(name => own('.bq-props-pills', name))).toEqual(['column', 'minmax(30px, max-content)', 'minmax(48px, max-content)'])
+    // The chip adds nothing to the width the heading shares out, not even its gap, or the path would make room for it. The kind gives way
+    // before the pills and those before the chip, and the least they all need is asked of the name, not of the chip's own box.
+    expect([own('.bq-props-failed', 'contain'), own('.bq-props-failed', 'min-width'), own('.bq-props-failed', 'margin-inline-start')]).toEqual(['inline-size', '0', `calc(-1 * ${own('.bq-props-state', 'gap')})`])
+    expect([own(chip, 'margin-inline-start'), own(chip, 'min-width')]).toEqual([own('.bq-props-state', 'gap'), '0'])
+    const shrink = (selector: string) => Number(own(selector, 'flex')!.split(' ')[1])
+    const order = ['.document-subtitle', '.bq-props-pills', '.bq-props-failed'].map(shrink)
+    expect(order).toEqual([...order].sort((a, b) => b - a))
+    expect(new Set(order).size).toBe(3)
+    expect(own('.bq-props-failed', 'flex')).toBe('0 1 var(--bq-props-failed-room)')
+    expect(own('.bq-props-state:has(> .bq-props-failed)', 'min-width')).toBe('calc(var(--bq-props-pills-least) + var(--bq-props-failed-room))')
+    // Where the heading wraps, that line is always its own, and the verbs go under the title or not whatever is in it.
+    expect([own('.bq-props-state', 'flex', true), own('.document-heading:has(> .bq-props-state)', 'flex', true)]).toEqual(['1 0 100%', '1 1 0'])
   })
   it('writes a run\'s steps in the size of the text around them, in every surface that lists them', () => {
     expect(value('.step-list', 'font-size')).toBe('var(--varia-size-sm)')
@@ -613,9 +661,21 @@ describe('shared control styles', () => {
   it('turns a disclosure\'s chevron down while it is open, in place of the browser\'s triangle', () => {
     expect(value('.ui-summary', 'list-style')).toBe('none')
     expect(value('details[open] > .ui-summary > .ui-summary-twisty', 'transform')).toBe('rotate(90deg)')
-    // The text beside the chevron lays itself out: a folder's count at the far end, a long plan name cut with an ellipsis.
+    // The text beside the chevron lays itself out: a folder's count at the far end.
     expect([value('.connect-folder-summary > .ui-summary-text', 'display'), value('.connect-folder-summary > .ui-summary-text', 'justify-content')]).toEqual(['flex', 'space-between'])
-    expect(allRules.find(({ selector }) => selector === '.comparison-provenance .ui-summary-text')?.declarations).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
+  })
+
+  it('gives a plan comparison\'s inputs more of their row than the counts, and a narrow outline\'s operator count a line of its own', () => {
+    const own = (selector: string, property: string) => allRules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
+    const grown = (selector: string) => { const [grow, , basis] = own(selector, 'flex')!.split(' '); return [Number(grow), parseFloat(basis)] }
+    const [inputGrow, input] = grown('.comparison-input'), [pairGrow, pair] = grown('.comparison-pair')
+    // Beside Object Explorer in a 1440 px window the row has 1160 px: a line then has room for "Right · Actual · Mode unavailable · completed · Partial execution".
+    const free = 1160 - 2 * input - pair
+    expect(free).toBeGreaterThanOrEqual(0)
+    expect(input + free * inputGrow / (2 * inputGrow + pairGrow)).toBeGreaterThanOrEqual(345)
+    expect(own('.comparison-input > span:last-child', 'text-overflow')).toBe('ellipsis')
+    expect([own('.plan-outline-meta', 'container-type'), own('.plan-outline-meta', 'flex-wrap')]).toEqual(['inline-size', 'wrap'])
+    expect(allRules.find(({ selector, at }) => selector === '.plan-outline-meta .plan-outline-summary' && at.length)?.declarations).toContainEqual({ property: 'flex-basis', value: '100%' })
   })
 
   it('tells a chosen color from the focused one: a check mark or a neutral ring, never the accent', () => {
@@ -876,6 +936,50 @@ describe('forced colors', () => {
     expect(own.filter(name => !forced.some(({ selector, declarations }) => selector.includes(`.${name}:focus-visible`) && declarations.some(({ property, value }) => /^outline(?:-color)?$/.test(property) && system.test(value))))).toEqual([])
   })
 
+  it('writes all of a selected Query History entry in the selection\'s text color', () => {
+    // Its connection, time and counts have theme colors of their own, which only the rule for what lies inside a selected item replaces.
+    const inside = forced.filter(({ selector, declarations }) => selector.includes(' :not(.connection-swatch') && declarations.some(({ property, value: set }) => property === 'color' && set.startsWith('HighlightText')))
+    expect(inside.map(({ selector }) => selector.includes('.qh-item.is-selected'))).toEqual([true])
+    const card = computed(['.qh-item', '.is-selected'], true)
+    expect([card.get('background-color'), card.get('color'), card.get('forced-color-adjust')]).toEqual(['Highlight', 'HighlightText', 'none'])
+  })
+
+  it('shows every splitter between panes: a line at rest and the selection\'s color under the pointer or with focus', () => {
+    const splitters = ['.output-sash', '.rs-splitter', '.table-designer-splitter', '.messages-job-dock-splitter', '.document-script-splitter', '.object-search-splitter', '.object-search-details-sash']
+    for (const splitter of splitters) for (const state of [':hover', ':focus-visible', ':active']) {
+      // The `background` shorthand clears the line, too.
+      const style = computed([splitter, ':not([data-inert])', state], true)
+      expect([style.get('background-color'), style.get('forced-color-adjust')], splitter + state).toEqual(['Highlight', 'none'])
+    }
+    const line = 'linear-gradient(CanvasText, CanvasText)'
+    expect(['.rs-splitter', '.table-designer-splitter'].map(splitter => computed([splitter], true).get('--splitter-line'))).toEqual(Array(2).fill(`${line} center / 100% 1px no-repeat`))
+    expect(computed(['.output-sash'], true).get('background-image')).toBe(line)
+    // The others lie on their pane's own border.
+    for (const [direction, size, position] of [['.dv-horizontal', '1px 100%', '2px 0'], ['.dv-vertical', '100% 1px', '0 2px']]) {
+      const sash = (...state: string[]) => computed(['.dv-sash', ...state], true, [['.varia-dock'], ['.dv-split-view-container', direction], ['.dv-sash-container']])
+      const style = sash()
+      // On the first pixel of the pane after it, whose own lines it then meets.
+      expect([style.get('background-image'), style.get('background-size'), style.get('background-position')], direction).toEqual([line, size, position])
+      expect([style.get('--dv-active-sash-color'), style.get('forced-color-adjust'), sash(':hover').get('background-image')], direction).toEqual(['Highlight', 'none', 'none'])
+    }
+  })
+
+  it('writes the query hints in system colors, although the editor opts out of forced colors', () => {
+    const inline = computed(['.query-hint-inline'], true, [['.monaco-editor']])
+    // Each label also has a rule of its own with its colors, made while the app runs.
+    expect([inline.get('color'), inline.get('--hint-fill')]).toEqual(['GrayText !important', 'Canvas !important'])
+    const button = (...state: string[]) => { const style = computed(['button', '.query-hint-action', ...state], true, [['.query-hint-row']]); return [style.get('color'), style.get('background-color')] }
+    expect(button()).toEqual(['ButtonText', 'ButtonFace'])
+    expect(button(':hover', ':not(:disabled)')).toEqual(['HighlightText', 'Highlight'])
+    // The marks of a traced column, whose fill would keep the theme's color.
+    const mark = (...names: string[]) => { const style = computed(names, true, [['.monaco-editor']]); return [style.get('background-color'), style.get('box-shadow')] }
+    const frame = 'inset 0 0 0 1px Highlight'
+    expect(mark('.query-hint-trace-background')).toEqual(['transparent', frame])
+    expect(mark('.query-hint-trace-background', '.query-hint-trace-origin')).toEqual(['transparent', frame])
+    expect(mark('.query-hint-trace-outline')).toEqual([undefined, frame])
+    expect(mark('.query-hint-trace-underline')).toEqual([undefined, 'inset 0 -2px Highlight'])
+  })
+
   it('marks only the open one of the document and panel tabs', () => {
     const top = (selector: string) => forced.find(rule => rule.selector === selector)?.declarations.find(({ property }) => property === 'border-top-color')?.value
     expect([top('.editor-groups:not([data-tab-style]) .query-tab'), top('.editor-groups:not([data-tab-style]) .query-tab.active')]).toEqual(['Canvas', 'Highlight'])
@@ -889,7 +993,9 @@ describe('forced colors', () => {
   it('shows the values of the object dialogs\' and documents\' grids: paths scrolled to their end, statuses and choices whole', () => {
     // An input scrolled to its end paints nothing with an ellipsis, which every input has.
     expect(value('input', 'text-overflow')).toBe('ellipsis')
-    expect(value('.attach-database-path > .attach-database-cell', 'text-overflow')).toBe('clip')
+    expect(value('input.end-input', 'text-overflow')).toBe('clip')
+    // A default name (a placeholder) has nothing to scroll, so its field cuts it at the start.
+    expect([value('.end-input:placeholder-shown:not(:focus)', 'direction'), value('.end-input:placeholder-shown:not(:focus)', 'text-overflow')]).toEqual(['rtl', 'ellipsis'])
     // One rule sizes Status for its longest word, in Attach Databases and Delete Object; Detach's holds Take Offline's chip.
     const status = base.filter(rule => rule.selector.includes('.attach-col-status') && rule.selector.includes('.object-dialog-delete-object')).flatMap(rule => rule.declarations)
     expect(status.map(({ property, value }) => `${property} ${value}`)).toEqual(['width calc(11ch + var(--varia-space-6) * 1.5)'])

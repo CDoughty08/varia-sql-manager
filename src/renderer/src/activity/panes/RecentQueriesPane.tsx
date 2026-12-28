@@ -1,9 +1,9 @@
 // Recent Expensive Queries (docs/activity-monitor.md, Panes): the query statistics probe's one table in a live grid
-// (LiveGridPane, no React per row), with rank chips, the pane's own states and a status line. The probe reads the plan
+// (LiveGridPane, no React per row), with rank chips, a switch for Varia's own queries, the pane's own states and a status line. The probe reads the plan
 // cache only while this pane shows (ActivityMonitorService pauses it otherwise), at its own interval. A rank chip is the
 // table's sort key, sent as the probe's sort, which the header shows too: the backend re-sorts the last sample in memory at
 // once (no SQL) and sorts every later one the same way.
-import { rankChips, tableSpecs, type RankChip } from '../../../../shared/activity/catalog'
+import { queryToggles, rankChips, tableSpecs, type RankChip } from '../../../../shared/activity/catalog'
 import type { LiveSort } from '../../../../shared/live/schema'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import { Chip, ChipGroup } from '../../kit/Chip'
@@ -12,6 +12,7 @@ import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount } from '../../results/status'
 import type { MonitorState } from '../ActivityMonitorService'
 import PaneState, { PaneStatus, PaneTools, paneProblem, paneTable, paneWaiting, paneWaitingStatus, type PaneProblem } from './PaneState'
+import { usePendingFilter } from './ResourcePanes'
 import type { TableFacts } from './SessionTablePanes'
 
 const probe = 'activity.queries'
@@ -53,20 +54,26 @@ const rankLimitLabel: Readonly<Record<RankChip, string>> = {
   executions: 'with the most executions'
 }
 
-/** The status line: the query groups listed, that only the costliest are kept, or why there is nothing to count. */
-export function recentQueriesStatus({ rows, truncated, live, waiting, refused }: TableFacts, rank: RankChip | 'ranked' | null = 'cpu'): string {
+/** Varia's own queries: whether the switch shows them, and whether the rows on screen still predate it. */
+export interface OwnQueries { readonly shown: boolean; readonly pending: boolean }
+
+/** The status line: the query groups listed, that only the costliest are kept and that Varia's own are left out, or why there is nothing to count. */
+export function recentQueriesStatus({ rows, truncated, live, waiting, refused }: TableFacts, rank: RankChip | 'ranked' | null, own: OwnQueries): string {
   if (rows === undefined) return refused ? 'Query statistics cannot be read on this server.' : paneWaitingStatus[waiting]
-  if (rows === 0) return live ? 'No statement finished since the previous sample.' : 'No statements in the last sample.'
+  const note = own.pending ? `Varia's own ${own.shown ? 'shown' : 'hidden'} · updating…` : own.shown ? undefined : 'Varia\'s own hidden'
+  if (rows === 0) return (live ? 'No statement finished since the previous sample' : 'No statements in the last sample') + (note ? ` · ${note}` : '.')
   const parts = [`${formatCount(rows)} ${rows === 1 ? 'query' : 'queries'} by query hash`]
   if (truncated) parts.push(truncated === 'rowLimit'
     ? rank === null || rank === 'ranked' ? `the top ${formatCount(spec.rowCap)} in the current order` : `the ${formatCount(spec.rowCap)} ${rankLimitLabel[rank]}`
     : 'cut to stay inside the memory budget')
+  if (note) parts.push(note)
   return parts.join(' · ')
 }
 
 /** The empty note goes over the grid only while the table is current and empty: never under a failure or a pause. */
-export function recentQueriesEmpty(facts: TableFacts, problem: PaneProblem | undefined): string | undefined {
-  return facts.rows === 0 && facts.live && !problem ? 'No statement finished since the previous sample. Statements appear here as they complete, most expensive first.' : undefined
+export function recentQueriesEmpty(facts: TableFacts, problem: PaneProblem | undefined, own: OwnQueries): string | undefined {
+  if (facts.rows !== 0 || !facts.live || problem || own.pending) return undefined
+  return `No statement finished since the previous sample${own.shown ? '' : ', other than any of Varia\'s own'}. Statements appear here as they complete, most expensive first.`
 }
 
 export default function RecentQueriesPane({ state, handle, snapshot }: {
@@ -83,19 +90,25 @@ export default function RecentQueriesPane({ state, handle, snapshot }: {
     rows: current?.descriptor.rowsAvailable, truncated: current?.descriptor.truncated, waiting: paneWaiting(snapshot, probe), refused: problem?.kind === 'refused',
     live: snapshot.status === 'live' && snapshot.probes[probe]?.state === 'fresh'
   }
+  const showVaria = state.queries.showVaria
+  const own: OwnQueries = { shown: showVaria, pending: usePendingFilter(String(showVaria), current?.descriptor.resultId, handle.argsState?.(probe)) }
   const rank = (chip: RankChip) => {
     if (pressed === chip) return
     handle.setProbe(probe, { sort: rankSort(chip) })
   }
   return <div className="activity-pane-content" data-activity-grid="recentQueries">
-    <PaneTools label="Recent Expensive Queries ranking">
+    <PaneTools label="Recent Expensive Queries ranking and filter" chosen='[aria-label="Rank by"] [aria-pressed="true"]'>
       <ChipGroup label="Rank by" dense>
         {ranks.map(chip => <Chip key={chip} label={rankChips[chip].title} title={`Rank by ${caption(rankChips[chip].column)}, highest first`} pressed={pressed === chip} onToggle={() => rank(chip)} />)}
       </ChipGroup>
+      <span className="activity-tools-separator" aria-hidden="true" />
+      <ChipGroup label="Show" dense>
+        <Chip label={queryToggles.showVaria.label} title={queryToggles.showVaria.note} pressed={showVaria} onToggle={() => activity.setQueriesFilter(state.id, { showVaria: !showVaria })} />
+      </ChipGroup>
     </PaneTools>
-    <PaneState problem={problem} hasRows={!!current} waiting={facts.waiting} empty={recentQueriesEmpty(facts, problem)}>
+    <PaneState problem={problem} hasRows={!!current} waiting={facts.waiting} empty={recentQueriesEmpty(facts, problem, own)}>
       <LiveGridPane live={handle} probe={probe} table={table} label="Recent Expensive Queries" state={activity.gridState(state.id, 'recentQueries')} />
     </PaneState>
-    <PaneStatus problem={problem} hasRows={!!current}>{recentQueriesStatus(facts, recentQueriesRanking(handle.probeOptions(probe)?.sort))}</PaneStatus>
+    <PaneStatus problem={problem} hasRows={!!current}>{recentQueriesStatus(facts, recentQueriesRanking(handle.probeOptions(probe)?.sort), own)}</PaneStatus>
   </div>
 }

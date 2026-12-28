@@ -1,5 +1,5 @@
 // The output pane's sentences: the status line, the live region at completion, and byte and row counts.
-import type { MessageEntry, QueryStatus, ResultColumn } from '../../../shared/contracts'
+import type { MessageEntry, MultiQueryTargetPhase, QueryStatus, ResultColumn } from '../../../shared/contracts'
 import { processedFact } from '../../../shared/bigquery/cost'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 
@@ -56,6 +56,8 @@ export const parseStatusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, stri
   cancelled: 'Parse was canceled.', timedOut: 'Parse timed out.', closed: 'Query parsed successfully.',
   detached: 'Parse was canceled.', superseded: 'Parse was canceled.'
 }
+/** A running query's sentence once Cancel was pressed, until the server has stopped it. */
+export const cancelingLead = (parseOnly = false): string => parseOnly ? 'Canceling parse…' : 'Canceling query…'
 const lostSentence = (parseOnly = false): string => `The SQL backend stopped while this query was ${parseOnly ? 'parsing' : 'running'}.`
 
 /** What the live region says when a run ends. */
@@ -92,6 +94,10 @@ const outcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>>
 const parseOutcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
   running: 'Parsing', completed: 'Parsed', completedWithErrors: 'Parsed with errors', failed: 'Parse failed', cancelled: 'Canceled', timedOut: 'Timed out', detached: 'Canceled', superseded: 'Canceled'
 }
+/** `outcomes.running` once Cancel was pressed; the Cancel button and a multi-server run's summary say the same. */
+export const cancelingLabel = 'Canceling…'
+/** The tooltip of a button that says so: it stays where it was, but a press does nothing more. */
+export const cancelingTitle = 'Canceling: waiting for the server to stop the query'
 /** A run's status as words inside a line of facts ("Run 3: completed with errors"). The status itself is a code. */
 export const runStatusWords: Readonly<Record<QueryStatus | 'lost', string>> = {
   completed: 'completed', completedWithErrors: 'completed with errors', failed: 'failed', cancelled: 'canceled', timedOut: 'timed out', detached: 'left running', superseded: 're-attached elsewhere', lost: 'connection lost'
@@ -112,10 +118,10 @@ export const endedStatus = (status: StatusKind, closedFrom?: Exclude<StatusKind,
  * how long it took (hh:mm:ss, ticking, while it runs) and when it ended. Results closed to free memory keep how the run
  * ended (`closedFrom`); a run the backend lost says only that, closed or not.
  */
-export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean }): RunSummary {
+export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean; canceling?: boolean }): RunSummary {
   const status = endedStatus(o.status, o.closedFrom)
   if (status === 'lost') { const lost = lostSentence(o.parseOnly); return { tone: 'error', icon: 'error', outcome: lost, facts: [], sentence: lost } }
-  const running = status === 'running', [tone, icon] = tones[status]
+  const running = status === 'running', canceling = running && !!o.canceling, [tone, icon] = tones[status]
   const facts = o.parseOnly
     ? [running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
     : [`${formatCount(o.rows)} ${plural(o.rows, 'row')}`, running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
@@ -124,18 +130,55 @@ export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusK
   const time = running ? '' : endedAt(o.completedAt)
   if (time) facts.push(time)
   if (o.totalBatches > 1) facts.push(`${o.completedBatches}/${o.totalBatches} batches`)
-  const sentence = [(o.parseOnly ? parseStatusLeads : statusLeads)[status], ...facts.map(fact => time && fact === time ? `ended ${time}` : fact)].join(' · ')
-  return { tone, icon, outcome: o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }
+  const sentence = [canceling ? cancelingLead(o.parseOnly) : (o.parseOnly ? parseStatusLeads : statusLeads)[status], ...facts.map(fact => time && fact === time ? `ended ${time}` : fact)].join(' · ')
+  return { tone, icon, outcome: canceling ? cancelingLabel : o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }
+}
+
+/** The backend's line in Messages for a run the user canceled (`CancelledSentence`). It is red there, as in SSMS. */
+export const cancelledSentence = 'The script was canceled. Remaining batches were not executed.'
+/** Every such line: the one above, then those of a multi-server run, said once for each server or once for them all
+ *  (MultiQueryCoordinator.cs). */
+export const cancelSentences: ReadonlySet<string> = new Set([
+  cancelledSentence, 'The query was canceled.', 'The query was canceled during pre-flight.', 'The transaction commit was canceled during preparation; all targets were rolled back.',
+  'The transaction commit was canceled before it was sent.'
+])
+const isCancel = (entry: MessageEntry): boolean => entry.kind === 'error' && cancelSentences.has(entry.text)
+/** An error to count and point out: not the user's own cancel, which the run's status says. */
+export const isRunError = (entry: MessageEntry): boolean => entry.kind === 'error' && !cancelSentences.has(entry.text)
+
+/** The other ends of a run, or of a server's part of one, that leave only an error to have stopped a result. */
+const endedByError: ReadonlySet<StatusKind | MultiQueryTargetPhase> = new Set(['failed', 'completedWithErrors', 'succeeded', 'committed', 'commitInDoubt'])
+
+/** Why a result stopped before its last row, from how its run (or its server's part of one) ended. A run that also raised
+ *  errors names both, since either may have stopped this result. */
+export function incompleteText(status: StatusKind | MultiQueryTargetPhase, messages: readonly MessageEntry[]): string {
+  const errors = messages.filter(isRunError).length
+  // A Combined result goes by the whole run, which "had errors" when one of its servers was canceled.
+  if (status === 'cancelled' || status === 'completedWithErrors' && messages.some(isCancel)) {
+    if (errors === 0) return 'Canceled. These are the rows read before that.'
+    // A BigQuery job canceled from elsewhere says so in an error of its own.
+    if (errors === 1 && !messages.some(isCancel)) return 'The query was canceled. These are the rows read before that. See Messages.'
+    return 'An error or the cancel stopped this result before its last row. See Messages.'
+  }
+  // The timeout's own line in Messages is one of the errors.
+  if (status === 'timedOut') return errors <= 1 ? 'The query timed out. These are the rows read before that. See Messages.' : 'An error or the timeout stopped this result before its last row. See Messages.'
+  if (status === 'rolledBack') return 'A failure on another server stopped this result. These are the rows read before that.'
+  // A server's part that ran to its end can hold a result whose own statement failed.
+  if (endedByError.has(status)) return 'An error stopped this result before its last row. See Messages.'
+  if (status === 'detached' || status === 'superseded') return 'Varia stopped following the query. These are the rows read before that. See Messages.'
+  return 'This result is incomplete because an error, cancellation, or timeout stopped it. See Messages.'
 }
 
 /**
  * The Messages strip's line: "Messages · 2 · no errors", or "· 1 error", with its spoken name ("Messages, 2 messages, no
  * errors", as the Messages view's tab names its count), the first error's message (its second line, after SSMS's "Msg …"
- * line) for a closed strip, and whether there is anything but Varia's own row counts and notes to read (`readable`).
+ * line) for a closed strip, and whether there is anything but Varia's own row counts and notes, and the user's own cancel,
+ * to read (`readable`).
  */
 export function messagesSummary(messages: readonly MessageEntry[]): { readonly count: number; readonly errors: number; readonly errorText: string; readonly label: string; readonly firstError?: string; readonly readable: boolean } {
   let errors = 0, firstError: string | undefined, readable = false
   for (const entry of messages) {
+    if (isCancel(entry)) continue
     if (entry.kind !== 'info') readable = true
     if (entry.kind !== 'error') continue
     errors++
