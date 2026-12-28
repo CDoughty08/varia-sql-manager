@@ -97,7 +97,7 @@ export interface SsisPropertiesSnapshot {
   readonly revealFocus: boolean
   /** Bumps when a toolbar toggle asks the shell to close the Properties pane. */
   readonly closeSeq: number
-  /** Bumps whenever a live source registers, unregisters or changes. */
+  /** Bumps whenever a live source registers, unregisters or changes, or a designer's load fails. */
   readonly sourcesRev: number
   /** Bumps whenever a disk-backed draft or pending password state changes. */
   readonly draftsRev: number
@@ -193,6 +193,7 @@ export interface SsisPropertyDraft<T = unknown> {
 export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> implements Disposable {
   private readonly sources = new Map<string, SsisLivePropertySource>()
   private readonly sourceUnsubs = new Map<string, () => void>()
+  private readonly loadFailures = new Map<string, { readonly message: string }>()
   private readonly drafts = new Map<string, SsisPropertyDraft>()
   /** Write-only pending connection manager passwords kept strictly outside snapshots and scrubbed on clear/save/dispose. */
   private readonly pendingConnPasswords = new Map<string, string>()
@@ -303,6 +304,23 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       }
     }
   }
+
+  /** A designer could not load its package: until this is disposed (a retry, a closed tab), nothing waits for its live source. */
+  registerLoadFailure(packageId: string, message: string): Disposable {
+    const failure = { message }
+    this.loadFailures.set(packageId, failure)
+    this.bumpSources()
+    return {
+      dispose: () => {
+        if (this.loadFailures.get(packageId) !== failure) return
+        this.loadFailures.delete(packageId)
+        this.bumpSources()
+      }
+    }
+  }
+
+  /** Why the open designer of `packageId` could not load it; undefined while it loads or once it has. */
+  loadFailure(packageId: string): string | undefined { return this.loadFailures.get(packageId)?.message }
 
   liveSource(key: string): SsisLivePropertySource | undefined { return this.sources.get(key) }
 

@@ -82,6 +82,8 @@ export interface ProjectParamsSession {
   dirty: boolean
   dirtyRevision: number
   error: string
+  /** Counts the saves refused for a name, so that the grid can put the cursor there. */
+  refusals: number
   notice: string
   filter: string
   envPreset: string
@@ -134,6 +136,7 @@ export class ProjectParamsSessionStore implements Disposable {
       dirty: false,
       dirtyRevision: 0,
       error: '',
+      refusals: 0,
       notice: '',
       filter: '',
       envPreset: defaultEnvPreset,
@@ -232,9 +235,14 @@ export class ProjectParamsSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(projectId)
     if (!session || session.disposed) return true
+    // A save replaces every parameter of the file, so nothing is sent before the file has been read.
+    if (!session.loaded) return false
     const [nameProblem] = paramNameProblems(session.rows).values()
     if (nameProblem) {
       session.error = nameProblem
+      // The filter would hide the name that is asked for, or its row as soon as the name is right.
+      session.filter = ''
+      session.refusals += 1
       this.notify(projectId)
       return false
     }
@@ -417,10 +425,10 @@ export class ProjectParamsSessionStore implements Disposable {
     this.markDirty(session)
   }
 
-  /** Adds a parameter and returns its row's `localKey`. The filter goes, or the row would vanish as its name is typed. */
+  /** Adds a parameter and returns its row's `localKey`, unless the file has not been read. The filter goes, or the row would vanish as its name is typed. */
   addRow(projectId: string): string | undefined {
     const session = this.sessions.get(projectId)
-    if (!session || session.disposed) return undefined
+    if (!session || session.disposed || !session.loaded) return undefined
     const idx = session.counter++
     const existingNames = new Set(session.rows.map(r => r.name.toLowerCase()))
     let candidate = `NewParam_${idx}`
@@ -460,7 +468,7 @@ export class ProjectParamsSessionStore implements Disposable {
 
   setProtectionLevel(projectId: string, level: SsisProtectionLevel): void {
     const session = this.sessions.get(projectId)
-    if (!session || session.disposed) return
+    if (!session || session.disposed || !session.loaded) return
     session.protectionLevel = level
     this.markDirty(session)
   }

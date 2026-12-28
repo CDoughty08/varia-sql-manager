@@ -324,8 +324,17 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     await act(async () => { field('ssis-new-location-browse').click() })
     expect(field('ssis-new-location').hasAttribute('aria-invalid')).toBe(false)
 
-    // A failure no field can answer for comes into view above the buttons.
+    // A failure no field can answer for comes into view above the buttons, and the button pressed, disabled meanwhile, has the focus again.
+    const submit = host.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    submit.focus()
+    onCreate.mockImplementationOnce(async () => {
+      // What the browser does once the button is disabled.
+      submit.blur()
+      expect(document.activeElement).toBe(document.body)
+      throw new Error('The folder is read-only.')
+    })
     await create()
+    expect(document.activeElement).toBe(submit)
     expect(onCreate).toHaveBeenCalledTimes(1)
     expect(host.querySelector('.connect-error')!.textContent).toBe('The folder is read-only.')
     expect(scrolled.at(-1)).toBe(host.querySelector('.connect-error'))

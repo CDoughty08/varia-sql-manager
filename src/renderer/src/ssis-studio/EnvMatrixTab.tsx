@@ -19,6 +19,7 @@ import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
 import { isBackdropPress } from '../kit/backdrop'
 import ModalPortal from '../kit/ModalPortal'
+import InlineError from '../kit/InlineError'
 import NoticesChip from '../kit/NoticesChip'
 import SearchField from '../kit/SearchField'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
@@ -443,6 +444,15 @@ export default function EnvMatrixTab({
   }, [activeStore, projectId])
   const setQueuedMap = useCallback((next: Updater<Readonly<Record<string, QueuedCellSync>>>) => {
     activeStore.update(projectId, s => { s.queuedMap = applyUpdater(next, s.queuedMap) })
+  }, [activeStore, projectId])
+  /** A change of the queue made by hand; what the last load, script or sync said may no longer hold. */
+  const editQueue = useCallback((next: Updater<Readonly<Record<string, QueuedCellSync>>>) => {
+    activeStore.update(projectId, s => {
+      const queued = applyUpdater(next, s.queuedMap)
+      if (queued === s.queuedMap) return
+      s.queuedMap = queued
+      s.error = ''
+    })
   }, [activeStore, projectId])
   const setScripting = useCallback((next: Updater<boolean>) => {
     activeStore.update(projectId, s => { s.scripting = applyUpdater(next, s.scripting) })
@@ -953,7 +963,7 @@ export default function EnvMatrixTab({
     const sess = activeStore.get(projectId)
     const nextSpecs = columnSpecs.filter(c => c.key !== columnKey)
     setColumnSpecs(nextSpecs)
-    setQueuedMap(prev => {
+    editQueue(prev => {
       const next: Record<string, QueuedCellSync> = {}
       for (const [k, v] of Object.entries(prev)) {
         if (v.cell.columnKey !== columnKey) next[k] = v
@@ -968,7 +978,7 @@ export default function EnvMatrixTab({
     if (!actionKind) return
     const sess = activeStore.get(projectId)
     const key = cellSyncKey(row.rowId, cell.columnKey)
-    setQueuedMap(prev => {
+    editQueue(prev => {
       if (prev[key]) {
         sess?.draftOverrides.delete(key)
         const next = { ...prev }
@@ -989,12 +999,12 @@ export default function EnvMatrixTab({
 
   const updateDraftValue = useCallback((key: string, value: string) => {
     activeStore.get(projectId)?.draftOverrides.delete(key)
-    setQueuedMap(prev => {
+    editQueue(prev => {
       const existing = prev[key]
       if (!existing || existing.draftValue === value) return prev
       return { ...prev, [key]: { ...existing, draftValue: value } }
     })
-  }, [activeStore, projectId, setQueuedMap])
+  }, [activeStore, projectId, editQueue])
 
   const resolveQueuedWithLiveDrafts = (items: readonly QueuedCellSync[]): readonly QueuedCellSync[] => {
     const overrides = activeStore.get(projectId)?.draftOverrides
@@ -1009,7 +1019,7 @@ export default function EnvMatrixTab({
 
   const selectAllSyncableIssues = () => {
     if (!mergedMatrix) return
-    setQueuedMap(prev => {
+    editQueue(prev => {
       const next: Record<string, QueuedCellSync> = { ...prev }
       for (const row of filteredRows) {
         if (row.rowKind !== 'parameter' || !row.isSupportedType) continue
@@ -1353,7 +1363,10 @@ export default function EnvMatrixTab({
     ...(blockedServerColumns.length > 0 ? [`Direct Apply Sync requires Windows Authentication (Error 27123) on ${[...new Set(blockedServerColumns.map(c => c.serverLabel))].join(', ')}. Generate Sync T-SQL remains available for SQL Workbench.`] : []),
     ...(mergedMatrix?.warnings ?? [])
   ]
-  useSsisDocumentToasts({ id: `env-matrix:${projectId}`, error, clearError: () => setError(''), notice, clearNotice: () => setNotice('') })
+  // With no rows to keep in place, the grid itself says what went wrong.
+  const noRows = !mergedMatrix || mergedMatrix.rows.length === 0
+  const failedInGrid = error !== '' && noRows && sqlConnections.length > 0
+  useSsisDocumentToasts({ id: `env-matrix:${projectId}`, error: failedInGrid ? '' : error, clearError: () => setError(''), notice, clearNotice: () => setNotice('') })
 
   return <section className="ssis-env-matrix-tab" aria-label={`Environment Matrix — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Environment Matrix toolbar">
@@ -1402,9 +1415,12 @@ export default function EnvMatrixTab({
       {mergedMatrix && <button type="button" {...overflowItem} className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={selectAllSyncableIssues}>
         Select Syncable
       </button>}
-      {queuedList.length > 0 && <button type="button" {...overflowItem} className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={() => { activeStore.get(projectId)?.draftOverrides.clear(); setQueuedMap({}) }}>
+      {queuedList.length > 0 && <button type="button" {...overflowItem} className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={() => { activeStore.get(projectId)?.draftOverrides.clear(); editQueue({}) }}>
         Clear ({queuedList.length})
       </button>}
+
+      {/* Before the spacer, which gives it room: the buttons after it stay where they are when notices come. */}
+      {matrixNotices.length > 0 && <NoticesChip notices={matrixNotices} about="Matrix" warning={blockedServerColumns.length > 0} foldWord={1} />}
 
       <div className="ssis-toolbar-grow" />
 
@@ -1429,7 +1445,6 @@ export default function EnvMatrixTab({
         <Icon name={applying ? 'loading' : 'sync'} spin={applying} />
         <span>Apply Sync{queuedList.length > 0 ? ` (${queuedList.length})` : ''}…</span>
       </button>
-      {matrixNotices.length > 0 && <NoticesChip notices={matrixNotices} about="Matrix" warning={blockedServerColumns.length > 0} />}
       <ToolbarOverflow />
     </div>
 
@@ -1626,8 +1641,12 @@ export default function EnvMatrixTab({
           </tr>
         </thead>
         <tbody>
-          {loading && !mergedMatrix ? <tr>
-            <td colSpan={4} className="ssis-grid-empty">Loading SSISDB Environment Matrix…</td>
+          {loading && noRows ? <tr>
+            <td colSpan={4 + (mergedMatrix?.columns.length ?? 0)} className="ssis-grid-empty">Loading SSISDB Environment Matrix…</td>
+          </tr> : failedInGrid ? <tr>
+            <td colSpan={4 + (mergedMatrix?.columns.length ?? 0)} className="ssis-grid-empty is-error">
+              <InlineError message={error} actions={columnSpecs.length > 0 ? [{ label: 'Retry', run: () => { void loadColumns(columnSpecs, includePackageParams, { preserveQueued: true }) } }] : []} />
+            </td>
           </tr> : filteredRows.length === 0 ? <tr>
             <td colSpan={4 + (mergedMatrix?.columns.length ?? 0)} className="ssis-grid-empty">
               {columnSpecs.length === 0

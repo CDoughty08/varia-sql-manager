@@ -13,6 +13,8 @@ import { makeLoadGroupKey, makeServerColumnKey } from '../src/renderer/src/ssis-
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import SsisSearchDock from '../src/renderer/src/ssis-studio/SsisSearchDock'
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
+import { ProjectParamsSessionStore } from '../src/renderer/src/ssis-studio/params/ProjectParamsSessionStore'
+import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
 
 vi.mock('../src/renderer/src/PaneMenuButton', () => ({ default: () => null }))
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -61,6 +63,22 @@ const batchParams: SsisProjectParamsSnapshot = {
   parameters: [{ id: '{1}', name: 'BatchName', dataType: 18, dataTypeName: 'String', sensitive: false, required: false, hasValue: true, value: 'Daily', description: '' }]
 }
 
+const matrixKey = makeServerColumnKey('c1', 'Finance', 'Dev', 'Finance', 'SalesEtl')
+const matrixRow = {
+  rowId: '20::BatchName', rowKind: 'parameter', objectType: 20, objectName: 'SalesEtl', parameterName: 'BatchName', dataType: 'String', isSupportedType: true, sensitive: false, required: true, hasLocalDefinition: true, hasRemoteDefinition: true, localDisplayValue: 'Daily',
+  cells: [{ columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev', status: 'MissingRequired', isBoundReference: false, hasVariable: false, needsBinding: true, detail: 'Missing.' }]
+}
+const matrix = {
+  catalogAvailable: true, projectExists: true, folderName: 'Finance', projectName: 'SalesEtl', warnings: ['The catalog has another version of the project.'], windowsAuthBlocked: true,
+  environments: [], folders: [], columns: [{ columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev', displayLabel: 'Dev', isReferenced: true, referenceType: 'R', referenceId: 1, existsInCatalog: true, variableCount: 0 }], rows: [matrixRow],
+  summary: {}
+} as unknown as SsisEnvMatrixLoadView
+const matrixTab = {
+  projectId: 'p', projectName: 'SalesEtl', trusted: true, connections: [{ id: 'c1', server: 'SQL-DEV', displayName: 'SQL-DEV', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'sql', trustServerCertificate: true } }],
+  initialColumns: [{ key: matrixKey, connectionId: 'c1', serverLabel: 'SQL-DEV', folderName: 'Finance', environmentName: 'Dev', projectFolderName: 'Finance', projectName: 'SalesEtl' }],
+  initialResultsByGroup: { [makeLoadGroupKey('c1', 'Finance', 'SalesEtl')]: matrix }
+}
+
 describe('a grid document of SSIS Studio', () => {
   it('marks two variables of one name, says it in a toast with the name of the scope, and takes it back with the next edit', async () => {
     const saveVariables = vi.fn(async () => variables)
@@ -107,6 +125,57 @@ describe('a grid document of SSIS Studio', () => {
     expect([invalid(), toasts()]).toEqual([null, []])
   })
 
+  it.each([
+    ['text', 'zzz'],
+    ['scope', 'kind:container']
+  ])('brings two variables of one name back into sight when a %s filter hides them and a save by key is refused, and puts the cursor there', async (_kind, filter) => {
+    let saveByKey!: () => Promise<boolean>
+    const saveVariables = vi.fn(async () => variables)
+    const store = new VariablesSessionStore({ loadVariables: async () => variables, saveVariables, registerDirtyDocument: (_doc, save) => { saveByKey = save; return { dispose() {} } }, markDocumentClean() {} })
+    cleanups.push(() => store.dispose())
+    const { host, type } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables, sessionStore: store }))
+    const invalid = () => host.querySelector<HTMLInputElement>('input[aria-invalid="true"]')
+    type('Variable name RowThreshold', 'BatchDate')
+    act(() => { if (filter === 'zzz') store.setFilter('pkg', filter); else store.setScopeFilter('pkg', filter) })
+    expect(invalid()).toBeNull()
+    await act(async () => { expect(await saveByKey()).toBe(false) })
+    expect(saveVariables).not.toHaveBeenCalled()
+    expect(invalid()).not.toBeNull()
+    expect(document.activeElement).toBe(invalid())
+    // The first letter that makes the name right does not take its row away.
+    act(() => store.updateRow('pkg', store.get('pkg')!.rows[0]!.localKey, { name: 'X' }))
+    expect([invalid(), (document.activeElement as HTMLInputElement).value]).toEqual([null, 'X'])
+  })
+
+  it('puts the cursor in the empty name of a parameter when a save by key is refused', async () => {
+    let saveByKey!: () => Promise<boolean>
+    const saveParams = vi.fn(async () => batchParams)
+    const store = new ProjectParamsSessionStore({ loadParams: async () => batchParams, saveParams, setSecret: async () => true, registerDirtyDocument: (_doc, save) => { saveByKey = save; return { dispose() {} } }, markDocumentClean() {} })
+    cleanups.push(() => store.dispose())
+    const { host, type } = await mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => batchParams, saveParams, setSecret: async () => true, sessionStore: store }))
+    type('Parameter name BatchName', '')
+    expect(document.activeElement).toBe(document.body)
+    await act(async () => { expect(await saveByKey()).toBe(false) })
+    expect(document.activeElement).toBe(host.querySelector('input[aria-invalid="true"]'))
+  })
+
+  const oneVariable = { ...variables, variables: [variables.variables[0]!] } as SsisPackageVariablesSnapshot
+  it.each([
+    ['variable', 'Delete variable User::BatchDate', 'Save', (load: () => Promise<never>, save: () => Promise<never>, onConfirmDirtyReload: () => Promise<boolean>) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: load, saveVariables: save, onConfirmDirtyReload }), oneVariable],
+    ['parameter', 'Delete parameter BatchName', 'Save Changes', (load: () => Promise<never>, save: () => Promise<never>, onConfirmDirtyReload: () => Promise<boolean>) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: load, saveParams: save, setSecret: async () => true, onConfirmDirtyReload }), batchParams]
+  ])('offers no Retry that would read the last deleted %s back when saving fails', async (_kind, remove, saveLabel, element, snapshot) => {
+    const load = vi.fn(async () => snapshot as never), save = vi.fn(async (): Promise<never> => { throw new Error('Access is denied.') })
+    const { host, press, button } = await mount(element(load, save, async () => false))
+    act(() => host.querySelector<HTMLButtonElement>(`button[aria-label="${remove}"]`)!.click())
+    await press(saveLabel)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(toasts()).toEqual([{ severity: 'error', message: expect.stringContaining('Access is denied.') }])
+    expect([host.querySelector('.inline-error'), button('Retry')]).toEqual([null, undefined])
+    // Saving again is still there, and nothing was read over the change.
+    expect(button(saveLabel).disabled).toBe(false)
+    expect([load.mock.calls.length, host.querySelectorAll('tbody input').length]).toEqual([1, 0])
+  })
+
   it('keeps a failed save in one toast while the document is in front, until it is dismissed', async () => {
     const saveVariables = async () => { throw new Error('The package is read-only.') }
     const { type, press, unmount } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables }))
@@ -125,10 +194,26 @@ describe('a grid document of SSIS Studio', () => {
     ['variables', () => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => { throw new Error('The file is in use.') }, saveVariables: async () => variables })],
     ['parameters', () => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => { throw new Error('The file is in use.') }, saveParams: async () => { throw new Error() }, setSecret: async () => true })]
   ])('says in the empty grid that the %s could not be read, not that there are none', async (_name, element) => {
-    const { host } = await mount(element())
-    expect(host.querySelector('tbody .inline-error [role="alert"]')?.textContent).toBe('The file is in use.')
+    const { host, button, press } = await mount(element())
+    const said = () => host.querySelector('tbody .inline-error [role="alert"]')?.textContent
+    expect(said()).toBe('The file is in use.')
+    // A row added to what was never read would replace the whole file with it.
+    expect([button('Add').disabled, button('Saved').disabled]).toEqual([true, true])
+    await press('Add')
+    expect(said()).toBe('The file is in use.')
     expect(host.querySelector('tbody')!.textContent).not.toMatch(/No (?:user variables|project parameters)/)
     expect(toasts()).toEqual([])
+  })
+
+  it('neither adds to nor saves parameters that were never read', async () => {
+    const saveParams = vi.fn(async () => batchParams), registerDirtyDocument = vi.fn(() => ({ dispose() {} }))
+    const store = new ProjectParamsSessionStore({ loadParams: async () => { throw new Error('The file is in use.') }, saveParams, setSecret: async () => true, registerDirtyDocument, markDocumentClean() {} })
+    cleanups.push(() => store.dispose())
+    await store.load('p', 'SalesEtl')
+    expect(store.addRow('p')).toBeUndefined()
+    store.setProtectionLevel('p', 'ServerStorage')
+    expect([store.isDirty('p'), store.get('p')!.error, await store.save('p')]).toEqual([false, 'The file is in use.', false])
+    expect([saveParams.mock.calls.length, registerDirtyDocument.mock.calls.length]).toEqual([0, 0])
   })
 
   it('saves Project.params without a sentence, and says a failure or a secret in a toast', async () => {
@@ -164,30 +249,49 @@ describe('a grid document of SSIS Studio', () => {
   })
 
   it("says Env Matrix's failures and outcomes in toasts, and what holds for the whole matrix on a chip in its toolbar", async () => {
-    const key = makeServerColumnKey('c1', 'Finance', 'Dev', 'Finance', 'SalesEtl')
-    const matrix = {
-      catalogAvailable: true, projectExists: true, folderName: 'Finance', projectName: 'SalesEtl', warnings: ['The catalog has another version of the project.'], windowsAuthBlocked: true,
-      environments: [], folders: [], columns: [{ columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev', displayLabel: 'Dev', isReferenced: true, referenceType: 'R', referenceId: 1, existsInCatalog: true, variableCount: 0 }], rows: [],
-      summary: {}
-    } as unknown as SsisEnvMatrixLoadView
     const store = new EnvMatrixSessionStore()
     cleanups.push(() => store.dispose())
-    const { host, banners } = await mount(createElement(EnvMatrixTab, {
-      projectId: 'p', projectName: 'SalesEtl', trusted: true, connections: [{ id: 'c1', server: 'SQL-DEV', displayName: 'SQL-DEV', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'sql', trustServerCertificate: true } }],
-      initialColumns: [{ key, connectionId: 'c1', serverLabel: 'SQL-DEV', folderName: 'Finance', environmentName: 'Dev', projectFolderName: 'Finance', projectName: 'SalesEtl' }],
-      initialResultsByGroup: { [makeLoadGroupKey('c1', 'Finance', 'SalesEtl')]: matrix },
-      onLoadMatrix: async () => matrix, sessionStore: store
+    const { host, banners, press } = await mount(createElement(EnvMatrixTab, {
+      ...matrixTab, onLoadMatrix: async () => matrix, sessionStore: store
     } as never))
     const chip = host.querySelector('[role="toolbar"] .notices-chip')!
     expect(chip.getAttribute('aria-label')).toBe('2 Matrix Notices, warning')
+    // It takes its room from the spacer, not from the buttons after it, and gives up its word before one of them folds.
+    expect(chip.compareDocumentPosition(host.querySelector('[role="toolbar"] .ssis-toolbar-grow')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(chip.querySelector('[data-overflow-label="1"]')?.textContent).toBe(' Notices')
     expect(banners()).toBe(0)
 
     act(() => store.update('p', session => { session.error = 'The catalog did not answer.' }))
     expect(toasts()).toEqual([{ severity: 'error', message: 'The catalog did not answer.' }])
-    act(() => store.update('p', session => { session.error = ''; session.notice = 'Applied 2 operations.' }))
+    // It goes with the next change of the queue.
+    await press('Select Syncable')
+    expect([Object.keys(store.get('p')!.queuedMap).length, toasts()]).toEqual([1, []])
+    act(() => store.update('p', session => { session.notice = 'Applied 2 operations.' }))
     expect(toasts()).toEqual([{ severity: 'info', message: 'Applied 2 operations.' }])
     expect(store.get('p')?.notice).toBe('')
     expect(banners()).toBe(0)
+  })
+
+  it('says in an empty Env Matrix why it could not be read, and reads it again on Retry without dropping the queue', async () => {
+    const store = new EnvMatrixSessionStore()
+    cleanups.push(() => store.dispose())
+    let fail!: () => void
+    const onLoadMatrix = vi.fn(() => new Promise<never>((_resolve, reject) => { fail = () => reject(new Error('No answer.')) }))
+    const { host, press } = await mount(createElement(EnvMatrixTab, { ...matrixTab, onLoadMatrix, sessionStore: store } as never))
+    const said = () => host.querySelector('tbody .inline-error [role="alert"]')?.textContent
+    await press('Select Syncable')
+    await act(async () => { host.querySelector<HTMLInputElement>('.ssis-sys-toggle input')!.click() })
+    await act(async () => { fail() })
+    expect(said()).toBe('SQL-DEV: No answer.')
+    expect(host.querySelector('tbody')!.textContent).not.toContain('No parameters')
+    expect(toasts()).toEqual([])
+
+    await press('Retry')
+    // Being read is not being empty.
+    expect([onLoadMatrix.mock.calls.length, host.querySelector('tbody')!.textContent]).toEqual([2, 'Loading SSISDB Environment Matrix…'])
+    await act(async () => { fail() })
+    expect(said()).toBe('SQL-DEV: No answer.')
+    expect(Object.keys(store.get('p')!.queuedMap)).toHaveLength(1)
   })
 
   it('puts a failed Find in Solution in the place of its results, not above them', async () => {

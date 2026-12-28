@@ -8,8 +8,7 @@ const safeNameRegex = /^[^\\/:*?"<>|\u0000-\u001f]+$/
 
 const safeConnectionName = z.string()
   .trim()
-  .min(1)
-  .max(128)
+  .refine(name => name.length >= 1 && name.length <= 128, 'Connection manager name must be 1 to 128 characters.')
   .refine(name => safeNameRegex.test(name), 'Connection manager name contains invalid characters.')
   .refine(name => !name.endsWith('.') && !name.endsWith(' ') && name !== '.' && name !== '..', 'Connection manager name cannot end with a dot or space.')
   .refine(name => !/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(name), 'Connection manager name uses a reserved Windows device name.')

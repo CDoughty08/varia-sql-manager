@@ -251,7 +251,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 ## Query editor and language services
 
-- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are canceled before their text models are released. A diff shows the layout its switch names at any width (`useInlineViewWhenSpaceIsLimited: false`), follows its host's height (`observeResize` with a `layout` given the host's size; `automaticLayout` only in a document that stays in the main window, since its observer never fires in a popout), and hides the overview's slider while everything fits (`markWhenItFits`); `tests/diff-editor-lint.test.ts` holds every diff editor to this.
+- Attach and dispose Monaco diff editors only through `ownDiffEditor` so pending comparisons are canceled before their text models are released. A diff shows the layout its switch names at any width (`useInlineViewWhenSpaceIsLimited: false`), follows its host's height (`observeResize` with a `layout` given the host's size; `automaticLayout` only in a document that stays in the main window, since its observer never fires in a popout), and hides the overview's slider while everything fits (`markWhenItFits`). Its layout is switched only through `updateDiffLayout`, because Monaco leaves the old text unwrapped after an inline view; `tests/diff-editor-lint.test.ts` holds every diff editor to this.
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
@@ -1510,7 +1510,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     A dismissed toast gives the focus to the toast beside it, while a toast's action returns it to where it came from.
     SSIS Studio's shell errors are one keyed toast (`useSsisErrorToast`), except while the dialog that shows them is open.
     Its grid documents (Variables, `Project.params`, Env Matrix) say failures and outcomes through `useSsisDocumentToasts`; a
-    failure goes with the next edit, and with no rows it is an `InlineError` in the grid.
+    failure goes with the next edit. When nothing could be read it is an `InlineError` in the grid instead. Its Retry reads
+    again, so a failed save is never shown there: reading would drop the edits.
   - An `aria-modal` dialog rendered from inside a pane goes through `src/renderer/src/kit/ModalPortal.tsx`, which puts it in
     its window's `body`: Dockview panes are containing blocks, so a `position: fixed` backdrop left in one covers only that pane.
   - A dialog asks about unsaved changes in its footer (`DialogFooter`'s `confirm`), never in a banner above the form. Discard comes

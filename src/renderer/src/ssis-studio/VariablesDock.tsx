@@ -18,6 +18,7 @@ import InlineError from '../kit/InlineError'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { useSsisDocumentToasts } from './use-document-toasts'
+import { useRefusedNameFocus } from './use-refused-name'
 import {
   variableNameProblems,
   VariablesSessionStore,
@@ -136,11 +137,10 @@ export default function VariablesDock({
     await refresh(true)
   }, [activeStore, onConfirmDirtyReload, packageId, refresh])
 
-  const handleSave = useCallback(async (): Promise<boolean> => {
-    const saved = await activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) })
-    if (!saved) sectionRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')?.focus()
-    return saved
-  }, [activeStore, packageId])
+  const handleSave = useCallback(
+    (): Promise<boolean> => activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) }),
+    [activeStore, packageId]
+  )
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
 
@@ -150,6 +150,7 @@ export default function VariablesDock({
     scopeFilter,
     showSystem,
     filter,
+    loaded,
     loading,
     saving,
     dirty,
@@ -161,9 +162,11 @@ export default function VariablesDock({
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
   }, [dirty, dirtyRevision])
 
-  // With no rows the grid itself says what went wrong.
-  useSsisDocumentToasts({ id: `variables:${packageId}`, error: rows.length > 0 ? error : '', clearError: () => activeStore.setError(packageId, '') })
+  // Nothing could be read: the grid itself says why. Retry there reads the file, so a failed save is never shown that way.
+  const readFailed = error !== '' && !loaded && rows.length === 0
+  useSsisDocumentToasts({ id: `variables:${packageId}`, error: readFailed ? '' : error, clearError: () => activeStore.setError(packageId, '') })
   const nameProblems = useMemo(() => variableNameProblems(rows), [rows])
+  useRefusedNameFocus(sectionRef, session)
 
   // A new row's name takes the focus, selected, so what is typed next names it.
   const newRowRef = useRef<string | undefined>(undefined)
@@ -326,7 +329,7 @@ export default function VariablesDock({
 
       <div className="ssis-toolbar-grow" />
 
-      <button type="button" className="ui-button" data-control-variant="secondary" title="Add Variable" disabled={loading || saving || scopes.length === 0} onClick={addVariable}>
+      <button type="button" className="ui-button" data-control-variant="secondary" title="Add Variable" disabled={loading || saving || !loaded || scopes.length === 0} onClick={addVariable}>
         <Icon name="add" />
         <span className="ssis-vars-add-label">Add Variable</span>
       </button>
@@ -378,7 +381,7 @@ export default function VariablesDock({
         <tbody>
           {loading && rows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">Loading variables…</td>
-          </tr> : error && rows.length === 0 ? <tr>
+          </tr> : readFailed ? <tr>
             <td colSpan={7} className="ssis-grid-empty is-error"><InlineError message={error} actions={[{ label: 'Retry', run: () => { void refresh(true) } }]} /></td>
           </tr> : filteredUserRows.length === 0 && filteredSystemRows.length === 0 ? <tr>
             <td colSpan={7} className="ssis-grid-empty">

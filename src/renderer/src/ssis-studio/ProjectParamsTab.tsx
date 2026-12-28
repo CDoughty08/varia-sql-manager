@@ -12,6 +12,7 @@ import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import SearchField from '../kit/SearchField'
 import { useSsisDocumentToasts } from './use-document-toasts'
+import { useRefusedNameFocus } from './use-refused-name'
 import {
   paramNameProblems,
   ProjectParamsSessionStore,
@@ -163,11 +164,10 @@ export default function ProjectParamsTab({
   }, [activeStore, onConfirmDirtyReload, projectId, refresh])
 
   const sectionRef = useRef<HTMLElement | null>(null)
-  const handleSave = useCallback(async (): Promise<boolean> => {
-    const saved = await activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) })
-    if (!saved) sectionRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')?.focus()
-    return saved
-  }, [activeStore, projectId])
+  const handleSave = useCallback(
+    (): Promise<boolean> => activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) }),
+    [activeStore, projectId]
+  )
 
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
@@ -176,6 +176,7 @@ export default function ProjectParamsTab({
     snapshot,
     rows,
     protectionLevel,
+    loaded,
     loading,
     saving,
     dirty,
@@ -185,10 +186,11 @@ export default function ProjectParamsTab({
     filter,
     envPreset
   } = session
-  // With no rows the grid itself says what went wrong.
+  // Nothing could be read: the grid itself says why. Retry there reads the file, so a failed save is never shown that way.
+  const readFailed = error !== '' && !loaded && rows.length === 0
   useSsisDocumentToasts({
     id: `params:${projectId}`,
-    error: rows.length > 0 || snapshot?.locked ? error : '',
+    error: readFailed ? '' : error,
     clearError: () => activeStore.setError(projectId, ''),
     notice,
     clearNotice: () => activeStore.setNotice(projectId, '')
@@ -276,6 +278,7 @@ export default function ProjectParamsTab({
   }, [filter, rows])
 
   const nameProblems = useMemo(() => paramNameProblems(rows), [rows])
+  useRefusedNameFocus(sectionRef, session)
   const sensitiveCount = rows.filter(r => r.sensitive).length
   const requiredCount = rows.filter(r => r.required).length
   const protBadge = protectionBadge(protectionLevel)
@@ -283,7 +286,7 @@ export default function ProjectParamsTab({
 
   return <section ref={sectionRef} className="ssis-params-tab" aria-label={`Project Parameters — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Project Parameters toolbar">
-      <button type="button" className="ui-button primary" disabled={loading || saving || !!snapshot?.locked} title="Add Parameter" onClick={addRow}>
+      <button type="button" className="ui-button primary" disabled={loading || saving || !loaded || !!snapshot?.locked} title="Add Parameter" onClick={addRow}>
         <Icon name="add" />
         <span className="ssis-params-add-label">Add Parameter</span>
       </button>
@@ -382,7 +385,7 @@ export default function ProjectParamsTab({
         <tbody>
           {loading && rows.length === 0 ? <tr>
             <td colSpan={8} className="ssis-grid-empty">Loading Project.params…</td>
-          </tr> : error && rows.length === 0 ? <tr>
+          </tr> : readFailed ? <tr>
             <td colSpan={8} className="ssis-grid-empty is-error"><InlineError message={error} actions={[{ label: 'Retry', run: () => { void refresh(true) } }]} /></td>
           </tr> : filteredRows.length === 0 ? <tr>
             <td colSpan={8} className="ssis-grid-empty">

@@ -2987,6 +2987,12 @@ export default function PackageDesignerTab({
     return () => disp.dispose()
   }, [ssisDocuments, packageLoaded, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
 
+  useEffect(() => {
+    if (!ssisDocuments || packageLoaded || !loadError) return
+    const failure = ssisDocuments.properties.registerLoadFailure(packageId, loadError)
+    return () => failure.dispose()
+  }, [ssisDocuments, packageLoaded, packageId, loadError])
+
   const resolveCanvasPropertyTarget = useCallback((nodeId?: string, constraintId?: string): SsisPropertyTarget | null => {
     if (!model || !graphMeta) return null
     if (constraintId) {

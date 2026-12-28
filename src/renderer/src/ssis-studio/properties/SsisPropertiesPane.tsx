@@ -80,7 +80,10 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     return id && s.openPackages.some(pkg => pkg.id === id) ? id : undefined
   })
   const opening = openingPackageId !== undefined && !store.hasLivePackage(openingPackageId)
-  const openingProblem = opening ? 'Not changed: the designer was still opening this package.' : null
+  const openFailure = opening ? store.loadFailure(openingPackageId) : undefined
+  const openingProblem = !opening ? null
+    : openFailure === undefined ? 'Not changed: the designer was still opening this package.'
+      : 'Not changed: the designer could not open this package.'
 
   // Disk-backed load state for .dtproj, closed .dtsx, .conmgr
   const [loadingKey, setLoadingKey] = useState<string | null>(null)
@@ -530,7 +533,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       : 'Add Attribute'
 
   const isLockedProject = target?.kind === 'project' && Boolean((draft?.value as SsisProjectPropertiesDto | undefined)?.locked)
-  const gridReadOnly = Boolean(isLockedProject || (!liveSource && draft?.saving))
+  const gridReadOnly = Boolean(isLockedProject || openFailure !== undefined || (!liveSource && draft?.saving))
 
   // Contextual picker action (Edit…, Unlock…, Open Package)
   const pickerAction = useMemo(() => {
@@ -578,6 +581,9 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   const liveDirty = Boolean(liveSource?.isDirty())
   // What a file holds is about to be read when there is neither a draft nor a designer: that is loading, not an object that is gone.
   const notRead = !descriptors && !liveSource && (opening || target?.kind === 'package' || target?.kind === 'project' || target?.kind === 'connection')
+
+  // An object inside a package is read by its designer alone; the package itself is read from its file.
+  const failure = loadError || (notRead && target?.kind !== 'package' ? openFailure : undefined)
 
   const handleFocusCapture = useCallback(() => {
     ssisStudio.setActivePanel('ssis-properties-dock')
@@ -649,15 +655,15 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         icon="list-flat"
         title="No object selected"
         detail="Click a project, package, canvas background, task, constraint, or connection manager to inspect its properties."
-      /> : loadingKey === targetKey || (notRead && !loadError) ? <EmptyState
+      /> : loadingKey === targetKey || (notRead && !failure) ? <EmptyState
         className="ssis-properties-empty"
         icon="loading"
         title={`Loading ${targetLabel}…`}
-      /> : loadError ? <EmptyState
+      /> : failure ? <EmptyState
         className="ssis-properties-empty"
         icon="warning"
         title="Could not load properties"
-        detail={loadError}
+        detail={failure}
       /> : !descriptors ? <EmptyState
         className="ssis-properties-empty"
         icon="info"
@@ -671,7 +677,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         onChange={handleChange}
         checkValue={checkValue}
         onEditExpression={handleEditExpression}
-        {...(supportsCustom && !isLockedProject ? {
+        {...(supportsCustom && !isLockedProject && openFailure === undefined ? {
           onAddCustom: handleAddCustom,
           onRemoveCustom: handleRemoveCustom,
           addCustomLabel
@@ -705,7 +711,9 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
                 ? `Unsaved changes to ${draft.label}`
                 : isLockedProject
                   ? `${draft.label} is locked (unlock to edit)`
-                  : `Saved on disk · ${draft.label}`}
+                  : openFailure !== undefined
+                    ? `The designer could not open ${draft.label}`
+                    : `Saved on disk · ${draft.label}`}
           </span>
           {draft.dirty && !isLockedProject && <div className="ssis-props-footer-actions">
             <button

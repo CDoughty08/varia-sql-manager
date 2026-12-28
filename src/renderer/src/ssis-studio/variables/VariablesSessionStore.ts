@@ -104,6 +104,8 @@ export interface VariablesPackageSession {
   dirty: boolean
   dirtyRevision: number
   error: string
+  /** Counts the saves refused for a name, so that the grid can put the cursor there. */
+  refusals: number
   counter: number
   loadSeq: number
   dirtyDisposer: Disposable | null
@@ -181,6 +183,7 @@ export class VariablesSessionStore implements Disposable {
       dirty: false,
       dirtyRevision: 0,
       error: '',
+      refusals: 0,
       counter: 1,
       loadSeq: 0,
       dirtyDisposer: null,
@@ -368,6 +371,10 @@ export class VariablesSessionStore implements Disposable {
     const [nameProblem] = variableNameProblems(session.rows).values()
     if (nameProblem) {
       session.error = nameProblem
+      // A filter would hide the name that is asked for, or its row as soon as the name is right.
+      session.filter = ''
+      session.scopeFilter = 'all'
+      session.refusals += 1
       this.notify(packageId)
       return false
     }

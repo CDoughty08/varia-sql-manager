@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { asFailure } from '../src/main/ssis-studio/failure'
 import { registerSsisStudioPackageFilesIpc } from '../src/main/ssis-studio/package-files'
+import { ssisSaveConnectionSchema } from '../src/shared/ssis-studio/connection-schemas'
 import { ssisSavePackageVariablesSchema } from '../src/shared/ssis-studio/expressions'
 
 const folder = 'src/main/ssis-studio'
@@ -13,6 +14,15 @@ describe('what a failed SSIS Studio request answers', () => {
     const refused = ssisSavePackageVariablesSchema.safeParse({ packageId: crypto.randomUUID(), variables: [{ name: '' }] })
     expect(refused.error?.message).toContain('"code"')
     expect(asFailure(refused.error, 'Could not save package variables.')).toEqual({ ok: false, error: 'Could not save package variables.' })
+  })
+
+  it("gives the reason of a schema's own rule, which is written for people", () => {
+    const connection = { projectId: crypto.randomUUID(), scope: 'project', name: 'Sales', creationName: 'OLEDB', delayValidation: false, retainSameConnection: false, connectionString: '', propertyExpressions: [] }
+    const answer = (more: object) => asFailure(ssisSaveConnectionSchema.safeParse({ ...connection, ...more }).error, 'Could not save SSIS connection manager.')
+    expect(ssisSaveConnectionSchema.safeParse(connection).success).toBe(true)
+    for (const name of ['Sales/Prod', 'HOST\\INST.Db']) expect(answer({ name })).toEqual({ ok: false, error: 'Connection manager name contains invalid characters.' })
+    expect(answer({ name: 'a'.repeat(129) })).toEqual({ ok: false, error: 'Connection manager name must be 1 to 128 characters.' })
+    expect(answer({ delayValidation: 'no' })).toEqual({ ok: false, error: 'Could not save SSIS connection manager.' })
   })
 
   it('answers a refused request over IPC in plain words', async () => {

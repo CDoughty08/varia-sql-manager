@@ -77,7 +77,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(outsideRefreshDrawer).not.toMatch(/className="[^"]*(?:ssis-designer-error|ssis-df-refresh-notice|ssis-selection-bar)|role="alert"|role="status"/)
   })
 
-  it('mounts no failure or outcome between the toolbar and the grid of Variables, Project.params, Env Matrix and Find in Solution', () => {
+  it('mounts no failure or outcome between the toolbar and the grid of Variables, Project.params and Env Matrix, and no failure above the results of Find in Solution', () => {
     for (const [file, start] of [['VariablesDock.tsx', '<ToolbarOverflow />'], ['ProjectParamsTab.tsx', '<ToolbarOverflow />'], ['EnvMatrixTab.tsx', '<ToolbarOverflow />']] as const) {
       const src = read('src', 'renderer', 'src', 'ssis-studio', file)
       expect(sliceBetween(src, start, '<div className="ssis-grid-scroll">', file)).not.toMatch(/ssis-inline-banner|InlineError|role="alert"|role="status"/)

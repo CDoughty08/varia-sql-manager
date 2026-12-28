@@ -796,6 +796,20 @@ describe('PR 2 round-1 review regression guards', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe('Description: Not changed: the designer was still opening this package.')
     expect(store.draft('package:pkg-1')?.dirty).toBe(false)
 
+    // Once the designer has failed, nothing is opening: the file's properties can only be read, and an object inside the package is not awaited.
+    const task = { kind: 'executable' as const, packageId: 'pkg-1', executableId: 'nowhere', executableName: 'Prepare' }
+    let failed!: { dispose(): void }
+    act(() => { failed = store.registerLoadFailure('pkg-1', 'The package is not valid XML.') })
+    expect([description()!.readOnly || description()!.disabled, host.querySelector('.ssis-props-footer')!.textContent]).toEqual([true, 'The designer could not open LoadSales.dtsx'])
+    act(() => store.select(task))
+    expect(host.querySelector('.ssis-props-body')!.textContent).toBe('Could not load propertiesThe package is not valid XML.')
+    // Its Retry starts over.
+    act(() => failed.dispose())
+    expect(host.querySelector('.ssis-props-body')!.textContent).toContain('Loading Prepare')
+    act(() => store.select(target))
+    expect(description()!.readOnly || description()!.disabled).toBe(false)
+    saidSince()
+
     const history = new ControlFlowHistory(sampleModel())
     const source = createPackageLivePropertySource({
       packageId: 'pkg-1', getModel: () => history.current, getGraphMeta: () => ({ packageName: 'LoadSales', relativePath: 'LoadSales.dtsx', dtsId: '{1}', refId: 'Package', protectionLevel: 'DontSaveSensitive', packageProperties: samplePackageProps() }),
@@ -808,7 +822,6 @@ describe('PR 2 round-1 review regression guards', () => {
     expect(saidSince()).toEqual(['properties'])
 
     // Without properties to keep, loading is all it says; an object that a loaded package does not hold is gone.
-    const task = { kind: 'executable' as const, packageId: 'pkg-1', executableId: 'nowhere', executableName: 'Prepare' }
     await act(async () => { registration.dispose(); store.select(task); await Promise.resolve() })
     expect(host.querySelector('.ssis-props-body')!.textContent).toContain('Loading Prepare')
     await act(async () => { registration = store.registerLiveSource(source); await Promise.resolve() })
