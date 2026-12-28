@@ -106,19 +106,30 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     if (changed) this.publish()
   }
 
-  /** Synchronizes the active document to what the main window shows when a native menu command runs while main is active (e.g. macOS Cmd+` then native menu). */
-  activateMainWindow(): void {
-    if (this.disposed || this.reconciling) return
+  /** The document currently shown in the main window for this workspace, or undefined when unavailable or blocked by a modal. */
+  mainShownDocument(): string | undefined {
+    if (this.disposed || this.reconciling) return undefined
     const pane = this.paneFor(undefined)
-    if (!pane) return
-    if (this.workbench.workspace && this.workbench.workspace.active !== this.adapter.workspace) return
+    if (!pane) return undefined
+    if (this.workbench.workspace && this.workbench.workspace.active !== this.adapter.workspace) return undefined
     const page = pane.root.ownerDocument
-    const view = page.defaultView
-    if (!view || windows.active() !== view || page.querySelector('[aria-modal="true"]')) return
-    const focusTarget = isElement(page.activeElement) ? page.activeElement : pane.root
-    if (this.adapter.keepsActiveDocument?.(focusTarget)) return
-    const shown = pane.api.activePanel?.id
-    if (shown && this.adapter.store.getSnapshot().activeId !== shown) this.activateWindow(undefined, undefined, { reveal: false })
+    if (page.querySelector('[aria-modal="true"]')) return undefined
+    return pane.api.activePanel?.id || undefined
+  }
+
+  /** Synchronizes the active document to what the main window shows when a menu command runs while main is active (e.g. macOS Cmd+` or Window menu commands). */
+  activateMainWindow(options?: { readonly force?: boolean }): void {
+    const shown = this.mainShownDocument()
+    if (!shown || this.adapter.store.getSnapshot().activeId === shown) return
+    const pane = this.paneFor(undefined)
+    const page = pane?.root.ownerDocument
+    const view = page?.defaultView
+    if (!pane || !page || !view || windows.active() !== view) return
+    if (!options?.force) {
+      const focusTarget = isElement(page.activeElement) ? page.activeElement : pane.root
+      if (this.adapter.keepsActiveDocument?.(focusTarget)) return
+    }
+    this.activateWindow(undefined, undefined, { reveal: false })
   }
 
   /** Gives the keyboard to what this window shows, which need not be the active document: the user may have left that one in another window. */
@@ -646,8 +657,8 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
     }
   }
 
-  join(windowId?: string): void {
-    const pane = windowId !== undefined ? this.paneFor(windowId) : this.activePane()
+  join(windowId?: string | null): void {
+    const pane = windowId !== undefined ? this.paneFor(windowId ?? undefined) : this.activePane()
     if (!pane) return
     const groups = groupsOf(pane.api.toJSON(), pane.windowId)
     const first = pane.api.groups.find(item => item.id === parseWindowGroupId(groups[0]?.id ?? '').localId)

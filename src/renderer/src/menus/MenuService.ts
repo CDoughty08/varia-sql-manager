@@ -90,6 +90,8 @@ export interface MenuServiceOptions {
   readonly onMenubarOpen?: (id: MenubarId) => void
   /** Runs after focus returns and before executing a command chosen from the HTML menubar. */
   readonly onMenubarCommand?: (id: CommandId) => void
+  /** Optional per-command arguments merged when resolving menubar items (e.g. Window's split/join targeting main's shown document). */
+  readonly menubarCommandArgs?: (menu: MenubarId, id: CommandId, workspace: WorkspaceId) => CommandArgs | undefined
   readonly timers?: Timers
 }
 
@@ -248,7 +250,8 @@ export class MenuService implements Disposable {
     return resolveMenu(menu, {
       platform, state, commands, keybindings, dynamic: { ...this.options.dynamic, theme: () => themeMenuItems(theme.state), recentFiles: () => recentFileMenuItems(this.options.recentFiles?.getSnapshot() ?? [], platform) }, settings: this.options.settings?.(),
       ...(target ? { target: targetKeys(target) } : {}),
-      ...(args ? { args } : {})
+      ...(args ? { args } : {}),
+      ...(isMenubar && this.options.menubarCommandArgs ? { itemArgs: id => this.options.menubarCommandArgs!(menu as MenubarId, id, resolvedWorkspace) } : {})
     })
   }
   ownsKeyboard(): boolean { return this.controller.ownsKeyboard() }

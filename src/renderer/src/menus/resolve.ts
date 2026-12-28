@@ -51,6 +51,8 @@ export interface ResolveOptions {
   readonly target?: Partial<TargetKeys>
   /** Passed to every command item: enablement, and the handler when the item runs. */
   readonly args?: CommandArgs
+  /** Optional per-command arguments merged over `args` when resolving a command item (e.g. Window's split/join targeting main's shown document). */
+  readonly itemArgs?: (id: CommandId) => CommandArgs | undefined
   readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled'> & Partial<Pick<CommandService, 'titleFor'>>
   readonly keybindings: { lookup(id: CommandId): KeybindingLabel | undefined }
   /** A dynamic submenu's items; a context menu's receive its target's arguments. */
@@ -98,10 +100,17 @@ export function resolveMenu(menu: MenuId, options: ResolveOptions): readonly Res
   const children = (id: SubmenuId) => model(id)
   let separators = 0
 
+  const baseArgsFor = (id: CommandId): CommandArgs | undefined => {
+    const perCommand = options.itemArgs?.(id)
+    if (!perCommand) return args
+    const mergedState = args?.state || perCommand.state ? { ...args?.state, ...perCommand.state } : undefined
+    return { ...args, ...perCommand, ...(mergedState ? { state: mergedState } : {}) }
+  }
   const command = (id: CommandId, title: string, extra: { mnemonic?: string | null; key: string; toggle?: boolean; args?: CommandArgs; enabled?: boolean; checked?: boolean; radio?: true; icon?: null }): Draft => {
+    const base = baseArgsFor(id)
     const itemArgs = extra.args
-      ? (args?.state ? { ...extra.args, state: { ...args.state, ...extra.args.state } } : extra.args)
-      : args
+      ? (base?.state ? { ...extra.args, state: { ...base.state, ...extra.args.state } } : extra.args)
+      : base
     const icon = extra.toggle || extra.radio || extra.icon === null ? undefined : commandDescriptor(id).icon
     const keybinding = guarded(() => keybindings.lookup(id), undefined)
     const checked = extra.toggle ? guarded(() => commands.isToggled(id, itemArgs), false) : extra.checked
@@ -130,7 +139,7 @@ export function resolveMenu(menu: MenuId, options: ResolveOptions): readonly Res
     if (entry.kind === 'separator' || entry.kind === 'role') return { kind: 'separator' }
     if (entry.kind === 'command') {
       const dynamicTitle = (isMenubar || (menu === 'documentTab.context' && entry.id === 'document.pin'))
-        ? guarded(() => commands.titleFor?.(entry.id, args), undefined)
+        ? guarded(() => commands.titleFor?.(entry.id, baseArgsFor(entry.id)), undefined)
         : undefined
       return command(entry.id, dynamicTitle ?? commandTitle(entry.id, options.settings, entry.title), { key: entry.nativeId, mnemonic: entry.mnemonic, toggle: entry.toggle })
     }

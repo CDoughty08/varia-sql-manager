@@ -224,7 +224,7 @@ import { registerMonacoWindow } from './monaco-windows'
 import { requestFrame, windows, type PopoutWindowKind, type WindowRegistry } from './windows'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { peekEditorHasTextFocus } from '../explorer/peek-editor'
-import type { Disposable } from './types'
+import type { CommandArgs, CommandId, Disposable } from './types'
 
 export interface Workbench extends Disposable {
   readonly platform: Platform
@@ -1338,12 +1338,25 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // stale), so its menu lists them when it opens: a menu is resolved as it opens and an open one is not resolved again.
   const jobCategories = new JobCategoriesService({ api })
   const followCategories = followJobCategories(explorer, connections, jobCategories)
+  const windowGroupCommands: ReadonlySet<CommandId> = new Set(['editor.splitRight', 'editor.splitDown', 'editor.joinGroups'])
+  const windowGroupArgs = (id: CommandId, ws: WorkspaceId | undefined, requireMainActive: boolean): CommandArgs | undefined => {
+    if (!windowGroupCommands.has(id)) return undefined
+    if (requireMainActive && windows.main && windows.active() !== windows.main) return undefined
+    const tabId = (ws === 'ssis' ? ssisEditorGroups : editorGroups).mainShownDocument()
+    return tabId ? { tabId } : undefined
+  }
+  const activateMainForCommand = (id: CommandId) => {
+    const force = windowGroupCommands.has(id)
+    editorGroups.activateMainWindow({ force })
+    ssisEditorGroups.activateMainWindow({ force })
+  }
   const menus = new MenuService({ platform, commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
     menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined, editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api,
     onMenubarOpen: id => { if (id !== 'window') { editorGroups.activateMainWindow(); ssisEditorGroups.activateMainWindow() } },
-    onMenubarCommand: id => { if (!passiveMainChannelCommands.has(id)) { editorGroups.activateMainWindow(); ssisEditorGroups.activateMainWindow() } } })
+    onMenubarCommand: id => { if (!passiveMainChannelCommands.has(id)) activateMainForCommand(id) },
+    menubarCommandArgs: (menu, id, ws) => menu === 'window' ? windowGroupArgs(id, ws, false) : undefined })
   const statementPreview = new StatementPreviewService({
     platform,
     api,
@@ -1407,7 +1420,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     blur: owner => { peek.blur(); profilePeek.blur(); inspector.blur(); statementPreview.clear(); queryHints.blur(owner) } })
   const shortcutsBinding = userShortcuts.bind({ keybindings, gestures: gesturesFor(platform) })
   if (!shortcuts) void userShortcuts.load()
-  const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), send: state => api.setMenuState(state) })
+  const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), commandArgs: (id, ws) => windowGroupArgs(id, ws, true), send: state => api.setMenuState(state) })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },
@@ -1848,7 +1861,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     commands.onWillExecute(({ id, source }) => {
       if (source === 'palette' && !hintPaletteCommands.has(id)) queryHints.blur()
     }),
-    bindMainChannel(api, { commands, files, onMenuCommand: () => { editorGroups.activateMainWindow(); ssisEditorGroups.activateMainWindow() } }, () => shellFaulted),
+    bindMainChannel(api, { commands, files, onMenuCommand: id => activateMainForCommand(id) }, () => shellFaulted),
     menuState.start(),
     keybindings.attach(window),
     menus.attach(window),

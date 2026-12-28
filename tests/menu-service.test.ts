@@ -3,6 +3,7 @@ import type { Platform } from '../src/shared/commands/keybindings'
 import type { ThemeSummary } from '../src/shared/theme/types'
 import type { FocusAdapter } from '../src/renderer/src/core/focus'
 import type { KeyDownEvent } from '../src/renderer/src/core/keybindings'
+import { computeMenuState } from '../src/renderer/src/core/menu-state'
 import { MenuService, themeMenuItems } from '../src/renderer/src/menus/MenuService'
 import type { ResolvedMenuItem } from '../src/renderer/src/menus/resolve'
 import { MenuTargetService } from '../src/renderer/src/menus/targets'
@@ -763,6 +764,72 @@ describe('context menus', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('resolves Window split/join enablement for main\'s shown document via menubarCommandArgs and computeMenuState without switching activeId', () => {
+    const { fixture, doc, line } = setup()
+    const third = fixture.documents.create('three.sql', 'SELECT 3', 'master')
+    // Pop third out alone into its own window while first + second share Main's group, and leave third active.
+    const host = {
+      move: vi.fn(),
+      focusGroup: vi.fn(),
+      join: vi.fn(),
+      capture: () => undefined,
+      restore: () => {},
+      focusedDocument: () => undefined,
+      focusTab: () => {}
+    }
+    const detachHost = fixture.editorGroups.attach(host)
+    cleanups.push(() => detachHost.dispose())
+    fixture.editorGroups.update({
+      groups: [
+        { id: 'main:g1', documents: [fixture.documents.getSnapshot().documents[0].id, fixture.documents.getSnapshot().documents[1].id], active: fixture.documents.getSnapshot().documents[1].id, activeInWindow: true },
+        { id: 'w1:g1', documents: [third.id], active: third.id, windowId: 'w1', activeInWindow: true }
+      ],
+      activeGroup: 'w1:g1'
+    })
+    fixture.documents.activate(third.id)
+    const mainShown = fixture.documents.getSnapshot().documents[1].id
+    const windowGroupCommands = new Set(['editor.splitRight', 'editor.splitDown', 'editor.joinGroups'])
+    const menus = new MenuService({
+      platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme,
+      focus: { capture: () => line, restore: () => {} },
+      modalOpen: () => false,
+      menubarCommandArgs: (menu, id) => menu === 'window' && windowGroupCommands.has(id) ? { tabId: mainShown } : undefined
+    })
+    cleanups.push(() => menus.dispose())
+    const windowItems = menus.resolve('window')
+    const item = (id: string) => windowItems.find(entry => entry.kind === 'command' && entry.id === id)
+    expect(item('editor.splitRight')).toMatchObject({ enabled: true, args: { tabId: mainShown } })
+    expect(item('editor.splitDown')).toMatchObject({ enabled: true, args: { tabId: mainShown } })
+    expect(item('editor.joinGroups')).toMatchObject({ enabled: false, args: { tabId: mainShown } })
+    const nextItem = item('document.next')
+    expect(nextItem).toMatchObject({ enabled: true })
+    expect(nextItem?.kind === 'command' ? nextItem.args?.tabId : undefined).toBeUndefined()
+    // Active document stays on the popped-out query while Window menu resolves.
+    expect(fixture.documents.getSnapshot().activeId).toBe(third.id)
+
+    // Native menu state (macOS MenuStatePublisher) gets the same enablement via commandArgs.
+    const withoutArgs = computeMenuState(fixture.commands)
+    expect(withoutArgs.disabled).toContain('editor.splitRight')
+    expect(withoutArgs.disabled).toContain('editor.splitDown')
+    const withArgs = computeMenuState(fixture.commands, undefined, id => windowGroupCommands.has(id) ? { tabId: mainShown } : undefined)
+    expect(withArgs.disabled).not.toContain('editor.splitRight')
+    expect(withArgs.disabled).not.toContain('editor.splitDown')
+
+    // Split Main into two groups while third remains active in popout: Join All Editor Groups enables for Main's window.
+    fixture.editorGroups.update({
+      groups: [
+        { id: 'main:g1', documents: [fixture.documents.getSnapshot().documents[0].id], active: fixture.documents.getSnapshot().documents[0].id },
+        { id: 'main:g2', documents: [mainShown], active: mainShown, activeInWindow: true },
+        { id: 'w1:g1', documents: [third.id], active: third.id, windowId: 'w1', activeInWindow: true }
+      ],
+      activeGroup: 'w1:g1'
+    })
+    const splitWindowItems = menus.resolve('window')
+    expect(splitWindowItems.find(entry => entry.kind === 'command' && entry.id === 'editor.splitRight')).toMatchObject({ enabled: false, args: { tabId: mainShown } })
+    expect(splitWindowItems.find(entry => entry.kind === 'command' && entry.id === 'editor.joinGroups')).toMatchObject({ enabled: true, args: { tabId: mainShown } })
+    expect(doc.activeElement).toBe(line)
   })
 })
 

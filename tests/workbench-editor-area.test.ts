@@ -1180,6 +1180,19 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     cleanups.push(() => mainActiveSpy.mockRestore())
     await act(async () => { f.editorGroups.activateMainWindow() })
     expect(f.store.getSnapshot().activeId).toBe('q-1')
+    // Main's shown document and tab-scoped join still report Main's split groups while the popped-out document is active.
+    expect(f.editorGroups.mainShownDocument()).toBe('q-3')
+    expect(f.editorGroups.canJoin()).toBe(false)
+    expect(f.editorGroups.canJoin('q-3')).toBe(true)
+    // Forced activation (used by Window > Split / Join commands) switches to Main's shown document even if focus was in a follower pane.
+    await act(async () => { f.editorGroups.activateMainWindow({ force: true }) })
+    expect(f.store.getSnapshot().activeId).toBe('q-3')
+    // Joining with Main's shown tabId while the popped-out document is active merges Main's split groups, making Main splittable again.
+    await activatePopout()
+    await act(async () => { f.editorGroups.join('q-3') })
+    expect(mainPane.api.groups).toHaveLength(1)
+    expect(f.editorGroups.canSplit('q-1')).toBe(false)
+    expect(f.editorGroups.canSplit('q-3')).toBe(true)
     mainActiveSpy.mockRestore()
     await act(async () => {
       explorer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))

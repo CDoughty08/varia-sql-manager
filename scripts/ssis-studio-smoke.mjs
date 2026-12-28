@@ -1831,8 +1831,22 @@ try {
   const batchDateInput = loadSalesVarsRegion.getByLabel('Variable name BatchDate', { exact: true })
   await expect(batchDateInput).toBeVisible({ timeout: 10_000 })
 
-  // First click AND second click on User::BatchDate in main's docked Variables pane must stay on LoadSales and focus BatchDate.
+  // Returning straight to Main and opening the Window menu must enable Split Editor Right and Split Editor Down for
+  // Main's multi-tab editor group (Solution Overview + CrossPlatformDemo) without switching Variables off LoadSales.
   await page.bringToFront()
+  if (process.platform !== 'darwin') {
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const winMenuCheck = openMenus(page).first()
+    await expect(winMenuCheck).toBeVisible()
+    await expect(winMenuCheck.getByRole('menuitem', { name: 'Split Editor Right', exact: true })).not.toHaveAttribute('aria-disabled', 'true')
+    await expect(winMenuCheck.getByRole('menuitem', { name: 'Split Editor Down', exact: true })).not.toHaveAttribute('aria-disabled', 'true')
+    await expect(loadSalesVarsRegion).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(openMenus(page)).toHaveCount(0)
+    await expect(loadSalesVarsRegion).toBeVisible()
+  }
+
+  // First click AND second click on User::BatchDate in main's docked Variables pane must stay on LoadSales and focus BatchDate.
   await batchDateInput.click()
   await expect(loadSalesVarsRegion).toBeVisible()
   await expect(batchDateInput).toBeFocused()
@@ -1867,6 +1881,36 @@ try {
   // Clicking CrossPlatformDemo's editor tab in main DOES switch active package and Variables back to CrossPlatformDemo.
   await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().click()
   await expect(page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true })).toBeVisible({ timeout: 10_000 })
+
+  // Choosing Window > Split Editor Right straight after returning from the LoadSales popout splits Main's editor,
+  // and returning from LoadSales again enables Window > Join All Editor Groups to join Main back to one group.
+  if (process.platform !== 'darwin') {
+    await dtsxPopout.bringToFront()
+    await popoutCfCanvas.click({ position: { x: 40, y: 40 } })
+    await expect(loadSalesVarsRegion).toBeVisible({ timeout: 10_000 })
+    await page.bringToFront()
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const winSplitMenu = openMenus(page).first()
+    await expect(winSplitMenu).toBeVisible()
+    await winSplitMenu.getByRole('menuitem', { name: 'Split Editor Right', exact: true }).click()
+    await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+    await expect(page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true })).toBeVisible({ timeout: 10_000 })
+
+    await dtsxPopout.bringToFront()
+    await popoutCfCanvas.click({ position: { x: 40, y: 40 } })
+    await expect(loadSalesVarsRegion).toBeVisible({ timeout: 10_000 })
+    await page.bringToFront()
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const winJoinMenu = openMenus(page).first()
+    await expect(winJoinMenu).toBeVisible()
+    await expect(winJoinMenu.getByRole('menuitem', { name: 'Split Editor Right', exact: true })).toHaveAttribute('aria-disabled', 'true')
+    const joinItem = winJoinMenu.getByRole('menuitem', { name: 'Join All Editor Groups', exact: true })
+    await expect(joinItem).not.toHaveAttribute('aria-disabled', 'true')
+    await joinItem.click()
+    await expect(ssisEditorGroups(page)).toHaveCount(1, { timeout: 10_000 })
+    await expect(page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true })).toBeVisible({ timeout: 10_000 })
+  }
+
   await page.getByRole('region', { name: 'Package Variables — CrossPlatformDemo.dtsx', exact: true }).getByRole('button', { name: 'Close Variables', exact: true }).click()
   await expect(ssisPane(page, 'variables')).toBeHidden({ timeout: 10_000 })
   await propsRegionPopout.getByRole('button', { name: 'Close Properties', exact: true }).click()
