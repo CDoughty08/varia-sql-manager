@@ -17,6 +17,11 @@ import PaneMenuButton from '../PaneMenuButton'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import {
+  describeVariableDataType,
+  normalizeSsisBoolOption,
+  validateVariableRows
+} from '../../../shared/ssis-studio/variable-validation'
+import {
   VariablesSessionStore,
   type EditableVariableRow
 } from './variables/VariablesSessionStore'
@@ -67,6 +72,8 @@ export default function VariablesDock({
   onClose
 }: VariablesDockProps) {
   const workbench = useOptionalWorkbench()
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const pendingFocusInvalidRef = useRef(false)
   const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
   activePackageRef.current = packageId
@@ -109,6 +116,7 @@ export default function VariablesDock({
   // Clear pending per-row expression eval tokens when switching packages.
   useEffect(() => {
     evalSeqByRowRef.current.clear()
+    pendingFocusInvalidRef.current = false
   }, [packageId])
 
   const refresh = useCallback(async (force = false) => {
@@ -133,7 +141,21 @@ export default function VariablesDock({
   }, [activeStore, onConfirmDirtyReload, packageId, refresh])
 
   const handleSave = useCallback(async (): Promise<boolean> => {
-    return activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) })
+    const ok = await activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) })
+    if (!ok) {
+      const invalidEl = sectionRef.current?.querySelector<HTMLElement>('[data-row-field="true"][aria-invalid="true"]')
+      if (invalidEl) {
+        invalidEl.focus()
+      } else {
+        const cur = activeStore.get(packageId)
+        if (cur && validateVariableRows(cur.rows).issues.length > 0 && (cur.scopeFilter !== 'all' || cur.filter.trim().length > 0)) {
+          pendingFocusInvalidRef.current = true
+          activeStore.setScopeFilter(packageId, 'all')
+          activeStore.setFilter(packageId, '')
+        }
+      }
+    }
+    return ok
   }, [activeStore, packageId])
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
@@ -150,6 +172,15 @@ export default function VariablesDock({
     dirtyRevision,
     error
   } = session
+
+  const validation = useMemo(() => validateVariableRows(rows), [rows])
+
+  useEffect(() => {
+    if (!pendingFocusInvalidRef.current) return
+    if (scopeFilter !== 'all' || filter.trim().length > 0) return
+    pendingFocusInvalidRef.current = false
+    sectionRef.current?.querySelector<HTMLElement>('[data-row-field="true"][aria-invalid="true"]')?.focus()
+  }, [rows, scopeFilter, filter])
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
@@ -262,7 +293,7 @@ export default function VariablesDock({
     })
   }, [filter, showSystem, snapshot])
 
-  return <section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
+  return <section ref={sectionRef} className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`} tabIndex={-1}>
     <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
@@ -368,112 +399,140 @@ export default function VariablesDock({
               {rows.length === 0 ? 'No user variables in this package yet. Click Add Variable to create one.' : 'No variables match the current scope or filter.'}
             </td>
           </tr> : <>
-            {filteredUserRows.map(row => <tr key={row.localKey} data-var-name={`${row.namespace}::${row.name}`}>
-              <td className="ssis-cell-mono">
-                <div className="ssis-param-name-cell">
-                  <span className="ssis-ns-prefix">{row.namespace}::</span>
-                  <input
-                    type="text"
-                    className="ui-field ssis-grid-input"
-                    aria-label={`Variable name ${row.name}`}
-                    value={row.name}
-                    onChange={event => updateRow(row.localKey, { name: event.target.value })}
-                  />
-                </div>
-              </td>
-              <td>
-                <div className="ssis-scope-cell">
+            {filteredUserRows.map(row => {
+              const rowValidation = validation.byKey.get(row.localKey)
+              const nameError = rowValidation?.namespaceError ?? rowValidation?.nameError ?? null
+              const valueError = rowValidation?.valueError ?? null
+              const isExpr = row.evaluateAsExpression && row.expression.trim().length > 0
+              const previewError = isExpr ? row.evaluationError : (valueError ?? row.evaluationError)
+              const hasTypeOption = ssisVariableTypes.some(t => t.code === row.dataType)
+              const fallbackTypeInfo = hasTypeOption ? null : describeVariableDataType(row.dataType)
+              const boolSelectValue = row.dataType === 11 ? normalizeSsisBoolOption(row.value) : null
+              return <tr key={row.localKey} data-var-name={`${row.namespace}::${row.name}`}>
+                <td className="ssis-cell-mono">
+                  <div className="ssis-param-name-cell">
+                    <span className="ssis-ns-prefix">{row.namespace}::</span>
+                    <input
+                      type="text"
+                      className="ui-field ssis-grid-input"
+                      data-row-field="true"
+                      aria-label={`Variable name ${row.name}`}
+                      aria-invalid={nameError ? true : undefined}
+                      title={nameError ?? undefined}
+                      value={row.name}
+                      onChange={event => updateRow(row.localKey, { name: event.target.value })}
+                    />
+                  </div>
+                </td>
+                <td>
+                  <div className="ssis-scope-cell">
+                    <select
+                      className="ui-field ssis-grid-select"
+                      aria-label={`Scope for ${row.name}`}
+                      title={`${scopeKindLabel(row.scopeKind)} scope: ${scopes.find(s => s.id === row.scopeId)?.path ?? row.scopeName}`}
+                      value={row.scopeId}
+                      onChange={event => {
+                        const nextScope = scopes.find(s => s.id === event.target.value)
+                        if (nextScope) {
+                          updateRow(row.localKey, {
+                            scopeId: nextScope.id,
+                            scopeName: nextScope.name,
+                            scopeKind: nextScope.kind
+                          })
+                        }
+                      }}
+                    >
+                      {scopes.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    </select>
+                  </div>
+                </td>
+                <td>
                   <select
                     className="ui-field ssis-grid-select"
-                    aria-label={`Scope for ${row.name}`}
-                    title={`${scopeKindLabel(row.scopeKind)} scope: ${scopes.find(s => s.id === row.scopeId)?.path ?? row.scopeName}`}
-                    value={row.scopeId}
+                    aria-label={`Data type for ${row.name}`}
+                    value={row.dataType}
                     onChange={event => {
-                      const nextScope = scopes.find(s => s.id === event.target.value)
-                      if (nextScope) {
-                        updateRow(row.localKey, {
-                          scopeId: nextScope.id,
-                          scopeName: nextScope.name,
-                          scopeKind: nextScope.kind
+                      const code = Number(event.target.value)
+                      const info = describeVariableDataType(code)
+                      updateRow(row.localKey, {
+                        dataType: code,
+                        ssisType: info.ssisType,
+                        ...(isExpr ? {} : {
+                          evaluatedPreview: row.sensitive ? (row.hasValue ? '[SENSITIVE]' : '(empty)') : (row.value ?? ''),
+                          evaluationError: null
                         })
-                      }
+                      })
                     }}
                   >
-                    {scopes.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    {fallbackTypeInfo && <option value={row.dataType}>{`${fallbackTypeInfo.friendlyName} (${fallbackTypeInfo.ssisType})`}</option>}
+                    {ssisVariableTypes.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}
                   </select>
-                </div>
-              </td>
-              <td>
-                <select
-                  className="ui-field ssis-grid-select"
-                  aria-label={`Data type for ${row.name}`}
-                  value={row.dataType}
-                  onChange={event => {
-                    const code = Number(event.target.value)
-                    const opt = ssisVariableTypes.find(t => t.code === code)
-                    updateRow(row.localKey, { dataType: code, ssisType: opt?.ssisType ?? 'DT_WSTR(4000)' })
-                  }}
-                >
-                  {ssisVariableTypes.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}
-                </select>
-              </td>
-              <td className="ssis-cell-mono">
-                {row.evaluateAsExpression && row.expression.trim().length > 0
-                  ? <span className="ssis-muted-cell">(from fx)</span>
-                  : row.sensitive
-                    ? <span className="ssis-pill warn"><Icon name="lock" /><span>Masked</span></span>
-                    : row.dataType === 11
-                      ? <select
-                          className="ui-field ssis-grid-select"
-                          aria-label={`Value for ${row.name}`}
-                          value={row.value?.toLowerCase() === 'true' ? 'True' : 'False'}
-                          onChange={event => updateRow(row.localKey, { value: event.target.value, evaluatedPreview: event.target.value })}
-                        >
-                          <option value="False">False</option>
-                          <option value="True">True</option>
-                        </select>
-                      : <input
-                          type="text"
-                          className="ui-field ssis-grid-input ssis-val-input"
-                          aria-label={`Value for ${row.name}`}
-                          value={row.value ?? ''}
-                          onChange={event => updateRow(row.localKey, { value: event.target.value, evaluatedPreview: event.target.value })}
-                        />}
-              </td>
-              <td>
-                <button
-                  type="button"
-                  className={`ssis-fx-btn${row.expression.trim() ? ' has-expr' : ' is-empty'}`}
-                  title={row.expression.trim() ? `Edit expression: ${row.expression}` : `Add SSIS expression for ${row.namespace}::${row.name}`}
-                  aria-label={`Edit expression for ${row.namespace}::${row.name}`}
-                  onClick={() => { void openFxForRow(row) }}
-                >
-                  <Icon name="ssis-expression" />
-                  <span className="ssis-fx-btn-text">{row.expression.trim() || 'Add Expression'}</span>
-                </button>
-              </td>
-              <td className="ssis-cell-mono">
-                {row.evaluationError
-                  ? <span className="ssis-pill error" title={row.evaluationError}>
-                    <Icon name="error" />
-                    <span>{row.evaluationError}</span>
-                  </span>
-                  : <span className="ssis-eval-preview-text" title={row.evaluatedPreview ?? ''}>
-                    {row.evaluatedPreview ?? '(empty)'}
-                  </span>}
-              </td>
-              <td className="ssis-col-actions">
-                <button
-                  type="button"
-                  className="ui-button icon-button"
-                  title={`Delete ${row.namespace}::${row.name}`}
-                  aria-label={`Delete variable ${row.namespace}::${row.name}`}
-                  onClick={() => removeVariable(row.localKey)}
-                >
-                  <Icon name="trash" />
-                </button>
-              </td>
-            </tr>)}
+                </td>
+                <td className="ssis-cell-mono">
+                  {isExpr
+                    ? <span className="ssis-muted-cell">(from fx)</span>
+                    : row.sensitive
+                      ? <span className="ssis-pill warn"><Icon name="lock" /><span>Masked</span></span>
+                      : row.dataType === 11
+                        ? <select
+                            className="ui-field ssis-grid-select"
+                            data-row-field="true"
+                            aria-label={`Value for ${row.name}`}
+                            aria-invalid={valueError ? true : undefined}
+                            title={valueError ?? undefined}
+                            value={boolSelectValue ?? (row.value ?? '')}
+                            onChange={event => updateRow(row.localKey, { value: event.target.value, evaluatedPreview: event.target.value, evaluationError: null })}
+                          >
+                            {boolSelectValue === null && <option value={row.value ?? ''} disabled>{`${row.value ?? ''} (invalid)`}</option>}
+                            <option value="False">False</option>
+                            <option value="True">True</option>
+                          </select>
+                        : <input
+                            type="text"
+                            className="ui-field ssis-grid-input ssis-val-input"
+                            data-row-field="true"
+                            aria-label={`Value for ${row.name}`}
+                            aria-invalid={valueError ? true : undefined}
+                            title={valueError ?? undefined}
+                            value={row.value ?? ''}
+                            onChange={event => updateRow(row.localKey, { value: event.target.value, evaluatedPreview: event.target.value, evaluationError: null })}
+                          />}
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    className={`ssis-fx-btn${row.expression.trim() ? ' has-expr' : ' is-empty'}`}
+                    title={row.expression.trim() ? `Edit expression: ${row.expression}` : `Add SSIS expression for ${row.namespace}::${row.name}`}
+                    aria-label={`Edit expression for ${row.namespace}::${row.name}`}
+                    onClick={() => { void openFxForRow(row) }}
+                  >
+                    <Icon name="ssis-expression" />
+                    <span className="ssis-fx-btn-text">{row.expression.trim() || 'Add Expression'}</span>
+                  </button>
+                </td>
+                <td className="ssis-cell-mono">
+                  {previewError
+                    ? <span className="ssis-pill error" title={previewError}>
+                      <Icon name="error" />
+                      <span>{previewError}</span>
+                    </span>
+                    : <span className="ssis-eval-preview-text" title={row.evaluatedPreview ?? ''}>
+                      {row.evaluatedPreview ?? '(empty)'}
+                    </span>}
+                </td>
+                <td className="ssis-col-actions">
+                  <button
+                    type="button"
+                    className="ui-button icon-button"
+                    title={`Delete ${row.namespace}::${row.name}`}
+                    aria-label={`Delete variable ${row.namespace}::${row.name}`}
+                    onClick={() => removeVariable(row.localKey)}
+                  >
+                    <Icon name="trash" />
+                  </button>
+                </td>
+              </tr>
+            })}
 
             {filteredSystemRows.map(sysVar => <tr key={`sys:${sysVar.name}`} className="is-system-var">
               <td className="ssis-cell-mono">

@@ -11,6 +11,12 @@ import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import SearchField from '../kit/SearchField'
 import {
+  describeProjectParamDataType,
+  normalizeSsisBoolOption,
+  validateProjectParamRows,
+  validateSsisDesignValue
+} from '../../../shared/ssis-studio/variable-validation'
+import {
   ProjectParamsSessionStore,
   type EditableParamRow
 } from './params/ProjectParamsSessionStore'
@@ -68,6 +74,8 @@ export default function ProjectParamsTab({
   onOpenProjectProperties
 }: ProjectParamsTabProps) {
   const workbench = useOptionalWorkbench()
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const pendingFocusInvalidRef = useRef(false)
   const loadParamsRef = useRef(loadParams)
   loadParamsRef.current = loadParams
   const saveParamsRef = useRef(saveParams)
@@ -107,6 +115,10 @@ export default function ProjectParamsTab({
       localStoreRef.current.disposeAll()
     }
   }, [isDurable])
+
+  useEffect(() => {
+    pendingFocusInvalidRef.current = false
+  }, [projectId])
 
   const prevEnvNameRef = useRef<string | undefined>(ssisdbEnvName)
   useEffect(() => {
@@ -160,7 +172,20 @@ export default function ProjectParamsTab({
   }, [activeStore, onConfirmDirtyReload, projectId, refresh])
 
   const handleSave = useCallback(async (): Promise<boolean> => {
-    return activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) })
+    const ok = await activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) })
+    if (!ok) {
+      const invalidEl = sectionRef.current?.querySelector<HTMLElement>('[data-row-field="true"][aria-invalid="true"]')
+      if (invalidEl) {
+        invalidEl.focus()
+      } else {
+        const cur = activeStore.get(projectId)
+        if (cur && validateProjectParamRows(cur.rows).issues.length > 0 && cur.filter.trim().length > 0) {
+          pendingFocusInvalidRef.current = true
+          activeStore.setFilter(projectId, '')
+        }
+      }
+    }
+    return ok
   }, [activeStore, projectId])
 
   const handleSaveRef = useRef(handleSave)
@@ -179,6 +204,14 @@ export default function ProjectParamsTab({
     filter,
     envPreset
   } = session
+  const validation = useMemo(() => validateProjectParamRows(rows), [rows])
+
+  useEffect(() => {
+    if (!pendingFocusInvalidRef.current) return
+    if (filter.trim().length > 0) return
+    pendingFocusInvalidRef.current = false
+    sectionRef.current?.querySelector<HTMLElement>('[data-row-field="true"][aria-invalid="true"]')?.focus()
+  }, [rows, filter])
   const envPresets = [
     ...(ssisdbEnvName && ssisdbOverrides ? [{ value: 'custom', label: `SSISDB Ref: ${ssisdbEnvName}` }] : []),
     { value: 'none', label: 'Design Defaults (Local)' },
@@ -252,7 +285,7 @@ export default function ProjectParamsTab({
   const requiredCount = rows.filter(r => r.required).length
   const protBadge = protectionBadge(protectionLevel)
 
-  return <section className="ssis-params-tab" aria-label={`Project Parameters — ${projectName}`}>
+  return <section ref={sectionRef} className="ssis-params-tab" aria-label={`Project Parameters — ${projectName}`}>
     <div className="ssis-studio-toolbar" role="toolbar" aria-label="Project Parameters toolbar">
       <button type="button" className="ui-button primary" disabled={loading || saving || !!snapshot?.locked} title="Add Parameter" onClick={addRow}>
         <Icon name="add" />
@@ -378,6 +411,15 @@ export default function ProjectParamsTab({
           </tr> : filteredRows.map(row => {
             const envOverride = resolveEnvOverride(row)
             const isEditingSecret = editingSecretKey === row.localKey
+            const rowValidation = validation.byKey.get(row.localKey)
+            const nameError = rowValidation?.nameError ?? null
+            const valueError = rowValidation?.valueError ?? null
+            const hasTypeOption = ssisProjectParamTypes.some(t => t.code === row.dataType)
+            const fallbackTypeInfo = hasTypeOption ? null : describeProjectParamDataType(row.dataType)
+            const boolSelectValue = row.dataType === 3 ? normalizeSsisBoolOption(row.value) : null
+            const secretValueError = isEditingSecret && secretDraft.length > 0
+              ? validateSsisDesignValue(secretDraft, 'projectParam', row.dataType)
+              : null
             return <tr key={row.localKey} data-param-name={row.name}>
               <td className="ssis-cell-mono">
                 <div className="ssis-param-name-cell">
@@ -385,7 +427,10 @@ export default function ProjectParamsTab({
                   <input
                     type="text"
                     className="ui-field ssis-grid-input"
+                    data-row-field="true"
                     aria-label={`Parameter name ${row.name}`}
+                    aria-invalid={nameError ? true : undefined}
+                    title={nameError ?? undefined}
                     value={row.name}
                     onChange={event => updateRow(row.localKey, { name: event.target.value })}
                   />
@@ -398,6 +443,7 @@ export default function ProjectParamsTab({
                   value={row.dataType}
                   onChange={event => updateRow(row.localKey, { dataType: Number(event.target.value) })}
                 >
+                  {fallbackTypeInfo && <option value={row.dataType}>{`${fallbackTypeInfo.friendlyName} (${fallbackTypeInfo.ssisType})`}</option>}
                   {ssisProjectParamTypes.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}
                 </select>
               </td>
@@ -408,13 +454,18 @@ export default function ProjectParamsTab({
                       type="password"
                       className="ui-field ssis-grid-input ssis-val-input"
                       aria-label={`New secret value for ${row.name}`}
+                      aria-invalid={secretValueError ? true : undefined}
+                      title={secretValueError ?? undefined}
                       placeholder="Write-only secret…"
                       autoComplete="new-password"
                       value={secretDraft}
                       disabled={secretBusy}
                       onChange={event => setSecretDraft(event.target.value)}
                       onKeyDown={event => {
-                        if (event.key === 'Enter') { event.preventDefault(); void commitSecretDraft(row) }
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          if (!secretBusy && secretDraft.length > 0) void commitSecretDraft(row)
+                        }
                         if (event.key === 'Escape') { setEditingSecretKey(null); setSecretDraft('') }
                       }}
                     />
@@ -460,16 +511,23 @@ export default function ProjectParamsTab({
                   </>}
                 </div> : row.dataType === 3 ? <select
                   className="ui-field ssis-grid-select"
+                  data-row-field="true"
                   aria-label={`Value for ${row.name}`}
-                  value={row.value?.toLowerCase() === 'true' ? 'True' : 'False'}
+                  aria-invalid={valueError ? true : undefined}
+                  title={valueError ?? undefined}
+                  value={boolSelectValue ?? (row.value ?? '')}
                   onChange={event => updateRow(row.localKey, { value: event.target.value, hasValue: true })}
                 >
+                  {boolSelectValue === null && <option value={row.value ?? ''} disabled>{`${row.value ?? ''} (invalid)`}</option>}
                   <option value="False">False</option>
                   <option value="True">True</option>
                 </select> : <input
                   type="text"
                   className="ui-field ssis-grid-input ssis-val-input"
+                  data-row-field="true"
                   aria-label={`Value for ${row.name}`}
+                  aria-invalid={valueError ? true : undefined}
+                  title={valueError ?? undefined}
                   value={row.value ?? ''}
                   onChange={event => updateRow(row.localKey, { value: event.target.value, hasValue: event.target.value.length > 0 })}
                 />}

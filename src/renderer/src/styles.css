@@ -8884,6 +8884,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-grid-input { height: 22px; padding: 0 6px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); width: 100%; min-width: 0; flex: 1 1 0; box-sizing: border-box; }
 .ssis-val-input { min-width: 0; }
 .ssis-grid-select { height: 22px; padding: 0 5px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; text-overflow: ellipsis; }
+@media (forced-colors: active) { .ssis-grid-input[aria-invalid="true"]:not(:focus), .ssis-grid-select[aria-invalid="true"]:not(:focus) { outline: 2px dashed CanvasText; outline-offset: -2px; } }
 .ssis-desc-input { font-family: var(--varia-font-ui); width: 100%; min-width: 0; }
 .ssis-mini-btn { height: 21px; padding: 0 7px; font-size: var(--varia-size-xs); flex: none; }
 .ssis-toggle-cell { cursor: pointer; }

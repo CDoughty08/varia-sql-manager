@@ -6,6 +6,7 @@ import type {
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import { formatValidationSummary, validateVariableRows } from '../../../../shared/ssis-studio/variable-validation'
 import { saveFailureText } from '../services/changed-files'
 
 export interface EditableVariableRow {
@@ -349,6 +350,12 @@ export class VariablesSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return true
+    const { issues } = validateVariableRows(session.rows)
+    if (issues.length > 0) {
+      session.error = formatValidationSummary('package variables', issues)
+      this.notify(packageId)
+      return false
+    }
     session.saving = true
     session.error = ''
     this.notify(packageId)
@@ -402,8 +409,12 @@ export class VariablesSessionStore implements Disposable {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return
     session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, ...patch } : row)
-    if (markAsDirty) this.markDirty(session)
-    else this.notify(packageId)
+    if (markAsDirty) {
+      if (session.error) session.error = ''
+      this.markDirty(session)
+    } else {
+      this.notify(packageId)
+    }
   }
 
   addVariable(packageId: string): void {
@@ -437,6 +448,7 @@ export class VariablesSessionStore implements Disposable {
       evaluatedPreview: '',
       evaluationError: null
     }]
+    if (session.error) session.error = ''
     this.markDirty(session)
   }
 
@@ -444,6 +456,7 @@ export class VariablesSessionStore implements Disposable {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return
     session.rows = session.rows.filter(r => r.localKey !== localKey)
+    if (session.error) session.error = ''
     this.markDirty(session)
   }
 

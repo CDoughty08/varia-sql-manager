@@ -6,6 +6,12 @@ import type {
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import {
+  formatValidationSummary,
+  validateProjectParamRows,
+  validateSsisDesignValue,
+  validateSsisIdentifier
+} from '../../../../shared/ssis-studio/variable-validation'
 
 export interface EditableParamRow {
   readonly localKey: string
@@ -223,6 +229,13 @@ export class ProjectParamsSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(projectId)
     if (!session || session.disposed) return true
+    const { issues } = validateProjectParamRows(session.rows)
+    if (issues.length > 0) {
+      session.error = formatValidationSummary('Project.params', issues)
+      session.notice = ''
+      this.notify(projectId)
+      return false
+    }
     session.saving = true
     session.error = ''
     session.notice = ''
@@ -323,6 +336,19 @@ export class ProjectParamsSessionStore implements Disposable {
       this.notify(projectId)
       return false
     }
+    const nameError = validateSsisIdentifier(trimmedName, 'Parameter name')
+    if (nameError) {
+      session.error = nameError
+      this.notify(projectId)
+      return false
+    }
+    const valueError = validateSsisDesignValue(secretValue, 'projectParam', row.dataType)
+    if (valueError) {
+      // Never echo secretValue in the error message.
+      session.error = `$Project::${trimmedName} — ${valueError}`
+      this.notify(projectId)
+      return false
+    }
     const previousStagedName = row.secretStaged ? (row.stagedSecretName ?? row.name).trim() : undefined
     session.error = ''
     try {
@@ -389,6 +415,7 @@ export class ProjectParamsSessionStore implements Disposable {
       effectivePatch = { ...patch, secretStaged: false, stagedSecretName: undefined }
     }
     session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, ...effectivePatch } : row)
+    if (session.error) session.error = ''
     this.markDirty(session)
   }
 
@@ -415,6 +442,7 @@ export class ProjectParamsSessionStore implements Disposable {
       clearSecret: false,
       description: ''
     }]
+    if (session.error) session.error = ''
     this.markDirty(session)
   }
 
@@ -426,6 +454,7 @@ export class ProjectParamsSessionStore implements Disposable {
       this.scrubSecretSlot(projectId, existing.stagedSecretName ?? existing.name)
     }
     session.rows = session.rows.filter(row => row.localKey !== localKey)
+    if (session.error) session.error = ''
     this.markDirty(session)
   }
 

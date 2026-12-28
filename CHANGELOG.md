@@ -5,6 +5,7 @@
 ### Fixes
 
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **Package Variables and Project.params accepted invalid names and typed values:** Both editors and their save handlers now validate SSIS identifier names and typed design values, marking invalid fields with an error border and tooltip, hiding green evaluated previews for unparseable values, and refusing save until fixed. Existing packages and projects with invalid values on disk still open so you can repair them.
 
 ## [0.13.2] - 2026-12-26
 

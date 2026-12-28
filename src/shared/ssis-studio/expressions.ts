@@ -2,6 +2,11 @@ import { z } from 'zod'
 import { boundedRecord } from '../zod-bounds.ts'
 import { ssisProtectionLevels, ssisStudioLimits, type SsisProtectionLevel } from './contracts.ts'
 import { ssisFileSha256Schema } from './package-files.ts'
+import {
+  isValidSsisIdentifier,
+  MAX_SSIS_IDENTIFIER_CHARS,
+  validateSsisDesignValue
+} from './variable-validation.ts'
 
 // ============================================================================
 // SSIS Data Type Catalogs (Project.params TypeCodes & .dtsx VARENUM Codes)
@@ -312,8 +317,9 @@ export interface SsisStudioExpressionMainMethods {
 // ============================================================================
 
 const opaqueId = z.uuid()
-const ssisIdentifier = z.string().trim().min(1).max(ssisStudioLimits.maxNameChars)
+const ssisIdentifier = z.string().trim().min(1).max(MAX_SSIS_IDENTIFIER_CHARS)
   .refine(name => !name.includes('\0'), 'Name contains an invalid NUL character.')
+  .refine(isValidSsisIdentifier, "Name must start with a letter or '_' and contain only letters, digits, or '_'.")
 const validProjectParamTypeCodes = new Set([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18])
 const validVariableTypeCodes = new Set([2, 3, 4, 5, 6, 7, 8, 11, 13, 14, 16, 17, 18, 19, 20, 21, 72])
 
@@ -335,7 +341,11 @@ export const ssisProjectParamSaveItemSchema = z.object({
 }).strict().refine(
   item => !(item.sensitive && item.value !== undefined && item.value.length > 0),
   'Sensitive parameter values must be updated via setSecret, never saveProjectParams.'
-)
+).superRefine((item, ctx) => {
+  if (item.sensitive) return
+  const valueError = validateSsisDesignValue(item.value, 'projectParam', item.dataType)
+  if (valueError) ctx.addIssue({ code: 'custom', path: ['value'], message: valueError })
+})
 
 export const ssisSaveProjectParamsSchema = z.object({
   projectId: opaqueId,
@@ -366,7 +376,11 @@ export const ssisVariableSaveItemSchema = z.object({
 }).strict().refine(
   item => !(item.sensitive && item.value !== undefined && item.value.length > 0),
   'Sensitive variable values must be updated via setSecret, never savePackageVariables.'
-)
+).superRefine((item, ctx) => {
+  if (item.sensitive || (item.evaluateAsExpression && item.expression.trim().length > 0)) return
+  const valueError = validateSsisDesignValue(item.value, 'variable', item.dataType)
+  if (valueError) ctx.addIssue({ code: 'custom', path: ['value'], message: valueError })
+})
 
 export const ssisSavePackageVariablesSchema = z.object({
   projectId: opaqueId.optional(),
