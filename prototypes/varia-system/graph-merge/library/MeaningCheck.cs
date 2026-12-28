@@ -238,38 +238,51 @@ sealed class MeaningCheck(Dictionary<string, Decision> decided, Dictionary<strin
     /// <summary>
     /// Most steps wait for another one without naming a value of it. A wait can lead over several wires, and each side can take away
     /// another one of them because the rest was enough. So what each two steps have to do with each other is merged here like
-    /// everything else, and the merged file may not let a step wait for less than that.
+    /// everything else, and the merged file may not let a step wait for less than that. It may not let it wait for more either, if a side
+    /// took a wait away: the other side can have written the same wait in another line, such as around a new container.
     /// </summary>
     void CompareWaiting(WaitTable now, WaitTable was, WaitTable[] sides)
     {
-        var lost = new Dictionary<(GraphItem Before, GraphItem After), (Waiting? Mine, Waiting? Other, Waiting Now)>();
+        Dictionary<(GraphItem Before, GraphItem After), (Waiting? Mine, Waiting? Other, Waiting Now)> lost = [], kept = [];
         foreach (var (afterId, after) in now.Items)
             foreach (var (beforeId, before) in now.Items)
             {
-                if (after == before || now.Between(before, after) is var waits && waits == Waiting.ForSuccess) continue;
+                if (after == before) continue;
+                var waits = now.Between(before, after);
                 // Where one of them holds the other one, neither waits.
                 Waiting? In(WaitTable table) => table.Items.TryGetValue(beforeId, out var one) && table.Items.TryGetValue(afterId, out var other) && !one.Contains(other) && !other.Contains(one) ? table.Between(one, other) : null;
                 Waiting? mine = In(sides[0]), other = In(sides[1]);
-                if ((mine ?? 0) <= waits && (other ?? 0) <= waits) continue;
+                if (mine == waits && other == waits) continue;
                 var first = In(was);
                 var expected = mine == null || other == null ? mine ?? other : mine == first ? other : other == first ? mine : mine < other ? mine : other;
                 if (waits < expected) lost[(before, after)] = (mine, other, waits);
+                if (waits > expected && (mine < first || other < first)) kept[(before, after)] = (mine, other, waits);
             }
         var behind = now.Items.Values.SelectMany(item => now.WiresOf(item).Select(from => (from, item))).ToLookup(wire => wire.from, wire => wire.item);
 
-        // What stands behind a step that no longer waits does not wait either, and that is no question of its own.
-        bool Follows((GraphItem Before, GraphItem After) pair) =>
-            now.WiresOf(pair.After).Append(pair.After.Parent!).Any(one => lost.ContainsKey((pair.Before, one)))
-            || pair.Before.Parent is { } holder && lost.ContainsKey((holder, pair.After)) || behind[pair.Before].Any(one => lost.ContainsKey((one, pair.After)));
-        var own = lost.Keys.Where(pair => !Follows(pair)).ToList();
-        // In a circle, which both sides can have, each one follows another one.
-        foreach (var pair in own.Count > 0 ? own : [.. lost.Keys])
+        foreach (var (pair, mine, other, waits) in Own(lost)) Add(pair, mine, other, $"does not wait for {(waits == Waiting.No ? "" : "the success of ")}{Called(pair.Before)} any more");
+        foreach (var (pair, mine, other, waits) in Own(kept)) Add(pair, mine, other, $"still waits for {(waits == Waiting.ForItsEnd ? "" : "the success of ")}{Called(pair.Before)}");
+
+        // What stands behind a step that waits for less or for more does so too, and that is no question of its own.
+        IEnumerable<((GraphItem Before, GraphItem After) Pair, Waiting? Mine, Waiting? Other, Waiting Now)> Own(Dictionary<(GraphItem Before, GraphItem After), (Waiting? Mine, Waiting? Other, Waiting Now)> all)
         {
-            var (mine, other, waits) = lost[pair];
-            string before = $"{pair.Before.Word} {pair.Before.Name}".TrimEnd(), after = $"{pair.After.Word} {pair.After.Name}".TrimEnd();
-            questions.Add(new($"waits #{pair.After.Id} #{pair.Before.Id}", $"That {after} waits for {before}", Say(mine), Say(other), $"In the merged file, {after} does not wait for {(waits == Waiting.No ? "" : "the success of ")}{before} any more"));
+            // A container waits for whatever a step in it waits for, before a step behind the container can begin.
+            var inside = new HashSet<(GraphItem Before, GraphItem Holder)>();
+            foreach (var (before, after) in all.Keys) for (var at = after; at != null && inside.Add((before, at)); at = at.Parent) { }
+            bool Follows((GraphItem Before, GraphItem After) pair) =>
+                all.ContainsKey((pair.Before, Holder(pair.After))) || now.WiresOf(pair.After).Any(one => inside.Contains((pair.Before, one)))
+                || all.ContainsKey((Holder(pair.Before), pair.After)) || behind[pair.Before].Any(one => all.ContainsKey((one, pair.After)));
+            var own = all.Keys.Where(pair => !Follows(pair)).ToList();
+            // In a circle, which both sides can have, each one follows another one.
+            return (own.Count > 0 ? own : [.. all.Keys]).Select(pair => (pair, all[pair].Mine, all[pair].Other, all[pair].Now));
         }
 
+        void Add((GraphItem Before, GraphItem After) pair, Waiting? mine, Waiting? other, string what) =>
+            questions.Add(new($"waits #{pair.After.Id} #{pair.Before.Id}", $"That {Called(pair.After)} waits for {Called(pair.Before)}", Say(mine), Say(other), $"In the merged file, {Called(pair.After)} {what}"));
+
+        // A lane is no step of its own here.
+        static GraphItem Holder(GraphItem item) { do item = item.Parent!; while (item.IsLane); return item; }
+        static string Called(GraphItem item) => $"{item.Word} {item.Name}".TrimEnd();
         static string Say(Waiting? waits) => waits switch { null => "do not have both", Waiting.ForSuccess => "let it wait for its success", Waiting.ForItsEnd => "let it wait for its end", _ => "do not let it wait" };
     }
 

@@ -54,6 +54,9 @@ turns each of these into a question:
 - A step that no longer waits for another one, or no longer for its success, although nobody took exactly that away. `c` waits for `a`
   by its own wire and through `b`, one side takes the first way away and the other side the second. The check merges what each two steps
   have to do with each other, over all wires and containers, and the file may not let a step wait for less
+- A step that still waits for another one, although a side took that away. One side cuts the wire from `publish` to `history`, and the
+  other side puts `history` into a new container, which takes the wire along, or puts a step between the two. The old line is gone on
+  both sides and the new one is only in one, so no line shows it
 - A step that runs where neither side let it run. `log-error` runs after a failure of `load`, and `alarm` after `log-error`. If one side
   lets `log-error` run always, `alarm` would run after every good load. The check [plays all four files through](library/RunTable.cs), once
   without a failure and once with each step failing. Without a failure, it also asks if a step is left out that both sides let run
@@ -83,6 +86,8 @@ turns each of these into a question:
 - One side makes a loop or a transaction of a container, or gives it a `catch`, and the other side takes a step out of it. If the
   transaction is what one side takes away, nothing is asked
 - One side takes a wire away, and the other side adds a step behind it that would have waited over that wire
+- One side takes a wire away, and the other side adds another way for the same wait, also if he did not think of the first one. The file
+  cannot say what he had in mind
 - Each side gives a step a source, `query`, `table` or `procedure`, where it had none
 - One side deletes a step, container or setting, and the other changed or added something in it, took something out of it, or changed the
   order in it. A wire that went because the step that it came from was deleted does not count, and neither does a step or a loose comment
@@ -99,10 +104,10 @@ dot or underscore, the merge names the file and the problem, and stops.
 These decide the answer. They are counts, so they do not depend on the machine:
 
 - 12 cases, each in four forms of the file (LF, CRLF, both with a byte order mark), each also with the sides swapped, and each in Git
-- 194 single cases for the questions above, for indentation, line ends, and for files that cannot be read
-- 200,000 small graphs with random edits on both sides. 170,001 gave a file and 29,999 gave questions, 9,077 of these only because the
+- 208 single cases for the questions above, for indentation, line ends, and for files that cannot be read
+- 200,000 small graphs with random edits on both sides. 169,086 gave a file and 30,914 gave questions, 10,138 of these only because the
   third part found that the two versions do not fit together. No file had a lost or doubled id, a broken wire that neither side had, a
-  name with another meaning, a value from another place, a step that waits for less, one that runs where nobody let it run, one that
+  name with another meaning, a value from another place, a step that waits for less or still waits as above, one that runs where nobody let it run, one that
   is left out after a failure as above, or one that is not in the loop, transaction or lane that a side made around it. With the sides
   swapped, the bytes and the questions were the same. The workflow runs the first 6,000 of them
 - 200 random pairs of edits on the graph of 60 steps, for what the small graphs do not have, such as raw strings: 181 files and 19 with questions
@@ -111,8 +116,8 @@ These decide the answer. They are counts, so they do not depend on the machine:
 | | This merge: right file | This merge: asks | This merge: wrong file |
 | --- | --- | --- | --- |
 | Git: right file | 1,174 | 10 | 0 |
-| Git: asks | 426 | 318 | 0 |
-| Git: wrong file | 15 | 110 | 0 |
+| Git: asks | 407 | 337 | 0 |
+| Git: wrong file | 11 | 114 | 0 |
 
 So Git gave a wrong file without a word in 125 of 2,053, about 6 in 100. In 10 this merge asks although
 the file of Git is right. The random edits are not like the work of people, so the shares say nothing about real files.
@@ -122,9 +127,9 @@ wires and notes. It shares no code with the merge or the reader. It says if a fi
 For that there are only the single cases and the comparison with Git. The long runs found
 faults in both. Where the merged file was right, the oracle or the way of making the edits was corrected. Where it was not, the merge
 was. These 200,000 passed at once, half with the seeds from 0, on which earlier versions were corrected too, and half with the seeds
-from 60,000,000, which were not used before. Before that, 400,000 and later 200,000 graphs had passed with the rules of their time. The oracle finds only what
+from 90,000,000, which were not used before. Before that, 400,000 and then twice 200,000 graphs had passed with the rules of their time. The oracle finds only what
 it compares: it did not look at waiting, at what a step stands in, at a closing line that a rename leaves behind, at where a value
-comes from, at what is taken out of a deleted step, or at which steps run or are left out after a failure, until a
+comes from, at what is taken out of a deleted step, at which steps run or are left out after a failure, or at a wait that a side took away, until a
 review found faults there. The edits do not write the same `var` line twice into one block, because the oracle cannot tell the two
 apart. A single case has that.
 
@@ -133,12 +138,13 @@ into waiting, containers, sources and closing lines, 21 into where a value comes
 lines, and 13 into what is taken out of a deleted step, the order of the steps that fill a variable, and indentation. All are noticed, the
 last 13 by the cases that are written down. Four of these 13 were noticed only after a case was added for each. Then 26 more were put into
 which steps run, what stands around a step, lanes, and settings that `/-` switches off. The written cases notice 24 of them, five only
-after a case was added for each, and the random graphs of the workflow notice the other two. The last 7 went into steps that are left out
+after a case was added for each, and the random graphs of the workflow notice the other two. The next 7 went into steps that are left out
 after a failure, and into the rule that one failure of several is enough. The written cases notice all 7, one only after a case was added.
+The last 8 went into waits that a side took away, with the same result.
 
-Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 40 ms in the middle, and
-the longest of 200 took 457 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 2.6 s for
-1,000 and 10.4 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
+Time, only to show the size, with other work on the PC: a merge of the sample of 60 steps takes 45 ms in the middle, and
+the longest of 200 took 179 ms. It grows faster than the graph. One merge of a chain of small steps took 0.3 s for 300 steps, 3.8 s for
+1,000 and 16.4 s for 2,000. Nothing was done about that, so a merge of very large graphs needs work before it is used.
 
 ## Machine and versions
 
@@ -164,7 +170,7 @@ In this folder, `dotnet run --configuration Release --project tests --` and then
   - A variable that is changed in another way than with `into`, such as in C#
   - A step with `into` that comes into a loop in which steps may not change outer variables. Only the compiler will know that rule
   - A step that waits for more than before, because each side added a wire, to this step or to one before it. It can then also be skipped
-    more often when a step fails that it had nothing to do with. `c` is a new cleanup behind `b` with `on=any`, and the other side puts `b`
+    more often when a step fails that it had nothing to do with. If a side took that wait away, it asks. `c` is a new cleanup behind `b` with `on=any`, and the other side puts `b`
     behind `a`. If `a` fails, `b` is blocked, and `c` too. Neither side let `c` run behind `a`. Without *Keep going*, the design does not
     promise that `c` starts after that failure, and asking here would also ask each time that one side puts a step between two others and
     the other side adds one behind them
@@ -177,6 +183,8 @@ In this folder, `dotnet run --configuration Release --project tests --` and then
   - What a changed step, variable or loop hands out. `from=price.rejected` stays, also if `price` now calls something without that output.
     `from=n` stays if the `value=` or the type of `var n` changes. If one side changes `for-each shop in=shops` to `in=offices`, a new value
     `from=shop.TillCount` in a step that is in the loop already comes without a question. Only a new step in the loop asks
+  - `error` in a `catch`. One side adds `value="error.Message"` to a step in it, and the other side moves that step out of the `catch`, or into
+    the `finally`, where `error` means nothing. The reader of S0-05 does not know that name, so S1-03 has to teach it
   - C# behind words that the reader does not know as C#, such as `when=`, and names in `.cs`, `.sql` and `.function` files
 - **Answering a question.** The result is a file or a list. A question that comes only from the third part is not shown while there
   are others, so answering the first ones can bring new ones.

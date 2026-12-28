@@ -393,10 +393,11 @@ static class Oracle
             {
                 int? Waits(Page page) => page.Items.TryGetValue(after.Id!, out var one) && page.Items.TryGetValue(before.Id!, out var first) && !one.Contains(first) && !first.Contains(one) ? page.Waits(one, before.Id!) : null;
                 int now = merged.Waits(after, before.Id!);
-                if (now == 2) continue;
                 int? was = Waits(origin), mine = Waits(yours), other = Waits(theirs);
                 var least = mine is { } my && other is { } its ? my == was ? its : its == was ? my : Math.Min(my, its) : mine ?? other ?? 0;
                 if (now < least) faults.Add($"{after.Id} no longer waits for {before.Id}");
+                // A side took it away, wholly or to the end only, and it is there all the same.
+                if (now > least && (mine < was || other < was)) faults.Add($"{after.Id} still waits for {before.Id}");
             }
 
         // When each step runs: if nothing fails, and if one step fails. Where a file does not have that step, what

@@ -1,3 +1,5 @@
+using Varia.Proofs.GraphFiles;
+
 namespace Varia.Proofs.GraphMerge.Tests;
 
 /// <summary>
@@ -183,6 +185,44 @@ static class CheckTests
         Asks("the same between two containers", Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  step b id=b1", "}", "sequence r id=r1 {", "  after p on=success", "  after q on=success", "  step c id=c1", "}"), Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  after p on=success", "  step b id=b1", "}", "sequence r id=r1 {", "  after q on=success", "  step c id=c1", "}"),
             "waits #r1 #p1", "sequence r does not wait for sequence p any more", Graph("sequence p id=p1 {", "  step a id=a1", "}", "sequence q id=q1 {", "  after p on=success", "  step b id=b1", "}", "sequence r id=r1 {", "  after p on=success", "  after q on=success", "  step c id=c1", "}"));
         File("one side takes a wire away, and the other one another wire that nothing relied on", Graph([.. a, .. b, .. waits[5..]]), Graph([.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "  after a on=success", "}"]), Graph([.. a, .. b, "step c tool=t id=c1 {", "  after a on=success", "}"]), Graph(waits));
+
+        // One side takes a wait away, and the other side writes the same wait in another line.
+        string After(params string[] wires) => Graph([.. a, "step c tool=t id=c1 {", .. wires.Select(wire => $"  after {wire}"), "}"]);
+        string[] cut = ["sequence w id=w1 {", "  step c tool=t id=c1 {", "  }", "} // w"];
+        const string Still = "That step c waits for step a. You do not let it wait. They let it wait for its success. In the merged file, step c still waits for the success of step a";
+        Asks("a wire taken away, and the step put into a new container with it", After(), Graph([.. a, cut[0], "  after a on=success", .. cut[1..]]), "waits #c1 #a1", Still, After("a on=success"));
+        Asks("a wire taken away, and the step before it put into a new container", After(), Graph("sequence w id=w1 {", "  step a tool=t id=a1 {", "  }", "} // w", "step c tool=t id=c1 {", "  after w on=success", "}"), "waits #c1 #a1", Still, After("a on=success"));
+        Asks("a wire taken away, and a step put between", After(), Graph([.. a, "step n tool=t id=n1 {", "  after a on=success", "}", "step c tool=t id=c1 {", "  after n on=success", "}"]), "waits #c1 #a1", Still, After("a on=success"));
+        Asks("a wire taken away, and the step moved into a container that has the same one", Graph([.. a, cut[0], "  after a on=success", cut[^1], "step c tool=t id=c1 {", "}"]), Graph([.. a, cut[0], "  after a on=success", .. cut[1..]]), "waits #c1 #a1", Still, Graph([.. a, cut[0], "  after a on=success", cut[^1], "step c tool=t id=c1 {", "  after a on=success", "}"]));
+        Asks("a wire taken away, and the step that it came from deleted, so that another one takes its place", Graph([.. onlyB[..5], "step c tool=t id=c1 {", "}"]), After("a on=success"), "waits #c1 #a1", Still, Graph(onlyB));
+        Asks("a wire from a container taken away, and the container taken away around its step", Graph("sequence w id=w1 {", "  step a tool=t id=a1 {", "  }", "} // w", "step c tool=t id=c1 {", "}"), After("a on=success"), "waits #c1 #a1", Still, Graph("sequence w id=w1 {", "  step a tool=t id=a1 {", "  }", "} // w", "step c tool=t id=c1 {", "  after w on=success", "}"));
+        Asks("a wire for the end only taken away, and a step put between", After(), Graph([.. a, "step n tool=t id=n1 {", "  after a on=any", "}", "step c tool=t id=c1 {", "  after n on=any", "}"]), "waits #c1 #a1", "In the merged file, step c still waits for step a", After("a on=any"));
+        Asks("the same, and the new step runs only after the success", After(), Graph([.. a, "step n tool=t id=n1 {", "  after a on=success", "}", "step c tool=t id=c1 {", "  after n on=success", "}"]), "waits #c1 #a1", Still, After("a on=any"));
+        Asks("a step that waits for the end only now, and the other side lets it wait for the success over another one", Graph([.. a, b[0], "  after a on=any", b[1], .. onlyB[5..]]), Graph([.. a, b[0], "  after a on=success", b[1], "step n tool=t id=n1 {", "  after a on=success", "}", onlyB[5], "  after b on=success", "  after n on=success", "}"]), "waits #c1 #a1", "You let it wait for its end. They let it wait for its success. In the merged file, step c still waits for the success of step a", Graph(onlyB));
+        Asks("the same with a step behind it, which is one question", Graph([.. a, "step c tool=t id=c1 {", "}", "step d id=d1 {", "  after c on=success", "}"]), Graph([.. a, cut[0], "  after a on=success", .. cut[1..], "step d id=d1 {", "  after w on=success", "}"]), "waits #c1 #a1", Still, Graph([.. a, "step c tool=t id=c1 {", "  after a on=success", "}", "step d id=d1 {", "  after c on=success", "}"]));
+        File("a wire taken away, and the step put into a new container without it", After(), Graph([.. a, .. cut]), Graph([.. a, .. cut]), After("a on=success"));
+        File("each side adds a wire, and nobody took one away", Graph([.. a, .. b, onlyB[5], "  after b on=success", "}"]), Graph([.. a, b[0], "  after a on=success", b[1], "step c tool=t id=c1 {", "}"]), Graph(onlyB), Graph([.. a, .. b, "step c tool=t id=c1 {", "}"]));
+        // What is in the container before, also in a lane of it, is no question of its own.
+        string[] deep = ["sequence p id=p1 {", "  step a id=a1", "  finally {", "    step n id=n1", "  }", "} // p"];
+        Asks("the same behind a container with a lane, which is one question", Graph([.. deep, "step c id=c1"]), Graph([.. deep, "sequence w id=w1 {", "  after p on=success", "  step c id=c1", "} // w"]), "waits #c1 #p1", "In the merged file, step c still waits for the success of sequence p", Graph([.. deep, "step c id=c1 {", "  after p on=success", "}"]));
+
+        cases.Run("the sample: each wire taken away, and the step put into a new container with it", () =>
+        {
+            GraphEditor Open() => new(KdlText.Encode(Sample.Nightly), () => "w1");
+            var quiet = new List<string>();
+            foreach (var wire in Open().Graph.Uses.Where(use => use.IsOrderWire && use.Target?.Item?.Parent == use.Owner.Parent))
+            {
+                string from = wire.Target!.Item!.Id!, to = wire.Owner.Id!;
+                GraphEditor yours = Open(), theirs = Open();
+                yours.Disconnect(from, to);
+                theirs.Wrap([to], new NewItem("sequence", "past", [], []));
+                var asked = Merger.Merge(Sample.Nightly, yours.Text, theirs.Text).Questions;
+                if (asked.Count == 0) quiet.Add($"{from} {to}");
+                else Check.That(asked.Count == 1 && asked[0].Key == $"waits #{to} #{from}", $"For {from} {to}, it asked {string.Join("\n", asked)}");
+            }
+            // notify waits for reports over other steps too, so without that wire it waits for the same.
+            Check.That(string.Join(", ", quiet) == "q3h7s s6t4y", $"It gave a file for {string.Join(", ", quiet)}");
+        });
 
         // --- When a step runs at all ---
 
