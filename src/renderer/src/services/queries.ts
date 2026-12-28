@@ -2,6 +2,7 @@ import { multiQueryTargetStatuses, type ApiResult, type BigQuerySessionInfo, typ
 import type { JobsWithoutTabReview, RestoredJob } from '../../../shared/bigquery/jobs'
 import type { BigQueryPreviewTarget } from '../../../shared/bigquery/objects'
 import { estimatedPlanCacheCharacters, type EstimatedPlanMode, type EstimatedPlanResult } from '../../../shared/estimated-plans'
+import { mayChangeSessionNames } from '../../../shared/googlesql/session-names'
 import type { QueryParseResult } from '../../../shared/query-parse'
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ProviderId } from '../../../shared/providers'
@@ -308,6 +309,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   private readonly locations = new Map<string, string>()
   /** Shows a note whose query has closed, as a notification. Set once the workbench is built. */
   notify?: (text: string) => void
+  /** Tabs whose BigQuery session a run may have given other default names, or a temporary table that hides one. */
+  private readonly namesChanged = new Set<string>()
   /** BigQuery's estimate and cost prompts before a run (BigQueryCostService.beforeExecute); resolves whether to run. */
   private costGate?: CostGate
   statementEstimate?: import('./bigquery-cost').BigQueryCostService['approveStatement']
@@ -368,7 +371,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         this.jobKeys.delete(event.tabId)
         this.requestedAttach.delete(event.tabId)
         if (key) void this.api.dropJobRecords?.(key).catch(() => {})
-        this.attachTried.delete(event.tabId); this.passedOver.delete(event.tabId); this.heldBySession.delete(event.tabId); this.detachedHere.delete(event.tabId); this.heldHere.delete(event.tabId); this.statistics.reset(event.tabId); this.sources.delete(event.tabId); this.executionVersions.delete(event.tabId); this.sends.delete(event.tabId); this.locations.delete(event.tabId); this.clearTxnWarningTimer(event.tabId); this.txnWarnedOpenedAt.delete(event.tabId) }
+        this.attachTried.delete(event.tabId); this.passedOver.delete(event.tabId); this.heldBySession.delete(event.tabId); this.detachedHere.delete(event.tabId); this.heldHere.delete(event.tabId); this.statistics.reset(event.tabId); this.sources.delete(event.tabId); this.executionVersions.delete(event.tabId); this.sends.delete(event.tabId); this.locations.delete(event.tabId); this.namesChanged.delete(event.tabId); this.clearTxnWarningTimer(event.tabId); this.txnWarnedOpenedAt.delete(event.tabId) }
       if (event.type === 'query.outputSelected') this.selectEstimateView(event.tabId, event.view)
     })
   }
@@ -382,6 +385,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   sessionLocation(id: string): string | undefined { return this.locations.get(id) }
   /** Appends a line to the query's Messages at once, outside any execution (a messages-only view when no results are open). */
   addSessionMessage(tabId: string, text: string, kind: 'info' | 'error' = 'info', direct = false): void {
+  /** Whether a table name without its project may mean another table in this BigQuery query's session than the tab's project and
+   *  dataset say, by what its runs sent or because the session was adopted from a job. */
+  sessionNamesChanged(id: string): boolean { return this.namesChanged.has(id) }
     if (!this.disposed && this.documents.get(tabId)) this.results.addMessage?.(tabId, text, kind, direct)
   }
   /** Shows a BigQuery close's note: in the query's Messages while it is open, else as a notification naming it (`name`,
@@ -909,6 +915,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.locations.delete(id)
     this.clearTxnWarningTimer(id)
     this.txnWarnedOpenedAt.delete(id)
+    this.namesChanged.delete(id)
     const state = this.getSnapshot()[id]
     if (state?.session || state?.bigQuerySession || state?.transaction)
       this.update(id, { ...state, session: undefined, bigQuerySession: undefined, transaction: undefined })
@@ -1848,6 +1855,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       submitted = true
       const response = attach ? await this.attachRequest(tabId, queryId, connection.id, jobKey!, attach, options, origin === 'recover')
         : await this.api.execute({ connectionId: connection.id, sessionId: tabId, ...target, sql, startLine, ...bigQuery && startColumn > 1 ? { startColumn } : {}, queryId, ...jobKey ? { jobKey } : {},
+      if (bigQuery && !attach && !preview && !fresh && !this.namesChanged.has(tabId) && mayChangeSessionNames(sql)) {
+        this.namesChanged.add(tabId)
+        this.publish(this.getSnapshot())
+      }
         ...options, ...sqlServerOnly.includeActualPlan ? { includeActualPlan: true } : {},
         ...sqlServerOnly.includeClientStatistics ? { includeClientStatistics: true } : {}, ...sqlServerOnly.includeLivePlan ? { includeLivePlan: true } : {}, ...preview ? { preview } : {}, ...fresh ? { noSession: true as const } : {},
         ...readOnly ? { readOnly: true, ...allowDeclareInReadOnly ? { allowDeclareInReadOnly: true } : {} } : {},
@@ -2008,6 +2019,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const bigQuerySession = this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId) && reportedBigQuery?.connectionId === connection.id ? reportedBigQuery : undefined
     // A re-attach that adopted its job's session (a tab restored after a restart) runs in that session from now on, whatever
     // the setting says for new tabs.
+    // What an adopted session ran before is not known. One that is gone took its names with it.
+    if (attach && bigQuerySession) this.namesChanged.add(tabId)
+    else if (!bigQuerySession && !jobs.length && !lostInSummary && (summary && summary.status !== 'superseded' || sessionGone.has(code))) this.namesChanged.delete(tabId)
     if (attach && bigQuerySession && !this.documents.get(tabId)?.bigQueryMode) this.documents.update(tabId, { bigQueryMode: 'session' })
     const prevTabTxn = before?.transaction?.connectionId === connection.id ? before.transaction : undefined
     let liveTxn: TransactionIndicatorState | undefined

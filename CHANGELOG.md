@@ -21,6 +21,7 @@
 - **Unrelated commands in the header's Search:** Typing a table name listed commands that only had its letters scattered through their names, above the table. Those are now left out, and commands that cannot run at the moment come last.
 - **Failures on the SQL Formatting page easy to miss:** Importing a file that is not a formatting profile showed technical text in small gray type. It now says that the file is not a formatting profile and that nothing was changed. Failures on this page appear in red with an error icon.
 - **Escape ignored by a prompt after clicking a query's tab:** The cost, safety and Run Mode prompts left the keyboard on the tab, so Escape and Enter did nothing. A prompt that opens because you pressed Execute now takes the keyboard.
+- **BigQuery cost hints gone after the first run:** The badge and the marks in the text disappeared once a query had run in its session. They now stay. If a run may have changed the session's default project or dataset, or made a temporary table, the badge says which tables are not checked and why.
 
 ## [0.13.2] - 2026-12-26
 

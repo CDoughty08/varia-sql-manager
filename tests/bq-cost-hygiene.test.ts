@@ -30,6 +30,7 @@ import { queryContribution } from '../src/renderer/src/contributions/query'
 import { workbenchFixture } from './fixtures/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import BigQueryCostChip, { costChip } from '../src/renderer/src/BigQueryCostChip'
+import { mayChangeSessionNames } from '../src/shared/googlesql/session-names'
 import ParameterPopover from '../src/renderer/src/bigquery/ParameterPopover'
 import { BigQuerySpendService, formatTodaySpendLabel } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import {
@@ -756,7 +757,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
 
   function wideTableAdvisory(sql: string) {
     const wide210 = Array.from({ length: 210 }, (_, i) => ({ name: `col_${i}`, kind: 'bqColumn' as const, type: 'STRING', nullable: true }))
-    let modelText = sql, execution = 0, state: QueryState = {}
+    let modelText = sql, execution = 0, namesChanged = false, state: QueryState = {}
     let changed!: () => void
     let approve: (() => void) | undefined
     const notify = vi.fn()
@@ -783,7 +784,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     }
     const editor = { getModel: () => model, pushUndoStop: vi.fn(), executeEdits: applyEdits }
     const deps: BigQueryCostHygieneDeps = {
-      queries: { getSnapshot: () => ({ 'tab-1': state }), executionVersion: () => execution, sessionLocation: () => undefined,
+      queries: { getSnapshot: () => ({ 'tab-1': state }), executionVersion: () => execution, sessionLocation: () => undefined, sessionNamesChanged: () => namesChanged,
         subscribe: fn => { changed = fn; return () => {} } },
       api: {
         languageLookup: async () => ({
@@ -838,7 +839,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       setWaiting(tabId?: string) { waiting = tabId },
       replace(text: string) { modelText = text },
       approve() { expect(approve).toBeDefined(); approve!() },
-      execute(next: QueryState) { execution++; state = next; changed() },
+      execute(next: QueryState, changesNames = mayChangeSessionNames(modelText)) { execution++; namesChanged ||= changesNames; state = next; changed() },
       dispose() { service.dispose(); quick.dispose() }
     }
   }
@@ -898,11 +899,54 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       info: { defaultDataset: 'other', tempTableCount: 0, tempTables: [], transaction: 'none' } } })
     fx.approve()
     expect(fx.applyEdits).not.toHaveBeenCalled()
-    expect(fx.service.getSnapshot().has('tab-1')).toBe(false)
+    expect(fx.service.getSnapshot().get('tab-1')?.hints ?? []).toEqual([])
     expect(await fx.service.expandStarHint('tab-1', hint)).toBe(false)
     expect(await fx.service.refreshTab('tab-1')).toEqual([])
     expect(fx.confirmExpandStar).toHaveBeenCalledOnce()
     fx.dispose()
+  })
+
+  it('keeps its hints across runs that leave the session alone, and says so when a run may have changed what a name means', async () => {
+    const fx = wideTableAdvisory('SELECT * FROM analytics.huge_table')
+    const session = { connectionId: 'conn-1', info: { tempTables: [], tempTableCount: 0, transaction: 'none' as const } }
+    const [hint] = await fx.service.refreshTab('tab-1')
+    expect(hint.code).toBe('select-star-wide')
+    const before = fx.service.getSnapshot()
+    // Running, then done in a session of its own: nothing is taken away or checked again, so nothing blinks.
+    fx.execute({ running: { queryId: 'run-1', connectionId: 'conn-1', startedAt: 1 } })
+    expect(fx.service.getSnapshot()).toBe(before)
+    fx.execute({ bigQuerySession: session })
+    expect(fx.service.getSnapshot()).toBe(before)
+    expect(await fx.service.refreshTab('tab-1')).toEqual([hint])
+    // A run that set another default: the short name is not checked, and the state says so instead of going quiet.
+    fx.execute({ bigQuerySession: session }, true)
+    expect(await fx.service.refreshTab('tab-1')).toEqual([])
+    expect(fx.service.getSnapshot().get('tab-1')).toEqual({ hints: [], totalHints: 0, truncated: false, limited: true })
+    // A full name needs no default.
+    fx.replace('SELECT * FROM proj.analytics.huge_table')
+    expect((await fx.service.refreshTab('tab-1')).map(h => h.code)).toEqual(['select-star-wide'])
+    expect(fx.service.getSnapshot().get('tab-1')?.limited).toBeUndefined()
+    fx.dispose()
+  })
+
+  it.each([
+    ['SELECT * FROM t', false],
+    ['SELECT 1; SELECT 2', false],
+    ['SELECT @@dataset_id', false],
+    ["UPDATE t SET dataset_id = 'x' WHERE TRUE", false],
+    ["-- CREATE TEMP TABLE t\nSELECT 'CALL p()', temp FROM t", false],
+    ['CREATE TEMP FUNCTION f(x INT64) AS (x)', false],
+    ["SET @@dataset_id = 'other'", true],
+    ["set (@@dataset_project_id, x) = ('other', 1)", true],
+    ["SET @@ dataset_id = 'other'", true],
+    ['CREATE OR REPLACE TEMP /* it */ TABLE t AS SELECT 1', true],
+    ['CREATE TEMPORARY TABLE t (a INT64)', true],
+    ['CREATE TABLE _SESSION.t (a INT64)', true],
+    ['CREATE TABLE `_SESSION.t` (a INT64)', true],
+    ['SELECT 1; CALL sales.refresh()', true],
+    ["EXECUTE IMMEDIATE 'SELECT 1'", true]
+  ])('knows whether a run can change what a name means in its session: %s', (sql, changes) => {
+    expect(mayChangeSessionNames(sql)).toBe(changes)
   })
 
   it('invalidates cached dry-run estimate bytes when parameter values change', async () => {
@@ -1406,7 +1450,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
       totalHints: 1,
       truncated: false
     }]])
-    const costHtml = renderToStaticMarkup(createElement(WorkbenchProvider, {
+    const chip = () => renderToStaticMarkup(createElement(WorkbenchProvider, {
       workbench: {
         bigQueryCost: {
           subscribe: () => () => {},
@@ -1425,11 +1469,19 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
       } as never,
       children: createElement(BigQueryCostChip, { tabId: 'tab-1' })
     }))
+    const costHtml = chip()
     // Estimate stays inside its own role="status" live region, and hints badge is a separate button!
     expect(costHtml).toContain('role="status"')
     expect(costHtml).toContain('aria-label="Estimate:')
     expect(costHtml).toContain('<button')
     expect(costHtml).toContain('aria-label="Cost hygiene: 1 hint"')
+    expect(costHtml).not.toContain('not checked')
+
+    // With nothing it could check, the badge stays and says why.
+    hygieneMap.set('tab-1', { hints: [], totalHints: 0, truncated: false, limited: true } as never)
+    const limited = chip()
+    expect(limited).toContain('aria-label="Cost hygiene: some tables not checked"')
+    expect(limited).toMatch(/title="Tables written without their project are not checked: [^"]*project\.dataset\.table/)
 
     // ParameterPopover accessible name says how many have no value, which is no issue yet.
     const model = { getValue: () => 'SELECT @a, @b', isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }

@@ -87,7 +87,7 @@ function fixture(prefs: Partial<SettingsValues> = {}, revision = 1, sample: {
     get: (id: string) => id === tab ? doc : undefined, getModel: () => model, activeEditors: () => [editor, other]
   }
   const queries = {
-    ...signal(), running: undefined as string | undefined, version: 0, sessionLocation: () => undefined,
+    ...signal(), running: undefined as string | undefined, version: 0, sessionLocation: () => undefined, namesChanged: false, sessionNamesChanged: (): boolean => queries.namesChanged,
     canExecute: () => !!connectionId, execute: vi.fn(),
     getSnapshot: () => ({ [tab]: { running: queries.running && { kind: queries.running } } }), executionVersion: (): number => queries.version
   }
@@ -2136,11 +2136,16 @@ describe('editor query hints', () => {
     expect(controller.inspect(tab)).toBe(false)
     expect(queryHints).toHaveBeenCalledOnce()
     expect(resolveStars).toHaveBeenCalledOnce()
-    // A pending job can introduce a session-local table with the same unqualified name.
+    // A run leaves the action, unless it can introduce a session-local table with the same unqualified name.
     queries.running = 'query'
     queries.notify()
     states = new Map([[tab, { hints: [hint] }]])
     hygiene.notify()
+    await tick()
+    expect(controller.inspect(tab)).toBe(true)
+    quickInput.hide('cancel')
+    queries.namesChanged = true
+    queries.notify()
     await tick()
     expect(controller.inspect(tab)).toBe(false)
   })

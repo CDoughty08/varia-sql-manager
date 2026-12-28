@@ -28,6 +28,7 @@ import { mergeOutputSchema, withObservedSchema } from './query-hint-output-schem
 import { inspectionLabels, inspectionReason } from './query-hint-inspection'
 import { activateInspection } from './query-hint-inspection-actions'
 import { WildcardHints } from './query-hint-wildcards'
+import { bigQueryStarSession } from './sql-quick-fixes'
 import { hasWideStarAction, wideStarActions } from './query-hint-wide-stars'
 import { QueryHintTrace } from './query-hint-trace-view'
 import { renderQueryHints, type QueryHintView } from './query-hint-renderer'
@@ -409,15 +410,14 @@ export class QueryHintController implements Disposable {
     if (query?.running?.kind === 'preview' || query?.resettingBigQuery || query?.transaction?.actionInFlight) return
     const provider = binding.context.providerId
     const bq = query?.bigQuerySession?.info
-    // Cost hygiene uses the configured project and dataset. A session or pending job can
-    // override either or shadow one-part names, even with an empty reported temp list.
-    // Run and CTE preview recheck their pre-dispatch binding after reserving their own job.
-    const unverifiedDefaults = provider === 'bigquery' && !!(bq || execution === undefined && query?.running || query?.jobs?.length ||
-      query?.heldOutputJob || queries.sessionLocation(id) || doc.sessionNotice)
+    // Cost hygiene uses the configured project and dataset, which a session can override or
+    // shadow with a temporary table.
+    const bqMode = doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode']
+    const unverifiedDefaults = provider === 'bigquery' && !bigQueryStarSession(queries, id, bqMode).implicit
     // Do not key on query progress, returned data, user names or parameter values.
     const key = JSON.stringify([id, group.id, doc.targetId, binding.key, binding.epoch, state.generation,
       this.sessions.get(id), query?.session?.spid, doc.sessionNotice, execution ?? queries.executionVersion(id),
-      provider === 'bigquery' && [doc.bigQueryMode ?? prefs.values['queryExecution.bigQuery.queryMode'], queries.sessionLocation(id),
+      provider === 'bigquery' && [bqMode, queries.sessionLocation(id),
         bq?.defaultProject, bq?.defaultProjectSet, bq?.defaultDataset, bq?.tempTableCount, bq?.transaction, unverifiedDefaults,
         this.deps.parameters?.parameterRevision(id)]])
     return { id, model, provider, connected: !!binding.context.connectionId, key, unverifiedDefaults }

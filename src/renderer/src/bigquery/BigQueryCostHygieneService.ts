@@ -58,7 +58,7 @@ interface Entry {
 function statesEqual(a: TabCostHygieneState | undefined, b: TabCostHygieneState | undefined): boolean {
   const lenA = a?.hints.length ?? 0
   const lenB = b?.hints.length ?? 0
-  if (lenA !== lenB) return false
+  if (lenA !== lenB || a?.limited !== b?.limited) return false
   if ((a?.totalHints ?? 0) !== (b?.totalHints ?? 0)) return false
   if (lenA === 0) return true
   for (let i = 0; i < lenA; i++) {
@@ -115,7 +115,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     const project = connection.options.provider === 'bigquery' ? connection.options.project : connection.server
     const dataset = /^\w{1,1024}$/.test(doc.database) ? doc.database : undefined
     const session = bigQueryStarSession(this.deps.queries, id, doc.bigQueryMode ?? this.deps.settings.get('queryExecution.bigQuery.queryMode'))
-    return { connection, project, dataset, sessionKey: session.key, defaults: session.implicit ? { project, dataset } : {} }
+    return { connection, project, dataset, sessionKey: session.key, defaults: session.implicit ? { project, dataset } : {}, uncertain: session.implicit ? undefined : { project, dataset } }
   }
 
   private cacheKey(connection: LiveConnection): string {
@@ -282,7 +282,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
         const batch = await lookup(requests)
         for (const answer of batch ?? []) answers.add(answer)
         return batch
-      })
+      }, target.uncertain)
     } catch {
       if (!this.disposed && this.entries.get(entry.id) === entry && !entry.model.isDisposed() && entry.revision === revision && entry.model.getVersionId() === version) {
         this.clearTab(entry.id, entry.model)
@@ -464,7 +464,7 @@ export class BigQueryCostHygieneService extends SnapshotStore<CostHygieneSnapsho
     const prev = current.get(id)
     if (statesEqual(prev, state)) return
     const next = new Map(current)
-    if (state && state.hints.length > 0) next.set(id, state)
+    if (state && (state.hints.length > 0 || state.limited)) next.set(id, state)
     else next.delete(id)
     this.publish(next)
   }

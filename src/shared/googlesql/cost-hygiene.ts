@@ -44,6 +44,8 @@ export interface CostHygieneAnalysisResult {
   readonly hints: readonly CostHygieneHint[]
   readonly totalHints: number
   readonly truncated: boolean
+  /** Some tables were left out: their names need a default project or dataset that is not certain. */
+  readonly limited?: true
 }
 
 interface Tok extends GoogleSqlToken {
@@ -853,11 +855,13 @@ const EMPTY_RESULT: CostHygieneAnalysisResult = { hints: [], totalHints: 0, trun
  * 1. Unfiltered partitioned tables (`requirePartitionFilter === true`, or partitioned tables `>= 100 MiB`)
  * 2. `SELECT *` on wide tables (`>= 15` top-level columns AND `>= 50 MiB`), reusing `expand-star.ts` and skipping struct wildcards
  * 3. Non-leading clustering column filters (`clusterCols[1..]` filtered while omitting `clusterCols[0]`).
+ * `uncertain` names the defaults that may no longer hold: a table only they can place is not checked, and says so (`limited`).
  */
 export async function analyzeBigQueryCostHygieneResult(
   sql: string,
   defaults: Pick<ExpandStarDefaults, 'project' | 'dataset'>,
-  lookup: IndexLookup
+  lookup: IndexLookup,
+  uncertain?: Pick<ExpandStarDefaults, 'project' | 'dataset'>
 ): Promise<CostHygieneAnalysisResult> {
   if (!sql.trim()) return EMPTY_RESULT
 
@@ -907,10 +911,14 @@ export async function analyzeBigQueryCostHygieneResult(
 
   // Collect all unique 3-part table paths to resolve from the index (bounded).
   const uniquePaths = new Map<string, readonly [string, string, string]>()
+  let limited = false
   const addPath = (parts: readonly string[]) => {
     if (uniquePaths.size >= COST_HYGIENE_MAX_TABLES) return
     const resolved = resolveTablePath(parts, defaults)
-    if (!resolved) return
+    if (!resolved) {
+      if (uncertain && resolveTablePath(parts, uncertain)) limited = true
+      return
+    }
     const key = starPathKey(resolved)
     if (!uniquePaths.has(key)) uniquePaths.set(key, resolved)
   }
@@ -922,7 +930,8 @@ export async function analyzeBigQueryCostHygieneResult(
       if (source.kind === 'object') addPath(source.parts)
     }
   }
-  if (uniquePaths.size === 0) return EMPTY_RESULT
+  const nothing: CostHygieneAnalysisResult = limited ? { ...EMPTY_RESULT, limited } : EMPTY_RESULT
+  if (uniquePaths.size === 0) return nothing
 
   // Batch `language.lookup` requests in chunks of `languageLookupLimits.requests` (16).
   const entries = [...uniquePaths.entries()]
@@ -961,7 +970,7 @@ export async function analyzeBigQueryCostHygieneResult(
     }
   }
 
-  if (metaByKey.size === 0) return EMPTY_RESULT
+  if (metaByKey.size === 0) return nothing
 
   const blockHints: CostHygieneHint[] = []
   const starHints: CostHygieneHint[] = []
@@ -1115,7 +1124,7 @@ export async function analyzeBigQueryCostHygieneResult(
   const merged = starHints.length === 0 ? blockHints : blockHints.length === 0 ? starHints : [...blockHints, ...starHints]
   merged.sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end)
   const hints = merged.length > COST_HYGIENE_MAX_HINTS ? merged.slice(0, COST_HYGIENE_MAX_HINTS) : merged
-  return { hints, totalHints, truncated: totalHints > hints.length }
+  return { hints, totalHints, truncated: totalHints > hints.length, ...limited ? { limited } : {} }
 }
 
 /** Convenience wrapper returning the bounded hint list from `analyzeBigQueryCostHygieneResult`. */
