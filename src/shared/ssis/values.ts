@@ -49,10 +49,6 @@ const floating = /^[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 // A decimal takes its sign on either side, as .NET's NumberStyles.Number does.
 const decimal = /^(?:[+-](?:\d[\d,]*(?:\.\d*)?|\.\d+)|(?:\d[\d,]*(?:\.\d*)?|\.\d+)\s*[+-]?)$/
 const largestDecimal = 2n ** 96n - 1n
-// .NET reads each group of digits as a number of its own: it may start with + or 0x, and in the form in parts with any zeros.
-const groups = '[\\da-f+x]{8}(?:-[\\da-f+x]{4}){3}-[\\da-f+x]{12}'
-const guid = new RegExp(`^(?:[\\da-f]{32}|${groups}|\\{${groups}\\}|\\(${groups}\\))$`, 'i')
-const guidInParts = /^\{0x[+0x]*[\da-f]{1,8}(?:,0x[+0x]*[\da-f]{1,8}){2},\{0x[+0x]*[\da-f]{1,2}(?:,0x[+0x]*[\da-f]{1,2}){7}\}\}$/i
 const dateWords = new Set(('january february march april may june july august september october november december jan feb mar apr jun jul aug sep oct nov dec '
   + 'monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun a p am pm t z gmt utc ad bc d').split(' '))
 
@@ -71,6 +67,18 @@ function notDate(text: string, firstYear: number): boolean {
   const written = Number(year ?? usYear), y = usYear?.length === 2 ? written + (written < 50 ? 2000 : 1900) : written
   const m = Number(month ?? usMonth), d = Number(day ?? usDay)
   return y < firstYear || m < 1 || m > 12 || d < 1 || d > new Date(Date.UTC(y, m, 0)).getUTCDate()
+}
+
+/** A GUID in one of .NET's forms. It reads each group of digits as a number of its own, which may start with + or 0x, and in the form in parts with any zeros. */
+function isGuid(text: string): boolean {
+  const [, first, last] = /^\{([^{}]+),\{([^{}]+)\}\}$/.exec(text.replace(/\s/g, '')) ?? []
+  if (first !== undefined) {
+    const numbers = first.split(','), bytes = last.split(',')
+    return numbers.length === 3 && numbers.every(part => /^0x[+0x]*[\da-f]{1,8}$/i.test(part)) && bytes.length === 8 && bytes.every(part => /^0x[+0x]*[\da-f]{1,2}$/i.test(part))
+  }
+  if (/^[\da-f]{32}$/i.test(text)) return true
+  const groups = (/^\{(.*)\}$/.exec(text) ?? /^\((.*)\)$/.exec(text))?.[1] ?? text
+  return /^[\da-f+x-]{36}$/i.test(groups) && groups.split('-').map(group => group.length).join() === '8,4,4,4,12'
 }
 
 /** Digits past the largest decimal overflow it, and so does a fraction that rounds up past it. */
@@ -95,7 +103,7 @@ function refused(dataType: string, text: string, design: boolean): boolean {
       // A package also takes SQL Server's 38 digits, which know no thousands separators and no sign at the end.
       return tooLargeDecimal(text) && !(design && /^[+-]?[\d.]+$/.test(text) && text.replace(/^[+-]?0*/, '').replace('.', '').length <= 38)
     case 'DateTime': return notDate(text, design ? 1 : 1753)
-    case 'Guid': return design && !guid.test(text) && !guidInParts.test(text.replace(/\s/g, ''))
+    case 'Guid': return design && !isGuid(text)
     default: return false
   }
 }
