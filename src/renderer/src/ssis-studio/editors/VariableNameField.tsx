@@ -89,7 +89,7 @@ export default function VariableNameField({ label, value, listId, options, disab
       onBlur={() => { setEditing(false); onLeave() }}
       onChange={event => onChange(event.target.value)}
     />
-    {problem && <Icon name="warning" />}
+    {problem && !asked && <Icon name="warning" />}
     {asked ? <FieldProblem id={noteId} text={problem} /> : problem && <span id={noteId} className="visually-hidden">{problem}</span>}
   </div>
 }
