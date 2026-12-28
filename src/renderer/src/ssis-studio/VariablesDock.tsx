@@ -216,19 +216,26 @@ export default function VariablesDock({
     }).finally(followed.dispose)
     if (!result.accepted) return
     const trimmed = result.expression.trim()
-    const current = followed.current()
-    if (!current) {
-      workbench?.notifications.notify({ severity: 'warning', message: `The expression was not applied: ${row.namespace}::${row.name} is no longer in the Package Variables grid.` })
-      return
-    }
-    const { sensitive, hasValue, value } = current
-    activeStore.updateRow(packageId, current.localKey, {
+    const name = `${row.namespace}::${row.name}`
+    const { applied, failure } = await activeStore.editFollowed({ ...(projectId ? { projectId } : {}), packageId, packageName }, followed, ({ sensitive, hasValue, value }) => ({
       expression: result.expression,
       evaluateAsExpression: trimmed.length > 0,
       ...(trimmed ? {} : { evaluatedPreview: sensitive ? (hasValue ? '[SENSITIVE]' : '(empty)') : (value ?? '') }),
       evaluationError: null,
       previewBasis: null
-    })
+    }), (projId, pkgId) => loadVariablesRef.current(projId, pkgId))
+    if (!applied) {
+      workbench?.notifications.notify({ severity: 'warning', message: `The expression was not applied: ${failure || `${name} is no longer in the Package Variables grid.`}` })
+      return
+    }
+    // The edit is not saved yet, and nothing in view says so.
+    if (isDurable && (activeStore.boundTarget?.packageId !== packageId || workbench?.ssisPanes?.location('variables') === 'closed')) {
+      workbench?.notifications.notify({
+        severity: 'info',
+        message: `The expression was applied to ${name} in ${packageName}. The variables of this package are not saved yet.`,
+        actions: [{ label: 'Show Variables', run: () => workbench.ssisStudio.requestOpenPackageVariables(projectId, packageId, packageName) }]
+      })
+    }
     await settlePreviews()
   }
 

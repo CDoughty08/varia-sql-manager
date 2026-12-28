@@ -341,13 +341,23 @@ export class VariablesSessionStore implements Disposable {
   /** The package the pane moves away from is read again on return: another editor may save it meanwhile. Its filters stay. */
   private leaveBound(target: VariablesTarget | null): void {
     const session = this.bound && this.bound.packageId !== target?.packageId ? this.sessions.get(this.bound.packageId) : undefined
-    if (!session || session.dirty || session.saving) return
+    if (session) this.release(session)
+  }
+
+  private release(session: VariablesPackageSession): void {
+    if (session.disposed || session.dirty || session.saving) return
     session.loadSeq += 1
     session.loaded = false
     session.loading = true
     session.error = ''
     session.snapshot = null
     session.rows = []
+  }
+
+  /** An edit through an editor that outlived the pane's stay can leave a package loaded that the pane does not show. */
+  private releaseUnshown(packageId: string): void {
+    const session = this.sessions.get(packageId)
+    if (session && this.bound && this.bound.packageId !== packageId) this.release(session)
   }
 
   /** Guards closing the outer `Variables` pane via `confirmDirtyDocument`; discards draft if user chooses Discard. */
@@ -484,6 +494,7 @@ export class VariablesSessionStore implements Disposable {
         session.saving = false
         this.notify(packageId)
         this.followHeld(packageId)
+        this.releaseUnshown(packageId)
       }
     }
   }
@@ -512,6 +523,45 @@ export class VariablesSessionStore implements Disposable {
     }
     current()
     return { current, dispose: this.subscribe(packageId, current) }
+  }
+
+  /**
+   * Edits the row an editor was opened for. The pane may have moved to another package or been closed since, which let go of the rows:
+   * then they are read again, and the pane goes back to the package as if the edit had kept it there, unless it has unsaved edits of
+   * another one. `failure` is why they could not be read; without one, the variable is gone.
+   */
+  async editFollowed(
+    target: VariablesTarget,
+    followed: { readonly current: () => EditableVariableRow | undefined },
+    edit: (row: EditableVariableRow) => Partial<EditableVariableRow>,
+    loadVariables?: VariablesStoreHost['loadVariables']
+  ): Promise<{ readonly applied: boolean; readonly failure?: string }> {
+    const { projectId, packageId, packageName } = target
+    const known = this.sessions.has(packageId)
+    let session = this.ensure(projectId, packageId, packageName)
+    // A read that ends later would replace the edit. This one can itself give way to another, or to the pane moving on.
+    while (!session.loaded || session.loading) {
+      await this.load(projectId, packageId, packageName, { force: true, ...(loadVariables ? { loadVariables } : {}) })
+      if (this.disposed) return { applied: false }
+      session = this.ensure(projectId, packageId, packageName)
+      if (session.loaded || session.loading) continue
+      const failure = session.error
+      if (known) this.releaseUnshown(packageId)
+      else this.discardPackage(packageId)
+      return { applied: false, failure }
+    }
+    const row = followed.current()
+    if (!row) {
+      this.releaseUnshown(packageId)
+      return { applied: false }
+    }
+    this.updateRow(packageId, row.localKey, edit(row))
+    const back = this.bound
+    if (back?.packageId !== packageId && !(back && this.isDirty(back.packageId))) {
+      this.followActivePackage(target)
+      this.held = back
+    }
+    return { applied: true }
   }
 
   /** The rows as they are but for their previews, which are no edit. */
@@ -638,6 +688,7 @@ export class VariablesSessionStore implements Disposable {
     session.loaded = false
     this.syncDirty(session)
     await this.load(session.projectId, packageId, session.packageName, { force: true })
+    this.releaseUnshown(packageId)
   }
 
   /**

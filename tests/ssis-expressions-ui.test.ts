@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openExpressionEditor, registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionRequestScope, type SsisExpressionVariableRef } from '../src/shared/ssis-studio/expression-hook'
@@ -836,6 +836,99 @@ describe('Unsaved variables in an expression', () => {
     await act(async () => { accept({ accepted: true, expression: '"late"' }) })
     expect([added(), store.isDirty('pkg-1')]).toEqual([undefined, false])
     expect(notify.mock.calls).toEqual([[{ severity: 'warning', message: 'The expression was not applied: User::Added is no longer in the Package Variables grid.' }]])
+  })
+
+  describe('with an Expression Editor that outlives the pane on its package', () => {
+    async function openedEditor() {
+      const other = { ...varsSnapshot, packageId: 'pkg-2', packageName: 'Other.dtsx' }
+      const loadVariables = vi.fn(async (_projectId: string | undefined, packageId: string): Promise<SsisPackageVariablesSnapshot> => packageId === 'pkg-1' ? varsSnapshot : other)
+      const saveVariables = async ({ packageId }: { readonly packageId: string }) => packageId === 'pkg-1' ? varsSnapshot : other
+      const store = new VariablesSessionStore({ loadVariables, saveVariables, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+      cleanups.push(() => store.dispose())
+      const notify = vi.fn(), requestOpenPackageVariables = vi.fn(), { WorkbenchProvider } = await import('../src/renderer/src/core/WorkbenchContext')
+      const pane = { location: 'bottom' }
+      const workbench = { notifications: { notify, dismissByKey: () => {} }, ssisStudio: { requestOpenPackageVariables, getSnapshot: () => ({}) }, ssisPanes: { location: () => pane.location } } as never
+      const target = (packageId: string) => ({ projectId: 'proj-1', packageId, packageName: packageId === 'pkg-1' ? 'Nightly.dtsx' : 'Other.dtsx' })
+      const Pane = () => {
+        const bound = useSyncExternalStore(listener => store.subscribeTarget(listener), () => store.boundTarget)
+        return bound ? createElement(VariablesDock, { key: bound.packageId, ...bound, sessionStore: store, loadVariables, saveVariables }) : null
+      }
+      store.followActivePackage(target('pkg-1'))
+      const host = mount(createElement(WorkbenchProvider, { workbench, children: createElement(Pane) }))
+      await act(async () => {})
+      let accept: (result: { accepted: boolean; expression: string }) => void = () => {}
+      cleanups.push(registerExpressionEditorHook(() => new Promise(resolve => { accept = resolve })))
+      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::StagingRowCount"]')!.click() })
+      return {
+        host, store, loadVariables, notify, pane, requestOpenPackageVariables,
+        follow: (packageId: string) => act(async () => { store.followActivePackage(target(packageId)) }),
+        apply: () => act(async () => { accept({ accepted: true, expression: '7*8' }) }),
+        count: () => store.get('pkg-1')?.rows.find(row => row.name === 'StagingRowCount')
+      }
+    }
+
+    it('takes the expression after the pane moved to another package, and shows the package until it is saved', async () => {
+      const { host, store, follow, apply, count, notify } = await openedEditor()
+      await follow('pkg-2')
+      expect([store.boundTarget?.packageId, count()]).toEqual(['pkg-2', undefined])
+      await apply()
+      expect(count()).toMatchObject({ expression: '7*8', evaluateAsExpression: true })
+      expect([store.isDirty('pkg-1'), store.boundTarget?.packageId]).toEqual([true, 'pkg-1'])
+      expect(host.querySelector('section')!.getAttribute('aria-label')).toContain('Nightly.dtsx')
+      expect(notify).not.toHaveBeenCalled()
+      await act(async () => { await store.save('pkg-1') })
+      expect(store.boundTarget?.packageId).toBe('pkg-2')
+    })
+
+    it('leaves the unsaved edits of the other package in view and says where the expression went', async () => {
+      const { store, follow, apply, count, notify, requestOpenPackageVariables } = await openedEditor()
+      await follow('pkg-2')
+      act(() => { store.addVariable('pkg-2') })
+      await apply()
+      expect(count()?.expression).toBe('7*8')
+      expect([store.boundTarget?.packageId, store.isDirty('pkg-2')]).toEqual(['pkg-2', true])
+      expect(notify.mock.calls.map(([toast]) => toast.message)).toEqual(['The expression was applied to User::StagingRowCount in Nightly.dtsx. The variables of this package are not saved yet.'])
+      notify.mock.calls[0]![0].actions[0].run()
+      expect(requestOpenPackageVariables).toHaveBeenCalledWith('proj-1', 'pkg-1', 'Nightly.dtsx')
+      // Saved out of view, it is read again on return like any package the pane is not on.
+      await act(async () => { await store.save('pkg-1') })
+      expect(store.get('pkg-1')).toMatchObject({ dirty: false, loaded: false, rows: [] })
+    })
+
+    it('takes the expression after the pane was closed', async () => {
+      const { store, pane, apply, count, notify } = await openedEditor()
+      act(() => { store.discardPackage('pkg-1') })
+      pane.location = 'closed'
+      await apply()
+      expect(count()?.expression).toBe('7*8')
+      expect(notify.mock.calls.map(([toast]) => toast.actions[0].label)).toEqual(['Show Variables'])
+    })
+
+    it('applies to the rows of the last read when the pane comes back or moves on meanwhile', async () => {
+      const { store, loadVariables, follow, apply, count } = await openedEditor()
+      await follow('pkg-2')
+      const reads: (() => void)[] = []
+      loadVariables.mockImplementation(async (_projectId, packageId) => {
+        if (packageId === 'pkg-1') await new Promise<void>(resolve => { reads.push(resolve) })
+        return varsSnapshot
+      })
+      await apply()
+      await follow('pkg-1')
+      await follow('pkg-2')
+      for (let next = 0; next < reads.length; next++) await act(async () => { reads[next]!() })
+      expect(count()?.expression).toBe('7*8')
+      expect(store.isDirty('pkg-1')).toBe(true)
+    })
+
+    it.each(['cannot be read', 'no longer has the variable'])('says why when the package %s', async reason => {
+      const { store, loadVariables, follow, apply, notify } = await openedEditor()
+      await follow('pkg-2')
+      if (reason === 'cannot be read') loadVariables.mockRejectedValue(new Error('The package file was not found.'))
+      else loadVariables.mockResolvedValue({ ...varsSnapshot, variables: [] })
+      await apply()
+      expect(notify.mock.calls.map(([toast]) => toast.message)).toEqual([`The expression was not applied: ${reason === 'cannot be read' ? 'The package file was not found.' : 'User::StagingRowCount is no longer in the Package Variables grid.'}`])
+      expect([store.boundTarget?.packageId, store.isDirty('pkg-1'), store.get('pkg-1')?.loaded]).toEqual(['pkg-2', false, false])
+    })
   })
 
   it('takes the expression for a new variable that was renamed, saved and read again while its editor was open', async () => {
