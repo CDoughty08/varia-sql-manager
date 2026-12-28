@@ -241,7 +241,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
             onSelect={setSelectedId}
           />
         ) : (
-          <div className="deadlock-canvas-host" ref={canvasHostRef} data-deadlock-canvas="" tabIndex={0} aria-label="Deadlock graph canvas" />
+          <div className="deadlock-canvas-host" ref={canvasHostRef} data-deadlock-canvas="" aria-label="Deadlock graph canvas" />
         )}
 
         <div className="deadlock-legend" aria-hidden="true">

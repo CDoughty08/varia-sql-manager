@@ -210,18 +210,18 @@ export class SqlEditorHost {
     this.followStatus()
   }
 
-  /** SQL-specific focus routing: focuses an execution plan's or deadlock graph's visible canvas when shown, else its Monaco editor. */
+  /** SQL-specific focus routing: focuses an execution plan's `.plan-canvas` or a deadlock graph's
+   *  selected node when shown, else its Monaco editor. False while a graph is still being read (`DocumentService.focusWaiting`). */
   focusText(id: string): boolean {
     const doc = this.workbench.documents.get(id), editor = this.workbench.documents.editorOf(id), element = editor?.getContainerDomNode()
     const view = element?.closest('.document-view')
-    const graph = isQueryDocument(doc) ? undefined : view?.querySelector<HTMLElement>('.plan-canvas, .deadlock-canvas-host')
+    const graph = isQueryDocument(doc) ? undefined : view?.querySelector<HTMLElement>('.plan-canvas')
     if (graph?.checkVisibility()) { focusWindowOf(graph); graph.focus(); return true }
     if (doc?.kind === 'xdl' && view && !element?.checkVisibility()) {
+      // A file with no graph shows why, with a button to its XML.
       const target = [
         '.deadlock-viewer [role="listbox"] [role="option"][tabindex="0"]',
-        '.deadlock-viewer .deadlock-fallback-card',
-        '.deadlock-viewer button:not(:disabled)',
-        'button:not(:disabled)'
+        '.deadlock-viewer button:not(:disabled)'
       ].map(selector => view.querySelector<HTMLElement>(selector)).find(node => node?.checkVisibility())
       if (target) { focusWindowOf(target); target.focus(); return true }
     }

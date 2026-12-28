@@ -1732,7 +1732,7 @@ try {
   console.log('Editor checks: split-pane Find & Replace Close button stays clickable through compact hover tooltip in both active and inactive panes.')
 
   // UI-006: opening a file from a focused tab, Object Explorer, or the Standard toolbar puts the keyboard in the opened
-  // file (so Backspace and typing reach it, not the prior tab or tree), and cancelling from the toolbar keeps or returns focus to the query.
+  // file (so Backspace and typing reach it, not the prior tab or tree), and cancelling from the toolbar puts it in the query.
   const openFocusA = 'open-focus-a.sql', openFocusB = 'open-focus-b.sql'
   const openFocusAPath = join(profile, openFocusA), openFocusBPath = join(profile, openFocusB)
   await writeFile(openFocusAPath, 'SELECT 1')
@@ -1757,7 +1757,7 @@ try {
   await expect(textbox()).toBeFocused()
   await page.keyboard.type('S')
   await expect.poll(editorText).toBe('SSELECT 2')
-  // From the toolbar's Open button: activating an already-open file focuses it, and Cancel keeps focus in the query (by mouse or keyboard).
+  // From the toolbar's Open button: activating an already-open file focuses it, and Cancel puts focus in the query, by mouse or keyboard and wherever it was.
   await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, openFocusAPath)
   await toolbarButton(page, 'Open').click()
   await expect.poll(() => activeDocumentName(page)).toBe(openFocusA)
@@ -1774,14 +1774,24 @@ try {
   await expect(textbox()).toBeFocused()
   await page.keyboard.type('Z')
   await expect.poll(editorText).toBe('XYZSELECT 1')
+  for (const [index, [from, key]] of [[documentTab(page, openFocusA), 'J'], [explorerTree(page), 'K']].entries()) {
+    if (key === 'J') await from.click()
+    else await from.focus()
+    await expect(from).toBeFocused()
+    await toolbarButton(page, 'Open').click()
+    await expect.poll(() => application.evaluate(() => globalThis.__ui006CancelCalls)).toBe(index + 2)
+    await expect(textbox()).toBeFocused()
+    await page.keyboard.type(key)
+    await expect.poll(editorText).toBe(`XYZ${'JK'.slice(0, index + 1)}SELECT 1`)
+  }
   await toolbarButton(page, 'Open').focus()
   await expect(toolbarButton(page, 'Open')).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect.poll(() => application.evaluate(() => globalThis.__ui006CancelCalls)).toBe(2)
+  await expect.poll(() => application.evaluate(() => globalThis.__ui006CancelCalls)).toBe(4)
   await expect(toolbarButton(page, 'Open')).toBeEnabled()
   await expect(textbox()).toBeFocused()
   await page.keyboard.type('Q')
-  await expect.poll(editorText).toBe('XYZQSELECT 1')
+  await expect.poll(editorText).toBe('XYZJKQSELECT 1')
   console.log('Editor checks: opening a file from a focused tab, Object Explorer, or the toolbar puts focus in the opened query, and toolbar Open Cancel returns focus to the query.')
 
   expect(failures).toEqual([])

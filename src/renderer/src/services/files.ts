@@ -118,15 +118,15 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
   /**
    * Opens files main read into tabs, on `target`'s connection and database (the query active when the open began): a
    * file already open activates its tab, and ids no tab claims are released. What could not be opened is reported, and
-   * mixed line endings get a notice. Reports whether a SQL Workbench document was opened or activated without an SSIS
-   * file switching the workspace away.
+   * mixed line endings get a notice. Tells `onOpened`, also when something else could not be opened, whether a document
+   * was opened or activated and no SSIS file took the user to SSIS Studio.
    */
-  private async openFiles({ files, errors, ssisFiles }: OpenedFiles, target: QueryDocument | undefined, onOpened?: (opened: boolean) => void): Promise<boolean> {
+  private async openFiles({ files, errors, ssisFiles }: OpenedFiles, target: QueryDocument | undefined, onOpened: (opened: boolean) => void): Promise<void> {
     const mixed: string[] = []
     let opened = false, openedSsis = false
     try {
       try {
-        if (this.disposed) return false
+        if (this.disposed) return
         for (const file of files) {
           // Main gives a file one id, however its path was spelled or linked.
           const existing = this.documents.getSnapshot().documents.find(document => document.file?.id === file.id)
@@ -154,9 +154,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       if (allErrors.length) throw new Error([...allErrors, ...mixed].join(' '))
       // Visual Studio asks; this is a notice, and the text opens with one kind of line ending, which Save writes.
       if (mixed.length) this.reportError(mixed.join(' '), 'warning')
-      return !this.disposed && opened && !openedSsis
     } finally {
-      onOpened?.(!this.disposed && opened && !openedSsis)
+      onOpened(!this.disposed && opened && !openedSsis)
     }
   }
   async open(preferredKind?: OpenFileKind): Promise<boolean> {

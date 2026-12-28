@@ -54,7 +54,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     return () => { adoption.dispose(); page.removeEventListener('visibilitychange', update) }
   }, [])
   const active = selectedView && !hidden
-  const { commands, retainedPlans, planHistory, documents, planPreparation, files, connections } = useWorkbench()
+  const { commands, retainedPlans, planHistory, documents, planPreparation, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), docs = useServiceSnapshot(documents)
   const standalone = !!initialInputs
   const initialChoices = useMemo(() => initialInputs ? [
@@ -298,7 +298,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
       <button type="button" onClick={() => {
         swap(); setCaptureError(''); setComparison(undefined)
       }}>Swap plans</button>
-      <button type="button" onClick={() => { void (commands ? commands.execute('file.open', undefined, 'toolbar') : files.open()) }} disabled={docs.busy}>Open saved plan…</button>
+      <button type="button" onClick={() => { void commands.execute('file.open', undefined, 'toolbar') }} disabled={docs.busy}>Open saved plan…</button>
       <button type="button" onClick={close}>Close comparison</button>
       <label><input type="checkbox" checked={linked} onChange={event => {
         configure({ linked: event.target.checked })

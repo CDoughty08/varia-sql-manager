@@ -888,40 +888,21 @@ describe('QueryElapsed isolation and adaptive cadence', () => {
       vi.useRealTimers()
     }
   })
+})
 
-  it('keeps focus in Monaco/Explorer on primary pointerdown over StandardToolbar buttons while letting inline editors and popovers blur', async () => {
+describe('Standard toolbar', () => {
+  // With the focus left in Object Explorer, New Query would open on its server instead of the active query's; with it left
+  // on a tab, Backspace after Save would close that query.
+  it('takes the focus of a press on any of its buttons', async () => {
     const { documents, mount } = fixture()
     documents.create('q.sql', 'SELECT 1', 'master')
     const { host } = await mount(createElement(StandardToolbar))
-    const open = host.querySelector<HTMLButtonElement>('button[aria-label="Open"]')!
-    expect(open).not.toBeNull()
-
-    const surfaces = document.createElement('div')
-    surfaces.innerHTML = `
-      <div class="monaco-editor"><textarea class="typing"></textarea></div>
-      <div class="explorer-tree" tabindex="0"></div>
-      <input class="designer-editor" />
-      <input class="rename-box" />
-      <div class="state-chip-popover"><button type="button" class="pop-btn">Pin</button></div>
-      <div class="multi-target-popover" role="dialog"><button type="button" class="dialog-pop-btn">Apply</button></div>`
-    document.body.append(surfaces)
-
-    const dispatchPrimary = () => {
-      const event = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
-      open.dispatchEvent(event)
-      return event.defaultPrevented
+    const buttons = [...host.querySelectorAll('button')]
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['New query', 'Open', 'Save']))
+    for (const button of buttons) for (const type of ['pointerdown', 'mousedown']) {
+      const press = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 })
+      button.dispatchEvent(press)
+      expect(press.defaultPrevented, `${button.getAttribute('aria-label')} ${type}`).toBe(false)
     }
-    surfaces.querySelector<HTMLElement>('.typing')!.focus()
-    expect(dispatchPrimary()).toBe(true)
-    surfaces.querySelector<HTMLElement>('.explorer-tree')!.focus()
-    expect(dispatchPrimary()).toBe(true)
-    for (const selector of ['.designer-editor', '.rename-box', '.pop-btn', '.dialog-pop-btn']) {
-      surfaces.querySelector<HTMLElement>(selector)!.focus()
-      expect(dispatchPrimary(), selector).toBe(false)
-    }
-    surfaces.querySelector<HTMLElement>('.typing')!.focus()
-    const secondary = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 2 })
-    open.dispatchEvent(secondary)
-    expect(secondary.defaultPrevented).toBe(false)
   })
 })

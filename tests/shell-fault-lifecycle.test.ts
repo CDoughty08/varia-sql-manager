@@ -197,36 +197,51 @@ describe('shell render-fault lifecycle (fe-shell-lifecycle-1)', () => {
     const execute = vi.fn(async (_id: CommandId, _args?: unknown, _source?: unknown) => true)
     const adopt = vi.fn(async () => true)
     const release = vi.fn(async () => {})
-    const onFilesAdopted = vi.fn()
-    let faulted = false
+    const focusActive = vi.fn(), frames: (() => void)[] = []
+    let faulted = false, workspace: 'sql' | 'ssis' = 'sql'
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
 
     const binding = bindMainChannel(
       {
         onFilesOpened: listener => { filesListener = listener; return () => { filesListener = undefined } },
         onCommand: listener => { commandListener = listener; return () => { commandListener = undefined } }
       },
-      { commands: { execute }, files: { adopt, release }, onFilesAdopted },
+      { commands: { execute, effectiveWorkspace: () => workspace }, files: { adopt, release }, documents: { focusActive } },
       () => faulted
     )
     try {
       const opened: OpenedFiles = { files: [{ id: 'f1', name: 'a.sql', path: 'C:/a.sql', content: 'SELECT 1', eol: 'lf', mixedEol: false, encoding: 'utf8', readOnly: false }], errors: [] }
-      // Before fault: ordinary commands and file adoption run normally, and onFilesAdopted runs when adopt returns true.
+      // Before fault: ordinary commands and file adoption run normally, and the opened file takes the focus, at once and once drawn.
       commandListener!('query.execute')
       filesListener!(opened)
       expect(execute).toHaveBeenCalledWith('query.execute', undefined, 'menu')
       expect(adopt).toHaveBeenCalledWith(opened)
       expect(release).not.toHaveBeenCalled()
-      await vi.waitFor(() => expect(onFilesAdopted).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(focusActive).toHaveBeenCalledTimes(1))
+      frames.shift()!()
+      expect(focusActive).toHaveBeenCalledTimes(2)
 
-      // When adopt returns false (e.g. SSIS file or empty), onFilesAdopted is skipped.
+      // Nothing opened, or SSIS Studio is shown, at once or by the time the file is drawn: focus stays.
+      focusActive.mockClear()
       adopt.mockResolvedValueOnce(false)
       filesListener!(opened)
       await Promise.resolve()
-      expect(onFilesAdopted).toHaveBeenCalledTimes(1)
+      workspace = 'ssis'
+      filesListener!(opened)
+      await Promise.resolve()
+      expect(focusActive).not.toHaveBeenCalled()
+      expect(frames).toEqual([])
+      workspace = 'sql'
+      filesListener!(opened)
+      await vi.waitFor(() => expect(focusActive).toHaveBeenCalledTimes(1))
+      workspace = 'ssis'
+      frames.shift()!()
+      expect(focusActive).toHaveBeenCalledTimes(1)
+      workspace = 'sql'
 
       execute.mockClear()
       adopt.mockClear()
-      onFilesAdopted.mockClear()
+      focusActive.mockClear()
 
       // After fault: only recovery/exit commands run; other menu commands are ignored and opened files are released.
       faulted = true
@@ -241,8 +256,9 @@ describe('shell render-fault lifecycle (fe-shell-lifecycle-1)', () => {
       filesListener!(opened)
       expect(adopt).not.toHaveBeenCalled()
       expect(release).toHaveBeenCalledWith(opened.files)
-      expect(onFilesAdopted).not.toHaveBeenCalled()
+      expect(focusActive).not.toHaveBeenCalled()
     } finally {
+      vi.unstubAllGlobals()
       binding.dispose()
     }
 
@@ -300,8 +316,9 @@ describe('shell render-fault lifecycle (fe-shell-lifecycle-1)', () => {
     const binding = bindMainChannel(
       api,
       {
-        commands: { execute: async (id: CommandId) => { order.push(`exec:${id}`); return true } },
+        commands: { execute: async (id: CommandId) => { order.push(`exec:${id}`); return true }, effectiveWorkspace: () => 'sql' },
         files: { adopt: async () => false, release: async () => {} },
+        documents: { focusActive: () => {} },
         onMenuCommand: id => { order.push(`sync:${id}`) }
       },
       () => faulted

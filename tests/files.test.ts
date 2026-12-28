@@ -1830,7 +1830,8 @@ describe('file open focus (UI-006)', () => {
     cleanups.push(() => vi.unstubAllGlobals())
     const focusSpy = vi.spyOn(f.documents, 'focusActive')
 
-    const body = { nodeType: 1, tagName: 'BODY', closest: () => null }
+    const body: { [key: string]: unknown } = { nodeType: 1, tagName: 'BODY', closest: () => null }
+    body.ownerDocument = { body }
     const toolbarButton = { nodeType: 1, tagName: 'BUTTON', ownerDocument: { body }, closest: (selector: string) => selector === '.header-toolbar' ? {} : null }
     const explorerTree = { nodeType: 1, tagName: 'DIV', ownerDocument: { body }, closest: () => null }
     let activeElement: unknown = explorerTree
@@ -1968,7 +1969,8 @@ describe('file open focus (UI-006)', () => {
 
     // Cancel from main window's toolbar button must not raise a popped-out active document.
     focusSpy.mockClear()
-    const body = { nodeType: 1, tagName: 'BODY', closest: () => null }
+    const body: { [key: string]: unknown } = { nodeType: 1, tagName: 'BODY', closest: () => null }
+    body.ownerDocument = { body }
     const toolbarButton = { nodeType: 1, tagName: 'BUTTON', ownerDocument: { body }, closest: (selector: string) => selector === '.header-toolbar' ? {} : null }
     vi.stubGlobal('document', { querySelector: () => null, body, activeElement: toolbarButton })
     const poppedId = f.documents.active!.id

@@ -2,8 +2,8 @@ import type { CommandId } from '../../../shared/commands/catalog'
 import type { ApiResult, RecentFile, VariaApi } from '../../../shared/contracts'
 import { shortenPath } from '../../../shared/files/recent'
 import { browserTimers, type Timers } from '../core/timers'
-import { nextFrame } from '../core/frame'
-import { focusHeld, focusWhenDrawn } from '../core/modal'
+import { focusOpened } from '../core/focus-opened'
+import { focusHeld } from '../core/modal'
 import { windows } from '../core/windows'
 import type { CommandArgs, Disposable, ExternalStore } from '../core/types'
 import type { Workbench } from '../core/workbench'
@@ -105,15 +105,8 @@ export function filesContribution({ files, commands, documents, context, explore
     commands.reportError('This is a SQL Server command. Select a SQL Server connection first.')
     return true
   }
-  // Focus stays in the tree, on the tab last clicked, or on the toolbar otherwise; SSMS puts it in the query window.
-  // At once, so the next key is typed there; and again a frame later, when a palette or menu has closed and given focus
-  // back, or the closed Query Editor panel shows the query. Reads the live workspace so a menu's captured args.state
-  // cannot override a workspace switch to SSIS Studio.
-  const focusQuery = () => {
-    if (inSsis()) return
-    if (!focusHeld()) documents.focusActive()
-    focusWhenDrawn(nextFrame, () => { if (!inSsis()) documents.focusActive() }, { preserveUserInput: true })
-  }
+  // The workspace shown now, not a menu's captured args.state: opening an SSIS file switches it.
+  const focusFile = () => focusOpened(documents, () => inSsis())
   const newQuery = (args?: CommandArgs, sql = '', sqlServer = false) => {
     if (args?.editorGroup && editorGroups) {
       const group = editorGroups.getSnapshot().groups.find(group => group.id === args.editorGroup)
@@ -130,21 +123,18 @@ export function filesContribution({ files, commands, documents, context, explore
     const target = context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined
     if (refused(sqlServer, target?.connectionId ?? documents.active?.connectionId)) return
     if (!(target ? files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql) : files.newFile(undefined, undefined, sql))) return
-    focusQuery()
+    focusOpened(documents)
   }
   const openFile = async () => {
-    const activeBefore = windows.activeElement()
-    const fromToolbar = !!activeBefore?.closest?.('.header-toolbar')
-    const input = windows.inputRevision
-    if (await files.open()) { focusQuery(); return }
-    const activeDoc = documents.active
-    // Keyboard activation on the toolbar's Open button disables it while the dialog runs and can drop focus to body; return to the active main-window query on Cancel.
-    if (!fromToolbar || inSsis() || focusHeld() || input !== windows.inputRevision || !activeDoc) return
-    if (editorGroups?.windowOf?.(activeDoc.id) || editorGroups?.groupOf?.(activeDoc.id)?.windowId) return
-    const activeAfter = windows.activeElement(), body = activeAfter?.ownerDocument?.body ?? windows.activeDocument()?.body
-    if (!activeAfter || activeAfter === body || activeAfter === activeBefore || !!activeAfter.closest?.('.header-toolbar')) {
-      focusQuery()
-    }
+    const onToolbar = (element: Element | null) => !!element?.closest('.header-toolbar')
+    const fromToolbar = onToolbar(windows.activeElement()), input = windows.inputRevision
+    if (await files.open()) { focusFile(); return }
+    // Cancelled. The press left the keyboard on the toolbar's button, or nowhere, as the button is disabled while the dialog
+    // is open: back to the query, unless that is in another window, which would come forward.
+    const id = documents.active?.id
+    if (!fromToolbar || !id || inSsis() || focusHeld() || input !== windows.inputRevision || editorGroups?.windowOf?.(id)) return
+    const now = windows.activeElement()
+    if (!now || now === now.ownerDocument.body || onToolbar(now)) focusFile()
   }
   const listed = (id: string) => !!recentFiles?.getSnapshot().some(file => file.id === id)
   /** Open Recent File… from the palette: the list, newest first, filtered by name or path. */
@@ -154,7 +144,7 @@ export function filesContribution({ files, commands, documents, context, explore
       ariaLabel: 'Open Recent File', title: 'Open Recent File', placeholder: 'Type to filter recently opened files', noun: 'files', sort: 'none', matchOnDescription: true,
       items: list.map(file => ({ id: file.id, label: file.name, description: shortenPath(file.path, 120), tooltip: file.path, icon: 'history' as const }))
     })
-    if (item && await files.openRecent(item.id)) focusQuery()
+    if (item && await files.openRecent(item.id)) focusFile()
   }
   const registrations = [
     commands.register('file.new', { when: () => files.canRun(), run: newQuery }),
@@ -176,7 +166,7 @@ export function filesContribution({ files, commands, documents, context, explore
       when: context => files.canRun() && (context?.recentFile ? listed(context.recentFile) : !!recentFiles?.getSnapshot().length),
       run: async args => {
         if (args?.recentFile) {
-          if (await files.openRecent(args.recentFile)) focusQuery()
+          if (await files.openRecent(args.recentFile)) focusFile()
           return
         }
         await pickRecent()

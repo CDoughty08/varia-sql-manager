@@ -18,7 +18,7 @@ function formatTimestamp(iso: string): string {
 
 export default function RecentDeadlocksDocument({ documentId }: { readonly documentId: string }) {
   const { commands, deadlocks, connections, documents, files, notifications } = useWorkbench()
-  const openXdl = useCallback(() => { void (commands ? commands.execute('deadlocks.openFile', undefined, 'toolbar') : files.open('xdl')) }, [commands, files])
+  const openXdl = useCallback(() => { void commands.execute('deadlocks.openFile', undefined, 'toolbar') }, [commands])
   const state = useServiceSelector(deadlocks, snapshot => snapshot.tabs[documentId])
   const connection = useServiceSelector(connections, list => state ? list.find(c => c.id === state.connectionId) : undefined)
   const [noteOpen, setNoteOpen] = useState(false)

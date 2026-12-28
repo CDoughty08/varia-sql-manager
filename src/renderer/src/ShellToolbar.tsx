@@ -1,6 +1,3 @@
-import type { PointerEvent } from 'react'
-import { isElement } from './core/focus'
-import { leftBehind } from './core/keep-focus'
 import { useServiceSelector, useWorkbench } from './core/WorkbenchContext'
 import { useCommandEnabled, useKeybindingLabel } from './core/useCommand'
 import type { CommandArgs, CommandId } from './core/types'
@@ -11,13 +8,6 @@ import { mainWindowDocument, type EditorGroupSnapshot } from './services/editor-
 
 const emptyGroups: EditorGroupSnapshot = { groups: [], activeGroup: '' }
 const noGroups = { subscribe: () => () => {}, getSnapshot: () => emptyGroups }
-const keepFocus = (event: PointerEvent<HTMLButtonElement>) => {
-  if (event.button !== 0) return
-  const active = event.currentTarget.ownerDocument.activeElement
-  // Inline editors (tab rename, designer cells) and popovers commit or dismiss on blur; let the click blur them first.
-  if (isElement(active) && leftBehind(active)) return
-  event.preventDefault()
-}
 
 /**
  * The header's search box (the command centre): it opens Search, which finds open queries, commands and the servers'
@@ -38,7 +28,7 @@ function ToolButton({ id, icon, name, title, className, args, dirty, fold }: { i
   const enabled = useCommandEnabled(id, args)
   const key = useKeybindingLabel(id)
   return <button type="button" className={className ? `ui-button icon-button ${className}` : 'ui-button icon-button'} aria-label={name} title={withKey(title, key)} disabled={!enabled} data-fold={fold}
-    onPointerDown={keepFocus} onClick={() => void commands.execute(id, args, 'toolbar')}><Icon name={icon} />{dirty && <span className="save-dirty-dot" aria-hidden="true" />}</button>
+    onClick={() => void commands.execute(id, args, 'toolbar')}><Icon name={icon} />{dirty && <span className="save-dirty-dot" aria-hidden="true" />}</button>
 }
 
 /**
