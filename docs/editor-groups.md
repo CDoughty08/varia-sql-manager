@@ -135,8 +135,8 @@ Last Query, or results while focus is in the results pane):
   so.
 - **Shelves.** Pinned text tabs sit on a dedicated shelf above the unpinned ones, distinguished by layout and accent pin
   buttons, not labels. Document tabs use the refined 2-line height (`40 px` Compact / `44 px` Comfortable) with a
-  `196 px` cell width target; while each shelf's tabs fit in one row they share the strip's width, up to `252 px` each, and
-  after a tab closes they keep their width until the pointer leaves the strip. They omit the session chip when a query has no live SPID (a query's name stays on the first line all the same), and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
+  `196 px` cell width target: as many as fit in a row share the strip's width, up to `252 px` each. After a tab closes under
+  the pointer, the others keep their width until the pointer leaves the strip or the strip is resized. They omit the session chip when a query has no live SPID (a query's name stays on the first line all the same), and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
   over a shelf adds rows, up removes them; **Increase/Decrease Tab Stack Height** in a tab's menu change its shelf, in
   the palette the active document's. A brief hint reports the row count, when all tabs fit, or the one-row minimum. A
   one-row shelf scrolls horizontally; a taller one uses its last slot for **… N more**, listing tabs outside the shown

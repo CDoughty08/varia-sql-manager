@@ -209,7 +209,7 @@ describe('editor group tab shelves', () => {
     expect(at([panels, new DOMRect(846, 40, 4, 800)], [editors, new DOMRect(278, 400, 570, 4)])).toEqual([[], []])
     expect(line()).toEqual([true, '35px'])
     // Scrolled to its end, a row's first whole tab can start a pixel in, with only the rest of it under the divider.
-    view.resize(571, 864)
+    view.resize(505, 864)
     view.activate('q6')
     expect(at([panels, beside])).toEqual([['p1 2px', 'q5 1px'], []])
     view.resize(570, 864)
@@ -265,7 +265,7 @@ describe('editor group tab shelves', () => {
     onScreen('q20')
     expect(view.shelf(false).hidden).toEqual([])
     expect(view.group.panels.map(panel => panel.id)).toEqual(view.tabs.map(tab => tab.id))
-    expect(parseFloat(view.nodes.get('q21')!.style.left) - parseFloat(view.nodes.get('q20')!.style.left)).toBe(285)
+    expect(parseFloat(view.nodes.get('q21')!.style.left) - parseFloat(view.nodes.get('q20')!.style.left)).toBe(252)
   })
 
   it.each([false, true])('reveals an inactive one-row shelf\'s focused tab without selecting it (pinned: %s)', pinned => {
@@ -621,12 +621,12 @@ describe('editor group tab shelves', () => {
     expect(view.group.relayout).toHaveBeenCalled()
   })
 
-  it('uses the whole shelf width for tabs, including narrow groups', () => {
+  it('fills a narrow strip with one tab, up to 252 px', () => {
     const view = fixture()
     for (const width of [240, 337, 338, 100]) {
       view.resize(width, 864)
       expect(view.nodes.get('p1')!.style.left).toBe('0px')
-      expect(view.nodes.get('p1')!.style.width).toBe(`${width}px`)
+      expect(view.nodes.get('p1')!.style.width).toBe(`${Math.min(width, 252)}px`)
       expect(view.shelves().every(shelf => shelf.hidden.length === 0)).toBe(true)
     }
     view.resize(240, 864)
@@ -647,7 +647,7 @@ describe('editor group tab shelves', () => {
     expect(view.group.panels.map(panel => panel.id)).toEqual(order)
     expect([...view.list.children]).toEqual(nativeOrder)
     for (const node of view.nodes.values()) expect(node.parentElement).toBe(view.list)
-    expect(view.nodes.get('p5')!.style.left).toBe('285px')
+    expect(view.nodes.get('p5')!.style.left).toBe('252px')
     expect(view.nodes.get('p6')!.style.left).toBe('0px')
     expect(view.list.classList.contains('dv-tabs-container--wrap')).toBe(true)
   })
@@ -1326,5 +1326,79 @@ describe('editor group tab shelves', () => {
     const narrow = fixture(0, 1)
     narrow.resize(150, 864)
     expect(narrow.shelf(false).cellWidth).toBe(150)
+  })
+
+  describe('as tabs close and open', () => {
+    const strip = (width: number, count: number) => {
+      const view = fixture(0, count)
+      view.resize(width, 864)
+      const drawn = () => { flushFrames(); return view.shelf(false).cellWidth }
+      return {
+        view, drawn,
+        pointer: (type: 'pointerenter' | 'pointerleave') => { view.list.dispatchEvent(new PointerEvent(type)); return drawn() },
+        close: () => {
+          const { id } = view.tabs.pop()!
+          view.group.panels.pop()
+          view.nodes.get(id)!.remove()
+          view.nodes.delete(id)
+          view.documents.set([...view.tabs])
+          return drawn()
+        },
+        open: () => {
+          const id = `q${view.tabs.length + 1}`, node = document.createElement('div'), content = document.createElement('div')
+          node.className = 'dv-tab'
+          content.dataset.tabId = id
+          node.append(content)
+          view.list.append(node)
+          view.nodes.set(id, node)
+          view.group.panels.push({ id })
+          view.tabs.push({ id, name: id, dirty: false, savedVersionId: 1, database: '' })
+          view.documents.set([...view.tabs])
+          return drawn()
+        }
+      }
+    }
+
+    it.each([[380, 2, 252], [587, 3, 252], [770, 4, 252], [600, 3, 200], [1448, 6, 241]])('keeps the widths under the pointer: a %i px strip with %i tabs', (width, count, first) => {
+      const { pointer, close, drawn } = strip(width, count)
+      expect(pointer('pointerenter')).toBe(first)
+      for (let left = count - 1; left; left--) expect(close(), `${left} left`).toBe(first)
+      pointer('pointerleave')
+      expect(drawn()).toBe(Math.min(252, width))
+    })
+
+    it('keeps the width the last opened tab left, not the wider one before it', () => {
+      const { pointer, close, open } = strip(1448, 4)
+      expect(pointer('pointerenter')).toBe(252)
+      expect([open(), open(), open()]).toEqual([252, 241, 206])
+      expect([close(), close()]).toEqual([206, 206])
+      expect(pointer('pointerleave')).toBe(252)
+    })
+
+    it('neither widens nor narrows a tab as others close under the pointer, nor widens one as another opens, in a strip of any width', () => {
+      for (let width = 147; width <= 1568; width += 49) for (const at of [width - 1, width]) for (const inside of [false, true]) {
+        const { pointer, close, open } = strip(at, 9)
+        let last = pointer(inside ? 'pointerenter' : 'pointerleave')
+        const step = (what: string, now: number, ok: boolean) => { if (!ok || now > 252) throw new Error(`${what} at ${at} px, pointer ${inside ? 'inside' : 'outside'}: ${last} px, then ${now} px`); last = now }
+        for (let count = 8; count; count--) { const now = close(); step(`closing to ${count}`, now, inside ? now === last : now >= last) }
+        for (let count = 2; count <= 9; count++) { const now = open(); step(`opening ${count}`, now, now <= last) }
+        // Again, after the ones just opened made the tabs narrower.
+        for (let count = 8; count; count--) { const now = close(); step(`closing to ${count} again`, now, inside ? now === last : now >= last) }
+        layouts.splice(0).forEach(layout => layout.dispose())
+        observers.length = 0
+        document.body.replaceChildren()
+      }
+    })
+
+    it('keeps the width when the last tab but one leaves the strip the room of the count, and lets go when the window is resized', () => {
+      const { view, pointer, close, drawn } = strip(200, 2)
+      expect(pointer('pointerenter')).toBe(200)
+      view.size.width = 240
+      expect(close()).toBe(200)
+      view.layout.refresh()
+      expect(drawn()).toBe(200)
+      view.resize(245, 864)
+      expect(drawn()).toBe(245)
+    })
   })
 })

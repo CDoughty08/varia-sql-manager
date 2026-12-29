@@ -252,16 +252,13 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     const membership = JSON.stringify([pinned.map(tab => tab.id), unpinned.map(tab => tab.id)])
     if (membership !== this.membership) { this.membership = membership; this.gesture = undefined }
     const columns = Math.max(1, Math.floor(width / tabWidth))
-    const gridCellWidth = Math.max(1, Math.floor(width / columns))
     const maxSection = Math.max(pinned.length, unpinned.length)
-    // While every section fits in one row its tabs share the width, up to maxTabWidth, so a wider strip never makes them narrower.
-    const naturalCellWidth = maxSection > 0 && maxSection <= columns ? Math.max(1, Math.min(maxTabWidth, Math.floor(width / maxSection))) : gridCellWidth
-    if (width !== this.lastWidth || maxSection > this.lastMaxSection) {
-      this.heldCellWidth = undefined
-    } else if (this.pointerInside && maxSection < this.lastMaxSection && this.heldCellWidth === undefined && this.lastCellWidth > 0 && this.lastCellWidth < naturalCellWidth) {
-      this.heldCellWidth = this.lastCellWidth
-    }
-    const cellWidth = this.heldCellWidth !== undefined ? Math.min(this.heldCellWidth, naturalCellWidth) : naturalCellWidth
+    // As many tabs as fit in a row share the strip, up to maxTabWidth each: a wider strip never makes tabs that fit narrower, nor another tab the others wider.
+    const naturalCellWidth = Math.max(1, Math.min(maxTabWidth, Math.floor(width / Math.min(columns, maxSection || columns))))
+    // Under the pointer a close leaves the widths alone, so the next Close stays where it was. The strip itself widens when a narrow group's lone tab takes the count's place.
+    if (this.pointerInside && this.lastMaxSection > 0 && maxSection !== this.lastMaxSection && width >= this.lastWidth) this.heldCellWidth = this.lastCellWidth
+    else if (width !== this.lastWidth) this.heldCellWidth = undefined
+    const cellWidth = Math.min(this.heldCellWidth ?? naturalCellWidth, naturalCellWidth)
     this.lastWidth = width
     this.lastMaxSection = maxSection
     this.lastCellWidth = cellWidth
