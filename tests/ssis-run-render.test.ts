@@ -1249,12 +1249,12 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
   const stop = button(detail(), 'Stop Operation')
   expect(stop.disabled).toBe(false)
   expect(stop.classList.contains('danger')).toBe(true)
-  // Pause says whether this run is paused, which the list beside it is not.
+  // Pause says whether this run is paused, which the list beside it is not: by its words, so it is no pressed toggle too.
   const pause = () => [...host.querySelectorAll<HTMLButtonElement>('[data-command="ssis.pauseOperations"]')].map(verb => [!!verb.closest('.ssis-monitor-detail'), verb.textContent, verb.getAttribute('aria-pressed')])
-  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Pause', 'false']])
+  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Pause', null]])
   await act(async () => operations.executionHandle(id)!.setUserPaused(true))
   await act(async () => operations.focusPreview(id, false))
-  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Resume', 'true']])
+  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Resume', null]])
   await act(async () => operations.executionHandle(id)!.setUserPaused(false))
   // The list's header has the verb too: the question is beside the one that was pressed.
   const verbsDrawn = [...host.querySelectorAll<HTMLElement>('[data-command="ssis.stopOperation"]')]
@@ -2340,4 +2340,206 @@ it('shows warning Not loaded when a preview, run tab, package or comparison cann
   const unexpectedPill = host.querySelector<HTMLElement>('.document-heading .status-pill')!
   expect(unexpectedPill.textContent).toBe('Ended unexpectedly')
   expect(unexpectedPill.dataset.tone).toBe('critical')
+})
+
+it('keeps a failed run\'s Show errors button in place after clicking it, filters to errors, and focuses the messages grid', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const failed = run(105, 4)
+  Object.assign(failed.value.model, {
+    counts: [{ type: 70, count: 1 }, { type: 120, count: 1 }],
+    messages: [
+      { id: 1050, time: '2026-05-01T10:00:01Z', type: 70, source: 'Daily.dtsx', message: 'Started' },
+      { id: 1051, time: '2026-05-01T10:00:02Z', type: 120, source: 'Load facts', message: 'Division by zero' }
+    ]
+  })
+  api.executionSsis.mockResolvedValue(failed as never)
+  const id = operations.openRunTab('source', 105)
+  await mount([id])
+  await settle()
+
+  const showErrors = () => [...host.querySelectorAll<HTMLButtonElement>('.ssis-callout button')].find(btn => btn.textContent === 'Show errors')
+  const grid = () => host.querySelector<HTMLElement>('.ssis-run-messages [role="grid"]')!
+  const scrolled: Element[] = []
+  const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
+  cleanups.push(() => scrollSpy.mockRestore())
+
+  const pageEl = host.querySelector<HTMLElement>('.ssis-run')!
+  pageEl.getBoundingClientRect = () => new DOMRect(0, 0, 800, 300)
+  // Grid is below the viewport: pressing Show errors should filter, keep the button, focus the grid, and scroll it into view.
+  grid().getBoundingClientRect = () => new DOMRect(0, 420, 800, 200)
+  expect(showErrors()).toBeDefined()
+  await act(async () => showErrors()!.click())
+  await settle()
+  expect(showErrors()).toBeDefined()
+  expect(operations.place(id)).toMatchObject({ kind: 'execution', types: [120] })
+  expect(document.activeElement).toBe(grid())
+  expect(scrolled).toHaveLength(1)
+
+  // Once the grid is already in view, pressing Show errors again keeps the button, focuses the grid, and does not scroll again.
+  grid().getBoundingClientRect = () => new DOMRect(0, 120, 800, 150)
+  showErrors()!.focus()
+  await act(async () => showErrors()!.click())
+  await settle()
+  expect(showErrors()).toBeDefined()
+  expect(document.activeElement).toBe(grid())
+  expect(scrolled).toHaveLength(1)
+})
+
+it('does not leave Show errors focus intent stuck when no messages grid is mounted', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  // Failed run with firstError pinned in summary, but empty local messages (no grid mounted yet).
+  const emptyFailed = run(106, 4)
+  Object.assign(emptyFailed.value.model, {
+    counts: [{ type: 120, count: 1 }],
+    messages: [],
+    firstError: { id: 1061, time: '2026-05-01T10:00:02Z', type: 120, source: 'Load facts', message: 'Boom' }
+  })
+  api.executionSsis.mockResolvedValue(emptyFailed as never)
+  const id = operations.openRunTab('source', 106)
+  await mount([id])
+  await settle()
+
+  const showErrors = [...host.querySelectorAll<HTMLButtonElement>('.ssis-callout button')].find(btn => btn.textContent === 'Show errors')!
+  showErrors.focus()
+  await act(async () => showErrors.click())
+  await settle()
+  // Switch to Details and back to Messages when a grid is present: focus must stay on the Messages tab, not be stolen.
+  const tabs = () => [...host.querySelectorAll<HTMLButtonElement>('.ssis-run-tabs [role="tab"]')]
+  await act(async () => { tabs()[2]!.focus(); tabs()[2]!.click() })
+  await settle()
+  const withMsg = run(106, 4)
+  Object.assign(withMsg.value.model, {
+    counts: [{ type: 120, count: 1 }],
+    messages: [{ id: 1061, time: '2026-05-01T10:00:02Z', type: 120, source: 'Load facts', message: 'Boom' }]
+  })
+  api.executionSsis.mockResolvedValue(withMsg as never)
+  await act(async () => operations.refreshPlace(id))
+  await settle()
+  await act(async () => { tabs()[0]!.focus(); tabs()[0]!.click() })
+  await settle()
+  expect(document.activeElement).toBe(tabs()[0])
+})
+
+it('navigates RunPage tabs with ArrowLeft, ArrowRight, Home and End using roving tabIndex', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  api.executionSsis.mockResolvedValue(run(105) as never)
+  const id = operations.openRunTab('source', 105)
+  await mount([id])
+  await settle()
+
+  const tabs = () => [...host.querySelectorAll<HTMLButtonElement>('.ssis-run-tabs [role="tab"]')]
+  expect(tabs().map(tab => tab.tabIndex)).toEqual([0, -1, -1])
+  const press = (target: HTMLElement, key: string) => act(async () => {
+    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  })
+  tabs()[0]!.focus()
+  await press(tabs()[0]!, 'ArrowRight')
+  expect([tabs()[1]!.getAttribute('aria-selected'), document.activeElement]).toEqual(['true', tabs()[1]])
+  expect(tabs().map(tab => tab.tabIndex)).toEqual([-1, 0, -1])
+  await press(tabs()[1]!, 'End')
+  expect([tabs()[2]!.getAttribute('aria-selected'), document.activeElement]).toEqual(['true', tabs()[2]])
+  await press(tabs()[2]!, 'ArrowLeft')
+  expect([tabs()[1]!.getAttribute('aria-selected'), document.activeElement]).toEqual(['true', tabs()[1]])
+  await press(tabs()[1]!, 'Home')
+  expect([tabs()[0]!.getAttribute('aria-selected'), document.activeElement]).toEqual(['true', tabs()[0]])
+})
+
+it('updates the Operations page subtitle from Active Operations to All Operations when Clear filters is pressed', async () => {
+  const { operations, host, mount } = setup()
+  const id = operations.open('source', 'active')
+  await mount([id])
+  const subtitle = () => host.querySelector('.document-subtitle')?.textContent
+  expect(subtitle()).toBe('Active Operations')
+  await act(async () => button(host, 'Clear filters').click())
+  expect(subtitle()).toBe('All Operations')
+})
+
+it('centers initial read failures in CatalogProblem on RunPage and PackagePage while keeping compact problems in the header when an older model exists', async () => {
+  const { operations, api, host, mount } = setup()
+  api.executionSsis.mockResolvedValue({ ok: true, value: { elapsedMs: 1, error: { code: 'NOT_FOUND', message: 'Execution 105 no longer exists.', retryable: false } } } as never)
+  const runId = operations.openRunTab('source', 105)
+  await mount([runId])
+  await settle()
+  expect(host.querySelector('.ssis-page > .ssis-catalog-problem')?.textContent).toContain('Execution 105 no longer exists.')
+
+  api.packageRunsSsis.mockResolvedValue({ ok: true, value: { elapsedMs: 1, error: { code: 'NOT_FOUND', message: 'Package Daily.dtsx was deleted.', retryable: false } } } as never)
+  const pkgId = operations.openPackage('source', 'Finance', 'Loads', 'Daily.dtsx')
+  await mount([pkgId])
+  await settle()
+  expect(host.querySelector('.ssis-page > .ssis-catalog-problem')?.textContent).toContain('Package Daily.dtsx was deleted.')
+
+  // Disconnected initial state renders a neutral centered CatalogProblem (plug icon, no error icon or Copy details).
+  const { operations: offOps, connections: offConns, host: offHost, mount: offMount } = setup()
+  const offRun = offOps.openRunTab('source', 107)
+  await act(async () => offConns.remove('source'))
+  await offMount([offRun])
+  await settle()
+  const problem = offHost.querySelector('.ssis-page > .ssis-catalog-problem')!
+  expect(problem.querySelector('.inline-error')?.hasAttribute('data-state')).toBe(true)
+  expect(problem.querySelector('[data-icon="plug"]')).not.toBeNull()
+  expect(problem.querySelector('[data-icon="error"]')).toBeNull()
+  expect([...problem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual([])
+})
+
+it('keeps Retry and its focus while a first read that failed is tried again, on every page, and says the failure as a status', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const failed = { ok: true, value: { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'The read timed out.', retryable: true } } }
+  api.executionSsis.mockResolvedValue(failed as never)
+  api.packageRunsSsis.mockResolvedValue(failed as never)
+  const pages: Record<string, () => string> = {
+    execution: () => operations.openRunTab('source', 105),
+    package: () => operations.openPackage('source', 'Finance', 'Loads', 'Daily.dtsx'),
+    compare: () => operations.openCompare('source', 101, 102)
+  }
+  for (const [name, open] of Object.entries(pages)) {
+    let id = ''
+    await act(async () => { id = open() })
+    await mount([id])
+    await settle()
+    const message = host.querySelector('.ssis-catalog-problem .inline-error-message')
+    // The page is built again on every return to its tab: an alert would repeat an old failure each time.
+    expect([name, message?.textContent, message?.getAttribute('role')]).toEqual([name, 'The read timed out.', 'status'])
+    const retry = button(host, 'Retry')
+    retry.focus()
+    const reads = api.executionSsis.mock.calls.length + api.packageRunsSsis.mock.calls.length
+    api.executionSsis.mockReturnValue(new Promise(() => {}) as never)
+    api.packageRunsSsis.mockReturnValue(new Promise(() => {}) as never)
+    await act(async () => retry.click())
+    await settle()
+    expect([name, api.executionSsis.mock.calls.length + api.packageRunsSsis.mock.calls.length > reads, retry.isConnected, document.activeElement === retry]).toEqual([name, true, true, true])
+    api.executionSsis.mockResolvedValue(failed as never)
+    api.packageRunsSsis.mockResolvedValue(failed as never)
+  }
+})
+
+it('avoids a second nested scrollbar on the RunPage Details tab and narrows Compare task bars in small windows', () => {
+  const rules = stylesheetRules()
+  const decls = (selector: string, at: readonly string[] = []) =>
+    rules.filter(rule => rule.selector === selector && rule.at.join(' ') === at.join(' ')).flatMap(rule => rule.declarations)
+  const val = (selector: string, property: string, at: readonly string[] = []) => decls(selector, at).find(item => item.property === property)?.value
+
+  // UI-198: single outer scrollbar on Details tab (no nested overflow: hidden / overflow-y: auto).
+  expect(val('.ssis-run > .ssis-run-details', 'flex')).toBe('1 0 auto')
+  expect(val('.ssis-run-details', 'overflow')).toBeUndefined()
+  expect(val('.ssis-execution-overview', 'overflow-y')).toBeUndefined()
+  expect(val('.ssis-execution-overview', 'max-height')).toBeUndefined()
+  expect(val('.ssis-run-parameters > .ssis-fill-grid', 'min-height')).toBe('280px')
+
+  // In a narrow comparison the task name takes only what the other columns leave (measured in the operations smoke suite).
+  expect(val('.ssis-compare-doc', 'container-type')).toBe('inline-size')
+  const narrow = ['@container (max-width: 1120px)']
+  expect(['min-width', 'max-width', 'width'].map(property => val('.ssis-cmp-task-name', property, narrow))).toEqual(['160px', '0', '100%'])
+  expect(val('.ssis-cmp-task-bars', 'width', narrow)).toBe('90px')
+  expect(val('.ssis-cmp-task-bars', 'box-sizing', narrow)).toBe('border-box')
+  const narrower = ['@container (max-width: 920px)']
+  expect(val('.ssis-cmp-status-change', 'flex-wrap', narrower)).toBe('wrap')
+  expect(val('.ssis-cmp-tasks-table th, .ssis-cmp-table .ssis-cmp-delta', 'white-space', narrower)).toBe('normal')
 })

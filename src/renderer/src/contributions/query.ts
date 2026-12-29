@@ -1,4 +1,5 @@
 import type { ApiResult, ConnectionInfo, DatabaseInfo, VariaApi } from '../../../shared/contracts'
+import { environmentTag } from '../../../shared/environments'
 import type { Workbench } from '../core/workbench'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { QuickPickItem } from '../quickinput/QuickInputService'
@@ -12,9 +13,13 @@ const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error
 export function serverItems(connections: readonly ConnectionInfo[], busy?: (id: string) => string | undefined): QuickPickItem[] {
   return connections.map(connection => {
     const hint = busy?.(connection.id)
+    const environment = connection.environment ?? (connection as { readonly options?: { readonly environment?: string } }).options?.environment
+    const tag = environmentTag(environment)
+    const keywords = tag ? [...new Set([environment!.trim(), tag.text, tag.description])] : undefined
     return {
       id: connection.id, label: connection.displayName || connection.server, icon: 'server',
       description: connection.displayName ? `${connection.server} · ${connection.serverVersion}` : connection.serverVersion,
+      ...tag ? { environment: environment!.trim(), keywords } : {},
       ...hint ? { disabled: true, disabledHint: hint } : {}
     }
   })

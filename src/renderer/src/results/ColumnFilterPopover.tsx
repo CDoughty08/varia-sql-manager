@@ -522,7 +522,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
 
   const valueSelect = (label: string, value: DistinctValue | undefined, set: (value: DistinctValue | undefined) => void) => {
     const options = [...value && !choices?.values.some(choice => choice.group === value.group) ? [value] : [], ...choices?.values ?? []]
-    return <select aria-label={label} value={value?.group ?? ''} onChange={event => { setError(undefined); set(options.find(choice => String(choice.group) === event.target.value)) }}>
+    return <select className="ui-field" aria-label={label} value={value?.group ?? ''} onChange={event => { setError(undefined); set(options.find(choice => String(choice.group) === event.target.value)) }}>
       <option value="">Choose a value…</option>
       {options.map(choice => <option key={choice.group} value={choice.group}>{shown(choice)}</option>)}
     </select>
@@ -716,7 +716,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     <div className="column-filter-head">
       <span className={codiconClass('filter')} aria-hidden="true" />
       <h2 id={titleId}>Filter <bdi>{columnName}</bdi></h2>
-      <select aria-label="Order values by" value={order} onChange={event => setOrder(event.target.value as 'count' | 'value')}>
+      <select className="ui-field" aria-label="Order values by" value={order} onChange={event => setOrder(event.target.value as 'count' | 'value')}>
         <option value="count">Most frequent</option>
         <option value="value">Value</option>
       </select>
@@ -774,7 +774,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     {/* One line that is always there: what went wrong, else the last counts known, which stay while the next are read. */}
     {error || readError ? <p className="column-filter-note error" role="alert">{error ?? readError}</p> : <p className="column-filter-note">{note}</p>}
     <div className="column-filter-condition">
-      <select aria-label="Condition" value={condition} onChange={event => { setError(undefined); setCondition(event.target.value as Condition) }}>
+      <select className="ui-field" aria-label="Condition" value={condition} onChange={event => { setError(undefined); setCondition(event.target.value as Condition) }}>
         {offered.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
       {(condition === 'equals' || condition === 'notEquals') && valueSelect('Value', first, setFirst)}
@@ -783,10 +783,10 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     {choosing && choiceNote.current && <p className="column-filter-note column-filter-choices" style={cut ? undefined : { visibility: 'hidden' }}>{choiceNote.current}</p>}
     {ranged && choosing && <p className="column-filter-note">The column's range limits the values listed. Clear filter to choose others.</p>}
     <div className="column-filter-actions">
-      {filtered && <button type="button" onClick={clear}>Clear filter</button>}
+      {filtered && <button type="button" className="ui-button" data-control-variant="secondary" onClick={clear}>Clear filter</button>}
       <span className="column-filter-gap" />
-      <button type="submit" className="primary" disabled={!summary}>OK</button>
-      <button type="button" onClick={() => onClose()}>Cancel</button>
+      <button type="submit" className="ui-button primary" disabled={!summary}>OK</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => onClose()}>Cancel</button>
     </div>
     {/* Pointer only: Options › Query Results sets the same size from the keyboard. */}
     <div className={'column-filter-grip' + (gripX < 0 ? ' start' : '') + (gripY < 0 ? ' top' : '')} aria-hidden="true" title="Drag to resize"

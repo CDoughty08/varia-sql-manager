@@ -131,10 +131,10 @@
     {"id":"theme.openFolder","label":"Open Themes Folder","click":[["openThemesFolder"]]}
     {"id":"theme.reload","label":"Reload Themes","click":[["reloadThemes"]]}
   {"type":"separator"}
-  {"accelerator":"Ctrl+=","id":"view.zoomIn","label":"Zoom In","role":"zoomIn"}
-  {"accelerator":"Ctrl+Shift+=","role":"zoomIn","visible":false}
-  {"accelerator":"Ctrl+-","id":"view.zoomOut","label":"Zoom Out","role":"zoomOut"}
-  {"accelerator":"Ctrl+0","id":"view.resetZoom","label":"Reset Zoom","role":"resetZoom"}
+  {"accelerator":"Ctrl+=","id":"view.zoomIn","label":"Zoom In","click":[["zoom","zoomIn"]]}
+  {"accelerator":"Ctrl+Shift+=","label":"Zoom In","visible":false,"click":[["zoom","zoomIn"]]}
+  {"accelerator":"Ctrl+-","id":"view.zoomOut","label":"Zoom Out","click":[["zoom","zoomOut"]]}
+  {"accelerator":"Ctrl+0","id":"view.resetZoom","label":"Reset Zoom","click":[["zoom","resetZoom"]]}
   {"accelerator":"F11","id":"view.toggleFullScreen","label":"Full Screen","role":"togglefullscreen"}
   {"type":"separator"}
   {"id":"developer.reloadWindow","label":"Reload Window","registerAccelerator":false,"type":"normal","click":[["command","developer.reloadWindow"]]}

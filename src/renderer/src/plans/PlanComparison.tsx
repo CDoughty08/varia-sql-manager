@@ -1,7 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from 'react'
 import { ComparisonNavigation } from './PlanHistoryService'
 import { usePlanReservation } from './usePlanReservation'
 import EmptyState from '../kit/EmptyState'
+import { useFocusLost } from '../kit/focus-lost'
 import { formatDateClock } from '../kit/format'
 import Icon from '../Icon'
 import { windows } from '../core/windows'
@@ -31,11 +32,16 @@ const mark = (operator: ComparisonIndex['operators'][number]) => operator.status
 /** Plan History owns the immutable inputs (or standalone `initialInputs` owns its own local run). While mounted, each frozen input keeps one preparation scope for as long as it is held, so a swap
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
  * or unmounting drops the scopes. Hiding detaches readers and releases cached models while in-flight parses settle. */
-export default function PlanComparison({ initialInputs, active: selectedView = true, close, documentId }: {
+export default function PlanComparison({ initialInputs, active: selectedView = true, close, documentId, firstInputRef, onCloseFocusLost }: {
   initialInputs?: readonly [ComparisonInput, ComparisonInput]; active?: boolean; close(): void
   /** The comparison's own tab, when it has one. */
   documentId?: string
+  /** Optional ref attached to the Left plan list so Plan History can move focus here when opening a comparison. */
+  firstInputRef?: RefObject<HTMLSelectElement | null>
+  /** Called when the Close comparison button unmounts while holding focus, so Plan History can move focus back. */
+  onCloseFocusLost?: () => void
 }) {
+  const closeButtonRef = useFocusLost<HTMLButtonElement>(onCloseFocusLost)
   const container = useRef<HTMLElement>(null)
   const [hidden, setHidden] = useState(false)
   // Also release the pair when its owner document hides before the workbench unmounts the tab.
@@ -287,19 +293,19 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   }, [comparison])
   return <section ref={container} className="plan-comparison" data-plan-comparison={documentId} aria-label="Plan comparison">
     <div className="comparison-controls">
-      {sideNames.map((side, index) => <label key={side}>{side} plan <select className="ui-field" aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
+      {sideNames.map((side, index) => <label key={side}>{side} plan <select ref={index === 0 ? firstInputRef : undefined} className="ui-field" aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {
         if (pickSide(index, event.target.value)) { setComparison(undefined); setCaptureError('') }
       }}>
         {!choices.some(choice => choice.id === picks[index]) && <option value={picks[index]} disabled>{picks[index] ? 'Input unavailable' : 'Choose a plan'}</option>}
         {choices.map(choice => <option key={choice.id} value={choice.id} title={choice.detail}>{choice.label}</option>)}
       </select></label>)}
-      <button type="button" onClick={start} disabled={!picks.every(pick => choices.some(choice => choice.id === pick))}>Compare selected plans</button>
-      <button type="button" onClick={() => {
+      <button type="button" className="ui-button primary" onClick={start} disabled={!picks.every(pick => choices.some(choice => choice.id === pick))}>Compare selected plans</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => {
         swap(); setCaptureError(''); setComparison(undefined)
       }}>Swap plans</button>
-      <button type="button" onClick={() => { void commands.execute('file.open', undefined, 'toolbar') }} disabled={docs.busy}>Open saved plan…</button>
-      <button type="button" onClick={close}>Close comparison</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void commands.execute('file.open', undefined, 'toolbar') }} disabled={docs.busy}>Open saved plan…</button>
+      <button ref={closeButtonRef} type="button" className="ui-button" data-control-variant="secondary" onClick={close}>Close comparison</button>
       <label><input type="checkbox" checked={linked} onChange={event => {
         configure({ linked: event.target.checked })
         if (event.target.checked) {
@@ -310,8 +316,8 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
           if (target) followCamera(side, target)
         }
       }} />Link selection, zoom and pan</label>
-      <button type="button" aria-pressed={details} onClick={() => configure({ details: !details })}>Differences</button>
-      <button type="button" aria-pressed={pairing} onClick={() => configure({ pairing: !pairing })}>Pairing list</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" aria-pressed={details} onClick={() => configure({ details: !details })}>Differences</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" aria-pressed={pairing} onClick={() => configure({ pairing: !pairing })}>Pairing list</button>
     </div>
     {!run && <p className="comparison-note">Choose two retained snapshots or open .sqlplan documents. Compare freezes the current XML, including unsaved edits. Later edits, saves, source closure and history removal do not alter these inputs. Compare again to use new contents. Saved XML has no retained capture provenance.</p>}
     {error && <p className="comparison-note" role="alert">{error}</p>}
@@ -354,9 +360,9 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     </div>}
     {comparison && run && <>
       {pairing && pair && <div className="comparison-pairing" role="region" aria-label="Operator pairing list">
-        <div className="comparison-controls"><button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous operators</button>
+        <div className="comparison-controls"><button type="button" className="ui-button" data-control-variant="secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous operators</button>
           <span>{pair.operators.length ? page * pageSize + 1 : 0}–{Math.min((page + 1) * pageSize, pair.operators.length)} of {pair.operators.length} entries</span>
-          <button type="button" disabled={(page + 1) * pageSize >= pair.operators.length} onClick={() => setPage(page + 1)}>Next operators</button></div>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={(page + 1) * pageSize >= pair.operators.length} onClick={() => setPage(page + 1)}>Next operators</button></div>
         {pair.operators.slice(page * pageSize, (page + 1) * pageSize).map((op, offset) => <button type="button" key={page * pageSize + offset} aria-pressed={operatorIndex === page * pageSize + offset}
           onClick={() => select(op.left ? 0 : 1, op.left ?? op.right!)}>{mark(op)} · L: {op.left ? indexes?.[0].nodes.get(op.left)?.physicalOp : 'Unmatched'} · R: {op.right ? indexes?.[1].nodes.get(op.right)?.physicalOp : 'Unmatched'} · {op.reason}</button>)}
       </div>}

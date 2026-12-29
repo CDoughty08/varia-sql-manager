@@ -295,7 +295,7 @@ try {
   expect(await dockShell(page)).toEqual({ themes: ['dockview-theme-light'], varia: true })
   expect(await page.evaluate(() => [document.documentElement.style.colorScheme, document.documentElement.dataset.themeType])).toEqual(['light', 'light'])
   await expect.poll(native).toMatchObject({ source: 'light', background: '#ffffff' })
-  if (process.platform !== 'darwin') expect(await application.evaluate(() => globalThis.themeOverlays.at(-1))).toEqual({ color: '#f7f8fa', symbolColor: '#1c1f26' })
+  if (process.platform !== 'darwin') expect(await application.evaluate(() => globalThis.themeOverlays.at(-1))).toEqual({ color: '#f7f8fa', symbolColor: '#1c1f26', height: 39 })
   await expect.poll(async () => (await appearance())?.mode).toBe('light')
   expect(await page.evaluate(() => window.__themeSentinel)).toBe(1)
   expect(await editorText()).toBe(typed)
