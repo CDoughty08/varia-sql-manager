@@ -1469,6 +1469,76 @@ describe('editor group tab shelves', () => {
       expect(box('q1')[0]).toBe(0)
     })
 
+    it('stays where it was scrolled when the keyboard leaves a tab out of view for the first close', () => {
+      const { view, box, pointer, close, drawn } = strip(587, 8)
+      view.activate('q1')
+      view.nodes.get('q1')!.focus({ preventScroll: true })
+      pointer('pointerenter')
+      view.wheel(10, 0, { ctrlKey: false, deltaX: 100_000 })
+      const places = () => ['q6', 'q7', 'q8'].map(id => box(id)[0]), before = places()
+      expect(before.slice(1)).toEqual([1, 294])
+      // The close gives the keyboard to the editor first, and the tab goes once its session has ended.
+      view.nodes.get('q1')!.blur()
+      view.layout.refresh()
+      drawn()
+      expect(places()).toEqual(before)
+      close('q7')
+      expect([box('q6')[0], box('q8')[0]]).toEqual([before[0], before[1]])
+      // The keyboard on a tab out of view still brings it in.
+      view.nodes.get('q2')!.focus({ preventScroll: true })
+      expect(box('q2')[0]).toBe(0)
+    })
+
+    it('stays on the rows it was scrolled to when the keyboard leaves a tab above them', () => {
+      const { view, box, drawn } = strip(600, 12, 4)
+      view.size.height = 72
+      view.activate('q1')
+      view.nodes.get('q1')!.focus({ preventScroll: true })
+      drawn()
+      view.wheel(10, 1000, { ctrlKey: false })
+      const top = box('q12')[1]
+      expect(box('q1')[1]).toBeLessThan(0)
+      view.nodes.get('q1')!.blur()
+      view.layout.refresh()
+      expect(box('q12')[1]).toBe(top)
+    })
+
+    it('holds from the press on a Close, before the tab is gone', () => {
+      const { view, box, pointer, close, drawn } = strip(587, 8)
+      view.activate('q8')
+      pointer('pointerenter')
+      const button = document.createElement('button')
+      button.className = 'tab-close'
+      view.nodes.get('q7')!.append(button)
+      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      view.wheel(10, 0, { ctrlKey: false, deltaX: -100_000 })
+      const before = box('q2')[0]
+      // The active tab gets another place before the session has ended, which would bring it into view.
+      view.group.panels.splice(5, 0, ...view.group.panels.splice(7, 1))
+      view.documents.set([...view.tabs])
+      drawn()
+      expect(box('q2')[0]).toBe(before)
+      close('q7')
+      expect(box('q2')[0]).toBe(before)
+    })
+
+    it('scrolls back with the wheel to tabs out of view on the left while the rest would fit', () => {
+      const { view, box, pointer, close, ids } = strip(600, 5)
+      view.activate('q5')
+      pointer('pointerenter')
+      close('q3')
+      close('q4')
+      expect(ids().map(id => box(id)[0])).toEqual([-400, -200, 0])
+      // There is nothing further to the right.
+      view.wheel(10, 0, { ctrlKey: false, deltaX: 100 })
+      expect(box('q5')[0]).toBe(0)
+      expect(view.wheel(10, 0, { ctrlKey: false, deltaX: -200 }).defaultPrevented).toBe(true)
+      expect(box('q1')[0]).toBe(-200)
+      view.wheel(10, 0, { ctrlKey: false, deltaX: -1000 })
+      expect(ids().map(id => box(id)[0])).toEqual([0, 200, 400])
+      expect(view.wheel(10, 0, { ctrlKey: false, deltaX: -100 }).defaultPrevented).toBe(false)
+    })
+
     it('lets go of width and scroll position when the strip is resized', () => {
       const { view, box, pointer, close, drawn } = strip(587, 4)
       view.activate('q2')

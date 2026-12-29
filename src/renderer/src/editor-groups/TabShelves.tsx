@@ -115,7 +115,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
   private scrollTop = 0
   private contentHeight = 0
   private viewportHeight = 0
-  private verticalReveal?: { key: string; active?: string; focused?: string; focusedIndex: number }
+  private verticalReveal?: { key: string; rest: string; active?: string; focused?: string; focusedIndex: number }
   private feedbackTimer?: ReturnType<typeof setTimeout>
   private readonly reveal = new Map<boolean, string>()
   private membership = ''
@@ -176,6 +176,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     const mutations = new Observer(records => { if (affectsTabSlots(records)) this.schedule() })
     mutations.observe(this.list, { childList: true, subtree: true })
     group.element.addEventListener('wheel', this.wheel, { passive: false, capture: true })
+    this.list.addEventListener('pointerdown', this.pressed, true)
     this.list.addEventListener('pointerdown', this.freeze, true)
     this.list.addEventListener('pointerenter', this.pointerEntered)
     this.list.addEventListener('pointerleave', this.pointerLeft)
@@ -223,6 +224,13 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
       this.release()
       this.refresh()
     }
+  }
+
+  /** The hold starts with the press that closes a tab: until the tab is gone the keyboard moves and its session ends. */
+  private pressed = (event: PointerEvent): void => {
+    const target = event.target
+    if (!this.pointerInside || !this.lastCellWidth || !isElement(target) || target.closest('.tab-rename')) return
+    if (event.button === 0 ? target.closest('.tab-close') : event.button === 1 && target.closest('.dv-tab')) this.heldCellWidth ??= this.lastCellWidth
   }
 
   private release(): void {
@@ -316,8 +324,10 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
       const previous = JSON.parse(this.reveal.get(isPinned) ?? '[]') as (string | number | null)[]
       // What a close changed by itself moves nothing yet; a tab chosen, focused or renamed since then does.
       const still = this.settling || this.heldCellWidth !== undefined && !localPriorities.some((id, index) => id !== null && id !== previous[index])
-      if (still) this.revealDue ||= reveal !== this.reveal.get(isPinned)
-      else if (rows === 1 && !this.frozen && reveal !== this.reveal.get(isPinned)) {
+      // Nor does the keyboard that only leaves a tab: the strip stays where the user scrolled it.
+      const focusGone = typeof previous[2] === 'string' && localPriorities[2] === null && JSON.stringify(previous.with(2, null).with(6, -1)) === reveal
+      if (still) this.revealDue ||= !focusGone && reveal !== this.reveal.get(isPinned)
+      else if (rows === 1 && !this.frozen && !focusGone && reveal !== this.reveal.get(isPinned)) {
         const selected = previous[1] !== localPriorities[1] ? localPriorities[1] : previous[2] !== localPriorities[2] || previous[6] !== focusedIndex ? localPriorities[2] : localPriorities[1]
         const target = section.find(tab => tab.id === priorities[0]) ?? section.find(tab => tab.id === selected) ?? section.find(tab => tab.id === this.group.activePanel?.id) ?? section.find(tab => tab.id === focused)
         const index = target ? section.indexOf(target) : -1
@@ -338,15 +348,16 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
       top += rows * rowHeight
     }
     const focusedIndex = tabs.findIndex(tab => tab.id === focused)
-    const verticalKey = JSON.stringify([priorities, width, this.viewportHeight, allocated, tabs.findIndex(tab => tab.id === priorities[1]), focusedIndex])
+    const rest = JSON.stringify([priorities.slice(0, 2), width, this.viewportHeight, allocated, tabs.findIndex(tab => tab.id === priorities[1])]), verticalKey = JSON.stringify([rest, focused, focusedIndex])
+    const focusLeft = focused === undefined && this.verticalReveal?.focused !== undefined && this.verticalReveal.rest === rest
     this.scrollTop = Math.min(this.scrollTop, Math.max(0, this.contentHeight - this.viewportHeight))
-    if (this.settling && this.verticalReveal) this.verticalReveal = { key: verticalKey, active: priorities[1], focused, focusedIndex }
+    if ((this.settling || focusLeft) && this.verticalReveal) this.verticalReveal = { key: verticalKey, rest, active: priorities[1], focused, focusedIndex }
     else if (!this.frozen && verticalKey !== this.verticalReveal?.key) {
       const selected = this.verticalReveal?.active !== priorities[1] ? priorities[1] : this.verticalReveal?.focused !== focused || this.verticalReveal?.focusedIndex !== focusedIndex ? focused : priorities[1]
       const id = [priorities[0], selected, priorities[1]].find(id => id !== undefined && positions.has(id))
       const position = id === undefined ? undefined : positions.get(id)
       if (position !== undefined) this.scrollTop = Math.max(position + rowHeight - this.viewportHeight, Math.min(this.scrollTop, position))
-      this.verticalReveal = { key: verticalKey, active: priorities[1], focused, focusedIndex }
+      this.verticalReveal = { key: verticalKey, rest, active: priorities[1], focused, focusedIndex }
     }
     // Single write pass: apply all tab styles and shelf heights with zero interleaved layout reads.
     const overflowTop = Math.max(groupHeight, this.contentHeight) + rowHeight
@@ -470,10 +481,12 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
       const key = pointed.pinned ? 'pinned' : 'unpinned'
       const count = this.visible.get(pointed.pinned)?.length ?? 0
       const maximum = Math.max(0, count * pointed.cellWidth - this.list.clientWidth)
-      if (!maximum) return
+      // A held strip can be scrolled further than its tabs need: it still scrolls back to those out of view on the left.
+      const furthest = Math.max(maximum, this.offsets[key])
+      if (!furthest) return
       event.preventDefault()
       this.revealDue = false
-      this.offsets[key] = Math.max(0, Math.min(maximum, this.offsets[key] + delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.list.clientWidth : 1)))
+      this.offsets[key] = Math.max(0, Math.min(furthest, this.offsets[key] + delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.list.clientWidth : 1)))
       this.refresh()
       return
     }
@@ -506,6 +519,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     clearTimeout(this.feedbackTimer)
     this.disposables.forEach(value => value.dispose())
     this.group.element.removeEventListener('wheel', this.wheel, true)
+    this.list.removeEventListener('pointerdown', this.pressed, true)
     this.list.removeEventListener('pointerdown', this.freeze, true)
     this.list.removeEventListener('pointerenter', this.pointerEntered)
     this.list.removeEventListener('pointerleave', this.pointerLeft)
