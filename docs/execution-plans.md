@@ -327,7 +327,7 @@ estimates, whether or not you opened their viewer. Transient live samples are no
   saves `.sqlplan` or `.xml` directly, including XML too large for an editor. Saved files contain only the original
   XML.
 - **Pin snapshot** protects an entry from eviction. **Remove snapshot** removes it, pinned or not. **Clear unpinned**
-  keeps pins; **Clear all snapshots** removes them too. Both cancel pending copies. Opened documents and saved files are
+  keeps pins; **Clear all snapshots** asks for confirmation when pinned plans would be removed, then removes them too. Both cancel pending copies. Opened documents and saved files are
   unaffected, and editing a document does not change its snapshot.
 - History belongs to the workbench window, across all its query tabs (popouts use their owner's). It survives
   re-execution, closing results or tabs, disconnecting, backend loss and closing Plan History. Closing or reloading

@@ -370,8 +370,9 @@ describe('BigQuery job records (WorkbenchSession/jobs.json)', () => {
     seed.record(keyA, job('varia_old', 'running'))
     await seed.flush()
 
+    // An earlier test's store may still be finishing its last write: the counts start once none is under way.
+    await vi.waitFor(() => expect(jsonWrites.active).toBe(0), { timeout: 10_000 })
     jsonWrites.count = 0
-    jsonWrites.active = 0
     const second = new JobRecordStore(directory)
     second.record(keyB, job('varia_new', 'running'))
     await second.flush()

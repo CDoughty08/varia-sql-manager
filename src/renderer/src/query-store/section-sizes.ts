@@ -46,6 +46,8 @@ export function useSectionSizes() {
     }
     return {
       size,
+      /** The size the user gave it, also during a drag. */
+      own: drag[id] ?? chosen[id],
       sash: { value: size, bounds: own, containerSize: height || undefined, onDragPreview: (next: number | undefined) => setDrag({ [id]: next }), onCommit: keep, onReset: () => keep(undefined) }
     }
   }

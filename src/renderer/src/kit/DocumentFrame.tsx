@@ -39,6 +39,8 @@ export interface Verb {
   readonly short?: string
   /** The longest words the button may show: it keeps room for them, so a label that changes (Save's count) moves nothing beside it. */
   readonly reserve?: string
+  /** `label` names what the next press does (Resume while paused), so the button is not a pressed toggle as well: "Resume, pressed" reads as resumed. */
+  readonly labelSaysState?: boolean
   /** Why the verb cannot run now (what a Create still needs): added to its tooltip while it is unavailable. */
   readonly reason?: string
   /** For the header of a part of a document (Operations' preview), which the command does not see until the part has focus:
@@ -49,7 +51,7 @@ export interface Verb {
 }
 /**
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
- * condition (Split View), whose button then says whether it is on (`aria-pressed`).
+ * condition (Split View), whose button then says whether it is on (`aria-pressed`), unless its label says so.
  */
 export interface HeaderVerb { readonly key: string; readonly command?: CommandId; readonly label: string; readonly title: string; readonly icon?: IconId; readonly emphasis?: Verb['emphasis']; readonly short?: string; readonly reserve?: string; readonly disabled: boolean; readonly pressed?: boolean; readonly run: () => void }
 export interface FrameSection extends SectionInfo {
@@ -273,6 +275,8 @@ export function FrameSectionView({ id, section, collapsed, onToggle }: { readonl
 export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
   readonly verbs?: readonly HeaderVerb[]
   readonly facts?: readonly Fact[]
+  /** At the far end of the fact line, which stays one line and as high as it was: why what is shown has stopped, and what to do. */
+  readonly factsEnd?: ReactNode
   /** What the document says about its last action, between the header and the content: an InlineError, a notice. */
   readonly banner?: ReactNode
   /** Sections with a list beside them; without them the frame shows `children` under the header. */
@@ -303,13 +307,13 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
  * service, and every change goes back through `onFrame`.
  */
 export function DocumentFrameView(props: DocumentFrameViewProps) {
-  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, outcome, hint, frame, onFrame, script, attributes, onKeyDown } = props
+  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], factsEnd, banner, sections, brief, body, children, outcome, hint, frame, onFrame, script, attributes, onKeyDown } = props
   const change = onFrame ?? (() => {})
   // A run begun from a field (Enter in New Database, Ctrl+S) turns the fields off: Stop has the focus until the field can take it back.
   const root = useRef<HTMLDivElement>(null), heldFocus = useHeldFocus(root, () => undefined, () => runStop(root.current))
   return <div ref={root} className="document-frame" role="region" aria-labelledby={`${id}-title`} data-document-frame={id} {...attributes} onKeyDown={onKeyDown} {...heldFocus}>
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={tools} verbs={verbs} />
-    {facts.length > 0 && <FactLine facts={facts} />}
+    {factsEnd ? <div className="document-facts-row"><FactLine facts={facts} />{factsEnd}</div> : facts.length > 0 && <FactLine facts={facts} />}
     {banner && <div className="document-banner">{banner}</div>}
     {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} brief={brief} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
     {outcome && <div className="document-outcome">{outcome}</div>}
@@ -471,7 +475,7 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
     const disabled = verb.disabled ?? !enabled[index]
     return {
       key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), disabled ? verb.reason : undefined), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.short === undefined ? {} : { short: verb.short }), ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
-      disabled, ...(verb.pressed !== undefined ? { pressed: verb.pressed } : descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
+      disabled, ...(verb.labelSaysState ? {} : verb.pressed !== undefined ? { pressed: verb.pressed } : descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
     }
   })
 }

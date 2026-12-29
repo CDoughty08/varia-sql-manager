@@ -13,9 +13,10 @@ interface ScrollStripProps {
   readonly role?: 'toolbar' | 'group'
   /**
    * Where the scroll arrows go: around the controls, or both at the end of the strip, so one whose content grows once it is
-   * shown never moves its controls, nor its arrows when something joins `end`.
+   * shown never moves its controls, nor its arrows when something joins `end`. `between` puts both before `end`, so neither
+   * the controls nor `end` move as the arrows come and go.
    */
-  readonly arrows?: 'around' | 'after'
+  readonly arrows?: 'around' | 'after' | 'between'
   /** Finds the row's chosen items (a selected tab, a pressed chip). One of them stays in view as the row narrows or the choice
    *  changes, and a plain wheel moves such a row. */
   readonly chosen?: string
@@ -97,8 +98,8 @@ export default function ScrollStrip({ label, className, children, end, role = 't
       <div ref={content} className="scroll-strip-content">{children}</div>
     </div>
     {arrows === 'after' && pinnedControls}
-    {clip.overflow && arrows === 'after' && arrow(-1)}
+    {clip.overflow && arrows !== 'around' && arrow(-1)}
     {clip.overflow && arrow(1)}
-    {arrows === 'around' && pinnedControls}
+    {arrows !== 'after' && pinnedControls}
   </div>
 }

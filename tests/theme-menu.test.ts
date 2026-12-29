@@ -16,7 +16,7 @@ function model(preference: Partial<ThemePreference> = {}, themes: ThemeSummary[]
   return { theme: { preference: { version: 1, mode: 'dark', darkTheme: 'varia-dark', lightTheme: 'varia-light', ...preference }, themes } }
 }
 function actions() {
-  return { command: vi.fn<ApplicationMenuActions['command']>(), isChecked: vi.fn<ApplicationMenuActions['isChecked']>(() => false), pageHasKeyFocus: () => true, sendActionToFirstResponder: vi.fn(), setTheme: vi.fn<ApplicationMenuActions['setTheme']>(), createTheme: vi.fn(), openThemesFolder: vi.fn(), reloadThemes: vi.fn(), openRecent: vi.fn(), clearRecent: vi.fn() } satisfies ApplicationMenuActions
+  return { command: vi.fn<ApplicationMenuActions['command']>(), zoom: vi.fn<ApplicationMenuActions['zoom']>(), isChecked: vi.fn<ApplicationMenuActions['isChecked']>(() => false), pageHasKeyFocus: () => true, sendActionToFirstResponder: vi.fn(), setTheme: vi.fn<ApplicationMenuActions['setTheme']>(), createTheme: vi.fn(), openThemesFolder: vi.fn(), reloadThemes: vi.fn(), openRecent: vi.fn(), clearRecent: vi.fn() } satisfies ApplicationMenuActions
 }
 function find(items: MenuItemConstructorOptions[], id: string): MenuItemConstructorOptions {
   for (const item of items) {
@@ -36,13 +36,20 @@ describe('application menu', () => {
     const handlers = actions(), template = applicationMenuTemplate(model(), handlers, 'linux')
     expect(template.map(item => item.id)).toEqual(['menu.file', 'menu.edit', 'menu.view', 'menu.query', 'menu.tools', 'menu.window', 'menu.help'])
     expect(submenu(template, 'menu.file').map(item => item.id ?? item.role ?? item.type)).toEqual(['connection.connect', 'connection.disconnect', 'connection.reconnect', 'connection.reconnectAll', 'separator', 'file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', 'separator', 'ssisStudio.openSolution', 'ssisStudio.newProject', 'ssisStudio.openStandalone', 'ssisStudio.closeSolution', 'separator', 'file.close', 'file.reopenClosed', 'separator', 'file.recent', 'separator', 'window.close'])
-    expect(submenu(template, 'menu.view').map(item => item.id ?? item.role ?? item.type)).toEqual(['workbench.showCommands', 'workbench.quickOpen', 'workbench.search', 'explorer.searchObjects', 'view.queryHistory', 'separator', 'workspace.switchSql', 'workspace.switchSsis', 'separator', 'layout.save', 'layout.load', 'layout.reset', 'separator', 'activity.open', 'ssis.allOperations', 'deadlocks.recent', 'agent.jobActivity', 'agent.fleetJobActivity', 'separator', 'view.theme', 'separator',
-      'view.zoomIn', 'zoomIn', 'view.zoomOut', 'view.resetZoom', 'view.toggleFullScreen', 'separator', 'developer.reloadWindow', 'developer.toggleDevTools'])
+    expect(submenu(template, 'menu.view').map(item => item.id ?? item.role ?? item.label ?? item.type)).toEqual(['workbench.showCommands', 'workbench.quickOpen', 'workbench.search', 'explorer.searchObjects', 'view.queryHistory', 'separator', 'workspace.switchSql', 'workspace.switchSsis', 'separator', 'layout.save', 'layout.load', 'layout.reset', 'separator', 'activity.open', 'ssis.allOperations', 'deadlocks.recent', 'agent.jobActivity', 'agent.fleetJobActivity', 'separator', 'view.theme', 'separator',
+      'view.zoomIn', 'Zoom In', 'view.zoomOut', 'view.resetZoom', 'view.toggleFullScreen', 'separator', 'developer.reloadWindow', 'developer.toggleDevTools'])
     expect(submenu(template, 'view.theme').map(item => item.id ?? item.type)).toEqual(['preferences.colorTheme', 'separator', 'theme.mode.dark', 'theme.mode.light', 'theme.mode.system', 'separator', 'theme.dark', 'theme.light', 'separator', 'theme.create', 'theme.openFolder', 'theme.reload'])
     click(find(template, 'file.saveAs'))
     click(find(template, 'window.results'))
     click(find(template, 'preferences.colorTheme'))
     expect(handlers.command.mock.calls).toEqual([['file.saveAs'], ['window.results'], ['preferences.colorTheme']])
+    // Zoom menu items and their hidden extra-accelerator copies route through actions.zoom so overlay height and popouts update (UI-186).
+    const viewItems = submenu(template, 'menu.view')
+    for (const item of viewItems.filter(entry => entry.label === 'Zoom In' || entry.id === 'view.zoomOut' || entry.id === 'view.resetZoom')) {
+      expect(item.role).toBeUndefined()
+      click(item)
+    }
+    expect(handlers.zoom.mock.calls).toEqual([['zoomIn'], ['zoomIn'], ['zoomOut'], ['resetZoom']])
     expect(find(template, 'edit.redo').accelerator).toBe('Ctrl+Y')
     expect(find(applicationMenuTemplate(model(), handlers, 'darwin'), 'edit.redo').accelerator).toBe('Cmd+Shift+Z')
   })
