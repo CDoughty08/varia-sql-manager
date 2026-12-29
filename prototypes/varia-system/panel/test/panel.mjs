@@ -1008,7 +1008,14 @@ await runCases({
     await press('End')
     await drawn(11)
     await hold()
-    await page.evaluate(() => { getSelection().collapse(getSelection().anchorNode, 5) })
+    await page.evaluate(() => {
+      // An older report may come just before. The editor drops what follows it within 5 ms, with or without the panel, so the
+      // clock is put forward once more.
+      document.dispatchEvent(new Event('selectionchange'))
+      const { now } = Date
+      Date.now = () => now() + 1000
+      getSelection().collapse(getSelection().anchorNode, 5)
+    })
     await until('the caret where it was put', () => page.evaluate(() => document.activeElement.editContext.selectionStart === 5))
     await letGo()
     await type('e')

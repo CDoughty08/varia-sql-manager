@@ -198,8 +198,8 @@ words are gone.
 And the caret could jump back while somebody typed in a code box. The editor takes the caret from the text that it keeps for
 screen readers, when the browser reports a change there. It draws that text only with the next frame. On a busy computer the
 report can come late, behind newer keys and before the frame, and then the caret went back to where it was drawn last. On
-GitHub's Mac this gave a wrong text in 19 of 40 new windows. The panel now draws the box before the editor hears such a report,
-and the test of these keys then passed 60 of 60 times there.
+GitHub's Mac this gave a wrong text in 19 of 40 new windows. The panel now draws a newer caret before the editor hears such a
+report, and the test of these keys then passed 60 of 60 times there.
 
 ### Names
 
