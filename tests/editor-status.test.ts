@@ -46,11 +46,12 @@ describe('the editor status service', () => {
       const set = listeners.get(name) ?? new Set(); set.add(listener); listeners.set(name, set)
       return { dispose: () => { set.delete(listener) } }
     }
-    const state = { line: 'SELECT\t1', lineNumber: 3, column: 8, tabSize: 4, eol: '\r\n', model: true,
+    const state = { line: 'SELECT\t1', lineNumber: 3, column: 8, tabSize: 4, eol: '\r\n', model: true, cursors: 1,
       selection: null as null | { startLineNumber: number; endLineNumber: number; endColumn: number; isEmpty(): boolean } }
     const instance = {
       getModel: () => state.model ? { uri: { toString: () => uri }, getLineContent: () => state.line, getOptions: () => ({ tabSize: state.tabSize }), getEOL: () => state.eol } : null,
       getPosition: () => ({ lineNumber: state.lineNumber, column: state.column }),
+      getSelections: () => Array(state.cursors).fill(state.selection),
       getSelection: () => state.selection, onDidChangeCursorSelection: on('selection'),
       onDidChangeCursorPosition: on('cursor'), onDidChangeModel: on('model'), onDidChangeModelContent: on('content'), onDidChangeModelOptions: on('options')
     }
@@ -90,6 +91,17 @@ describe('the editor status service', () => {
     binding.dispose()
     expect([...listeners.values()].every(set => set.size === 0)).toBe(true)
     service.dispose()
+  })
+  it('tracks added and removed cursors even when the primary caret stays put', () => {
+    const service = new EditorStatusService(callback => callback()), { instance, state, fire } = editor()
+    const binding = service.bindEditor(instance)
+    state.cursors = 4
+    fire('selection')
+    expect(service.getSnapshot()).toMatchObject({ cursors: 4, line: 3, column: 9 })
+    state.cursors = 1
+    fire('selection')
+    expect(service.getSnapshot()?.cursors).toBeUndefined()
+    binding.dispose(); service.dispose()
   })
   it('publishes the selected line range without text, excludes an untouched final line, and clears it with the selection', () => {
     const service = new EditorStatusService(callback => callback()), { instance, state, fire } = editor()

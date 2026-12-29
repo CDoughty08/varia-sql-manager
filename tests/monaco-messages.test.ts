@@ -654,6 +654,21 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(strip.getScrollTop()).toBe(5)
   })
 
+  it('keeps enough room for a manual scroll back to the last whole line after reopening', () => {
+    const { f, tabId, render, lines } = messageViews()
+    f.results.begin(tabId, 'read')
+    f.resultClient.emit('read', { type: 'messages', messages: [...lines, { text: 'Failure', kind: 'error' }] })
+    const strip = render('strip')
+    const top = strip.getScrollTop()
+    strip.emitScroll(1, 13, 0)
+    strip.emitScroll(51, 61, top)
+    render('hidden')
+    const reopened = render('strip')
+    // A real editor would clamp the restored offset if the extra padding were missing.
+    expect(reopened.getScrollTop()).toBe(top)
+    expect(top + reopened.getLayoutInfo().height).toBeLessThanOrEqual(reopened.getScrollHeight())
+  })
+
   it('keeps a paused reader and selection through hidden appends, then follows new output after scrolling back to the end', () => {
     const { f, tabId, render, lines } = messageViews()
     f.results.begin(tabId, 'live')

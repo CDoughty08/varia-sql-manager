@@ -12,7 +12,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   Monitor, Table Designer, Properties, XML/JSON values) leaves the tab strip anchored at the top with no vertical jump.
   Connected bars paint a `1 px` top hairline, soft leading wash and tinted connection-pill border from the connection's
   color (neutral when unset), and show the connection's friendly alias in the collapsed server box with full host
-  details in the dropdown options and tooltip.
+  details in the dropdown options and tooltip. The disabled database list keeps its choices while the server
+  disconnects. Once the server shows **Disconnected**, the list drops the other databases.
 - **Execute, Cancel and Plan menu.** While idle, the primary button reads **Execute**, with **All** beside it as plain text.
   With text selected it reads **Run Selection**, and a filled label gives the lines (`Line N` / `Lines N–M`); a click inside
   the selection clears it and places the caret. The label is also filled for a previewed statement and for **Both dialects**.
@@ -247,14 +248,15 @@ Last Query, or results while focus is in the results pane):
   (preserving tab order, `tabRows` and `activeGroup`, stripping the floating box root `size`, splicing branch children
   when split orientation matches the grid root, unwrapping single-branch roots and populating finite positive node
   sizes), and omit `floating` on save.
-- [Workspace layouts](#workspace-layouts) arrange Object Explorer and the entire Query editor panel. Editor
+- [Window layouts](#window-layouts) arrange Object Explorer and the entire Query editor panel. Editor
   groups and query windows are part of the session.
 - Custom documents are not kept by hot exit, so their places in the groups are not either.
 
-## Workspace layouts
+## Window layouts
 
-**Save Window Layout** (Window menu) opens the dialog in Layout name, and **Load Window Layout** in Saved layouts; Enter there saves
-or loads. Saving under a name already in use replaces that layout, and the dialog says so.
+In the View or Window menu, **Save Window Layout** opens the **Window layouts** dialog with focus in **Layout name**.
+**Load Window Layout** opens it in **Saved layouts**. Press Enter to save or load. Saving under a name already in use
+replaces that layout, and the dialog says so.
 
 **Reset Window Layout** returns Object Explorer to the left of Query editor. Loading a named layout restores
 those panels and any Explorer window. Both actions leave query groups, OS query windows and output preferences

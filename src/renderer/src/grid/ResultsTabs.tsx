@@ -570,7 +570,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
               {item.targetKey && <span className="rt-server-dot" data-target-color={(item.targetIndex ?? 0) % 6} aria-hidden="true" />}
               {item.group?.planSet && <Icon name="execution-plan" />}
               {item.comparison && <Icon name="git-compare" />}
-              <span className="rt-name">{item.short ?? item.name}</span>
+              <span className="rt-name tab-label" data-label={item.short ?? item.name}>{item.short ?? item.name}</span>
               {phase && <span className="rt-server-status" data-tone={phase.tone} aria-hidden="true"><Icon name={phase.icon} spin={phase.spin} /></span>}
               {item.statementCount && item.statementCount > 1 && <span className="rt-stmt-count" aria-hidden="true">{item.statementCount}</span>}
             </button>

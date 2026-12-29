@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Workspace layouts: the keyboard stays on the button that started an action, through it and after it.
+// Window layouts keep the keyboard on the button that started an action, through it and after it.
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,7 +17,7 @@ function harness(overrides: Partial<LayoutManagerDialogProps<object>>) {
   const root = createRoot(host)
   const draw = (extra: Partial<LayoutManagerDialogProps<object>> = {}) => act(() => {
     root.render(createElement(LayoutManagerDialog<object>, {
-      title: 'Workspace layouts', placeholder: '', saved: [{ id: 'one', name: 'One', layout: {} } as never], initialMode: 'load', onSave: async () => 'one', onLoad: async () => true,
+      title: 'Window layouts', placeholder: '', saved: [{ id: 'one', name: 'One', layout: {} } as never], initialMode: 'load', onSave: async () => 'one', onLoad: async () => true,
       onDelete: async () => {}, onImport: async () => true, onExport: async () => true, onReset: async () => true, onClose: vi.fn(), ...overrides, ...extra
     }))
   })
@@ -35,7 +35,7 @@ describe('the layout dialog', () => {
     await act(async () => { start.click() })
     expect(start.getAttribute('aria-disabled')).toBe('true')
     expect(start.disabled).toBe(false)
-    await act(async () => { start.click(); button('Reset default layout').click(); button('Done').click() })
+    await act(async () => { start.click(); button('Reset window layout').click(); button('Done').click() })
     expect(onExport).toHaveBeenCalledOnce()
     expect(onReset).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
@@ -83,7 +83,7 @@ describe('the layout dialog', () => {
     // Starting another action clears Undo from the footer.
     await act(async () => { button('Delete').click() })
     expect(button('Undo')).toBeDefined()
-    await act(async () => { button('Reset default layout').click() })
+    await act(async () => { button('Reset window layout').click() })
     expect(button('Undo')).toBeUndefined()
   })
   it('keeps Undo mounted and focused while an async restore runs or fails', async () => {

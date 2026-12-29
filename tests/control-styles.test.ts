@@ -17,6 +17,29 @@ const value = (selector: string, property: string) => base.filter(rule => rule.s
 const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
 
 describe('shared control styles', () => {
+  it('keeps the open or focused menu highlighted under the pointer and dims unavailable shortcuts in forced colours', () => {
+    for (const state of [['.active', '[aria-expanded="true"]'], ['[data-menubar-focused]'], [':focus-visible']]) {
+      const title = computed(['button', ...state, ':hover', ':not(:disabled)'], true, [['.title-bar-menus']])
+      expect([title.get('background-color'), title.get('color')], state.join('')).toEqual(['Highlight', 'HighlightText'])
+    }
+    expect(computed(['.menu-keybinding'], true, [['.menu-item', '[aria-disabled="true"]']]).get('color')).toBe('GrayText')
+  })
+  it('uses borders for thin separators at fractional scale and keeps the memory gap when editor facts are absent', () => {
+    for (const part of ['toolbar-divider', 'query-bar-sep', 'query-connection-divider', 'results-divider', 'results-search-sep',
+      'memory-status::before', 'title-bar-switcher-sep', 'ssis-bar-sep', 'ssis-hud-sep', 'ssis-toolbar-sep']) {
+      expect(value('.' + part, 'width'), part).toBe('0')
+      expect(value('.' + part, 'border-left'), part).toMatch(/^1px solid /)
+    }
+    expect(value('.editor-status:empty + .memory-status::before', 'visibility')).toBe('hidden')
+    expect(value('.title-bar-menus + .workspace-switcher', 'margin-left')).toBe('var(--varia-space-2)')
+  })
+  it('aligns the result panel headers with the tabs and pane footers with Object Explorer', () => {
+    expect(value('.profile-head', 'height')).toBe(value('.rt-results', 'height'))
+    expect(value('.explorer-footer', 'height')).toBe('calc(20px + 2 * var(--varia-space-1) + 1px)')
+    expect(value('.ssis-props-footer', 'height')).toBe('29px')
+    expect(value('.messages-strip-toggle', 'height')).toBe('28px')
+    expect(value('.messages-strip', 'border-top')).toMatch(/^1px solid /)
+  })
   it('keeps the label of an accent-filled button readable under the pointer', () => {
     // The shared button hover sets its own fill and text, so a rule that changes only the fill, or that loses to it, mixes the two.
     const generic = 'button:hover:not(:disabled)', filled = allRules.filter(({ selector, declarations }) => selector !== generic && declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value === 'var(--varia-button-hoverBackground)'))
@@ -171,10 +194,18 @@ describe('shared control styles', () => {
     const room = 'calc(2ch + 2 * var(--varia-space-1))'
     expect([value('.notification-bell-count', 'min-width'), value('.workspace-switch-count', 'min-width')]).toEqual([room, room])
     expect([value('.notification-bell-count', 'box-sizing'), value('.workspace-switch-count', 'display')]).toEqual(['border-box', 'inline-flex'])
+    const empty = '.notification-bell[aria-disabled="true"]'
+    expect(value(empty + ':hover', 'background')).toBe('transparent')
+    expect(value(empty + ':hover .codicon', 'background')).toBe('var(--varia-button-secondaryHoverBackground)')
+    expect([value(empty + ' .codicon', 'padding'), value(empty + ' .codicon', 'margin')]).toEqual(['var(--varia-space-1)', 'calc(-1 * var(--varia-space-1))'])
     // Hidden, not gone: `display: none` would give the room back.
     expect(rules.filter(({ selector }) => /\.workspace-switch-count\[data-empty\]|\.notification-bell-count:empty/.test(selector)).flatMap(({ declarations }) => declarations)).toEqual([{ property: 'visibility', value: 'hidden' }])
   })
 
+  it('frames queued notifications like the stack header', () => {
+    expect(value('.toast-more', 'border')).toBe('1px solid var(--varia-notifications-border)')
+    expect(value('.toast-more', 'border')).toBe(value('.toast-stack-header', 'border'))
+  })
   it('keeps an invalid field red at rest, under the pointer and inside its focus ring', () => {
     const red = 'var(--varia-errorForeground)', search = '.search-field:has(input.ui-field[aria-invalid="true"])', hover = '.search-field:hover:not(:focus-within, [data-disabled])'
     expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])

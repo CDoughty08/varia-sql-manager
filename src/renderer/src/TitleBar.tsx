@@ -61,7 +61,7 @@ export default function TitleBar({ title, switcher, center, actions }: { title: 
         </nav>}
         {platform === 'darwin' && <span className="title-bar-caption" title={title}>{title}</span>}
         {switcher && <>
-          <span className="title-bar-switcher-sep" aria-hidden="true" />
+          {platform === 'darwin' && <span className="title-bar-switcher-sep" aria-hidden="true" />}
           {switcher}
         </>}
       </div>

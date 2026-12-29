@@ -1170,6 +1170,8 @@ describe('named results as tabs', () => {
     expect(all('.rt-tab').map(element => element.dataset.named ?? null)).toEqual(['true', null, 'true', null])
     // The name is the tab's text alone: the tab's widest is a theme metric and the text ends in an ellipsis there.
     expect(all('.rt-tab .rt-name')[0].textContent).toBe(long)
+    expect(all('.rt-tab .rt-name')[0].classList.contains('tab-label')).toBe(true)
+    expect(all('.rt-tab .rt-name')[0].getAttribute('data-label')).toBe(long)
     expect(all('.rt-tab .rt-name')[0].children).toHaveLength(0)
     // A named result's tab and close button are named with its number too, for a screen reader; others as before.
     expect(resultTabs().map(button => button.getAttribute('aria-label'))).toEqual([`${long}, Result 1`, null, 'Totals, Result 3', `Differences: ${long} → Result 2`])

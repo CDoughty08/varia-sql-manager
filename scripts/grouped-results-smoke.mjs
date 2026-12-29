@@ -492,7 +492,8 @@ try {
   await expect(builder.getByRole('combobox', { name: 'Column group', exact: true })).toBeInViewport({ ratio: 1 })
   // The named results again, with a Pivot: Build Pivot stays whole in the short pane too.
   await builder.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: '(None)' })
-  await run(longNamed)
+  // Extra lines keep a vertical editor scrollbar beside the divider when we move output to the right.
+  await run(longNamed + '\n'.repeat(80))
   await builder.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ index: 1 })
   await build()
   await expect(viewTabs(page).getByRole('tab')).toHaveCount(2)
@@ -536,6 +537,14 @@ try {
   await popoutWidth(900)
   await outputPosition(popout).click()
   await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
+  // The toolbar reaches the divider, but both pixels to either side still take a drag.
+  const splitBox = await outputSash(popout).boundingBox()
+  await popout.mouse.move(splitBox.x - 5, splitBox.y + splitBox.height / 2)
+  await expect.poll(() => outputSash(popout).evaluate(sash => {
+    const box = sash.getBoundingClientRect(), y = box.top + box.height / 2
+    return box.width === 1 && box.right === sash.nextElementSibling.getBoundingClientRect().left &&
+      [-1.5, 2.5].every(dx => document.elementFromPoint(box.left + dx, y) === sash)
+  })).toBe(true)
   // A non-round split can produce a 399.98px CSS box that offsetWidth reports as 400.
   // Use exactly 1,000px for the two surfaces and measure CSS widths at the actual container breakpoints.
   const available = () => outputSash(popout).evaluate(sash => sash.parentElement.clientWidth - sash.offsetWidth)

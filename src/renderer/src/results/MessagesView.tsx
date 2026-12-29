@@ -981,7 +981,11 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     if (restore) {
       if (restore.selection) instance.setSelection(restore.selection)
       if (firstError && restore.automaticStrip) revealStrip(instance, errorLine)
-      else instance.setScrollTop(restore.top)
+      else {
+        // A reader can scroll back into the space reserved by the earlier reveal.
+        if (firstError && (errorLine !== undefined || tab.status === 'cancelled')) stripEnd(instance)
+        instance.setScrollTop(restore.top)
+      }
       atBottom.current = restore.following
       shownError.current = restore.shownError
     } else if (needsNewModel) {
