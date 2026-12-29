@@ -3,6 +3,8 @@ import type { SsisDataFlowColumnDetailDto, SsisDataFlowComponentDto } from '../s
 import {
   applyDerivedColumnConfig,
   applyForLoopConfig,
+  applyScriptComponentConfig,
+  extractScriptComponentConfig,
   parseDerivedColumnConfig,
   parseExecuteSqlConfig,
   parseForEachLoopConfig,
@@ -109,6 +111,21 @@ describe('what an editor changed, over an item that changed meanwhile', () => {
     expect(merged.inputDetails![0]!.inputColumns).toEqual([read])
     expect(columns.map(item => [item.name, item.length, item.properties!.find(property => property.name === 'Expression')!.value])).toEqual([['A', 10, '2'], ['B', 50, '1'], ['C', 10, '1']])
     expect(columns.map(item => item.refId)).toEqual(['A', 'B', 'C'].map(name => `Package\\DFT\\Totals.Outputs[O].Columns[${name}]`))
+  })
+
+  it.each([
+    ['no project name', []],
+    ['an empty project name', [{ name: 'VSTAProjectName', value: '' }]]
+  ])('keeps the project name a link wrote into a script component with %s while its variables were edited', (_, project) => {
+    const base: SsisDataFlowComponentDto = { ...derived, name: 'Script', kind: 'ScriptComponent', properties: [{ name: 'UserComponentTypeName', value: 'Microsoft.ScriptComponentHost' }, ...project, { name: 'ScriptLanguage', value: 'CSharp' }] }
+    const config = extractScriptComponentConfig(base), opened = applyScriptComponentConfig(base, config)
+    const updated = applyScriptComponentConfig(base, { ...config, readOnlyVariables: ['User::A'] })
+    const live = { ...base, properties: [...base.properties!.filter(property => property.name !== 'VSTAProjectName'), { name: 'VSTAProjectName', value: 'SC_linked' }, { name: 'ReadWriteVariables', value: 'User::B' }] }
+    const properties = mergeComponentEdit(live, { base, opened, updated }).properties!
+    expect(Object.fromEntries(properties.map(property => [property.name, property.value]))).toEqual({
+      UserComponentTypeName: 'Microsoft.ScriptComponentHost', ScriptLanguage: 'CSharp', VSTAProjectName: 'SC_linked', ReadOnlyVariables: 'User::A', ReadWriteVariables: 'User::B'
+    })
+    expect(properties).toHaveLength(5)
   })
 
   it('takes a column\'s type and its sizes from one side', () => {

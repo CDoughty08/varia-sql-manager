@@ -78,9 +78,15 @@ function keyed(list: unknown): Map<string, unknown> | undefined {
   return items
 }
 
+/** Whether the form opened with the base's items. It may add properties the item lacks, and those are the same ones everywhere by their name. */
+function sameItems(base: ReadonlyMap<string, unknown>, opened: ReadonlyMap<string, unknown>): boolean {
+  return [...base.keys()].every(key => opened.has(key))
+    && [...opened].every(([key, item]) => base.has(key) || (isRecord(item) && !item.id && !item.refId && !item.lineageId))
+}
+
 function mergeLists(base: unknown, opened: unknown, updated: readonly unknown[], live: readonly unknown[]): readonly unknown[] {
   const b = keyed(base), o = keyed(opened), u = keyed(updated), l = keyed(live)
-  if (!b || !o || !u || !l || !same([...b.keys()].sort(), [...o.keys()].sort())) return updated
+  if (!b || !o || !u || !l || !sameItems(b, o)) return updated
   const reordered = !same([...o.keys()], [...u.keys()])
   const result: unknown[] = []
   for (const key of new Set(reordered ? [...u.keys(), ...l.keys()] : [...l.keys(), ...u.keys()])) {
