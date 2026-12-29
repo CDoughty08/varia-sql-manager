@@ -15,6 +15,7 @@ import { compare, computed, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { documentUri } from '../src/renderer/src/services/documents'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
+import type { BackendStatus } from '../src/shared/contracts'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
@@ -410,13 +411,13 @@ describe('query bar', () => {
     documents.create('a.sql', '', 'master', 'a')
     api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 } })
     const lost = render(createElement(QueryBar))
-    const title = (backendReady: boolean) => `title="${lostHint(backendReady).replaceAll("'", '&#x27;')}"`
-    expect(lost).toContain(title(false))
+    const title = (backend: BackendStatus) => `title="${lostHint(backend).replaceAll("'", '&#x27;')}"`
+    expect(lost).toContain(title('restarting'))
     expect(lost).toContain('data-lost="true"')
     expect(lost).toContain('<option value="a" disabled="" selected="">a.example Disconnected</option>')
     // Reconnect waits for the backend, so only a ready one makes it the thing to do.
     api.push(readyBackend(2))
-    expect(render(createElement(QueryBar))).toContain(title(true))
+    expect(render(createElement(QueryBar))).toContain(title('ready'))
     documents.create('b.sql', '', 'master')
     const disconnected = render(createElement(QueryBar))
     expect(disconnected).not.toContain('connection-swatch')

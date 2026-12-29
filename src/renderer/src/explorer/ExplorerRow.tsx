@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef, type CSSProperties, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefCallback, type SyntheticEvent } from 'react'
+import type { BackendStatus } from '../../../shared/contracts'
 import { explorerLimits, folderSpecs, kindSpecs, systemFolderIds, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { environmentTag } from '../../../shared/environments'
@@ -10,7 +11,7 @@ import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import Icon from '../Icon'
 import StatusPill from '../kit/StatusPill'
-import { useBackendReady, useConnectionAccent, useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
+import { useBackendStatus, useConnectionAccent, useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled } from '../core/useCommand'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { inputTarget } from '../menus/targets'
@@ -165,27 +166,27 @@ const connectionWords: Readonly<Record<ConnectionState, string>> = { online: 'Co
 /**
  * What the tooltip says after the name: kind and creation date, facts, item count, status, and any error.
  */
-function tooltipFacts(node: TreeNode, note?: string, backendReady = true): string[] {
+function tooltipFacts(node: TreeNode, note?: string, backend: BackendStatus = 'ready'): string[] {
   const kind = node.kind === 'folder' ? undefined : [kindSpecs[node.kind].title, node.created && `Created ${formatPeekValue({ format: 'date' }, node.created)}`].filter(Boolean).join(' · ')
   const error = node.error ?? node.connectionError, count = itemCount(node)
   const listed = listedChips(node)
-  const status = serverConnectionStatus(node, { backendReady })?.sentence ?? (listed.length ? listed.map(chip => chip.title).join('\n') : node.status && statusSentences[node.status])
+  const status = serverConnectionStatus(node, { backend })?.sentence ?? (listed.length ? listed.map(chip => chip.title).join('\n') : node.status && statusSentences[node.status])
   const role = node.kind === 'bqProject' && node.bigQueryProjectRole === 'starred' ? 'Starred project' : undefined
   return [kind, role, node.lost && node.sublabel && displayText(node.sublabel), node.detail && displayText(node.detail), count !== undefined && items(count), status, note,
     error && `Could not load: ${displayText(error.message)}`, node.note && displayText(node.note.sentence)].filter((line): line is string => !!line)
 }
 /** The row's tooltip: name, kind and creation date, facts, status, `note` (such as a live state), any error, and another
  *  service's note on the node. */
-export function rowTooltip(node: TreeNode, note?: string, backendReady = true): string {
+export function rowTooltip(node: TreeNode, note?: string, backend: BackendStatus = 'ready'): string {
   const name = [node.label, node.filtered && '(filtered)', serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel, !node.lost && node.note?.label].filter(Boolean).join(' ')
-  return clip([displayText(name), ...tooltipFacts(node, note, backendReady)].join('\n'))
+  return clip([displayText(name), ...tooltipFacts(node, note, backend)].join('\n'))
 }
 /**
  * The row's accessible description: the tooltip without the name, which the accessible name already says (a title
  * alone would be the description, so screen readers would read the name twice).
  */
-export function rowDescription(node: TreeNode, note?: string, backendReady = true): string | undefined {
-  return clip(tooltipFacts(node, note, backendReady).join('\n')) || undefined
+export function rowDescription(node: TreeNode, note?: string, backend: BackendStatus = 'ready'): string | undefined {
+  return clip(tooltipFacts(node, note, backend).join('\n')) || undefined
 }
 
 /**
@@ -393,7 +394,7 @@ export function PinnedServerRow({ node, edge, current, active, color, environmen
   multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId; onServerMouseDown?: (event: RowMouseEvent) => void
 }) {
   const { explorer, gestures, notifications } = useWorkbench()
-  const backendReady = useBackendReady()
+  const backend = useBackendStatus()
   const accent = useConnectionAccent(color)
   const menuTarget = useMenuTarget<HTMLButtonElement>(button => {
     const target = explorer.menuNode(node.id)
@@ -476,7 +477,7 @@ export function PinnedServerRow({ node, edge, current, active, color, environmen
     style={accentStyle(accent, top === undefined ? undefined : { top })} data-accent={accent ? '' : undefined} data-lines={lines} data-current-section={current || undefined}
     data-selected={selected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     role={menu ? 'menuitem' : undefined} tabIndex={menu ? -1 : undefined}
-    aria-label={name} title={clip([rowTooltip(node, undefined, backendReady), ...tooltipFacts].filter(Boolean).join('\n'))} onMouseDown={handleMouseDown} onClick={handleClick} onKeyDown={handleKeyDown}>
+    aria-label={name} title={clip([rowTooltip(node, undefined, backend), ...tooltipFacts].filter(Boolean).join('\n'))} onMouseDown={handleMouseDown} onClick={handleClick} onKeyDown={handleKeyDown}>
     <ServerBandContent node={node} twistie={<span className="oe-twistie"><Icon name={edge === 'top' ? 'chevron-up' : 'chevron-down'} /></span>}
       sublabel={sublabel} active={active} environment={environment} tag={tag} chips={status?.chips}
       multiSelected={multiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider} />
@@ -500,13 +501,13 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, lines, node, sele
 }) {
   const workbench = useOptionalWorkbench()
   const gestures = workbench?.gestures
-  const backendReady = useBackendReady()
+  const backend = useBackendStatus()
   const accent = useConnectionAccent(color)
   const style = accentStyle(accent, { transform: `translateY(${top}px)` })
   const lastToggleAt = useRef(-Infinity)
   const lockDescription = lockDescriptionOf(incompatible, lockedProvider)
-  const description = [rowDescription(node, note, backendReady), lockDescription].filter(Boolean).join(' ') || undefined
-  const fullTooltip = [rowTooltip(node, note, backendReady), serverWords, tag?.description, lockDescription].filter(Boolean).join('\n')
+  const description = [rowDescription(node, note, backend), lockDescription].filter(Boolean).join(' ') || undefined
+  const fullTooltip = [rowTooltip(node, note, backend), serverWords, tag?.description, lockDescription].filter(Boolean).join('\n')
   return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId}
     className={`explorer-row server${level > 1 ? ' oe-grouped-server' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed || incompatible ? ' dimmed' : ''}${multiSelected ? ' multi-selected' : ''}${incompatible ? ' engine-incompatible' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}

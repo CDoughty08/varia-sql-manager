@@ -11,6 +11,7 @@ import { connectLive, liveColumns, liveRow, liveRowsSql } from './fixtures/live-
 import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
+import { focusRingSides } from './fixtures/focus-ring.mjs'
 import {
   activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonControls, comparisonSidesCut, comparisonTools, comparisonToolsFold, comparisonToolsNeed, setComparisonToolsWidth, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
@@ -256,23 +257,6 @@ async function focusRingPixels() {
     for (let offset = 0; offset < bitmap.length; offset += 4) if (near(offset, [rgb[2], rgb[1], rgb[0]]) || near(offset, rgb)) count++
     return count
   }, { rect: { x: Math.round(box.x + 200), y: Math.round(box.y), width: 300, height: 2 }, rgb })
-}
-/** How many pixels of focusBorder's color the first 6 from the middle of each edge of grid 0 hold: its ring as drawn, less what covers it. */
-async function focusRingSides() {
-  const box = await grid().boundingBox(), rgb = (await tokenColor('focusBorder')).match(/\d+/g).slice(0, 3).map(Number)
-  const left = Math.round(box.x), top = Math.round(box.y), right = Math.round(box.x + box.width), bottom = Math.round(box.y + box.height)
-  const image = await page.screenshot({ scale: 'css', clip: { x: left, y: top, width: right - left, height: bottom - top } })
-  return page.evaluate(async ([image, rgb]) => {
-    const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(image), char => char.charCodeAt(0))])), { width, height } = bitmap
-    const context = new OffscreenCanvas(width, height).getContext('2d')
-    context.drawImage(bitmap, 0, 0)
-    const ring = (x, y, w, h) => {
-      const { data } = context.getImageData(x, y, w, h)
-      return Array.from({ length: 6 }, (_, at) => rgb.every((value, index) => Math.abs(data[at * 4 + index] - value) <= 8)).filter(Boolean).length
-    }
-    const x = width >> 1, y = height >> 1
-    return { left: ring(0, y, 6, 1), right: ring(width - 6, y, 6, 1), top: ring(x, 0, 1, 6), bottom: ring(x, height - 6, 1, 6) }
-  }, [image.toString('base64'), rgb])
 }
 
 try {
@@ -4179,7 +4163,7 @@ try {
     await grid().focus()
     await page.keyboard.press('ArrowDown')
     await expect(grid()).toBeFocused()
-    await expect.poll(focusRingSides).toEqual(wholeRing)
+    await expect.poll(() => focusRingSides(page, grid())).toEqual(wholeRing)
   }
   await ringShown()
   for (const split of ['Split Editor Right', 'Split Editor Down']) {

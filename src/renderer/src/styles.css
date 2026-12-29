@@ -309,15 +309,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    and drag fill all 4 px. What fills a pane from edge to edge draws its focus ring inside that pixel, so the ring closes on
    every side. */
 .varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash { --dv-sash-color: transparent; }
-.varia-dock .rg:focus-visible::after, .varia-dock :is(.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle, .ssis-properties-pane):focus-visible { outline-offset: -3px; }
+.varia-dock .rg:focus-visible::after, .varia-dock :is(.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle, .plan-operator-tree):focus-visible { outline-offset: -3px; }
 /* Dropping on a tab always inserts between tabs, so show the same 2 px edge line as the end of the strip
    instead of a half-tab fill. Beside a divider it starts where the tab's ring does. */
 .editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection { background-color: transparent; border: 0; }
 .editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection.dv-drop-target-left { margin-left: var(--tab-ring-left, 0px); border-left: 2px solid var(--varia-focusBorder); }
 .editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection.dv-drop-target-right { border-right: 2px solid var(--varia-focusBorder); }
-/* Dockview draws the dock tab focus ring in the tab divider color, which is invisible on the tab. */
-.varia-dock .dv-tab:focus-visible::after, .varia-dock .dv-tab:has(:focus-visible)::after { outline-color: var(--varia-focusBorder) !important; }
-/* The 4 px sashes between groups paint over a tab's outer 2 px, so a tab's menu outline is drawn inside them. */
+/* Dockview draws the dock tab focus ring in the tab divider color, which is invisible on the tab, and on the tab's outer pixel,
+   which a divider's line covers. */
+.varia-dock .dv-tab:focus-visible::after, .varia-dock .dv-tab:has(:focus-visible)::after { outline-color: var(--varia-focusBorder) !important; outline-offset: -2px; }
+/* So is a tab's menu outline: inside the line of a divider beside it. */
 .varia-dock .dv-tab[data-menu-target] { outline-offset: -3px; }
 .dock-workbench { --dv-paneview-header-height: 28px; --dv-tabs-and-actions-container-height: 28px; --dv-tab-font-size: var(--varia-size-xs); }
 .dock-pane { width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -1395,8 +1396,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-tab[data-dirty] .dirty-dot { right: 7px; }
 }
 /* A document tab's keyboard ring (and the mark of the tab a menu is for) is inset, so the strip cannot clip it, and drawn over
-   the tab, whose fill would cover a ring behind it. The 4 px dividers between groups and panels paint over the outer 2 px of the
-   tabs beside and under them, so TabShelves starts the ring after them there. */
+   the tab, whose fill would cover a ring behind it. A divider between groups or panels reaches 2 px into the tabs beside and
+   under it: its line takes the first at rest, and hover and drag fill both, so TabShelves starts the ring after them there. */
 .editor-groups .dv-tab:focus-visible, .editor-groups .dv-tab[data-menu-target] { outline: none; box-shadow: none; }
 .editor-groups .dv-tab:is(:focus-visible, [data-menu-target])::after { content: ''; position: absolute; inset: var(--tab-ring-top, 0px) 0 0 var(--tab-ring-left, 0px); z-index: 5; width: auto; height: auto; pointer-events: none; }
 .editor-groups .dv-tab[data-menu-target]::after { outline: 1px solid var(--varia-focusBorder) !important; outline-offset: -1px; }

@@ -246,8 +246,11 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
     ])
     expect(theme.some(({ property }) => property.startsWith('--dv-active-sash-transition'))).toBe(false)
     const ring = rules.find(rule => rule.selector.includes('.varia-dock .rg:focus-visible::after'))
-    expect(ring?.selector).toContain('.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle')
+    expect(ring?.selector).toContain('.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle, .plan-operator-tree)')
     expect(ring?.declarations).toEqual([{ property: 'outline-offset', value: '-3px' }])
+    // A panel's own tab has Dockview's 1 px ring, which would lie on that pixel; layout-smoke measures it.
+    const tab = rules.find(rule => rule.selector.startsWith('.varia-dock .dv-tab:focus-visible::after'))
+    expect(tab?.declarations).toContainEqual({ property: 'outline-offset', value: '-2px' })
   })
 
   it('UI-240: the backend chip starts at the same place whether compact or not, since its notice is anchored there', () => {
@@ -573,17 +576,24 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
       label: 'Disconnected · Backend stopped',
       sentence: 'The SQL backend stopped. Choose Reconnect to open a new session.'
     })
-    expect(serverConnectionStatus(lostNode, { backendReady: false })).toMatchObject({
+    expect(serverConnectionStatus(lostNode, { backend: 'failed' })).toMatchObject({
       label: 'Disconnected · Backend stopped',
       sentence: 'The SQL backend stopped. Restart the SQL backend, then reconnect.'
     })
-    expect(rowTooltip(lostNode, undefined, false)).toContain('Restart the SQL backend, then reconnect.')
-    expect(rowDescription(lostNode, undefined, false)).toContain('Restart the SQL backend, then reconnect.')
-    expect(lostHint(true)).toBe("This query's connection was lost because the SQL backend stopped. Reconnect to run queries.")
-    expect(lostHint(false)).toBe("This query's connection was lost because the SQL backend stopped. Restart the SQL backend, then reconnect.")
+    expect(rowTooltip(lostNode, undefined, 'failed')).toContain('Restart the SQL backend, then reconnect.')
+    expect(rowDescription(lostNode, undefined, 'failed')).toContain('Restart the SQL backend, then reconnect.')
+    // While Varia restarts it by itself there is nothing to restart, only to wait for.
+    for (const [backend, doing] of [['restarting', 'restarting'], ['starting', 'starting'], ['unresponsive', 'not responding']] as const) {
+      const advice = `is ${doing}. Reconnect once it is ready.`
+      expect(serverConnectionStatus(lostNode, { backend })?.sentence).toBe(`The SQL backend stopped. It ${advice}`)
+      expect(serverConnectionStatus({ lost: true }, { backend })?.sentence).toBe(`The SQL backend ${advice}`)
+      expect(lostHint(backend)).toBe(`This query's connection was lost because the SQL backend stopped. It ${advice}`)
+    }
+    expect(lostHint('ready')).toBe("This query's connection was lost because the SQL backend stopped. Reconnect to run queries.")
+    expect(lostHint('failed')).toBe("This query's connection was lost because the SQL backend stopped. Restart the SQL backend, then reconnect.")
   })
 
-  it('UI-250: the empty output pane says to restart the backend until it is ready, then to reconnect', async () => {
+  it('UI-250: the empty output pane says to wait for a restart, to restart a backend that gave up, then to reconnect', async () => {
     const f = workbenchFixture()
     cleanups.push(() => f.dispose())
     f.connections.add(connectionInfo('srv-1', 1), { server: 'srv-1', database: 'master', authentication: 'windows', trustServerCertificate: false })
@@ -593,9 +603,11 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
     await render()
     const text = () => host.querySelector('.output-empty')?.textContent
     await act(async () => { f.api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 } }) })
-    expect(text()).toContain(lostHint(false))
+    expect(text()).toContain(lostHint('restarting'))
+    await act(async () => { f.api.push({ status: 'failed', reason: 'crashLoop', message: 'The SQL backend stopped repeatedly and was not restarted again.', details: '' }) })
+    expect(text()).toContain(lostHint('failed'))
     await act(async () => { f.api.push(readyBackend(2)) })
-    expect(text()).toContain(lostHint(true))
+    expect(text()).toContain(lostHint('ready'))
   })
 
   it('UI-266: header search box and quick search hint match SSIS Studio workspace', async () => {

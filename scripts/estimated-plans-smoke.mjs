@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput, sizeOutput } from './fixtures/results-pane.mjs'
+import { focusRingSides } from './fixtures/focus-ring.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
 import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputPosition, outputSash, outputView, outputViews, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
@@ -146,6 +147,8 @@ try {
     await operatorTree.focus()
     await page.keyboard.press(`${mod}+c`)
     await expect.poll(clipboardText).toMatch(operatorRow)
+    // Its focus ring is clear of the divider beside Object Explorer.
+    await expect.poll(() => focusRingSides(page, operatorTree)).toMatchObject({ left: 2, right: 2 })
     // Edit › Copy reaches the focused outline as a copy event, and copies the operator as Ctrl+C does.
     await application.evaluate(({ clipboard }) => clipboard.writeText('before'))
     await operatorTree.dispatchEvent('copy')

@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { createPortal } from 'react-dom'
 import { OutputIndicator } from './results/QuerySplit'
 import { documentKind, documentProvider, type QueryTab } from './documents'
-import { useBackendReady, useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { useBackendStatus, useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import type { CommandArgs, CommandId } from './core/types'
 import { useCommandEnabled, useCommandsToggled, useKeybindingLabel } from './core/useCommand'
 import { browserTimers } from './core/timers'
@@ -431,7 +431,7 @@ const EMPTY_HYGIENE_STORE = {
 export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActivate?: () => void }) {
   const { commands, documents, queries, bigQueryParameters, bigQueryCostHygiene, settings } = useWorkbench()
   const { tab, model, running, startedAt, busy, commandArgs, canExecute } = useQueryCommands(tabId)
-  const backendReady = useBackendReady()
+  const backendStatus = useBackendStatus()
   const queryKey = tab?.id ?? ''
   const bqParamCount = useServiceSelector(bigQueryParameters ?? EMPTY_PARAM_STORE, snapshot => snapshot.get(queryKey)?.count ?? 0)
   const bqHygieneEnabled = useServiceSelector(settings, snapshot => snapshot.values['textEditor.googleSql.costHygieneHints'] !== false)
@@ -557,7 +557,7 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
           ? canceling ? cancelingTitle : unsent ? withKey(`${unsent} · Cancel`, keys.cancel) : withKey('Cancel Executing Query', keys.cancel)
           : isMulti && !model.live
             ? multiUnreadyHint
-            : model.connection?.lost ? lostHint(backendReady) : withKey(scope.selected ? `${scope.label} · ${scope.detail}` : scope.label, keys.execute)}
+            : model.connection?.lost ? lostHint(backendStatus) : withKey(scope.selected ? `${scope.label} · ${scope.detail}` : scope.label, keys.execute)}
         onPointerDown={keepFocus}
         onClick={() => { beforeButtonExecute(); if (!(running && canceling)) void commands.execute(running ? 'query.cancel' : 'query.execute', commandArgs, 'toolbar') }}>
         <span className="query-run-face">{shown

@@ -1,4 +1,5 @@
 import { createContext, useContext, useSyncExternalStore, type ReactNode } from 'react'
+import type { BackendStatus } from '../../../shared/contracts'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { SnapshotStore } from './store'
 import type { ExternalStore } from './types'
@@ -29,10 +30,10 @@ export function useServiceSelector<T, R>(store: ExternalStore<T>, select: (snaps
   const read = () => select(store.getSnapshot())
   return useSyncExternalStore(store.subscribe, read, read)
 }
-const readyBackend = new SnapshotStore<{ readonly state: { readonly status: string } }>({ state: { status: 'ready' } })
-/** Whether the SQL backend can take a connection. Outside a workbench it counts as ready. */
-export function useBackendReady(): boolean {
-  return useServiceSelector(useOptionalWorkbench()?.backend ?? readyBackend, snapshot => snapshot.state.status === 'ready')
+const readyBackend = new SnapshotStore<{ readonly state: { readonly status: BackendStatus } }>({ state: { status: 'ready' } })
+/** What the SQL backend is doing. Outside a workbench it counts as ready. */
+export function useBackendStatus(): BackendStatus {
+  return useServiceSelector(useOptionalWorkbench()?.backend ?? readyBackend, snapshot => snapshot.state.status)
 }
 /** A stored connection color as CSS for the active theme; the component re-renders when the theme changes. */
 export function useConnectionAccent(color: string | undefined): string | undefined {
