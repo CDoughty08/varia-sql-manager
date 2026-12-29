@@ -19,7 +19,7 @@ import type { Disposable } from '../../core/types'
 import type { CanvasCamera } from './canvas-overlays'
 import type { SsisDirtyDocument } from '../../services/files'
 import type { ControlFlowHistory } from './ControlFlowGraph'
-import type { DataFlowHistory } from './DataFlowGraph'
+import type { ComponentIdRekey, DataFlowHistory } from './DataFlowGraph'
 
 export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
 
@@ -40,9 +40,18 @@ export interface DataFlowTaskSession {
   propagationPrevCols: readonly SsisSchemaColumnSnapshotDto[]
   camera?: CanvasCamera
   unsavedNewTask: boolean
+  /** Read from the package and not on the canvas since. */
+  unseen?: boolean
   /** The package version this task was read from; a task new in the designer uses the package's own. */
   fileSha256?: string
 }
+
+/** Where a Data Flow stood and what was selected in it. */
+export type DataFlowPlace = Pick<DataFlowTaskSession, 'camera' | 'selectedComponents' | 'selectedPaths'>
+export const dataFlowPlace = ({ camera, selectedComponents, selectedPaths }: DataFlowPlace): DataFlowPlace => ({ ...(camera ? { camera } : {}), selectedComponents, selectedPaths })
+
+/** Components of a Data Flow that a save gave other ids. */
+export interface DataFlowIdsMoved { readonly taskId: string; readonly rekey: ComponentIdRekey }
 
 export interface PackageDesignerStoreHost {
   savePackageGraph(input: SsisSavePackageGraphInput): Promise<SsisSavePackageGraphResult>
@@ -50,6 +59,8 @@ export interface PackageDesignerStoreHost {
   saveDataFlow(input: SsisSaveDataFlowInput): Promise<SsisSaveDataFlowResult>
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
   markDocumentClean(id: string): void
+  /** For what names components outside the designer, whose tab need not be open. */
+  componentIdsMoved?(packageId: string, moved: DataFlowIdsMoved): void
   lintPackage?(packageId: string): Promise<unknown>
   analyzePortability?(packageId: string, targetId?: string): Promise<unknown>
   detachActiveDataViewers?(packageId: string): void
@@ -89,6 +100,8 @@ export interface PackageDesignerSession {
   dfLayoutSaving: boolean
   dfSaveError: string
   readonly dataFlows: Map<string, DataFlowTaskSession>
+  /** The places of the Data Flows a reload has dropped, each until its task has been read again. */
+  readonly dataFlowPlaces: Map<string, DataFlowPlace>
   pendingLayoutTimer: ReturnType<typeof setTimeout> | null
   pendingLayout: SsisLayoutSidecarDto | null
   dfPendingLayoutTimer: ReturnType<typeof setTimeout> | null
@@ -157,6 +170,7 @@ export function createPackageDesignerSession(
     dfLayoutSaving: false,
     dfSaveError: '',
     dataFlows: new Map(),
+    dataFlowPlaces: new Map(),
     pendingLayoutTimer: null,
     pendingLayout: null,
     dfPendingLayoutTimer: null,

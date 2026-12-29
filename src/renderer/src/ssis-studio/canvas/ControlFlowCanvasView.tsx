@@ -28,7 +28,8 @@ import {
   type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
-import { CANVAS_TOP_INSET, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, type CanvasCamera } from './canvas-overlays'
+import { itemBeside } from './canvas-selection'
+import { CANVAS_TOP_INSET, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, showsNone, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import { useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
@@ -51,6 +52,8 @@ export interface ControlFlowCanvasHandle {
   panToNode(nodeId: string): boolean
   /** Pans just enough to show the given nodes clear of what floats over the canvas, once they are in the scene. */
   revealNodes(nodeIds: readonly string[]): void
+  /** The node after (1) or before (-1) the selected ones. */
+  nodeBeside(step: 1 | -1): string | undefined
   /** The same for one task or constraint of the package, by id. One inside a collapsed container shows the container. */
   revealItem(id: string): void
   /** Brings the first task a starting run reaches into view, once. */
@@ -65,6 +68,8 @@ export interface ControlFlowCanvasViewProps {
   readonly executables: readonly SsisExecutableDto[]
   readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
   readonly layout: SsisCanvasLayoutDto
+  /** Goes up each time the diagram is read from the package file. It keeps its place, but is fitted when nothing of it would be in view. */
+  readonly fileReads?: number
   readonly selectedNodes: ReadonlySet<string>
   readonly selectedConstraints: ReadonlySet<string>
   readonly nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
@@ -96,7 +101,7 @@ export interface ControlFlowCanvasViewProps {
   readonly active?: boolean
   readonly emptyMessage?: string
   readonly renamingNodeId?: string | null
-  readonly onCommitRename?: (nodeId: string, nextName: string) => void
+  readonly onCommitRename?: (nodeId: string, nextName: string) => boolean | void
   readonly onCancelRename?: () => void
   readonly topHud?: ReactNode
 }
@@ -136,6 +141,7 @@ export default function ControlFlowCanvasView({
   executables,
   precedenceConstraints,
   layout,
+  fileReads,
   selectedNodes,
   selectedConstraints,
   nodeExecutionStatuses,
@@ -178,6 +184,8 @@ export default function ControlFlowCanvasView({
   const pendingPanNodeIdRef = useRef<string | null>(null)
   const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly constraintId?: string; readonly from: ControlFlowScene } | null>(null)
   const pendingZoomToFitRef = useRef(false)
+  /** The read that each scope was last looked at for. */
+  const checkedReadsRef = useRef(new Map<string, number>())
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingViewportRef = useRef<{
     readonly camera: CanvasCamera
@@ -225,6 +233,7 @@ export default function ControlFlowCanvasView({
     scopeKey,
     layout,
     executables,
+    fileReads,
     scene,
     palette,
     selectedNodes,
@@ -252,6 +261,7 @@ export default function ControlFlowCanvasView({
     scopeKey,
     layout,
     executables,
+    fileReads,
     scene,
     palette,
     selectedNodes,
@@ -474,6 +484,13 @@ export default function ControlFlowCanvasView({
     if (next) eng.setCamera(next, true)
   }, [])
 
+  const fitIfLost = useCallback(() => {
+    const eng = engineRef.current, { scene, scopeKey, fileReads } = latestRef.current
+    if (!eng?.isReady() || !fileReads || checkedReadsRef.current.get(scopeKey) === fileReads) return
+    checkedReadsRef.current.set(scopeKey, fileReads)
+    if (showsNone(scene.nodes, eng.getCamera(), eng.getViewportSize())) eng.zoomToFit(false)
+  }, [])
+
   // M-02: Mount PixiJS SsisCanvasEngine ONCE per canvas view (never destroy/recreate WebGL on scopeKey or sub-tab switch!).
   useEffect(() => {
     const element = hostRef.current
@@ -532,6 +549,7 @@ export default function ControlFlowCanvasView({
             pendingZoomToFitRef.current = false
             eng.zoomToFit(false)
           }
+          fitIfLost()
           const pendingNodeId = pendingPanNodeIdRef.current
           if (pendingNodeId) {
             const node = latestRef.current.scene.nodeById.get(pendingNodeId)
@@ -612,6 +630,7 @@ export default function ControlFlowCanvasView({
         pendingZoomToFitRef.current = false
         eng.zoomToFit(false)
       }
+      fitIfLost()
       const pendingNodeId = pendingPanNodeIdRef.current
       if (pendingNodeId) {
         const node = scene.nodeById.get(pendingNodeId)
@@ -628,7 +647,7 @@ export default function ControlFlowCanvasView({
       }
       applyPendingReveal(scene)
     }
-  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers, renamingNodeId, applyPendingReveal])
+  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers, renamingNodeId, fileReads, fitIfLost, applyPendingReveal])
 
   useEffect(() => {
     engineRef.current?.colors(palette)
@@ -684,6 +703,11 @@ export default function ControlFlowCanvasView({
         }, true)
         return true
       },
+      nodeBeside: step => {
+        const { scene, executables, selectedNodes } = latestRef.current
+        // A selected task may be in a collapsed container, which then stands for it.
+        return itemBeside(scene.nodes, new Set([...selectedNodes].flatMap(id => shownNodesFor(scene, executables, id))), step)
+      },
       revealNodes: nodeIds => revealNodes(nodeIds),
       revealItem: id => revealNodes(shownNodesFor(latestRef.current.scene, latestRef.current.executables, id), id),
       revealNextRunningTask: () => engineRef.current?.revealNextRunningTask(),
@@ -693,7 +717,13 @@ export default function ControlFlowCanvasView({
   }, [canvasHandleRef, applyPendingReveal])
 
   const handleResetZoom = useCallback(() => { engineRef.current?.resetZoom() }, [])
+  /** Where a drag from outside the canvas is, and the container that takes what is dropped there. */
+  const dropAt = (event: { readonly clientX: number; readonly clientY: number }) => {
+    const world = engineRef.current?.clientToWorld(event.clientX, event.clientY) ?? { x: 120, y: 100 }
+    return { world, container: findContainerAtPoint(scene, world.x, world.y) }
+  }
   const handleMinimapNavigate = useCallback((nextCam: Camera) => { engineRef.current?.setCamera(nextCam, true) }, [])
+  const selectedName = selectedNodes.size === 1 ? scene.nodeById.get([...selectedNodes][0]!)?.executable.objectName : undefined
 
   return <div
     className={`ssis-canvas-shell${dropActive ? ' is-drop-active' : ''}`}
@@ -723,23 +753,24 @@ export default function ControlFlowCanvasView({
         event.preventDefault()
         event.dataTransfer.dropEffect = 'copy'
         if (!dropActive) setDropActive(true)
+        engineRef.current?.setDropContainer(dropAt(event).container?.id ?? null)
       }
     }}
     onDragLeave={event => {
-      if (dropActive && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
         setDropActive(false)
+        engineRef.current?.setDropContainer(null)
       }
     }}
     onDrop={event => {
       setDropActive(false)
+      engineRef.current?.setDropContainer(null)
       const bpRaw = event.dataTransfer.getData(SSIS_TOOLBOX_BLUEPRINT_MIME)
       if (bpRaw && onDropBlueprint) {
         const parsed = parseBlueprintDragPayload(bpRaw)
         if (parsed) {
           event.preventDefault()
-          const eng = engineRef.current
-          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
-          const container = findContainerAtPoint(scene, world.x, world.y)
+          const { world, container } = dropAt(event)
           onDropBlueprint(parsed, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
           return
         }
@@ -749,9 +780,7 @@ export default function ControlFlowCanvasView({
         const parsed = parseSharedScriptDragPayload(scriptRaw)
         if (parsed) {
           event.preventDefault()
-          const eng = engineRef.current
-          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
-          const container = findContainerAtPoint(scene, world.x, world.y)
+          const { world, container } = dropAt(event)
           const effectivePayload: SsisSharedScriptDragPayload = gestures.matches('ssisLibrary.insertCopy', event)
             ? { ...parsed, mode: 'copy' }
             : parsed
@@ -764,9 +793,7 @@ export default function ControlFlowCanvasView({
         const parsed = parseExtensionTaskDragPayload(extRaw)
         if (parsed) {
           event.preventDefault()
-          const eng = engineRef.current
-          const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
-          const container = findContainerAtPoint(scene, world.x, world.y)
+          const { world, container } = dropAt(event)
           onDropExtensionTask(parsed, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
           return
         }
@@ -775,9 +802,7 @@ export default function ControlFlowCanvasView({
       if (!executableKindSet.has(raw)) return
       event.preventDefault()
       const kind = raw as SsisExecutableKind
-      const eng = engineRef.current
-      const world = eng ? eng.clientToWorld(event.clientX, event.clientY) : { x: 120, y: 100 }
-      const container = findContainerAtPoint(scene, world.x, world.y)
+      const { world, container } = dropAt(event)
       onDropToolboxItem(kind, { x: world.x - 114, y: world.y - 32 }, container?.id ?? null)
     }}
   >
@@ -791,6 +816,8 @@ export default function ControlFlowCanvasView({
         lastPointerRef.current = { x: event.clientX, y: event.clientY }
       }}
     />
+    {/* Read out, since the focus stays on the canvas. Always there, because a region that comes with its text is not announced. */}
+    <span className="visually-hidden" role="status" data-ssis-selected-name="">{selectedName}</span>
 
     {active && !failed && topHud && <div className="ssis-canvas-hud-top">
       {topHud}

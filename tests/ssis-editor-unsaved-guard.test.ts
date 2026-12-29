@@ -267,7 +267,7 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
       },
       {
         label: 'ForLoopEditor',
-        target: onApply => ({ kind: 'executable', executable: makeExec({ id: 'loop-1', kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true, objectName: 'Loop A' }), onApply }),
+        target: onApply => ({ kind: 'executable', executable: makeExec({ id: 'loop-1', kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true, objectName: 'Loop A', attributes: { EvalExpression: '@[User::Rows] > 0' } }), onApply }),
         edit: root => setInputValue(root.querySelector<HTMLInputElement>('input[aria-label="For Loop Container Name"]')!, 'Loop B'),
         verifyApplied: arg => expect((arg as SsisExecutableDto).objectName).toBe('Loop B')
       },
@@ -1470,8 +1470,78 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
     expect(confirmClose).toHaveBeenCalledTimes(2)
   })
 
+  describe('whose changes the package cannot take', () => {
+    const nameProblem = (name: string) => name === 'Taken' ? 'An item named "Taken" already exists in this scope.' : null
+    const field = (root: HTMLElement, label: string) => root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    const tab = (root: HTMLElement, name: string) => act(() => { [...root.querySelectorAll<HTMLElement>('[role="tab"]')].find(item => item.textContent?.includes(name))!.click() })
+    it.each([
+      ['a name that is taken, on another tab', makeExec(), 'Execute SQL Task Name', 'already exists in this scope.', (root: HTMLElement) => {
+        act(() => { setInputValue(field(root, 'Execute SQL Task Name'), 'Taken') })
+        tab(root, 'Parameter Mapping')
+      }],
+      ['a name that is taken in the property grid', makeExec({ kind: 'SendMail', creationName: 'Microsoft.SendMailTask', objectName: 'Taken' }), 'Name', 'already exists in this scope.', (root: HTMLElement) => {
+        const text = field(root, 'Description')
+        act(() => { text.focus() })
+        act(() => { setInputValue(text, 'Changed') })
+        act(() => { text.blur() })
+      }],
+      ['a loop without a condition', makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true }), 'EvalExpression', 'Enter the condition that keeps the loop running.', (root: HTMLElement) => {
+        act(() => { setInputValue(field(root, 'For Loop Container Name'), 'Loop') })
+      }],
+      ['a parameter without a variable, on another tab', makeExec(), 'Parameter variable name', 'Choose a variable, or remove this row.', (root: HTMLElement) => {
+        tab(root, 'Parameter Mapping')
+        act(() => { [...root.querySelectorAll('button')].find(button => button.textContent?.includes('Add Parameter'))!.click() })
+        tab(root, 'General')
+      }]
+    ] as const)('stays open for a save, a close and Save All with %s, and leads to it', async (_case, executable, label, message, change) => {
+      const { studio, docs, confirmClose } = createStudioHarness({ workspaces: makeSolution(), confirmClose: async () => ({ ok: true, value: 'save' }) })
+      docs.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+      const onApply = vi.fn(), onClose = vi.fn(), id = ssisPackageDocId('pkg-1')
+      const { container, fake } = await mountModal(studio, { target: { kind: 'executable', executable, nameProblem, onApply }, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose }, { dialogWindows: true })
+      change(container)
+      for (const attempt of [() => docs.save(id), () => docs.close(id), () => studio.saveAllDirty()]) {
+        fake!.child.focus.mockClear()
+        container.querySelector<HTMLElement>('.ssis-editor-header button')!.focus()
+        expect(await act(async () => attempt())).toBe(false)
+        const active = container.ownerDocument.activeElement!
+        expect(active.getAttribute('aria-label')).toContain(label)
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(message)
+        expect(fake!.child.focus).toHaveBeenCalled()
+      }
+      expect(confirmClose).toHaveBeenCalledTimes(1)
+      expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0])
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(1)
+    })
+  })
+
+  describe('in the property grid, whose refused value can stay after all', () => {
+    const field = (root: HTMLElement, label: string) => root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    const type = (input: HTMLInputElement, text: string) => { act(() => { input.focus() }); act(() => { setInputValue(input, text) }); act(() => { input.blur() }) }
+    it.each(['task', 'component'] as const)('is saved once the name of the %s is free again', async kind => {
+      const { studio } = createStudioHarness({ workspaces: makeSolution() })
+      let taken: string | null = 'Taken.'
+      const nameProblem = () => taken, onApply = vi.fn()
+      const target = (kind === 'task'
+        ? { kind: 'executable', executable: makeExec({ kind: 'SendMail', creationName: 'Microsoft.SendMailTask' }), nameProblem, onApply }
+        : { kind: 'component', component: { ...makeComponent(), kind: 'Generic', componentClassID: 'Vendor.Custom' }, nameProblem, onApply }) as SsisEditorModalProps['target']
+      const props = { target, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: vi.fn() } as SsisEditorModalProps
+      const { container, rerender } = await mountModal(studio, props)
+      type(field(container, 'Description'), 'Changed')
+      const save = () => act(async () => studio.dirtyCloseGuard.saveDocument(studio.getSnapshot().dirtyDocuments![0]!.id))
+      expect(await save()).toBe(false)
+      expect(field(container, 'Name').getAttribute('aria-invalid')).toBe('true')
+      expect(onApply).not.toHaveBeenCalled()
+      taken = null
+      await rerender({ ...props })
+      expect(field(container, 'Name').hasAttribute('aria-invalid')).toBe(false)
+      expect(container.textContent).not.toContain('Taken.')
+      expect(await save()).toBe(true)
+      expect(onApply).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('with an Expression Editor open from it', () => {
-    const open = async (answers: ('save' | 'discard' | 'cancel')[] = []) => {
+    const open = async (answers: ('save' | 'discard' | 'cancel')[] = [], props: Partial<SsisEditorModalProps> = {}, reach?: (root: HTMLElement) => Promise<void>) => {
       const { studio, docs, confirmClose } = createStudioHarness({ workspaces: makeSolution(), confirmClose: async () => ({ ok: true, value: answers.shift()! }) })
       docs.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
       const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
@@ -1479,12 +1549,13 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
       await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SsisStudioModals, { liveConnections: [] }) })) })
       cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
       const onApply = vi.fn()
-      const mounted = await mountModal(studio, { target: { kind: 'executable', executable: makeExec(), onApply }, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: () => { void mounted.unmountModal() } })
+      const mounted = await mountModal(studio, { target: { kind: 'executable', executable: makeExec(), onApply }, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: () => { void mounted.unmountModal() }, ...props })
       const editor = () => mounted.container.querySelector<HTMLElement>('.ssis-editor-modal')
       const expression = () => document.querySelector<HTMLElement>('.ssis-expr-modal')
       const press = (inside: HTMLElement, name: string) => act(async () => { [...inside.querySelectorAll('button')].find(button => button.textContent?.trim() === name || button.getAttribute('aria-label') === name)!.click() })
       const write = (text: string) => act(async () => { setInputValue(expression()!.querySelector('textarea')!, text) })
       const id = ssisPackageDocId('pkg-1')
+      await reach?.(editor()!)
       await act(async () => { editor()!.querySelector<HTMLButtonElement>('.ssis-ed-fx-btn')!.click() })
       expect(expression()).not.toBeNull()
       return { studio, docs, confirmClose, onApply, editor, expression, press, write, id }
@@ -1506,6 +1577,26 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
       expect(await act(async () => docs.save(id))).toBe(true)
       expect(onApply.mock.calls[0]![0]).toMatchObject({ objectName: 'Typed', propertyExpressions: [{ expression: '1 + 1' }] })
       expect(studio.getSnapshot().dirtyDocuments).toEqual([])
+    })
+
+    it('links no shared script while the expression is not applied, as that would save the package', async () => {
+      const onApply = vi.fn(), onLinkSharedTaskScript = vi.fn(async () => makeExec({ kind: 'ScriptTask' }))
+      const sharedScripts = [{ name: 'Audit', kind: 'scriptTask', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: '', usages: [] }] as unknown as SsisEditorModalProps['sharedScripts']
+      const { docs, editor, expression, press, write, id } = await open([], {
+        target: { kind: 'executable', executable: makeExec({ kind: 'ScriptTask', creationName: 'Microsoft.ScriptTask', propertyExpressions: [{ name: 'Disable', expression: '1 == 1' }] }), onApply }, sharedScripts, onLinkSharedTaskScript
+      }, async root => {
+        await act(async () => { [...root.querySelectorAll<HTMLElement>('[role="radio"]')].find(card => card.textContent?.includes('Link Shared Script'))!.click() })
+        await act(async () => { [...root.querySelectorAll<HTMLElement>('[role="tab"]')].find(item => item.textContent?.includes('Expressions'))!.click() })
+      })
+      await write('1 + 1')
+      await press(editor()!, 'Apply')
+      expect(await act(async () => docs.save(id))).toBe(false)
+      expect(document.activeElement).toBe(expression()!.querySelector('textarea'))
+      expect(onLinkSharedTaskScript).not.toHaveBeenCalled()
+      await press(expression()!, 'Apply Expression')
+      expect(await act(async () => docs.save(id))).toBe(true)
+      expect(onLinkSharedTaskScript).toHaveBeenCalledTimes(1)
+      expect(onApply.mock.calls[0]![0].propertyExpressions).toMatchObject([{ expression: '1 + 1' }])
     })
 
     it('counts the expression as a change of its own, asks on close, and takes it along', async () => {

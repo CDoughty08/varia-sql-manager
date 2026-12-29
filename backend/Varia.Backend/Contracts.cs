@@ -2387,7 +2387,7 @@ internal sealed record SsisStudioPackageVariablesResult(
     List<SsisStudioParamRefDto> PackageParameters,
     string? FileSha256 = null);
 
-internal sealed record SsisStudioExpressionOverrideDto(string? Value, string? DataType = null, bool IsNull = false);
+internal sealed record SsisStudioExpressionOverrideDto(string? Value, string? DataType = null, bool IsNull = false, string? Expression = null, bool Sensitive = false);
 internal sealed record SsisStudioEvaluateExpressionArgs(
     string SolutionSessionId,
     string Expression,
@@ -2398,7 +2398,8 @@ internal sealed record SsisStudioEvaluateExpressionArgs(
     string? ScopeId = null,
     Dictionary<string, SsisStudioExpressionOverrideDto>? Overrides = null,
     bool AllowAssignment = false,
-    List<string>? ParentScopeIds = null);
+    List<string>? ParentScopeIds = null,
+    List<string>? RemovedVariables = null);
 internal sealed record SsisStudioExprTokenDto(string Kind, int Start, int Length);
 internal sealed record SsisStudioExprDiagnosticDto(string Code, string Severity, string Message, int Start, int Length);
 internal sealed record SsisStudioExprRefDto(
