@@ -15,10 +15,11 @@ import {
   type DerivedColumnEntry,
   type SsisErrorDisposition
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
+import type { SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
 import { uniqueName } from './unique-name'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface DerivedColumnEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -43,6 +44,7 @@ export default function DerivedColumnEditor({
   onCancel,
   onDirtyChange
 }: DerivedColumnEditorProps) {
+  const openExpression = useExpressionOpener()
   const [config, setConfig] = useState<DerivedColumnConfig>(() => {
     const parsed = parseDerivedColumnConfig(component)
     return {
@@ -191,7 +193,7 @@ export default function DerivedColumnEditor({
   }
 
   const handleOpenFx = async (row: DerivedColumnEntry) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: component.refId,
@@ -206,10 +208,13 @@ export default function DerivedColumnEditor({
   }
 
   const nameCheck = useObjectNameCheck(config.name, nameProblem)
-  const handleSave = () => {
-    if (nameCheck.refuse()) return
-    onApply(applyDerivedColumnConfig(component, config))
+  const buildUpdated = () => applyDerivedColumnConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
   }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">

@@ -29,9 +29,12 @@ import {
 import { SsisHostExecutionClient, type SsisHostExecutionTransport } from '../src/main/ssis-host/execution-client'
 import { listSsisPerfRuns, loadSsisPerfRun } from '../src/main/ssis-studio/perf'
 import ExecutionTimelineDock, { buildTimelineRows } from '../src/renderer/src/ssis-studio/ExecutionTimelineDock'
+import { buildExecutionOutputGroups } from '../src/renderer/src/ssis-studio/ExecutionOutputLog'
 import RunBar, { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
 import SsisPerfImportModal from '../src/renderer/src/ssis-studio/SsisPerfImportModal'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { indexPackageExecutablesMeta, SsisExecutionEventReducer } from '../src/renderer/src/ssis-studio/services/execution-reducer'
+import { initialSsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
 import { WorkspaceService } from '../src/renderer/src/services/workspace'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -429,6 +432,12 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
             durationMs: 12,
             startedAtMs: 4,
             endedAtMs: 16
+          }, {
+            executableId: '{C}',
+            status: 'running',
+            nodeId: 'child-1\\Package',
+            parentNodeId: 'Package\\Call',
+            kind: 'Package'
           }]
         }, 128)
         return {
@@ -494,6 +503,7 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     const statusEv = events.find(e => e.type === 'nodeStatus')
     expect(statusEv && statusEv.type === 'nodeStatus' && statusEv.updates[0]?.startedAtMs).toBe(4)
     expect(statusEv && statusEv.type === 'nodeStatus' && statusEv.updates[0]?.endedAtMs).toBe(16)
+    expect(statusEv && statusEv.type === 'nodeStatus' && statusEv.updates[1]).toMatchObject({ nodeId: 'child-1\\Package', parentNodeId: 'Package\\Call', kind: 'Package' })
 
     const completedEv = events.find(e => e.type === 'completed')
     expect(completedEv && completedEv.type === 'completed' && completedEv.spans?.length).toBe(1)
@@ -1604,5 +1614,1161 @@ describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeli
     act(() => { root.unmount() })
     roots.pop()
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('closes prior open spans when a task reports running again, keeping live duration <= elapsed and peak parallelism at 1 (UI-016)', () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    vi.setSystemTime(t0)
+
+    const reducer = new SsisExecutionEventReducer({
+      isWorkspaceEverOpened: () => false,
+      trackLocalLongRun: () => {},
+      releaseLocalLongRun: () => {}
+    })
+    const run = { runId: 'run-loop-1', packageId: 'pkg-loop' }
+    let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+      { type: 'started', ...run, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+
+    // Coalesced loop flushes: running, running, running (without intermediate succeeded)
+    vi.setSystemTime(t0 + 600)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{SCORE}', refId: 'Package\\Compute Score', name: 'Compute Score', status: 'running', startedAtMs: 100 },
+          { executableId: '{SCORE}', refId: 'Package\\Compute Score', name: 'Compute Score', status: 'running', startedAtMs: 250 },
+          { executableId: '{SCORE}', refId: 'Package\\Compute Score', name: 'Compute Score', status: 'running', startedAtMs: 400 }
+        ]
+      }
+    ])
+
+    const midPerf = snap.perfByPackage['pkg-loop']!
+    const midMetric = midPerf.nodeMetrics.find(m => m.nodeId === '{SCORE}')!
+    expect(midPerf.totalDurationMs).toBe(600)
+    expect(midPerf.peakParallelism).toBe(1)
+    expect(midMetric.executionCount).toBe(3)
+    expect(midMetric.totalDurationMs).toBe(500)
+    expect(midMetric.totalDurationMs).toBeLessThanOrEqual(midPerf.totalDurationMs)
+    expect(midPerf.spans.filter(s => s.status === 'running')).toHaveLength(1)
+    expect(midPerf.heatMapByNodeId['{SCORE}']?.durationMs).toBe(500)
+    expect(midPerf.heatMapByNodeId['{SCORE}']?.durationMs).toBeLessThanOrEqual(midPerf.totalDurationMs)
+
+    // Output group durations read the same live snapshot and stay within elapsed time
+    const { groups } = buildExecutionOutputGroups({
+      entries: [{ seq: 1, timestamp: new Date(t0 + 100).toISOString(), level: 'info', source: 'Compute Score', message: 'Started' }],
+      filter: 'all',
+      search: '',
+      status: 'running',
+      packageName: 'LongLoop.dtsx',
+      nodeStatuses: snap.executionsByPackage['pkg-loop']?.nodeStatuses,
+      perfSnapshot: midPerf
+    })
+    expect(groups[0]?.durationMs).toBe(500)
+    expect(groups[0]?.durationMs).toBeLessThanOrEqual(midPerf.totalDurationMs)
+
+    // Final succeeded settles the single remaining open span
+    vi.setSystemTime(t0 + 700)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{SCORE}', refId: 'Package\\Compute Score', name: 'Compute Score', status: 'succeeded', startedAtMs: 400, endedAtMs: 450, durationMs: 50 }
+        ]
+      }
+    ])
+
+    const settledPerf = snap.perfByPackage['pkg-loop']!
+    const settledMetric = settledPerf.nodeMetrics.find(m => m.nodeId === '{SCORE}')!
+    expect(settledPerf.peakParallelism).toBe(1)
+    expect(settledMetric.executionCount).toBe(3)
+    expect(settledMetric.totalDurationMs).toBe(350)
+    expect(settledMetric.totalDurationMs).toBeLessThanOrEqual(settledPerf.totalDurationMs)
+    expect(settledPerf.spans.every(s => s.status === 'succeeded')).toBe(true)
+    expect(reducer.livePerfRunsByPackage.get('pkg-loop')?.activeByNodeKey.get('{score}')).toHaveLength(0)
+  })
+
+  it('bounds nested serial loop durations, peak parallelism, and active span stacks across the 2,000-span cap and fallback Stop', () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    vi.setSystemTime(t0)
+
+    const reducer = new SsisExecutionEventReducer({
+      isWorkspaceEverOpened: () => false,
+      trackLocalLongRun: () => {},
+      releaseLocalLongRun: () => {}
+    })
+    reducer.packageNodeMetaByPackage.set('pkg-nested', indexPackageExecutablesMeta([
+      {
+        id: '{OUTER}',
+        dtsId: '{OUTER}',
+        refId: 'Package\\Outer Loop',
+        objectName: 'Outer Loop',
+        creationName: 'STOCK:FORLOOP',
+        kind: 'ForLoop',
+        isContainer: true,
+        disabled: false,
+        delayValidation: false,
+        hasDataFlow: false,
+        dataFlowComponentCount: 0,
+        propertyExpressions: [],
+        executables: [
+          {
+            id: '{STORE}',
+            dtsId: '{STORE}',
+            refId: 'Package\\Outer Loop\\Every Store',
+            objectName: 'Every Store',
+            creationName: 'STOCK:FORLOOP',
+            kind: 'ForLoop',
+            isContainer: true,
+            disabled: false,
+            delayValidation: false,
+            hasDataFlow: false,
+            dataFlowComponentCount: 0,
+            propertyExpressions: [],
+            executables: [
+              {
+                id: '{SCORE}',
+                dtsId: '{SCORE}',
+                refId: 'Package\\Outer Loop\\Every Store\\Compute Score',
+                objectName: 'Compute Score',
+                creationName: 'Microsoft.ExpressionTask',
+                kind: 'ExpressionTask',
+                isContainer: false,
+                disabled: false,
+                delayValidation: false,
+                hasDataFlow: false,
+                dataFlowComponentCount: 0,
+                propertyExpressions: [],
+                executables: [],
+                precedenceConstraints: [],
+                eventHandlers: []
+              }
+            ],
+            precedenceConstraints: [],
+            eventHandlers: []
+          }
+        ],
+        precedenceConstraints: [],
+        eventHandlers: []
+      }
+    ]))
+
+    const run = { runId: 'run-nested', packageId: 'pkg-nested' }
+    let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+      { type: 'started', ...run, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+
+    // Simulate 8.4s of nested serial loops where runner coalescing emits repeated running statuses past maxSpans (2,000)
+    const updates: Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>['updates'][number][] = [
+      { executableId: '{OUTER}', refId: 'Package\\Outer Loop', name: 'Outer Loop', status: 'running', startedAtMs: 1 },
+      { executableId: '{STORE}', refId: 'Package\\Outer Loop\\Every Store', name: 'Every Store', status: 'running', startedAtMs: 5 }
+    ]
+    for (let i = 0; i < ssisPerfLimits.maxSpans + 50; i++) {
+      const ts = 10 + i * 4
+      if (i === 700) {
+        updates.push({ executableId: '{STORE}', refId: 'Package\\Outer Loop\\Every Store', name: 'Every Store', status: 'running', startedAtMs: ts })
+      } else if (i === 1400) {
+        updates.push({ executableId: '{STORE}', refId: 'Package\\Outer Loop\\Every Store', name: 'Every Store', status: 'running', startedAtMs: ts })
+      }
+      updates.push({ executableId: '{SCORE}', refId: 'Package\\Outer Loop\\Every Store\\Compute Score', name: 'Compute Score', status: 'running', startedAtMs: ts })
+    }
+
+    vi.setSystemTime(t0 + 8400)
+    snap = reducer.reduceExecutionEventBatch(snap, [{ type: 'nodeStatus', ...run, updates }])
+
+    const live = snap.perfByPackage['pkg-nested']!
+    const storeMetric = live.nodeMetrics.find(m => m.nodeId === '{STORE}')!
+    const scoreMetric = live.nodeMetrics.find(m => m.nodeId === '{SCORE}')!
+    expect(live.spansTruncated).toBe(true)
+    expect(live.spans).toHaveLength(ssisPerfLimits.maxSpans)
+    expect(live.peakParallelism).toBe(1)
+    expect(storeMetric.executionCount).toBe(3)
+    expect(storeMetric.totalDurationMs).toBeLessThanOrEqual(live.totalDurationMs)
+    expect(scoreMetric.totalDurationMs).toBeLessThanOrEqual(live.totalDurationMs)
+    expect(live.heatMapByNodeId['{STORE}']?.durationMs).toBeLessThanOrEqual(live.totalDurationMs)
+    expect(live.heatMapByNodeId['{SCORE}']?.durationMs).toBeLessThanOrEqual(live.totalDurationMs)
+    expect(reducer.livePerfRunsByPackage.get('pkg-nested')?.activeByNodeKey.get('{score}')).toHaveLength(1)
+    expect(reducer.livePerfRunsByPackage.get('pkg-nested')?.activeByNodeKey.get('{store}')).toHaveLength(1)
+
+    // Fallback Stop (completed without host spans) also stays within elapsed time with peak parallelism 1
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'completed', ...run, status: 'cancelled', elapsedMs: 8500, errorCount: 0, warningCount: 0, droppedEvents: 0, message: 'Canceled.' }
+    ])
+    const stopped = snap.perfByPackage['pkg-nested']!
+    expect(stopped.peakParallelism).toBe(1)
+    expect(stopped.nodeMetrics.find(m => m.nodeId === '{STORE}')!.totalDurationMs).toBeLessThanOrEqual(8500)
+    expect(stopped.nodeMetrics.find(m => m.nodeId === '{SCORE}')!.totalDurationMs).toBeLessThanOrEqual(8500)
+  })
+
+  it('keeps ExecutionTimelineDock live tick duration <= elapsed and peak parallelism 1x on a looped run', () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    vi.setSystemTime(t0)
+
+    const reducer = new SsisExecutionEventReducer({
+      isWorkspaceEverOpened: () => false,
+      trackLocalLongRun: () => {},
+      releaseLocalLongRun: () => {}
+    })
+    const run = { runId: 'run-tick-loop', packageId: 'pkg-tick-loop' }
+    let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+      { type: 'started', ...run, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 600)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{SCORE}', name: 'Compute Score', status: 'running', startedAtMs: 100 },
+          { executableId: '{SCORE}', name: 'Compute Score', status: 'running', startedAtMs: 250 },
+          { executableId: '{SCORE}', name: 'Compute Score', status: 'running', startedAtMs: 400 }
+        ]
+      }
+    ])
+
+    const host = mount(createElement(ExecutionTimelineDock, {
+      snapshot: snap.perfByPackage['pkg-tick-loop']!,
+      heatMapEnabled: true
+    }))
+    expect(host.textContent).toContain('Peak Parallelism: 1x')
+    expect(host.textContent).toContain('Total: 600ms')
+    expect(host.querySelector('.ssis-gantt-dur')?.textContent).toBe('500ms')
+
+    // Advance 400ms -> only the 1 open span ticks (+400ms), never multiplied by prior closed iterations
+    act(() => { vi.advanceTimersByTime(400) })
+    expect(host.textContent).toContain('Total: 1.00s')
+    expect(host.querySelector('.ssis-gantt-dur')?.textContent).toBe('900ms')
+  })
+
+  it('keeps multi-task serial loops at peak parallelism 1x with accurate bottleneck heat when batcher preserves coalesced closures', () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    vi.setSystemTime(t0)
+
+    const reducer = new SsisExecutionEventReducer({
+      isWorkspaceEverOpened: () => false,
+      trackLocalLongRun: () => {},
+      releaseLocalLongRun: () => {}
+    })
+    const run = { runId: 'run-ab', packageId: 'pkg-ab' }
+    let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+      { type: 'started', ...run, packageName: 'SerialAB.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+
+    // Flush 1 at 50ms: Task B finished [15..45], Task A started at 45
+    vi.setSystemTime(t0 + 50)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{B}', name: 'Task B', status: 'succeeded', startedAtMs: 15, endedAtMs: 45, durationMs: 30 },
+          { executableId: '{A}', name: 'Task A', status: 'running', startedAtMs: 45 }
+        ]
+      }
+    ])
+
+    // Flush 2 at 100ms: batcher emits A's overwritten closure [45..60] before A's new running (90), plus B [60..90]
+    vi.setSystemTime(t0 + 100)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{A}', name: 'Task A', status: 'succeeded', startedAtMs: 45, endedAtMs: 60, durationMs: 15 },
+          { executableId: '{A}', name: 'Task A', status: 'running', startedAtMs: 90 },
+          { executableId: '{B}', name: 'Task B', status: 'succeeded', startedAtMs: 60, endedAtMs: 90, durationMs: 30 }
+        ]
+      }
+    ])
+
+    const perf = snap.perfByPackage['pkg-ab']!
+    const metricA = perf.nodeMetrics.find(m => m.nodeId === '{A}')!
+    const metricB = perf.nodeMetrics.find(m => m.nodeId === '{B}')!
+    expect(perf.peakParallelism).toBe(1)
+    expect(metricA.totalDurationMs).toBe(25)
+    expect(metricB.totalDurationMs).toBe(60)
+    expect(metricB.heatIntensity).toBeGreaterThan(metricA.heatIntensity)
+  })
+
+  it('deduplicates repeated terminal updates, rejects stale updates while running or after close, preserves clock-skew starts, and bounds durationMs', () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    vi.setSystemTime(t0)
+
+    const reducer = new SsisExecutionEventReducer({
+      isWorkspaceEverOpened: () => false,
+      trackLocalLongRun: () => {},
+      releaseLocalLongRun: () => {}
+    })
+    const run = { runId: 'run-ooo', packageId: 'pkg-ooo' }
+    let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+      { type: 'started', ...run, packageName: 'LoopEdge.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+
+    // 1. Duplicate/stale running + stale terminals (including same-ms boundary [100..200] and start+duration-only [100 + 50])
+    //    while iter 2 is running at 200 keep iter 2 active and nodeStatus running
+    vi.setSystemTime(t0 + 500)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{T}', name: 'Task', status: 'running', startedAtMs: 100 },
+          { executableId: '{T}', name: 'Task', status: 'running', startedAtMs: 100 }, // duplicate
+          { executableId: '{T}', name: 'Task', status: 'running', startedAtMs: 200 }, // closes #1 [100..200], opens #2
+          { executableId: '{T}', name: 'Task', status: 'running', startedAtMs: 150 }, // stale running -> ignored
+          { executableId: '{T}', name: 'Task', status: 'succeeded', startedAtMs: 120, endedAtMs: 160, durationMs: 40 }, // stale terminal -> ignored
+          { executableId: '{T}', name: 'Task', status: 'succeeded', startedAtMs: 100, endedAtMs: 200, durationMs: 100 }, // same-ms boundary stale terminal -> ignored
+          { executableId: '{T}', name: 'Task', status: 'succeeded', startedAtMs: 100, durationMs: 50 } // start+dur-only stale terminal -> ignored
+        ]
+      }
+    ])
+    expect(snap.executionsByPackage['pkg-ooo']?.nodeStatuses['{T}']).toBe('running')
+    expect(reducer.livePerfRunsByPackage.get('pkg-ooo')?.activeByNodeKey.get('{t}')).toHaveLength(1)
+
+    // 2. Iter 2 finishes cleanly (200..240, inflated durationMs: 500 capped to 40), followed by:
+    //    - duplicate terminal for same invocation (e.g. OnTaskFailed + OnPostExecute -> updated in place)
+    //    - stale post-pop running (50), stale post-pop terminal (120..160), and start+dur-only stale post-pop terminal (100 + 30) -> all ignored
+    //    - empty-stack terminal with start+dur only (250 + 30 -> 250..280)
+    //    - timestamp-less failure with stale start (100) -> 0ms point at nowRelMs (500..500), no overlap
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{T}', name: 'Task', status: 'failed', startedAtMs: 200, endedAtMs: 240, durationMs: 500 },
+          { executableId: '{T}', name: 'Task', status: 'failed', startedAtMs: 200, endedAtMs: 242, durationMs: 42 },
+          { executableId: '{T}', name: 'Task', status: 'running', startedAtMs: 50 },
+          { executableId: '{T}', name: 'Task', status: 'succeeded', startedAtMs: 120, endedAtMs: 160, durationMs: 40 },
+          { executableId: '{T}', name: 'Task', status: 'succeeded', startedAtMs: 100, durationMs: 30 },
+          { executableId: '{T}', name: 'Task', status: 'succeeded', startedAtMs: 250, durationMs: 30 },
+          { executableId: '{T}', name: 'Task', status: 'failed', startedAtMs: 100 }
+        ]
+      }
+    ])
+    expect(snap.executionsByPackage['pkg-ooo']?.nodeStatuses['{T}']).toBe('failed')
+
+    const perf = snap.perfByPackage['pkg-ooo']!
+    const metric = perf.nodeMetrics.find(m => m.nodeId === '{T}')!
+    expect(perf.peakParallelism).toBe(1)
+    expect(metric.executionCount).toBe(4)
+    expect(metric.totalDurationMs).toBe(172)
+    expect(metric.totalDurationMs).toBeLessThanOrEqual(perf.totalDurationMs)
+    expect(perf.spans.map(s => [s.startedAtMs, s.endedAtMs, s.durationMs])).toEqual([
+      [100, 200, 100],
+      [200, 242, 42],
+      [250, 280, 30],
+      [500, 500, 0]
+    ])
+
+    // 3. Genuine 0ms completion at boundary [200..200], skipped closing a lingering open span,
+    //    startup clock skew preserving valid duration, and inverted timestamps capped to 0ms
+    vi.setSystemTime(t0 + 200)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{Z}', name: 'ZeroMs', status: 'running', startedAtMs: 100 },
+          { executableId: '{Z}', name: 'ZeroMs', status: 'running', startedAtMs: 200 },
+          { executableId: '{Z}', name: 'ZeroMs', status: 'succeeded', startedAtMs: 200, endedAtMs: 200, durationMs: 0 },
+          { executableId: '{SK}', name: 'SkippedAfterRun', status: 'running', startedAtMs: 150 },
+          { executableId: '{SK}', name: 'SkippedAfterRun', status: 'skipped' },
+          { executableId: '{S}', name: 'Skewed', status: 'succeeded', startedAtMs: 100, endedAtMs: 120, durationMs: 20 },
+          { executableId: '{S}', name: 'Skewed', status: 'running' },
+          { executableId: '{S}', name: 'Skewed', status: 'succeeded', startedAtMs: 150, endedAtMs: 170, durationMs: 20 },
+          { executableId: '{INV}', name: 'Inverted', status: 'succeeded', startedAtMs: 100, endedAtMs: 50, durationMs: 20 }
+        ]
+      }
+    ])
+    const skewPerf = snap.perfByPackage['pkg-ooo']!
+    expect(skewPerf.spans.filter(s => s.nodeId === '{Z}').map(s => [s.startedAtMs, s.endedAtMs, s.durationMs, s.status])).toEqual([
+      [100, 200, 100, 'succeeded'],
+      [200, 200, 0, 'succeeded']
+    ])
+    expect(reducer.livePerfRunsByPackage.get('pkg-ooo')?.activeByNodeKey.get('{z}')).toHaveLength(0)
+    expect(reducer.livePerfRunsByPackage.get('pkg-ooo')?.activeByNodeKey.get('{sk}')).toHaveLength(0)
+    expect(skewPerf.spans.filter(s => s.nodeId === '{SK}').map(s => [s.startedAtMs, s.endedAtMs, s.durationMs, s.status])).toEqual([
+      [150, 200, 50, 'succeeded']
+    ])
+    expect(skewPerf.spans.filter(s => s.nodeId === '{S}').map(s => [s.startedAtMs, s.endedAtMs, s.durationMs])).toEqual([
+      [100, 120, 20],
+      [150, 170, 20]
+    ])
+    expect(skewPerf.spans.filter(s => s.nodeId === '{INV}').map(s => [s.startedAtMs, s.endedAtMs, s.durationMs])).toEqual([
+      [100, 100, 0]
+    ])
+  })
+
+  it('does not let renderer-clock fallbacks (timestamp-less failed or pauseAtStart skipped) drop or overlap later host-timestamped updates', () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    vi.setSystemTime(t0)
+
+    const reducer = new SsisExecutionEventReducer({
+      isWorkspaceEverOpened: () => false,
+      trackLocalLongRun: () => {},
+      releaseLocalLongRun: () => {}
+    })
+    const run = { runId: 'run-clock-domain', packageId: 'pkg-clock' }
+    let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+      { type: 'started', ...run, packageName: 'ClockDomains.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+
+    // 1. Timestamp-less failed() at nowRelMs=60 followed by host-timestamped succeeded(30..40) in same flush
+    vi.setSystemTime(t0 + 60)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{A}', name: 'Task A', status: 'failed' },
+          { executableId: '{A}', name: 'Task A', status: 'succeeded', startedAtMs: 30, endedAtMs: 40, durationMs: 10 }
+        ]
+      }
+    ])
+    expect(snap.executionsByPackage['pkg-clock']?.nodeStatuses['{A}']).toBe('succeeded')
+    const perfA = snap.perfByPackage['pkg-clock']!
+    expect(perfA.peakParallelism).toBe(1)
+    expect(perfA.spans.filter(s => s.nodeId === '{A}').map(s => [s.startedAtMs, s.endedAtMs, s.durationMs, s.status])).toEqual([
+      [60, 60, 0, 'failed'],
+      [30, 40, 10, 'succeeded']
+    ])
+
+    // 2. pauseAtStart (30s): running(10) -> skipped at nowRelMs=30_000, then host-timestamped running(50) -> succeeded(50..60)
+    const runB = { runId: 'run-clock-b', packageId: 'pkg-clock-b' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runB, packageName: 'ClockDomainsB.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 30_000)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runB,
+        updates: [
+          { executableId: '{B}', name: 'Task B', status: 'running', startedAtMs: 10 },
+          { executableId: '{B}', name: 'Task B', status: 'skipped' }
+        ]
+      }
+    ])
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runB,
+        updates: [
+          { executableId: '{B}', name: 'Task B', status: 'running', startedAtMs: 50 },
+          { executableId: '{B}', name: 'Task B', status: 'succeeded', startedAtMs: 50, endedAtMs: 60, durationMs: 10 }
+        ]
+      }
+    ])
+    expect(snap.executionsByPackage['pkg-clock-b']?.nodeStatuses['{B}']).toBe('succeeded')
+    const perfB = snap.perfByPackage['pkg-clock-b']!
+    expect(perfB.peakParallelism).toBe(1)
+    expect(perfB.spans.filter(s => s.nodeId === '{B}').map(s => [s.startedAtMs, s.endedAtMs, s.durationMs, s.status])).toEqual([
+      [10, 50, 40, 'succeeded'],
+      [50, 60, 10, 'succeeded']
+    ])
+
+    // 3. Active-top with startedAtMs+durationMs (no endedAtMs) uses effectiveEnd (250)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...run,
+        updates: [
+          { executableId: '{C}', name: 'Task C', status: 'succeeded', startedAtMs: 100, endedAtMs: 200, durationMs: 100 },
+          { executableId: '{C}', name: 'Task C', status: 'running', startedAtMs: 200 },
+          { executableId: '{C}', name: 'Task C', status: 'succeeded', startedAtMs: 200, durationMs: 50 }
+        ]
+      }
+    ])
+    const perfC = snap.perfByPackage['pkg-clock']!
+    expect(perfC.spans.filter(s => s.nodeId === '{C}').map(s => [s.startedAtMs, s.endedAtMs, s.durationMs])).toEqual([
+      [100, 200, 100],
+      [200, 250, 50]
+    ])
+
+    // 4. Active-top opened without startedAtMs at nowRelMs=30_000 closed with endedAtMs-only (60, dur=10) rebases to [50..60]
+    //    without poisoning lastHostClosedEnd with 30_000, so subsequent running(70)->succeeded(70..80) is preserved
+    const runD = { runId: 'run-clock-d', packageId: 'pkg-clock-d' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runD, packageName: 'ClockDomainsD.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 30_000)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runD,
+        updates: [
+          { executableId: '{D}', name: 'Task D', status: 'running' },
+          { executableId: '{D}', name: 'Task D', status: 'succeeded', endedAtMs: 60, durationMs: 10 },
+          { executableId: '{D}', name: 'Task D', status: 'running', startedAtMs: 70 },
+          { executableId: '{D}', name: 'Task D', status: 'succeeded', startedAtMs: 70, endedAtMs: 80, durationMs: 10 }
+        ]
+      }
+    ])
+    const perfD = snap.perfByPackage['pkg-clock-d']!
+    expect(perfD.peakParallelism).toBe(1)
+    expect(perfD.spans.map(s => [s.startedAtMs, s.endedAtMs, s.durationMs])).toEqual([
+      [50, 60, 10],
+      [70, 80, 10]
+    ])
+
+    // 5. Intervening timestamp-less failed() between skipped synthetic close and host-timestamped run still trims [10..30_000] -> [10..50]
+    const runE = { runId: 'run-clock-e', packageId: 'pkg-clock-e' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runE, packageName: 'ClockDomainsE.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 30_000)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runE,
+        updates: [
+          { executableId: '{E}', name: 'Task E', status: 'running', startedAtMs: 10 },
+          { executableId: '{E}', name: 'Task E', status: 'skipped' },
+          { executableId: '{E}', name: 'Task E', status: 'failed' },
+          { executableId: '{E}', name: 'Task E', status: 'running', startedAtMs: 50 },
+          { executableId: '{E}', name: 'Task E', status: 'succeeded', startedAtMs: 50, endedAtMs: 60, durationMs: 10 }
+        ]
+      }
+    ])
+    const perfE = snap.perfByPackage['pkg-clock-e']!
+    expect(perfE.peakParallelism).toBe(1)
+    expect(perfE.spans.map(s => [s.startedAtMs, s.endedAtMs, s.durationMs])).toEqual([
+      [10, 50, 40],
+      [30_000, 30_000, 0],
+      [50, 60, 10]
+    ])
+
+    // 6. Timestamp-less running clamps against max(lastHostClosedEnd, lastClosed.endedAtMs)
+    const runF = { runId: 'run-clock-f', packageId: 'pkg-clock-f' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runF, packageName: 'ClockDomainsF.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 60)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runF,
+        updates: [
+          { executableId: '{F}', name: 'Task F', status: 'succeeded', startedAtMs: 0, endedAtMs: 40, durationMs: 40 },
+          { executableId: '{F}', name: 'Task F', status: 'running' },
+          { executableId: '{F}', name: 'Task F', status: 'succeeded', durationMs: 50 }
+        ]
+      }
+    ])
+    vi.setSystemTime(t0 + 70)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runF,
+        updates: [
+          { executableId: '{F}', name: 'Task F', status: 'running' }
+        ]
+      }
+    ])
+    const perfF = snap.perfByPackage['pkg-clock-f']!
+    expect(perfF.peakParallelism).toBe(1)
+    expect(perfF.spans.map(s => [s.startedAtMs, s.endedAtMs, s.status])).toEqual([
+      [0, 40, 'succeeded'],
+      [60, 110, 'succeeded'],
+      [110, 110, 'running']
+    ])
+
+    // 7. Empty-stack durationMs-only terminal clamps against max(hostFloor, lastClosed.endedAtMs)
+    const runG = { runId: 'run-clock-g', packageId: 'pkg-clock-g' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runG, packageName: 'ClockDomainsG.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 60)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runG,
+        updates: [
+          { executableId: '{G}', name: 'Task G', status: 'succeeded', startedAtMs: 0, endedAtMs: 40, durationMs: 40 },
+          { executableId: '{G}', name: 'Task G', status: 'running' },
+          { executableId: '{G}', name: 'Task G', status: 'succeeded', durationMs: 50 }
+        ]
+      }
+    ])
+    vi.setSystemTime(t0 + 70)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runG,
+        updates: [
+          { executableId: '{G}', name: 'Task G', status: 'succeeded', durationMs: 30 }
+        ]
+      }
+    ])
+    const perfG = snap.perfByPackage['pkg-clock-g']!
+    expect(perfG.peakParallelism).toBe(1)
+    expect(perfG.spans.map(s => [s.startedAtMs, s.endedAtMs, s.durationMs])).toEqual([
+      [0, 40, 40],
+      [60, 110, 50],
+      [110, 110, 0]
+    ])
+
+    // 8. Intervening positive-duration renderer-clock synthetic span does not evict an earlier host-started synthetic span
+    const runH = { runId: 'run-clock-h', packageId: 'pkg-clock-h' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runH, packageName: 'ClockDomainsH.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 30_000)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runH,
+        updates: [
+          { executableId: '{H}', name: 'Task H', status: 'running', startedAtMs: 10 },
+          { executableId: '{H}', name: 'Task H', status: 'skipped' },
+          { executableId: '{H}', name: 'Task H', status: 'running' },
+          { executableId: '{H}', name: 'Task H', status: 'succeeded', durationMs: 50 },
+          { executableId: '{H}', name: 'Task H', status: 'running', startedAtMs: 50 },
+          { executableId: '{H}', name: 'Task H', status: 'succeeded', startedAtMs: 50, endedAtMs: 60, durationMs: 10 }
+        ]
+      }
+    ])
+    const perfH = snap.perfByPackage['pkg-clock-h']!
+    expect(perfH.peakParallelism).toBe(1)
+    expect(perfH.spans.map(s => [s.startedAtMs, s.endedAtMs, s.durationMs])).toEqual([
+      [10, 50, 40],
+      [30_000, 30_050, 50],
+      [50, 60, 10]
+    ])
+
+    // 9. Active-top opened without startedAtMs rebases when host-timestamped running arrives with startedAtMs <= top.startedAtMs
+    const runI = { runId: 'run-clock-i', packageId: 'pkg-clock-i' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runI, packageName: 'ClockDomainsI.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 30_000)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runI,
+        updates: [
+          { executableId: '{I}', name: 'Task I', status: 'running' },
+          { executableId: '{I}', name: 'Task I', status: 'running', startedAtMs: 50 },
+          { executableId: '{I}', name: 'Task I', status: 'running', startedAtMs: 70 },
+          { executableId: '{I}', name: 'Task I', status: 'running', startedAtMs: 90 }
+        ]
+      }
+    ])
+    const perfI = snap.perfByPackage['pkg-clock-i']!
+    expect(perfI.peakParallelism).toBe(1)
+    expect(perfI.spans.map(s => [s.startedAtMs, s.endedAtMs, s.status])).toEqual([
+      [50, 70, 'succeeded'],
+      [70, 90, 'succeeded'],
+      [90, 30_000, 'running']
+    ])
+
+    // 10. Monotonic renderer-clock floor survives intervening timestamp-less failed() and earlier host spans
+    const runJ = { runId: 'run-clock-j', packageId: 'pkg-clock-j' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runJ, packageName: 'ClockDomainsJ.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 60)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runJ,
+        updates: [
+          { executableId: '{J}', name: 'Task J', status: 'succeeded', startedAtMs: 0, endedAtMs: 40, durationMs: 40 },
+          { executableId: '{J}', name: 'Task J', status: 'running' },
+          { executableId: '{J}', name: 'Task J', status: 'succeeded', durationMs: 50 }
+        ]
+      }
+    ])
+    vi.setSystemTime(t0 + 70)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runJ,
+        updates: [
+          { executableId: '{J}', name: 'Task J', status: 'failed' },
+          { executableId: '{J}', name: 'Task J', status: 'succeeded', startedAtMs: 45, endedAtMs: 55, durationMs: 10 },
+          { executableId: '{J}', name: 'Task J', status: 'running' }
+        ]
+      }
+    ])
+    const perfJ = snap.perfByPackage['pkg-clock-j']!
+    expect(perfJ.peakParallelism).toBe(1)
+    expect(perfJ.spans.map(s => [s.startedAtMs, s.endedAtMs, s.status])).toEqual([
+      [0, 40, 'succeeded'],
+      [60, 110, 'succeeded'],
+      [110, 110, 'failed'],
+      [45, 55, 'succeeded'],
+      [110, 110, 'running']
+    ])
+
+    // 11. Active-top endedAtMs-only stale boundary ({ endedAtMs: 200, durationMs: 100 }) is ignored while genuine 0ms ({ endedAtMs: 200, durationMs: 0 }) under pauseAtStart settles
+    const runK = { runId: 'run-clock-k', packageId: 'pkg-clock-k' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runK, packageName: 'ClockDomainsK.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 30_000)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runK,
+        updates: [
+          { executableId: '{K1}', name: 'Task K1', status: 'succeeded', startedAtMs: 100, endedAtMs: 200, durationMs: 100 },
+          { executableId: '{K1}', name: 'Task K1', status: 'running', startedAtMs: 200 },
+          { executableId: '{K1}', name: 'Task K1', status: 'succeeded', endedAtMs: 200, durationMs: 100 },
+          { executableId: '{K2}', name: 'Task K2', status: 'succeeded', startedAtMs: 100, endedAtMs: 200, durationMs: 100 },
+          { executableId: '{K2}', name: 'Task K2', status: 'running' },
+          { executableId: '{K2}', name: 'Task K2', status: 'succeeded', endedAtMs: 200, durationMs: 0 }
+        ]
+      }
+    ])
+    expect(snap.executionsByPackage['pkg-clock-k']?.nodeStatuses['{K1}']).toBe('running')
+    expect(reducer.livePerfRunsByPackage.get('pkg-clock-k')?.activeByNodeKey.get('{k1}')).toHaveLength(1)
+    expect(snap.executionsByPackage['pkg-clock-k']?.nodeStatuses['{K2}']).toBe('succeeded')
+    expect(reducer.livePerfRunsByPackage.get('pkg-clock-k')?.activeByNodeKey.get('{k2}')).toHaveLength(0)
+    expect(snap.perfByPackage['pkg-clock-k']!.spans.filter(s => s.nodeId === '{K2}').map(s => [s.startedAtMs, s.endedAtMs, s.durationMs])).toEqual([
+      [100, 200, 100],
+      [200, 200, 0]
+    ])
+
+    // 12. Late earlier-iteration terminals ([200..200] at lastHostClosedEnd, or [180..200] above lastHostClosedEnd=150) do not pop active running(250)
+    const runL = { runId: 'run-clock-l', packageId: 'pkg-clock-l' }
+    vi.setSystemTime(t0)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      { type: 'started', ...runL, packageName: 'ClockDomainsL.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    vi.setSystemTime(t0 + 300)
+    snap = reducer.reduceExecutionEventBatch(snap, [
+      {
+        type: 'nodeStatus',
+        ...runL,
+        updates: [
+          { executableId: '{L}', name: 'Task L', status: 'succeeded', startedAtMs: 100, endedAtMs: 200, durationMs: 100 },
+          { executableId: '{L}', name: 'Task L', status: 'succeeded', startedAtMs: 200, endedAtMs: 200, durationMs: 0 },
+          { executableId: '{L}', name: 'Task L', status: 'running', startedAtMs: 250 },
+          { executableId: '{L}', name: 'Task L', status: 'succeeded', startedAtMs: 200, endedAtMs: 200, durationMs: 0 },
+          { executableId: '{L2}', name: 'Task L2', status: 'succeeded', startedAtMs: 100, endedAtMs: 150, durationMs: 50 },
+          { executableId: '{L2}', name: 'Task L2', status: 'running', startedAtMs: 250 },
+          { executableId: '{L2}', name: 'Task L2', status: 'succeeded', startedAtMs: 180, endedAtMs: 200, durationMs: 20 }
+        ]
+      }
+    ])
+    expect(snap.executionsByPackage['pkg-clock-l']?.nodeStatuses['{L}']).toBe('running')
+    expect(reducer.livePerfRunsByPackage.get('pkg-clock-l')?.activeByNodeKey.get('{l}')).toHaveLength(1)
+    expect(snap.executionsByPackage['pkg-clock-l']?.nodeStatuses['{L2}']).toBe('running')
+    expect(reducer.livePerfRunsByPackage.get('pkg-clock-l')?.activeByNodeKey.get('{l2}')).toHaveLength(1)
+  })
+
+  it('keeps the calling package and its tasks apart from a child package that has the same paths and names', () => {
+    vi.useFakeTimers()
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    vi.setSystemTime(t0)
+    const reducer = new SsisExecutionEventReducer({ isWorkspaceEverOpened: () => false, trackLocalLongRun: () => {}, releaseLocalLongRun: () => {} })
+    const run = { runId: 'run-child', packageId: 'pkg-parent' }
+    const task = (dtsId: string, objectName: string, kind: string) => ({
+      id: dtsId, dtsId, refId: `Package\\${objectName}`, objectName, creationName: kind, kind, isContainer: false, disabled: false,
+      delayValidation: false, hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables: []
+    })
+    reducer.packageNodeMetaByPackage.set(run.packageId, indexPackageExecutablesMeta(
+      [task('{CALL}', 'Call Child', 'ExecutePackage'), task('{LOAD}', 'Load', 'ExecuteSql')] as unknown as Parameters<typeof indexPackageExecutablesMeta>[0],
+      { dtsId: '{P}', refId: 'Package', packageName: 'Parent.dtsx' }
+    ))
+    let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+      { type: 'started', ...run, packageName: 'Parent.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+    ])
+    type Update = Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>['updates'][number]
+    const send = (atMs: number, ...updates: Update[]) => {
+      vi.setSystemTime(t0 + atMs)
+      snap = reducer.reduceExecutionEventBatch(snap, [{ type: 'nodeStatus', ...run, updates }])
+      const perf = snap.perfByPackage[run.packageId]!
+      return {
+        perf,
+        statuses: snap.executionsByPackage[run.packageId]!.nodeStatuses,
+        spans: (nodeId: string) => perf.spans.filter(s => s.nodeId === nodeId).map(s => [s.startedAtMs, s.endedAtMs, s.status])
+      }
+    }
+    const parent = { executableId: '{P}', refId: 'Package', name: 'Parent' }
+    const child = { executableId: '{C}', refId: 'Package', name: 'Child' }
+    const childLoad = { executableId: '{C-LOAD}', refId: 'Package\\Load', name: 'Load' }
+
+    send(100, { ...parent, status: 'running', startedAtMs: 0 }, { executableId: '{CALL}', refId: 'Package\\Call Child', name: 'Call Child', status: 'running', startedAtMs: 10 })
+    const during = send(5_000, { ...child, status: 'running', startedAtMs: 4_000 }, { ...childLoad, status: 'running', startedAtMs: 4_100 })
+    expect(during.spans('{P}')).toEqual([[0, 5_000, 'running']])
+    expect(during.spans('{C}')).toEqual([[4_000, 5_000, 'running']])
+    expect(during.spans('{LOAD}')).toEqual([])
+    expect(during.statuses['{LOAD}'] ?? during.statuses['Package\\Load'] ?? during.statuses['Load']).toBeUndefined()
+    expect(during.perf.heatMapByNodeId['package']?.nodeId).toBe('{P}')
+    expect(during.perf.nodeMetrics.find(m => m.nodeId === '{C-LOAD}')?.parentNodeId).toBe('{P}')
+
+    const after = send(9_000, { ...childLoad, status: 'failed', startedAtMs: 4_100, endedAtMs: 8_800, durationMs: 4_700 }, { ...child, status: 'succeeded', startedAtMs: 4_000, endedAtMs: 8_900, durationMs: 4_900 })
+    expect(after.spans('{P}')).toEqual([[0, 9_000, 'running']])
+    expect(after.spans('{C}')).toEqual([[4_000, 8_900, 'succeeded']])
+    expect(after.statuses['Package']).toBe('running')
+    expect(after.perf.nodeMetrics.find(m => m.nodeId === '{P}')).toMatchObject({ executionCount: 1, status: 'running' })
+
+    const load = send(12_000, { executableId: '{LOAD}', refId: 'Package\\Load', name: 'Load', status: 'running', startedAtMs: 9_100 })
+    expect(load.spans('{LOAD}')).toEqual([[9_100, 12_000, 'running']])
+    expect(load.perf.heatMapByNodeId['package\\load']?.nodeId).toBe('{LOAD}')
+
+    const end = send(20_000, { ...parent, status: 'succeeded', startedAtMs: 0, endedAtMs: 20_000, durationMs: 20_000 })
+    expect(end.spans('{P}')).toEqual([[0, 20_000, 'succeeded']])
+    expect(end.perf.nodeMetrics.find(m => m.nodeId === '{P}')).toMatchObject({ executionCount: 1, totalDurationMs: 20_000 })
+  })
+
+  describe('a serial loop that calls a child package', () => {
+    type Update = Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>['updates'][number]
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    const run = { runId: 'run-calls', packageId: 'pkg-calls' }
+    const start = () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(t0)
+      const reducer = new SsisExecutionEventReducer({ isWorkspaceEverOpened: () => false, trackLocalLongRun: () => {}, releaseLocalLongRun: () => {} })
+      const node = (dtsId: string, refId: string, objectName: string, kind: string, executables: unknown[] = []) => ({
+        id: dtsId, dtsId, refId, objectName, creationName: kind, kind, isContainer: executables.length > 0, disabled: false,
+        delayValidation: false, hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables
+      })
+      reducer.packageNodeMetaByPackage.set(run.packageId, indexPackageExecutablesMeta(
+        [node('{WORK}', 'Package\\Work', 'Work', 'ForLoop', [node('{STEP}', 'Package\\Work\\Step', 'Step', 'ExecutePackage')])] as unknown as Parameters<typeof indexPackageExecutablesMeta>[0],
+        { dtsId: '{P}', refId: 'Package', packageName: 'Caller' }
+      ))
+      let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+        { type: 'started', ...run, packageName: 'Caller.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+      ])
+      return (atMs: number, ...updates: Update[]) => {
+        vi.setSystemTime(t0 + atMs)
+        snap = reducer.reduceExecutionEventBatch(snap, [{ type: 'nodeStatus', ...run, updates }])
+        const perf = snap.perfByPackage[run.packageId]!
+        return {
+          perf,
+          statuses: snap.executionsByPackage[run.packageId]!.nodeStatuses,
+          rows: buildTimelineRows(perf, false, new Set()).map(row => `${'  '.repeat(row.depth)}${row.name} ${row.executionCount}x ${row.status}`)
+        }
+      }
+    }
+    const caller = { executableId: '{P}', refId: 'Package', name: 'Caller' }
+    const work = { executableId: '{WORK}', refId: 'Package\\Work', name: 'Work' }
+    const step = { executableId: '{STEP}', refId: 'Package\\Work\\Step', name: 'Step' }
+    const at = (update: Omit<Update, 'status'>, startedAtMs: number, endedAtMs?: number): Update => endedAtMs === undefined
+      ? { ...update, status: 'running', startedAtMs }
+      : { ...update, status: 'succeeded', startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs }
+    // A copied package: its loop and its task keep the caller's ids, paths and names.
+    const copy = { executableId: '{COPY}', refId: 'Package', name: 'Copy', nodeId: 'child-1\\Package', parentNodeId: 'Package\\Work\\Step', kind: 'Package' }
+    const copyWork = { ...work, nodeId: 'child-1\\Package\\Work', parentNodeId: copy.nodeId, kind: 'ForLoop' }
+    const copyStep = { ...step, nodeId: 'child-1\\Package\\Work\\Step', parentNodeId: copyWork.nodeId, kind: 'Task' }
+
+    it('keeps the tasks of a copied package under it, at a peak of 1x, and leaves the canvas to the caller', () => {
+      const send = start()
+      const first = send(100, at(caller, 0), at(work, 0), at(step, 0), at(copy, 0), at(copyWork, 1), at(copyStep, 2))
+      const running = ['Caller 1x running', '  Work 1x running', '    Step 1x running', '      Copy 1x running', '        Work 1x running', '          Step 1x running']
+      expect(first.rows).toEqual(running)
+      expect(first.perf.peakParallelism).toBe(1)
+
+      // The child package ends at once; its status and heat are not those of the caller's nodes with the same ids.
+      const second = send(5_000, { ...at(copyStep, 2, 4_000), status: 'failed' }, at(copyWork, 1, 4_000), at(copy, 0, 4_000))
+      expect(second.statuses).toMatchObject({ '{P}': 'running', '{WORK}': 'running', '{STEP}': 'running', Step: 'running', '{COPY}': 'succeeded' })
+      for (const key of ['{WORK}', 'package\\work', 'work']) expect(second.perf.heatMapByNodeId[key]).toMatchObject({ nodeId: '{WORK}', status: 'running' })
+      expect(second.perf.nodeMetrics.slice(0, 3).map(m => m.nodeId)).toEqual(['{P}', '{WORK}', '{STEP}'])
+
+      const third = send(9_000, at(step, 0, 4_100), at(step, 4_200), at(copy, 4_200), at(copyWork, 4_200), at(copyStep, 4_200))
+      expect(third.perf.peakParallelism).toBe(1)
+      expect(third.rows).toEqual(['Caller 1x running', '  Work 1x running', '    Step 2x running', '      Copy 2x running', '        Work 2x running', '          Step 2x running'])
+      for (const metric of third.perf.nodeMetrics) expect(metric.totalDurationMs).toBeLessThanOrEqual(9_000)
+    })
+
+    it('shows a peak of 1x while a child package has no running task', () => {
+      expect(start()(100, at(caller, 0), at(work, 0), at(step, 0), at(copy, 0)).perf.peakParallelism).toBe(1)
+    })
+
+    it('nests a child package by the parents a Windows host sends', () => {
+      const child = { executableId: '{C}', refId: 'Package', name: 'Child', parentNodeId: '{STEP}', kind: 'Package' }
+      const childWork = { executableId: '{CW}', refId: 'Package\\Work', name: 'Work', parentNodeId: '{C}', kind: 'ForLoop' }
+      const childStep = { executableId: '{CS}', refId: 'Package\\Work\\Step', name: 'Step', parentNodeId: '{CW}', kind: 'Task' }
+      const { rows, perf } = start()(100, at(caller, 0), at(work, 0), at(step, 0), at(child, 0), at(childWork, 0), at(childStep, 0))
+      expect(rows).toEqual(['Caller 1x running', '  Work 1x running', '    Step 1x running', '      Child 1x running', '        Work 1x running', '          Step 1x running'])
+      expect(perf.peakParallelism).toBe(1)
+    })
+
+    it('keeps a package running while it calls itself, without node ids', () => {
+      const send = start()
+      send(100, at(caller, 0), at(step, 10))
+      const spans = (atMs: number, ...updates: Update[]) => send(atMs, ...updates).perf.spans.filter(s => s.nodeId === '{P}').map(s => [s.startedAtMs, s.endedAtMs, s.status])
+      expect(spans(4_500, at(caller, 4_000))).toEqual([[0, 4_500, 'running'], [4_000, 4_500, 'running']])
+      expect(spans(9_000, at(caller, 4_000, 8_900))).toEqual([[0, 9_000, 'running'], [4_000, 8_900, 'succeeded']])
+      expect(spans(20_000, at(step, 10, 19_990), at(caller, 0, 20_000))).toEqual([[0, 20_000, 'succeeded'], [4_000, 8_900, 'succeeded']])
+    })
+
+    it('keeps the calling task running when the copied package skips its own task of the same id', () => {
+      const send = start()
+      send(60, at(caller, 0), at(step, 5), at(copy, 50))
+      const { perf, statuses } = send(5_000, { ...copyStep, parentNodeId: copy.nodeId, status: 'skipped' })
+      expect(perf.spans.filter(s => s.nodeId === '{STEP}').map(s => [s.startedAtMs, s.endedAtMs, s.status])).toEqual([[5, 5_000, 'running']])
+      expect(statuses['{STEP}']).toBe('running')
+    })
+
+    it('shows what starts after a loop that filled the timeline, as running and under its container', () => {
+      const send = start()
+      const passes = Array.from({ length: ssisPerfLimits.maxSpans + 500 }, (_, i) => [at(copyStep, i, i + 1)]).flat()
+      passes[7] = { ...passes[7]!, status: 'failed' }
+      send(3_000, at(caller, 0), at(copy, 0), ...passes)
+      const later = { executableId: '{LATER}', refId: 'Package\\Later', name: 'Later', kind: 'ForLoop' }
+      const inner = { executableId: '{INNER}', refId: 'Package\\Later\\Inner', name: 'Inner', kind: 'Task' }
+      const { perf, rows } = send(3_500, at(copy, 0, 3_000), at(later, 3_001), at(inner, 3_002))
+      expect(rows).toEqual(expect.arrayContaining(['Caller 1x running', '  Later 1x running', '    Inner 1x running']))
+      expect(perf.spans).toHaveLength(ssisPerfLimits.maxSpans)
+      expect(perf.spansTruncated).toBe(true)
+      expect(perf.totalSpanCount).toBe(ssisPerfLimits.maxSpans + 504)
+      expect(perf.warnings).toEqual(['2,000 of 2,504 spans shown. Counts and durations cover the task runs reported so far.'])
+      expect(perf.nodeMetrics.find(m => m.nodeId === copyStep.nodeId)?.status).toBe('failed')
+      expect(perf.peakParallelism).toBe(1)
+      // The pass that runs now is shown too, in place of an earlier one.
+      const next = send(4_000, at(inner, 3_002, 3_600), at(inner, 3_700))
+      expect(next.rows).toContain('    Inner 2x running')
+      expect(next.perf.spans).toHaveLength(ssisPerfLimits.maxSpans)
+    })
+
+    it('never takes back the count and time of a finished task when later ones fill the timeline', () => {
+      const send = start()
+      const passes = (id: string, from: number, count: number) =>
+        Array.from({ length: count }, (_, i) => at({ executableId: id, refId: `Package\\${id}`, name: id }, from + i * 2, from + i * 2 + 1))
+      const first = passes('{A}', 0, ssisPerfLimits.maxSpans)
+      first[3] = { ...first[3]!, status: 'failed' }
+      send(4_000, at(caller, 0), ...first)
+      const { perf } = send(9_000, ...passes('{B}', 4_000, 2_500))
+      const metric = (id: string) => perf.nodeMetrics.find(m => m.nodeId === id)
+      expect(metric('{A}')).toMatchObject({ executionCount: 2_000, totalDurationMs: 2_000, minStartMs: 0, maxEndMs: 3_999, status: 'failed' })
+      expect(metric('{B}')).toMatchObject({ executionCount: 2_500, totalDurationMs: 2_500, minStartMs: 4_000, maxEndMs: 8_999 })
+      expect(perf.spans).toHaveLength(ssisPerfLimits.maxSpans)
+
+      // A run that has lost some of its spans has one bar for all of them, however few are left.
+      const tasks = Array.from({ length: 20 }, (_, i) => passes(`{T${i}}`, 9_000 + i * 400, 200)).flat()
+      const full = send(17_000, ...tasks).perf
+      expect(full.spans.filter(s => s.nodeId === '{A}').length).toBeLessThan(160)
+      const host = mount(createElement(ExecutionTimelineDock, { snapshot: full }))
+      const row = [...host.querySelectorAll('.ssis-gantt-row')].find(el => el.textContent?.includes('{A}'))!
+      expect(row.querySelectorAll('.ssis-gantt-bar')).toHaveLength(1)
+      expect(row.textContent).toContain('2000x')
+      expect(row.textContent).toContain('2.00s')
+    })
+
+    it('counts the passes of a task that has a single span left in a full timeline', () => {
+      const send = start()
+      const other = Array.from({ length: ssisPerfLimits.maxSpans - 1 }, (_, i) => at({ executableId: `{N${i}}`, name: `N${i}` }, i, i + 1))
+      const { perf } = send(5_000, ...other, at({ executableId: '{A}', name: 'A' }, 10, 20), at({ executableId: '{A}', name: 'A' }, 30, 40))
+      expect(perf.nodeMetrics.find(m => m.nodeId === '{A}')).toMatchObject({ executionCount: 2, totalDurationMs: 20 })
+    })
+
+    it('still corrects a pass that no longer has a span, and keeps all figures when the run ends without totals', () => {
+      const service = new SsisStudioService({ ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: () => () => {} } as never } as never)
+      const send = (...updates: Update[]) => service.applyExecutionEvent({ type: 'nodeStatus', ...run, updates })
+      const task = { executableId: '{A}', name: 'A' }
+      const metric = () => service.getSnapshot().perfByPackage[run.packageId]!.nodeMetrics.find(m => m.nodeId === '{A}')
+      service.applyExecutionEvent({ type: 'started', ...run, packageName: 'Caller.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] })
+      send(...Array.from({ length: ssisPerfLimits.maxSpans + 100 }, (_, i) => at(task, i * 2, i * 2 + 1)))
+      const other = { executableId: '{B}', name: 'B' }
+      send(...Array.from({ length: 5 }, (_, i) => at(other, 5_000 + i * 2, 5_001 + i * 2)))
+      // The last pass has made room for the other task; its host reports a later end for it.
+      send(at(task, 4_198, 4_208))
+      expect(metric()).toMatchObject({ executionCount: 2_100, totalDurationMs: 2_109, maxEndMs: 4_208 })
+      service.applyExecutionEvent({ type: 'completed', ...run, status: 'cancelled', elapsedMs: 6_000, errorCount: 0, warningCount: 0, droppedEvents: 0, message: '' })
+      expect(metric()).toMatchObject({ executionCount: 2_100, totalDurationMs: 2_109 })
+      expect(service.getSnapshot().perfByPackage[run.packageId]!.warnings).toEqual(['This run ended before its totals arrived. Counts and durations are partial, for only 2,105 task runs.'])
+      service.dispose()
+    })
+
+    it('sends a click on a row of a child package to the task that calls it, and selects only the caller\'s row', () => {
+      const { perf } = start()(100, at(caller, 0), at(work, 0), at(step, 0), at(copy, 0), at(copyWork, 1), at(copyStep, 2))
+      const onSelectNode = vi.fn()
+      const host = mount(createElement(ExecutionTimelineDock, { snapshot: perf, selectedNodeId: '{WORK}', onSelectNode }))
+      const rows = [...host.querySelectorAll('.ssis-gantt-row')]
+      expect(rows.map(row => row.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false', 'false', 'false', 'false'])
+      for (const row of rows) act(() => { row.querySelector<HTMLButtonElement>('.ssis-gantt-node-btn')!.click() })
+      expect(onSelectNode.mock.calls.map(call => call[0])).toEqual(['{P}', '{WORK}', '{STEP}', '{STEP}', '{STEP}', '{STEP}'])
+    })
+
+    it('does not count the tasks that call one package at the same time as work of their own', () => {
+      const call = (id: string) => ({ executableId: id, refId: `Package\\${id}`, name: id, kind: 'ExecutePackage' })
+      const same = { executableId: '{SAME}', refId: 'Package', name: 'Same', kind: 'Package', parentNodeId: '{A}' }
+      const inner = { executableId: '{INNER}', refId: 'Package\\Inner', name: 'Inner', kind: 'Task', parentNodeId: '{SAME}' }
+      const send = start()
+      expect(send(50, at(caller, 0), at(call('{A}'), 1), at(call('{B}'), 1)).perf.peakParallelism).toBe(2)
+      expect(send(1_000, at(same, 60), at(inner, 61)).perf.peakParallelism).toBe(1)
+
+      // After a long run the package, which ran twice, has only its totals.
+      const node = (nodeId: string, kind: string, parentNodeId: string | undefined, executionCount = 1) => ({
+        nodeId, kind, ...(parentNodeId ? { parentNodeId } : {}), executableName: nodeId, status: 'succeeded' as const,
+        minStartMs: 0, maxEndMs: 100, totalDurationMs: 100 * executionCount, executionCount
+      })
+      const pass = (index: number, startedAtMs: number) => ({
+        spanId: `{INNER}#${index}`, nodeId: '{INNER}', parentNodeId: '{SAME}', executableName: 'Inner', kind: 'Task', status: 'succeeded' as const,
+        startedAtMs, endedAtMs: startedAtMs + 10, durationMs: 10, iterationIndex: index
+      })
+      const perf = buildLocalPerfSnapshot({
+        ...run, packageName: 'Caller', status: 'succeeded', elapsedMs: 100, spansTruncated: true, totalSpanCount: 5_000,
+        spans: [pass(1, 0), pass(2, 5), pass(3, 20)],
+        nodeStats: [node('{P}', 'Package', undefined), node('{A}', 'ExecutePackage', '{P}'), node('{B}', 'ExecutePackage', '{P}'), node('{SAME}', 'Package', '{A}', 2), node('{INNER}', 'Task', '{SAME}', 4_000)]
+      })
+      expect(perf.peakParallelism).toBe(2)
+    })
+
+    it('walks every node once for the critical path, however often packages call each other or themselves', () => {
+      const interval = (nodeId: string, parentNodeId: string | undefined, startedAtMs: number, endedAtMs: number, index = 1) =>
+        ({ spanId: `${nodeId}#${index}`, nodeId, parentNodeId, startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs })
+      // Following every way down would never end, so the walk stops where it reads a span again and again.
+      const pathOf = (spans: readonly ReturnType<typeof interval>[]) => {
+        let reads = 0
+        return computeCriticalPath(spans.map(span => ({ ...span, get durationMs() { if (++reads > spans.length * 2) throw new Error('walked twice'); return span.durationMs } })))
+      }
+      const levels = [interval('L0', undefined, 0, 100)]
+      for (let level = 1; level < 30; level++) {
+        for (const [i, call] of [`A${level}`, `B${level}`].entries()) {
+          levels.push(interval(call, `L${level - 1}`, i * 50, i * 50 + 50), interval(`L${level}`, call, i * 50, i * 50 + 50, i + 1))
+        }
+      }
+      expect(pathOf(levels).criticalPathMs).toBe(100)
+      expect(pathOf(levels).criticalNodeIds.has('L29')).toBe(true)
+
+      const twoSelfCalls = [
+        interval('P', 'C1', 1, 9), interval('C1', 'P', 0, 10), interval('P', 'C2', 11, 19, 2), interval('C2', 'P', 10, 20), interval('P', undefined, 0, 20, 3)
+      ]
+      expect(pathOf(twoSelfCalls).criticalPathMs).toBe(20)
+      expect([...pathOf(twoSelfCalls).criticalNodeIds].sort()).toEqual(['C1', 'C2', 'P'])
+    })
+
+    it('shows the totals of a package that calls itself, although they name it as its own ancestor', () => {
+      const node = (nodeId: string, kind: string, parentNodeId: string, startedAtMs: number, endedAtMs: number) =>
+        ({ nodeId, parentNodeId, executableName: nodeId, kind, status: 'succeeded' as const, startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs })
+      const inner = node('{P}', 'Package', '{CALL}', 1, 9), call = node('{CALL}', 'ExecutePackage', '{P}', 0, 10)
+      const { parentNodeId: _none, ...outer } = { ...inner, startedAtMs: 0, endedAtMs: 10, durationMs: 10 }
+      const perf = buildLocalPerfSnapshot({
+        ...run, packageName: 'Caller', status: 'succeeded', elapsedMs: 10, spansTruncated: false, totalSpanCount: 3,
+        spans: [inner, call, outer].map((span, i) => ({ ...span, spanId: `${span.nodeId}#${i}`, iterationIndex: 1 })),
+        nodeStats: [{ ...inner, executionCount: 2 }, { ...call, executionCount: 1 }].map(({ startedAtMs: _start, endedAtMs: _end, durationMs, ...n }) =>
+          ({ ...n, minStartMs: 0, maxEndMs: 10, totalDurationMs: durationMs }))
+      })
+      expect(buildTimelineRows(perf, false, new Set()).map(row => [row.depth, row.name])).toEqual([[0, '{P}'], [1, '{CALL}']])
+      expect(perf.criticalPathMs).toBe(10)
+      // Metrics that still have the loop get their rows too.
+      const looped = { ...perf, nodeMetrics: perf.nodeMetrics.map(m => m.nodeId === '{P}' ? { ...m, parentNodeId: '{CALL}' } : m) }
+      expect(buildTimelineRows(looped, true, new Set())).toHaveLength(2)
+    })
+
+    it('gives the same rows and peak from the totals after the run', () => {
+      const nodes = [
+        { ...copyStep, kind: 'Task' }, copyWork,
+        // A task of the copied package's event handler, named and identified like the caller's.
+        { ...copyStep, nodeId: 'child-1\\Package.EventHandlers[OnError]\\Step', parentNodeId: copy.nodeId, kind: 'Task' },
+        copy,
+        { ...step, nodeId: 'Package\\Work\\Step', parentNodeId: 'Package\\Work', kind: 'Task', executablePath: step.refId },
+        { ...work, nodeId: 'Package\\Work', parentNodeId: 'Package', kind: 'ForLoop', executablePath: work.refId },
+        { ...caller, nodeId: 'Package', kind: 'Package', executablePath: 'Package' }
+      ].map(({ refId: _refId, name, ...node }) => ({ ...node, executableName: name, status: 'succeeded' as const }))
+      const startOf = (node: { readonly nodeId: string }) => node.nodeId.includes('EventHandlers') ? 10 : 0
+      const perf = buildLocalPerfSnapshot({
+        ...run, packageName: 'Caller', status: 'succeeded', elapsedMs: 20, spansTruncated: false, totalSpanCount: nodes.length,
+        spans: nodes.map(node => ({ ...node, spanId: `${node.nodeId}#1`, startedAtMs: startOf(node), endedAtMs: startOf(node) + 10, durationMs: 10, iterationIndex: 1 })),
+        nodeStats: nodes.map(node => ({ ...node, minStartMs: startOf(node), maxEndMs: startOf(node) + 10, totalDurationMs: 10, executionCount: 1 }))
+      })
+      const rows = buildTimelineRows(perf, false, new Set())
+      expect(rows.map(row => [row.depth, row.name])).toEqual([[0, 'Caller'], [1, 'Work'], [2, 'Step'], [3, 'Copy'], [4, 'Work'], [5, 'Step'], [4, 'Step']])
+      expect(rows.every(row => row.isCriticalPath)).toBe(true)
+      expect(perf.peakParallelism).toBe(1)
+      expect(perf.heatMapByNodeId['{WORK}']?.nodeId).toBe('{WORK}')
+      expect(perf.nodeMetrics.slice(0, 3).every(m => !m.nodeId.startsWith('child-'))).toBe(true)
+    })
+  })
+
+  describe('runs whose reported times overlap the last recorded end', () => {
+    type Update = Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>['updates'][number]
+    const t0 = new Date('2026-12-28T00:00:00.000Z').getTime()
+    const run = { runId: 'run-overlap', packageId: 'pkg-overlap' }
+    const running = (startedAtMs: number): Update => ({ executableId: '{T}', name: 'Task', status: 'running', startedAtMs })
+    const ended = (status: 'succeeded' | 'failed', startedAtMs: number, endedAtMs: number): Update =>
+      ({ executableId: '{T}', name: 'Task', status, startedAtMs, endedAtMs, durationMs: endedAtMs - startedAtMs })
+    const start = () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(t0)
+      const reducer = new SsisExecutionEventReducer({ isWorkspaceEverOpened: () => false, trackLocalLongRun: () => {}, releaseLocalLongRun: () => {} })
+      let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot(), [
+        { type: 'started', ...run, packageName: 'Overlap.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }
+      ])
+      return (atMs: number, ...updates: Update[]) => {
+        vi.setSystemTime(t0 + atMs)
+        snap = reducer.reduceExecutionEventBatch(snap, [{ type: 'nodeStatus', ...run, updates }])
+        const perf = snap.perfByPackage[run.packageId]!
+        return {
+          status: snap.executionsByPackage[run.packageId]?.nodeStatuses['{T}'],
+          peak: perf.peakParallelism,
+          total: perf.nodeMetrics.find(m => m.nodeId === '{T}')!.totalDurationMs,
+          spans: perf.spans.map(s => [s.startedAtMs, s.endedAtMs, s.status])
+        }
+      }
+    }
+
+    it('shows a pass that starts a rounding step before the last end', () => {
+      const send = start()
+      expect(send(50, ended('succeeded', 11, 13), running(12))).toMatchObject({ status: 'running', peak: 1, spans: [[11, 13, 'succeeded'], [13, 50, 'running']] })
+      expect(send(9_000, ended('succeeded', 12, 9_000))).toMatchObject({ status: 'succeeded', peak: 1, spans: [[11, 13, 'succeeded'], [13, 9_000, 'succeeded']] })
+    })
+
+    it('settles and counts a pass that also ends by the last end', () => {
+      const open = start()
+      open(50, ended('succeeded', 11, 13), running(12))
+      expect(open(60, ended('failed', 12, 13))).toMatchObject({ status: 'failed', spans: [[11, 13, 'succeeded'], [13, 13, 'failed']] })
+      const coalesced = start()
+      expect(coalesced(50, ended('succeeded', 11, 13), ended('failed', 12, 13))).toMatchObject({ status: 'failed', spans: [[11, 13, 'succeeded'], [13, 13, 'failed']] })
+    })
+
+    it('keeps the status of every run when a host counts from 0 again', () => {
+      const send = start()
+      expect(send(1_100, running(5), ended('succeeded', 5, 1_000), running(6)).status).toBe('running')
+      expect(send(1_800, ended('failed', 6, 700)).status).toBe('failed')
+      const third = send(1_900, running(7))
+      expect(third).toMatchObject({ status: 'running', peak: 1 })
+      expect(third.spans).toHaveLength(3)
+      expect(third.total).toBeLessThanOrEqual(1_900)
+    })
+
+    it('gives overlapping runs of an event handler or a child package their true times once they complete', () => {
+      const send = start()
+      send(20, running(10), running(12), running(14))
+      expect(send(50, ended('succeeded', 10, 50), ended('failed', 12, 49)).status).toBe('running')
+      expect(send(80, ended('succeeded', 14, 80))).toEqual({
+        status: 'succeeded', peak: 3, total: 143, spans: [[10, 50, 'succeeded'], [12, 49, 'failed'], [14, 80, 'succeeded']]
+      })
+    })
+
+    it('counts an overlapping run whose start the batcher replaced, whichever run ends first', () => {
+      const send = start()
+      send(50, running(12))
+      expect(send(500, ended('succeeded', 10, 500))).toMatchObject({ status: 'running', peak: 2, spans: [[12, 500, 'running'], [10, 500, 'succeeded']] })
+      expect(send(600, ended('succeeded', 12, 600))).toMatchObject({ status: 'succeeded', peak: 2, total: 1_078, spans: [[12, 600, 'succeeded'], [10, 500, 'succeeded']] })
+      const latestFirst = start()
+      latestFirst(50, running(12))
+      latestFirst(300, ended('succeeded', 12, 300))
+      expect(latestFirst(500, ended('failed', 10, 500))).toMatchObject({ status: 'failed', peak: 2, spans: [[12, 300, 'succeeded'], [10, 500, 'failed']] })
+    })
+
+    it('marks an earlier run failed without ending the run that is open', () => {
+      const send = start()
+      expect(send(60, running(10), running(40), ended('failed', 10, 30))).toMatchObject({
+        status: 'running', spans: [[10, 40, 'failed'], [40, 60, 'running']]
+      })
+    })
   })
 })

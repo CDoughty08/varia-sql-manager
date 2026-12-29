@@ -8,10 +8,11 @@ import {
   type ConditionalSplitBranch,
   type ConditionalSplitConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
+import type { SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
 import { uniqueName } from './unique-name'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConditionalSplitEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -34,6 +35,7 @@ export default function ConditionalSplitEditor({
   onCancel,
   onDirtyChange
 }: ConditionalSplitEditorProps) {
+  const openExpression = useExpressionOpener()
   const [config, setConfig] = useState<ConditionalSplitConfig>(() => parseConditionalSplitConfig(component))
 
   const exprVars = useMemo<readonly SsisExpressionVariableRef[]>(
@@ -84,7 +86,7 @@ export default function ConditionalSplitEditor({
   }
 
   const openBranchFx = async (branch: ConditionalSplitBranch) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: component.refId,
@@ -99,10 +101,13 @@ export default function ConditionalSplitEditor({
   }
 
   const nameCheck = useObjectNameCheck(config.name, nameProblem)
-  const handleSave = () => {
-    if (nameCheck.refuse()) return
-    onApply(applyConditionalSplitConfig(component, config))
+  const buildUpdated = () => applyConditionalSplitConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
   }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">

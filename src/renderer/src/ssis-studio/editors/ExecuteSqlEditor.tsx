@@ -17,7 +17,6 @@ import {
   type SqlResultSetMode,
   type SqlSourceType
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
@@ -25,6 +24,7 @@ import type { SsisScriptVariableOption } from './SsisEditorModal'
 import VariableNameField, { useMappedVariables, VariableNameList } from './VariableNameField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ExecuteSqlEditorProps {
   readonly executable: SsisExecutableDto
@@ -68,6 +68,7 @@ export default function ExecuteSqlEditor({
 }: ExecuteSqlEditorProps) {
   const variableListId = useId()
   const [tab, setTab] = useState<SqlEditorTab>('general')
+  const openExpression = useExpressionOpener()
   const [objectName, setObjectName] = useState(executable.objectName)
   const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('general'))
   const parameterVariables = useMappedVariables(() => setTab('parameters'))
@@ -102,7 +103,7 @@ export default function ExecuteSqlEditor({
   }
 
   const handleOpenFx = async (propName: string) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: executable.refId,
@@ -196,12 +197,11 @@ export default function ExecuteSqlEditor({
     }))
   }
 
-  const handleSave = () => {
-    if (nameCheck.refuse() || (!xmlReadOnly && (parameterVariables.refuse(config.parameterMappings) || resultVariables.refuse(config.resultMappings)))) return
+  const buildUpdated = (): SsisExecutableDto => {
     const serialized = executable.hasProtectedObjectData
       ? undefined
       : (!parseResult.ok ? parseResult.rawXml : serializeExecuteSqlConfig(config))
-    const updated: SsisExecutableDto = {
+    return {
       ...executable,
       objectName: objectName.trim() || executable.objectName,
       ...(description ? { description } : { description: undefined }),
@@ -210,8 +210,13 @@ export default function ExecuteSqlEditor({
       propertyExpressions,
       ...(serialized !== undefined ? { objectDataXml: serialized } : {})
     }
-    onApply(updated)
   }
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse() || (!xmlReadOnly && (parameterVariables.refuse(config.parameterMappings) || resultVariables.refuse(config.resultMappings)))) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <VariableNameList id={variableListId} options={availableVariables} />

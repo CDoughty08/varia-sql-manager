@@ -299,7 +299,7 @@ describe('A name the package does not take', () => {
     expect(field.value).toBe(before)
     type('Free')
     pressApply()
-    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({ [key]: 'Free' }))
+    expect(onApply.mock.calls.map(([updated]) => updated[key])).toEqual(['Free'])
   })
 })
 

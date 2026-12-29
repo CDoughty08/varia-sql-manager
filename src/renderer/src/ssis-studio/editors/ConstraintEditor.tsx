@@ -6,7 +6,6 @@ import {
   parseConstraintConfig,
   type ConstraintEditorConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import { constraintScopeId } from '../../../../shared/ssis-studio/expression-scope'
 import {
   ssisConstraintEvalOps,
@@ -17,6 +16,7 @@ import {
 } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import FieldProblem, { useRequiredExpression } from './FieldProblem'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConstraintEditorProps {
   readonly constraint: SsisPrecedenceConstraintDto
@@ -46,6 +46,7 @@ export default function ConstraintEditor({
   onCancel,
   onDirtyChange
 }: ConstraintEditorProps) {
+  const openExpression = useExpressionOpener()
   const [config, setConfig] = useState<ConstraintEditorConfig>(() => parseConstraintConfig(constraint))
 
   const expressionEnabled = config.evalOp !== 'Constraint'
@@ -53,7 +54,7 @@ export default function ConstraintEditor({
   const required = useRequiredExpression<HTMLTextAreaElement>(config.expression, expressionEnabled, 'Enter the expression that decides whether the constraint is met.')
 
   const handleOpenFx = async () => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: constraintScopeId(constraint.refId),
@@ -71,10 +72,13 @@ export default function ConstraintEditor({
     }
   }
 
-  const handleSave = () => {
-    if (required.refuse()) return
-    onApply(applyConstraintConfig(constraint, config))
+  const buildUpdated = () => applyConstraintConfig(constraint, config)
+  const handleSave = (): boolean => {
+    if (required.refuse()) return false
+    onApply(buildUpdated())
+    return true
   }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">

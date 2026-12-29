@@ -51,7 +51,7 @@ import type {
   SsisSaveProjectPropertiesInput,
   SsisSaveProjectPropertiesResult
 } from '../../../../shared/ssis-studio/properties'
-import { PackageChangeGuard, SsisSaveDeclinedError } from './changed-files'
+import { isPackageDirtyDoc, PackageChangeGuard, SsisSaveDeclinedError } from './changed-files'
 import { isMissingFrom, isOutsideDataFlows, refreshAfterRename } from './shared-script-usages'
 import { unwrap, type SsisConnectionEditorState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot, connectionViewFor } from './workspace-collection'
@@ -135,7 +135,12 @@ export class SsisConnectionsAndPackagesController {
     if (!ssis?.renamePackage) return
     const wasOpen = this.host.getSnapshot().openPackages.some(p => p.id === input.packageId)
     await this.host.runBusy(async () => {
+      // The file's new name makes it another package here: the tab and every editor of the old one close.
+      if (!await this.host.confirmDirty(undefined, { commitDiscard: false, packageIds: new Set([input.packageId]) })) return
       const res = unwrap(await ssis.renamePackage!(input))
+      if (res.packageId !== input.packageId) {
+        for (const { doc } of [...this.host.dirtyMap.values()]) if (isPackageDirtyDoc(doc, input.packageId)) this.host.discardDirtyDocument(doc.id)
+      }
       this.host.applyWorkspace(res.workspace)
       this.host.patch({
         packageNameModal: null,
@@ -545,7 +550,7 @@ export class SsisConnectionsAndPackagesController {
       const dirtyMemberDocs = [...this.host.dirtyMap.values()].map(e => e.doc).filter(doc =>
         doc.id === `ssis-params:${input.projectId}`
         || doc.id.startsWith(`ssis-props:conn:${input.projectId}:`)
-        || [...pkgIds].some(id => doc.id === `pkg:${id}` || doc.id === `ssis-vars:${id}` || doc.id === `ssis-props:package:${id}` || doc.id.startsWith(`df:${id}:`))
+        || [...pkgIds].some(id => isPackageDirtyDoc(doc, id))
       )
       if (dirtyMemberDocs.length > 0) {
         const ok = await this.host.confirmDirtyDocs(dirtyMemberDocs, { commitDiscard: true })

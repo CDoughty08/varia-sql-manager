@@ -42,7 +42,22 @@ export interface SsisExpressionEditorResult {
   readonly expression: string
 }
 
-export type SsisExpressionEditorHandler = (request: SsisExpressionEditorRequest) => Promise<SsisExpressionEditorResult>
+/** An open Expression Editor, for the editor whose item the expression belongs to. */
+export interface SsisExpressionEditorControl {
+  /** Brings it forward, saying that its text has to be applied or dropped first. */
+  raise(): void
+  /** Closes it as Cancel does. */
+  close(): void
+}
+
+/** What an editor that opens expressions follows, so that it does not close or save without their text. */
+export interface SsisExpressionEditorOwner {
+  opened(control: SsisExpressionEditorControl): void
+  /** After every edit: whether the text differs from the one it opened with. */
+  edited(changed: boolean): void
+}
+
+export type SsisExpressionEditorHandler = (request: SsisExpressionEditorRequest, owner?: SsisExpressionEditorOwner) => Promise<SsisExpressionEditorResult>
 
 let registeredHandler: SsisExpressionEditorHandler | undefined
 
@@ -60,7 +75,7 @@ export function getExpressionEditorHook(): SsisExpressionEditorHandler | undefin
 }
 
 /** Opens the registered Expression Editor if available; otherwise resolves cancelled without mutating the expression. */
-export async function openExpressionEditor(request: SsisExpressionEditorRequest): Promise<SsisExpressionEditorResult> {
+export async function openExpressionEditor(request: SsisExpressionEditorRequest, owner?: SsisExpressionEditorOwner): Promise<SsisExpressionEditorResult> {
   if (!registeredHandler) return { accepted: false, expression: request.initialExpression }
-  return registeredHandler(request)
+  return owner ? registeredHandler(request, owner) : registeredHandler(request)
 }

@@ -2724,15 +2724,18 @@ function forEachExecutable(model: PackageDesignerModel, visit: (exec: SsisExecut
   for (const handler of model.eventHandlers) walk(handler.executables)
 }
 
-/** The model with empty settings, rather than none known, for those of the given tasks that had none yet. */
-function withoutSettings(model: PackageDesignerModel, ids: ReadonlySet<string>): PackageDesignerModel {
-  const each = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => ({
+function mapExecutables(model: PackageDesignerModel, change: (exec: SsisExecutableDto) => SsisExecutableDto): PackageDesignerModel {
+  const each = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => change({
     ...exec,
-    ...(ids.has(exec.id) && exec.objectDataXml === undefined ? { objectDataXml: '' } : {}),
     executables: each(exec.executables),
     eventHandlers: exec.eventHandlers.map(handler => ({ ...handler, executables: each(handler.executables) }))
   }))
   return { ...model, executables: each(model.executables), eventHandlers: model.eventHandlers.map(handler => ({ ...handler, executables: each(handler.executables) })) }
+}
+
+/** The model with empty settings, rather than none known, for those of the given tasks that had none yet. */
+function withoutSettings(model: PackageDesignerModel, ids: ReadonlySet<string>): PackageDesignerModel {
+  return mapExecutables(model, exec => ids.has(exec.id) && exec.objectDataXml === undefined ? { ...exec, objectDataXml: '' } : exec)
 }
 
 export class ControlFlowHistory {
@@ -2801,6 +2804,11 @@ export class ControlFlowHistory {
       ...entry,
       model: { ...entry.model, layout: nextLayout }
     }
+  }
+
+  /** Changes the task in every snapshot, for what the package has now and Undo does not take back. */
+  updateExecutableInPlace(id: string, update: (exec: SsisExecutableDto) => SsisExecutableDto): void {
+    for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: mapExecutables(entry.model, exec => exec.id === id ? update(exec) : exec) }
   }
 
   undo(): PackageDesignerModel | undefined {

@@ -444,10 +444,13 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   async save(id: string): Promise<boolean> {
     const doc = this.get(id)
     if (!doc) return true
-    const dirtyIds = this.dirtyDocIdsFor(doc)
-    for (const dirtyId of dirtyIds) {
-      const ok = await this.deps.ssisStudio.dirtyCloseGuard.saveDocument(dirtyId)
-      if (!ok) return false
+    const attempted = new Set<string>()
+    for (;;) {
+      const nextDirtyId = this.dirtyDocIdsFor(doc).find(dirtyId => !attempted.has(dirtyId))
+      if (!nextDirtyId) break
+      attempted.add(nextDirtyId)
+      const ok = await this.deps.ssisStudio.dirtyCloseGuard.saveDocument(nextDirtyId)
+      if (!ok || this.disposed) return false
     }
     return true
   }
@@ -460,10 +463,18 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     const doc = this.get(id)
     if (!doc) return true
     if (!options?.force) {
-      const dirtyIds = this.dirtyDocIdsFor(doc)
-      for (const dirtyId of dirtyIds) {
-        const ok = await this.deps.ssisStudio.confirmDirtyDocument(dirtyId)
+      if (doc.kind === 'package' && doc.packageId && this.deps.ssisStudio.confirmPackageDirty) {
+        const ok = await this.deps.ssisStudio.confirmPackageDirty(doc.packageId)
         if (!ok || this.disposed) return false
+      } else {
+        const confirmed = new Set<string>()
+        for (;;) {
+          const nextDirtyId = this.dirtyDocIdsFor(doc).find(dirtyId => !confirmed.has(dirtyId))
+          if (!nextDirtyId) break
+          const ok = await this.deps.ssisStudio.confirmDirtyDocument(nextDirtyId)
+          if (!ok || this.disposed) return false
+          confirmed.add(nextDirtyId)
+        }
       }
     }
     const latest = this.get(id)

@@ -17,6 +17,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface FlatFileEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -38,6 +39,13 @@ export default function FlatFileEditor(props: FlatFileEditorProps) {
 function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCancel }: FlatFileEditorProps) {
   const [config, setConfig] = useState<FlatFileSourceConfig>(() => parseFlatFileSourceConfig(component))
   const nameCheck = useObjectNameCheck(config.name, nameProblem)
+  const buildUpdated = () => applyFlatFileSourceConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
   const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
   const pickerConns = ffConns.length > 0 ? ffConns : connections
 
@@ -132,7 +140,7 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => { if (!nameCheck.refuse()) onApply(applyFlatFileSourceConfig(component, config)) }}>
+      <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
@@ -144,6 +152,13 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
 function FlatFileDestinationForm({ component, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: FlatFileEditorProps) {
   const [config, setConfig] = useState<FlatFileDestinationConfig>(() => parseFlatFileDestinationConfig(component))
   const nameCheck = useObjectNameCheck(config.name, nameProblem)
+  const buildUpdated = () => applyFlatFileDestinationConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
   const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
   const pickerConns = ffConns.length > 0 ? ffConns : connections
 
@@ -315,7 +330,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => { if (!nameCheck.refuse()) onApply(applyFlatFileDestinationConfig(component, config)) }}>
+      <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>

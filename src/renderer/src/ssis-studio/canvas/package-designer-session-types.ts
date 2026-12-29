@@ -40,6 +40,8 @@ export interface DataFlowTaskSession {
   propagationPrevCols: readonly SsisSchemaColumnSnapshotDto[]
   camera?: CanvasCamera
   unsavedNewTask: boolean
+  /** Read from the package and not on the canvas since. */
+  unseen?: boolean
   /** The package version this task was read from; a task new in the designer uses the package's own. */
   fileSha256?: string
 }

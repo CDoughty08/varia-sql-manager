@@ -3,21 +3,27 @@ import { readFileSync } from 'node:fs'
 import type { editor } from 'monaco-editor'
 import { createFormatOnSaveGate, SqlFormattingService } from '../src/renderer/src/services/sql-formatting'
 import { defaultSettings } from '../src/shared/settings/catalog'
-import type { ApiResult, OpenedFiles, OpenSqlFile, VariaApi } from '../src/shared/contracts'
+import type { ApiResult, OpenedFiles, OpenSqlFile, RecentFile, VariaApi } from '../src/shared/contracts'
+import type { WorkspaceId } from '../src/shared/workspace'
 import { FileService, type FileServiceOptions } from '../src/renderer/src/services/files'
 import type { QueryService } from '../src/renderer/src/services/queries'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { filesContribution, watchExternalChanges } from '../src/renderer/src/contributions/files'
+import { windows } from '../src/renderer/src/core/windows'
 import { deferred, documentFixture, type SaveResponse } from './fixtures/documents'
 import { connectionInfo, connectionOptions, manualTimers } from './fixtures/workbench'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import type { EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
+import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 const openedFile = (id = 'opened', path = 'C:/opened.sql'): OpenSqlFile => ({ id, path, name: path.split('/').at(-1)!, content: 'SELECT 1', encoding: 'utf8', readOnly: false, eol: 'lf', mixedEol: false })
-function fixture(extraOptions: Pick<FileServiceOptions, 'beforeSave' | 'reviewUnsaved'> = {}) {
+function fixture(extraOptions: Pick<FileServiceOptions, 'beforeSave' | 'reviewUnsaved' | 'onSsisLaunchFiles'> & {
+  recentFiles?: RecentFile[]
+  pickRecent?: (options: unknown) => Promise<{ id: string } | undefined>
+} = {}) {
   const doc = documentFixture()
   const api = {
     ...doc.api,
@@ -36,16 +42,33 @@ function fixture(extraOptions: Pick<FileServiceOptions, 'beforeSave' | 'reviewUn
   const options = { autoReload: false }
   // Nothing to ask about unless a test says otherwise: every session ends plainly.
   const queries = { isRunning: vi.fn<(id: string) => boolean>(() => false), mayHaveTransaction: vi.fn<(id: string) => Promise<boolean>>(async () => false), confirmSessions: vi.fn<QueryService['confirmSessions']>(async () => new Map()), sessionNote: vi.fn<QueryService['sessionNote']>() }
-  const files = new FileService(doc.documents, queries, api, { autoReload: () => options.autoReload, ...extraOptions }), commands = new CommandService()
+  const { recentFiles: initialRecent, pickRecent, ...serviceOptions } = extraOptions
+  const files = new FileService(doc.documents, queries, api, { autoReload: () => options.autoReload, ...serviceOptions })
   // Focus is in Object Explorer when `explorer.panel` says so; its selection is `explorer.target`.
-  const explorer: { panel: '' | 'explorer'; target?: { connectionId: string; database?: string } } = { panel: '' }
-  const context = { get: () => contextRecord('win32', { activePanel: explorer.panel }) }
-  const connections = { get: (id: string) => id === 'server-b' ? { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' } : undefined }
+  const explorer: { panel: '' | 'explorer'; target?: { connectionId: string; database?: string }; workspace: WorkspaceId } = { panel: '', workspace: 'sql' }
+  const context = { get: () => contextRecord('win32', { activePanel: explorer.panel, activeWorkspace: explorer.workspace }) }
+  const commands = new CommandService({ state: () => context.get() })
+  const extraConnections = new Map<string, LiveConnection>([
+    ['server-b', { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' }]
+  ])
+  const liveConnections: LiveConnection[] = []
+  const connections = {
+    get: (id: string) => liveConnections.find(connection => connection.id === id) ?? extraConnections.get(id),
+    live: () => liveConnections
+  }
   const groups = { groups: [] as EditorGroupSnapshot['groups'], activeGroup: '' }
-  const contribution = filesContribution({ files, commands, documents: doc.documents, context, connections, explorer: { queryTarget: () => explorer.target }, editorGroups: { getSnapshot: () => groups } }, { writeClipboardText: async () => ({ ok: true, value: undefined }), revealSqlFile: async () => ({ ok: true, value: undefined }) })
+  const recent = initialRecent ?? []
+  const recentStore = { getSnapshot: () => recent as readonly RecentFile[], subscribe: () => () => {} }
+  const quickInput = pickRecent ? { pick: vi.fn(pickRecent) as never } : undefined
+  const contribution = filesContribution({
+    files, commands, documents: doc.documents, context, connections,
+    explorer: { queryTarget: () => explorer.target }, editorGroups: { getSnapshot: () => groups },
+    ...(initialRecent ? { recentFiles: recentStore } : {}),
+    ...(quickInput ? { quickInput } : {})
+  }, { writeClipboardText: async () => ({ ok: true, value: undefined }), revealSqlFile: async () => ({ ok: true, value: undefined }) })
   doc.documents.create('SQLQuery1.sql', '', 'master', 'server-a')
   cleanups.push(() => { contribution.dispose(); commands.dispose(); files.dispose(); doc.documents.dispose() })
-  return { ...doc, api, queries, files, commands, contribution, explorer, options, groups }
+  return { ...doc, api, queries, files, commands, contribution, explorer, options, groups, recent, quickInput, liveConnections, extraConnections }
 }
 
 describe('file commands', () => {
@@ -193,6 +216,208 @@ describe('file commands', () => {
     explorer.target = undefined
     await commands.run('file.new')
     expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'sales', name: 'SQLQuery5.sql' })
+  })
+  it('opens New Query on Object Explorer\'s selected server or the only live connection when no query is open', async () => {
+    const { documents, commands, explorer, liveConnections } = fixture()
+    const serverA: LiveConnection = { ...connectionInfo('server-a'), options: connectionOptions, database: 'analytics' }
+    const serverB: LiveConnection = { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' }
+    // Close the last open query so the editor area is empty and Object Explorer does not have focus.
+    await commands.run('file.close')
+    expect(documents.active).toBeUndefined()
+    expect(explorer.panel).toBe('')
+
+    // Selected server node in Object Explorer (without tree focus): uses that server and its database.
+    explorer.target = { connectionId: 'server-b' }
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'sales' })
+
+    // Close again, select a database node in Object Explorer (without tree focus): preserves the node's database.
+    await commands.run('file.close')
+    explorer.target = { connectionId: 'server-b', database: 'AppData' }
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
+
+    // Nothing usable selected in Object Explorer, exactly one live connection: uses that live connection.
+    await commands.run('file.close')
+    explorer.target = undefined
+    liveConnections.push(serverA)
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'server-a', database: 'analytics' })
+
+    // Nothing usable selected and two live connections: opens disconnected rather than picking arbitrarily.
+    await commands.run('file.close')
+    liveConnections.push(serverB)
+    await commands.run('file.new')
+    const disconnectedFirst = documents.active
+    expect(disconnectedFirst).toMatchObject({ database: 'master' })
+    expect(disconnectedFirst?.connectionId).toBeUndefined()
+
+    // Active query disconnected on purpose: New Query copies the disconnected state while focus is outside the tree.
+    explorer.target = { connectionId: 'server-b', database: 'AppData' }
+    liveConnections.splice(1) // back to one live connection
+    await commands.run('file.new')
+    const disconnectedSecond = documents.active
+    expect(disconnectedSecond?.id).not.toBe(disconnectedFirst?.id)
+    expect(disconnectedSecond).toMatchObject({ database: 'master' })
+    expect(disconnectedSecond?.connectionId).toBeUndefined()
+
+    // With the tree focused and nothing selected, an intentionally disconnected active query still stays disconnected.
+    explorer.panel = 'explorer'
+    explorer.target = undefined
+    await commands.run('file.new')
+    const disconnectedThird = documents.active
+    expect(disconnectedThird?.id).not.toBe(disconnectedSecond?.id)
+    expect(disconnectedThird).toMatchObject({ database: 'master' })
+    expect(disconnectedThird?.connectionId).toBeUndefined()
+
+    // With the tree focused and a usable node selected, New Query uses that node as in SSMS.
+    explorer.target = { connectionId: 'server-b', database: 'AppData' }
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
+  })
+  it('falls back from tabs of no server and empty groups, keeps the server of a custom tab, connected or lost, and enforces SQL-Server-only refusal on the resolved target', async () => {
+    const { documents, commands, explorer, groups, liveConnections, extraConnections } = fixture()
+    const bigQuery: LiveConnection = {
+      ...connectionInfo('bq-1'),
+      database: '',
+      providerId: 'bigquery',
+      options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' }
+    }
+    extraConnections.set('bq-1', bigQuery)
+    const reportError = vi.spyOn(commands, 'reportError')
+
+    // Close the initial query; register custom providers for a connectionless tab (help) and a connected tab (tableDesigner).
+    await commands.run('file.close')
+    const stubProvider = (kind: 'help' | 'tableDesigner') => ({ kind, inSaveAll: false, saves: false, save: async () => true, closed: () => {}, canClose: () => undefined, revision: () => 0, follows: () => false, focus: () => {} })
+    const helpReg = documents.registerProvider(stubProvider('help'))
+    const designerReg = documents.registerProvider(stubProvider('tableDesigner'))
+    cleanups.push(() => { helpReg.dispose(); designerReg.dispose() })
+
+    // Connectionless non-query tab (e.g. Getting Started): uses Object Explorer selection or the only live connection.
+    const help = documents.openCustom('help', 'Getting Started', undefined, '')
+    explorer.target = { connectionId: 'server-b', database: 'AppData' }
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
+    await commands.run('file.close')
+    documents.activate(help.id)
+    explorer.target = undefined
+    liveConnections.push({ ...connectionInfo('server-a'), options: connectionOptions, database: 'analytics' })
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'server-a', database: 'analytics' })
+
+    // Connectionless value tab (XML): also falls back instead of opening disconnected.
+    const xml = documents.openText({ name: 'value.xml', text: '<a/>', kind: 'xml' })
+    documents.activate(xml.id)
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'server-a', database: 'analytics' })
+
+    // Connected custom tab (Table Designer): copies that tab's connection and database over Explorer selection.
+    const designer = documents.openCustom('tableDesigner', 'dbo.Orders', 'server-b', 'Orders')
+    documents.activate(designer.id)
+    explorer.target = { connectionId: 'server-a', database: 'WrongDb' }
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'Orders' })
+
+    // Custom tab whose connection was lost: stays on its own server, though another is selected and one other is live,
+    // from the toolbar and from its group's + button.
+    extraConnections.set('dead-sql', { ...connectionInfo('dead-sql'), options: connectionOptions, database: 'Orders', lost: true })
+    const lostDesigner = documents.openCustom('tableDesigner', 'dbo.Lost', 'dead-sql', 'Orders')
+    documents.activate(lostDesigner.id)
+    explorer.target = { connectionId: 'server-b', database: 'AppData' }
+    groups.groups = [{ id: 'g-lost', active: lostDesigner.id, documents: [lostDesigner.id] }]
+    expect(liveConnections).toHaveLength(1)
+    for (const args of [undefined, { editorGroup: 'g-lost' }]) {
+      documents.activate(lostDesigner.id)
+      await commands.run('file.new', args)
+      expect(documents.active?.id).not.toBe(lostDesigner.id)
+      expect(documents.active).toMatchObject({ connectionId: 'dead-sql', database: 'Orders' })
+    }
+    // The focused tree's selection is an explicit choice, as it is from a query.
+    documents.activate(lostDesigner.id)
+    explorer.panel = 'explorer'
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
+    explorer.panel = ''
+    explorer.target = undefined
+
+    // A tab that only remembers its server (disconnected from Object Explorer, or reopened at startup): opens disconnected.
+    const keptDesigner = documents.openKeptCustom('tableDesigner', 'dbo.Kept', 'Orders', 'target-a')
+    groups.groups = [{ id: 'g-kept', active: keptDesigner.id, documents: [keptDesigner.id] }]
+    for (const args of [undefined, { editorGroup: 'g-kept' }]) {
+      documents.activate(keptDesigner.id)
+      await commands.run('file.new', args)
+      expect(documents.active?.id).not.toBe(keptDesigner.id)
+      expect(documents.active?.connectionId).toBeUndefined()
+    }
+
+    // SQL Server connection with an empty database string resolves to 'master'; BigQuery with a default dataset keeps it.
+    await commands.run('file.closeAll')
+    liveConnections.splice(0, liveConnections.length,
+      { ...connectionInfo('sql-empty-db'), options: connectionOptions, database: '' },
+      { ...connectionInfo('hidden-sql'), options: connectionOptions, database: 'HiddenDb', inExplorer: false })
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'sql-empty-db', database: 'master' })
+
+    await commands.run('file.closeAll')
+    const bigQueryWithDataset: LiveConnection = { ...bigQuery, id: 'bq-ds', database: 'sales' }
+    extraConnections.set('bq-ds', bigQueryWithDataset)
+    liveConnections.splice(0, liveConnections.length, bigQueryWithDataset)
+    await commands.run('file.new')
+    expect(documents.active).toMatchObject({ connectionId: 'bq-ds', database: 'sales' })
+
+    // Empty editor area + BigQuery selected in Object Explorer (without tree focus): T-SQL procedure shortcut is refused.
+    await commands.run('file.closeAll')
+    expect(documents.active).toBeUndefined()
+    explorer.panel = ''
+    explorer.target = { connectionId: 'bq-1' }
+    await commands.run('query.newSpWho')
+    expect(documents.getSnapshot().documents).toHaveLength(0)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenLastCalledWith('This is a SQL Server command. Select a SQL Server connection first.')
+
+    // Empty editor area + nothing selected + BigQuery is the only live connection: T-SQL procedure shortcut is also refused.
+    explorer.target = undefined
+    liveConnections.splice(0, liveConnections.length, bigQuery)
+    await commands.run('query.newSpHelp')
+    expect(documents.getSnapshot().documents).toHaveLength(0)
+    expect(reportError).toHaveBeenCalledTimes(2)
+
+    // Empty editor group (+ button / strip double-click): uses the fallback target and enforces the same refusal.
+    groups.groups = [{ id: 'g-empty', active: '', documents: [] }]
+    await commands.run('query.newSpLock', { editorGroup: 'g-empty' })
+    expect(documents.getSnapshot().documents).toHaveLength(0)
+    expect(reportError).toHaveBeenCalledTimes(3)
+    explorer.target = { connectionId: 'server-b', database: 'AppData' }
+    await commands.run('file.new', { editorGroup: 'g-empty' })
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
+
+    // Editor group showing an intentionally disconnected query stays disconnected even with a live server selected.
+    const disconnectedQuery = documents.create('disconnected.sql', '', 'master', undefined)
+    groups.groups = [{ id: 'g-disc', active: disconnectedQuery.id, documents: [disconnectedQuery.id] }]
+    await commands.run('file.new', { editorGroup: 'g-disc' })
+    expect(documents.active?.id).not.toBe(disconnectedQuery.id)
+    expect(documents.active).toMatchObject({ database: 'master' })
+    expect(documents.active?.connectionId).toBeUndefined()
+
+    // Editor group showing a connectionless non-query tab uses the fallback target.
+    const groupHelp = documents.openCustom('help', 'Getting Started', undefined, '')
+    groups.groups = [{ id: 'g-help', active: groupHelp.id, documents: [groupHelp.id] }]
+    await commands.run('file.new', { editorGroup: 'g-help' })
+    expect(documents.active).toMatchObject({ connectionId: 'server-b', database: 'AppData' })
+
+    // Stale group.active with no fallback must open disconnected instead of inheriting documents.active (e.g. BigQuery) or bypassing refusal.
+    const activeBq = documents.create('bq.sql', '', '', 'bq-1')
+    documents.activate(activeBq.id)
+    explorer.target = undefined
+    liveConnections.splice(0, liveConnections.length,
+      { ...connectionInfo('server-a'), options: connectionOptions, database: 'analytics' },
+      { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' })
+    groups.groups = [{ id: 'g-stale', active: 'missing-doc-id', documents: [] }]
+    await commands.run('query.newSpWho', { editorGroup: 'g-stale' })
+    expect(documents.active?.id).not.toBe(activeBq.id)
+    expect(documents.active).toMatchObject({ database: 'master' })
+    expect(documents.active?.connectionId).toBeUndefined()
+    expect(reportError).toHaveBeenCalledTimes(3)
   })
   it('captures the open-dialog target and opens multiple clean documents', async () => {
     const { documents, api, commands } = fixture()
@@ -1646,5 +1871,333 @@ describe('FileService beforeSave hook (formatOnSave)', () => {
     await gate(doc.id)
     expect(maybeFormatOnSave).toHaveBeenCalledTimes(1)
     expect(maybeFormatOnSave).toHaveBeenCalledWith(f.documents.get(doc.id), model, fakeEditor)
+  })
+})
+
+describe('file open focus (UI-006)', () => {
+  it('reports from FileService.open and openRecent whether a SQL document was opened or activated without SSIS taking over', async () => {
+    let switchedToSsis = false
+    const onSsisLaunchFiles = vi.fn(async () => { switchedToSsis = true })
+    const f = fixture({ onSsisLaunchFiles })
+
+    // Cancel returns false.
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [], errors: [] } })
+    expect(await f.files.open()).toBe(false)
+
+    // Opening a single file returns true.
+    const a = openedFile('file-a', 'C:/long.sql')
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [a], errors: [] } })
+    expect(await f.files.open()).toBe(true)
+
+    // Re-activating an already-open file returns true.
+    f.documents.activate(f.documents.getSnapshot().documents[0]!.id)
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [a], errors: [] } })
+    expect(await f.files.open()).toBe(true)
+    expect(f.documents.active?.file?.id).toBe('file-a')
+
+    // Partial success (one SQL file opened, one sibling errored) still returns true and reports the error.
+    const b = openedFile('file-b', 'C:/invoices.sql')
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [b], errors: ['Could not read missing.sql.'] } })
+    expect(await f.files.open()).toBe(true)
+    expect(f.documents.active?.file?.id).toBe('file-b')
+    expect(f.files.getSnapshot().error).toContain('Could not read missing.sql.')
+
+    // Pure error returns false.
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [], errors: ['Could not read bad.sql.'] } })
+    expect(await f.files.open()).toBe(false)
+
+    // IPC error returns false.
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: false, error: 'Dialog failed.' })
+    expect(await f.files.open()).toBe(false)
+
+    // Busy lock returns false without invoking IPC.
+    const hold = deferred<void>(), busy = f.documents.runTask(() => hold.promise)
+    expect(await f.files.open()).toBe(false)
+    hold.resolve(); await busy
+
+    // SSIS file alone returns false.
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [], errors: [], ssisFiles: [{ token: 't1', kind: 'solution', name: 'ETL.sln' }] } })
+    expect(await f.files.open()).toBe(false)
+    expect(switchedToSsis).toBe(true)
+
+    // SQL + SSIS opened together: SSIS workspace takes over, so returns false.
+    const c = openedFile('file-c', 'C:/mixed-launch.sql')
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [c], errors: [], ssisFiles: [{ token: 't2', kind: 'package', name: 'Load.dtsx' }] } })
+    expect(await f.files.open()).toBe(false)
+    expect(f.documents.active?.file?.id).toBe('file-c')
+
+    // SQL + SSIS where SSIS launch fails (e.g. SSIS Studio disabled): SQL file opened in SQL workspace, so returns true.
+    onSsisLaunchFiles.mockRejectedValueOnce(new Error('Enable SSIS Studio in Tools › Options to open SSIS files.'))
+    const d = openedFile('file-d', 'C:/sql-wins.sql')
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [d], errors: [], ssisFiles: [{ token: 't3', kind: 'package', name: 'Disabled.dtsx' }] } })
+    expect(await f.files.open()).toBe(true)
+    expect(f.documents.active?.file?.id).toBe('file-d')
+
+    // openRecent: returns true on open/activate, false on empty/error.
+    f.api.openRecentFile.mockResolvedValueOnce({ ok: true, value: { files: [a], errors: [] } })
+    expect(await f.files.openRecent('recent-a')).toBe(true)
+    expect(f.documents.active?.file?.id).toBe('file-a')
+    f.api.openRecentFile.mockResolvedValueOnce({ ok: true, value: { files: [], errors: ['File not found.'] } })
+    expect(await f.files.openRecent('recent-missing')).toBe(false)
+  })
+
+  it('focuses the opened or re-activated file on file.open immediately and on next frame, respecting focusHeld and user input', async () => {
+    const f = fixture(), frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
+    cleanups.push(() => vi.unstubAllGlobals())
+    const focused: (string | undefined)[] = []
+    vi.spyOn(f.documents, 'focusActive').mockImplementation(() => { focused.push(f.documents.active?.name) })
+
+    // Opening from Object Explorer or focused tab puts focus in the newly opened file at once and after draw.
+    f.explorer.panel = 'explorer'
+    const first = openedFile('f1', 'C:/ledger.sql')
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [first], errors: [] } })
+    await f.commands.run('file.open')
+    expect(focused).toEqual(['ledger.sql'])
+    expect(frames).toHaveLength(1)
+    frames.shift()!()
+    expect(focused).toEqual(['ledger.sql', 'ledger.sql'])
+
+    // Re-activating an already-open file focuses it too.
+    focused.length = 0
+    f.documents.activate(f.documents.getSnapshot().documents[0]!.id)
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [first], errors: [] } })
+    await f.commands.run('file.open')
+    expect(focused).toEqual(['ledger.sql'])
+    frames.shift()!()
+    expect(focused).toEqual(['ledger.sql', 'ledger.sql'])
+
+    // Opening multiple files focuses the last activated file.
+    focused.length = 0
+    const m1 = openedFile('m1', 'C:/one.sql'), m2 = openedFile('m2', 'C:/two.sql')
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [m1, m2], errors: [] } })
+    await f.commands.run('file.open')
+    expect(focused).toEqual(['two.sql'])
+    frames.shift()!()
+    expect(focused).toEqual(['two.sql', 'two.sql'])
+
+    // While focus is held (e.g. palette/menu closing), immediate focus is skipped and next frame focuses once released.
+    focused.length = 0
+    let held = true
+    vi.stubGlobal('document', { querySelector: () => held ? {} : null, activeElement: null })
+    const third = openedFile('f3', 'C:/invoices.sql')
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [third], errors: [] } })
+    await f.commands.run('file.open')
+    expect(focused).toEqual([])
+    held = false
+    frames.shift()!()
+    expect(focused).toEqual(['invoices.sql'])
+
+    // If user input arrives before the deferred frame runs, preserveUserInput skips the frame focus.
+    focused.length = 0
+    const fourth = openedFile('f4', 'C:/after-input.sql')
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [fourth], errors: [] } })
+    await f.commands.run('file.open')
+    expect(focused).toEqual(['after-input.sql'])
+    const revSpy = vi.spyOn(windows, 'inputRevision', 'get').mockReturnValue(windows.inputRevision + 1)
+    try {
+      frames.shift()!()
+      expect(focused).toEqual(['after-input.sql'])
+    } finally { revSpy.mockRestore() }
+  })
+
+  it('skips SQL focus when an SSIS file switches the workspace, including if SSIS fails after switching workspace', async () => {
+    let switchWorkspace!: () => void
+    const f = fixture({ onSsisLaunchFiles: async () => { switchWorkspace() } })
+    switchWorkspace = () => { f.explorer.workspace = 'ssis' }
+    const frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
+    cleanups.push(() => vi.unstubAllGlobals())
+    const focusSpy = vi.spyOn(f.documents, 'focusActive')
+
+    // SSIS file switches workspace: no SQL focus.
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [], errors: [], ssisFiles: [{ token: 's1', kind: 'solution', name: 'DW.sln' }] } })
+    await f.commands.run('file.open')
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(frames).toEqual([])
+
+    // Mixed SQL + SSIS where SSIS switches workspace and then throws: SQL focus is still skipped because workspace is 'ssis'.
+    f.explorer.workspace = 'sql'
+    switchWorkspace = () => { f.explorer.workspace = 'ssis'; throw new Error('Corrupt solution.') }
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [openedFile('mix', 'C:/mix.sql')], errors: [], ssisFiles: [{ token: 's2', kind: 'solution', name: 'Bad.sln' }] } })
+    await f.commands.run('file.open')
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(frames).toEqual([])
+
+    // Workspace switching to SSIS between open and next frame skips the deferred frame focus.
+    f.explorer.workspace = 'sql'
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [openedFile('late', 'C:/late.sql')], errors: [] } })
+    await f.commands.run('file.open')
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+    f.explorer.workspace = 'ssis'
+    frames.shift()!()
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns focus to the active query on Cancel from the toolbar Open button without stealing focus from Object Explorer or tabs', async () => {
+    const f = fixture(), frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
+    cleanups.push(() => vi.unstubAllGlobals())
+    const focusSpy = vi.spyOn(f.documents, 'focusActive')
+
+    const body: { [key: string]: unknown } = { nodeType: 1, tagName: 'BODY', closest: () => null }
+    body.ownerDocument = { body }
+    const toolbarButton = { nodeType: 1, tagName: 'BUTTON', ownerDocument: { body }, closest: (selector: string) => selector === '.header-toolbar' ? {} : null }
+    const explorerTree = { nodeType: 1, tagName: 'DIV', ownerDocument: { body }, closest: () => null }
+    let activeElement: unknown = explorerTree
+    vi.stubGlobal('document', { querySelector: () => null, body, get activeElement() { return activeElement } })
+
+    // Cancel from Object Explorer (Ctrl+O): does not steal focus.
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [], errors: [] } })
+    await f.commands.run('file.open')
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(frames).toEqual([])
+
+    // Cancel from toolbar Open button where focus stayed on the button: returns focus to active query.
+    activeElement = toolbarButton
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [], errors: [] } })
+    await f.commands.run('file.open')
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+    frames.shift()!()
+    expect(focusSpy).toHaveBeenCalledTimes(2)
+
+    // Cancel from toolbar Open button where disabling it during busy dropped focus to body: returns focus to active query.
+    focusSpy.mockClear()
+    activeElement = toolbarButton
+    f.api.openSqlFiles.mockImplementationOnce(async () => {
+      activeElement = body
+      return { ok: true, value: { files: [], errors: [] } }
+    })
+    await f.commands.run('file.open')
+    expect(focusSpy).toHaveBeenCalledTimes(1)
+    frames.shift()!()
+    expect(focusSpy).toHaveBeenCalledTimes(2)
+
+    // Cancel from toolbar Open button if focus moved elsewhere (e.g. user clicked Object Explorer while open): does not steal focus.
+    focusSpy.mockClear()
+    activeElement = toolbarButton
+    f.api.openSqlFiles.mockImplementationOnce(async () => {
+      activeElement = explorerTree
+      return { ok: true, value: { files: [], errors: [] } }
+    })
+    await f.commands.run('file.open')
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(frames).toEqual([])
+
+    // Cancel from toolbar Open button when no query is open: does not call focusActive.
+    focusSpy.mockClear()
+    await f.documents.close(f.documents.active!.id)
+    activeElement = toolbarButton
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [], errors: [] } })
+    await f.commands.run('file.open')
+    expect(focusSpy).not.toHaveBeenCalled()
+  })
+
+  it('focuses the opened file for File › Recent Files and Open Recent File… from the palette', async () => {
+    const recentFiles: RecentFile[] = [
+      { id: 'r1', name: 'recent-a.sql', path: 'C:/recent-a.sql' },
+      { id: 'r2', name: 'recent-b.sql', path: 'C:/recent-b.sql' }
+    ]
+    let picked: { id: string } | undefined = { id: 'r2' }
+    const f = fixture({ recentFiles, pickRecent: async () => picked }), frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
+    cleanups.push(() => vi.unstubAllGlobals())
+    const focused: (string | undefined)[] = []
+    vi.spyOn(f.documents, 'focusActive').mockImplementation(() => { focused.push(f.documents.active?.name) })
+
+    // Menu item with explicit recentFile id.
+    f.api.openRecentFile.mockResolvedValueOnce({ ok: true, value: { files: [openedFile('r1-doc', 'C:/recent-a.sql')], errors: [] } })
+    await f.commands.run('file.openRecent', { recentFile: 'r1' })
+    expect(focused).toEqual(['recent-a.sql'])
+    frames.shift()!()
+    expect(focused).toEqual(['recent-a.sql', 'recent-a.sql'])
+
+    // Palette pick opens and focuses the picked file.
+    focused.length = 0
+    f.api.openRecentFile.mockResolvedValueOnce({ ok: true, value: { files: [openedFile('r2-doc', 'C:/recent-b.sql')], errors: [] } })
+    await f.commands.run('file.openRecent')
+    expect(focused).toEqual(['recent-b.sql'])
+    frames.shift()!()
+    expect(focused).toEqual(['recent-b.sql', 'recent-b.sql'])
+
+    // Palette dismissed (Escape): does not call openRecentFile or focusActive.
+    focused.length = 0
+    picked = undefined
+    await f.commands.run('file.openRecent')
+    expect(focused).toEqual([])
+    expect(frames).toEqual([])
+
+    // Failed openRecent does not steal focus.
+    f.api.openRecentFile.mockResolvedValueOnce({ ok: true, value: { files: [], errors: ['Missing file.'] } })
+    await f.commands.run('file.openRecent', { recentFile: 'r1' })
+    expect(focused).toEqual([])
+    expect(frames).toEqual([])
+  })
+
+  it('ignores stale args.state.activeWorkspace when workspace switches to SSIS, reports adopt/partial failures accurately, and avoids raising a popout on main toolbar Cancel', async () => {
+    let switchWorkspace!: () => void
+    const recentFiles: RecentFile[] = [{ id: 'r1', name: 'recent.sql', path: 'C:/recent.sql' }]
+    const f = fixture({ onSsisLaunchFiles: async () => { switchWorkspace() }, recentFiles })
+    switchWorkspace = () => { f.explorer.workspace = 'ssis'; throw new Error('Corrupt solution.') }
+    const frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
+    cleanups.push(() => vi.unstubAllGlobals())
+    const focusSpy = vi.spyOn(f.documents, 'focusActive')
+
+    // Menu args stamped activeWorkspace: 'sql' before opening; SSIS switch must still suppress SQL focus.
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [openedFile('stale-1', 'C:/stale1.sql')], errors: [], ssisFiles: [{ token: 's1', kind: 'solution', name: 'Bad.sln' }] } })
+    await f.commands.run('file.open', { state: { activeWorkspace: 'sql' } })
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(frames).toEqual([])
+
+    f.explorer.workspace = 'sql'
+    f.api.openRecentFile.mockResolvedValueOnce({ ok: true, value: { files: [openedFile('stale-2', 'C:/stale2.sql')], errors: [], ssisFiles: [{ token: 's2', kind: 'solution', name: 'Bad2.sln' }] } })
+    await f.commands.run('file.openRecent', { recentFile: 'r1', state: { activeWorkspace: 'sql' } })
+    expect(focusSpy).not.toHaveBeenCalled()
+    expect(frames).toEqual([])
+
+    // adopt returns true for SQL files and false for SSIS-only or empty payloads.
+    f.explorer.workspace = 'sql'
+    switchWorkspace = () => { f.explorer.workspace = 'ssis' }
+    expect(await f.files.adopt({ files: [openedFile('ad-1', 'C:/adopted.sql')], errors: [] })).toBe(true)
+    expect(await f.files.adopt({ files: [], errors: [], ssisFiles: [{ token: 's3', kind: 'solution', name: 'Drop.sln' }] })).toBe(false)
+    expect(await f.files.adopt({ files: [], errors: [] })).toBe(false)
+
+    // Partial failure where a second file fails during create still reports true because the first file opened.
+    f.explorer.workspace = 'sql'
+    const origCreate = f.documents.create.bind(f.documents)
+    let creates = 0
+    vi.spyOn(f.documents, 'create').mockImplementation((...args) => {
+      creates++
+      if (creates === 2) throw new Error('Second file failed.')
+      return origCreate(...args)
+    })
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [openedFile('p1', 'C:/p1.sql'), openedFile('p2', 'C:/p2.sql')], errors: [] } })
+    expect(await f.files.open()).toBe(true)
+    expect(f.documents.active?.file?.id).toBe('p1')
+    expect(f.api.releaseSqlFile).toHaveBeenCalledWith('p2')
+
+    // Cancel from main window's toolbar button must not raise a popped-out active document.
+    focusSpy.mockClear()
+    const body: { [key: string]: unknown } = { nodeType: 1, tagName: 'BODY', closest: () => null }
+    body.ownerDocument = { body }
+    const toolbarButton = { nodeType: 1, tagName: 'BUTTON', ownerDocument: { body }, closest: (selector: string) => selector === '.header-toolbar' ? {} : null }
+    vi.stubGlobal('document', { querySelector: () => null, body, activeElement: toolbarButton })
+    const poppedId = f.documents.active!.id
+    f.groups.groups = [{ id: 'pop-1:1', windowId: 'pop-1', active: poppedId, documents: [poppedId] }]
+    const popCommands = new CommandService({ state: () => contextRecord('win32', { activeWorkspace: 'sql' }) })
+    const popSub = filesContribution({
+      files: f.files,
+      commands: popCommands,
+      documents: f.documents,
+      context: { get: () => contextRecord('win32', { activeWorkspace: 'sql' }) },
+      connections: { get: () => undefined, live: () => [] },
+      explorer: { queryTarget: () => undefined },
+      editorGroups: { getSnapshot: () => f.groups, windowOf: id => id === poppedId ? 'pop-1' : undefined }
+    }, { writeClipboardText: async () => ({ ok: true, value: undefined }), revealSqlFile: async () => ({ ok: true, value: undefined }) })
+    cleanups.push(() => { popSub.dispose(); popCommands.dispose() })
+    f.api.openSqlFiles.mockResolvedValueOnce({ ok: true, value: { files: [], errors: [] } })
+    await popCommands.run('file.open')
+    expect(focusSpy).not.toHaveBeenCalled()
   })
 })

@@ -8,7 +8,6 @@ import {
   serializeScriptTaskConfig,
   type ScriptTaskConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import {
   defaultTierATargetFramework,
@@ -26,6 +25,7 @@ import TabLabel from '../../kit/TabLabel'
 import { useChosenSharedScript } from './chosen-shared-script'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 
 export interface ScriptTaskEditorProps {
@@ -37,7 +37,10 @@ export interface ScriptTaskEditorProps {
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly initialTier?: SsisScriptTier
   readonly nameProblem?: SsisNameProblem
-  readonly onApply: (updated: SsisExecutableDto) => void
+  /** False when the item could not take the changes. */
+  readonly onApply: (updated: SsisExecutableDto) => boolean | void
+  /** Asked before anything is written; false when something else has to be finished first. */
+  readonly mayApply?: () => boolean
   readonly onApplyAndEditScript?: (updated: SsisExecutableDto, opts: SsisEditScriptRequest) => Promise<void> | void
   /** Links the script in the package and returns the task as it is afterwards. */
   readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<SsisExecutableDto>
@@ -94,6 +97,7 @@ export default function ScriptTaskEditor({
   initialTier = 'tierA',
   nameProblem,
   onApply,
+  mayApply = () => true,
   onApplyAndEditScript,
   onLinkSharedScript,
   onPromoteScript,
@@ -105,6 +109,7 @@ export default function ScriptTaskEditor({
   winFormsDisabledReason
 }: ScriptTaskEditorProps) {
   const [tab, setTab] = useState<ScriptTaskTab>('script')
+  const openExpression = useExpressionOpener()
   const [objectName, setObjectName] = useState(executable.objectName)
   const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('script'))
   const [description, setDescription] = useState(executable.description ?? '')
@@ -122,7 +127,6 @@ export default function ScriptTaskEditor({
   const [tier, setTier] = useState<SsisScriptTier>(initialTier)
   const [packages, setPackages] = useState<readonly SsisScriptNuGetPackageRef[]>([])
   const [sharedLibraries, setSharedLibraries] = useState<readonly SsisScriptSharedLibraryRef[]>([])
-  const [refsDirty, setRefsDirty] = useState(false)
   const [sourceMode, setSourceMode] = useState<'local' | 'shared'>('local')
   const [selectedSharedPath, setSelectedSharedPath] = useState('')
   const [linkingBusy, setLinkingBusy] = useState(false)
@@ -225,13 +229,15 @@ export default function ScriptTaskEditor({
   const tierLock = isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined
 
   const chosenScript = useChosenSharedScript({
-    item: executable,
     chosen: sourceMode === 'shared' ? selectedSharedPath : null,
     linkedPath: isLinked ? inspected?.sourcePath : undefined,
     isVisualBasic,
     onLink: onLinkSharedScript,
     onPendingChange: onLinkPendingChange
   })
+
+  const chosenScriptRef = useRef(chosenScript)
+  chosenScriptRef.current = chosenScript
 
   const linkedEntry = useMemo(
     () => taskSharedScripts.find(s => s.sourcePath.toLowerCase() === (inspected?.sourcePath || selectedSharedPath).toLowerCase()),
@@ -257,7 +263,7 @@ export default function ScriptTaskEditor({
   }
 
   const handleOpenFx = async (propName: string) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: executable.refId,
@@ -356,22 +362,13 @@ export default function ScriptTaskEditor({
     }
   }
 
-  /** The changes made here on top of `base`. */
-  const buildUpdatedExecutable = (base: SsisExecutableDto): SsisExecutableDto => {
-    // Linking gives a task without a script project one, so what is not set here comes from it.
-    const given = config.projectName ? undefined : parseScriptTaskConfigResult(base.objectDataXml).config
-    const next = given ? {
-      ...config,
-      projectName: given.projectName,
-      language: config.language === parseResult.config.language ? given.language : config.language,
-      entryPoint: config.entryPoint === parseResult.config.entryPoint ? given.entryPoint : config.entryPoint
-    } : config
+  const buildUpdatedExecutable = (): SsisExecutableDto => {
     const serialized = effectiveProtected
       ? undefined
-      : (!parseResult.ok ? parseResult.rawXml : serializeScriptTaskConfig(next, base.objectDataXml))
+      : (!parseResult.ok ? parseResult.rawXml : serializeScriptTaskConfig(config, executable.objectDataXml))
     return {
-      ...base,
-      objectName: objectName.trim() || base.objectName,
+      ...executable,
+      objectName: objectName.trim() || executable.objectName,
       ...(description ? { description } : { description: undefined }),
       disabled,
       delayValidation,
@@ -381,21 +378,28 @@ export default function ScriptTaskEditor({
     }
   }
 
-  const persistExternalizedRefsIfNeeded = async () => {
-    if (!isExternalized || !inspected?.sourcePath || !refsDirty) return
+  // The fields stay open while the references are saved, so what is applied after that is read again.
+  const latestRef = useRef({ build: buildUpdatedExecutable, tier, packages, sharedLibraries })
+  latestRef.current = { build: buildUpdatedExecutable, tier, packages, sharedLibraries }
+
+  const persistExternalizedRefsIfNeeded = async (): Promise<void> => {
+    if (!isExternalized || !inspected?.sourcePath || !refsDirtyRef.current) return
     const api = window.varia?.ssisStudio?.updateScriptManifestReferences
     if (!api) return
+    const saving = latestRef.current
     const res = await api({
       ...(projectId ? { projectId } : { packageId }),
       sourcePath: inspected.sourcePath,
-      packages: [...packages],
-      sharedLibraries: [...sharedLibraries]
+      packages: [...saving.packages],
+      sharedLibraries: [...saving.sharedLibraries]
     })
     if (!res.ok) {
       throw new Error(res.error || 'Could not save script reference changes.')
     }
+    if (!aliveRef.current) return
+    const latest = latestRef.current
+    if (latest.packages !== saving.packages || latest.sharedLibraries !== saving.sharedLibraries) return persistExternalizedRefsIfNeeded()
     refsDirtyRef.current = false
-    setRefsDirty(false)
   }
 
   const refuseChoice = (): boolean => {
@@ -404,45 +408,63 @@ export default function ScriptTaskEditor({
     sharedCardRef.current?.focus()
     return true
   }
+  const refuseRef = useRef((): boolean => false)
+  refuseRef.current = () => nameCheck.refuse() || refuseChoice()
 
-  const handleApplyOnly = async () => {
-    if (actionBusy || linkingBusy || nameCheck.refuse() || refuseChoice()) return
-    setActionBusy(true)
-    setActionError('')
-    try {
-      await persistExternalizedRefsIfNeeded()
-      const base = await chosenScript.settle()
-      if (!aliveRef.current) return
-      onApply(buildUpdatedExecutable(base))
-    } catch (err) {
-      if (!aliveRef.current) return
-      setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
-    } finally {
-      if (aliveRef.current) setActionBusy(false)
-    }
+  /** Saves the references and links the chosen script. False when what was typed meanwhile keeps the editor from applying. */
+  const prepareApply = async (): Promise<boolean> => {
+    await persistExternalizedRefsIfNeeded()
+    if (!aliveRef.current || refuseRef.current() || !mayApply()) return false
+    if (chosenScriptRef.current.pending) await chosenScriptRef.current.link()
+    if (!aliveRef.current || !refuseRef.current()) return aliveRef.current
+    void refreshInspection()
+    return false
   }
 
-  const handleApplyAndEdit = async () => {
-    if (actionBusy || linkingBusy || isVisualBasic || !onApplyAndEditScript || nameCheck.refuse() || refuseChoice()) return
+  const handleApplyOnly = async (): Promise<boolean> => {
+    if (actionBusy || linkingBusy || !mayApply() || refuseRef.current()) return false
     const linksFirst = chosenScript.pending
     setActionBusy(true)
     setActionError('')
     try {
-      await persistExternalizedRefsIfNeeded()
-      const base = await chosenScript.settle()
-      if (!aliveRef.current) return
+      if (!await prepareApply()) return false
+      const applied = onApply(latestRef.current.build()) !== false
+      if (!applied && linksFirst) void refreshInspection()
+      return applied
+    } catch (err) {
+      if (aliveRef.current) {
+        setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
+      }
+      return false
+    } finally {
+      if (aliveRef.current) setActionBusy(false)
+    }
+  }
+  useRegisterSsisEditorApply(handleApplyOnly, buildUpdatedExecutable)
+
+  const handleApplyAndEdit = async () => {
+    if (actionBusy || linkingBusy || isVisualBasic || !onApplyAndEditScript || !mayApply() || refuseRef.current()) return
+    const linksFirst = chosenScript.pending
+    setActionBusy(true)
+    setActionError('')
+    try {
+      if (!await prepareApply()) return
+      const latest = latestRef.current
       // A shared script has its own tier and references.
-      await onApplyAndEditScript(buildUpdatedExecutable(base), linksFirst ? {} : {
-        tier,
-        initialPackages: packages,
-        initialSharedLibraries: sharedLibraries
+      await onApplyAndEditScript(latest.build(), linksFirst ? {} : {
+        tier: latest.tier,
+        initialPackages: latest.packages,
+        initialSharedLibraries: latest.sharedLibraries
       })
     } catch (err) {
       if (!aliveRef.current) return
-      if (linksFirst) void refreshInspection()
       setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
     } finally {
-      if (aliveRef.current) setActionBusy(false)
+      if (aliveRef.current) {
+        setActionBusy(false)
+        // The editor can stay open after the script was linked.
+        if (linksFirst) void refreshInspection()
+      }
     }
   }
 
@@ -933,13 +955,11 @@ export default function ScriptTaskEditor({
           readOnly={isVisualBasic}
           onChangePackages={next => {
             refsDirtyRef.current = true
-            setRefsDirty(true)
             setPackages(next)
             onDirtyChange?.(true)
           }}
           onChangeSharedLibraries={next => {
             refsDirtyRef.current = true
-            setRefsDirty(true)
             setSharedLibraries(next)
             onDirtyChange?.(true)
           }}

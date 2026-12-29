@@ -47,6 +47,7 @@ import type {
   SsisSymbolKind
 } from '../../../../shared/ssis-studio/search'
 import type { ApiResult } from '../../../../shared/contracts'
+import { isPackageDesignerDirtyDoc } from './changed-files'
 import { unwrap, type SsisServiceHost, type SsisStudioSnapshot } from './types'
 import { activeWorkspacesFromSnapshot, allProjectsOf, blueprintsForSolution, librariesAvailable, sharedScriptsForSolution, solutionKeyOf, unloadedProjectsInScope } from './workspace-collection'
 
@@ -526,10 +527,9 @@ export class SsisSearchAndLibrariesController {
   }
 
   hasDirtyPackageEdits(packageId: string): boolean {
-    if (this.host.dirtyMap.has(`pkg:${packageId}`) || this.host.dirtyMap.has(`ssis-vars:${packageId}`)) return true
-    const dfPrefix = `df:${packageId}:`
+    if (this.host.dirtyMap.has(`ssis-vars:${packageId}`)) return true
     for (const key of this.host.dirtyMap.keys()) {
-      if (key.startsWith(dfPrefix)) return true
+      if (isPackageDesignerDirtyDoc(key, packageId)) return true
     }
     return false
   }

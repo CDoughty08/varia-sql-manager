@@ -23,6 +23,7 @@ import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface OleDbEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -46,6 +47,13 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
   const [config, setConfig] = useState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
   const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('connection'))
   const [timeoutText, setTimeoutText] = useState(() => String(parseOleDbSourceConfig(component).commandTimeout))
+  const buildUpdated = () => applyOleDbSourceConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
   const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
@@ -234,7 +242,7 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => { if (!nameCheck.refuse()) onApply(applyOleDbSourceConfig(component, config)) }}>
+      <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
@@ -248,6 +256,13 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
   const [config, setConfig] = useState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
   const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('connection'))
   const [commitSizeText, setCommitSizeText] = useState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
+  const buildUpdated = () => applyOleDbDestinationConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
   const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
@@ -570,7 +585,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => { if (!nameCheck.refuse()) onApply(applyOleDbDestinationConfig(component, config)) }}>
+      <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>

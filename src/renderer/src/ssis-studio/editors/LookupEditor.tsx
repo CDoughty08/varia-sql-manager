@@ -27,6 +27,7 @@ import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface LookupEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -169,10 +170,13 @@ export default function LookupEditor({
   }
 
   const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('general'))
-  const handleSave = () => {
-    if (nameCheck.refuse()) return
-    onApply(applyLookupConfig(component, config))
+  const buildUpdated = () => applyLookupConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
   }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="Lookup Transform sections">
