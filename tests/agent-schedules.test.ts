@@ -916,7 +916,7 @@ describe('the Schedules document', () => {
     expect(schedules.get(id)).toMatchObject({ selected: '1', mode: 'timeline' })
   })
   it('clears confirmDelete on Timeline switch, refresh, Enabled toggle, and connection loss, and targets deleteCancel on repeat askDelete and tab focus', async () => {
-    const { schedules, connections } = schedulesWorkbench()
+    const { schedules, connections, answers } = schedulesWorkbench()
     const id = schedules.open('c1')
     await settled()
     schedules.select(id, '1')
@@ -931,11 +931,15 @@ describe('the Schedules document', () => {
     schedules.refresh(id)
     expect(schedules.get(id)?.confirmDelete).toBeUndefined()
     await settled()
-    // Starting another mutation (Enabled toggle) clears confirmDelete.
+    // Another mutation (Enabled toggle) clears confirmDelete as it starts, also a refused one, which reads nothing after it.
     schedules.askDelete(id)
     expect(schedules.get(id)?.confirmDelete).toBe(true)
-    await schedules.setEnabled(id, 1, false)
+    answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'PERMISSION_DENIED', message: 'Refused.', retryable: false } } })
+    const toggled = schedules.setEnabled(id, 1, false)
+    expect(schedules.get(id)).toMatchObject({ busy: 'toggling' })
     expect(schedules.get(id)?.confirmDelete).toBeUndefined()
+    await toggled
+    expect(schedules.get(id)).toMatchObject({ error: { message: 'Refused.' } })
     // Re-opening the already-selected schedule by name clears confirmDelete.
     schedules.askDelete(id)
     expect(schedules.get(id)?.confirmDelete).toBe(true)

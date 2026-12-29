@@ -14,7 +14,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import {
-  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, documentFrame, documentHeadingProblems, documentProgress, documentState, documentTab, documentVerb, editorSurface, editorTextbox, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
+  chooseJamMoreAction, closeDocumentButton, connectDialogWindow, dockPanelSash, documentFrame, documentHeadingProblems, documentProgress, documentState, documentTab, documentVerb, editorSurface, editorTextbox, gridPart, inspectorPanel, inspectorTab, inspectorTabs,
   liveGrid, part, placesDuring, quickInputRows, seeToast, statusBar, stepCardFlowGeometry, submitConnect, toasts, toolbarButton, unsavedMark
 } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -361,10 +361,38 @@ try {
   await confirmCancel.click()
   await expect(deletePrompt).toHaveCount(0)
   await expect(toolbarDelete).toBeFocused()
-  await resizeContent(app, page, beforeDeleteW, beforeDeleteH)
+  // Beside a wide Object Explorer the toolbar wraps, so the focus going back to Delete does not scroll the document sideways.
+  await resizeContent(app, page, 1024, 700)
+  const explorerSash = await dockPanelSash(page).boundingBox(), sashX = explorerSash.x + explorerSash.width / 2, sashY = explorerSash.y + explorerSash.height / 2
+  const dragExplorer = async (from, to) => {
+    await page.mouse.move(from, sashY)
+    await page.mouse.down()
+    await page.mouse.move(to, sashY, { steps: 4 })
+    await page.mouse.up()
+  }
+  await dragExplorer(sashX, 500)
+  await expect.poll(() => schedulesBar.evaluate(bar => bar.parentElement.clientWidth)).toBeLessThan(560)
+  const sideways = () => schedulesBar.evaluate(bar => [bar.parentElement.scrollWidth - bar.parentElement.clientWidth, bar.parentElement.scrollLeft])
+  await toolbarDelete.click()
+  await confirmCancel.click()
+  await expect(toolbarDelete).toBeFocused()
+  expect(await sideways(), 'the narrow document has nothing cut off at its side, and did not scroll').toEqual([0, 0])
+  await dragExplorer((await dockPanelSash(page).boundingBox()).x + explorerSash.width / 2, sashX)
+  await resizeContent(app, page, 1440, 900)
   await detail.getByLabel('Name', { exact: true }).fill('Quarter close')
   await detail.getByRole('button', { name: 'Save · 1 change', exact: true }).click()
+  // The notice of the save rises above a question opened under it.
+  await expect(toasts(page).filter({ hasText: 'Saved Quarter close.' })).toBeVisible()
+  const closePrompt = page.getByRole('alertdialog', { name: 'Delete schedule', exact: true })
+  await toolbarDelete.click()
+  await expect(closePrompt.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  await expect.poll(async () => {
+    const [notice, question] = await Promise.all([toasts(page).filter({ hasText: 'Saved Quarter close.' }).boundingBox(), closePrompt.boundingBox()])
+    return notice.y + notice.height <= question.y
+  }, { message: 'the notice of the save does not cover the delete question' }).toBe(true)
+  await page.keyboard.press('Escape')
   await seeToast(page, 'Saved Quarter close.')
+  await resizeContent(app, page, beforeDeleteW, beforeDeleteH)
   expect((await scheduleSaves()).at(-1)).toMatchObject({ agentSchedule: { op: 'update', schedule: { id: 2 }, name: 'Quarter close' } })
   await page.screenshot({ path: 'artifacts/agent-schedules-dark.png' })
   // With every change saved the tab closes at once, and New › Schedule… opens it again on a new schedule; Create adds it.

@@ -315,7 +315,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
     const gone = kept ? Object.keys(current.drafts).filter(key => !(key in drafts) && this.draftChanged(id, key)).length : 0
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1)
     this.patch(id, {
-      phase: 'ready', restored: undefined, unread: undefined, model, drafts, selected, scheduleJobs: undefined, confirmDelete: undefined, error: undefined, revision: current.revision + 1,
+      phase: 'ready', restored: undefined, unread: undefined, model, drafts, selected, scheduleJobs: undefined, error: undefined, revision: current.revision + 1,
       ...matched ? { mode: 'grid' as const, view: 'all' as const, filter: '' } : {}
     })
     if (gone) this.feedback.sayLost(id, namedNotice(this.noticeName(id), keptAgentText.schedulesGone(gone)))
@@ -830,7 +830,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
       if (this.rereadOn.get(state.id) === connectionId) continue
       this.rereadOn.set(state.id, connectionId)
       const model = state.model
-      this.patch(state.id, { phase: 'loading', restored: undefined, confirmDelete: undefined, error: undefined })
+      this.patch(state.id, { phase: 'loading', restored: undefined, error: undefined })
       void this.describe(state.id, undefined, undefined, true).then(landed => {
         const after = this.get(state.id)
         if (!this.live(state.id)) this.rereadOn.delete(state.id)
@@ -915,7 +915,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
       if (this.live(state.id)) continue
       const pending = [...this.requests.get(state.id) ?? []]
       if (pending.length) { this.cancel(pending); this.requests.get(state.id)?.clear() }
-      if (state.phase === 'loading') this.patch(state.id, { phase: state.model ? 'ready' : 'loadFailed', confirmDelete: undefined, error: fallback('CONNECTION_LOST', schedulesText.disconnected) })
+      if (state.phase === 'loading') this.patch(state.id, { phase: state.model ? 'ready' : 'loadFailed', error: fallback('CONNECTION_LOST', schedulesText.disconnected) })
       else if (state.confirmDelete) this.patch(state.id, { confirmDelete: undefined })
     }
   }

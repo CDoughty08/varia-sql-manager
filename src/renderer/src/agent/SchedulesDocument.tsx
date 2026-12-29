@@ -21,6 +21,7 @@ import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
 import SearchField from '../kit/SearchField'
+import { useToastClearance } from '../kit/toast-clearance'
 import { formatCount, plural } from '../results/status'
 import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
@@ -44,6 +45,8 @@ function Detail({ state, service, onCancelDelete }: { readonly state: SchedulesS
   const key = state.selected
   const draft = service.draft(state.id)
   const record = key && draft ? service.record(state.id, key) : undefined
+  // The notice of the save or delete before it stands in the same corner.
+  useToastClearance(confirmRef, !!state.confirmDelete && !!record, 'docked')
   // The safe answer takes focus and scrolls the question into view (needed in narrow stacked mode), so a stray Enter deletes nothing.
   useEffect(() => {
     if (!state.confirmDelete || !record || focusHeld()) return
@@ -246,7 +249,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   const failure = errorInDocument(state)
   const progress = state.busy ? schedulesText.busy[state.busy] : state.phase === 'loading' ? schedulesText.reading : undefined
   const body = <div ref={root} className="document-body agent-schedules-doc" {...heldFocus}>
-    <div className="activity-pane-tools one-row agent-schedules-tools" role="toolbar" aria-label="Schedules">
+    <div className="activity-pane-tools agent-schedules-tools" role="toolbar" aria-label="Schedules">
       <SearchField id={filterId} inputRef={filterBox} className="activity-filter-box" label="Filter schedules or jobs" placeholder="Filter schedules or jobs" maxLength={agentLimits.nameChars} value={state.filter}
         data-agent-schedules-focus onChange={text => service.setFilter(documentId, text)} />
       {!timeline && <>

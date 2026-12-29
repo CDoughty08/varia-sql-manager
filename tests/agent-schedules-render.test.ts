@@ -9,6 +9,7 @@ import SharedScheduleNotice, { noticeNames } from '../src/renderer/src/agent/Sha
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
 import { focusSchedules, scheduleJobNames, schedulesText } from '../src/renderer/src/agent/SchedulesService'
 import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import { keepToastsClear } from '../src/renderer/src/kit/toast-clearance'
 import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -780,9 +781,17 @@ describe('The Schedules grid', () => {
 
     const scrollSpy = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
     cleanups.push(() => scrollSpy.mockRestore())
+    // The notice of an earlier save or delete is still up in the corner where the question opens.
+    const toasts = document.body.appendChild(document.createElement('section'))
+    const toastUp = () => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    for (const [name, at] of Object.entries<() => number>({ offsetLeft: () => 1048, offsetTop: () => 820 - toastUp(), offsetWidth: () => 380, offsetHeight: () => 44 })) Object.defineProperty(toasts, name, { get: at })
+    const boxSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) { return this.classList.contains('agent-schedules-confirm') ? new DOMRect(968, 805, 472, 71) : new DOMRect() })
+    const clear = keepToastsClear(toasts)
+    cleanups.push(() => { clear(); boxSpy.mockRestore(); toasts.remove() })
 
     await act(async () => { toolbarDelete.click() })
     expect(toolbarDelete.disabled).toBe(true)
+    expect(toastUp(), 'the notice rises above the question').toBe(864 - 797)
 
     const detail = host.querySelector<HTMLElement>('.agent-schedules-detail')!
     const detailBody = detail.querySelector<HTMLElement>('.agent-schedules-detail-body')!
@@ -833,6 +842,8 @@ describe('The Schedules grid', () => {
     }
     const confirmStyles = resolveElement(confirm)
     expect(confirmStyles.get('flex')).toBe('none')
+    // In a narrow document the toolbar wraps: focus returning to a Delete cut off at the side would scroll the page sideways.
+    expect(resolveElement(toolbarDelete.closest<HTMLElement>('[role="toolbar"]')!).get('flex-wrap')).toBe('wrap')
     expect(confirmStyles.get('border-top')).toBe('1px solid var(--varia-panel-border)')
     expect(confirmStyles.get('background')).toBe('var(--varia-editor-background)')
     const dangerRest = resolveElement(confirmDeleteBtn)
@@ -848,6 +859,7 @@ describe('The Schedules grid', () => {
     // Clicking Cancel closes the prompt and returns focus to the toolbar Delete button.
     await act(async () => { confirmCancelBtn.click() })
     expect(detail.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(toastUp(), 'and comes back down with it').toBe(0)
     expect(toolbarDelete.disabled).toBe(false)
     expect(document.activeElement).toBe(toolbarDelete)
 
