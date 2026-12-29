@@ -1194,7 +1194,7 @@ Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS C
 
 ### SQL Server Integration Services › Remote Execution Host
 
-Lets Varia on other computers that you pair (Windows, macOS or Linux) run, validate and inspect packages with the SSIS installed on this Windows computer. It is off until you enable it.
+Lets Varia on other computers that you pair (Windows, macOS or Linux) run, validate and inspect packages with the SSIS installed on a Windows computer. It is off until you enable it.
 
 _No settings yet._
 

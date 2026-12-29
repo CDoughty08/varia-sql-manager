@@ -104,6 +104,7 @@
 - **Options page growing and shrinking during a search:** The description panel went away when a search or the Modified filter had no settings to show. It now stays and says what you can do.
 - **Options page moving when saving failed:** A conflict or an error pushed the rows up. It now takes the place of the description, and on Shortcuts it lies over the bottom of the page and brings the mouse gesture it is about into view. An error can be dismissed, and goes when you open another page.
 - **Settings that had no effect looked usable:** Proxy server and Bypass proxy for are now gray while nothing uses the proxy server, and Word wrap column while lines wrap at the window's edge.
+- **Options refusing to save because of a hidden color:** On Editor Tab and Status Bar, a wrong custom color stopped Apply and OK even after you chose another color mode, which hid its field. The field now stays until the color is right.
 - **SQL previews in Options unlike the editor:** Their font, line height, bold and italic now follow the query editor and the color theme.
 - **Formatting profile lists changing width:** On SQL Formatting, a long profile name made its list wider and moved what was beside it. The lists now keep their width and show the full name in a tooltip.
 - **Renaming a formatting profile:** Rename now selects the old name, and the field shows how many of the 64 characters are used.

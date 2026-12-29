@@ -97,7 +97,7 @@ describe('Options search', () => {
       ['customize a hint', 'textEditor.queryHints.appearance'], ['label defaults', 'textEditor.queryHints.appearance'], ['hint to customize', 'textEditor.queryHints.appearance']]) expect(searchPages(text, 'win32')!.pages, text).toContain(page)
     expect(searchPages('live preview', 'win32')!.pages).toEqual(['textEditor.editorTabAndStatusBar', 'textEditor.monacoAdvanced', 'textEditor.sqlFormatting'])
     // Found by its name or its description alone, a page with no settings still has something to open.
-    for (const text of ['remote execution host', 'SSIS installed on this Windows', 'mTLS']) expect(searchAllOptions(text, 'win32')!.pages.find(item => item.page.id === 'integrationServices.remoteHost'), text).toMatchObject({ settings: [], opensPage: true })
+    for (const text of ['remote execution host', 'SSIS installed on a Windows', 'mTLS']) expect(searchAllOptions(text, 'win32')!.pages.find(item => item.page.id === 'integrationServices.remoteHost'), text).toMatchObject({ settings: [], opensPage: true })
     // Off Windows that page has only a note, which its name still finds.
     expect(searchPages('pairing', 'darwin')!.pages).toEqual([])
     expect(searchPages('remote execution host', 'darwin')!.pages).toContain('integrationServices.remoteHost')

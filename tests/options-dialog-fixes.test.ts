@@ -1012,6 +1012,48 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(text()).toContain('page link above')
   })
 
+  it('keeps a wrong custom tab color within reach when the mode no longer uses it', async () => {
+    const { updateSettings } = await mountOptions('textEditor.editorTabAndStatusBar')
+    const field = () => host.querySelector<HTMLInputElement>('input[data-setting="textEditor.editorTab.indicatorCustomColor"]')
+    const mode = (name: string) => act(async () => { [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.textContent === name)!.click() })
+    const apply = () => act(async () => { footerButton('Apply')!.click() })
+    expect(field()).toBeNull()
+    await mode('Custom')
+    await act(async () => { setInputValue(field()!, '#12') })
+    await mode('Theme Accent')
+    await apply()
+    expect(updateSettings).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(field())
+    // The character that makes it valid does not take the field away; leaving it does.
+    await act(async () => { setInputValue(field()!, '#123456') })
+    expect(document.activeElement).toBe(field())
+    await act(async () => { footerButton('OK')!.focus() })
+    expect(field()).toBeNull()
+    await apply()
+    expect(updateSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('says off Windows where to go instead of how to set up a host (UI-294)', async () => {
+    for (const [index, platform] of (['darwin', 'linux', 'win32'] as const).entries()) {
+      if (index) { act(() => root.unmount()); root = createRoot(host) }
+      await mountOptions('integrationServices.remoteHost', { platform })
+      const panel = host.querySelector('.options-description p')!.textContent!
+      expect(panel.includes('Save Policy'), platform).toBe(platform === 'win32')
+      expect(panel.includes('Tools › SSIS Remote Execution Hosts'), platform).toBe(platform !== 'win32')
+      expect(host.querySelector('.options-note')!.textContent, platform).not.toContain('this Windows computer')
+    }
+  })
+
+  it('blames the Modified filter, not the search, when it hides what matches (UI-225)', async () => {
+    await mountOptions('environment.general')
+    const text = () => host.querySelector('.options-description p')?.textContent
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'word wrap') })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    expect(text()).toContain('Turn off Modified')
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    expect(text()).not.toContain('Turn off Modified')
+  })
+
   it('scrolls the Mouse view in one place (UI-224)', () => {
     const wrap = stylesheetRules().filter(rule => rule.selector === '.shortcuts-mouse-wrap').flatMap(rule => rule.declarations)
     // A scroller that is not positioned does not contain its rows' absolutely positioned hidden texts.

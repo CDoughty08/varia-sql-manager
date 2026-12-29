@@ -54,11 +54,14 @@ const editorTabPage = 'textEditor.editorTabAndStatusBar'
 const remoteHostPage = 'integrationServices.remoteHost'
 /** Drawn by EditorTabOptionsPreview, not as plain rows. */
 const inTabStudio = (row: SettingRow) => row.key.startsWith('textEditor.editorTab.')
-const pagePrompts: Readonly<Record<string, string | undefined>> = {
+const pagePrompts: Readonly<Record<string, string | ((platform: string) => string) | undefined>> = {
   [formattingPage]: 'Point at a rule or a setting, or move the focus to it, to see what it does.',
   [editorTabPage]: 'Point at a setting, or move the focus to it, to see what it does.',
-  [remoteHostPage]: 'Set up the host on this computer, then pair the computers that may run packages on it. Save Policy saves the limits; pairing and switching the host on or off take effect at once.'
+  [remoteHostPage]: platform => platform === 'win32'
+    ? 'Set up the host on this computer, then pair the computers that may run packages on it. Save Policy saves the limits; pairing and switching the host on or off take effect at once.'
+    : 'Only a Windows computer can be a host. To run packages on one from here, open Tools › SSIS Remote Execution Hosts…'
 }
+const pagePrompt = (id: string, platform: string) => { const prompt = pagePrompts[id]; return typeof prompt === 'function' ? prompt(platform) : prompt }
 /** Pages with one group per hint. */
 const isHintPage = (id: string) => ['inline', 'statement', 'trace'].some(name => id === `textEditor.queryHints.${name}`)
 const noopSubscribe = () => () => {}
@@ -436,7 +439,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   /** The gesture Shortcuts is to scroll to and focus, once: it would take the focus again on every later visit. */
   const [revealGesture, setRevealGesture] = useState<string>()
   const gestureRevealed = useCallback(() => setRevealGesture(undefined), [])
-  /** A greyed field stays open while its invalid value is being corrected: the first valid character would close it. */
+  /** A greyed or hidden field stays open while its invalid value is being corrected: the first valid character would close it. */
   const [correcting, setCorrecting] = useState<SettingKey>()
   const [saving, setSaving] = useState(false)
   /** What last succeeded here (Apply, an export), in the footer until the next edit or another view. */
@@ -687,15 +690,20 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   storedRef.current = stored
   const draftRef = useRef(draft)
   draftRef.current = draft
+  /** Whether the focus is in the setting's field, or beside it in its row of the tab studio. */
+  const inField = useCallback((key: SettingKey) => {
+    const active = formElement?.ownerDocument.activeElement
+    return active?.id === controlId(key) || !!active?.closest(`[data-studio-row="${key}"]`)
+  }, [formElement])
   const checkRow = useCallback((key: SettingKey) => {
     // Leaving the window blurs the field, which still has the focus on return.
-    if (formElement?.ownerDocument.activeElement?.id !== controlId(key)) setCorrecting(current => current === key ? undefined : current)
+    if (!inField(key)) setCorrecting(current => current === key ? undefined : current)
     const problem = valueProblem(settingDef(key), draftRef.current[key])
     if (problem) setErrors(current => current.get(key) === problem ? current : new Map(current).set(key, problem))
-  }, [formElement])
+  }, [inField])
   const correctRow = useCallback((key: SettingKey) => {
-    if (valueProblem(settingDef(key), draftRef.current[key])) setCorrecting(key)
-  }, [])
+    if (inField(key) && valueProblem(settingDef(key), draftRef.current[key])) setCorrecting(key)
+  }, [inField])
   const hoverRow = useCallback((key: SettingKey) => hoverStore.set(key), [hoverStore])
   // A row's description stays until another row is entered, the focus moves or the pointer leaves the page area.
   const clearHover = useCallback(() => hoverStore.set(undefined), [hoverStore])
@@ -704,7 +712,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setDraft(current => setDraftValue(current, key, text))
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
     setError(''); setNotice(''); setConfirmClose(false)
-  }, [])
+  }, [correctRow])
   const revertOneSetting = useCallback((key: SettingKey) => {
     const savedValue = storedRef.current[key]
     setDraft(current => current[key] === savedValue ? current : { ...current, [key]: savedValue })
@@ -723,7 +731,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setDraft(current => resetSetting(current, key))
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
     setError(''); setNotice(''); setConfirmClose(false)
-  }, [])
+  }, [correctRow])
 
   const changeHints = (update: (next: QueryHintDraft) => void) => {
     setEdit(current => editHints(current, update))
@@ -863,7 +871,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const showDescription = showingUnified || form.page.layout !== 'shortcuts'
   // With rows, the panel describes one of them.
   const unifiedFallbackText = unifiedEntries.length === 0
-    ? searchResult ? 'No settings match your search. Try a shorter term or clear the search box.' : 'Settings you change appear here until you apply or save them.'
+    ? searchResult && modifiedOnly ? 'No unsaved change matches your search. Turn off Modified to search every setting.'
+      : searchResult ? 'No settings match your search. Try a shorter term or clear the search box.' : 'Settings you change appear here until you apply or save them.'
     : modifiedOnly
       ? 'Apply or OK saves the changes above.'
       : unifiedEntries.every(entry => entry.showTheme)
@@ -1033,7 +1042,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 </div>}
                 {isHintPage(form.page.id) && form.groups.length > 1 && <HintPicker groups={form.groups} value={section} onChange={setSection} />}
                 {form.page.id === formattingPage && <SqlFormattingStudio draft={draft} theme={themeState?.active} onDescribeRule={describeRule} />}
-                {form.page.id === editorTabPage && <EditorTabOptionsPreview draft={draft} theme={themeState?.active} errors={errors} onChange={change} onReset={resetOneSetting} onFocusKey={focusRow} onBlurKey={checkRow} onHoverKey={hoverRow} />}
+                {form.page.id === editorTabPage && <EditorTabOptionsPreview draft={draft} theme={themeState?.active} errors={errors} correcting={correcting} onChange={change} onReset={resetOneSetting} onFocusKey={focusRow} onBlurKey={checkRow} onHoverKey={hoverRow} />}
                 {form.page.id === hintAppearancePage ? <>
                   {groups([{ label: 'Label defaults', rows: visibleRows.filter(defaultHintText) }])}
                   <QueryHintAppearance id={appearanceId} hints={hints} draft={draft} errors={errors} onChange={change}
@@ -1055,7 +1064,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       ? <div className="options-description options-description-status">{problems}</div>
       : <OptionsDescriptionBar hover={hoverStore} rule={ruleStore} focusedRule={focusedRuleStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
         fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
-        prompt={showingUnified ? undefined : pagePrompts[form.page.id]} fallbackText={showingUnified ? unifiedFallbackText : form.page.description ?? ''} />)}
+        prompt={showingUnified ? undefined : pagePrompt(form.page.id, platform)} fallbackText={showingUnified ? unifiedFallbackText : form.page.description ?? ''} />)}
     <DialogFooter
       leading={!showingUnified && form.page.layout !== 'shortcuts' && form.page.id !== remoteHostPage ? <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={() => {
         setDraft(current => resetPage(current, page, platform))
