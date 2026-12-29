@@ -435,7 +435,11 @@ describe('Integration Services Operations documents', () => {
       service.choosePreview(id, 'click')
       await vi.advanceTimersByTimeAsync(400)
       expect(service.get(id)?.listShown).toBe(true)
+      // The second press of a double-click goes to that tab, which closes before the press's own preview is due.
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(20)
       await documents.close(fixed)
+      await vi.advanceTimersByTimeAsync(400)
       expect(service.get(id)?.listShown).toBe(true)
       service.closePreview(id)
       expect(service.get(id)?.listShown).toBeUndefined()

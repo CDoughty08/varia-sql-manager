@@ -770,6 +770,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const serial = this.choices.get(id)
     if (!entry || !serial) return
     clearTimeout(this.selectionTimers.get(id))
+    // Chosen while its own tab showed it, the run previewed already has nothing to open here, not even if that tab closes meanwhile.
+    if (this.shadowed(id) && String(this.get(id)?.preview?.executionId) === expected) return
     this.selectionTimers.set(id, setTimeout(() => {
       this.selectionTimers.delete(id)
       if (this.grids.get(id) !== entry || entry.grid.getSnapshot().activeKey !== expected || this.choices.get(id) !== serial) return
