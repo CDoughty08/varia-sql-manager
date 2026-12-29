@@ -1,5 +1,4 @@
 import {
-  dataViewerIsLive,
   ssisDataViewerLimits,
   type SsisDataViewerAttachSpec,
   type SsisDataViewerControlInput,
@@ -284,16 +283,20 @@ export class SsisExecutionController {
     return unwrap(await ssis.controlDataViewer(input))
   }
 
+  /**
+   * Detaches every viewer of the package's active run. One without rows yet, or whose path has finished a pass of a loop, can
+   * already be paused in the runner, and would hold the run at its next buffer with nothing left to resume it.
+   */
   detachActiveDataViewers(packageId: string): void {
     const snap = this.host.getSnapshot()
     const exec = snap.executionsByPackage[packageId]
     if (exec?.status !== 'starting' && exec?.status !== 'paused' && exec?.status !== 'running') return
-    const pkgViewers = snap.liveViewersByPackage[packageId]
-    if (!pkgViewers) return
-    for (const viewer of Object.values(pkgViewers)) {
-      if (viewer.runId && dataViewerIsLive(viewer.state)) {
-        void this.controlDataViewer({ runId: viewer.runId, viewerId: viewer.viewerId, action: 'detach' }).catch(() => {})
-      }
+    if (!exec.runId || this.dataViewersClosed(packageId)) return
+    const live = snap.liveViewersByPackage[packageId] ?? {}
+    for (const viewerId of new Set([...(snap.attachedViewersByPackage[packageId] ?? []).map(spec => spec.viewerId), ...Object.keys(live)])) {
+      const state = live[viewerId]?.state
+      if (state === 'detached' || state === 'released') continue
+      void this.controlDataViewer({ runId: exec.runId, viewerId, action: 'detach' }).catch(() => {})
     }
   }
 

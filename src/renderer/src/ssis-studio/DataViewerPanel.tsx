@@ -101,8 +101,12 @@ export function viewerStatusBadge(state: string, paused: boolean, ended?: SsisEx
   return { label: 'Ready', tone: 'neutral', icon: 'eye' }
 }
 
+/** The viewers were closed, and their run goes on without them. */
+const closedBadge: RunStatusChip = { label: 'Closed', tone: 'neutral', icon: 'circle-slash' }
+
 /** Every word the badge can show: it keeps the width of the longest, so a run neither moves nor folds the buttons beside it. */
 const allViewerLabels = [...new Set([
+  closedBadge.label,
   ...ssisDataViewerStates.map(state => viewerStatusBadge(state, false).label),
   ...ssisTerminalSpanStatuses.map(ended => viewerStatusBadge('released', false, ended).label)
 ])]
@@ -284,7 +288,9 @@ export default function DataViewerPanel({
 
   const activeLive = activeEntry?.live
   const effectiveRunId = activeLive?.runId ?? runId
-  const canControl = !!effectiveRunId && !!activeEntry && executionActive && dataViewerIsLive(activeLive?.state)
+  /** Closed during the run that still goes on: nothing here would show a pause, or offer to end it. */
+  const closedForRun = viewersClosed && executionActive && !activeLive
+  const canControl = !!effectiveRunId && !!activeEntry && executionActive && !closedForRun && dataViewerIsLive(activeLive?.state)
   const isPaused = activeLive?.state === 'paused' || activeLive?.paused === true
   const hasBufferedData = !!activeLive && activeLive.columns.length > 0 && activeLive.rows.length > 0
   const exportConfirmOpen = hasBufferedData && exportConfirmViewerId === activeEntry?.viewerId
@@ -356,7 +362,7 @@ export default function DataViewerPanel({
 
   if (!open) return null
 
-  const badge = viewerStatusBadge(activeLive?.state ?? 'idle', isPaused, activeLive && !executionActive && activeLive.runId === runId ? runStatus : undefined)
+  const badge = closedForRun ? closedBadge : viewerStatusBadge(activeLive?.state ?? 'idle', isPaused, activeLive && !executionActive && activeLive.runId === runId ? runStatus : undefined)
   const stripText = activeLive ? viewerSampleNote(activeLive) : undefined
 
   const displayedMatch = findMatchCount > 0 ? ((findMatchIndex % findMatchCount) + findMatchCount) % findMatchCount + 1 : 0
@@ -623,7 +629,7 @@ export default function DataViewerPanel({
         findMatchIndex={findMatchIndex}
         findCaseSensitive={findCaseSensitive}
         emptyMessage={executionActive
-          ? viewersClosed && !activeLive
+          ? closedForRun
             ? `Closed for this run. Run the package again to see rows on path "${activeEntry.pathName}".`
             : `Waiting for rows on path "${activeEntry.pathName}"…`
           : `Data Viewer attached to "${activeEntry.pathName}". Run the package locally to stream live rows here.`}

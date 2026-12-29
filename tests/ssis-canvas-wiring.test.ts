@@ -246,6 +246,8 @@ describe('a run of the package designer', () => {
     })
     const toggle = () => act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Toggle Live Data Viewers"]')!.click() })
     const panel = () => host.querySelector('.ssis-dv-panel')
+    const chip = () => panel()!.querySelector('[data-testid="ssis-dv-status"]')!.getAttribute('title')
+    const off = (name: string) => [...panel()!.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent) === name)!.disabled
     act(() => { real.toggleAttachedDataViewer(packageId, { viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }) })
     await started('run-1')
     await toggle()
@@ -258,8 +260,11 @@ describe('a run of the package designer', () => {
     await toggle()
     expect(panel()!.textContent).toContain(closed)
     expect(panel()!.textContent).not.toContain('Waiting')
+    // A pause would hold the run with nothing here to show or end it.
+    expect([chip(), off('Pause'), off('Next Buffer'), off('Detach')]).toEqual(['Closed', true, true, false])
     await started('run-2')
     expect(panel()!.textContent).toContain(waiting)
+    expect([chip(), off('Pause')]).toEqual(['Ready', false])
     await meta('run-2')
     expect(panel()!.textContent).toContain('0 shown / 0 seen')
   })

@@ -1295,6 +1295,7 @@ describe('a run whose Data Viewers or package tab are closed', () => {
   async function openStudio() {
     let nextRun = 1, toRenderer: (event: SsisExecutionEvent) => void = () => {}
     const activeRuns: { runId: string; packageId: string }[] = []
+    const control = vi.fn(async (input: object) => ({ ok: true, value: { ...input, applied: true, found: true, state: 'detached' } }))
     const main = new SsisExecutionService({
       session: {}, trust: { isTrusted: async () => true }, client: { supported: true, getActiveRuns: () => activeRuns }
     } as unknown as SsisExecutionServiceDeps)
@@ -1314,7 +1315,7 @@ describe('a run whose Data Viewers or package tab are closed', () => {
           return { ok: true, value: { supported: true, runId, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0' } }
         },
         stopExecution: async ({ runId }: { runId: string }) => ({ ok: true, value: { runId, stopped: true, found: true } }),
-        controlDataViewer: async (input: object) => ({ ok: true, value: { ...input, applied: true, found: true, state: 'detached' } }),
+        controlDataViewer: control,
         scrubDataViewers: (input: unknown) => handlers.get('varia:ssis-studio-viewer-scrub')!({}, input),
         onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {},
         onExecutionEvent: (listener: typeof toRenderer) => { toRenderer = listener; return () => { toRenderer = () => {} } }
@@ -1323,7 +1324,7 @@ describe('a run whose Data Viewers or package tab are closed', () => {
     await vi.waitFor(() => expect(studio.getSnapshot().workspace.kind).toBe('solution'))
     const toMain = (event: SsisExecutionEvent) => main.recordExecutionEvent(event)
     return {
-      studio, main, toMain, toRenderer: (event: SsisExecutionEvent) => toRenderer(event),
+      studio, main, control, toMain, toRenderer: (event: SsisExecutionEvent) => toRenderer(event),
       emit: (...events: SsisExecutionEvent[]) => { for (const event of events) { toMain(event); toRenderer(event) } studio.flushPendingExecutionEvents() },
       run: () => studio.startLocalExecution({ packageId: 'pkg-1', scope: 'package' }, 'LongLoop.dtsx'),
       open: () => studio.openPackage({ id: 'pkg-1', name: 'LongLoop.dtsx', projectId: 'proj-1' }),
@@ -1392,6 +1393,23 @@ describe('a run whose Data Viewers or package tab are closed', () => {
     // The next pass of the loop announces it again, and another viewer for the first time.
     emit(first.meta('dv-1', 2), first.batch('dv-1'), first.meta('dv-2', 2), first.batch('dv-2'))
     expect([viewers(), main.viewerBuffers.bufferCount]).toEqual([[], 0])
+    studio.dispose()
+  })
+
+  it('detaches every viewer of the run as they close, so that none stays paused in the runner', async () => {
+    const { studio, emit, run, control } = await openStudio(), first = of('run-1')
+    for (const viewerId of ['dv-waiting', 'dv-finished', 'dv-detached']) studio.toggleAttachedDataViewer('pkg-1', { viewerId, taskId: 'flow-1', pathId: viewerId, pathName: viewerId })
+    const state = (viewerId: string, to: string) => ({ type: 'viewerStatus', runId: 'run-1', packageId: 'pkg-1', viewerId, state: to, iterationIndex: 1, totalRowsSeen: 1, rowsSampled: 1 }) as unknown as SsisExecutionEvent
+    await run()
+    // One has shown nothing yet, one has finished a pass of its loop, and one was detached by hand.
+    emit(first.started, first.meta('dv-finished'), first.meta('dv-detached'), state('dv-finished', 'completed'), state('dv-detached', 'detached'))
+    studio.detachActiveDataViewers('pkg-1')
+    studio.scrubDataViewers('pkg-1')
+    const detached = ['dv-waiting', 'dv-finished'].map(viewerId => [{ runId: 'run-1', viewerId, action: 'detach' }])
+    expect(control.mock.calls).toEqual(detached)
+    // Closing the package's tab after its panel has nothing left to detach.
+    studio.closePackage('pkg-1')
+    expect(control.mock.calls).toEqual(detached)
     studio.dispose()
   })
 
