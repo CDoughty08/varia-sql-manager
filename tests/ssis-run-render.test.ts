@@ -1281,9 +1281,9 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
 })
 
 /** Draws Operations `width` px wide, and returns what makes it another. */
-function monitorWidth(width: number): (to: number) => Promise<void> {
+function monitorWidth(width: number, valueWidth = (_width: number) => 0): (to: number) => Promise<void> {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')!
-  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get(this: HTMLElement) { return this.classList.contains('ssis-monitor') ? width : 0 } })
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get(this: HTMLElement) { return this.classList.contains('ssis-monitor') ? width : this.classList.contains('tile-value') ? valueWidth(width) : 0 } })
   const resized = new Set<() => void>(), observer = globalThis.ResizeObserver
   globalThis.ResizeObserver = class { constructor(private readonly run: () => void) { resized.add(run) } observe() {} unobserve() {} disconnect() { resized.delete(this.run) } } as unknown as typeof ResizeObserver
   cleanups.push(() => { Object.defineProperty(HTMLElement.prototype, 'clientWidth', own); globalThis.ResizeObserver = observer })
@@ -1292,8 +1292,9 @@ function monitorWidth(width: number): (to: number) => Promise<void> {
 
 it('shortens large counts in a split while naming the exact count', async () => {
   const { operations, live, host, mount } = setup()
-  const resize = monitorWidth(480)
-  const id = operations.open('source', 'operations')
+  // A wider monitor can have a narrower list when the preview takes its place beside it.
+  const resize = monitorWidth(480, width => width < 600 ? 76 : width < 1040 ? 173 : width < 1200 ? 60 : width < 1360 ? 90 : 140)
+  const id = operations.open('source', 'executions')
   await mount([id])
   const handle = live.handles.at(-1) as FakeLiveHandle
   await act(async () => {
@@ -1304,6 +1305,14 @@ it('shortens large counts in a split while naming the exact count', async () => 
   expect(succeeded().textContent).toContain('1M')
   expect(succeeded().getAttribute('aria-label')).toContain('1,000,001')
   expect(succeeded().title).toContain('1,000,001')
+  await resize(1039)
+  expect(succeeded().textContent).toContain('1,000,001')
+  await resize(1040)
+  expect(succeeded().textContent).toContain('1M')
+  expect(succeeded().getAttribute('aria-label')).toContain('1,000,001')
+  expect(succeeded().title).toContain('1,000,001')
+  await resize(1200)
+  expect(succeeded().textContent).toContain('1M')
   await resize(1400)
   expect(succeeded().textContent).toContain('1,000,001')
 })

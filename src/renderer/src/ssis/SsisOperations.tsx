@@ -37,6 +37,7 @@ import { probePillStatus } from '../live/status'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { gridTarget } from '../grid/anchor'
 import { gridLimits } from '../grid/constants'
+import { typeScale } from '../../../shared/theme/metrics'
 import { compactCount, formatCount } from '../results/status'
 import {
   canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filterCount, filtered, filterRunMessages, firstWorkingControl, focusOperations, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
@@ -263,6 +264,19 @@ function ListPage({ documentId, state, compact, back }: { readonly documentId: s
   /** Whether a press on the list opens its menu, and so previews nothing behind it: a right press, or Control+click on macOS. */
   const opensMenu = (event: MouseEvent) => event.button === 2 || (event.button === 0 && workbench.gestures.matches('grid.secondaryClick', event))
   const connected = service.connected(documentId), page = useRef<HTMLDivElement>(null)
+  // The preview can narrow the list as the monitor grows. All five tiles have the same space for their figures.
+  const [countRoom, setCountRoom] = useState(Infinity)
+  const measureCounts = useCallback((row: HTMLDivElement | null) => {
+    const figure = row?.querySelector<HTMLElement>('.tile-value')
+    if (!figure || typeof ResizeObserver === 'undefined') return
+    // Allow for wide tabular digits in the platform font. Group separators use the same allowance.
+    const digit = Math.ceil(typeScale.xl.size * 0.7)
+    const measure = () => { if (figure.clientWidth) setCountRoom(Math.floor(figure.clientWidth / digit)) }
+    const observer = new ResizeObserver(measure)
+    observer.observe(figure)
+    measure()
+    return () => observer.disconnect()
+  }, [])
   // The tiles and filters stop with the connection, and the popover closes with its button: focus on one goes to the list, not nowhere.
   useLayoutEffect(() => {
     if (connected) return
@@ -332,11 +346,11 @@ function ListPage({ documentId, state, compact, back }: { readonly documentId: s
     </span>}
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-ssis-operations': documentId }}>
     <div ref={page} className="ssis-operations">
-      {!end && <div className="ssis-tiles" role="group" aria-label="Operation counts">
+      {!end && <div ref={measureCounts} className="ssis-tiles" role="group" aria-label="Operation counts">
         {operationTiles.map((tile, index) => {
           const count = state.counts?.[index]
           const value = count === null || count === undefined ? undefined : formatCount(count)
-          const drawn = compact && count != null && count >= 100_000 ? compactCount(count) : value
+          const drawn = count != null && value && value.length > countRoom ? compactCount(count) : value
           const clock = readAt?.slice(0, 5)
           const context = tile.lastHours ? clock ? `${tile.lastHours} h to ${clock}` : `Last ${tile.lastHours} hours` : clock ? `As of ${clock}` : 'Now'
           const pressed = tilePressed(state.filters, tile), tone = tile.series === 'failed24h' ? failureTone(count) : {}
