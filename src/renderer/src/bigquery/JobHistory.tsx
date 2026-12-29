@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { formatBytes, formatDollars, formatSlotTime } from '../../../shared/bigquery/cost'
 import {
   customRange, jobTimeText, jobHistoryActiveFilters, jobHistoryStatusParts, moveCustomRange, jobHistoryProbe, parseStatements, jobHistoryRanges, jobHistoryStateLabels, jobHistoryStates, jobHistoryTitle, jobHistoryTypeLabels, jobHistoryTypes,
@@ -33,13 +33,19 @@ const noLiveSnapshot = () => noLive
 const scopes = [{ value: 'mine', label: 'My jobs' }, { value: 'all', label: 'All users' }] as const
 const readingText = 'Reading jobs…', pausedText = 'Paused before the jobs of this scope and range were read'
 const rangeFieldId = (documentId: string) => `${documentId}-jobs-range`
-/** The details pane's actions, in the grid menu's order. */
-const paneActions: readonly { readonly action: JobHistoryAction; readonly command: 'bigquery.openJobResults' | 'bigquery.reattachJob' | 'bigquery.viewJobPlan' | 'bigquery.openJobSql' | 'bigquery.rerunJob' | 'bigquery.cancelJob'; readonly label: string }[] = [
-  { action: 'openResults', command: 'bigquery.openJobResults', label: 'Open Results' }, { action: 'reattach', command: 'bigquery.reattachJob', label: 'Re-attach' },
+/** Primary details-pane actions; Re-attach stands in for Open Results while the selected job is running, and rarer actions live in the More menu. */
+const secondaryPaneActions: readonly { readonly action: JobHistoryAction; readonly command: 'bigquery.viewJobPlan' | 'bigquery.openJobSql'; readonly label: string }[] = [
   { action: 'viewPlan', command: 'bigquery.viewJobPlan', label: 'View Query Plan' },
-  { action: 'openSql', command: 'bigquery.openJobSql', label: 'Open SQL' }, { action: 'rerun', command: 'bigquery.rerunJob', label: 'Re-run…' },
-  { action: 'cancel', command: 'bigquery.cancelJob', label: 'Cancel Job…' }
+  { action: 'openSql', command: 'bigquery.openJobSql', label: 'Open SQL' }
 ]
+const normalizeErrorText = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '')
+/** Formats a BigQuery job error without repeating a reason that the message already starts with (e.g. "notFound: Not found: …"). */
+export function formatJobError(error: { readonly reason?: string; readonly message: string; readonly location?: string }): string {
+  const duplicate = !!error.reason && normalizeErrorText(error.message).startsWith(normalizeErrorText(error.reason))
+  const prefix = error.reason && !duplicate ? `${error.reason}: ` : ''
+  const suffix = error.location ? ` (${error.location})` : ''
+  return `${prefix}${error.message}${suffix}`
+}
 
 /** A filter field whose typing waits for Enter or leaving the field (each change lists or searches again); Escape puts back
  *  what applies, or clears a search box, and clearing a search box to empty applies at once. */
@@ -176,9 +182,10 @@ function ConfirmPopover({ id, confirm, service, root }: {
   const cancel = confirm.action === 'cancel', textId = `${id}-${confirm.action}-question`
   // Withdrawn while it has the focus (its connection was lost): the focus goes to the jobs, not nowhere.
   useLayoutEffect(() => () => { if (windows.activeElement()?.closest('.bq-jobs-confirm')) service.focus(id) }, [service, id])
-  // The button pressed (the header's or the details pane's); from the grid's menu the first one drawn, else the header.
+  // The button pressed: the header's Cancel Job, or the details pane's More, which gets the focus back from its menu. From the
+  // grid's menu Cancel Job's own button, or More for Re-run, which has none; else the header.
   const anchor = () => {
-    const page = root(), buttons = [...page?.querySelectorAll<HTMLElement>(`[data-command="${cancel ? 'bigquery.cancelJob' : 'bigquery.rerunJob'}"]`) ?? []].filter(drawn)
+    const page = root(), buttons = [...page?.querySelectorAll<HTMLElement>(`${cancel ? '[data-command="bigquery.cancelJob"], ' : ''}.bq-jobs-actions [aria-haspopup="menu"]`) ?? []].filter(drawn)
     return buttons.find(button => button === button.ownerDocument.activeElement) ?? buttons[0] ?? [...page?.querySelectorAll<HTMLElement>('.document-header') ?? []].find(drawn) ?? page
   }
   return <StateChipPopover open anchor={anchor} tone="warning" placement="below" dismissOnModal={false} autoFocusPopover
@@ -253,22 +260,34 @@ export function Facts({ details, prices }: { readonly details: JobHistoryDetails
 
 /** The details pane: the job's facts, its error, its full SQL and a script's statements, read with bigquery.jobs.get. */
 function Details({ state, service, prices }: { readonly state: JobHistoryState; readonly service: JobHistoryService; readonly prices: boolean }) {
-  const { commands } = useWorkbench()
+  const { commands, menus } = useWorkbench()
   const selected = state.selected, details = state.details
+  const moreButton = useRef<HTMLButtonElement | null>(null)
+  const registerMore = useMenuTarget<HTMLButtonElement>(() => service.detailsMenuTarget(state.id))
+  const moreRef = useCallback((element: HTMLButtonElement | null) => { moreButton.current = element; registerMore(element) }, [registerMore])
+  const menuFor = useServiceSnapshot(menus.menuFor)
+  const reattach = selected ? service.actionState(state.id, 'reattach') : undefined
+  const openAction = reattach?.enabled
+    ? { action: 'reattach' as const, command: 'bigquery.reattachJob' as const, label: 'Re-attach' }
+    : { action: 'openResults' as const, command: 'bigquery.openJobResults' as const, label: 'Open Results' }
+  const visibleActions = [openAction, ...secondaryPaneActions] as const
   return <section className="bq-jobs-details" aria-label="Job details">
     <div className="bq-jobs-details-head">
       <strong>{selected ? selected.jobId : 'Job details'}</strong>
-      <button type="button" aria-label="Close details" onClick={() => service.closeDetails(state.id)}><Icon name="close" /></button>
+      <button type="button" className="icon-button" aria-label="Close details" onClick={() => service.closeDetails(state.id)}><Icon name="close" /></button>
     </div>
     {selected && <div className="bq-jobs-actions" role="group" aria-label="Job actions">
-      {paneActions.map(({ action, command, label }) => {
+      {visibleActions.map(({ action, command, label }) => {
         const allowed = service.actionState(state.id, action)
-        return <button key={action} type="button" data-command={command} className={action === 'cancel' ? 'danger' : undefined} disabled={!allowed.enabled} title={allowed.reason}
+        return <button key={action} type="button" data-command={command} className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={!allowed.enabled} title={allowed.reason}
           onClick={() => void commands.execute(command, { tabId: state.id }, 'toolbar')}>{label}</button>
       })}
-      {service.canToggleStatements(state.id) && <button type="button" aria-pressed={service.expanded(state.id, selected.jobId)}
+      {service.canToggleStatements(state.id) && <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={service.expanded(state.id, selected.jobId)}
         onClick={() => service.toggleExpanded(state.id, { jobId: selected.jobId, ...selected.location ? { location: selected.location } : {} })}>
         {service.expanded(state.id, selected.jobId) ? 'Hide statements in grid' : 'Show statements in grid'}</button>}
+      <button type="button" ref={moreRef} className="ui-button icon-button" data-control-variant="secondary" data-control-size="dense" aria-label="More job actions"
+        aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === moreButton.current} title="More job actions"
+        onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>
     </div>}
     <div className="bq-jobs-details-body">
       {!selected ? <EmptyState icon="history" title="No job selected" detail="Select a job to see its details." />
@@ -277,13 +296,16 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
             : details.value && <>
               {details.value.job.hidden && <p className="peek-note">Details hidden by BigQuery: only the listed fields came back.</p>}
               <Facts details={details.value} prices={prices} />
-              {details.value.job.error && <p className="peek-note error">{details.value.job.error.reason ? `${details.value.job.error.reason}: ` : ''}{details.value.job.error.message}{details.value.job.error.location ? ` (${details.value.job.error.location})` : ''}</p>}
+              {details.value.job.error && <p className="peek-note error">{formatJobError(details.value.job.error)}</p>}
               {details.value.job.sql && <SqlText sql={details.value.job.sql} />}
               {details.value.job.sqlTruncated && <p className="peek-note">The SQL is longer than this pane shows. Open SQL in New Tab shows its first part.</p>}
               {details.value.children.length > 0 && <>
                 <h3 className="bq-jobs-children-title">Statements ({details.value.children.length.toLocaleString('en-US')}{details.value.childrenMore ? '+' : ''})</h3>
-                <ol className="bq-jobs-children">{details.value.children.map(child => <li key={child.jobId}>
-                  <span>{jobHistoryStateLabels[child.state]}</span> <span>{child.statement ?? ''}</span> <code>{child.jobId}</code>{child.sql ? <span className="bq-jobs-child-sql"> {child.sql}</span> : null}
+                <ol className="bq-jobs-children">{details.value.children.map((child, idx) => <li key={child.jobId} className="bq-jobs-child">
+                  <span className="bq-jobs-child-num">{idx + 1}.</span>
+                  <span className="bq-jobs-child-state" data-state={child.state}>{jobHistoryStateLabels[child.state]}</span>
+                  <span className="bq-jobs-child-stmt" title={child.statement}>{child.statement ?? ''}</span>
+                  <span className="bq-jobs-child-text">{child.sql && <span className="bq-jobs-child-sql">{child.sql}</span>}<code>{child.jobId}</code></span>
                 </li>)}</ol>
               </>}
               {details.value.childrenError && <p className="peek-note error">{details.value.childrenError}</p>}
@@ -330,7 +352,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
   const prices = values['queryExecution.bigQuery.showCost'] !== 'bytes'
   const verbs = [
     { command: 'bigquery.cancelJob' as const, args: { tabId: documentId }, emphasis: 'danger' as const, label: 'Cancel Job' },
-    { command: 'bigquery.jobDetails' as const, args: { tabId: documentId }, label: 'Details' },
+    { command: 'bigquery.jobDetails' as const, args: { tabId: documentId }, label: 'Details', pressed: state.detailsOpen },
     { command: 'bigquery.refreshJobs' as const, args: { tabId: documentId }, label: 'Refresh' },
     { command: 'bigquery.pauseJobs' as const, args: { tabId: documentId }, label: 'Pause' }
   ]

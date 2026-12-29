@@ -48,7 +48,7 @@ function Prompt({ prompt, answer }: { readonly prompt: DisconnectPrompt; readonl
           <ul className="disconnect-servers" aria-label="Affected connections">{servers.map(server => <li key={server.targetId}>{server.name}{server.tabs.length ? <Tabs tabs={server.tabs} label={`Query tabs of ${server.name}`} /> : server.targetOf?.length ? ' — no query tabs of its own' : ' — no query tabs'}<TargetOf server={server} label={`Multi-server query tabs that use ${server.name}`} /></li>)}</ul></>}
       <p><strong>Keep Tabs</strong> leaves query tabs open with their text and results.</p>
       <p><strong>Close Query Tabs</strong> asks about unsaved changes first.</p>
-      {running && <p>Running queries are canceled once you confirm. Statements that already completed may have taken effect.</p>}
+      {running && <p>You will be asked before running queries are canceled.</p>}
       {job && <p>{remembered === 'cancel' ? 'Running BigQuery jobs are canceled, as you chose before.' : remembered === 'leave' ? 'Running BigQuery jobs are left running, as you chose before.'
         : 'You choose next whether to cancel a running BigQuery job or leave it running.'}</p>}
       {unsent && <p>Queries that are not sent yet are stopped, so nothing of them runs.</p>}

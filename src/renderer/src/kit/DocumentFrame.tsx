@@ -447,7 +447,7 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
     const disabled = verb.disabled ?? !enabled[index]
     return {
       key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), disabled ? verb.reason : undefined), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.short === undefined ? {} : { short: verb.short }), ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
-      disabled, ...(descriptor.toggled === undefined || verb.labelSaysState ? {} : { pressed: verb.pressed ?? !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
+      disabled, ...(verb.labelSaysState ? {} : verb.pressed !== undefined ? { pressed: verb.pressed } : descriptor.toggled === undefined ? {} : { pressed: !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
     }
   })
 }

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { releaseNoteGroups, releaseNotesMarkdown, releaseNotesSchema, type ReleaseNotes } from '../src/shared/releases/schema'
-import ReleaseNotesView from '../src/renderer/src/release-notes/ReleaseNotes'
+import ReleaseNotesView, { releaseVersionOptions } from '../src/renderer/src/release-notes/ReleaseNotes'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { workbenchFixture } from './fixtures/workbench'
@@ -63,6 +63,18 @@ describe('release note areas', () => {
     const flat = render()
     expect(flat).not.toContain('release-note-area')
     expect(flat).not.toContain('<h4>')
+    // UI-296: choosing an older release keeps the Release picker newest-first instead of moving it to the top.
+    const optionValues = [...flat.matchAll(/<option[^>]*value="([^"]+)"/g)].map(match => match[1])
+    expect(optionValues[0]).toBe('9.0.0')
+    expect(optionValues).toContain('0.8.0')
+    expect(optionValues.indexOf('0.8.0')).toBeGreaterThan(optionValues.indexOf('0.10.0'))
     fixture.dispose()
+  })
+
+  it('keeps release picker options newest-first and inserts missing versions in numeric version order (UI-296)', () => {
+    const bundled = ['0.13.2', '0.13.1', '0.11.0', '0.10.0', '0.9.1']
+    expect(releaseVersionOptions(bundled, '0.11.0', '0.13.2')).toEqual(bundled)
+    expect(releaseVersionOptions(bundled, '0.9.5', '0.13.3')).toEqual(['0.13.3', '0.13.2', '0.13.1', '0.11.0', '0.10.0', '0.9.5', '0.9.1'])
+    expect(releaseVersionOptions(bundled, '0.10.2', '0.8.0')).toEqual(['0.13.2', '0.13.1', '0.11.0', '0.10.2', '0.10.0', '0.9.1', '0.8.0'])
   })
 })
