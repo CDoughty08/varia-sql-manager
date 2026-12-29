@@ -8662,7 +8662,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 @media (forced-colors: active) {
   .ssis-canvas-hud-top .ssis-selection-hud,
   .ssis-selection-overflow[role="menu"],
-  .canvas-inline-rename-wrap .ssis-inline-rename-error { border-color: CanvasText; }
+  .ssis-inline-rename-error { border-color: CanvasText; }
   .canvas-inline-rename-input.is-invalid,
   .canvas-inline-rename-input:focus { border-color: Highlight; }
   .ssis-selection-overflow-item:focus-visible { background: Highlight; color: HighlightText; forced-color-adjust: none; }
@@ -8729,6 +8729,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-canvas-shell.is-drop-active { box-shadow: inset 0 0 0 2px var(--varia-focusBorder); }
 .ssis-canvas-surface { position: absolute; inset: 0; outline: none; overflow: hidden; }
 .ssis-canvas-surface[data-menu-target] { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+/* Further in than elsewhere: the splitters beside a canvas lie over its edges. */
+.ssis-canvas-surface:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -6px; }
 .ssis-canvas-surface > canvas { display: block; }
 .ssis-canvas-fallback { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); z-index: 10; text-align: center; padding: var(--varia-space-5); }
 .ssis-canvas-fallback.is-error { color: var(--varia-errorForeground); }
@@ -9028,8 +9030,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-studio-grid.ssis-vars-grid { table-layout: fixed; min-width: 820px; }
 .ssis-studio-grid thead th { position: sticky; top: 0; z-index: 2; height: 26px; padding: 0 var(--varia-space-2); text-align: left; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-resultsGrid-headerForeground); background: var(--varia-resultsGrid-headerBackground); border-bottom: 1px solid var(--varia-editorGroup-border); border-right: 1px solid var(--varia-sideBarSectionHeader-border); white-space: nowrap; }
 .ssis-studio-grid tbody tr { height: 30px; border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
-/* A name scrolled to stays clear of the sticky header, with the row before it in sight. */
-.ssis-studio-grid input[aria-invalid="true"] { scroll-margin-block: 56px; }
+/* A field scrolled to stays clear of the sticky header, and a refused one has the row before it in sight. */
+.ssis-grid-scroll:has(> .ssis-studio-grid) { scroll-padding-top: 26px; }
+.ssis-studio-grid [data-row-field][aria-invalid="true"] { scroll-margin-block: 30px 4px; }
 .ssis-studio-grid tbody tr:hover { background: var(--varia-list-hoverBackground); }
 .ssis-studio-grid tbody tr.is-system-var { opacity: 0.82; }
 .ssis-studio-grid td { padding: 3px var(--varia-space-2); vertical-align: middle; white-space: nowrap; }
@@ -9061,6 +9064,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-secret-cell > .ssis-pill > span:not(.codicon) { overflow: hidden; text-overflow: ellipsis; }
 .ssis-scope-cell, .ssis-toggle-cell { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; min-width: 0; }
 .ssis-ns-prefix { color: var(--varia-descriptionForeground); font-weight: 600; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); flex: none; }
+.ssis-grid-name-field { display: flex; flex: 1 1 0; min-width: 0; anchor-scope: --ssis-grid-name; }
+.ssis-grid-name-field > input { anchor-name: --ssis-grid-name; }
+/* Below its field, or above it where the window ends. It goes with the field when that is scrolled out of the grid. */
+.ssis-grid-name-field > .ssis-inline-rename-error { position: fixed; inset: auto; position-anchor: --ssis-grid-name; position-area: bottom span-right; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; position-visibility: anchors-visible; margin: 5px 0; font-family: var(--varia-font-ui); white-space: normal; }
 .ssis-grid-input { height: 22px; padding: 0 6px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); width: 100%; min-width: 0; flex: 1 1 0; box-sizing: border-box; }
 .ssis-val-input { min-width: 0; }
 .ssis-grid-select { height: 22px; padding: 0 5px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; text-overflow: ellipsis; }
@@ -9071,6 +9078,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-env-override-val { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--varia-resultsGrid-linkForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .ssis-muted-cell { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .ssis-eval-preview-text { display: block; width: 100%; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; color: var(--varia-successForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
+/* The error in its place is as wide as the cell too, or it lies over the delete button and the grid scrolls. */
+.ssis-studio-grid .ssis-pill.error { max-width: 100%; box-sizing: border-box; vertical-align: middle; }
+.ssis-studio-grid .ssis-pill.error > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ssis-studio-grid .ssis-pill.error > [data-icon] { flex: none; }
 
 .ssis-fx-btn { display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 100%; min-width: 0; padding: 0 8px; border-radius: var(--varia-radius-sm); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); border: 1px solid var(--varia-editorGroup-border); background: var(--varia-tile-background); color: var(--varia-descriptionForeground); cursor: pointer; }
 .ssis-fx-btn.has-expr { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); border-color: var(--varia-focusBorder); }
@@ -9557,12 +9568,17 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 @media (max-width: 720px) { .ssis-ed-grid-2, .ssis-ed-grid-3, .ssis-ed-grid-4 { grid-template-columns: 1fr; } }
 
 .ssis-ed-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ssis-ed-checked-field { position: relative; }
+/* As wide as its field, so it is one line high and lies over the label below it. */
+.ssis-ed-checked-field > .ssis-inline-rename-error { min-width: 0; max-width: 100%; }
 .ssis-ed-field-grow { flex: 1; min-height: 212px; }
 .ssis-ed-field > .ui-field:not(textarea) { height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-2); }
 .ssis-ed-field > select.ui-field { padding: 0 var(--varia-space-2) 0 6px; }
 .ssis-ed-label { display: inline-flex; align-items: center; height: 22px; min-height: 22px; line-height: var(--varia-line-xs); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ssis-ed-label-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 22px; min-height: 22px; min-width: 0; }
 .ssis-ed-label-row > .ssis-ed-label { height: auto; min-height: 0; min-width: 0; }
+.ssis-ed-label-hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-ed-label-row:has(> .ssis-ed-label-hint) > .ssis-ed-label { flex: none; }
 .ssis-ed-grow { flex: 1; min-width: 0; }
 .ssis-ed-conn-row { display: flex; align-items: flex-end; gap: var(--varia-space-2); flex-wrap: wrap; }
 .ssis-ed-workbench-btn { flex: none; height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }
@@ -9635,6 +9651,12 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-ed-expr-cell > .ui-field { flex: 1; min-width: 0; }
 .ssis-ed-expr-cell > .ssis-ed-fx-btn,
 .ssis-ed-row-actions > .ssis-ed-fx-btn { height: 30px; width: 30px; padding: 0; }
+/* Room for the mark, always, because the columns are as wide as what is in them. */
+.ssis-ed-var-field { position: relative; min-width: 172px; }
+.ssis-ed-table .ssis-ed-var-field > .ui-field { padding-right: 26px; }
+.ssis-ed-table .ssis-ed-var-field[data-problem] > .ui-field:not(:focus-visible, [aria-invalid="true"]) { --ui-field-border: var(--varia-warningForeground); }
+.ssis-ed-var-field > [data-icon] { position: absolute; right: var(--varia-space-2); top: 50%; transform: translateY(-50%); color: var(--varia-warningForeground); pointer-events: none; }
+.ssis-ed-var-field > [aria-invalid="true"] ~ [data-icon] { color: var(--varia-errorForeground); }
 .ssis-ed-table .ssis-ed-col-name { min-width: 118px; }
 .ssis-ed-table .ssis-ed-action-select { min-width: 152px; }
 .ssis-ed-table .ssis-ed-type-select { min-width: 192px; }

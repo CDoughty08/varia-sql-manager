@@ -65,6 +65,21 @@ public static class ScriptTaskProjectCodec
         return ReadElement(scriptProjectEl);
     }
 
+    /// <summary>A project for a task without a readable one, with the variables the task has: they can be chosen before there is a script.</summary>
+    internal static ScriptTaskProject CreateProject(DtsxExecutable executable, string language, string entryPoint)
+    {
+        var project = new ScriptTaskProject
+        {
+            ProjectName = ScriptComponentCodec.GenerateVstaProjectName(SsisScriptKind.ScriptTask),
+            Language = language,
+            EntryPoint = entryPoint,
+        };
+        var element = executable.RawObjectData?.Elements().FirstOrDefault(e => e.Name.LocalName == "ScriptProject");
+        project.ReadOnlyVariables.AddRange(SsisScriptManifestSerializer.ParseVariableCsv(element?.Attribute("ReadOnlyVariables")?.Value));
+        project.ReadWriteVariables.AddRange(SsisScriptManifestSerializer.ParseVariableCsv(element?.Attribute("ReadWriteVariables")?.Value));
+        return project;
+    }
+
     public static ScriptTaskProject ReadElement(XElement element)
     {
         ArgumentNullException.ThrowIfNull(element);

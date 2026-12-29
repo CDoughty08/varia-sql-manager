@@ -65,8 +65,8 @@ export const limits = {
    *  `entryCharacters`: max UTF-16 code units in one entry; `characters`/`bytes`: total text and estimated wire-byte budgets
    *  across stored entries; `lateErrors`: error entries kept after any cap so the error that stopped a script is never lost. */
   messages: { count: 20_000, eventCount: 1_000, entryCharacters: 1_000_000, characters: 4_000_000, bytes: 4 * MiB, errorCharacters: 16_384, lateErrors: 20 },
-  /** An error's `details`: the server that answered, and BACKEND_ERROR's exception types (ErrorDetailsLimits in C#). */
-  errorDetails: { server: 256, exception: 512 },
+  /** An error's `details`: the server that answered, BACKEND_ERROR's exception types, and the last row a refused save can name (ErrorDetailsLimits in C#). */
+  errorDetails: { server: 256, exception: 512, rows: 1_024 },
   pending: { requests: 256, control: 32, stdinBytes: 32 * MiB },
   /** The backend's concurrency (HostOptions.MaxInFlight, MetadataSlots and ResultSlots, and SqlService.SessionLimit
    *  in C#), which answers past them itself: main does not enforce them. */
@@ -191,3 +191,6 @@ export type ErrorCode = typeof errorCodes[number]
 /** Why a connection failed, when the fix is known: 'certificate', the server's TLS certificate was not trusted. */
 export const errorReasons = ['certificate'] as const
 export type ErrorReason = typeof errorReasons[number]
+/** What of a refused row is wrong; a namespace counts as part of the name. */
+export const refusedFields = ['name', 'value'] as const
+export type RefusedField = typeof refusedFields[number]

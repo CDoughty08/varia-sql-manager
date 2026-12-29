@@ -20,7 +20,7 @@ import {
   type LiveNodeMeta,
   type LivePerfRunTracker
 } from './perf-tracker'
-import type { SsisPackageExecutionState, SsisStudioSnapshot } from './types'
+import { isExecutionActive, type SsisPackageExecutionState, type SsisStudioSnapshot } from './types'
 import { activeWorkspacesFromSnapshot, collectMultiWorkspaceValidIds } from './workspace-collection'
 
 export { indexPackageExecutablesMeta, type LiveNodeMeta, type LivePerfRunTracker }
@@ -55,6 +55,11 @@ export function boundedLog(entries: readonly SsisExecutionLogEntry[], limit: num
   return [...kept.slice(Math.max(0, excess)), ...newest]
 }
 
+const addBounded = (set: Set<string>, key: string, max: number): void => {
+  set.add(key)
+  if (set.size > max) set.delete(set.values().next().value!)
+}
+
 /**
  * Coalesced multi-solution execution telemetry reducer, validating events against the UNION
  * of all open workspaces so running Solution A never loses events when Solution B opens.
@@ -63,20 +68,35 @@ export class SsisExecutionEventReducer {
   readonly packageNodeMetaByPackage = new Map<string, ReadonlyMap<string, LiveNodeMeta>>()
   readonly livePerfRunsByPackage = new Map<string, LivePerfRunTracker>()
   readonly tombstonedViewers = new Set<string>()
+  /** Runs whose Data Viewers were closed. They take no more viewer rows; their status, log and completion go on. */
+  readonly closedViewerRuns = new Set<string>()
+  /** Runs that are gone from Varia or that it stopped: none of their events count, except the end of one still shown as going. */
   readonly tombstonedRunPackages = new Set<string>()
 
   constructor(private readonly callbacks: ExecutionReducerCallbacks) {}
 
   rememberViewerTombstone(runId: string, viewerId?: string, packageId?: string): void {
     if (!runId) return
-    if (this.tombstonedViewers.size > 2000) this.tombstonedViewers.clear()
-    if (this.tombstonedRunPackages.size > 500) this.tombstonedRunPackages.clear()
-    if (viewerId) this.tombstonedViewers.add(`${runId}\0${viewerId}`)
-    else if (packageId) this.tombstonedRunPackages.add(`${runId}\0${packageId}`)
+    if (viewerId) addBounded(this.tombstonedViewers, `${runId}\0${viewerId}`, 2000)
+    else if (packageId) addBounded(this.closedViewerRuns, `${runId}\0${packageId}`, 500)
+  }
+
+  rememberRunPackageTombstone(runId: string, packageId: string): void {
+    addBounded(this.tombstonedRunPackages, `${runId}\0${packageId}`, 500)
+  }
+
+  /** The snapshot with a stopped run ended as canceled, if the package still shows that run as going. */
+  cancelStoppedRun(snap: SsisStudioSnapshot, packageId: string, runId: string): SsisStudioSnapshot | undefined {
+    const exec = snap.executionsByPackage[packageId]
+    if (exec?.runId !== runId || !isExecutionActive(exec)) return undefined
+    return this.reduceExecutionEventBatch(snap, [{
+      type: 'completed', runId, packageId, status: 'cancelled', elapsedMs: Math.max(0, Date.now() - exec.startedAtMs),
+      errorCount: exec.errorCount, warningCount: exec.warningCount, droppedEvents: exec.droppedCount, message: 'Execution canceled.'
+    }])
   }
 
   isViewerTombstoned(runId: string, viewerId: string, packageId: string): boolean {
-    return this.tombstonedViewers.has(`${runId}\0${viewerId}`) || this.tombstonedRunPackages.has(`${runId}\0${packageId}`)
+    return this.tombstonedViewers.has(`${runId}\0${viewerId}`) || this.closedViewerRuns.has(`${runId}\0${packageId}`)
   }
 
   ensureLivePerfTracker(
@@ -195,7 +215,9 @@ export class SsisExecutionEventReducer {
 
     for (const event of events) {
       const stalePackage = openWorkspaces.length > 0 ? !validPackageIds.has(event.packageId) : this.callbacks.isWorkspaceEverOpened()
-      if (stalePackage || this.tombstonedRunPackages.has(`${event.runId}\0${event.packageId}`)) {
+      const shown = (execMap ?? initialSnap.executionsByPackage)[event.packageId]
+      const endsShownRun = event.type === 'completed' && shown?.runId === event.runId && isExecutionActive(shown)
+      if (stalePackage || (!endsShownRun && this.tombstonedRunPackages.has(`${event.runId}\0${event.packageId}`))) {
         if (event.type === 'completed') this.callbacks.releaseLocalLongRun(event.runId)
         continue
       }
@@ -474,6 +496,7 @@ export class SsisExecutionEventReducer {
 
   clearAll(): void {
     this.tombstonedViewers.clear()
+    this.closedViewerRuns.clear()
     this.tombstonedRunPackages.clear()
     this.livePerfRunsByPackage.clear()
     this.packageNodeMetaByPackage.clear()

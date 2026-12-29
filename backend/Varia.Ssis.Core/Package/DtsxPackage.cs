@@ -25,6 +25,9 @@ public sealed class DtsxVariable
     public XElement? RawEncryptedElement { get; set; }
     public Dictionary<XName, string> UnknownAttributes { get; init; } = [];
     public List<XElement> UnknownElements { get; init; } = [];
+
+    /// <summary>The value is still encrypted, so neither the secret itself nor text to check against the type.</summary>
+    public bool IsCiphertext => SsisCiphertext.Is(RawEncryptedElement, Salt, Iv, UnknownValueAttributes);
 }
 
 public sealed class DtsxPackageParameter

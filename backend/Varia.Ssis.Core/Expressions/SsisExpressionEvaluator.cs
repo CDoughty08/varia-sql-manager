@@ -63,8 +63,10 @@ public sealed class SsisExpressionEvaluationContext
         byQualified[qualified] = binding;
 
         // Unqualified lookup favors User -> $Package -> $Project -> System when not already set,
-        // or overrides always win.
-        if (binding.IsOverride || !byUnqualified.ContainsKey(binding.Name))
+        // or overrides always win. A newer value of the same variable takes the place of the earlier one.
+        if (binding.IsOverride
+            || !byUnqualified.TryGetValue(binding.Name, out var known)
+            || (!known.IsOverride && string.Equals(known.Namespace, binding.Namespace, StringComparison.OrdinalIgnoreCase)))
         {
             byUnqualified[binding.Name] = binding;
         }
@@ -328,7 +330,7 @@ public static class SsisExpressionEngine
                     : SsisValue.Null(binding.Value.DataType);
             }
 
-            if (!binding.IsOverride && !string.IsNullOrEmpty(binding.InvalidDesignValueError))
+            if (!string.IsNullOrEmpty(binding.InvalidDesignValueError))
             {
                 AddError(
                     SsisExpressionDiagnosticCodes.InvalidDesignValue,
@@ -364,7 +366,7 @@ public static class SsisExpressionEngine
                     : SsisValue.Null(binding.Value.DataType);
             }
 
-            if (!binding.IsOverride && !string.IsNullOrEmpty(binding.InvalidDesignValueError))
+            if (!string.IsNullOrEmpty(binding.InvalidDesignValueError))
             {
                 AddError(
                     SsisExpressionDiagnosticCodes.InvalidDesignValue,
