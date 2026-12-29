@@ -68,7 +68,7 @@ export function diffSidesOf(info: Pick<CompareInfo, 'left' | 'right' | 'leftNumb
   return { old: info.leftName ?? entryNumber({ number: info.leftNumber }), new: info.rightName ?? entryNumber({ number: info.rightNumber }), rows: Math.max(info.inputRows ?? 0, rows(info.left), rows(info.right)) }
 }
 
-const lostText = 'These results are no longer available because the SQL backend restarted.'
+const lostText = 'These results are no longer available because the SQL backend stopped.'
 export const windowedText = 'This result is windowed in BigQuery: rows are read as you scroll. Load it into memory to sort, filter, search or pivot it.'
 /** A windowed result too large for the result memory free now: Load into memory is not offered until there is room, and
  *  a sample is offered instead. */

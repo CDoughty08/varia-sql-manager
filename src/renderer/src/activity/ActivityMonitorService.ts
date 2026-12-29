@@ -361,7 +361,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     }
     const connection = this.options.connections.get(connectionId)
     if (!connection) throw new Error('Connect to the server first.')
-    if (connection.lost) throw new Error('This connection was lost when the SQL backend restarted. Reconnect it first.')
+    if (connection.lost) throw new Error('This connection was lost because the SQL backend stopped. Reconnect it first.')
     if (isBigQueryConnection(connection)) throw new Error('Activity Monitor is available for SQL Server connections only.')
     if (connection.lifecycle && connection.lifecycle.state !== 'connected') throw new Error('Wait for this connection to finish changing before opening Activity Monitor.')
     const label = connection.displayName || connection.server

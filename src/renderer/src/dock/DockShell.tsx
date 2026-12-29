@@ -794,7 +794,15 @@ function DockShellInner<
         return applied
       }}
       onDelete={async id => {
+        const removed = stateRef.current.saved.find(saved => saved.id === id)
         const next = { ...stateRef.current, current: snapshot(), saved: stateRef.current.saved.filter(saved => saved.id !== id) }
+        update(next); await persist(next)
+        return removed
+      }}
+      onRestore={async entry => {
+        const remaining = stateRef.current.saved.filter(saved => saved.id !== entry.id)
+        if (remaining.length >= 20) throw new Error('Delete a saved layout first (maximum 20).')
+        const next = { ...stateRef.current, current: snapshot(), saved: [...remaining, entry] }
         update(next); await persist(next)
       }}
       onImport={async () => {

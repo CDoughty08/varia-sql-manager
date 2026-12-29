@@ -323,7 +323,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
     return {
       ariaLabel: 'Search',
       placeholder: ssisMode
-        ? 'Search SSIS symbols, SQL, expressions, parameters, connections, scripts and commands (type > for commands, ? for help)'
+        ? 'Search the solution and commands (type > for commands, ? for help)'
         : 'Search open queries, commands and objects (type > for commands, ? for help)',
       noun: 'items', sort: 'grouped', matchOnDescription: true,
       items: [...queries, ...commandItems().map(item => ({ ...item, id: 'command:' + item.id, group: searchGroups.commands, skipScattered: true }))],

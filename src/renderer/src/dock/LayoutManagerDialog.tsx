@@ -13,7 +13,8 @@ export interface LayoutManagerDialogProps<TLayout> {
   readonly initialMode: 'save' | 'load'
   readonly onSave: (name: string) => Promise<string>
   readonly onLoad: (id: string) => Promise<boolean>
-  readonly onDelete: (id: string) => Promise<void>
+  readonly onDelete: (id: string) => Promise<GenericSavedLayout<TLayout> | undefined | void>
+  readonly onRestore?: (entry: GenericSavedLayout<TLayout>) => Promise<void>
   readonly onImport: () => Promise<boolean>
   readonly onExport: () => Promise<boolean>
   readonly onReset: () => Promise<boolean>
@@ -35,6 +36,7 @@ export default function LayoutManagerDialog<TLayout>({
   onSave,
   onLoad,
   onDelete,
+  onRestore,
   onImport,
   onExport,
   onReset,
@@ -46,7 +48,9 @@ export default function LayoutManagerDialog<TLayout>({
   const [busy, setBusy] = useState(false)
   const [dialogError, setDialogError] = useState('')
   const [notice, setNotice] = useState('')
+  const [deleted, setDeleted] = useState<GenericSavedLayout<TLayout> | null>(null)
   const dialog = useRef<HTMLElement | null>(null)
+  const focusSaved = useRef(false)
 
   useEffect(() => {
     if (selected && !saved.some(item => item.id === selected)) setSelected('')
@@ -54,6 +58,11 @@ export default function LayoutManagerDialog<TLayout>({
 
   // Deleting a layout leaves nothing chosen, which disables the button that has the focus, and the list too once it is empty.
   useLayoutEffect(() => {
+    if (focusSaved.current && selected) {
+      focusSaved.current = false
+      dialog.current?.querySelector<HTMLElement>('#saved-layout')?.focus()
+      return
+    }
     if (!dialog.current?.ownerDocument.activeElement?.matches('.layout-dialog :disabled')) return
     dialog.current.querySelector<HTMLElement>(saved.length ? '#saved-layout' : '#layout-name')?.focus()
   }, [selected, saved.length])
@@ -61,7 +70,7 @@ export default function LayoutManagerDialog<TLayout>({
   // The buttons are aria-disabled, not disabled, while an action runs: the one that started it keeps the focus.
   async function runAction(work: () => Promise<void>) {
     if (busy) return
-    setBusy(true); setDialogError(''); setNotice('')
+    setBusy(true); setDialogError(''); setNotice(''); setDeleted(null)
     try { await work() } catch (error) { setDialogError(errorMessage(error)) } finally { setBusy(false) }
   }
 
@@ -72,6 +81,23 @@ export default function LayoutManagerDialog<TLayout>({
     setNotice('Layout saved.')
   }
   const load = async () => { if (await onLoad(selected)) setNotice('Layout loaded.') }
+  const undoDelete = () => {
+    const entry = deleted
+    if (!entry || !onRestore) return
+    const active = dialog.current?.ownerDocument.activeElement
+    const wasOnUndo = !!active?.classList.contains('layout-undo')
+    void runAction(async () => {
+      try {
+        await onRestore(entry)
+        if (wasOnUndo) focusSaved.current = true
+        setSelected(entry.id)
+        setNotice('Saved layout restored.')
+      } catch (error) {
+        setDeleted(entry)
+        throw error
+      }
+    })
+  }
   const replaces = saved.some(item => item.name.toLowerCase() === name.trim().toLowerCase())
   const primary = { className: 'ui-button primary' }, secondary = { className: 'ui-button', 'data-control-variant': 'secondary' }
 
@@ -103,8 +129,9 @@ export default function LayoutManagerDialog<TLayout>({
           </select>
           <button type="submit" {...loading ? primary : secondary} aria-disabled={busy || undefined} disabled={!selected}>Load layout</button>
           <button type="button" className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} disabled={readOnly || !selected} onClick={() => void runAction(async () => {
-            await onDelete(selected)
+            const removed = await onDelete(selected)
             setSelected('')
+            setDeleted(removed ?? null)
             setNotice('Saved layout deleted.')
           })}>Delete</button>
         </form>
@@ -123,6 +150,7 @@ export default function LayoutManagerDialog<TLayout>({
       <DialogFooter status={<span className="layout-outcome">
         {dialogError && <span className="layout-error" role="alert">{dialogError}</span>}
         {notice && <span className="layout-notice" role="status">{notice}</span>}
+        {deleted && onRestore && <button type="button" className="ui-button layout-undo" data-control-variant="secondary" data-control-size="dense" aria-disabled={busy || undefined} disabled={readOnly} onClick={undoDelete}>Undo</button>}
       </span>} trailing={<button className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} onClick={() => { if (!busy) onClose() }}>Done</button>} />
     </section>
   </div>, document.body)

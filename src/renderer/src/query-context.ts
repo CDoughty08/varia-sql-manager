@@ -6,7 +6,7 @@ import { isLiveConnection } from './services/connection-availability'
 
 /** Tooltip text with the command's key on this platform, such as "Open File… (Ctrl+O)". */
 export function withKey(text: string, label: { text: string } | undefined): string { return label ? `${text} (${label.text})` : text }
-export const lostHint = "This query's connection was lost when the SQL backend restarted. Reconnect to run queries."
+export const lostHint = "This query's connection was lost because the SQL backend stopped. Reconnect to run queries."
 
 /** Compact live elapsed duration for the morphing Cancel button (e.g. `1.4s`, `1m 04s`). */
 export function formatElapsed(ms: number): string {

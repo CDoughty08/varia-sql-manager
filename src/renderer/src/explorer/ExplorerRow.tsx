@@ -10,7 +10,8 @@ import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import Icon from '../Icon'
 import StatusPill from '../kit/StatusPill'
-import { useConnectionAccent, useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
+import { useConnectionAccent, useOptionalWorkbench, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { SnapshotStore } from '../core/store'
 import { useCommandEnabled } from '../core/useCommand'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { inputTarget } from '../menus/targets'
@@ -25,6 +26,7 @@ import MiddleEllipsis from '../kit/MiddleEllipsis'
 import { nameEnds } from '../../../shared/server-name.ts'
 
 const numbers = new Intl.NumberFormat('en-US')
+const readyBackendStore = new SnapshotStore<{ readonly state: { readonly status: string } }>({ state: { status: 'ready' } })
 
 /**
  * Whether a primary press or click belongs to a part of the row with its own action, which leaves the selection alone: the
@@ -165,27 +167,27 @@ const connectionWords: Readonly<Record<ConnectionState, string>> = { online: 'Co
 /**
  * What the tooltip says after the name: kind and creation date, facts, item count, status, and any error.
  */
-function tooltipFacts(node: TreeNode, note?: string): string[] {
+function tooltipFacts(node: TreeNode, note?: string, backendReady = true): string[] {
   const kind = node.kind === 'folder' ? undefined : [kindSpecs[node.kind].title, node.created && `Created ${formatPeekValue({ format: 'date' }, node.created)}`].filter(Boolean).join(' · ')
   const error = node.error ?? node.connectionError, count = itemCount(node)
   const listed = listedChips(node)
-  const status = serverConnectionStatus(node)?.sentence ?? (listed.length ? listed.map(chip => chip.title).join('\n') : node.status && statusSentences[node.status])
+  const status = serverConnectionStatus(node, { backendReady })?.sentence ?? (listed.length ? listed.map(chip => chip.title).join('\n') : node.status && statusSentences[node.status])
   const role = node.kind === 'bqProject' && node.bigQueryProjectRole === 'starred' ? 'Starred project' : undefined
   return [kind, role, node.lost && node.sublabel && displayText(node.sublabel), node.detail && displayText(node.detail), count !== undefined && items(count), status, note,
     error && `Could not load: ${displayText(error.message)}`, node.note && displayText(node.note.sentence)].filter((line): line is string => !!line)
 }
 /** The row's tooltip: name, kind and creation date, facts, status, `note` (such as a live state), any error, and another
  *  service's note on the node. */
-export function rowTooltip(node: TreeNode, note?: string): string {
+export function rowTooltip(node: TreeNode, note?: string, backendReady = true): string {
   const name = [node.label, node.filtered && '(filtered)', serverConnectionStatus(node) ? shownSublabel(node) : node.sublabel, !node.lost && node.note?.label].filter(Boolean).join(' ')
-  return clip([displayText(name), ...tooltipFacts(node, note)].join('\n'))
+  return clip([displayText(name), ...tooltipFacts(node, note, backendReady)].join('\n'))
 }
 /**
  * The row's accessible description: the tooltip without the name, which the accessible name already says (a title
  * alone would be the description, so screen readers would read the name twice).
  */
-export function rowDescription(node: TreeNode, note?: string): string | undefined {
-  return clip(tooltipFacts(node, note).join('\n')) || undefined
+export function rowDescription(node: TreeNode, note?: string, backendReady = true): string | undefined {
+  return clip(tooltipFacts(node, note, backendReady).join('\n')) || undefined
 }
 
 /**
@@ -490,20 +492,22 @@ function lockDescriptionOf(incompatible: boolean | undefined, lockedProvider: Pr
 }
 
 /** Root server treeitem: subscribes to the theme accent only on server rows so non-server rows avoid extra subscriptions. */
-function ServerTreeRow({ rowId, top, level, posinset, setsize, lines, node, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, status, drop, dropIndent, expandable, dimmed, sublabel, tag, chips, name, tooltip, note, peekable, select, toggle, edgeOf }: {
+function ServerTreeRow({ rowId, top, level, posinset, setsize, lines, node, selected, focused, multiSelected, inMultiSelect, incompatible, lockedProvider, draggable, active, color, environment, actions, menuTarget, status, drop, dropIndent, expandable, dimmed, sublabel, tag, chips, name, serverWords, note, peekable, select, toggle, edgeOf }: {
   rowId: number; top: number; level: number; posinset: number; setsize: number; lines?: string; node: TreeNode; selected: boolean; focused?: boolean; multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId
   draggable: boolean; active: boolean; color: string | undefined; environment?: string
   actions: RowActions; menuTarget: RefCallback<HTMLDivElement>; status?: RowStatus; drop?: RowProps['drop']; dropIndent?: number; expandable: boolean; dimmed: boolean; sublabel: string | undefined
-  tag: ReturnType<typeof environmentTag>; chips?: readonly StatusChip[]; name: string; tooltip: string; note?: string; peekable: boolean
+  tag: ReturnType<typeof environmentTag>; chips?: readonly StatusChip[]; name: string; serverWords?: string; note?: string; peekable: boolean
   select: (event: MouseEvent) => void; toggle: (event: MouseEvent) => void; edgeOf: (event: DragEvent) => 'before' | 'after'
 }) {
-  const gestures = useOptionalWorkbench()?.gestures
+  const workbench = useOptionalWorkbench()
+  const gestures = workbench?.gestures
+  const backendReady = useServiceSelector(workbench?.backend ?? readyBackendStore, snapshot => snapshot.state.status === 'ready')
   const accent = useConnectionAccent(color)
   const style = accentStyle(accent, { transform: `translateY(${top}px)` })
   const lastToggleAt = useRef(-Infinity)
   const lockDescription = lockDescriptionOf(incompatible, lockedProvider)
-  const description = [rowDescription(node, note), lockDescription].filter(Boolean).join(' ') || undefined
-  const fullTooltip = [tooltip, lockDescription].filter(Boolean).join('\n')
+  const description = [rowDescription(node, note, backendReady), lockDescription].filter(Boolean).join(' ') || undefined
+  const fullTooltip = [rowTooltip(node, note, backendReady), serverWords, tag?.description, lockDescription].filter(Boolean).join('\n')
   return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId}
     className={`explorer-row server${level > 1 ? ' oe-grouped-server' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed || incompatible ? ' dimmed' : ''}${multiSelected ? ' multi-selected' : ''}${incompatible ? ' engine-incompatible' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
@@ -610,7 +614,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: 
     return <ServerTreeRow rowId={rowId} top={top} level={level} posinset={posinset} setsize={setsize} lines={lines} node={node} selected={selected} focused={focused}
       multiSelected={multiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider} draggable={draggable && !renaming}
       active={active} color={color} environment={environment} actions={actions} menuTarget={menuTarget} status={status} drop={drop} dropIndent={dropIndent} expandable={expandable}
-      dimmed={dimmed} sublabel={sublabel} tag={tag} chips={chips} name={name} tooltip={tooltip} note={note} peekable={peekable} select={serverMouseDown} toggle={toggle} edgeOf={edgeOf} />
+      dimmed={dimmed} sublabel={sublabel} tag={tag} chips={chips} name={name} serverWords={serverWords} note={note} peekable={peekable} select={serverMouseDown} toggle={toggle} edgeOf={edgeOf} />
   }
   const column = node.kind === 'column' || node.kind === 'bqColumn'
   const primaryKey = isPrimaryKeyColumn(node)

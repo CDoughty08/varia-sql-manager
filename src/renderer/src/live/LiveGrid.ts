@@ -107,7 +107,7 @@ export const prepareMs = 250
 
 /** What the pane shows, and Copy and Save answer, when the shown result is gone. */
 export const liveGridText = {
-  lost: 'This live view lost its rows because the SQL backend restarted.',
+  lost: 'This live view lost its rows because the SQL backend stopped.',
   stopped: 'This live view stopped; its rows are no longer available.',
   dormant: 'Paused while hidden; the rows come back when the view is shown.'
 } as const

@@ -4157,7 +4157,7 @@ try {
   await page.keyboard.press('F5')
   await expect.poll(() => errorMessagesText(page), { timeout: 30000 }).toContain('The SQL backend stopped')
   await queryTabs().first().click()
-  await expect(page.locator(gridPart.overlay)).toHaveText('These results are no longer available because the SQL backend restarted.', { timeout: 30000 })
+  await expect(page.locator(gridPart.overlay)).toHaveText('These results are no longer available because the SQL backend stopped.', { timeout: 30000 })
   // Nothing is left to save.
   await textbox().focus()
   await page.keyboard.press('F1')
