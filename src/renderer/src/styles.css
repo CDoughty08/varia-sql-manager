@@ -6269,7 +6269,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .agent-operators-side-actions, .agent-operators-tools { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); margin: 0; }
 .agent-operators-jobs { margin-top: var(--varia-space-3); }
 /* Room at its edges for the focus ring of its checkboxes, which a scroller would cut; the boxes stay in line with the text above. */
-.agent-recommended-list { margin: var(--varia-space-2) calc(-1 * var(--varia-space-1)); padding: 0 var(--varia-space-1); list-style: none; max-height: 240px; overflow: auto; }
+.agent-recommended-list { margin: var(--varia-space-2) calc(-1 * var(--varia-space-1)); padding: 0 var(--varia-space-1); list-style: none; max-height: min(320px, 40vh); overflow: auto; }
 .agent-recommended-list > li { padding: var(--varia-space-0) 0; }
 .agent-recommended-by { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); min-height: var(--varia-control); }
 .agent-recommended .property-input[type="number"] { width: 80px; }
@@ -6725,6 +6725,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .agent-several-problems li { display: flex; align-items: center; gap: var(--varia-space-1); }
 .agent-several-results { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-several-results tr[data-state="skipped"] { color: var(--varia-descriptionForeground); }
+.agent-several-results tr[data-state="created"] [data-icon="pass"] { color: var(--varia-successForeground); }
 .agent-several-failed { color: var(--varia-errorForeground); }
 @media (forced-colors: active) {
   /* Forced colors drop shadows: every cell keeps the mark's width as a border there. */
@@ -6758,7 +6759,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .agent-timeline-bar[data-off] { opacity: 1; background: transparent; border: 1px dashed var(--varia-descriptionForeground); }
 .agent-timeline-bar[data-active] { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; z-index: 2; }
 .agent-timeline-now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--varia-errorForeground); z-index: 1; }
-.agent-timeline-tooltip { position: absolute; z-index: 4; max-width: 420px; padding: var(--varia-space-1) var(--varia-space-2); pointer-events: none; color: var(--varia-foreground); background: var(--varia-editorWidget-background); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-widget-shadow); font-size: var(--varia-size-xs); }
+.agent-timeline-tooltip { position: absolute; z-index: 4; max-width: 420px; padding: var(--varia-space-1) var(--varia-space-2); pointer-events: none; color: var(--varia-foreground); background: var(--varia-editorWidget-background); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-xs); }
 .agent-timeline-notes { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .agent-timeline-note { display: flex; align-items: flex-start; font-size: var(--varia-size-sm); gap: var(--varia-space-1); margin: 0; padding: var(--varia-space-1) var(--varia-space-2); color: var(--varia-banner-warningForeground); background: var(--varia-banner-warningBackground); border-radius: var(--varia-radius-sm); }
 .agent-timeline-note .agent-schedules-link { margin-left: var(--varia-space-1); white-space: nowrap; }

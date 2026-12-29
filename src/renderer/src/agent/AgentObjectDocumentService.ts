@@ -26,7 +26,7 @@ import { SecretSlot, type SecretSlotField } from './SecretSlot'
 import { decodeKeptState, encodeKeptState, keptAgentText, rebaseKeptDraft, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
-import { forgetFields, leaveFields, markedProblems, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
+import { forgetFields, leaveFields, markedProblems, scriptProblem, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn, liveTargetConnection } from './kept-documents'
 
@@ -385,10 +385,12 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     this.patch(id, { phase: 'ready', error: lost ? fallback('CONNECTION_LOST', !result.ok && result.code === 'BACKEND_LOST' ? this.text.backendLost : this.text.lost) : fallback('SQL_ERROR', result.ok ? this.text.unsaved : result.error) })
     return false
   }
-  /** The kept draft is back on the object as read now; where both sides changed a value the person has to look, so that stays. */
+  /** Where both sides changed a value the person has to look, so that warning stays. */
   private sayRestored(id: string, conflicts: boolean): void {
     const state = this.get(id)
-    this.feedback.say(id, namedNotice(state && this.noticeName(state), conflicts ? keptAgentText.conflicts(this.noun) : keptAgentText.reread(this.noun)), conflicts ? 'warning' : 'info', conflicts)
+    if (!state) return
+    const message = conflicts ? keptAgentText.conflicts(this.noun) : this.existing(state.target) ? keptAgentText.reread(this.noun) : keptAgentText.newDraft(this.noun)
+    this.feedback.say(id, namedNotice(this.noticeName(state), message), conflicts ? 'warning' : 'info', conflicts)
   }
   private objectName(target: ObjectRef | undefined): string | undefined { return target && this.existing(target) && 'name' in target ? target.name : undefined }
   private noticeName(state: AgentObjectDocumentState<Model, Draft>): string { return this.objectName(state.target) ?? `${this.tabName(state.target)} on ${state.server}` }
@@ -447,12 +449,14 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return undefined
     const revision = state.revision
-    // Script never carries the secret (it writes <secret>), so a secret not typed yet does not stop the preview.
-    const built = state.model && state.draft && savable(this.draftProblems(state.model, state.draft, typedSecret)) ? this.buildSave(state.model, state.draft) : undefined
-    if (!built) { this.patch(id, { script: { state: 'idle', message: noScriptNotice }, scriptRevision: revision }); return undefined }
-    if (!this.live(id)) { this.patch(id, { script: { state: 'failed', error: { message: this.text.disconnected, code: 'CONNECTION_LOST' } }, scriptRevision: revision }); return undefined }
+    // A blocked preview also supersedes any script still on its way.
     const previous = this.previews.get(id)
-    if (previous) this.cancel([previous])
+    if (previous) { this.previews.delete(id); this.cancel([previous]) }
+    // Script never carries the secret (it writes <secret>), so a secret not typed yet does not stop the preview.
+    const problem = state.model && state.draft ? scriptProblem(this.draftProblems(state.model, state.draft, typedSecret), state.seen) : undefined
+    const built = state.model && state.draft && problem === undefined ? this.buildSave(state.model, state.draft) : undefined
+    if (!built) { this.patch(id, { script: { state: 'idle', message: problem ?? noScriptNotice }, scriptRevision: revision }); return undefined }
+    if (!this.live(id)) { this.patch(id, { script: { state: 'failed', error: { message: this.text.disconnected, code: 'CONNECTION_LOST' } }, scriptRevision: revision }); return undefined }
     const requestId = this.newId()
     this.previews.set(id, requestId)
     this.patch(id, { script: { state: 'loading' } })
