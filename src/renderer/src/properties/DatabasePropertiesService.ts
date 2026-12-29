@@ -416,6 +416,7 @@ export class DatabasePropertiesService extends SnapshotStore<PropertiesSnapshot>
 
   scriptBlocked(id: string): string | undefined {
     const state = this.get(id)
+    if (state?.gone) return goneMessage(state.server)
     if (!state?.model || !state.draft || !this.connectionOf(id)) return noScriptNotice
     const built = definition.request(state.target, state.model, state.draft)
     if (!built) return noScriptNotice
@@ -431,7 +432,7 @@ export class DatabasePropertiesService extends SnapshotStore<PropertiesSnapshot>
    */
   async deliver(id: string, destination: ScriptDestination): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
-    if (!state || !connectionId) return
+    if (!state || state.gone || !connectionId) return
     let text = this.currentScript(id)
     if (text === undefined) {
       this.clearPreviewTimer(id)

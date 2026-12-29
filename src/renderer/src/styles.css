@@ -4769,7 +4769,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-step-parse { font-size: var(--varia-size-sm); }
 .agent-step-parse p, .agent-step-parse li { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; }
 .agent-step-parse ul { margin: 0; padding: 0; list-style: none; }
-.agent-step-parse-inline { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.agent-step-parse-inline { flex: 1 1 0; min-width: 0; overflow: hidden; display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .agent-step-parse-inline > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-step-more { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-step-fold { display: inline-flex; align-items: center; gap: var(--varia-space-1); align-self: flex-start; max-width: 100%; background: transparent; border-color: transparent; padding-left: 0; }
@@ -7647,7 +7647,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-step-edit .agent-step-foot-targets > .agent-step-row > label.agent-step-foot-bad { color: var(--varia-errorForeground); }
 @container step-edit (max-width: 440px) {
   .agent-job-steps-fill .varia-split-main .agent-step-tools { flex-wrap: nowrap; }
-  .agent-job-steps-fill .varia-split-main .agent-step-tools > button { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .agent-job-steps-fill .varia-split-main .agent-step-tools > button { position: relative; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; }
   .agent-job-steps-fill .varia-split-main .agent-step-tools .agent-step-tool-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: calc(50% - 1px); }
   .agent-job-steps-fill .varia-split-main .agent-ssis-foot { display: none; }

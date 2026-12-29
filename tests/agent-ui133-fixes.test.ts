@@ -209,6 +209,11 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     const rules = stylesheetRules()
     const narrowTools = rules.filter(r => r.at.join() === '@container step-edit (max-width: 440px)' && r.selector.includes('.agent-step-tool-label'))
     expect(narrowTools.length).toBeGreaterThan(0)
+    const narrowBtnDecls = rules.filter(r => r.at.join() === '@container step-edit (max-width: 440px)' && r.selector === '.agent-job-steps-fill .varia-split-main .agent-step-tools > button').flatMap(r => r.declarations)
+    expect(narrowBtnDecls).toContainEqual({ property: 'width', value: 'var(--varia-control)' })
+    expect(narrowBtnDecls).toContainEqual({ property: 'height', value: 'var(--varia-control)' })
+    const parseInlineDecls = rules.filter(r => !r.at.length && r.selector === '.agent-step-parse-inline').flatMap(r => r.declarations)
+    expect(parseInlineDecls).toContainEqual({ property: 'overflow', value: 'hidden' })
 
     // T-SQL Parse success appears inside .agent-step-command-head without mounting .agent-step-parse below the editor.
     const languageParse = vi.fn()
