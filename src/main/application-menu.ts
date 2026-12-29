@@ -24,8 +24,13 @@ export interface ApplicationMenuModel {
   /** Active workbench workspace; SSIS Studio omits the SQL-only Query top-level menu. */
   workspace?: WorkspaceId
 }
+export type ZoomRole = 'zoomIn' | 'zoomOut' | 'resetZoom'
+const zoomRoles: ReadonlySet<string> = new Set(['zoomIn', 'zoomOut', 'resetZoom'])
+
 export interface ApplicationMenuActions {
   command(id: CommandId): void
+  /** Runs a zoom role on the main window, syncing popouts and the title-bar overlay height. */
+  zoom(role: ZoomRole): void
   /** Whether the renderer last reported the command as checked. */
   isChecked(id: CommandId): boolean
   /** macOS: whether the page has the keyboard: its window is key (no sheet over it) and DevTools is not focused. */
@@ -85,6 +90,14 @@ const extraAccelerators = (id: CommandId, platform: Platform, rules: readonly Re
 function commandItems(entry: Extract<MenuEntry, { kind: 'command' }>, actions: ApplicationMenuActions, platform: NodeJS.Platform, title: string, rules: readonly ResolvedRule[]): MenuItemConstructorOptions[] {
   const { id, toggle, role } = entry
   const nativeAction = platform === 'darwin' ? macHandlerRoles[id] : undefined
+  // Zoom items run through main's zoom handler rather than Electron's built-in role so keyboard shortcuts
+  // (Ctrl+=, Ctrl+Shift+=, Ctrl+-, Ctrl+0) also sync popout zoom and rescale the title-bar overlay height.
+  if (role && zoomRoles.has(role)) {
+    const zoomRole = role as ZoomRole
+    const hidden = extraAccelerators(id, toPlatform(platform), rules).map((accelerator): MenuItemConstructorOptions =>
+      ({ label: title, accelerator, visible: false, ...(platform === 'darwin' ? { acceleratorWorksWhenHidden: true } : {}), click: () => actions.zoom(zoomRole) }))
+    return [{ id: entry.nativeId, label: title, accelerator: entry.accelerator ?? '', click: () => actions.zoom(zoomRole) }, ...hidden]
+  }
   // Electron performs a role natively. Its accelerator is always the effective rules', or none: Electron's own defaults would
   // give Reload Ctrl+R and ⌘R, which toggle the results pane.
   if (role && !nativeAction) {

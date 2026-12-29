@@ -196,7 +196,7 @@ export interface ContextInputs {
   readonly overtype?: boolean
   /** File › Recent Files lists something. */
   readonly recentFiles?: boolean
-  /** AutoRecover has queries to offer. */
+  /** AutoRecover has documents to offer. */
   readonly recoveryFiles?: boolean
   /** The table designers' keys; without them, those keys are false. */
   readonly designer?: DesignerContextState

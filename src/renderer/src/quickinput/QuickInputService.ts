@@ -16,6 +16,8 @@ export interface QuickPickItem {
   /** The row's tooltip, such as a file path. */
   readonly tooltip?: string
   readonly icon?: IconId
+  /** Optional connection environment label (e.g. Production, Staging), drawn as an EnvironmentTag in the row. */
+  readonly environment?: string
   readonly keybinding?: KeybindingLabel
   /** The label of the item's group, in sentence case. */
   readonly group?: string

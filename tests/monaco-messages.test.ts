@@ -567,6 +567,26 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     return { f, tabId, render, lines, host }
   }
 
+  it('leaves a log read while its run ends at the end, and shows the first error to a reader who comes after', () => {
+    for (const watched of [true, false]) {
+      const { f, tabId, render, lines } = messageViews()
+      f.results.begin(tabId, 'live')
+      const messages: MessageEntry[] = [{ text: 'Line 0', kind: 'print' }, { text: 'Msg 1, Level 16', kind: 'error' }, ...lines]
+      f.resultClient.emit('live', { type: 'messages', messages })
+      const end = (editor: ReturnType<typeof render>) => editor.getScrollHeight() - editor.getLayoutInfo().height
+      const reading = render()
+      expect(reading.getScrollTop()).toBe(end(reading))
+      if (!watched) render('hidden')
+      f.results.finish(tabId, 'live', { summary: summaryOf([], { status: 'completedWithErrors', messages }) })
+      const ended = render()
+      expect(ended.getScrollTop(), String(watched)).toBe(watched ? end(ended) : 19)
+      // Neither jumps when the log is shown again.
+      ended.emitScroll(11, 23, 195)
+      render('hidden')
+      expect(render().getScrollTop()).toBe(195)
+    }
+  })
+
   it('keeps a paused reader and selection through hidden appends, then follows new output after scrolling back to the end', () => {
     const { f, tabId, render, lines } = messageViews()
     f.results.begin(tabId, 'live')
@@ -706,7 +726,8 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     }
     finish('first')
     const full = render()
-    expect(full.getScrollTop()).toBe(0)
+    // UI-138: the first visit to a finished run with errors jumps to the first error once, then preserves scroll on return.
+    expect(full.getScrollTop()).toBe(29 * 19)
     full.emitScroll(6, 18, 100)
     full.setSelection({ startLineNumber: 10, startColumn: 1, endLineNumber: 10, endColumn: 8 })
     const strip = render('strip')
@@ -730,7 +751,7 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(outputTarget(closed.domNode)?.selectedText).toBe('Line 10')
     finish('replacement')
     const fresh = render()
-    expect(fresh.getScrollTop()).toBe(0)
+    expect(fresh.getScrollTop()).toBe(29 * 19)
     expect(outputTarget(fresh.domNode)?.selectedText).toBe('')
     expect(render('strip').getScrollTop()).toBe(29 * 19)
   })

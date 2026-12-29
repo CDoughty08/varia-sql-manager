@@ -1364,9 +1364,17 @@ try {
 
   // Electron's role keys come from the hidden application menu, whose accelerators work only in a shown window: Ctrl+=
   // and Electron's own Zoom In key, Ctrl+Shift+= (Ctrl++), zoom in; Ctrl+- zooms out; Ctrl+0 resets.
-  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show())
+  await application.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0], original = window.setTitleBarOverlay.bind(window)
+    globalThis.__zoomOverlayHeights = []
+    window.setTitleBarOverlay = options => {
+      if (typeof options?.height === 'number') globalThis.__zoomOverlayHeights.push(options.height)
+      return original(options)
+    }
+    window.show()
+  })
   await toolbarButton(page, 'Connect').focus()
-  for (const [key, modifiers, level] of [['=', ['control'], 0.5], ['=', ['control', 'shift'], 1], ['-', ['control'], 0.5], ['0', ['control'], 0]]) {
+  for (const [key, modifiers, level, overlayHeight] of [['=', ['control'], 0.5, 43], ['=', ['control', 'shift'], 1, 47], ['-', ['control'], 0.5, 43], ['0', ['control'], 0, 39]]) {
     if (key === '-') {
       const target = await application.browserWindow(page)
       try {
@@ -1378,7 +1386,11 @@ try {
     }
     await nativeKey(key, modifiers)
     await expect.poll(zoomLevel, `${modifiers.join('+')}+${key}`).toBe(level)
+    if (process.platform !== 'darwin') {
+      await expect.poll(() => application.evaluate(() => globalThis.__zoomOverlayHeights.at(-1)), `overlay height after ${modifiers.join('+')}+${key}`).toBe(overlayHeight)
+    }
   }
+  await application.evaluate(({ BrowserWindow }) => { delete BrowserWindow.getAllWindows()[0].setTitleBarOverlay })
   // Ctrl+R from the operating system toggles the results pane here too, and neither it nor Ctrl+Shift+R reaches a reload
   // key of that menu: the page and its unsaved queries stay (a reload would ask about them first).
   await page.evaluate(() => { window.variaSentinel = 43 })

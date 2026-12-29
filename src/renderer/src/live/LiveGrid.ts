@@ -32,7 +32,8 @@ const isDataColumn = (column: LiveTableSpec['columns'][number]): boolean => colu
 
 /** The parts of GridView a LiveGrid drives (tests use a stand-in). */
 export interface LiveGridView extends Disposable {
-  swap(handle: ResultHandle, descriptor: LiveTable['descriptor'], mapRow: RowMap, o?: { readonly muted?: readonly number[]; readonly top?: number }): void
+  swap(handle: ResultHandle, descriptor: LiveTable['descriptor'], mapRow: RowMap, o?: { readonly muted?: readonly number[]; readonly top?: number; readonly unplaced?: readonly number[] }): void
+  setUnplaced?(rows: readonly number[]): void
   prepare(handle: ResultHandle, firstRow: number, signal?: AbortSignal): Promise<void>
   revealEnd(): void
   currentSelection(): GridSelection | undefined
@@ -44,6 +45,8 @@ export interface LiveGridView extends Disposable {
 export interface LiveGridHooks {
   onViewport(viewport: GridViewport): void
   onSelection(selection: GridSelection | undefined): void
+  /** Rows whose restored key is pinned (not yet placed in this revision), passed into GridView before its first paint. */
+  readonly unplaced?: readonly number[]
 }
 export interface LiveGridSnapshot {
   /** The table the grid shows: undefined until the view's first sample of it. */
@@ -250,9 +253,9 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   private identities: ReadonlyMap<number, RowIdentity> | undefined
   /**
    * Row → key, for selected rows whose key the grid knew before a swap that the backend had not answered yet (it sampled
-   * under an older track list): the selection stays at the row's index, which may now hold another row, so the grid goes
-   * on following the key it knew, and moves the selection once a revision says where that key went. A choice of the
-   * user's replaces them: they chose by what they see.
+   * under an older track list) and that the new revision does not hold at the same index, as far as it was read: the
+   * selection stays there without a highlight, and the grid goes on following the key it knew, and moves the selection
+   * once a revision says where that key went. A choice of the user's replaces them: they chose by what they see.
    */
   private pinned = new Map<number, string>()
   /** Bumps on every swap: reads of an older revision's keys are dropped. */
@@ -272,8 +275,9 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   /** The shown table's handle this grid listens to (its state: lost, released), and how to stop. */
   private watched: { readonly handle: LiveTable['handle']; readonly stop: () => void } | undefined
   /** A snapshot revision whose first rows are being read before it swaps in (`due`: read, or waited for long enough), and
-   *  with `pickedRows` its rows' keys, which it always waits for. */
-  private pending: { readonly table: LiveTable; readonly abort: AbortController; timer: unknown; due?: boolean; keys?: RowKeys } | undefined
+   *  with `pickedRows` its rows' keys, which it always waits for. `at`: the keys it holds at the selected rows it does not
+   *  answer (undefined: could not be read). */
+  private pending: { readonly table: LiveTable; readonly abort: AbortController; readonly at: Map<number, string | undefined>; timer: unknown; due?: boolean; keys?: RowKeys } | undefined
   /** `pickedRows`: the last read of a revision's keys (a revision's are read after the ones before it). */
   private keysRead: Promise<unknown> = Promise.resolve()
   /** `pickedRows`: the result a remounted grid places its kept selection in before it is built (`reading`: its keys are
@@ -506,7 +510,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     if (next.mode === 'snapshot' && !this.pending) {
       const map = trackedRowMap(this.intent(), next.tracked), viewport = this.view.lastViewport()
       const top = !viewport || viewport.firstRow === 0 ? 0 : map(viewport.firstRow) >= 0 ? map(viewport.firstRow) : viewport.firstRow
-      const pending = { table: next, abort: new AbortController(), timer: undefined as unknown }
+      const pending = { table: next, abort: new AbortController(), at: new Map<number, string | undefined>(), timer: undefined as unknown }
       this.pending = pending
       if (this.o.pickedRows) this.readKeys(next, () => this.pending?.abort === pending.abort).then(keys => {
         if (this.pending?.abort !== pending.abort) return
@@ -519,7 +523,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
         this.pending = { ...this.pending, keys }
         if (this.pending.due) this.commitPending(pending.abort)
       }, onUnexpectedError)
-      pending.timer = this.timers.setTimeout(() => this.commitPending(pending.abort), prepareMs)
+      pending.timer = this.timers.setTimeout(() => this.commitPending(pending.abort, true), prepareMs)
       this.view.prepare(next.handle, top, pending.abort.signal).then(() => this.commitPending(pending.abort), () => this.commitPending(pending.abort))
       return
     }
@@ -529,7 +533,8 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   private build(first: LiveTable): void {
     this.table = first
     this.restore(first)
-    this.view = this.o.createView(first, { onViewport: viewport => this.viewportChanged(viewport), onSelection: selection => this.selectionChanged(selection) })
+    const unplaced = this.pinned.size > 0 ? [...this.pinned.keys()] : undefined
+    this.view = this.o.createView(first, { onViewport: viewport => this.viewportChanged(viewport), onSelection: selection => this.selectionChanged(selection), ...unplaced ? { unplaced } : {} })
     // A grid built over kept state shows its selection at once, without telling: the owner hears of it here.
     this.selection = this.view.currentSelection()
     this.changed()
@@ -558,12 +563,19 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   }
 
   /** The pending revision swaps in, unless it was superseded (its abort controller is no longer the pending one's). */
-  private commitPending(abort: AbortController): void {
+  private commitPending(abort: AbortController, late = false): void {
     const pending = this.pending
     if (this.disposed || pending?.abort !== abort) return
     if (this.o.pickedRows && !pending.keys) { this.pending = { ...pending, due: true }; return }
+    // Read at the last moment, so a row chosen while the first rows were read counts too.
+    const unread = this.o.pickedRows || late ? [] : [...this.unanswered(pending.table).keys()].filter(row => !pending.at.has(row))
+    if (unread.length > 0) {
+      for (const row of unread) pending.at.set(row, undefined)
+      Promise.allSettled(this.readRowKeys(pending.table, unread, (row, key) => pending.at.set(row, key))).then(() => this.commitPending(abort), onUnexpectedError)
+      return
+    }
     this.cancelPending()
-    this.swapTo(pending.table, pending.keys)
+    this.swapTo(pending.table, pending.keys, pending.at)
     if (this.o.pickedRows) this.sync()
   }
 
@@ -657,8 +669,28 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     pending.abort.abort()
   }
 
-  /** `read`: the rows' keys in `next`, with `pickedRows`. */
-  private swapTo(next: LiveTable, read?: RowKeys): void {
+  /** The selected rows whose key `next` does not answer, at the index it leaves them, with that key. */
+  private unanswered(next: LiveTable): Map<number, string> {
+    const answered = answeredKeys(next.tracked), rows = next.handle.getSnapshot().rowsAvailable, out = new Map<number, string>()
+    if (rows > 0) for (const row of selectedRows(this.view?.currentSelection())) {
+      const key = this.keyAt(row)
+      if (key !== undefined && !answered.has(key)) out.set(Math.min(row, rows - 1), key)
+    }
+    return out
+  }
+  /** Reads these rows' keys in a revision, in as few windows as fit; a key that could not be read whole is left out. */
+  private readRowKeys(table: LiveTable, rows: readonly number[], take: (row: number, key: string) => void): Promise<void>[] {
+    const colStart = Math.min(...this.keyColumns), colEnd = Math.max(...this.keyColumns) + 1
+    return readSpans(rows, 4096).map(span => table.handle.getWindow(span.first, span.count, { colStart, colEnd, display: false, maxCellChars: limits.live.keyCharacters + 1 }).then(window => {
+      for (let row = span.first; row < span.first + window.count; row++) {
+        const key = keyOfRow(window, row, this.keyColumns)
+        if (key !== undefined) take(row, key)
+      }
+    }))
+  }
+
+  /** `read`: the rows' keys in `next`, with `pickedRows`; `at`: the keys `next` holds at rows it does not answer. */
+  private swapTo(next: LiveTable, read?: RowKeys, at?: ReadonlyMap<number, string | undefined>): void {
     const view = this.view
     if (!view) return
     const count = this.table?.handle.getSnapshot().rowsAvailable ?? 0
@@ -682,17 +714,21 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
       // the selection it reports already has its active row's key.
       const known = new Map<number, string>()
       next.tracked?.keys?.forEach((key, index) => { const row = next.tracked!.rows[index]; if (row >= 0) known.set(row, key) })
-      // A selected row whose key this revision does not answer stays at its index (map keeps it there): it is pinned.
-      const answered = answeredKeys(next.tracked), rows = next.handle.getSnapshot().rowsAvailable, pinned = new Map<number, string>()
-      if (rows > 0) for (const row of selectedRows(view.currentSelection())) {
-        const key = intent.get(row)
-        if (key !== undefined && !answered.has(key)) pinned.set(Math.min(row, rows - 1), key)
-      }
+      // A selected row whose key this revision does not answer stays at its index (map keeps it there): it is pinned,
+      // unless the revision holds that very row there, as it does when nothing moved.
+      const pinned = this.unanswered(next)
+      for (const [row, key] of at ?? []) if (key !== undefined) known.set(row, key)
+      for (const [row, key] of [...pinned]) if (known.get(row) === key) pinned.delete(row)
       this.known = known
       this.pinned = pinned
       this.revision++
       this.swapping = true
-      try { view.swap(next.handle, next.descriptor, map, next.departed ? { muted: next.departed } : {}) } finally { this.swapping = false }
+      try {
+        view.swap(next.handle, next.descriptor, map, {
+          ...next.departed ? { muted: next.departed } : {},
+          ...pinned.size > 0 ? { unplaced: [...pinned.keys()] } : {}
+        })
+      } finally { this.swapping = false }
       // A swap to a revision with no rows drops the selection without a word: the snapshot must not go on naming it.
       this.selection = view.currentSelection()
       this.updateTracking()
@@ -724,11 +760,20 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   }
   private selectionChanged(selection: GridSelection | undefined): void {
     this.selection = selection
-    if (!this.swapping) this.pinned.clear()
+    if (!this.swapping && this.pinned.size > 0) {
+      this.pinned.clear()
+      this.view?.setUnplaced?.([])
+    }
     this.changed()
     this.updateTracking()
   }
 
+  /** Takes the pins off rows that are known to hold the row they stand for: their highlight shows again. */
+  private settlePinned(): void {
+    let placed = false
+    for (const [row, key] of [...this.pinned]) if (this.known.get(row) === key) { this.pinned.delete(row); placed = true }
+    if (placed) this.view?.setUnplaced?.([...this.pinned.keys()])
+  }
   /** What the grid means by each row it follows: a pinned key over the key of the row now at that index. */
   private intent(): Map<number, string> {
     return this.pinned.size === 0 ? this.known : new Map([...this.known, ...this.pinned])
@@ -747,23 +792,20 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     if (this.reading) { this.again = true; return }
     const { rows, selected } = wantedRows(this.view.currentSelection(), this.view.lastViewport())
     const held = new Set(rows.slice(0, selected))
-    for (const row of [...this.pinned.keys()]) if (!held.has(row)) this.pinned.delete(row)
-    const missing = rows.filter(row => this.keyAt(row) === undefined)
-    if (missing.length === 0) { this.sendTrack(rows, selected); return }
+    let dropped = false
+    for (const row of [...this.pinned.keys()]) if (!held.has(row)) { this.pinned.delete(row); dropped = true }
+    if (dropped) this.view.setUnplaced?.([...this.pinned.keys()])
+    // A pinned row is read too: when the row at its index is the one it stands for, it is in its place after all.
+    const missing = rows.filter(row => !this.known.has(row))
+    if (rows.every(row => this.keyAt(row) !== undefined)) this.sendTrack(rows, selected)
+    if (missing.length === 0) return
     this.reading = true
-    const revision = this.revision, handle = this.table.handle
-    const colStart = Math.min(...this.keyColumns), colEnd = Math.max(...this.keyColumns) + 1
-    const reads = readSpans(missing, 4096).map(span => handle.getWindow(span.first, span.count, { colStart, colEnd, display: false, maxCellChars: limits.live.keyCharacters + 1 }).then(window => {
-      if (revision !== this.revision) return
-      for (let row = span.first; row < span.first + window.count; row++) {
-        const key = keyOfRow(window, row, this.keyColumns)
-        if (key !== undefined) this.known.set(row, key)
-      }
-    }))
+    const revision = this.revision
+    const reads = this.readRowKeys(this.table, missing, (row, key) => { if (revision === this.revision) this.known.set(row, key) })
     Promise.allSettled(reads).then(() => {
       this.reading = false
       if (this.disposed) return
-      if (revision === this.revision) { this.sendTrack(rows, selected); this.changed() }
+      if (revision === this.revision) { this.settlePinned(); this.sendTrack(rows, selected); this.changed() }
       if (this.again || revision !== this.revision) { this.again = false; this.track() }
     }, onUnexpectedError)
   }

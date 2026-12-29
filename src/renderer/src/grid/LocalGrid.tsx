@@ -100,6 +100,10 @@ export interface LocalGridProps {
   readonly toneLabel?: (tone: LiveTone) => string | undefined
   /** Stable per-row keys (matching `table.rows` indexes) so live swaps remap selection to the same row instead of positional index. */
   readonly rowKeys?: readonly string[]
+  /** Selects and reveals the row with this `rowKeys` entry whenever `seq` changes (for example, a newly added row). */
+  readonly selectRow?: { readonly key: string; readonly seq: number }
+  /** Called once `selectRow` has been applied so the owner can clear the one-shot intent across remounts. */
+  readonly onSelectRowConsumed?: (seq: number) => void
   /** The column (its index in the table) that takes the room the others leave: a log's message. Read when the grid is built. */
   readonly fillColumn?: number
 }
@@ -144,7 +148,7 @@ const columnsOf = (table: LocalTableData) => table.columns.map(column => `${colu
  * work as in a results grid; Copy and Save write the same text through the TypeScript twin of ResultTextWriter (copy
  * here, a save in main). The menu reaches it as a grid with its own source (OutputTarget view `live`, LiveOutput).
  */
-function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, widest, startMost, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys, fillColumn }: LocalGridProps) {
+function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = true, maxRows = cardRows, fit = false, fill = false, state, filterable = false, widest, startMost, onActiveRow, onActivateRow, rows: rowActions, toneLabel, rowKeys, selectRow, onSelectRowConsumed, fillColumn }: LocalGridProps) {
   const { commands, platform, settings } = useWorkbench()
   const bound = useMemo(() => boundTable(table), [table])
   const columnsKey = useMemo(() => columnsOf(bound), [bound])
@@ -185,6 +189,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   const sourceKeys = useRef(keys)
   const sourceFilters = useRef(filters)
   const sourceRowKeys = useRef(rowKeys)
+  const lastSelectSeq = useRef<number | undefined>(undefined)
   const showSummary = !fit && (preset === 'page' || fill)
   const [localSummary, setLocalSummary] = useState<SelectionSummaryState>({ kind: 'idle' })
   const computeLocalSummary = useCallback((source: LocalSource | undefined, selection: GridSelection | undefined): SelectionSummaryState => {
@@ -287,6 +292,20 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     reportActiveRow(next, view.currentSelection())
     if (showSummary) setLocalSummary(computeLocalSummary(next, view.currentSelection()))
   }, [shown, keys, filters, rows, rowKeys, showSummary, computeLocalSummary])
+  const onSelectRowConsumedRef = useRef(onSelectRowConsumed)
+  onSelectRowConsumedRef.current = onSelectRowConsumed
+  useEffect(() => {
+    const view = apiRef.current?.view(), source = sourceRef.current
+    if (!selectRow || selectRow.seq === lastSelectSeq.current || !view || !source || !rowKeys) return
+    for (let drawn = 0; drawn < source.table.rows.length; drawn++) {
+      if (rowKeys[tableRow(source, drawn)] === selectRow.key) {
+        lastSelectSeq.current = selectRow.seq
+        view.selectRow(drawn)
+        onSelectRowConsumedRef.current?.(selectRow.seq)
+        return
+      }
+    }
+  }, [selectRow, shown, keys, filters, rowKeys])
   const sortBy = useCallback((column: number | undefined, descending = false, add = false) =>
     setKeys(current => column === undefined ? unsorted : sortKeysBy(current, column, descending ? 'descending' : 'ascending', add, maxSortKeys, desc => ({ column, descending: desc }))), [setKeys])
   const report = useCallback((what: string, error: unknown) => setNotice({ text: `Could not ${what}: ${error instanceof Error ? error.message : String(error)}`, error: true }), [setNotice])
