@@ -6,7 +6,6 @@ import {
   parseConstraintConfig,
   type ConstraintEditorConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import { constraintScopeId } from '../../../../shared/ssis-studio/expression-scope'
 import {
   ssisConstraintEvalOps,
@@ -16,6 +15,7 @@ import {
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConstraintEditorProps {
   readonly constraint: SsisPrecedenceConstraintDto
@@ -45,13 +45,14 @@ export default function ConstraintEditor({
   onCancel,
   onDirtyChange
 }: ConstraintEditorProps) {
+  const openExpression = useExpressionOpener()
   const [config, setConfig] = useState<ConstraintEditorConfig>(() => parseConstraintConfig(constraint))
 
   const expressionEnabled = config.evalOp !== 'Constraint'
   const valueEnabled = config.evalOp !== 'Expression'
 
   const handleOpenFx = async () => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: constraintScopeId(constraint.refId),
@@ -69,9 +70,9 @@ export default function ConstraintEditor({
     }
   }
 
-  const handleSave = () => {
-    onApply(applyConstraintConfig(constraint, config))
-  }
+  const buildUpdated = () => applyConstraintConfig(constraint, config)
+  const handleSave = () => { onApply(buildUpdated()) }
+  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">

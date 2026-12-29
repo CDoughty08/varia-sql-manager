@@ -38,6 +38,7 @@ import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
 import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ScriptComponentEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -50,13 +51,8 @@ export interface ScriptComponentEditorProps {
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly hasConnectedPaths?: boolean
   readonly initialTier?: SsisScriptTier
-  readonly onApply: (updated: SsisDataFlowComponentDto, beforeCommit?: () => Promise<void>) => Promise<void> | void
-  readonly onApplyAndEditScript?: (
-    updated: SsisDataFlowComponentDto,
-    opts: SsisEditScriptRequest,
-    beforeCommit?: () => Promise<void>
-  ) => Promise<void> | void
-  readonly deferBeforeCommit?: boolean
+  readonly onApply: (updated: SsisDataFlowComponentDto) => void
+  readonly onApplyAndEditScript?: (updated: SsisDataFlowComponentDto, opts: SsisEditScriptRequest) => Promise<void> | void
   readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
   readonly onPromoteScript?: () => void
   readonly onCancel: () => void
@@ -89,7 +85,6 @@ export default function ScriptComponentEditor({
   initialTier = 'tierA',
   onApply,
   onApplyAndEditScript,
-  deferBeforeCommit = false,
   onLinkSharedScript,
   onPromoteScript,
   onCancel,
@@ -109,7 +104,6 @@ export default function ScriptComponentEditor({
   const [tier, setTier] = useState<SsisScriptTier>(initialTier)
   const [packages, setPackages] = useState<readonly SsisScriptNuGetPackageRef[]>([])
   const [sharedLibraries, setSharedLibraries] = useState<readonly SsisScriptSharedLibraryRef[]>([])
-  const [refsDirty, setRefsDirty] = useState(false)
   const [selectedSharedPath, setSelectedSharedPath] = useState('')
   const [linkingBusy, setLinkingBusy] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
@@ -478,63 +472,64 @@ export default function ScriptComponentEditor({
     return applyScriptComponentConfig(component, finalConfig)
   }
 
-  const persistExternalizedRefsIfNeeded = async () => {
-    if (!isExternalized || !inspected?.sourcePath || !refsDirty) return
+  // The fields stay open while the references are saved, so what is applied after that is read again.
+  const latestRef = useRef({ build: buildUpdatedComponent, tier, packages, sharedLibraries, role: config.role })
+  latestRef.current = { build: buildUpdatedComponent, tier, packages, sharedLibraries, role: config.role }
+
+  const persistExternalizedRefsIfNeeded = async (): Promise<void> => {
+    if (!isExternalized || !inspected?.sourcePath || !refsDirtyRef.current) return
     const api = window.varia?.ssisStudio?.updateScriptManifestReferences
     if (!api) return
+    const saving = latestRef.current
     const res = await api({
       ...(projectId ? { projectId } : { packageId }),
       sourcePath: inspected.sourcePath,
-      packages: [...packages],
-      sharedLibraries: [...sharedLibraries]
+      packages: [...saving.packages],
+      sharedLibraries: [...saving.sharedLibraries]
     })
     if (!res.ok) {
       throw new Error(res.error || 'Could not save script reference changes.')
     }
+    if (!aliveRef.current) return
+    const latest = latestRef.current
+    if (latest.packages !== saving.packages || latest.sharedLibraries !== saving.sharedLibraries) return persistExternalizedRefsIfNeeded()
     refsDirtyRef.current = false
-    setRefsDirty(false)
   }
 
-  const handleApplyOnly = async () => {
-    if (actionBusy) return
+  const handleApplyOnly = async (): Promise<boolean> => {
+    if (actionBusy) return false
     setActionBusy(true)
     setActionError('')
     try {
-      const updated = buildUpdatedComponent()
-      if (deferBeforeCommit) {
-        await onApply(updated, persistExternalizedRefsIfNeeded)
-      } else {
-        await persistExternalizedRefsIfNeeded()
-        if (!aliveRef.current) return
-        await onApply(updated)
-      }
+      await persistExternalizedRefsIfNeeded()
+      if (!aliveRef.current) return false
+      onApply(latestRef.current.build())
+      return true
     } catch (err) {
-      if (!aliveRef.current) return
-      setActionError(err instanceof Error ? err.message : 'Could not save Script Component changes.')
+      if (aliveRef.current) {
+        setActionError(err instanceof Error ? err.message : 'Could not save Script Component changes.')
+      }
+      return false
     } finally {
       if (aliveRef.current) setActionBusy(false)
     }
   }
+  useRegisterSsisEditorApply(handleApplyOnly, buildUpdatedComponent)
 
   const handleApplyAndEdit = async () => {
     if (actionBusy || isVisualBasic || !onApplyAndEditScript) return
     setActionBusy(true)
     setActionError('')
     try {
-      const updated = buildUpdatedComponent()
-      const opts = {
-        tier,
-        role: config.role,
-        initialPackages: packages,
-        initialSharedLibraries: sharedLibraries
-      }
-      if (deferBeforeCommit) {
-        await onApplyAndEditScript(updated, opts, persistExternalizedRefsIfNeeded)
-      } else {
-        await persistExternalizedRefsIfNeeded()
-        if (!aliveRef.current) return
-        await onApplyAndEditScript(updated, opts)
-      }
+      await persistExternalizedRefsIfNeeded()
+      if (!aliveRef.current) return
+      const latest = latestRef.current
+      await onApplyAndEditScript(latest.build(), {
+        tier: latest.tier,
+        role: latest.role,
+        initialPackages: latest.packages,
+        initialSharedLibraries: latest.sharedLibraries
+      })
     } catch (err) {
       if (!aliveRef.current) return
       setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
@@ -1183,13 +1178,11 @@ export default function ScriptComponentEditor({
           readOnly={isVisualBasic}
           onChangePackages={next => {
             refsDirtyRef.current = true
-            setRefsDirty(true)
             setPackages(next)
             onDirtyChange?.(true)
           }}
           onChangeSharedLibraries={next => {
             refsDirtyRef.current = true
-            setRefsDirty(true)
             setSharedLibraries(next)
             onDirtyChange?.(true)
           }}

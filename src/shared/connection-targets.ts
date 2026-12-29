@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { BigQueryConnectionOptions, ConnectionOptions, ProviderConnectionOptions } from './contracts'
 import { requiresUser, showsIdentity, usesPassword } from './auth'
-import { advancedConnectionSchema, bigQueryConnectionOptionsSchema, bigQueryLimits, connectionOptionsSchema, connectionPrincipalSchema, savedConnection } from './connections'
+import { advancedConnectionSchema, advancedDefaults, bigQueryConnectionOptionsSchema, bigQueryLimits, connectionOptionsSchema, connectionPrincipalSchema, savedConnection } from './connections'
 import { providerIds } from './providers'
 import { environmentSchema } from './environments'
 
@@ -214,4 +214,46 @@ export const connectionDetailsConfirmation = {
 export function changedConnectionDetails(current: ConnectionDetails, selected: ConnectionDetails): ConnectionDetailField[] {
   const before = connectionDetailsSchema.parse(current), after = connectionDetailsSchema.parse(selected)
   return connectionDetailFields.filter(field => field === 'readOnly' ? !!before.readOnly !== !!after.readOnly : before[field] !== after[field])
+}
+
+const advancedKeys = Object.keys(advancedDefaults).filter(key => key !== 'commandTimeout').sort() as (keyof Omit<typeof advancedDefaults, 'commandTimeout'>)[]
+function sqlServerTargetMatchKey(options: SqlServerTargetOptions, includeDatabase: boolean): string {
+  const timeout = options.advanced?.commandTimeout === undefined ? ['inherit'] : ['explicit', options.advanced.commandTimeout]
+  return JSON.stringify([
+    options.server.trim().toLowerCase(),
+    includeDatabase ? options.database.trim().toLowerCase() : '',
+    options.authentication,
+    showsIdentity(options.authentication) ? '' : (options.username ?? '').trim().toLowerCase(),
+    options.encrypt ?? 'mandatory',
+    options.trustServerCertificate,
+    (options.hostNameInCertificate ?? '').trim().toLowerCase(),
+    advancedKeys.map(key => [key, options.advanced?.[key] ?? advancedDefaults[key]]),
+    timeout
+  ])
+}
+
+/**
+ * Finds the unique live SQL Server target that matches `wanted`'s non-secret destination/TLS settings AND main-verified
+ * account (`expectedPrincipal`). Returns undefined when either side lacks a verified principal, settings differ, or more
+ * than one live target matches — never silently rebinds across logins or ambiguous connections.
+ */
+export function findMatchingLiveSqlServerTarget(
+  targets: readonly ConnectionTarget[],
+  wanted: { readonly options: SqlServerTargetOptions; readonly expectedPrincipal?: ExpectedConnectionPrincipal }
+): ConnectionTarget | undefined {
+  if (!wanted.expectedPrincipal || wanted.expectedPrincipal.provider !== 'sqlserver') return undefined
+  const sameAccount = targets.filter((target): target is ConnectionTarget & { readonly options: SqlServerTargetOptions } =>
+    target.lifecycle.state === 'connected'
+    && isSqlServerTarget(target)
+    && !!target.expectedPrincipal
+    && samePrincipal(wanted.expectedPrincipal!, target.expectedPrincipal)
+  )
+  if (!sameAccount.length) return undefined
+  const exactKey = sqlServerTargetMatchKey(wanted.options, true)
+  const exactMatches = sameAccount.filter(target => sqlServerTargetMatchKey(target.options, true) === exactKey)
+  if (exactMatches.length === 1) return exactMatches[0]
+  if (exactMatches.length > 1) return undefined
+  const serverKey = sqlServerTargetMatchKey(wanted.options, false)
+  const serverMatches = sameAccount.filter(target => sqlServerTargetMatchKey(target.options, false) === serverKey)
+  return serverMatches.length === 1 ? serverMatches[0] : undefined
 }

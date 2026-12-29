@@ -6,7 +6,7 @@ import { environmentPreset } from '../../shared/environments'
 import type { ProviderId } from '../../shared/providers'
 import type { MultiDocumentTarget, QueryTab } from './documents'
 import { modalOpen } from './core/modal'
-import { requestFrame, watchModals, windows } from './core/windows'
+import { requestFrame, watchCovered, watchModals, windows } from './core/windows'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import EnvironmentTag from './EnvironmentTag'
 import Icon from './Icon'
@@ -557,6 +557,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
     const modals = watchModals(own, () => close(false))
     const mainModals = own !== document ? watchModals(document, () => close(false)) : undefined
     const adoption = windows.onDidAdopt(() => close(false))
+    const covered = watchCovered(button, () => close(false))
     const stopMenus = menus?.controller?.subscribe?.(() => { if (menus.ownsKeyboard()) close(false) })
     return () => {
       own.removeEventListener('pointerdown', onOutside, true)
@@ -567,6 +568,7 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
       modals.dispose()
       mainModals?.dispose()
       adoption.dispose()
+      covered.dispose()
       stopMenus?.()
     }
   }, [menus, open, close, filteredRows.length, sharedSqlDatabases.length, locked, showFilter])

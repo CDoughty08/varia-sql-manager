@@ -1,6 +1,8 @@
 // Dedicated Protocol v2 method, policy, and SensitiveMethods table for the isolated Windows Varia.SsisHost sidecar.
 // Varia.SsisHost methods NEVER appear in Varia.Backend's src/shared/ipc/methods.ts, requestSchemas, or portRequestSchema.
 
+import type { SsisDiagnosticSurface } from '../ssis-studio/diagnostics'
+
 const KiB = 1024
 const MiB = 1024 * KiB
 
@@ -519,6 +521,8 @@ export interface SsisHostMethods {
         readonly nodeId?: string
         readonly refId?: string
         readonly objectName?: string
+        readonly surface?: SsisDiagnosticSurface
+        readonly parentTaskId?: string
         readonly subComponent?: string
         readonly errorCode?: number
       }[]

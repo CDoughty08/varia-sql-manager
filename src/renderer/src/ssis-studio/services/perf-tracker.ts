@@ -7,6 +7,7 @@ import type {
 import {
   buildLiveLocalPerfSnapshot,
   buildLocalPerfSnapshot,
+  type SsisLivePerfHiddenRuns,
   type SsisLivePerfSpanInput,
   type SsisPerfSnapshot
 } from '../../../../shared/ssis-studio/perf'
@@ -35,6 +36,16 @@ export interface MutableLiveSpan {
   readonly iterationIndex: number
   rowsProcessed: number | null
   hostOrigin: string | null
+  /** The start the host reported, before any clamping; it identifies the run among this node's runs. */
+  hostStartMs?: number
+  syntheticEnd?: boolean
+}
+
+/** The runs of a node that made room for others in `spans`. */
+export interface HiddenRuns {
+  /** The last ones, apart from `total`, as a late completion can still change them. */
+  readonly recent: MutableLiveSpan[]
+  total: SsisLivePerfHiddenRuns | undefined
 }
 
 export interface LivePerfRunTracker {
@@ -45,9 +56,36 @@ export interface LivePerfRunTracker {
   status: 'starting' | 'paused' | 'running'
   readonly spans: MutableLiveSpan[]
   readonly activeByNodeKey: Map<string, MutableLiveSpan[]>
+  readonly lastClosedSpanByNodeKey: Map<string, MutableLiveSpan>
+  readonly lastSyntheticSpanByNodeKey: Map<string, MutableLiveSpan>
+  readonly lastHostClosedEndByNodeKey: Map<string, number>
+  readonly maxRendererClosedEndByNodeKey: Map<string, number>
   readonly iterCountByNodeKey: Map<string, number>
+  /** How many of `spans` each node has. */
+  readonly keptSpansByNodeKey: Map<string, number>
+  readonly hiddenRunsByNodeKey: Map<string, HiddenRuns>
   totalSpanCount: number
   spansTruncated: boolean
+}
+
+export function addHiddenRun(total: SsisLivePerfHiddenRuns | undefined, span: MutableLiveSpan): SsisLivePerfHiddenRuns {
+  const endMs = span.endedAtMs ?? span.startedAtMs
+  return {
+    count: (total?.count ?? 0) + 1,
+    durationMs: (total?.durationMs ?? 0) + (span.durationMs ?? 0),
+    firstStartMs: Math.min(total?.firstStartMs ?? span.startedAtMs, span.startedAtMs),
+    lastEndMs: Math.max(total?.lastEndMs ?? endMs, endMs),
+    failed: total?.failed === true || span.status === 'failed'
+  }
+}
+
+function sumHiddenRuns(tracker: LivePerfRunTracker): ReadonlyMap<string, SsisLivePerfHiddenRuns> {
+  const sums = new Map<string, SsisLivePerfHiddenRuns>()
+  for (const [key, { recent, total }] of tracker.hiddenRunsByNodeKey) {
+    const sum = recent.reduce(addHiddenRun, total)
+    if (sum) sums.set(key, sum)
+  }
+  return sums
 }
 
 export function deriveLiveParentPath(refId: string | null | undefined): string | null {
@@ -146,6 +184,7 @@ export function buildLiveSnapshotFromTracker(
     startedAtMs: tracker.startedAtMs,
     nowMs,
     spans: spanInputs,
+    hiddenRuns: sumHiddenRuns(tracker),
     spansTruncated: tracker.spansTruncated,
     totalSpanCount: tracker.totalSpanCount,
     pathRowCounts
@@ -225,6 +264,16 @@ export function buildFinalFallbackPerfSnapshot(
       if (finalStatus === 'failed') existing.status = 'failed'
       else if (existing.status !== 'failed') existing.status = finalStatus
     }
+  }
+
+  for (const [key, hidden] of sumHiddenRuns(tracker)) {
+    const stat = aggByNode.get(key)
+    if (!stat) continue
+    stat.executionCount += hidden.count
+    stat.totalDurationMs += hidden.durationMs
+    stat.minStartMs = Math.min(stat.minStartMs, hidden.firstStartMs)
+    stat.maxEndMs = Math.max(stat.maxEndMs, hidden.lastEndMs)
+    if (hidden.failed) stat.status = 'failed'
   }
 
   const nodeStats: SsisNodePerfStat[] = [...aggByNode.values()]

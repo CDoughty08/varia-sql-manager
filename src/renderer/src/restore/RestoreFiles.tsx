@@ -3,12 +3,13 @@
 import { isRestoreSystemDatabase, restoreDevicePickerTitles, restoreFilesRecoveryLabels, restoreLimits, restoreMessages, restoreRecoveryStates, type RestoreRecovery } from '../../../shared/actions/restore.ts'
 import { useDomRowCopy } from '../grid/row-copy'
 import { displayText } from '../../../shared/explorer/refs.ts'
+import EndInput from '../kit/EndInput'
 import PropertyField, { fieldAria } from '../kit/PropertyField'
 import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import { fieldId, PathField, Problems, type SectionProps } from './fields'
 import { filesDestination, filesDestinationNote, filesGridRows, filesMoveRows, filesRowLabel, filesSetCells, filesSetColumns, filesToCheck, filesWrappedColumns, logBackupPossible, standbyPossible, toggleFile } from './files'
-import { deviceDatabases, sourceDatabase, type RestoreDraft } from './model'
+import { destinationNeeded, deviceDatabases, devicesNeed, restoreNeeds, sourceDatabase, type RestoreDraft } from './model'
 
 const fileTypeLabel = (type: string) => type === 'log' ? 'Log' : type === 'data' ? 'Rows Data' : type === 'filestream' ? 'FILESTREAM Data' : type === 'fulltext' ? 'Full-text' : 'Other'
 
@@ -22,7 +23,7 @@ export function FilesGeneralSection({ state, draft, facts, service, problems }: 
   const rows = filesGridRows(draft, facts)
   const destinationId = fieldId(state.id, 'destination'), sourceId = fieldId(state.id, 'source'), deviceId = fieldId(state.id, 'device'), mediaDatabaseId = fieldId(state.id, 'mediaDatabase')
   const gridId = fieldId(state.id, 'sets')
-  const note = filesDestinationNote(filesDestination(draft, facts))
+  const note = filesDestinationNote(filesDestination(draft, facts)), destinationError = destinationNeeded(draft, state) ? restoreNeeds.filesDatabase : undefined, media = devicesNeed(draft, state)
   const asFilegroup = !!draft.files?.asFilegroup, columns = filesSetColumns(asFilegroup)
   // Rows that cannot be checked (a PRIMARY file online) share one visible reason under the grid, which each one's checkbox is described by.
   const blocked = rows.find(row => row.blocked)?.blocked, blockedId = `${gridId}-blocked`
@@ -30,8 +31,8 @@ export function FilesGeneralSection({ state, draft, facts, service, problems }: 
     <Problems problems={problems} />
     <h3 className="properties-group-title">Destination to restore</h3>
     <div className="properties-fields">
-      <PropertyField id={destinationId} label="To database:" note={note}>
-        <select id={destinationId} className="property-input" {...fieldAria(destinationId, { note })} value={draft.destination} onChange={event => update({ destination: event.target.value })}>
+      <PropertyField id={destinationId} label="To database:" note={note} error={destinationError} onLeave={() => service.leaveDestination(state.id)} {...draft.destination ? {} : { reserve: restoreNeeds.filesDatabase }}>
+        <select id={destinationId} className="property-input" {...fieldAria(destinationId, { note, error: destinationError })} value={draft.destination} onChange={event => update({ destination: event.target.value })}>
           {!draft.destination && <option value="" />}
           {toDatabase.map(name => <option key={name} value={name}>{displayText(name)}</option>)}
         </select>
@@ -43,9 +44,9 @@ export function FilesGeneralSection({ state, draft, facts, service, problems }: 
         onChange={value => update({ source: value as RestoreDraft['source'], ...value === 'database' ? { database: draft.destination } : {} })} />
     </div>
     {draft.source === 'device' && <div className="properties-fields">
-      <PropertyField id={deviceId} label="Device:">
+      <PropertyField id={deviceId} label="Device:" {...media}>
         <span className="property-input-action">
-          <input id={deviceId} className="property-input" type="text" readOnly value={draft.devices.join(', ')} title={draft.devices.join('\n')} />
+          <EndInput id={deviceId} className="property-input" {...fieldAria(deviceId, media)} type="text" readOnly value={draft.devices.join(', ')} title={draft.devices.join('\n')} />
           <button type="button" className="property-browse" aria-label={restoreDevicePickerTitles.files} title={restoreDevicePickerTitles.files} onClick={() => service.openDialog(state.id, 'devices')}>…</button>
         </span>
       </PropertyField>
@@ -110,7 +111,7 @@ export function FilesOptionsSection({ state, draft, facts, service, problems, br
         <thead><tr><th scope="col">Original File Name</th><th scope="col" data-wrap="never">File Type</th><th scope="col">Restore As</th></tr></thead>
         <tbody>{rows.map(row => <tr key={row.file.logical} data-problem={row.problem ? true : undefined}>
           <td data-wrap="anywhere"><bdi>{displayText(row.file.physical)}</bdi></td><td data-wrap="never">{fileTypeLabel(row.file.type)}</td>
-          <td><input className="property-input" type="text" spellCheck={false} maxLength={260} aria-label={`Restore ${row.file.logical} as`} title={row.problem ?? row.restoreAs} aria-invalid={row.problem ? true : undefined} value={row.restoreAs}
+          <td><EndInput className="property-input" type="text" spellCheck={false} maxLength={260} aria-label={`Restore ${row.file.logical} as`} title={row.problem ?? row.restoreAs} aria-invalid={row.problem ? true : undefined} value={row.restoreAs}
             onChange={event => update({ restoreAs: { ...draft.restoreAs, [row.file.logical]: event.target.value } })} /></td>
         </tr>)}</tbody>
       </table>

@@ -71,8 +71,12 @@ export class ConnectLabels {
   /** The settings at `key` are the ones the form began with, not ones typed since. */
   beganAt(key: string | undefined): boolean { return key !== undefined && this.beginning.key === key }
   forget(field: FormLabel): void { this.edited.delete(field) }
-  /** The entry they were changed on was removed: the labels stay as they are, with nothing left to save. */
-  settle(): void { for (const [field, edit] of this.edited) edit.from = edit.aside ? edit.aside.value : this.form[field] }
+  /** The entry they were changed on was removed: the labels stay as they are, with nothing left to save. Returns what makes them edits again, for its Undo. */
+  settle(): () => void {
+    const before = [...this.edited].map(([field, edit]) => [field, edit, edit.from] as const)
+    for (const [field, edit] of this.edited) edit.from = edit.aside ? edit.aside.value : this.form[field]
+    return () => { for (const [field, edit, from] of before) if (this.edited.get(field) === edit) edit.from = from }
+  }
   /** The label shown is the user's own for the server or project at `place`, not a saved entry's. */
   owns(field: FormLabel, place: string): boolean { const edit = this.edited.get(field); return !!edit && !edit.aside && edit.place === place }
   /** The labels in `form` the user changed for the connection it names, a saved entry's they cleared or a label set before

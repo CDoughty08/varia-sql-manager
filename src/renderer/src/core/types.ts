@@ -58,6 +58,9 @@ export interface CommandContext {
   /** State keys the menu's target stands in for the workbench's (a Search Objects result's, for the selection's): preconditions
    *  and menu `when` clauses read them over the workbench's own. */
   readonly state?: Partial<ContextKeys>
+  /** The document the command is judged by in place of the active one: a page's own button, which stays as it is while a
+   *  document in another group is in use. Menus and keys leave it out. */
+  readonly judgedBy?: string
   /** A job step menu's item (Steps › Flow): the action On success › or On failure › sets, or the type Add step after › adds. */
   readonly agentStep?: { readonly which?: 'success' | 'fail'; readonly action?: 1 | 2 | 3 | 4; readonly target?: string; readonly subsystem?: string }
   /** Filter by category ›'s item: the job category to filter the Jobs folder by, or null for All categories. */
@@ -80,11 +83,15 @@ export type WorkbenchEvent =
   | { type: 'query.connectRequested'; tabId: string; mode?: 'batch' | 'statement' }
   /** Activity Monitor ran with no server connected: the Connect dialog opens, and the monitor opens on the new connection. */
   | { type: 'activity.connectRequested' }
+  /** A disconnected restored Agent document or Table Designer draft asked to connect to its server. */
+  | { type: 'kept.connectRequested'; tabId: string; server: string }
   | { type: 'help.aboutRequested' }
   /** The query's SQL session ended (closed, or found lost), and its open transaction with it. */
   | { type: 'session.ended'; tabId: string }
   /** Save Results As completed or was cancelled after the dialog. An abandoned dialog is silent. */
   | ({ type: 'results.saved'; text: string; cancelled?: true } & SavedResultSource)
+  /** Work over a tab's result (a sort, a filter, building Combined again) failed: which work, the whole sentence, and the error's code. */
+  | { type: 'results.failed'; tabId: string; entry: string; work: string; text: string; code?: string }
   /** Object Explorer reloaded a server, a databases folder, or another node of the connection, because the user asked. */
   | { type: 'explorer.refreshed'; connectionId: string; scope: 'server' | 'databases' | 'other'; nodeId: number }
   /** SSIS Studio "Open in SQL Workbench" bridge carrying sanitized connection target metadata (never raw passwords). */

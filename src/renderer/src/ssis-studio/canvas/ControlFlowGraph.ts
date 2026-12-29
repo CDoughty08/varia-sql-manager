@@ -304,7 +304,9 @@ export function cubicPoint(p0: Point, cp1: Point, cp2: Point, p3: Point, t: numb
   }
 }
 
-export function constraintBadgeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalOp' | 'logicalAnd'>): string {
+export function constraintBadgeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalOp' | 'logicalAnd' | 'value'>, nameOutcome = false): string {
+  // Success is what an arrow without a word means.
+  if (nameOutcome && pc.value !== 'Success') return [pc.value, constraintBadgeText(pc)].filter(Boolean).join(' · ')
   const hasFx = pc.evalOp !== 'Constraint'
   const isOr = !pc.logicalAnd
   if (hasFx && isOr) return 'fx · OR'
@@ -313,13 +315,19 @@ export function constraintBadgeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalO
   return ''
 }
 
+/** About half of a badge's drawn width, and how far to each side of its middle it can be clicked. */
+const badgeHalfWidth = (text: string) => 7 + text.length * 3
+const badgeReach = (text: string) => Math.max(28, 8 + text.length * 3.5)
+const onBadge = ({ badgeText, mid }: PlacedConstraint, x: number, y: number, reach: number) => badgeText !== '' && Math.abs(x - mid.x) <= reach && Math.abs(y - mid.y) <= 12
+
 function routeConstraint(
   pc: SsisPrecedenceConstraintDto,
   scopeKey: string,
   from: PlacedControlFlowNode,
   to: PlacedControlFlowNode,
   parallelIndex: number,
-  parallelCount: number
+  parallelCount: number,
+  nameOutcome: boolean
 ): PlacedConstraint {
   const offset = parallelCount > 1 ? (parallelIndex - (parallelCount - 1) / 2) * 24 : 0
   const dx = (to.x + to.width / 2) - (from.x + from.width / 2)
@@ -368,6 +376,12 @@ function routeConstraint(
   }
 
   const mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
+  const badgeText = constraintBadgeText(pc, nameOutcome)
+  if (badgeText) {
+    // A badge can be wider than its line's own box, and it is drawn and hit only inside the constraint's.
+    minX = Math.min(minX, mid.x - badgeReach(badgeText))
+    maxX = Math.max(maxX, mid.x + badgeReach(badgeText))
+  }
   const prev = samples[samples.length - 2] ?? p0
   const endAngle = Math.atan2(p3.y - prev.y, p3.x - prev.x)
 
@@ -384,7 +398,7 @@ function routeConstraint(
     samples,
     mid,
     endAngle,
-    badgeText: constraintBadgeText(pc),
+    badgeText,
     bounds: { x: minX - 10, y: minY - 10, width: Math.max(20, maxX - minX + 20), height: Math.max(20, maxY - minY + 20) }
   }
 }
@@ -398,7 +412,9 @@ export function buildControlFlowScene(
   constraints: readonly SsisPrecedenceConstraintDto[],
   layout: SsisCanvasLayoutDto,
   rootScopeKey = 'Package',
-  collapsedOverride?: ReadonlySet<string>
+  collapsedOverride?: ReadonlySet<string>,
+  /** Say Failure and Completion in the constraints' badges, where color cannot tell them. */
+  nameOutcomes = false
 ): ControlFlowScene {
   const placedList: PlacedControlFlowNode[] = []
   const nodeById = new Map<string, PlacedControlFlowNode>()
@@ -801,7 +817,7 @@ export function buildControlFlowScene(
       const key = `${from.id}->${to.id}`
       const idx = pairSeen.get(key) ?? 0
       pairSeen.set(key, idx + 1)
-      const routed = routeConstraint(pc, scopeKey, from, to, idx, pairCounts.get(key) ?? 1)
+      const routed = routeConstraint(pc, scopeKey, from, to, idx, pairCounts.get(key) ?? 1, nameOutcomes)
       placedConstraints.push(routed)
       constraintById.set(routed.id, routed)
     }
@@ -905,14 +921,16 @@ export function hitTestScene(scene: ControlFlowScene, worldX: number, worldY: nu
   }
 
   // 5. Constraints before outer container background so edges inside containers are clickable!
+  // A badge comes before another constraint's line, which is drawn under it.
+  for (let i = scene.constraints.length - 1; i >= 0; i--) {
+    const edge = scene.constraints[i]!
+    if (onBadge(edge, worldX, worldY, badgeHalfWidth(edge.badgeText))) return { kind: 'constraint', constraintId: edge.id }
+  }
   const hitRadiusSq = 9 * 9
   for (let i = scene.constraints.length - 1; i >= 0; i--) {
     const edge = scene.constraints[i]!
     if (!pointInRect(worldX, worldY, edge.bounds, 12)) continue
-    // Badge midpoint hit
-    if (edge.badgeText && Math.abs(worldX - edge.mid.x) <= 28 && Math.abs(worldY - edge.mid.y) <= 12) {
-      return { kind: 'constraint', constraintId: edge.id }
-    }
+    if (onBadge(edge, worldX, worldY, badgeReach(edge.badgeText))) return { kind: 'constraint', constraintId: edge.id }
     for (let s = 1; s < edge.samples.length; s++) {
       if (distToSegmentSq(worldX, worldY, edge.samples[s - 1]!, edge.samples[s]!) <= hitRadiusSq) {
         return { kind: 'constraint', constraintId: edge.id }
@@ -1034,6 +1052,26 @@ export function findAncestorContainerIds(list: readonly SsisExecutableDto[], tar
     }
   }
   return []
+}
+
+/** Room for the badge on the middle of a constraint, whether or not it has one. */
+export const constraintBadgeRoom = ({ mid }: PlacedConstraint): Rect => ({ x: mid.x - 20, y: mid.y - 9, width: 40, height: 18 })
+
+/** The shown nodes that stand for a task or constraint: itself, a constraint's two ends, or the innermost shown container around it. */
+export function shownNodesFor(scene: ControlFlowScene, executables: readonly SsisExecutableDto[], id: string): readonly string[] {
+  const constraint = scene.constraintById.get(id)
+  if (constraint) return [constraint.fromId, constraint.toId]
+  if (scene.nodeById.has(id)) return [id]
+  const containersAround = (list: readonly SsisExecutableDto[]): readonly string[] | undefined => {
+    for (const exec of list) {
+      if (exec.precedenceConstraints.some(pc => pc.id === id) || exec.executables.some(child => child.id === id)) return [exec.id]
+      const inner = containersAround(exec.executables)
+      if (inner) return [...inner, exec.id]
+    }
+    return undefined
+  }
+  const shown = containersAround(executables)?.find(container => scene.nodeById.has(container))
+  return shown ? [shown] : []
 }
 
 export function collectDescendantIds(exec: SsisExecutableDto, out = new Set<string>()): Set<string> {
@@ -2325,52 +2363,24 @@ export function replaceExecutableInScope(
   }
 }
 
-/** Replaces an edited precedence constraint in the graph scope (returning state unchanged if the constraint no longer exists). */
+/** Replaces an edited precedence constraint in the graph scope. */
 export function replaceConstraintInScope(
   state: GraphScopeState,
   updated: SsisPrecedenceConstraintDto
 ): GraphScopeState {
-  let matched = false
-  const apply = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] => {
-    let changed = false
-    const next = list.map(pc => {
-      if (pc.id !== updated.id) return pc
-      matched = true
-      const merged: SsisPrecedenceConstraintDto = {
-        ...updated,
-        refId: pc.refId,
-        fromRefId: pc.fromRefId,
-        toRefId: pc.toRefId
-      }
-      changed = true
-      return merged
-    })
-    return changed ? next : list
-  }
+  const apply = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] =>
+    list.map(pc => pc.id === updated.id ? updated : pc)
 
-  const visitExecs = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => {
-    let changed = false
-    const next = list.map(exec => {
-      const nextPcs = apply(exec.precedenceConstraints)
-      const nextKids = exec.executables.length > 0 ? visitExecs(exec.executables) : exec.executables
-      if (nextPcs === exec.precedenceConstraints && nextKids === exec.executables) return exec
-      changed = true
-      return {
-        ...exec,
-        precedenceConstraints: nextPcs,
-        executables: nextKids
-      }
-    })
-    return changed ? next : list
-  }
+  const visitExecs = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => ({
+    ...exec,
+    precedenceConstraints: apply(exec.precedenceConstraints),
+    executables: visitExecs(exec.executables)
+  }))
 
-  const nextConstraints = apply(state.precedenceConstraints)
-  const nextExecutables = visitExecs(state.executables)
-  if (!matched) return state
   return {
     ...state,
-    executables: nextExecutables,
-    precedenceConstraints: nextConstraints
+    executables: visitExecs(state.executables),
+    precedenceConstraints: apply(state.precedenceConstraints)
   }
 }
 

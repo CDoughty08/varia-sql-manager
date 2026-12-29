@@ -89,13 +89,25 @@ describe('Object Explorer status chips', () => {
     expect(serverChips(1200, undefined)[0].label).toBe('1,200 Agent jobs')
     expect(serverChips(undefined, [{ name: 'AG1', health: 2, role: 1 }])).toEqual([expect.objectContaining({ id: 'availability', tone: 'success', label: 'AG1 healthy', icon: 'pass', title: 'Availability groups\nAG1: healthy, primary' })])
     const mixed = serverChips(2, [{ name: 'AG1', health: 2, role: 1 }, { name: 'AG2', health: 1, role: 2 }, { name: 'AG3', health: 1, role: 0 }])
-    expect(mixed.map(chip => [chip.label, chip.tone])).toEqual([['2 Agent jobs', 'running'], ['2 AGs partially healthy', 'warning']])
-    expect(mixed[1].title).toBe('Availability groups\nAG1: healthy, primary\nAG2: partially healthy, secondary\nAG3: partially healthy, resolving')
+    expect(mixed.map(chip => [chip.label, chip.tone])).toEqual([['2 AGs partially healthy', 'warning'], ['2 Agent jobs', 'running']])
+    expect(mixed[0].title).toBe('Availability groups\nAG1: healthy, primary\nAG2: partially healthy, secondary\nAG3: partially healthy, resolving')
     expect(serverChips(0, [{ name: 'AG1', health: 0, role: 2 }])[0]).toMatchObject({ label: 'AG1 not healthy', tone: 'critical' })
     const many = serverChips(0, Array.from({ length: 12 }, (_, at) => ({ name: 'AG' + at, health: 2, role: 1 })))[0]
     expect(many.label).toBe('12 AGs healthy')
     expect(many.title.split('\n')).toHaveLength(12)
     expect(many.title.endsWith('and 2 more')).toBe(true)
+  })
+  it('puts a group that is not healthy first, which is all a narrow pane shows, and healthy groups last', () => {
+    const order = (health: number) => serverChips(3, [{ name: 'AG1', health, role: 1 }], 1).map(chip => chip.id)
+    expect(order(0)).toEqual(['availability', 'jobs', 'ssis'])
+    expect(order(1)).toEqual(['availability', 'jobs', 'ssis'])
+    expect(order(2)).toEqual(['jobs', 'ssis', 'availability'])
+    // The SSIS count joins a server's live chips later, by the same rule.
+    const node = { parent: undefined, kind: 'server', connectionId: 'c1', ref: { type: 'object', object: { kind: 'server' } } } as unknown as Parameters<typeof rowStatus>[1]
+    const merged = (health: number) => rowStatus({ server: { chips: serverChips(3, [{ name: 'AG1', health, role: 1 }]), live: true, words: '' }, databases: undefined, complete: false }, node, undefined,
+      { serverRunningCount: () => 1 } as unknown as Parameters<typeof rowStatus>[3])!.chips.map(chip => chip.id)
+    expect(merged(0)).toEqual(['availability', 'jobs', 'ssis'])
+    expect(merged(2)).toEqual(['jobs', 'ssis', 'availability'])
   })
   it('turns SQL Server Agent\'s service state, Agent XPs and running jobs into the Agent node\'s chips and sublabel (AG-1)', () => {
     // Running, or a state the login may not read, shows no state chip; Agent shows state only, with no Start or Stop.

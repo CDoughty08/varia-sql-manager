@@ -93,8 +93,9 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
   /** A run page shown: read it unless its read is kept (Back to it) on this connection. */
   showRun(key: string, connectionId: string, executionId: number, types: readonly number[] | undefined, source: string | undefined, generation?: number, grids?: SsisRunState['grids']): void {
     const state = this.run(key)
-    if (state && state.connectionId === connectionId && state.generation === generation && state.executionId === executionId) return
-    this.put({ kind: 'execution', key, connectionId, generation, executionId, loading: false, gone: false, grids: grids ?? { messages: emptyGrid(), dataFlows: emptyGrid(), parameters: emptyGrid() } })
+    if (state && state.connectionId === connectionId && state.generation === generation && state.executionId === executionId
+      && (state.loading || state.model || state.error || state.gone)) return
+    this.put({ kind: 'execution', key, connectionId, generation, executionId, loading: false, gone: false, grids: grids ?? state?.grids ?? { messages: emptyGrid(), dataFlows: emptyGrid(), parameters: emptyGrid() } })
     void this.read(key, types, source)
   }
   /** A package page shown: read it unless its read is kept on this connection (or `forceRefresh` is requested). */

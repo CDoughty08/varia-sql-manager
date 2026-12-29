@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { densities, defaultDensity } from '../../../shared/theme/metrics'
-import { observeResize, windows } from '../core/windows'
+import { observeResize, watchCovered, windows } from '../core/windows'
 import Icon from '../Icon'
 import { placePopover } from '../results/ComparePopover'
 import type { EntryKey, TabResults } from '../results/ResultsService'
@@ -131,8 +131,8 @@ export default function ResultsPicker({ tabId, tab, anchor, selected, onPick, on
     const blur = () => { if (!waitingQueryOf(anchor())) onClose(false) }
     doc.addEventListener('pointerdown', press, true)
     view.addEventListener('blur', blur)
-    const adoption = windows.onDidAdopt(() => onClose(false))
-    return () => { doc.removeEventListener('pointerdown', press, true); view.removeEventListener('blur', blur); adoption.dispose() }
+    const adoption = windows.onDidAdopt(() => onClose(false)), covered = watchCovered(anchor(), () => onClose(false))
+    return () => { doc.removeEventListener('pointerdown', press, true); view.removeEventListener('blur', blur); adoption.dispose(); covered.dispose() }
   }, [host])
 
   if (!host) return null

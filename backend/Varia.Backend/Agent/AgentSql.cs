@@ -193,7 +193,8 @@ internal static partial class AgentSql
             if (text.StartsWith(prologue, StringComparison.Ordinal)) body = text[prologue.Length..];
             else problems.Add("does not start with its caller's prologue");
         }
-        else if (text.TrimStart().StartsWith("SET ", StringComparison.OrdinalIgnoreCase)) problems.Add("carries a prologue its caller runs as its own command");
+        // A prologue opens with Varia's comment, then its SETs.
+        else if (text.StartsWith(OwnSql.Marker, StringComparison.Ordinal) || text.TrimStart().StartsWith("SET ", StringComparison.OrdinalIgnoreCase)) problems.Add("carries a prologue its caller runs as its own command");
         if (!body.TrimEnd().EndsWith(';')) problems.Add("does not end with a semicolon");
         // A batch's first statement may name a procedure without EXEC, and that runs it; so the body opens with a keyword.
         if (!FirstKeyword().IsMatch(body)) problems.Add("does not open with SELECT, WITH, DECLARE or EXEC");

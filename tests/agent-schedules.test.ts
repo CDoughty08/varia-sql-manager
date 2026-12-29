@@ -13,7 +13,7 @@ import {
 import { commandDescriptor } from '../src/shared/commands/catalog'
 import { submenus } from '../src/shared/commands/menus'
 import type { ApiResult } from '../src/shared/contracts'
-import { newScheduleKey, scheduleJobNames, schedulesText, visibleSchedules } from '../src/renderer/src/agent/SchedulesService'
+import { newScheduleKey, scheduleJobNames, SchedulesService, schedulesText, visibleSchedules } from '../src/renderer/src/agent/SchedulesService'
 import { jobDocumentText } from '../src/renderer/src/agent/JobDocumentService'
 import { documentToast, connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
@@ -914,6 +914,67 @@ describe('the Schedules document', () => {
     schedules.refresh(id)
     await settled()
     expect(schedules.get(id)).toMatchObject({ selected: '1', mode: 'timeline' })
+  })
+  it('clears confirmDelete on Timeline switch, refresh, Enabled toggle, and connection loss, and targets deleteCancel on repeat askDelete and tab focus', async () => {
+    const { schedules, connections, answers } = schedulesWorkbench()
+    const id = schedules.open('c1')
+    await settled()
+    schedules.select(id, '1')
+    schedules.askDelete(id)
+    expect(schedules.get(id)?.confirmDelete).toBe(true)
+    schedules.setMode(id, 'timeline')
+    expect(schedules.get(id)?.confirmDelete).toBeUndefined()
+    // Re-asking from Timeline switches back to Grid and opens confirmDelete.
+    schedules.askDelete(id)
+    expect(schedules.get(id)).toMatchObject({ mode: 'grid', confirmDelete: true })
+    // Refresh clears confirmDelete.
+    schedules.refresh(id)
+    expect(schedules.get(id)?.confirmDelete).toBeUndefined()
+    await settled()
+    // Another mutation (Enabled toggle) clears confirmDelete as it starts, also a refused one, which reads nothing after it.
+    schedules.askDelete(id)
+    expect(schedules.get(id)?.confirmDelete).toBe(true)
+    answers.push({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'PERMISSION_DENIED', message: 'Refused.', retryable: false } } })
+    const toggled = schedules.setEnabled(id, 1, false)
+    expect(schedules.get(id)).toMatchObject({ busy: 'toggling' })
+    expect(schedules.get(id)?.confirmDelete).toBeUndefined()
+    await toggled
+    expect(schedules.get(id)).toMatchObject({ error: { message: 'Refused.' } })
+    // Re-opening the already-selected schedule by name clears confirmDelete.
+    schedules.askDelete(id)
+    expect(schedules.get(id)?.confirmDelete).toBe(true)
+    schedules.open('c1', false, 'Nightly 02:30')
+    expect(schedules.get(id)?.confirmDelete).toBeUndefined()
+    // Losing the connection while confirmDelete is open clears it immediately.
+    schedules.askDelete(id)
+    expect(schedules.get(id)?.confirmDelete).toBe(true)
+    connections.markLostBefore(2)
+    expect(schedules.get(id)?.confirmDelete).toBeUndefined()
+    // Direct SchedulesService focus-target check: repeating askDelete while already confirming and reactivating the tab both target deleteCancel.
+    const focused: Array<readonly [string, string | undefined]> = []
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c2'))
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentSchedules: schedulesModel(), elapsedMs: 1 } as ActionDescribeResult }))
+    fixture.schedules.dispose()
+    const direct = new SchedulesService({
+      api: fixture.api, documents: fixture.documents, connections: fixture.connections,
+      focus: (docId, target) => { focused.push([docId, target]) }
+    })
+    cleanups.push(() => direct.dispose())
+    const directId = direct.open('c2')
+    await settled()
+    direct.select(directId, '1')
+    focused.length = 0
+    direct.askDelete(directId)
+    expect(focused).toEqual([])
+    direct.askDelete(directId)
+    direct.focus(directId)
+    expect(focused).toEqual([[directId, 'deleteCancel'], [directId, 'deleteCancel']])
+    direct.cancelDelete(directId)
+    direct.focus(directId)
+    expect(focused.at(-1)).toEqual([directId, undefined])
   })
 })
 

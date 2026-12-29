@@ -5,10 +5,6 @@ export interface DialogFooterConfirm {
   readonly message: string
   readonly keepLabel?: string
   readonly discardLabel?: string
-  readonly alternate?: {
-    readonly label: string
-    onChoose(): void
-  }
   readonly disabled?: boolean
   onKeep(): void
   onDiscard(): void
@@ -62,7 +58,6 @@ export default function DialogFooter({ leading, status, trailing, children, wrap
     const footer = footerRef.current, active = footer?.ownerDocument.activeElement
     if (footer && isChosen(active, footer)) beforeRef.current = { ...beforeRef.current, focused: active }
   }
-  const hasAlternate = !!confirm?.alternate
   useEffect(() => {
     if (!confirming) return
     const footer = footerRef.current
@@ -76,16 +71,6 @@ export default function DialogFooter({ leading, status, trailing, children, wrap
       target?.focus()
     }
   }, [confirming])
-
-  useEffect(() => {
-    if (!confirming) return
-    const footer = footerRef.current
-    if (!footer) return
-    const active = footer.ownerDocument.activeElement
-    if (!active || active === footer.ownerDocument.body) {
-      keepRef.current?.focus()
-    }
-  }, [confirming, hasAlternate])
 
   const classes = [
     'connection-footer',
@@ -102,9 +87,6 @@ export default function DialogFooter({ leading, status, trailing, children, wrap
       <button key="discard" type="button" className="ui-button danger" data-control-variant="secondary" disabled={confirm.disabled} onClick={confirm.onDiscard}>
         {confirm.discardLabel ?? 'Discard Changes'}
       </button>
-      {confirm.alternate && <button key="alternate" type="button" className="ui-button" data-control-variant="secondary" disabled={confirm.disabled} onClick={confirm.alternate.onChoose}>
-        {confirm.alternate.label}
-      </button>}
       <button key="keep" ref={keepRef} type="button" className="ui-button primary" disabled={confirm.disabled} onClick={confirm.onKeep}>
         {confirm.keepLabel ?? 'Keep Editing'}
       </button>

@@ -514,6 +514,21 @@ internal static class SsisActionChecks
             && SsisActionService.ConvertVariant("DateTime", "2026-05-01T12:00:00") is DateTime
             && SsisActionService.ConvertVariant("String", "hello") is "hello",
             "ConvertVariant converts all 13 SSIS parameter data types cleanly");
+        // The editors mark a value before it is sent by the same cases (tests/ssis-values.test.ts).
+        using (var cases = JsonDocument.Parse(File.ReadAllText(Fixtures.Path("tests/fixtures/ssis-values.json"))))
+        {
+            static bool Converts(string type, string value)
+            {
+                try { SsisActionService.ConvertVariant(type, value); return true; }
+                catch (RequestException error) when (error.Code == "INVALID_PARAMS") { return false; }
+            }
+            var differences = new List<string>();
+            foreach (var type in cases.RootElement.GetProperty("types").EnumerateObject())
+                foreach (var (list, taken) in new[] { ("accept", true), ("refuse", false), ("backendOnly", false) })
+                    differences.AddRange(type.Value.GetProperty(list).EnumerateArray().Select(value => value.GetString()!)
+                        .Where(value => Converts(type.Name, value) != taken).Select(value => $"{type.Name} {list} '{value}'"));
+            check(differences.Count == 0, "ConvertVariant agrees with tests/fixtures/ssis-values.json: " + string.Join("; ", differences));
+        }
         var badInt = false;
         try { SsisActionService.ConvertVariant("Int32", "not-a-number"); }
         catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { badInt = true; }

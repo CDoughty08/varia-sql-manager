@@ -1,8 +1,10 @@
 // Unified Calm Pro modal host & Inspector Router for all PR 3C-1 Control Flow & Data Flow native editors.
 // Hosted in a resizable/maximizable OS DialogWindow (`ssisEditor`) with automatic in-page fallback (z-index 800,
 // below ExpressionEditorModal 900 and MenuService 30000).
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
+import { openExpressionEditor, type SsisExpressionEditorControl } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
 import type {
@@ -15,26 +17,26 @@ import type {
 import { focusToReturn, returnFocusTo } from '../../core/focus'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
-import DialogFooter, { type DialogFooterConfirm } from '../../kit/DialogFooter'
+import DialogFooter from '../../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../../popouts/DialogWindow'
 import { trapFocus } from '../../trap-focus'
-import { replaceDataFlowComponent } from '../canvas/DataFlowGraph'
+import { ssisEditorDirtyDocPrefix } from '../services/changed-files'
 import ConditionalSplitEditor from './ConditionalSplitEditor'
 import ConstraintEditor from './ConstraintEditor'
 import DerivedColumnEditor from './DerivedColumnEditor'
+import {
+  SsisEditorApplyContext,
+  SsisEditorExpressionContext,
+  type SsisEditorApplyHandler,
+  type SsisEditorApplyRegistrar,
+  type SsisExpressionOpener
+} from './editor-apply-context'
+import { same } from './editor-merge'
 import {
   resolveConstraintEditorRoute,
   resolveDataFlowEditorRoute,
   resolveExecutableEditorRoute
 } from './editor-router'
-import {
-  componentEditorSignature,
-  editorTargetKey,
-  editorTargetNoun,
-  editorTargetScopeNoun,
-  editorTargetSignature,
-  executableEditorSignature
-} from './editor-sync'
 import ExecuteSqlEditor from './ExecuteSqlEditor'
 import FlatFileEditor from './FlatFileEditor'
 import GenericPropertyGrid from './GenericPropertyGrid'
@@ -44,33 +46,50 @@ import OleDbEditor from './OleDbEditor'
 import ScriptComponentEditor from './ScriptComponentEditor'
 import ScriptTaskEditor from './ScriptTaskEditor'
 
-export type SsisEditorModalTarget =
-  | {
+/**
+ * Lays the editor's changes over the item. `opened` is what the editor would have applied without an edit, or what it applied
+ * last (`editor-merge.ts`). `false` when the item is no longer there to take them.
+ */
+type ApplyResult = boolean | 'notLoaded' | void
+type ApplyItem<T> = (updated: T, opened: T) => ApplyResult
+
+interface ShownExecutable {
+  readonly executable: SsisExecutableDto
+}
+interface ShownConstraint {
+  readonly constraint: SsisPrecedenceConstraintDto
+  readonly fromLabel?: string
+  readonly toLabel?: string
+}
+interface ShownComponent {
+  readonly component: SsisDataFlowComponentDto
+  readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
+}
+type ShownItem = ShownExecutable | ShownConstraint | ShownComponent
+
+export type SsisEditorModalTarget = {
+  /** Counts the times an item was opened in this window. The form belongs to one opening, as `onApply` does. */
+  readonly opening?: number
+  /** The item as it is now, or nothing while it is gone or not loaded. An editor without changes follows it. */
+  readonly current?: () => ShownItem | undefined
+  /** The form was built again from `current()`, so the changes handed to `onApply` are made to that item from now on. */
+  readonly onFollow?: () => void
+} & (
+  | ShownExecutable & {
     readonly kind: 'executable'
-    readonly executable: SsisExecutableDto
-    readonly sessionKey?: string
     readonly forceGeneric?: boolean
-    readonly deleted?: boolean
-    readonly onApply: (updated: SsisExecutableDto) => boolean | void
+    readonly onApply: ApplyItem<SsisExecutableDto>
   }
-  | {
+  | ShownConstraint & {
     readonly kind: 'constraint'
-    readonly constraint: SsisPrecedenceConstraintDto
-    readonly sessionKey?: string
-    readonly fromLabel?: string
-    readonly toLabel?: string
-    readonly deleted?: boolean
-    readonly onApply: (updated: SsisPrecedenceConstraintDto) => boolean | void
+    readonly onApply: ApplyItem<SsisPrecedenceConstraintDto>
   }
-  | {
+  | ShownComponent & {
     readonly kind: 'component'
-    readonly component: SsisDataFlowComponentDto
-    readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
-    readonly sessionKey?: string
     readonly forceGeneric?: boolean
-    readonly deleted?: boolean
-    readonly onApply: (updated: SsisDataFlowComponentDto) => boolean | void
+    readonly onApply: ApplyItem<SsisDataFlowComponentDto>
   }
+)
 
 export interface SsisScriptVariableOption {
   readonly name: string
@@ -105,48 +124,35 @@ export interface SsisEditorModalProps {
   readonly onExtractProtectedScript?: () => Promise<boolean>
 }
 
-type PendingApply =
-  | {
-    readonly kind: 'apply'
-    readonly updated: SsisExecutableDto | SsisPrecedenceConstraintDto | SsisDataFlowComponentDto
-    readonly beforeCommit?: () => Promise<void>
-  }
-  | {
-    readonly kind: 'applyAndEdit'
-    readonly updated: SsisExecutableDto | SsisDataFlowComponentDto
-    readonly opts: SsisEditScriptRequest
-    readonly beforeCommit?: () => Promise<void>
-  }
+type EditorItem = SsisExecutableDto | SsisDataFlowComponentDto | SsisPrecedenceConstraintDto
+interface AppliedItem { readonly from: EditorItem; readonly item: EditorItem }
 
-interface SelfAppliedSnapshot {
-  readonly applied: SsisExecutableDto | SsisDataFlowComponentDto
-  readonly beforeComponent?: SsisDataFlowComponentDto
+const itemOf = (target: SsisEditorModalTarget): EditorItem =>
+  target.kind === 'executable' ? target.executable : target.kind === 'constraint' ? target.constraint : target.component
+
+/** What `applied` made of the target's item, for a view opened after that. */
+function withApplied(target: SsisEditorModalTarget, applied: AppliedItem | null): SsisEditorModalTarget {
+  if (applied?.from !== itemOf(target)) return target
+  if (target.kind === 'executable') return { ...target, executable: applied.item as SsisExecutableDto }
+  if (target.kind === 'component') return { ...target, component: applied.item as SsisDataFlowComponentDto }
+  return target
 }
 
-function matchesSelfAppliedTarget(
-  target: SsisEditorModalTarget,
-  snapshot: SelfAppliedSnapshot
-): boolean {
-  if (target.kind === 'executable') {
-    const exec = snapshot.applied as SsisExecutableDto
-    return executableEditorSignature({ ...target.executable, id: exec.id, refId: exec.refId }) === executableEditorSignature(exec)
-  }
-  if (target.kind === 'component') {
-    const comp = snapshot.applied as SsisDataFlowComponentDto
-    if (!snapshot.beforeComponent) {
-      return componentEditorSignature(target.component) === componentEditorSignature(comp)
-    }
-    const expected = replaceDataFlowComponent(
-      { components: [snapshot.beforeComponent], paths: [], layout: { nodes: {}, annotations: [] } },
-      { ...comp, id: snapshot.beforeComponent.id }
-    ).components[0]
-    return expected !== undefined && componentEditorSignature(target.component) === componentEditorSignature(expected)
-  }
-  return false
-}
+/** A container's editor shows nothing of the tasks in it. */
+const shownPart = (item: ShownItem): unknown => 'executable' in item
+  ? { ...item.executable, executables: [], precedenceConstraints: [], eventHandlers: [], dataFlowComponentCount: 0 }
+  : 'constraint' in item
+    ? [item.constraint, item.fromLabel, item.toLabel]
+    : [item.component, item.upstreamColumns]
+
+const firstField = (dialog: HTMLElement): HTMLElement =>
+  dialog.querySelector<HTMLElement>('.ssis-ed-body input:not(:disabled), .ssis-ed-body select:not(:disabled), .ssis-ed-body textarea:not(:disabled)')
+  ?? dialog.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
+  ?? dialog.querySelector<HTMLElement>('button:not(:disabled)')
+  ?? dialog
 
 export default function SsisEditorModal({
-  target,
+  target: given,
   projectId,
   packageId,
   connections,
@@ -165,251 +171,241 @@ export default function SsisEditorModal({
   onExtractProtectedScript
 }: SsisEditorModalProps) {
   const workbench = useOptionalWorkbench()
+  const ssisStudio = workbench?.ssisStudio
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
-  const targetKey = target.sessionKey ?? editorTargetKey(target)
+  // What an apply that left the editor open handed over: the other view starts from it, the one that is open already has it.
+  const appliedItemRef = useRef<AppliedItem | null>(null)
+  const [shownItem, setShownItem] = useState<AppliedItem | null>(null)
+  // The item as it was when the form was last built again from it.
+  const [followed, setFollowed] = useState<{ readonly from: EditorItem; readonly opening: number; readonly item: ShownItem } | null>(null)
+  const [formBuild, setFormBuild] = useState(0)
+  const source = followed?.from === itemOf(given) && followed.opening === (given.opening ?? 0) ? { ...given, ...followed.item } as SsisEditorModalTarget : given
+  const target = withApplied(source, shownItem)
+  // A renamed component gets another id, under which the designer does not know this editor.
+  const givenItem = itemOf(given)
+  const targetKey = `${given.kind === 'executable' ? 'exec' : given.kind === 'constraint' ? 'pc' : 'comp'}:${givenItem.id || givenItem.refId}`
+  const opening = target.opening ?? 0
+  const formKey = `${targetKey}:${opening}`
+  const fieldsKey = `${formKey}:${formBuild}`
+  const editorDocId = `${ssisEditorDirtyDocPrefix(packageId)}${targetKey}`
+
   const forceGenericFlag = (target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false
-  const incomingDeleted = !!target.deleted
-  const incomingSig = editorTargetSignature(target)
+  const dirtyScopeKey = `${editorDocId}:${forceGenericFlag}`
 
-  const [loadedKey, setLoadedKey] = useState(targetKey)
-  const [loadedForceGeneric, setLoadedForceGeneric] = useState(forceGenericFlag)
-  const [loadedTarget, setLoadedTarget] = useState<SsisEditorModalTarget>(target)
-  const [prevIncomingDeleted, setPrevIncomingDeleted] = useState(incomingDeleted)
-  const [editorVersion, setEditorVersion] = useState(0)
   const [showPropertyGrid, setShowPropertyGrid] = useState(forceGenericFlag)
-  const [dirty, setDirty] = useState(false)
-  const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | null>(null)
-  const [pendingApply, setPendingApply] = useState<PendingApply | null>(null)
-  const [deletedNotice, setDeletedNotice] = useState(false)
-  const [applyReportedDeletedTarget, setApplyReportedDeletedTarget] = useState<SsisEditorModalTarget | null>(null)
-  const [committing, setCommitting] = useState(false)
-  const [selfAppliedTarget, setSelfAppliedTarget] = useState<SelfAppliedSnapshot | null>(null)
-  const [errorHoldSig, setErrorHoldSig] = useState<string | null>(null)
-  const [errorHoldPending, setErrorHoldPending] = useState(false)
-  const [commitSeq, setCommitSeq] = useState(0)
-  const [commitError, setCommitError] = useState('')
-  const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
+  const [dirtyState, setDirtyState] = useState<{ readonly scopeKey: string; readonly revision: number } | null>(null)
+  // An open Expression Editor holds text of this editor: 0 while that is as it was, otherwise the revision of its last edit.
+  const [expressionRevision, setExpressionRevision] = useState(0)
+  const lastRevisionRef = useRef(0)
+  const dirtyRevision = Math.max(dirtyState?.scopeKey === dirtyScopeKey ? dirtyState.revision : 0, expressionRevision)
+  const dirty = dirtyRevision > 0
+  const shownRef = useRef<{ readonly formKey: string; readonly dirty: boolean } | null>(null)
+  shownRef.current = { formKey, dirty }
+  // Set with the edit itself, which is drawn later.
+  const editedRef = useRef(false)
+  // While something the form started is running, its answer needs the form that waits for it.
+  const awaitedRef = useRef(0)
+  const [, setAwaitedDone] = useState(0)
+  // The item as an action of this form left it, which the form that is still open need not be built again for.
+  const settledRef = useRef<{ readonly formKey: string; readonly item: ShownItem } | null>(null)
+  const givenRef = useRef(given)
+  givenRef.current = given
+  const refocusRef = useRef(false)
   const mountedRef = useRef(true)
-  const focusAfterReloadRef = useRef(false)
-  const committingRef = useRef(false)
-  const commitRunIdRef = useRef(0)
-  const targetKeyRef = useRef(targetKey)
-  targetKeyRef.current = targetKey
-  const forceGenericRef = useRef(forceGenericFlag)
-  forceGenericRef.current = forceGenericFlag
-  const targetRef = useRef(target)
-  targetRef.current = target
-  const onEditScriptRef = useRef(onEditScript)
-  onEditScriptRef.current = onEditScript
-
-  const isActiveRun = (runId: number, runKey: string, runForceGeneric: boolean) =>
-    mountedRef.current
-    && commitRunIdRef.current === runId
-    && targetKeyRef.current === runKey
-    && forceGenericRef.current === runForceGeneric
-
   useEffect(() => {
     mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const [raiseSeq, setRaiseSeq] = useState(0)
+  const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | 'gone' | 'notLoaded' | null>(null)
+  const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
+
+  const applyHandlerRef = useRef<SsisEditorApplyHandler | null>(null)
+  const openedRef = useRef<unknown>(undefined)
+  const appliedRef = useRef(false)
+  const expressionRef = useRef<{ readonly control: SsisExpressionEditorControl; changed: boolean } | null>(null)
+  const committedFieldRef = useRef<HTMLElement | null>(null)
+  const dirtyScopeKeyRef = useRef(dirtyScopeKey)
+  dirtyScopeKeyRef.current = dirtyScopeKey
+  const dirtyDisposerRef = useRef<{
+    readonly id: string
+    readonly revision: number
+    readonly name: string
+    readonly projectId: string | undefined
+    dispose(): void
+  } | null>(null)
+
+  const registerApply = useCallback<SsisEditorApplyRegistrar>((handler, opened) => {
+    applyHandlerRef.current = handler
+    openedRef.current = opened
     return () => {
-      mountedRef.current = false
-      commitRunIdRef.current += 1
+      if (applyHandlerRef.current === handler) applyHandlerRef.current = null
     }
   }, [])
 
-  useEffect(() => {
-    commitRunIdRef.current += 1
-    committingRef.current = false
-  }, [targetKey, forceGenericFlag])
+  const clearDirtyRegistration = useCallback(() => {
+    if (dirtyDisposerRef.current) {
+      dirtyDisposerRef.current.dispose()
+      dirtyDisposerRef.current = null
+    }
+  }, [])
 
-  // Clear selfAppliedTarget after any finished commit renders so an unchanged DTO signature on a failed
-  // Apply & Edit Script call can never leak into a later external edit.
-  useEffect(() => {
-    if (!committingRef.current) {
-      setSelfAppliedTarget(null)
+  const openExpression = useCallback<SsisExpressionOpener>(async request => {
+    let mine: typeof expressionRef.current = null
+    const isOpen = () => mine !== null && expressionRef.current === mine
+    awaitedRef.current++
+    try {
+      return await openExpressionEditor(request, {
+        opened: control => { expressionRef.current = mine = { control, changed: false } },
+        edited: changed => {
+          if (!mine || !isOpen()) return
+          mine.changed = changed
+          setExpressionRevision(changed ? ++lastRevisionRef.current : 0)
+        }
+      })
+    } finally {
+      if (isOpen()) {
+        expressionRef.current = null
+        setExpressionRevision(0)
+      }
+      // The form takes the expression after this returns.
+      setTimeout(() => {
+        awaitedRef.current--
+        setAwaitedDone(n => n + 1)
+      })
     }
-  }, [commitSeq])
+  }, [])
 
-  if (loadedKey !== targetKey || loadedForceGeneric !== forceGenericFlag) {
-    setLoadedKey(targetKey)
-    setLoadedForceGeneric(forceGenericFlag)
-    setLoadedTarget(target)
-    setPrevIncomingDeleted(incomingDeleted)
-    setEditorVersion(0)
-    setShowPropertyGrid(forceGenericFlag)
-    setDirty(false)
-    setPendingAction(null)
-    setPendingApply(null)
-    setDeletedNotice(false)
-    setApplyReportedDeletedTarget(null)
-    setCommitting(false)
-    setSelfAppliedTarget(null)
-    setErrorHoldSig(null)
-    setErrorHoldPending(false)
-    setCommitError('')
-  } else {
-    const loadedSig = editorTargetSignature(loadedTarget)
-    if (prevIncomingDeleted !== incomingDeleted) {
-      setPrevIncomingDeleted(incomingDeleted)
-      if (!incomingDeleted) {
-        setApplyReportedDeletedTarget(null)
-        setDeletedNotice(false)
-      }
-    }
-    if (!incomingDeleted && applyReportedDeletedTarget !== null && applyReportedDeletedTarget !== target) {
-      setApplyReportedDeletedTarget(null)
-      if (deletedNotice) setDeletedNotice(false)
-    }
-    if (!incomingDeleted) {
-      let activeHoldSig = errorHoldSig
-      if (errorHoldPending && !committing) {
-        activeHoldSig = incomingSig
-        setErrorHoldSig(incomingSig)
-        setErrorHoldPending(false)
-      } else if (errorHoldSig !== null && incomingSig !== errorHoldSig) {
-        activeHoldSig = null
-        setErrorHoldSig(null)
-      }
-      const heldForError = Boolean(commitError) || errorHoldPending || (activeHoldSig !== null && incomingSig === activeHoldSig)
-      if (selfAppliedTarget) {
-        if (incomingSig !== loadedSig && matchesSelfAppliedTarget(target, selfAppliedTarget)) {
-          setLoadedTarget(target)
-        }
-        if (!committing) {
-          setSelfAppliedTarget(null)
-        }
-      } else if (!committing && !dirty && !heldForError && !pendingApply && incomingSig !== loadedSig) {
-        setLoadedTarget(target)
-        setEditorVersion(v => v + 1)
-        if (deletedNotice) setDeletedNotice(false)
-        if (applyReportedDeletedTarget) setApplyReportedDeletedTarget(null)
-        if (commitError) setCommitError('')
-      } else if (!committing && incomingSig === loadedSig && pendingApply) {
-        setPendingApply(null)
-      }
-    } else if (!committing) {
-      if (pendingApply || pendingAction === 'openWinForms') {
-        if (pendingApply) setPendingApply(null)
-        if (pendingAction === 'openWinForms') setPendingAction(null)
-        setDeletedNotice(true)
-      }
-    }
+  const closeExpression = useCallback(() => {
+    const open = expressionRef.current
+    expressionRef.current = null
+    setExpressionRevision(0)
+    open?.control.close()
+  }, [])
+  useEffect(() => closeExpression, [closeExpression])
+
+  /** Applying closes this editor, after which an expression still being written would have nowhere to go. */
+  const waitsForExpression = (): boolean => {
+    if (!expressionRef.current?.changed) return false
+    expressionRef.current.control.raise()
+    return true
   }
 
-  const applyReportedDeleted = applyReportedDeletedTarget !== null && applyReportedDeletedTarget === target
-  const targetDeleted = incomingDeleted || applyReportedDeleted
-  const targetDeletedRef = useRef(targetDeleted)
-  targetDeletedRef.current = targetDeleted
-  const loadedSig = editorTargetSignature(loadedTarget)
-  const loadedSigRef = useRef(loadedSig)
-  loadedSigRef.current = loadedSig
-  const staleSnapshot = !targetDeleted && incomingSig !== loadedSig
-  const externalChange = staleSnapshot && (dirty || errorHoldPending || errorHoldSig !== null || Boolean(commitError) || Boolean(pendingApply))
+  const clearDirtyState = useCallback(() => {
+    clearDirtyRegistration()
+    editedRef.current = false
+    setDirtyState(null)
+    closeExpression()
+  }, [clearDirtyRegistration, closeExpression])
+
+  useEffect(() => {
+    setShowPropertyGrid(forceGenericFlag)
+    clearDirtyState()
+    setPendingAction(null)
+  }, [formKey, forceGenericFlag, clearDirtyState])
+
+  const bumpDirty = useCallback(() => {
+    const scopeKey = dirtyScopeKeyRef.current
+    editedRef.current = true
+    setDirtyState({ scopeKey, revision: ++lastRevisionRef.current })
+  }, [])
 
   const markDirty = useCallback((isDirty: boolean) => {
-    setDirty(prev => prev || isDirty)
-    if (isDirty) {
-      if (!committingRef.current) setPendingApply(null)
-      setErrorHoldSig(null)
-      setErrorHoldPending(false)
-      setCommitError('')
-    }
-  }, [])
-
-  const focusFirstControl = useCallback((root: HTMLDivElement) => {
-    const firstInput =
-      root.querySelector<HTMLElement>('.ssis-ed-body input:not(:disabled), .ssis-ed-body select:not(:disabled), .ssis-ed-body textarea:not(:disabled)')
-      ?? root.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
-      ?? root.querySelector<HTMLElement>('button:not(:disabled)')
-    ;(firstInput ?? root).focus()
-  }, [])
+    if (isDirty) bumpDirty()
+  }, [bumpDirty])
 
   useEffect(() => {
     if (!dialogEl) return
-    focusFirstControl(dialogEl)
-  }, [dialogEl, targetKey, showPropertyGrid, focusFirstControl])
+    firstField(dialogEl).focus()
+  }, [dialogEl, formKey, showPropertyGrid])
+
+  // The modal guard may have put the focus on the dialog itself once its field lost it, which is no place to type.
+  const returnToField = () => {
+    if (!dialogEl) return
+    const active = dialogEl.ownerDocument.activeElement
+    if (active !== dialogEl && dialogEl.contains(active)) return
+    const committed = committedFieldRef.current
+    ;(committed?.isConnected && dialogEl.contains(committed) ? committed : firstField(dialogEl)).focus()
+  }
+  const returnToFieldRef = useRef(returnToField)
+  returnToFieldRef.current = returnToField
 
   useEffect(() => {
-    if (!focusAfterReloadRef.current || !dialogEl) return
-    focusAfterReloadRef.current = false
-    focusFirstControl(dialogEl)
-  }, [dialogEl, editorVersion, focusFirstControl])
+    if (raiseSeq > 0) returnToFieldRef.current()
+  }, [raiseSeq, dialogEl])
+
+  // The Properties pane and the canvas may change the item while its editor is open. One without changes shows them at once.
+  // One with changes keeps them, and applying lays them over the item as it is then. Before the next event, so that no edit
+  // comes between the look at `dirty` and the new form.
+  useLayoutEffect(() => {
+    if (dirty || editedRef.current || awaitedRef.current > 0) return
+    const now = given.current?.()
+    if (!now || same(shownPart(now), shownPart(settledRef.current?.formKey === formKey ? settledRef.current.item : target))) return
+    const active = dialogEl?.ownerDocument.activeElement
+    refocusRef.current = !!active && active !== dialogEl && !!dialogEl?.contains(active)
+    settledRef.current = null
+    appliedItemRef.current = null
+    setShownItem(null)
+    setPendingAction(null)
+    given.onFollow?.()
+    setFollowed({ from: itemOf(given), opening, item: now })
+    setFormBuild(n => n + 1)
+  })
+  useEffect(() => {
+    if (refocusRef.current) returnToFieldRef.current()
+    refocusRef.current = false
+  }, [formBuild])
+
+  // The question may have come after its field gave up the focus for a save, which leaves the footer no field to give it back to.
+  const askedRef = useRef(false)
+  useEffect(() => {
+    if (askedRef.current && !pendingAction) returnToFieldRef.current()
+    askedRef.current = !!pendingAction
+  }, [pendingAction])
 
   // After the field's own handler. Drawing the editor again before it would put the old text back and lose the first character.
   const noteEdit = (event: FormEvent) => {
     const field = event.target as HTMLInputElement | null
     if (field?.type === 'search' || field?.dataset?.ssisNonDirty === 'true') return
-    setDirty(true)
-    if (!committingRef.current && pendingApply) setPendingApply(null)
-    if (errorHoldSig !== null) setErrorHoldSig(null)
-    if (errorHoldPending) setErrorHoldPending(false)
-    if (commitError) setCommitError('')
+    bumpDirty()
   }
 
   const forceClose = () => {
-    commitRunIdRef.current += 1
-    committingRef.current = false
-    setDirty(false)
+    clearDirtyState()
     setPendingAction(null)
-    setPendingApply(null)
-    setDeletedNotice(false)
-    setApplyReportedDeletedTarget(null)
-    setCommitting(false)
-    setSelfAppliedTarget(null)
-    setErrorHoldSig(null)
-    setErrorHoldPending(false)
-    setCommitError('')
     onClose()
     returnFocusTo(returnFocus)
   }
+  const forceCloseRef = useRef(forceClose)
+  forceCloseRef.current = forceClose
 
   const requestClose = () => {
-    if (committingRef.current) return
     if (dirty) {
-      setPendingApply(null)
-      setDeletedNotice(false)
-      setCommitError('')
       setPendingAction('close')
       return
     }
     forceClose()
   }
 
-  const requestToggleView = () => {
-    if (committingRef.current) return
-    if (dirty) {
-      setPendingApply(null)
-      setDeletedNotice(false)
-      setCommitError('')
-      setPendingAction('toggleView')
-      return
-    }
-    setPendingAction(null)
-    setPendingApply(null)
-    setDeletedNotice(false)
-    setErrorHoldSig(null)
-    setErrorHoldPending(false)
-    setCommitError('')
-    if (!incomingDeleted && incomingSig !== loadedSig) {
-      setLoadedTarget(target)
-      setEditorVersion(v => v + 1)
-    }
+  const toggleView = () => {
+    settledRef.current = null
+    setShownItem(appliedItemRef.current)
     setShowPropertyGrid(v => !v)
   }
 
-  const requestOpenWinForms = () => {
-    if (!onOpenWinForms || committingRef.current) return
-    if (targetDeleted) {
-      setPendingAction(null)
-      setPendingApply(null)
-      setCommitError('')
-      setDeletedNotice(true)
+  const requestToggleView = () => {
+    if (dirty) {
+      setPendingAction('toggleView')
       return
     }
+    closeExpression()
+    toggleView()
+  }
+
+  const requestOpenWinForms = () => {
+    if (!onOpenWinForms) return
     if (dirty) {
-      setPendingApply(null)
-      setDeletedNotice(false)
-      setCommitError('')
       setPendingAction('openWinForms')
       return
     }
@@ -418,350 +414,171 @@ export default function SsisEditorModal({
   }
 
   const confirmPendingAction = () => {
-    if (committingRef.current) return
     const action = pendingAction
     setPendingAction(null)
-    setPendingApply(null)
-    setErrorHoldSig(null)
-    setErrorHoldPending(false)
-    setCommitError('')
-    if (action === 'openWinForms' && targetDeleted) {
-      setDeletedNotice(true)
-      return
-    }
-    setDeletedNotice(false)
-    setDirty(false)
+    clearDirtyState()
     if (action === 'toggleView') {
-      if (!incomingDeleted && incomingSig !== loadedSig) {
-        setLoadedTarget(target)
-        setEditorVersion(v => v + 1)
-      }
-      setShowPropertyGrid(v => !v)
+      toggleView()
     } else if (action === 'openWinForms') {
       onClose()
       returnFocusTo(returnFocus)
       onOpenWinForms?.()
-    } else if (action === 'close') {
+    } else if (action === 'close' || action === 'gone' || action === 'notLoaded') {
       onClose()
       returnFocusTo(returnFocus)
     }
   }
 
-  const invokeTargetApply = (
-    updated: SsisExecutableDto | SsisPrecedenceConstraintDto | SsisDataFlowComponentDto
-  ): boolean => {
-    const latest = targetRef.current
-    let result: boolean | void
-    if (latest.kind === 'executable') {
-      result = latest.onApply(updated as SsisExecutableDto)
-    } else if (latest.kind === 'constraint') {
-      result = latest.onApply(updated as SsisPrecedenceConstraintDto)
-    } else {
-      result = latest.onApply(updated as SsisDataFlowComponentDto)
-    }
-    return result !== false
-  }
+  const route = target.kind === 'executable'
+    ? resolveExecutableEditorRoute(target.executable, { forceModal: true })
+    : target.kind === 'constraint'
+      ? resolveConstraintEditorRoute(target.constraint.objectName)
+      : resolveDataFlowEditorRoute(target.component)
 
-  const handleEditorApply = async (
-    updated: SsisExecutableDto | SsisPrecedenceConstraintDto | SsisDataFlowComponentDto,
-    beforeCommit?: () => Promise<void>
-  ) => {
-    if (committingRef.current) return
-    if (targetDeleted) {
-      setPendingAction(null)
-      setPendingApply(null)
-      setCommitError('')
-      setDeletedNotice(true)
-      return
-    }
-    if (staleSnapshot) {
-      setPendingAction(null)
-      setDeletedNotice(false)
-      setCommitError('')
-      setPendingApply({ kind: 'apply', updated, ...(beforeCommit ? { beforeCommit } : {}) })
-      return
-    }
-    if (beforeCommit) {
-      const runId = ++commitRunIdRef.current
-      const runKey = targetKeyRef.current
-      const runForceGeneric = forceGenericRef.current
-      committingRef.current = true
-      setCommitting(true)
-      setErrorHoldSig(null)
-      setErrorHoldPending(false)
-      setCommitError('')
-      try {
-        await beforeCommit()
-        if (!isActiveRun(runId, runKey, runForceGeneric)) return
-        if (targetDeletedRef.current) {
-          setApplyReportedDeletedTarget(targetRef.current)
-          setDeletedNotice(true)
-          return
-        }
-        if (editorTargetSignature(targetRef.current) !== loadedSigRef.current) {
-          setDirty(true)
-          setPendingAction(null)
-          setDeletedNotice(false)
-          setPendingApply({ kind: 'apply', updated })
-          return
-        }
-        if (!invokeTargetApply(updated)) {
-          setApplyReportedDeletedTarget(targetRef.current)
-          setDeletedNotice(true)
-          return
-        }
-        forceClose()
-      } finally {
-        if (isActiveRun(runId, runKey, runForceGeneric)) {
-          committingRef.current = false
-          setCommitting(false)
-          setCommitSeq(s => s + 1)
-        }
-      }
-      return
-    }
-    if (!invokeTargetApply(updated)) {
-      setApplyReportedDeletedTarget(targetRef.current)
-      setDeletedNotice(true)
-      return
-    }
-    forceClose()
-  }
-
-  const handleEditorApplyAndEditScript = async (
-    updated: SsisExecutableDto | SsisDataFlowComponentDto,
-    opts: SsisEditScriptRequest,
-    beforeCommit?: () => Promise<void>
-  ) => {
-    if (!onEditScriptRef.current || committingRef.current) return
-    if (targetDeleted) {
-      setPendingAction(null)
-      setPendingApply(null)
-      setCommitError('')
-      setDeletedNotice(true)
-      return
-    }
-    if (staleSnapshot) {
-      setPendingAction(null)
-      setDeletedNotice(false)
-      setCommitError('')
-      setPendingApply({ kind: 'applyAndEdit', updated, opts, ...(beforeCommit ? { beforeCommit } : {}) })
-      return
-    }
-    const runId = ++commitRunIdRef.current
-    const runKey = targetKeyRef.current
-    const runForceGeneric = forceGenericRef.current
-    committingRef.current = true
-    setCommitting(true)
-    setErrorHoldSig(null)
-    setErrorHoldPending(false)
-    setCommitError('')
-    try {
-      if (beforeCommit) {
-        await beforeCommit()
-        if (!isActiveRun(runId, runKey, runForceGeneric)) return
-      }
-      if (targetDeletedRef.current) {
-        setApplyReportedDeletedTarget(targetRef.current)
-        setDeletedNotice(true)
-        return
-      }
-      if (editorTargetSignature(targetRef.current) !== loadedSigRef.current) {
-        setDirty(true)
-        setPendingAction(null)
-        setDeletedNotice(false)
-        setPendingApply({ kind: 'applyAndEdit', updated, opts })
-        return
-      }
-      const beforeComp = targetRef.current.kind === 'component' ? targetRef.current.component : undefined
-      setSelfAppliedTarget({ applied: updated, ...(beforeComp ? { beforeComponent: beforeComp } : {}) })
-      if (!invokeTargetApply(updated)) {
-        setSelfAppliedTarget(null)
-        setApplyReportedDeletedTarget(targetRef.current)
-        setDeletedNotice(true)
-        return
-      }
-      setDirty(false)
-      const latestEditScript = onEditScriptRef.current
-      if (latestEditScript) await latestEditScript(opts)
-      if (isActiveRun(runId, runKey, runForceGeneric)) forceClose()
-    } catch (err) {
-      if (isActiveRun(runId, runKey, runForceGeneric)) {
-        setErrorHoldPending(true)
-      }
-      throw err
-    } finally {
-      if (isActiveRun(runId, runKey, runForceGeneric)) {
-        committingRef.current = false
-        setCommitting(false)
-        setCommitSeq(s => s + 1)
-      }
-    }
-  }
-
-  const handleReloadLatest = () => {
-    if (committingRef.current) return
-    setPendingAction(null)
-    setPendingApply(null)
-    setErrorHoldSig(null)
-    setErrorHoldPending(false)
-    setCommitError('')
-    if (targetDeleted) {
-      setDeletedNotice(true)
-      return
-    }
-    setDeletedNotice(false)
-    focusAfterReloadRef.current = true
-    setLoadedTarget(target)
-    setEditorVersion(v => v + 1)
-    setDirty(false)
-  }
-
-  const handleConfirmOverwrite = () => {
-    const pending = pendingApply
-    if (!pending || committingRef.current) return
-    if (targetDeleted) {
-      setPendingApply(null)
-      setDeletedNotice(true)
-      return
-    }
-    const runId = ++commitRunIdRef.current
-    const runKey = targetKeyRef.current
-    const runForceGeneric = forceGenericRef.current
-    const run = async () => {
-      committingRef.current = true
-      setCommitting(true)
-      setErrorHoldSig(null)
-      setErrorHoldPending(false)
-      setCommitError('')
-      try {
-        if (pending.beforeCommit) {
-          await pending.beforeCommit()
-          if (!isActiveRun(runId, runKey, runForceGeneric)) return
-        }
-        if (targetDeletedRef.current) {
-          setPendingApply(null)
-          setApplyReportedDeletedTarget(targetRef.current)
-          setDeletedNotice(true)
-          return
-        }
-        const latestEditScript = onEditScriptRef.current
-        if (pending.kind === 'apply' || !latestEditScript) {
-          if (!invokeTargetApply(pending.updated)) {
-            setPendingApply(null)
-            setApplyReportedDeletedTarget(targetRef.current)
-            setDeletedNotice(true)
-            return
-          }
-          setPendingApply(null)
-          forceClose()
-          return
-        }
-        const beforeComp = targetRef.current.kind === 'component' ? targetRef.current.component : undefined
-        setSelfAppliedTarget({ applied: pending.updated, ...(beforeComp ? { beforeComponent: beforeComp } : {}) })
-        if (!invokeTargetApply(pending.updated)) {
-          setSelfAppliedTarget(null)
-          setPendingApply(null)
-          setApplyReportedDeletedTarget(targetRef.current)
-          setDeletedNotice(true)
-          return
-        }
-        setDirty(false)
-        await latestEditScript(pending.opts)
-        if (isActiveRun(runId, runKey, runForceGeneric)) {
-          setPendingApply(null)
-          forceClose()
-        }
-      } catch (err) {
-        if (isActiveRun(runId, runKey, runForceGeneric)) {
-          setPendingApply(null)
-          setErrorHoldPending(true)
-          setCommitError(err instanceof Error ? err.message : 'Could not apply changes.')
-        }
-      } finally {
-        if (isActiveRun(runId, runKey, runForceGeneric)) {
-          committingRef.current = false
-          setCommitting(false)
-          setCommitSeq(s => s + 1)
-        }
-      }
-    }
-    void run()
-  }
-
-  const route = loadedTarget.kind === 'executable'
-    ? resolveExecutableEditorRoute(loadedTarget.executable, { forceModal: true })
-    : loadedTarget.kind === 'constraint'
-      ? resolveConstraintEditorRoute(loadedTarget.constraint.objectName)
-      : resolveDataFlowEditorRoute(loadedTarget.component)
-
-  const canToggleGeneric = (loadedTarget.kind === 'executable' || loadedTarget.kind === 'component') && route.isNativeEditor
-  const wideModal = loadedTarget.kind === 'component'
+  const canToggleGeneric = (target.kind === 'executable' || target.kind === 'component') && route.isNativeEditor
+  const wideModal = target.kind === 'component'
     ? (route.editor === 'derivedColumn' || route.editor === 'lookup' || route.editor === 'conditionalSplit' || route.editor === 'scriptComponent' || route.editor === 'oleDbSource' || route.editor === 'oleDbDestination')
     : (route.editor === 'executeSql' || route.editor === 'scriptTask')
   const fixedHeightModal = !showPropertyGrid && (route.editor === 'scriptTask' || route.editor === 'scriptComponent')
 
   const headingTitle = showPropertyGrid ? `${route.subtitle} — Properties` : route.title
-  const editorInstanceKey = `${targetKey}:v${editorVersion}`
-  const liveConstraintLabels = !incomingDeleted && target.kind === 'constraint'
-    ? { fromLabel: target.fromLabel, toLabel: target.toLabel }
-    : loadedTarget.kind === 'constraint'
-      ? { fromLabel: loadedTarget.fromLabel, toLabel: loadedTarget.toLabel }
-      : { fromLabel: undefined, toLabel: undefined }
-  const liveUpstreamColumns = !incomingDeleted && target.kind === 'component'
-    ? target.upstreamColumns
-    : loadedTarget.kind === 'component'
-      ? loadedTarget.upstreamColumns
-      : []
+  const rawDirtyDocName = showPropertyGrid || !route.subtitle || route.subtitle === headingTitle || headingTitle.startsWith(route.subtitle)
+    ? headingTitle
+    : `${route.subtitle} (${headingTitle})`
+  const dirtyDocName = rawDirtyDocName.slice(0, 240)
 
-  const noun = editorTargetNoun(loadedTarget)
-  const scopeNoun = editorTargetScopeNoun(loadedTarget)
-  const footerConfirm: DialogFooterConfirm | null = pendingAction
-    ? {
-        message: pendingAction === 'toggleView'
-          ? 'Switching views discards your unsaved changes.'
-          : pendingAction === 'openWinForms'
-            ? 'Opening the native SSIS editor discards your unsaved changes.'
-            : 'Closing discards your unsaved changes.',
-        discardLabel: pendingAction === 'toggleView'
-          ? 'Discard & Switch'
-          : pendingAction === 'openWinForms'
-            ? 'Discard & Open WinForms'
-            : 'Discard & Close',
-        onKeep: () => setPendingAction(null),
-        onDiscard: confirmPendingAction
-      }
-    : deletedNotice
-      ? {
-          message: `This ${noun} was deleted from the ${scopeNoun}. Its changes cannot be applied.`,
-          discardLabel: 'Close Editor',
-          keepLabel: 'Keep Open',
-          onKeep: () => setDeletedNotice(false),
-          onDiscard: forceClose
-        }
-      : commitError
-        ? {
-            message: commitError,
-            discardLabel: 'Close Editor',
-            keepLabel: 'Keep Open',
-            onKeep: () => {
-              setCommitError('')
-              setErrorHoldSig(null)
-              setErrorHoldPending(false)
-            },
-            onDiscard: forceClose
-          }
-        : pendingApply
-          ? {
-              message: `This ${noun} changed elsewhere while you were editing. Overwrite those changes or reload the latest values?`,
-              discardLabel: 'Overwrite',
-              alternate: { label: 'Reload', onChoose: handleReloadLatest },
-              keepLabel: 'Keep Editing',
-              disabled: committing,
-              onKeep: () => setPendingApply(null),
-              onDiscard: handleConfirmOverwrite
-            }
-          : null
+  // Some fields hand over their text only when they lose the focus, which counts as an edit: before the question, not during it.
+  const commitFocusedField = () => {
+    const active = dialogEl?.ownerDocument.activeElement as HTMLElement | null | undefined
+    if (!active || active === dialogEl || !dialogEl?.contains(active) || typeof active.blur !== 'function') return
+    flushSync(() => { active.blur() })
+    committedFieldRef.current = active
+  }
+  const prepareForQuestion = () => {
+    committedFieldRef.current = null
+    // A field that refuses its text goes back to the last good one when left: that is for the user to see.
+    if (!dialogEl?.querySelector('[aria-invalid="true"]')) commitFocusedField()
+  }
+  const prepareForQuestionRef = useRef(prepareForQuestion)
+  prepareForQuestionRef.current = prepareForQuestion
+
+  const applyFromCloseGuard = async (): Promise<boolean> => {
+    if (waitsForExpression()) return false
+    if (dialogEl?.querySelector('[aria-invalid="true"]')) {
+      setRaiseSeq(n => n + 1)
+      return false
+    }
+    commitFocusedField()
+    if (dialogEl?.querySelector('[aria-invalid="true"]')) {
+      setRaiseSeq(n => n + 1)
+      return false
+    }
+    const handler = applyHandlerRef.current
+    if (!handler) {
+      setRaiseSeq(n => n + 1)
+      return false
+    }
+    appliedRef.current = false
+    if (await handler() && appliedRef.current) return true
+    raiseEditorWindow()
+    return false
+  }
+  const applyFromCloseGuardRef = useRef(applyFromCloseGuard)
+  applyFromCloseGuardRef.current = applyFromCloseGuard
+
+  const raiseEditorWindow = () => {
+    if (!waitsForExpression()) setRaiseSeq(n => n + 1)
+  }
+  const raiseEditorWindowRef = useRef(raiseEditorWindow)
+  raiseEditorWindowRef.current = raiseEditorWindow
+
+  useEffect(() => {
+    if (!ssisStudio?.registerDirtyDocument) return
+    if (!dirty || dirtyRevision <= 0) {
+      clearDirtyRegistration()
+      return
+    }
+    const existing = dirtyDisposerRef.current
+    if (
+      existing
+      && existing.id === editorDocId
+      && existing.revision === dirtyRevision
+      && existing.name === dirtyDocName
+      && existing.projectId === projectId
+    ) {
+      return
+    }
+    const disp = ssisStudio.registerDirtyDocument({
+      id: editorDocId,
+      name: dirtyDocName,
+      ...(projectId ? { projectId } : {}),
+      packageId,
+      revision: dirtyRevision
+    }, () => applyFromCloseGuardRef.current(), {
+      onCancel: () => raiseEditorWindowRef.current(),
+      onStay: () => { if (committedFieldRef.current) returnToFieldRef.current() },
+      onPrepare: () => prepareForQuestionRef.current()
+    })
+    dirtyDisposerRef.current = {
+      id: editorDocId,
+      revision: dirtyRevision,
+      name: dirtyDocName,
+      projectId,
+      dispose: () => disp?.dispose?.()
+    }
+    existing?.dispose()
+  }, [ssisStudio, dirty, dirtyRevision, editorDocId, dirtyDocName, projectId, packageId, clearDirtyRegistration])
+
+  useEffect(() => () => {
+    clearDirtyRegistration()
+  }, [clearDirtyRegistration])
+
+  useEffect(() => {
+    if (!ssisStudio?.onDidDiscardDirtyDocument) return
+    const disp = ssisStudio.onDidDiscardDirtyDocument(docId => {
+      if (docId === editorDocId) forceCloseRef.current()
+    })
+    return () => disp?.dispose?.()
+  }, [ssisStudio, editorDocId])
+
+  /** Hands the changes over, unless an expression is still open or the item cannot be reached, which the editor then says. */
+  const handOver = (apply: () => ApplyResult): boolean => {
+    if (waitsForExpression()) return false
+    const result = apply()
+    if (result === false || result === 'notLoaded') {
+      setPendingAction(result || 'gone')
+      return false
+    }
+    return true
+  }
+  const applyEdited = (apply: () => ApplyResult) => {
+    appliedRef.current = handOver(apply)
+    if (appliedRef.current) forceClose()
+  }
+  /** Runs an action that may write and read the package, whose outcome the open form then shows. */
+  const keepingForm = async <T,>(action: () => Promise<T> | T): Promise<T> => {
+    awaitedRef.current++
+    try {
+      return await action()
+    } finally {
+      awaitedRef.current--
+      const item = givenRef.current.current?.()
+      if (item && shownRef.current?.formKey === formKey) settledRef.current = { formKey, item }
+    }
+  }
+  const applyAndEditScript = (updated: EditorItem, apply: () => ApplyResult, edit: () => Promise<void> | void) => keepingForm(async () => {
+    if (!handOver(apply)) return
+    // The editor stays open when the script cannot be opened. Its next changes are those made since now.
+    openedRef.current = updated
+    appliedItemRef.current = { from: itemOf(source), item: updated }
+    clearDirtyState()
+    await edit()
+    // The window may show another item by now, or hold what was typed since.
+    if (mountedRef.current && shownRef.current?.formKey === formKey && !shownRef.current.dirty) forceClose()
+  })
+  const linkSharedScript = onLinkSharedScript && ((path: string) => keepingForm(() => onLinkSharedScript(path)))
+  const extractProtectedScript = onExtractProtectedScript && (() => keepingForm(onExtractProtectedScript))
+  const opened = <T,>() => openedRef.current as T
 
   return <DialogWindow
     kind="ssisEditor"
@@ -769,7 +586,10 @@ export default function SsisEditorModal({
     backdropClassName="ssis-editor-backdrop"
     onBackdropMouseDown={requestClose}
     onClose={requestClose}
+    raise={raiseSeq + opening || undefined}
   >
+    <SsisEditorExpressionContext.Provider value={openExpression}>
+    <SsisEditorApplyContext.Provider value={registerApply}>
     <div
       ref={setDialogEl}
       className={`connection-modal ssis-editor-modal${wideModal ? ' is-wide' : ''}${fixedHeightModal ? ' is-fixed-height' : ''}`}
@@ -787,15 +607,7 @@ export default function SsisEditorModal({
           event.stopPropagation()
           if (pendingAction) {
             setPendingAction(null)
-          } else if (deletedNotice) {
-            setDeletedNotice(false)
-          } else if (commitError) {
-            setCommitError('')
-            setErrorHoldSig(null)
-            setErrorHoldPending(false)
-          } else if (pendingApply && !committing) {
-            setPendingApply(null)
-          } else if (!committing) {
+          } else {
             requestClose()
           }
         }
@@ -806,22 +618,18 @@ export default function SsisEditorModal({
         className="ssis-editor-header"
         title={headingTitle}
         icon={route.icon}
-        disabled={committing}
         badges={<>
           <span className="ssis-pill neutral">{route.subtitle}</span>
-          {loadedTarget.kind === 'component' && route.editor === 'scriptComponent' && !showPropertyGrid && (
-            <span className="ssis-pill info">{loadedTarget.component.role}</span>
+          {target.kind === 'component' && route.editor === 'scriptComponent' && !showPropertyGrid && (
+            <span className="ssis-pill info">{target.component.role}</span>
           )}
           {route.isNativeEditor && !showPropertyGrid && <span className="ssis-pill accent">Native Editor</span>}
           {dirty && <span className="ssis-pill warn">Unsaved</span>}
-          {targetDeleted && <span className="ssis-pill err" role="status">Deleted</span>}
-          {externalChange && <span className="ssis-pill warn" role="status">Changed Elsewhere</span>}
         </>}
         actions={canToggleGeneric ? <button
           type="button"
           className="ui-button"
           data-control-variant="secondary"
-          disabled={committing}
           title={showPropertyGrid ? 'Return to dedicated Calm Pro editor' : 'Switch to universal Property Grid'}
           onClick={requestToggleView}
         >
@@ -832,45 +640,45 @@ export default function SsisEditorModal({
         onClose={requestClose}
       />
 
-      {loadedTarget.kind === 'constraint' && <ConstraintEditor
-        key={editorInstanceKey}
-        constraint={loadedTarget.constraint}
-        fromLabel={liveConstraintLabels.fromLabel}
-        toLabel={liveConstraintLabels.toLabel}
+      {target.kind === 'constraint' && <ConstraintEditor
+        key={fieldsKey}
+        constraint={target.constraint}
+        fromLabel={target.fromLabel}
+        toLabel={target.toLabel}
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       />}
 
-      {loadedTarget.kind === 'executable' && (showPropertyGrid || route.editor === 'genericPropertyGrid' ? <GenericPropertyGrid
-        key={`${editorInstanceKey}:grid`}
+      {target.kind === 'executable' && (showPropertyGrid || route.editor === 'genericPropertyGrid' ? <GenericPropertyGrid
+        key={`${fieldsKey}:grid`}
         mode="executable"
-        executable={loadedTarget.executable}
+        executable={target.executable}
         connections={connections}
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
         onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
         winFormsDisabledReason={winFormsDisabledReason}
       /> : route.editor === 'executeSql' ? <ExecuteSqlEditor
-        key={editorInstanceKey}
-        executable={loadedTarget.executable}
+        key={fieldsKey}
+        executable={target.executable}
         projectId={projectId}
         packageId={packageId}
         connections={connections}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
         onOpenInSqlWorkbench={onOpenInSqlWorkbench}
         onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
         winFormsDisabledReason={winFormsDisabledReason}
       /> : route.editor === 'scriptTask' ? <ScriptTaskEditor
-        key={editorInstanceKey}
-        executable={loadedTarget.executable}
+        key={fieldsKey}
+        executable={target.executable}
         projectId={projectId}
         packageId={packageId}
         trusted={trusted}
@@ -878,70 +686,71 @@ export default function SsisEditorModal({
         sharedScripts={sharedScripts}
         initialTier={initialScriptTier}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
-        onApplyAndEditScript={onEditScript ? handleEditorApplyAndEditScript : undefined}
-        deferBeforeCommit
-        onLinkSharedScript={onLinkSharedScript}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
+        onApplyAndEditScript={onEditScript
+          ? (updated, opts) => applyAndEditScript(updated, () => target.onApply(updated, opened()), () => onEditScript(opts))
+          : undefined}
+        onLinkSharedScript={linkSharedScript}
         onPromoteScript={onPromoteScript}
-        onExtractProtectedScript={onExtractProtectedScript}
+        onExtractProtectedScript={extractProtectedScript}
         onCancel={requestClose}
         onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
         winFormsDisabledReason={winFormsDisabledReason}
       /> : route.editor === 'forLoop' ? <ForLoopEditor
-        key={editorInstanceKey}
-        executable={loadedTarget.executable}
+        key={fieldsKey}
+        executable={target.executable}
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : <ForEachLoopEditor
-        key={editorInstanceKey}
-        executable={loadedTarget.executable}
+        key={fieldsKey}
+        executable={target.executable}
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       />)}
 
-      {loadedTarget.kind === 'component' && (showPropertyGrid || route.editor === 'genericPropertyGrid' ? <GenericPropertyGrid
-        key={`${editorInstanceKey}:grid`}
+      {target.kind === 'component' && (showPropertyGrid || route.editor === 'genericPropertyGrid' ? <GenericPropertyGrid
+        key={`${fieldsKey}:grid`}
         mode="component"
-        component={loadedTarget.component}
+        component={target.component}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : route.editor === 'derivedColumn' ? <DerivedColumnEditor
-        key={editorInstanceKey}
-        component={loadedTarget.component}
-        upstreamColumns={liveUpstreamColumns}
+        key={fieldsKey}
+        component={target.component}
+        upstreamColumns={target.upstreamColumns}
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : route.editor === 'lookup' ? <LookupEditor
-        key={editorInstanceKey}
-        component={loadedTarget.component}
-        upstreamColumns={liveUpstreamColumns}
+        key={fieldsKey}
+        component={target.component}
+        upstreamColumns={target.upstreamColumns}
         connections={connections}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : route.editor === 'conditionalSplit' ? <ConditionalSplitEditor
-        key={editorInstanceKey}
-        component={loadedTarget.component}
-        upstreamColumns={liveUpstreamColumns}
+        key={fieldsKey}
+        component={target.component}
+        upstreamColumns={target.upstreamColumns}
         projectId={projectId}
         packageId={packageId}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : route.editor === 'scriptComponent' ? <ScriptComponentEditor
-        key={editorInstanceKey}
-        component={loadedTarget.component}
-        upstreamColumns={liveUpstreamColumns}
+        key={fieldsKey}
+        component={target.component}
+        upstreamColumns={target.upstreamColumns}
         connections={connections}
         projectId={projectId}
         packageId={packageId}
@@ -951,35 +760,55 @@ export default function SsisEditorModal({
         hasConnectedPaths={hasConnectedPaths}
         initialTier={initialScriptTier}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
-        onApplyAndEditScript={onEditScript ? handleEditorApplyAndEditScript : undefined}
-        deferBeforeCommit
-        onLinkSharedScript={onLinkSharedScript}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
+        onApplyAndEditScript={onEditScript
+          ? (updated, opts) => applyAndEditScript(updated, () => target.onApply(updated, opened()), () => onEditScript(opts))
+          : undefined}
+        onLinkSharedScript={linkSharedScript}
         onPromoteScript={onPromoteScript}
         onCancel={requestClose}
       /> : (route.editor === 'oleDbSource' || route.editor === 'oleDbDestination') ? <OleDbEditor
-        key={editorInstanceKey}
-        component={loadedTarget.component}
-        upstreamColumns={liveUpstreamColumns}
+        key={fieldsKey}
+        component={target.component}
+        upstreamColumns={target.upstreamColumns}
         connections={connections}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       /> : <FlatFileEditor
-        key={editorInstanceKey}
-        component={loadedTarget.component}
-        upstreamColumns={liveUpstreamColumns}
+        key={fieldsKey}
+        component={target.component}
+        upstreamColumns={target.upstreamColumns}
         connections={connections}
         onDirtyChange={markDirty}
-        onApply={handleEditorApply}
+        onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
       />)}
 
       {/* Shown in place of the open editor's own footer, which the style sheet hides meanwhile. */}
-      {footerConfirm && <DialogFooter
+      {pendingAction && <DialogFooter
         className="ssis-ed-confirm"
-        confirm={footerConfirm}
+        confirm={{
+          message: pendingAction === 'toggleView'
+            ? 'Switching views discards your unsaved changes.'
+            : pendingAction === 'openWinForms'
+              ? 'Opening the native SSIS editor discards your unsaved changes.'
+              : pendingAction === 'gone'
+                ? `This ${target.kind === 'executable' ? 'task' : target.kind} is no longer on the canvas. Undo its deletion there to apply your changes.`
+                : pendingAction === 'notLoaded'
+                  ? 'The Data Flow of this component is not loaded. Show it on the canvas to apply your changes.'
+                : 'Closing discards your unsaved changes.',
+          discardLabel: pendingAction === 'toggleView'
+            ? 'Discard & Switch'
+            : pendingAction === 'openWinForms'
+              ? 'Discard & Open WinForms'
+              : 'Discard & Close',
+          onKeep: () => setPendingAction(null),
+          onDiscard: confirmPendingAction
+        }}
       />}
     </div>
+    </SsisEditorApplyContext.Provider>
+    </SsisEditorExpressionContext.Provider>
   </DialogWindow>
 }

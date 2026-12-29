@@ -35,6 +35,14 @@ export class CustomDocumentTargets {
     // Legacy documents without durable identity stay on their original handle until explicitly reopened.
     return binding.targetId === undefined ? binding.connectionId === connectionId : binding.targetId === this.options.targetIdOf?.(connectionId)
   }
+  /** Whether two documents opened on the same durable target (or the same connection when no target id exists). */
+  sameTarget(leftId: string, rightId: string): boolean {
+    const left = this.bindings.get(leftId), right = this.bindings.get(rightId)
+    if (!left || !right) return false
+    return left.targetId !== undefined || right.targetId !== undefined
+      ? left.targetId !== undefined && left.targetId === right.targetId
+      : !!left.connectionId && left.connectionId === right.connectionId
+  }
   forget(id: string): void { this.bindings.delete(id) }
   clear(): void { this.bindings.clear() }
 }

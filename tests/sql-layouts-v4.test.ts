@@ -246,6 +246,10 @@ describe('SQL workspace layout v4', () => {
     expect(state.current).toEqual({ ...empty, windows: [popout('explorer')] })
     expect(roundTrip(state.current!).windows).toEqual([popout('explorer')])
     expect(parseSqlLayoutFile(sqlLayoutFile(state.current!))).toEqual(state.current)
+    // 240x160 screen DIPs is 200x133 CSS pixels with the view at 120 %.
+    const small = { ...popout('explorer'), bounds: { ...bounds, width: 200, height: 133 } }
+    expect(parseSqlLayout({ ...empty, windows: [small] }).windows).toEqual([small])
+    expect(() => parseSqlLayout({ ...empty, windows: [{ ...small, bounds: { ...bounds, width: 40 } }] })).toThrow()
     expect(() => parseSqlLayout({ ...empty, windows: [popout('editor')] })).toThrow()
     expect(() => parseSqlLayout({ ...empty, windows: [popout('results')] })).toThrow()
     expect(() => parseSqlLayout({ ...defaultSqlLayout(1200, 800), windows: [popout('explorer')] })).toThrow()

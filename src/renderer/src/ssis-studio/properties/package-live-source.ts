@@ -96,34 +96,6 @@ function listAllEventHandlerScopes(model: PackageDesignerModel): EventHandlerSco
   return out
 }
 
-function findExecutableByDtsId(
-  list: readonly SsisExecutableDto[],
-  dtsIdLower: string
-): SsisExecutableDto | undefined {
-  for (const exec of list) {
-    if (exec.dtsId && exec.dtsId.trim().toLowerCase() === dtsIdLower) return exec
-    if (exec.executables.length > 0) {
-      const nested = findExecutableByDtsId(exec.executables, dtsIdLower)
-      if (nested) return nested
-    }
-  }
-  return undefined
-}
-
-function findConstraintInListsByDtsId(
-  executables: readonly SsisExecutableDto[],
-  constraints: readonly SsisPrecedenceConstraintDto[],
-  dtsIdLower: string
-): SsisPrecedenceConstraintDto | undefined {
-  const direct = constraints.find(pc => pc.dtsId && pc.dtsId.trim().toLowerCase() === dtsIdLower)
-  if (direct) return direct
-  for (const exec of executables) {
-    const nested = findConstraintInListsByDtsId(exec.executables, exec.precedenceConstraints, dtsIdLower)
-    if (nested) return nested
-  }
-  return undefined
-}
-
 export function findExecutableAnywhere(
   model: PackageDesignerModel,
   executableId: string
@@ -132,21 +104,6 @@ export function findExecutableAnywhere(
   if (inRoot) return { executable: inRoot }
   for (const match of listAllEventHandlerScopes(model)) {
     const inEh = findExecutableById(match.eventHandler.executables, executableId)
-    if (inEh) return { executable: inEh, eventHandler: match }
-  }
-  return undefined
-}
-
-export function findExecutableAnywhereByDtsId(
-  model: PackageDesignerModel,
-  dtsId: string
-): { readonly executable: SsisExecutableDto; readonly eventHandler?: EventHandlerScopeMatch } | undefined {
-  const key = dtsId.trim().toLowerCase()
-  if (!key) return undefined
-  const inRoot = findExecutableByDtsId(model.executables, key)
-  if (inRoot) return { executable: inRoot }
-  for (const match of listAllEventHandlerScopes(model)) {
-    const inEh = findExecutableByDtsId(match.eventHandler.executables, key)
     if (inEh) return { executable: inEh, eventHandler: match }
   }
   return undefined
@@ -165,27 +122,11 @@ export function findConstraintAnywhere(
   return undefined
 }
 
-export function findConstraintAnywhereByDtsId(
-  model: PackageDesignerModel,
-  dtsId: string
-): { readonly constraint: SsisPrecedenceConstraintDto; readonly eventHandler?: EventHandlerScopeMatch } | undefined {
-  const key = dtsId.trim().toLowerCase()
-  if (!key) return undefined
-  const inRoot = findConstraintInListsByDtsId(model.executables, model.precedenceConstraints, key)
-  if (inRoot) return { constraint: inRoot }
-  for (const match of listAllEventHandlerScopes(model)) {
-    const inEh = findConstraintInListsByDtsId(match.eventHandler.executables, match.eventHandler.precedenceConstraints, key)
-    if (inEh) return { constraint: inEh, eventHandler: match }
-  }
-  return undefined
-}
-
-export function updateEventHandlerScopeInModel(
+function updateEventHandlerScopeInModel(
   model: PackageDesignerModel,
   match: EventHandlerScopeMatch,
   authDataFlows: SsisLayoutSidecarDto['dataFlows'],
-  transform: (scope: GraphScopeState) => GraphScopeState,
-  postLayoutTransform?: (layout: SsisLayoutSidecarDto) => SsisLayoutSidecarDto
+  transform: (scope: GraphScopeState) => GraphScopeState
 ): PackageDesignerModel | null {
   const eh = match.eventHandler
   const curLayout = model.layout.eventHandlers[match.scopeKey] ?? model.layout.eventHandlers[eh.id] ?? emptyScopeLayout
@@ -218,12 +159,11 @@ export function updateEventHandlerScopeInModel(
       }
       return exec
     })
-  const baseLayout: SsisLayoutSidecarDto = {
+  const nextLayout: SsisLayoutSidecarDto = {
     ...model.layout,
     dataFlows: authDataFlows,
     eventHandlers: { ...model.layout.eventHandlers, [match.scopeKey]: nextScope.layout }
   }
-  const nextLayout = postLayoutTransform ? postLayoutTransform(baseLayout) : baseLayout
   return {
     ...model,
     executables: match.isRoot ? model.executables : updateExecs(model.executables),
@@ -232,7 +172,7 @@ export function updateEventHandlerScopeInModel(
   }
 }
 
-export function updateRootScopeInModel(
+function updateRootScopeInModel(
   model: PackageDesignerModel,
   authDataFlows: SsisLayoutSidecarDto['dataFlows'],
   transform: (scope: GraphScopeState) => GraphScopeState,
@@ -377,6 +317,7 @@ export interface PackageLivePropertySourceDeps {
   readonly commitModel: (nextModel: PackageDesignerModel, rekeyedDataFlows?: boolean) => void
   readonly isDirty: () => boolean
   readonly save: () => Promise<boolean>
+  readonly selectOnSurface?: (target: SsisPropertyTarget) => void
   readonly editExecutable?: (executableId: string) => void
   readonly editConstraint?: (constraintId: string) => void
 }
@@ -422,6 +363,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
     ...(deps.projectId ? { projectId: deps.projectId } : {}),
     revision: () => deps.getRevision(),
     subscribe: listener => deps.subscribe(listener),
+    ...(deps.selectOnSurface ? { selectOnSurface: deps.selectOnSurface } : {}),
 
     describe(target: SsisPropertyTarget): readonly SsisPropertyDescriptor[] | null {
       const model = deps.getModel()
@@ -573,6 +515,18 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
         default:
           return false
       }
+    },
+
+    takeFileEdits(base: SsisPackagePropertiesDto, value: SsisPackagePropertiesDto): boolean {
+      const model = deps.getModel()
+      const meta = deps.getGraphMeta()
+      if (!model || !meta) return false
+      const prev = effectivePackageProps(model, meta)
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+      const keys = [...new Set([...Object.keys(base), ...Object.keys(value)])] as (keyof SsisPackagePropertiesDto)[]
+      const edits = keys.filter(key => !same(base[key], value[key]) && !same(prev[key], value[key])).map(key => [key, value[key]])
+      if (edits.length > 0) deps.commitModel({ ...model, packageProperties: { ...prev, ...Object.fromEntries(edits) }, layout: { ...model.layout, dataFlows: deps.getAuthoritativeDataFlows() } })
+      return true
     },
 
     valueProblem(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): string | null {

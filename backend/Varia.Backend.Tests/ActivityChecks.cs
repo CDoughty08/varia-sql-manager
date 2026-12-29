@@ -102,7 +102,7 @@ internal static class ActivityChecks
         var plain = ActivitySql.Statements("activity.queries", render with { TotalSpills = false }).Single(statement => statement.Id == "stats");
         var text = ActivitySql.Statements("activity.queries", render).Single(statement => statement.Id == "text");
         check(spills.Columns.Count == plain.Columns.Count + 2 && spills.Text.Contains("q.total_spills, q.last_spills", StringComparison.Ordinal) && !plain.Text.Contains("spills", StringComparison.Ordinal)
-            && text.Parameters.Count == 4 * ActivitySql.TextSlots && text.Text.Contains("(49, @h49, @p49, @s49, @e49)", StringComparison.Ordinal)
+            && text.Parameters.Count == 4 * ActivitySql.TextSlots + 2 && text.Text.Contains("(49, @h49, @p49, @s49, @e49)", StringComparison.Ordinal)
             && spills.Batch.StartsWith(ActivitySql.Prologue, StringComparison.Ordinal) && ActivitySql.Prologue.Contains("LOCK_TIMEOUT 1000", StringComparison.Ordinal),
             "the query statistics read spills only with the capability, fetch 50 texts per statement, and every batch starts with the live prologue");
         var threw = 0;
@@ -314,6 +314,10 @@ internal static class ActivityChecks
         }
         check(Shown(new("sessions")) == "app,idle,blocked,tab,rollback" && Shown(new("sessions", ShowSystem: true, ShowVaria: true)) == "app,idle,blocked,system,pool,tab,rollback",
             "Processes hides SQL Server's and Varia's pool sessions by default, and always shows this window's query tabs");
+        bool Invalid(ActivityFilterDto dto) { try { ActivityFilter.Compile(Catalog, dto); return false; } catch (RequestException error) { return error.Code == "INVALID_PARAMS"; } }
+        check(!ActivityFilter.Compile(Catalog, new("recentQueries")).ShowVaria && ActivityFilter.Compile(Catalog, new("recentQueries", ShowVaria: true)).ShowVaria
+            && Invalid(new("recentQueries", ShowSystem: true)) && Invalid(new("files", ShowVaria: true)) && Invalid(new("waitTypes", ShowVaria: false)),
+            "Recent Expensive Queries takes Varia's own too, off by default, and no other table does");
         check(Shown(new("sessions", "active")) == "app,blocked,rollback" && Shown(new("sessions", "blocked")) == "blocked" && Shown(new("sessions", "blocking")) == "app"
             && Shown(new("sessions", "idleOpenTransaction")) == "idle" && Shown(new("sessions", "rollingBack")) == "rollback" && Shown(new("sessions", "all")) == Shown(new("sessions")),
             "each view chip shows its sessions");

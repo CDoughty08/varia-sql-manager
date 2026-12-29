@@ -55,7 +55,8 @@ function StripLeadText({ lead }: { lead: StripLead }) {
 }
 
 /** A strip's button: its accessible name, icon, tooltip and the keys of the command it runs (`aria-keyshortcuts`). */
-export interface StripAction { readonly label: string; readonly icon?: IconId; readonly title?: string; readonly keys?: string; run(): void }
+/** `waiting`: it was pressed and is not done yet. The button stays, with its focus, and takes no more presses. */
+export interface StripAction { readonly label: string; readonly icon?: IconId; readonly title?: string; readonly keys?: string; readonly waiting?: boolean; run(): void }
 /** A strip's leading link (a comparison's input): a button while `run` is set, else its words alone (`closed` is said after it). */
 export interface StripLink { readonly label: string; readonly title?: string; readonly closed?: boolean; run?(): void }
 /** Links drawn first, joined by ` → `, then `detail`; the strip's `text` stays its tooltip. */
@@ -105,6 +106,8 @@ export interface GridShellProps {
   readonly expired?: StripAction & { readonly text?: string; readonly shown?: boolean; readonly seen?: () => void }
   /** Drawn above the grid in its frame (a comparison's toolbar), outside the grid's own focus and keys. */
   readonly head?: ReactNode
+  /** How tall `head` is, for the room the grid under it has. */
+  readonly headHeight?: number
   /** What the render error strip calls the grid's contents. */
   readonly contents?: 'result' | 'rows'
   /** How cells show white space, when not the results setting (a grid whose menu has no White space item). */
@@ -124,7 +127,7 @@ export interface GridShellProps {
  */
 export interface GridShellBusy { readonly shown: boolean; readonly held: boolean; readonly column?: number; readonly percent?: number; readonly label: string }
 
-export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, summary, children }: GridShellProps) {
+export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, headHeight = 0, contents = 'result', whitespace: ownWhitespace, onApi, summary, children }: GridShellProps) {
   const { platform, settings } = useWorkbench()
   const setting = useServiceSelector(settings, snapshot => ownWhitespace ?? snapshot.values['queryResults.grid.whitespace'])
   const filterWidth = useServiceSelector(settings, snapshot => funnels ? snapshot.values['queryResults.grid.filterPopupWidth'] : undefined)
@@ -147,8 +150,9 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
   const [summaryFits, setSummaryFits] = useState(true)
   const hasSummary = Boolean(summary)
   const hasStrip = (!gone && (status.renderError || (status.tileError && status.expired || expired?.shown) && !!expired || !!status.tileError)) || !!strip
-  const summaryMinFrame = g.headerHeight + g.rowHeight + g.selectionSummaryHeight + (hasStrip ? g.stripHeight : 0) + (head ? g.comparisonBarHeight : 0)
-  // Hide the selection summary footer when the frame is squeezed too short to fit header + 1 row + scrollbar + footer,
+  const summaryMinFrame = g.headerHeight + (head ? 2 : 1) * g.rowHeight + g.selectionSummaryHeight + (hasStrip ? g.stripHeight : 0) + (head ? headHeight : 0)
+  // Hide the selection summary footer when the frame is squeezed too short to fit header + 1 row (2 under a head, whose bars
+  // are there to read the rows by) + scrollbar + footer,
   // preventing GridView's viewport from starving below headerHeight (which leaves zero visible rows/headers).
   useLayoutEffect(() => {
     if (!hasSummary) {
@@ -326,9 +330,9 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
       : !gone && status.tileError ? <div className="rg-strip error" role="status">Some rows could not be loaded: {status.tileError} <button onClick={retry}>Retry</button></div>
         : strip ? <div className={(strip.error ? 'rg-strip error' : strip.plain ? 'rg-strip plain' : 'rg-strip') + (action ? ' has-action' : '')} role={strip.quiet ? undefined : 'status'} title={strip.text}>
           {action ? <><span className="rg-strip-text">{strip.text}</span>
-            <button ref={actionRef} type="button" className="rg-strip-action" title={action.title} aria-keyshortcuts={action.keys} onClick={action.run}
+            <button ref={actionRef} type="button" className="rg-strip-action" title={action.title} aria-keyshortcuts={action.keys} aria-disabled={action.waiting || undefined} onClick={action.waiting ? undefined : action.run}
               onFocus={() => { actionFocused.current = true }} onBlur={event => { if (event.relatedTarget || event.currentTarget.isConnected) actionFocused.current = false }}>
-              {action.icon && <Icon name={action.icon} />}{action.label}
+              {action.icon && <Icon name={action.icon} spin={action.waiting} />}{action.label}
             </button></> : strip.lead ? <StripLeadText lead={strip.lead} /> : strip.text}
         </div> : null}
     {summaryFits && summary}

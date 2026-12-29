@@ -9,10 +9,12 @@ import { ssisDefaultVerb, ssisDocumentSpecs, ssisVerbs, ssisVerbSpecs } from '..
 import type { SsisDescribeRequest, SsisDescribeResult, SsisEnvironmentModel, SsisFolderModel, SsisPackageModel, SsisProjectModel } from '../src/shared/ssis/schema'
 import { isCustomKind, isTextDocument, kindInfo } from '../src/renderer/src/documents'
 
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { noneLabel, parameterSource, parameterValue, referenceFolder, sensitiveMask, ssisCrumbs, ssisFacts, ssisHeaderState, ssisSectionViews, ssisTime, SsisList, truncatedNote, validationLabel, type SsisListProps } from '../src/renderer/src/ssis/properties-view'
 import { idleReferences, type SsisPropertiesState } from '../src/renderer/src/ssis/SsisPropertiesService'
 import { referencesTable } from '../src/renderer/src/ssis/SsisReferences'
-import { SsisNotice } from '../src/renderer/src/ssis/SsisProperties'
+import SsisProperties, { SsisNotice } from '../src/renderer/src/ssis/SsisProperties'
 import { ssisFocuser, type SsisFocusHost } from '../src/renderer/src/ssis/focus'
 import { initialFrameState, toggleSection } from '../src/renderer/src/kit/document-frame'
 import { deferred } from './fixtures/documents'
@@ -223,6 +225,20 @@ describe('SSIS properties documents', () => {
     expect(ssisHeaderState(state(id))).toMatchObject({ tone: 'critical', label: 'Not found' })
     expect(ssisHeaderState({ ...state(id), error: { code: 'CATALOG_MISSING', message: 'x', retryable: false } })).toMatchObject({ label: 'Catalog missing' })
   })
+  it('renders a warning Not loaded pill in SsisProperties when the initial read fails', async () => {
+    const fixture = ssis()
+    const timedOut = 'The SQL backend did not answer within 50 seconds'
+    fixture.api.describeSsis.mockResolvedValueOnce({ ok: false, code: 'TIMEOUT', error: timedOut })
+    await fixture.run('ssis.packageProperties', 'ssisPackage')
+    await settled()
+    const id = fixture.documents.getSnapshot().activeId
+    const markup = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench: { ...fixture, platform: 'win32' } as unknown as Workbench,
+      children: createElement(SsisProperties, { documentId: id })
+    }))
+    expect(markup).toMatch(new RegExp(`<span class="status-pill" data-tone="warning" title="${timedOut}">.*?<span class="status-pill-label">Not loaded</span></span>`))
+    expect(markup).not.toContain('>Failed<')
+  })
   it('gives each document its own lists\' views, so a tab closed and opened again for the same node starts afresh', async () => {
     const { documents, ssisProperties, run } = ssis()
     await run('ssis.projectProperties', 'ssisProject')
@@ -432,7 +448,7 @@ describe('SSIS properties view', () => {
     expect(ssisHeaderState(viewState(folder, { loading: true }))).toEqual({ kind: 'pill', tone: 'running', label: 'Refreshing' })
     // A refresh that failed over a model (SSISDB locked) still says how old the model on screen is, as stale.
     expect(ssisHeaderState(viewState(folder, { error: { code: 'BLOCKED', message: 'Locked.', retryable: true } }))).toEqual({ kind: 'stale', since: 1000 })
-    expect(ssisHeaderState(viewState(undefined, { error: { code: 'TIMEOUT', message: 'Slow.', retryable: true } }))).toMatchObject({ tone: 'critical', label: 'Failed' })
+    expect(ssisHeaderState(viewState(undefined, { error: { code: 'TIMEOUT', message: 'Slow.', retryable: true } }))).toEqual({ kind: 'pill', tone: 'warning', label: 'Not loaded', title: 'Slow.' })
     expect(ssisHeaderState(viewState(folder))).toEqual({ kind: 'updated', at: 1000 })
     expect(ssisFacts(project).map(fact => [fact.label, fact.value])).toEqual([['Folder', 'Finance'], ['Last deployed', '2026-10-21 14:05:06 +02:00'], ['Validation', 'Not validated']])
     expect(ssisFacts(environment).map(fact => fact.value)).toEqual(['Finance', '2'])
@@ -477,6 +493,18 @@ describe('SSIS properties view', () => {
     expect(ssisSectionViews(viewState({ ...many }, { lists }))[2].content).not.toBe(first[2].content)
     // Another document with the same model builds its own, over its own grid views.
     expect(ssisSectionViews(viewState(many))[2].content).not.toBe(first[2].content)
+  })
+  it('leaves the focus with a control pressed before its frame, when it was only asked to take the focus from nowhere', () => {
+    const frames: (() => void)[] = [], body = { id: 'body' } as unknown as Element, pressed = { id: 'field' } as unknown as Element
+    let active = body, yields = true
+    const control = { focus: vi.fn() }, root = { querySelector: (selector: string) => selector.startsWith('.document-actions button') ? control : null, querySelectorAll: () => [] } as unknown as HTMLElement
+    const focuser = ssisFocuser({ get: () => ({ loading: false }) as SsisPropertiesState, subscribe: () => () => {} },
+      { root: () => root, activeElement: () => active, body: () => body, focusHeld: () => false, yields: () => yields, input: () => 0, frame: callback => { frames.push(callback); return () => {} } })
+    const request = (then: Element) => { active = body; focuser.focus('d1'); active = then; frames.splice(0).forEach(frame => frame()); return control.focus.mock.calls.length }
+    expect(request(pressed)).toBe(0)
+    expect(request(body)).toBe(1)
+    yields = false
+    expect(request(pressed)).toBe(2)
   })
   it('focuses a document opened while its first read runs once that read ends, unless focus moved meanwhile', () => {
     let loading = true

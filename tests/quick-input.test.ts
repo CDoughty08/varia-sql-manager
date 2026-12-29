@@ -443,6 +443,21 @@ describe('quick input filtering', () => {
     expect(labels()).toEqual(['Execute', 'Cancel Executing Query'])
     expect(view().rows.map(row => row.group)).toEqual(['query', undefined])
   })
+  it('leaves out an item matched only by scattered letters when it asks for that, and lists what cannot run last in its group', () => {
+    const { service, labels } = controller()
+    const list: QuickPickItem[] = [
+      { id: '1', label: 'Copy Operations with Headers', group: 'commands', skipScattered: true }, { id: '2', label: 'Order Tabs', group: 'commands', disabled: true, skipScattered: true },
+      { id: '3', label: 'Recent Orders', group: 'commands', skipScattered: true }, { id: '4', label: 'Only Reader Seats', group: 'queries' }
+    ]
+    service.show(options({ items: list, sort: 'grouped' }))
+    service.filter('order')
+    expect(labels()).toEqual(['Recent Orders', 'Order Tabs', 'Only Reader Seats'])
+    service.filter('orders')
+    expect(labels()).toEqual(['Recent Orders', 'Only Reader Seats'])
+    // Another word can still make it a match, as when the whole filter is typed at once.
+    service.filter('orders head')
+    expect(labels()).toEqual(['Copy Operations with Headers'])
+  })
   it('puts recently used rows first while the filter is empty, and prefers them on ties', () => {
     const { service, labels, view } = controller()
     service.show(options({ noun: 'commands', items: items('Load Layout', 'Reset Layout', 'Save Layout', 'Zoom'), recentIds: ['Zoom', 'Save Layout', 'gone', 'Zoom'] }))
@@ -762,9 +777,9 @@ describe('Search', () => {
     expect(api.explorerSearch).not.toHaveBeenCalled()
     expect(explorer.getSnapshot().rows.nodes.some(node => node?.label === 'dbo.Orders')).toBe(false)
     quickInput.filter('orders')
-    // Commands match too (o-r-d-e-r-s from the start of Operations, and spread through Clear Saved Search Indexes and Restore Files and Filegroups), between the queries and the objects.
-    const local = [['Open queries', 'Orders report.sql'], ['Commands', 'Integration Services: Copy Operations with Headers'], [undefined, 'Object Explorer: Clear Saved Search Indexes'], [undefined, 'Object Explorer: Restore Files and Filegroups…']]
-    // The queries and commands are there at once, with the way to Search Objects; the progress bar runs until the servers answer.
+    // Not the commands that only have o-r-d-e-r-s spread through them, such as Clear Saved Search Indexes.
+    const local = [['Open queries', 'Orders report.sql']]
+    // The query is there at once, with the way to Search Objects; the progress bar runs until the servers answer.
     expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['Objects', seeAllObjects]])
     expect(view().busy).toBe(true)
     await landed(() => expect(view().rows.map(row => [row.group, row.item.label])).toEqual([...local, ['Objects', 'dbo.Orders'], [undefined, seeAllObjects]]))
@@ -772,8 +787,8 @@ describe('Search', () => {
     expect(api.explorerSearch.mock.calls.at(-1)![0]).toMatchObject({ text: 'orders', in: 'names', match: 'fuzzy', limit: quickSearchHits })
     expect(view().busy).toBe(false)
     // The row shows what the search matched, not what the widget's own matcher would.
-    expect(view().rows[4]).toMatchObject({ item: { icon: 'table', description: 'server-a.example › AppData' }, ranges: [[4, 10]] })
-    expect(view().rows[5].item.description).toBe('Showing 1 of 75 objects')
+    expect(view().rows[1]).toMatchObject({ item: { icon: 'table', description: 'server-a.example › AppData' }, ranges: [[4, 10]] })
+    expect(view().rows[2].item.description).toBe('Showing 1 of 75 objects')
     // A BigQuery object's row names it as Search Objects does, without its dataset, which follows its project in the description.
     const bigQuery: ObjectSearchHit = { object: { kind: 'bqTable', project: 'varia-alpha', dataset: 'sales', name: 'orders' }, folder: 'bqTables', label: 'sales.orders', range: [6, 6] }
     expect(objectRow(bigQuery, 'BigQuery')).toEqual({ label: 'orders', description: 'BigQuery › varia-alpha › sales', ranges: [[0, 6]] })
@@ -784,11 +799,8 @@ describe('Search', () => {
     expect(view().busy).toBe(true)
     await landed(() => expect(view().rows.filter(row => row.item.group === 'Objects').map(row => row.item.label)).toEqual([seeAllObjects]))
     quickInput.filter('orders')
-    await landed(() => expect(view().rows[4]?.item.label).toBe('dbo.Orders'))
-    // Past the commands, to the object.
-    quickInput.move('next')
-    quickInput.move('next')
-    quickInput.move('next')
+    await landed(() => expect(view().rows[1]?.item.label).toBe('dbo.Orders'))
+    // Past the query, to the object.
     quickInput.move('next')
     quickInput.accept()
     // Reveal in Object Explorer: its folders load and open, it is selected, and Object Explorer comes forward with focus, as F8 brings it.
@@ -800,12 +812,31 @@ describe('Search', () => {
     // The last row takes the text to a Search Objects tab.
     await key('workbench.search')
     quickInput.filter('orders')
-    await landed(() => expect(view().rows[4]?.item.label).toBe('dbo.Orders'))
+    await landed(() => expect(view().rows[1]?.item.label).toBe('dbo.Orders'))
     quickInput.move('previous')
     expect(view().rows[view().activeIndex].item.label).toBe(seeAllObjects)
     quickInput.accept()
     // With Fuzzy Match on, as the rows were found, so the tab's hits include them.
     expect(objectSearch.getSnapshot().documents[documents.getSnapshot().activeId]).toMatchObject({ text: 'orders', scope: 'all', fuzzy: true })
+  })
+  it('makes a table active by its name, not a command with the same letters spread through it, and lists commands that cannot run last', async () => {
+    const { key, quickInput, view, labels, api, connect } = palette()
+    api.push(readyBackend())
+    connect(connectionInfo('server-a'))
+    const orders: ObjectSearchHit = { object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' }, folder: 'tables', label: 'dbo.Orders', range: [4, 6] }
+    api.explorerSearch.mockImplementation(async () => ({ ok: true, value: { hits: [orders], total: 1, partial: false, elapsedMs: 0, index: { state: 'ready', databases: 1, indexed: 1, objects: 1, modules: 0, cut: 0, skipped: [], definitions: true } } }))
+    await key('workbench.search')
+    quickInput.filter('orders')
+    await landed(() => expect(view().rows[view().activeIndex].item.label).toBe('dbo.Orders'))
+    expect(labels()).toEqual(['dbo.Orders', seeAllObjects])
+    // Real matches stay, the ones that can run first.
+    quickInput.filter('order')
+    const commands = view().rows.filter(row => row.item.group === 'Commands').map(row => !!row.item.disabled)
+    expect(commands).toContain(true)
+    expect(commands).toEqual([...commands].sort((a, b) => Number(a) - Number(b)))
+    // F1 still finds a command by its letters.
+    quickInput.filter('>orders')
+    expect(labels()).toContain('Object Explorer: Clear Saved Search Indexes')
   })
   it('switches to commands by prefix and back, and Go to Query or F1 take over', async () => {
     const { key, quickInput, view, documents } = palette()

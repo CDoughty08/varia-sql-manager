@@ -3,7 +3,7 @@ import { chmod, mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { documentKinds, type DocumentKind } from '../shared/contracts'
-import { recoveryCapMessage, recoveryLimits, type RecoveryEntry, type RecoveryWrite } from '../shared/files/recovery'
+import { recoveryCapMessage, recoveryLimits, recoveryTargetSchema, type RecoveryEntry, type RecoveryWrite } from '../shared/files/recovery'
 import { mapBounded } from './async-pool'
 import { quarantine, readJsonFile, writeBytesAtomic } from './json-file'
 import type { SettingsStore } from './settings-store'
@@ -14,9 +14,9 @@ import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, type KeptCustomK
 
 const fits = (value: { kind: DocumentKind | KeptCustomKind; text: string }) => value.text.length <= (isKeptCustomKind(value.kind) ? keptCustomMaxChars(value.kind) : fileKinds[value.kind].maxChars)
 /** A kept custom document's copy (Agent document or Table Designer) is its state: never a file, a provider or a job key. */
-const customShaped = (value: { kind: string; fileId?: string; path?: string; fileSha256?: string; provider?: string; jobKey?: string; targetId?: string; multiMode?: string; multiTargets?: readonly unknown[]; crossView?: string }) => !isKeptCustomKind(value.kind)
-  ? value.targetId === undefined
-  : (value.fileId === undefined && value.path === undefined && value.fileSha256 === undefined && value.provider === undefined && value.jobKey === undefined && value.multiMode === undefined && value.multiTargets === undefined && value.crossView === undefined)
+const customShaped = (value: { kind: string; fileId?: string; path?: string; fileSha256?: string; provider?: string; jobKey?: string; targetId?: string; target?: unknown; multiMode?: string; multiTargets?: readonly unknown[]; crossView?: string }) => !isKeptCustomKind(value.kind)
+  ? (value.targetId === undefined && value.target === undefined)
+  : ((!value.target || value.targetId !== undefined) && value.fileId === undefined && value.path === undefined && value.fileSha256 === undefined && value.provider === undefined && value.jobKey === undefined && value.multiMode === undefined && value.multiTargets === undefined && value.crossView === undefined)
 const keptKind = z.enum([...documentKinds, ...keptCustomKinds])
 const eol = z.enum(['crlf', 'lf'])
 const name = z.string().min(1).max(recoveryLimits.nameChars)
@@ -48,7 +48,7 @@ const multiShaped = (value: { kind: string; jobKey?: string; targetId?: string; 
 const recordId = z.uuid().regex(/^[0-9a-f-]{36}$/, 'An AutoRecover id is a lower-case uuid.')
 /** varia:recovery-write: the query's text, at most its kind's limit, and what the dialog shows about it. */
 export const recoveryWriteSchema = z.object({
-  id: recordId, name, kind: keptKind, fileId: z.uuid().optional(), eol, server: server.optional(), database: database.optional(), provider: provider.optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional(), text: z.string().max(maxDocumentCharacters), ...multiFields
+  id: recordId, name, kind: keptKind, fileId: z.uuid().optional(), eol, server: server.optional(), database: database.optional(), provider: provider.optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional(), target: recoveryTargetSchema.optional(), text: z.string().max(maxDocumentCharacters), ...multiFields
 }).strict().refine(fits, 'The query is too large for AutoRecover.').refine(databaseFits, 'A database name has at most 128 characters.').refine(customShaped, 'A kept custom document keeps only its state.').refine(multiShaped, 'Multi-server query targets must match the tab mode.')
 export const recoveryDiscardSchema = z.object({ ids: z.array(recordId).min(1).max(recoveryLimits.discardIds) }).strict()
 export const recoveryTakeSchema = z.object({ id: recordId }).strict()
@@ -56,7 +56,8 @@ export const recoveryTakeSchema = z.object({ id: recordId }).strict()
 /** One record, `<id>.json`. `owner` is the main process (`instance`) and renderer generation that wrote or took it.
  *  Version 2 (0.10.0, `WorkbenchAutoRecover/`) adds the query's provider and its file's disk fingerprint (`fileSha256`, the
  *  version its text was based on, so Save can tell a change made while Varia was closed); version 3 adds multi-server /
- *  cross-engine target hints (`multiMode`, `multiTargets`, `crossView`). Older records read forward as version 3. */
+ *  cross-engine target hints (`multiMode`, `multiTargets`, `crossView`) and non-secret kept custom document target registration
+ *  (`target`). Older records read forward as version 3. */
 const recordFields = {
   id: recordId, owner: z.object({ instance: z.uuid(), generation: z.int().min(0) }).strict(),
   name, kind: z.enum(documentKinds), path: z.string().min(1).max(recoveryLimits.pathChars).optional(), eol, server: server.optional(), database: database.optional(),
@@ -64,7 +65,7 @@ const recordFields = {
 }
 const v1RecordSchema = z.object({ ...recordFields, version: z.literal(1), database: z.string().min(1).max(recoveryLimits.databaseChars).optional() }).strict().refine(fits)
 const v2RecordSchema = z.object({ ...recordFields, version: z.literal(2), kind: keptKind, provider: provider.optional(), fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional() }).strict().refine(fits).refine(databaseFits).refine(customShaped)
-const v3RecordSchema = z.object({ ...recordFields, version: z.literal(3), kind: keptKind, provider: provider.optional(), fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional(), ...multiFields }).strict().refine(fits).refine(databaseFits).refine(customShaped).refine(multiShaped)
+const v3RecordSchema = z.object({ ...recordFields, version: z.literal(3), kind: keptKind, provider: provider.optional(), fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional(), target: recoveryTargetSchema.optional(), ...multiFields }).strict().refine(fits).refine(databaseFits).refine(customShaped).refine(multiShaped)
 export const recoveryRecordSchema = z.union([
   v3RecordSchema,
   v2RecordSchema.transform(record => ({ ...record, version: 3 as const })),
@@ -175,6 +176,7 @@ export class RecoveryStore {
         ...request.path && request.path.length <= recoveryLimits.pathChars ? { path: request.path, fileSha256: request.fileSha256 } : {}, eol: request.eol,
         ...request.server ? { server: request.server } : {}, ...request.database ? { database: request.database } : {}, ...request.provider ? { provider: request.provider } : {}, ...request.jobKey ? { jobKey: request.jobKey } : {},
         ...request.targetId ? { targetId: request.targetId } : {},
+        ...request.target ? { target: request.target } : {},
         ...request.multiMode ? { multiMode: request.multiMode } : {},
         ...request.multiTargets ? {
           multiTargets: request.multiTargets.map(target => ({
