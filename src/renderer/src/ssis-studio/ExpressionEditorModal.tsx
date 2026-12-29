@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import type { SsisExpressionEditorRequest } from '../../../shared/ssis-studio/expression-hook'
+import type { SsisExpressionEditorRequest, SsisExpressionRequestScope } from '../../../shared/ssis-studio/expression-hook'
+import { expressionOverrides, formatVariableToken, type SsisExpressionOverrides } from '../../../shared/ssis-studio/expression-overrides'
 import type { SsisExpressionScope } from '../../../shared/ssis-studio/expression-scope'
 import {
   ssisExpressionFunctionCatalog,
@@ -37,83 +38,6 @@ interface LocalOverrideState {
   readonly value: string
   readonly isNull: boolean
   readonly dataType?: string
-}
-
-const MAX_EVAL_OVERRIDES = 128
-
-function formatVariableToken(scope: string, name: string): string {
-  return scope === 'Column' ? `[${name}]` : `@[${scope}::${name}]`
-}
-
-function isVariableReferencedInExpression(
-  exprLower: string,
-  scope: string,
-  name: string,
-  tokenLower: string
-): boolean {
-  if (!exprLower) return false
-  if (exprLower.includes(tokenLower)) return true
-  const nameLower = name.toLowerCase()
-  if (!nameLower) return false
-  if (scope === 'Column') {
-    if (exprLower.includes(`[${nameLower}]`)) return true
-    if (/^[a-z_][a-z0-9_]*$/i.test(name)) {
-      return new RegExp(`(?<![a-z0-9_])${nameLower}(?![a-z0-9_])`).test(exprLower)
-    }
-    return false
-  }
-  return exprLower.includes(`@[${nameLower}]`) || exprLower.includes(`@${nameLower}`)
-}
-
-function normalizeSsisOverrideType(rawType: string | undefined): string | undefined {
-  const trimmed = (rawType ?? '').trim()
-  if (!trimmed) return undefined
-  if (/^DT_/i.test(trimmed)) return trimmed.replace(/\(.*\)$/, '').toUpperCase()
-  const base = trimmed.replace(/\(.*\)$/, '').trim().toLowerCase()
-  switch (base) {
-    case 'wstr': return 'DT_WSTR'
-    case 'str': return 'DT_STR'
-    case 'i1': return 'DT_I1'
-    case 'i2': return 'DT_I2'
-    case 'i4': case 'int32': return 'DT_I4'
-    case 'i8': case 'int64': return 'DT_I8'
-    case 'ui1': case 'byte': return 'DT_UI1'
-    case 'ui2': return 'DT_UI2'
-    case 'ui4': return 'DT_UI4'
-    case 'ui8': return 'DT_UI8'
-    case 'bool': case 'boolean': return 'DT_BOOL'
-    case 'r4': case 'single': return 'DT_R4'
-    case 'r8': case 'double': return 'DT_R8'
-    case 'numeric': return 'DT_NUMERIC'
-    case 'decimal': return 'DT_DECIMAL'
-    case 'cy': return 'DT_CY'
-    case 'guid': return 'DT_GUID'
-    case 'bytes': return 'DT_BYTES'
-    case 'dbdate': return 'DT_DBDATE'
-    case 'dbtime': return 'DT_DBTIME'
-    case 'dbtime2': return 'DT_DBTIME2'
-    case 'dbtimestamp': case 'datetime': return 'DT_DBTIMESTAMP'
-    case 'dbtimestamp2': return 'DT_DBTIMESTAMP2'
-    case 'dbtimestampoffset': return 'DT_DBTIMESTAMPOFFSET'
-    case 'date': return 'DT_DATE'
-    case 'text': return 'DT_TEXT'
-    case 'ntext': return 'DT_NTEXT'
-    default: return trimmed
-  }
-}
-
-function defaultColumnSampleValue(ssisType: string | undefined): string {
-  const t = (ssisType ?? '').toUpperCase()
-  if (t === 'DT_BOOL') return 'False'
-  if (t === 'DT_I1' || t === 'DT_I2' || t === 'DT_I4' || t === 'DT_I8' || t === 'DT_UI1' || t === 'DT_UI2' || t === 'DT_UI4' || t === 'DT_UI8' || t === 'DT_R4' || t === 'DT_R8' || t === 'DT_NUMERIC' || t === 'DT_DECIMAL' || t === 'DT_CY') {
-    return '0'
-  }
-  if (t === 'DT_DBDATE' || t === 'DT_DATE' || t === 'DT_DBTIMESTAMP' || t === 'DT_DBTIMESTAMP2' || t === 'DT_DBTIMESTAMPOFFSET') {
-    return '2026-01-01'
-  }
-  if (t === 'DT_DBTIME' || t === 'DT_DBTIME2') return '00:00:00'
-  if (t === 'DT_GUID') return '{00000000-0000-0000-0000-000000000000}'
-  return ''
 }
 
 function parseSsisBoolPreview(raw: string): 'True' | 'False' {
@@ -163,7 +87,10 @@ export default function ExpressionEditorModal({
     )
     return () => { stale = true }
   }, [loadScope, loadsScope, request])
-  const variables = useMemo(() => [...request.variables ?? [], ...scope.variables], [request.variables, scope.variables])
+  const [followed, setFollowed] = useState<{ readonly request: SsisExpressionEditorRequest; readonly scope: SsisExpressionRequestScope } | null>(null)
+  useEffect(() => request.followScope?.(later => setFollowed({ request, scope: later })), [request])
+  const requestScope = followed?.request === request ? followed.scope : request
+  const variables = useMemo(() => [...requestScope.variables ?? [], ...scope.variables], [requestScope.variables, scope.variables])
 
   const highlightRef = useRef<HTMLDivElement | null>(null)
   const evalSeqRef = useRef(0)
@@ -187,80 +114,21 @@ export default function ExpressionEditorModal({
     setFooterTip('Apply or cancel this expression first: what it belongs to waits for it.')
   }, [raise])
 
-  // Build IPC overrides payload combining user overrides first, then request variables' previews
-  // (prioritizing tokens referenced in the current expression) up to the backend's 128-override cap.
-  const ipcOverrides = useMemo<Readonly<Record<string, SsisExpressionOverrideInput>>>(() => {
-    const map: Record<string, SsisExpressionOverrideInput> = {}
-    let count = 0
-    for (const [token, entry] of Object.entries(overrides)) {
-      if (count >= MAX_EVAL_OVERRIDES) break
-      map[token] = {
-        ...(entry.isNull ? {} : { value: entry.value }),
-        isNull: entry.isNull,
-        ...(entry.dataType ? { dataType: entry.dataType } : {})
-      }
-      count += 1
-    }
-    if (count >= MAX_EVAL_OVERRIDES) return map
+  // The test values typed here win over what the caller knows better than the saved package.
+  const { overrides: latestOverrides, problem: overridesProblem } = useMemo(() => {
+    const typed = Object.entries(overrides).map(([token, entry]): [string, SsisExpressionOverrideInput] => [token, {
+      ...(entry.isNull ? {} : { value: entry.value }),
+      isNull: entry.isNull,
+      ...(entry.dataType ? { dataType: entry.dataType } : {})
+    }])
+    return expressionOverrides({ expression, variables: requestScope.variables, savedPackage: Boolean(request.packageId), typed: Object.fromEntries(typed) })
+  }, [expression, overrides, request.packageId, requestScope.variables])
 
-    const candidates: Array<{
-      readonly token: string
-      readonly tokenLower: string
-      readonly scope: string
-      readonly name: string
-      readonly payload: SsisExpressionOverrideInput
-    }> = []
-    const seen = new Set<string>(Object.keys(map))
-    for (const v of request.variables ?? []) {
-      const isColumn = v.scope === 'Column'
-      if (!isColumn && request.packageId) continue
-      const token = formatVariableToken(v.scope, v.name)
-      if (seen.has(token)) continue
-      const normalizedType = normalizeSsisOverrideType(v.dataType)
-      const value = v.valuePreview !== undefined ? v.valuePreview : (isColumn ? defaultColumnSampleValue(normalizedType) : undefined)
-      if (value === undefined && !normalizedType) continue
-      seen.add(token)
-      candidates.push({
-        token,
-        tokenLower: token.toLowerCase(),
-        scope: v.scope,
-        name: v.name,
-        payload: {
-          ...(value !== undefined ? { value } : {}),
-          isNull: false,
-          ...(normalizedType ? { dataType: normalizedType } : {})
-        }
-      })
-    }
-
-    if (count + candidates.length <= MAX_EVAL_OVERRIDES) {
-      for (const cand of candidates) {
-        map[cand.token] = cand.payload
-      }
-      return map
-    }
-
-    const exprLower = expression.toLowerCase()
-    const deferred: typeof candidates = []
-    for (const cand of candidates) {
-      if (isVariableReferencedInExpression(exprLower, cand.scope, cand.name, cand.tokenLower)) {
-        if (count < MAX_EVAL_OVERRIDES) {
-          map[cand.token] = cand.payload
-          count += 1
-        }
-      } else {
-        deferred.push(cand)
-      }
-    }
-    for (const cand of deferred) {
-      if (count >= MAX_EVAL_OVERRIDES) break
-      map[cand.token] = cand.payload
-      count += 1
-    }
-    return map
-  }, [expression, overrides, request.packageId, request.variables])
-
-  const ipcOverridesKey = useMemo(() => JSON.stringify(ipcOverrides), [ipcOverrides])
+  const ipcOverridesKey = useMemo(() => JSON.stringify(latestOverrides), [latestOverrides])
+  const removedKey = JSON.stringify(requestScope.removedVariables ?? [])
+  // Another preview in the list is no reason to evaluate again.
+  const ipcOverrides = useMemo(() => JSON.parse(ipcOverridesKey) as SsisExpressionOverrides, [ipcOverridesKey])
+  const removedNames = useMemo(() => JSON.parse(removedKey) as readonly string[], [removedKey])
 
   // Where the expression stands is known once the package has been read.
   const awaitsScope = Boolean(request.scopeId) && scope.status === 'loading'
@@ -278,6 +146,10 @@ export default function ExpressionEditorModal({
     }
     setEvaluating(false)
     if (awaitsScope) return
+    if (overridesProblem) {
+      setEvalTransportError(overridesProblem)
+      return
+    }
     const spinnerTimer = window.setTimeout(() => {
       if (evalSeqRef.current === seq) setEvaluating(true)
     }, 250)
@@ -289,6 +161,7 @@ export default function ExpressionEditorModal({
         ...(scope.parentScopeIds ? { parentScopeIds: scope.parentScopeIds } : {}),
         expression,
         ...(Object.keys(ipcOverrides).length > 0 ? { overrides: ipcOverrides } : {}),
+        ...(removedNames.length ? { removedVariables: removedNames } : {}),
         ...(request.allowAssignment ? { allowAssignment: true } : {})
       }).then(res => {
         if (evalSeqRef.current !== seq) return
@@ -310,7 +183,7 @@ export default function ExpressionEditorModal({
       window.clearTimeout(debounceTimer)
       window.clearTimeout(spinnerTimer)
     }
-  }, [awaitsScope, evaluate, expression, ipcOverrides, ipcOverridesKey, request.allowAssignment, request.packageId, request.projectId, scope.parentScopeIds, scope.scopeId])
+  }, [awaitsScope, evaluate, expression, ipcOverrides, ipcOverridesKey, overridesProblem, request.allowAssignment, request.packageId, request.projectId, removedNames, scope.parentScopeIds, scope.scopeId])
 
   const highlightSegments = useMemo(() => tokenizeSsisExpressionForHighlight(expression), [expression])
 

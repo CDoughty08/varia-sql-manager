@@ -1,4 +1,5 @@
 // Pure Data Flow property source & selection helpers for SSIS Studio's unified Properties pane (F4).
+import { componentNameProblem } from './name-problem'
 import {
   dataFlowToolboxItemForKind,
   type SsisDataFlowComponentDto,
@@ -305,6 +306,9 @@ export function createDataFlowLivePropertySource(
       if (applied) notify()
       return applied
     },
+    valueProblem: (target, descriptorId, nextValue) => ownsTarget(target) && target.kind === 'dfComponent' && descriptorId === 'dfComp:name'
+      ? componentNameProblem(host.getModel()?.components ?? [], { id: target.componentId }, nextValue ?? '')
+      : null,
     applyExpression: () => false,
     supportsCustomAttributes: () => false,
     objects: (): readonly SsisPropertyObjectOption[] => {

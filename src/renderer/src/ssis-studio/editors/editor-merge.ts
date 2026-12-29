@@ -11,6 +11,7 @@ import {
   serializeForEachLoopConfig,
   serializeScriptTaskConfig,
   serializeXmlElement,
+  type ScriptTaskConfig,
   type XmlChildContent,
   type XmlElementNode
 } from '../../../../shared/ssis-studio/editor-codecs'
@@ -78,9 +79,15 @@ function keyed(list: unknown): Map<string, unknown> | undefined {
   return items
 }
 
+/** Whether the form opened with the base's items. It may add properties the item lacks, and those are the same ones everywhere by their name. */
+function sameItems(base: ReadonlyMap<string, unknown>, opened: ReadonlyMap<string, unknown>): boolean {
+  return [...base.keys()].every(key => opened.has(key))
+    && [...opened].every(([key, item]) => base.has(key) || (isRecord(item) && !item.id && !item.refId && !item.lineageId))
+}
+
 function mergeLists(base: unknown, opened: unknown, updated: readonly unknown[], live: readonly unknown[]): readonly unknown[] {
   const b = keyed(base), o = keyed(opened), u = keyed(updated), l = keyed(live)
-  if (!b || !o || !u || !l || !same([...b.keys()].sort(), [...o.keys()].sort())) return updated
+  if (!b || !o || !u || !l || !sameItems(b, o)) return updated
   const reordered = !same([...o.keys()], [...u.keys()])
   const result: unknown[] = []
   for (const key of new Set(reordered ? [...u.keys(), ...l.keys()] : [...l.keys(), ...u.keys()])) {
@@ -163,4 +170,31 @@ export function mergeComponentEdit(live: SsisDataFlowComponentDto, change: SsisE
   // A rename on the canvas gave the inputs, outputs and columns other ids, by which they are matched here.
   const now = (component: SsisDataFlowComponentDto) => withComponentRefId(component, live.refId)
   return merge(now(change.base), now(change.opened), now(change.updated), live) as SsisDataFlowComponentDto
+}
+
+const taskScriptProject = (task: SsisExecutableDto): string => parseScriptTaskConfigResult(task.objectDataXml).config.projectName
+const componentProperty = (component: SsisDataFlowComponentDto, name: string) => component.properties?.find(property => property.name.toLowerCase() === name.toLowerCase())
+const componentScriptProject = (component: SsisDataFlowComponentDto): string => componentProperty(component, 'VSTAProjectName')?.value?.trim() ?? ''
+
+/** Linking a shared script writes one thing into the item: a script project, if it had none, around the variables the item already has. */
+export function takeLinkedTaskProject(live: SsisExecutableDto, linked: SsisExecutableDto): SsisExecutableDto {
+  if (taskScriptProject(live) || !taskScriptProject(linked)) return live
+  const [mine, project] = [live, linked].map(task => parseScriptTaskConfigResult(task.objectDataXml).config) as [ScriptTaskConfig, ScriptTaskConfig]
+  const extra = mine.extraObjectDataChildren ?? project.extraObjectDataChildren
+  return {
+    ...live,
+    objectDataXml: serializeScriptTaskConfig({
+      ...project, readOnlyVariables: mine.readOnlyVariables, readWriteVariables: mine.readWriteVariables, ...(extra ? { extraObjectDataChildren: extra } : {})
+    })
+  }
+}
+
+const linkedProperties = ['SourceCode', 'BinaryCode', 'VSTAProjectName', 'ScriptLanguage', 'BreakpointCollection', 'UserComponentTypeName', 'ReadOnlyVariables', 'ReadWriteVariables'].map(name => name.toLowerCase())
+
+export function takeLinkedComponentProject(live: SsisDataFlowComponentDto, linked: SsisDataFlowComponentDto): SsisDataFlowComponentDto {
+  if (componentScriptProject(live) || !componentScriptProject(linked)) return live
+  const written = (linked.properties ?? []).filter(property => linkedProperties.includes(property.name.toLowerCase())).map(property =>
+    property.name.toLowerCase().endsWith('variables') ? componentProperty(live, property.name) ?? { ...property, value: '' } : property)
+  const names = new Set(written.map(property => property.name.toLowerCase()))
+  return { ...live, properties: [...(live.properties ?? []).filter(property => !names.has(property.name.toLowerCase())), ...written] }
 }

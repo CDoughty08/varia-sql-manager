@@ -37,6 +37,10 @@ export interface SsisDirtyCloseGuard {
   cancelClose?(id: string | undefined, answered?: readonly string[]): void
   /** Called before asking about a dirty SSIS document: its editor commits a field still being typed in, so that is not taken for a later edit. */
   prepareClose?(id: string): void
+  /** Called once Don't Save is answered for a dirty SSIS document, while later questions can still stop the close. What its editor was applying stops there; ends when that has. */
+  leaveDocument?(id: string): Promise<void>
+  /** Waits for the shared scripts that are still being linked or wait for that, as a close would cut their requests off. Tells whether there were any: they can leave new changes to ask about. */
+  whenLinked?(): Promise<boolean>
 }
 export interface FileServiceOptions {
   /** Tools › Options › Environment › Documents › Reload modified files unless there are unsaved changes. */
@@ -517,7 +521,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       // Re-reads dirtyDocuments() each step so applying an open task/component editor (which can dirty or bump
       // its package/data-flow entry) prompts for that updated package before quitting.
       const skippedSsis = new Set<string>()
-      if (ssisDirty) {
+      if (ssisDirty) do {
         for (;;) {
           const next = ssisDirty.dirtyDocuments().find(entry => !approvedSsis.has(entry.id) && !skippedSsis.has(entry.id))
           if (!next) break
@@ -535,13 +539,16 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
               throw new Error(`${doc.name} changed while saving. Review the latest changes before closing it.`)
             continue
           }
+          await ssisDirty.leaveDocument?.(doc.id)
+          if (this.disposed) return
           const currentRevision = ssisDirty.documentRevision(doc.id)
           if (currentRevision !== undefined && currentRevision !== doc.revision)
             throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing it.`)
           if (currentRevision !== undefined) approvedSsis.set(doc.id, currentRevision)
           else skippedSsis.add(doc.id)
         }
-      }
+      } while (await ssisDirty.whenLinked?.() && !this.disposed)
+      if (this.disposed) return
       // A kept single-server BigQuery tab's job keeps running and re-attaches at the next start (docs/bigquery.md, Quitting Varia leaves
       // jobs running): it is not asked about, and its session is not ended. Multi-target tabs are excluded so Quit always prompts to cancel them.
       const keptQueries = [...kept ?? []].flatMap(id => { const document = this.documents.get(id); return document && !document.kind && !document.multiMode && document.provider === 'bigquery' ? [document] : [] })
@@ -551,7 +558,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       if (this.disposed) return
       const plan = await this.queries.confirmSessions('exit', [...approved.keys()].filter(id => !keptHolding.has(id)))
       if (!plan || this.disposed) return
-      const unchanged = () => {
+      /** Throws when something changed that the user was not asked about. False once this service is gone. */
+      const unchanged = async (): Promise<boolean> => {
+        // An editor in a window of its own can link a script while the close waits for something else.
+        await ssisDirty?.whenLinked?.()
+        if (this.disposed) return false
         refuse()
         const current = this.documents.getSnapshot().documents
         for (const document of current) this.requireClosable(document.id)
@@ -562,11 +573,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
           if (currentSsis.length !== approvedSsis.size || currentSsis.some(doc => approvedSsis.get(doc.id) !== doc.revision))
             throw new Error('An SSIS Studio document changed while closing the window. Review the latest changes before closing it.')
         }
+        return true
       }
-      unchanged()
+      if (!await unchanged()) return
       await beforeClose()
-      if (this.disposed) return
-      unchanged()
+      if (!await unchanged()) return
       // Each transaction ends in its own session as the user chose; a commit that fails is reported and the window stays.
       // A BigQuery commit refused at quit keeps the window (abortOnRefusedCommit false), since a closing app could show no
       // note; a commit or session end whose note matters stops the quit so it can be read, and quitting again proceeds.
@@ -593,7 +604,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         throw new Error(`Varia SQL Manager stayed open so you can read this; close it again to quit. ${stopping.map(([id, note]) => sessionCloseNoteText(this.documents.get(id)?.name ?? 'A query', note)).join(' ')}`)
       }
       // The editors stay editable while commits wait on SQL Server: an edit made meanwhile was never confirmed.
-      unchanged()
+      if (!await unchanged()) return
       if (kept && keepSession) {
         // Written last, with each tab's text as it is now; a tab whose prompt was skipped must still be kept.
         const now = this.options.hotExit?.(true, cache)
@@ -601,9 +612,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         if (!now || [...kept].some(id => this.documents.get(id) && !now.kept.has(id))) throw new Error('A query changed while closing the window. Review the latest changes before closing it.')
         const result = await keepSession(now.session)
         if (!result.ok) throw new Error(`The open queries could not be kept for the next start: ${result.error} Try saving or closing some queries before closing the window again.`)
-        if (this.disposed) return
         // What was kept is the text as it was when written; an edit made while writing it would be lost.
-        unchanged()
+        if (!await unchanged()) return
         if (!now.checkpointCurrent())
           throw new Error('A connection target changed while closing the window. Review the latest changes before closing it.')
       }

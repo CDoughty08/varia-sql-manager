@@ -45,10 +45,13 @@ import {
   addPrecedenceConstraint,
   autoLayoutCanvasOnly,
   buildControlFlowScene,
+  constraintOutcomeText,
   createEventHandler,
   deleteGraphSelection,
   findAncestorContainerIds,
   findExecutableById,
+  findSavedConstraint,
+  findSavedExecutable,
   listEventHandlerTargets,
   mergeBlueprintIntoControlFlowScope,
   moveNodesLayoutOnly,
@@ -117,6 +120,7 @@ import SsisEditorModal, {
   type SsisEditorModalTarget,
   type SsisScriptVariableOption
 } from '../editors/SsisEditorModal'
+import { packageVariableOptions } from '../editors/variable-options'
 import { resolveExecutableEditorRoute } from '../editors/editor-router'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal from '../BlueprintInstantiateModal'
@@ -124,14 +128,16 @@ import PromoteSharedScriptModal from '../PromoteSharedScriptModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
 import {
   createPackageLivePropertySource,
+  executableNameProblem,
   findConstraintAnywhere,
   findExecutableAnywhere,
+  packageHasPropertyTarget,
   shouldPublishPackagePropertySelection,
   type PackageCanvasSelectionSnapshot
 } from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
 import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
-import { mergeConstraintEdit, mergeExecutableEdit } from '../editors/editor-merge'
+import { mergeConstraintEdit, mergeExecutableEdit, takeLinkedTaskProject } from '../editors/editor-merge'
 import { nextOpening, useEditorHandover } from './editor-handover'
 
 export type { PackageSubTab }
@@ -140,10 +146,10 @@ export type { PackageSubTab }
 const controlFlowEditorKinds: readonly SsisEditorKind[] = ['exec', 'pc']
 /** What waits for the open editor's changes to be applied or dropped. */
 type PackageEditorRequest =
-  | { readonly kind: 'executable'; readonly id: string; readonly options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean } }
-  | { readonly kind: 'constraint'; readonly id: string }
-  | { readonly kind: 'promote'; readonly exec: SsisExecutableDto }
-  | { readonly kind: 'editScript' | 'detach'; readonly id: string }
+  | { readonly kind: 'executable'; readonly task: () => SsisExecutableDto | undefined; readonly options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean } }
+  | { readonly kind: 'constraint'; readonly constraint: () => SsisPrecedenceConstraintDto | undefined }
+  | { readonly kind: 'promote'; readonly exec: SsisExecutableDto; readonly task: () => SsisExecutableDto | undefined }
+  | { readonly kind: 'editScript' | 'detach'; readonly task: () => SsisExecutableDto | undefined }
 
 export interface SsisPackageNavigationRequest {
   readonly seq: number
@@ -381,10 +387,17 @@ export default function PackageDesignerTab({
       .map(c => ({ id: c.id, label: c.displayName || `${c.server}${c.database ? ` (${c.database})` : ''}` })),
     [allConnections]
   )
+  const { packageLinks } = ssisStudio
+  const linking = useServiceSelector(packageLinks, links => links.has(packageId))
+  /** Whether the package cannot be changed now, because a shared script is being linked in it. The user is then told. */
+  const refuseEdit = useCallback(() => packageLinks.refuse(packageId), [packageLinks, packageId])
+  /** Runs what reads or writes the package file and then changes the canvas, with no link in between. */
+  const withoutLink = useCallback(<T,>(work: () => Promise<T>): Promise<T> => packageLinks.after(packageId, work), [packageLinks, packageId])
   const [loading, setLoading] = useState(() => !(durableSession?.loaded && durableSession.history))
   const [loadError, setLoadError] = useState('')
   const [loadErrorCode, setLoadErrorCode] = useState('')
   const [loadRetrySeq, setLoadRetrySeq] = useState(0)
+  const [fileReads, setFileReads] = useState(0)
   const setSaveError = useCallback((message: string) => {
     if (message) notifications?.notify({ key: `ssis:save:${packageId}`, severity: 'error', message })
     else notifications?.dismissByKey(`ssis:save:${packageId}`, { silent: true })
@@ -429,7 +442,7 @@ export default function PackageDesignerTab({
   const [perfImportOpen, setPerfImportOpen] = useState(false)
   const [portabilityOpen, setPortabilityOpen] = useState(false)
   const [dfFocusTarget, setDfFocusTarget] = useState<{ readonly componentId: string; readonly seq: number; readonly openEditor?: boolean } | null>(null)
-  const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[]>([])
+  const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[] | undefined>(undefined)
   const [promoteScriptExec, setPromoteScriptExec] = useState<SsisExecutableDto | null>(null)
   const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
   const [execActionBusy, setExecActionBusy] = useState(false)
@@ -687,13 +700,40 @@ export default function PackageDesignerTab({
     }
   }, [durableStore, packageId, ssisStudio])
 
+  const pruneSelectionAgainst = useCallback((nextModel: PackageDesignerModel) => {
+    const valid = collectModelEntityIds(nextModel)
+    setSelectedNodes(prev => {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (valid.nodes.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+    setSelectedConstraints(prev => {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (valid.constraints.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [])
+
+  /** Shows the package in Properties, even while it is pinned, once its item is not in the version just read. */
+  const leaveGoneTarget = useCallback((read: PackageDesignerModel, name: string) => {
+    ssisDocuments?.properties.replaceTargetIf(
+      target => target.kind !== 'connection' && target.kind !== 'project' && target.packageId === packageId && !packageHasPropertyTarget(read, name, target),
+      { kind: 'package', packageId, ...(projectId ? { projectId } : {}), packageName: name }
+    )
+  }, [packageId, projectId, ssisDocuments])
+
   /** The package version a tab without the session store was read from; the store keeps its own. */
   const fileSha256Ref = useRef<string | undefined>(undefined)
-  // Load package graph from backend via SsisStudioService
-  const reloadPackageGraph = useCallback(async () => {
-    scopeMutationGenRef.current += 1
-    const loaded = await ssisStudio.loadPackageGraph(packageId)
-    if (!mountedRef.current) return
+  /** Takes a version of the package file in the place of the canvas and its Undo. */
+  const showPackageGraph = useCallback((loaded: SsisPackageGraphDto, { changedOnDisk = false }: { readonly changedOnDisk?: boolean } = {}): void => {
     const nextModel: PackageDesignerModel = {
       executables: loaded.executables,
       precedenceConstraints: loaded.precedenceConstraints,
@@ -728,14 +768,24 @@ export default function PackageDesignerTab({
         : (dfTasks[0]?.id ?? null)
       durableStore.syncControlFlowDirty(packageId)
     }
+    if (changedOnDisk) setFileReads(count => count + 1)
+    pruneSelectionAgainst(nextModel)
     setGraphMeta(nextMeta)
     setModel(nextModel)
+    leaveGoneTarget(nextModel, loaded.packageName)
     setActiveDataFlowId(prev => (prev && dfTasks.some(t => t.id === prev) ? prev : (dfTasks[0]?.id ?? null)))
     setRevisionTick(t => t + 1)
-  }, [durableStore, packageId, packageName, projectId, ssisStudio])
+  }, [durableStore, packageId, packageName, projectId, pruneSelectionAgainst, leaveGoneTarget])
+
+  const reloadPackageGraph = useCallback((options?: { readonly changedOnDisk?: boolean }): Promise<void> => withoutLink(async () => {
+    scopeMutationGenRef.current += 1
+    const loaded = await ssisStudio.loadPackageGraph(packageId)
+    if (mountedRef.current) showPackageGraph(loaded, options)
+  }), [packageId, showPackageGraph, ssisStudio, withoutLink])
 
   // Reload open package canvas cleanly from disk after an external disk mutation (e.g., opt-in Blueprint Re-apply).
-  const lastReloadSeqRef = useRef(durableSession?.lastReloadSeq ?? packageReloadSeq)
+  // Without a model in the session the tab reads the file anyway, so an earlier reload is not one for it.
+  const lastReloadSeqRef = useRef(durableSession?.loaded ? durableSession.lastReloadSeq : packageReloadSeq)
   useEffect(() => {
     if (packageReloadSeq === lastReloadSeqRef.current) return
     lastReloadSeqRef.current = packageReloadSeq
@@ -749,13 +799,15 @@ export default function PackageDesignerTab({
       layoutTimerRef.current = null
     }
     pendingLayoutRef.current = null
-    void reloadPackageGraph().then(() => {
+    void reloadPackageGraph({ changedOnDisk: true }).then(() => {
       if (mountedRef.current) {
         void ssisStudio.lintPackage(packageId)
         schedulePortabilityAnalyze(undefined, 150)
       }
     }).catch(error => {
       if (mountedRef.current) {
+        // Retry has to read the file, not bring back the version the session still holds.
+        if (durableSession) durableSession.loaded = false
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS package.')
         setLoadErrorCode(error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '')
       }
@@ -797,7 +849,8 @@ export default function PackageDesignerTab({
     setLoading(true)
     setLoadError('')
     setLoadErrorCode('')
-    void ssisStudio.loadPackageGraph(packageId).then(loaded => {
+    void withoutLink(async () => {
+      const loaded = await ssisStudio.loadPackageGraph(packageId)
       if (cancelled) return
       const initial: PackageDesignerModel = {
         executables: loaded.executables,
@@ -835,9 +888,11 @@ export default function PackageDesignerTab({
       }
       setGraphMeta(nextMeta)
       setModel(initial)
-      setSelectedNodes(new Set())
-      setSelectedConstraints(new Set())
-      setActiveDataFlowId(defaultDfId)
+      setFileReads(count => count + 1)
+      // Retry of a failed reload comes here too, and keeps what the reload would have kept.
+      pruneSelectionAgainst(initial)
+      leaveGoneTarget(initial, loaded.packageName)
+      setActiveDataFlowId(prev => (prev && dfTasks.some(t => t.id === prev) ? prev : defaultDfId))
       setRevisionTick(t => t + 1)
       setLoading(false)
       // Run 100% offline zero-COM static linter & portability analyzer on open (safe in Restricted Mode; NEVER auto-runs live COM Validate).
@@ -850,7 +905,7 @@ export default function PackageDesignerTab({
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [durableStore, initialSubTab, packageId, packageName, projectId, loadRetrySeq, ssisStudio, schedulePortabilityAnalyze])
+  }, [durableStore, initialSubTab, packageId, packageName, projectId, loadRetrySeq, pruneSelectionAgainst, leaveGoneTarget, ssisStudio, withoutLink, schedulePortabilityAnalyze])
 
   // Debounced Clean-Git layout-only save (writes strictly to .varia/<Package>.dtsx.varia.json, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextLayout: SsisLayoutSidecarDto, options?: { readonly replaceDataFlows?: boolean }) => {
@@ -945,7 +1000,7 @@ export default function PackageDesignerTab({
             packageProperties: { ...effectivePackageProps, protectionLevel: nextProtection }
           } : prev))
         }
-        liveHist.markLogicalSaved(savedLogicalRev)
+        liveHist.markLogicalSaved(savedLogicalRev, cur)
         if (!liveHist.isLogicalDirty) {
           ssisStudio.markDocumentClean(`pkg:${packageId}`)
         }
@@ -976,8 +1031,8 @@ export default function PackageDesignerTab({
     return chained
   }, [durableStore, packageId, ssisStudio, schedulePortabilityAnalyze])
 
-  // H-12: Flush BOTH Control Flow and all dirty Data Flow task sessions sequentially before Run / Validate / WinForms / Save.
-  const ensureAllPackageChangesSaved = useCallback(async (): Promise<boolean> => {
+  /** Saves without waiting for a link, as only the link itself may. */
+  const savePackageForLink = useCallback(async (): Promise<boolean> => {
     if (durableStore) {
       return durableStore.saveAllForPackage(packageId)
     }
@@ -991,6 +1046,9 @@ export default function PackageDesignerTab({
     }
     return true
   }, [durableStore, packageId, saveLogicalPackage])
+
+  // H-12: Flush BOTH Control Flow and all dirty Data Flow task sessions sequentially before Run / Validate / WinForms / Save.
+  const ensureAllPackageChangesSaved = useCallback((): Promise<boolean> => withoutLink(savePackageForLink), [savePackageForLink, withoutLink])
 
   const saveOpenEditorsAndPackage = useCallback(async (): Promise<boolean> => {
     const editorDocs = (ssisStudio.getSnapshot().dirtyDocuments ?? []).filter(doc => isSsisEditorDirtyDoc(doc.id, packageId))
@@ -1116,7 +1174,7 @@ export default function PackageDesignerTab({
     postLayoutTransform?: (layout: SsisLayoutSidecarDto) => SsisLayoutSidecarDto
   ) => {
     const hist = historyRef.current
-    if (!hist || !graphMeta) return
+    if (!hist || !graphMeta || refuseEdit()) return
     const cur = hist.current
 
     const authDataFlows = authoritativeLayoutRef.current?.dataFlows ?? cur.layout.dataFlows
@@ -1223,29 +1281,7 @@ export default function PackageDesignerTab({
     }
     setModel(nextModel)
     setRevisionTick(t => t + 1)
-  }, [durableSession, graphMeta, subTab, ehTargetId, ehEventName, scheduleLayoutSave, syncControlFlowDirty])
-
-  const pruneSelectionAgainst = useCallback((nextModel: PackageDesignerModel) => {
-    const valid = collectModelEntityIds(nextModel)
-    setSelectedNodes(prev => {
-      let changed = false
-      const next = new Set<string>()
-      for (const id of prev) {
-        if (valid.nodes.has(id)) next.add(id)
-        else changed = true
-      }
-      return changed ? next : prev
-    })
-    setSelectedConstraints(prev => {
-      let changed = false
-      const next = new Set<string>()
-      for (const id of prev) {
-        if (valid.constraints.has(id)) next.add(id)
-        else changed = true
-      }
-      return changed ? next : prev
-    })
-  }, [])
+  }, [durableSession, graphMeta, subTab, ehTargetId, ehEventName, scheduleLayoutSave, syncControlFlowDirty, refuseEdit])
 
   const syncDataFlowsAcrossHistoryStep = useCallback((
     beforeModel: PackageDesignerModel,
@@ -1276,7 +1312,7 @@ export default function PackageDesignerTab({
 
   const handleUndo = useCallback(() => {
     const hist = historyRef.current
-    if (!hist) return
+    if (!hist?.canUndo || refuseEdit()) return
     const beforeModel = hist.current
     const prev = hist.undo()
     if (!prev) return
@@ -1307,7 +1343,7 @@ export default function PackageDesignerTab({
 
   const handleRedo = useCallback(() => {
     const hist = historyRef.current
-    if (!hist) return
+    if (!hist?.canRedo || refuseEdit()) return
     const beforeModel = hist.current
     const next = hist.redo()
     if (!next) return
@@ -1336,12 +1372,59 @@ export default function PackageDesignerTab({
     }
   }, [durableSession, durableStore, packageId, syncDataFlowsAcrossHistoryStep, scheduleLayoutSave, pruneSelectionAgainst])
 
-  /** Selects items just added to the canvas and brings them into view. */
+  const handleUndoRef = useRef(handleUndo)
+  handleUndoRef.current = handleUndo
+  // The move that the notice about removed constraints is about, by its place in the history.
+  const constraintNoticeRef = useRef<{ readonly history: ControlFlowHistory; readonly revision: number; readonly withoutUndo?: boolean } | null>(null)
+  const constraintNoticeKey = `ssis:constraints:${packageId}`
+  const noticeRemovedConstraints = useCallback((count: number) => {
+    const history = historyRef.current
+    if (!history) return
+    const revision = history.layoutRevision
+    constraintNoticeRef.current = { history, revision }
+    notifications?.notify({
+      key: constraintNoticeKey,
+      severity: 'info',
+      message: count === 1
+        ? '1 precedence constraint removed. It cannot cross a container border.'
+        : `${count} precedence constraints removed. They cannot cross a container border.`,
+      actions: [{
+        label: 'Undo',
+        run: () => { if (historyRef.current === history && history.layoutRevision === revision) handleUndoRef.current() }
+      }]
+    })
+  }, [notifications, constraintNoticeKey])
+
+  // Its Undo would take back another change after the next one, and the notice is no longer true once the move is undone.
+  useEffect(() => {
+    const notice = constraintNoticeRef.current, history = historyRef.current
+    if (!notice || (history === notice.history && history.layoutRevision === notice.revision)) return
+    if (history === notice.history && history.layoutRevision > notice.revision) {
+      if (notice.withoutUndo) return
+      constraintNoticeRef.current = { ...notice, withoutUndo: true }
+      notifications?.dropActions(constraintNoticeKey)
+      return
+    }
+    constraintNoticeRef.current = null
+    notifications?.dismissByKey(constraintNoticeKey, { silent: true })
+  }, [model, revisionTick, notifications, constraintNoticeKey])
+  useEffect(() => () => {
+    if (constraintNoticeRef.current) notifications?.dropActions(constraintNoticeKey)
+  }, [notifications, constraintNoticeKey])
+
+  /** Selects items, such as those just added to the canvas, and brings them into view. */
   const selectAdded = useCallback((ids: readonly string[]) => {
     setSelectedNodes(new Set(ids))
     setSelectedConstraints(new Set())
     getActiveCanvasHandle()?.revealNodes(ids)
   }, [getActiveCanvasHandle])
+
+  /** The arrow key that is down selected the first item, so holding it does not move that. */
+  const pressSelectedRef = useRef(false)
+  const handleSelectBeside = useCallback((step: 1 | -1) => {
+    const id = getActiveCanvasHandle()?.nodeBeside(step)
+    if (id) selectAdded([id])
+  }, [getActiveCanvasHandle, selectAdded])
 
   const handleDropToolboxItem = useCallback((kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => {
     let createdId = ''
@@ -1420,12 +1503,13 @@ export default function PackageDesignerTab({
     // A drag gives way to the nodes it is dropped on. A nudge from the keyboard goes where it is told.
     const settle = (scope: GraphScopeState, next: GraphScopeState, scopeKey: string) => draggedIds?.size ? settleDroppedNodes(scope, next, ids, scopeKey) : next
     if (reparentTarget?.reparent) {
-      let refIdChanges: readonly { readonly oldRefId: string; readonly newRefId: string }[] = []
+      let refIdChanges: readonly { readonly oldRefId: string; readonly newRefId: string }[] = [], removedConstraints = 0
       commitScopeMutation(
         'logical',
         (scope, scopeKey) => {
           const res = reparentExecutables(scope, ids, reparentTarget.targetContainerId, dx, dy, scopeKey)
           refIdChanges = res.refIdChanges
+          removedConstraints = res.removedConstraints
           if (res.reparentedIds.length === 0) {
             return settle(scope, {
               ...scope,
@@ -1442,6 +1526,7 @@ export default function PackageDesignerTab({
           return next
         }
       )
+      if (removedConstraints > 0) noticeRemovedConstraints(removedConstraints)
       return
     }
     const move = draggedIds?.size ? moveNodesLayoutOnly : nudgeNodesLayoutOnly
@@ -1449,7 +1534,7 @@ export default function PackageDesignerTab({
       ...scope,
       layout: move(scope.executables, scope.precedenceConstraints, scope.layout, ids, dx, dy, scopeKey)
     }, scopeKey))
-  }, [selectedNodes, commitScopeMutation])
+  }, [selectedNodes, commitScopeMutation, noticeRemovedConstraints])
 
   const handleToggleContainerCollapse = useCallback((containerId: string) => {
     commitScopeMutation('layout', (scope, scopeKey) => ({
@@ -1494,9 +1579,9 @@ export default function PackageDesignerTab({
         constraintsToDelete = new Set([targetConstraintId])
       }
     }
-    if (nodesToDelete.size === 0 && constraintsToDelete.size === 0) return
+    if (nodesToDelete.size === 0 && constraintsToDelete.size === 0 || refuseEdit()) return
     setRenamingNodeId(null)
-    commitScopeMutation('logical', scope => deleteGraphSelection(scope, nodesToDelete, constraintsToDelete))
+    commitScopeMutation('logical', (scope, scopeKey) => deleteGraphSelection(scope, nodesToDelete, constraintsToDelete, scopeKey))
     setSelectedNodes(prev => {
       const next = new Set(prev)
       for (const id of nodesToDelete) next.delete(id)
@@ -1507,7 +1592,7 @@ export default function PackageDesignerTab({
       for (const id of constraintsToDelete) next.delete(id)
       return next
     })
-  }, [selectedNodes, selectedConstraints, commitScopeMutation])
+  }, [selectedNodes, selectedConstraints, commitScopeMutation, refuseEdit])
 
   const handleSelectAll = useCallback(() => {
     if (!activeScope) return
@@ -1516,12 +1601,13 @@ export default function PackageDesignerTab({
   }, [activeScope])
 
   const handleAutoLayout = useCallback(() => {
+    if (refuseEdit()) return
     commitScopeMutation('layout', (scope, scopeKey) => ({
       ...scope,
       layout: autoLayoutCanvasOnly(scope.executables, scope.precedenceConstraints, scope.layout, scopeKey)
     }))
     requestAnimationFrame(() => getActiveCanvasHandle()?.zoomToFit())
-  }, [commitScopeMutation, getActiveCanvasHandle])
+  }, [commitScopeMutation, getActiveCanvasHandle, refuseEdit])
 
   // M-15: Right-clicking a node that is part of a multi-selection acts on the whole selection.
   const resolveNodeActionTargets = useCallback((targetNodeId?: string): ReadonlySet<string> => {
@@ -1557,6 +1643,39 @@ export default function PackageDesignerTab({
   const runEditorRequestRef = useRef<(request: PackageEditorRequest) => void>(() => {})
   const leaveEditor = useEditorHandover<PackageEditorRequest>(ssisStudio, packageId, controlFlowEditorKinds, request => runEditorRequestRef.current(request))
 
+  /** The task the editor was opened on, by its id now: one without a DTSID gets another when the package is read after a rename. */
+  const editedTaskRef = useRef<{ id: string } | null>(null)
+
+  const editedTask = (opened: SsisExecutableDto) =>
+    (historyRef.current && editedTaskRef.current && findExecutableAnywhere(historyRef.current.current, editedTaskRef.current.id)?.executable) ?? opened
+
+  /** Finds the task again after the open editor was applied: the package may have been read again, which can give a task without a DTSID another id. */
+  const followTask = useCallback((exec: SsisExecutableDto) => {
+    const edited = editedTaskRef.current?.id === exec.id ? editedTaskRef.current : null, asked = historyRef.current
+    return (): SsisExecutableDto | undefined => {
+      const now = historyRef.current?.current
+      if (!now) return undefined
+      const known = findExecutableAnywhere(now, edited?.id ?? exec.id)?.executable
+      // Ids stay while the canvas keeps its model. By its name another task could be found, which took it from this one meanwhile.
+      if (edited && known || historyRef.current === asked) return known
+      return findSavedExecutable(now, (asked && findExecutableAnywhere(asked.current, exec.id)?.executable) ?? exec) ?? known
+    }
+  }, [])
+
+  /** The same for a precedence constraint. Its tasks are followed too, as the applied editor can have renamed one of them. */
+  const followConstraint = useCallback((pc: SsisPrecedenceConstraintDto) => {
+    const asked = historyRef.current
+    const ends = asked && [pc.fromRefId, pc.toRefId].map(refId => findSavedExecutable(asked.current, { dtsId: '', refId })).map(task => task && followTask(task))
+    return (): SsisPrecedenceConstraintDto | undefined => {
+      const now = historyRef.current?.current
+      if (!now) return undefined
+      const known = findConstraintAnywhere(now, pc.id)?.constraint
+      if (historyRef.current === asked) return known
+      const last = (asked && findConstraintAnywhere(asked.current, pc.id)?.constraint) ?? pc
+      return findSavedConstraint(now, { ...last, fromRefId: ends?.[0]?.()?.refId ?? last.fromRefId, toRefId: ends?.[1]?.()?.refId ?? last.toRefId }) ?? known
+    }
+  }, [followTask])
+
   const openExecutableEditor = useCallback((nodeId?: string, options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean }) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
@@ -1570,13 +1689,20 @@ export default function PackageDesignerTab({
       return
     }
 
-    if (!leaveEditor({ kind: 'executable', id: exec.id, options }, options?.forceGeneric ? undefined : `exec:${exec.id || exec.refId}`)) return
+    if (refuseEdit() || !leaveEditor({ kind: 'executable', task: followTask(exec), options }, options?.forceGeneric ? undefined : `exec:${exec.id || exec.refId}`)) return
+    const edited = { id: exec.id }
+    editedTaskRef.current = edited
     let base = exec
     setEditorTarget(shown => ({
       kind: 'executable',
       opening: nextOpening(shown),
       executable: exec,
       forceGeneric: options?.forceGeneric,
+      nameProblem: name => {
+        // The name it was opened with changes nothing, whatever the canvas calls it now.
+        if (!historyRef.current || name.trim() === base.objectName.trim()) return null
+        return executableNameProblem(historyRef.current.current, edited.id, name)
+      },
       onApply: (updated, opened) => {
         let found = false
         let oldRefId = ''
@@ -1584,11 +1710,11 @@ export default function PackageDesignerTab({
         commitScopeMutation(
           'logical',
           scope => {
-            const before = findExecutableById(scope.executables, updated.id)
+            const before = findExecutableById(scope.executables, edited.id)
             found = !!before
             const next = before ? replaceExecutableInScope(scope, mergeExecutableEdit(before, { base, opened, updated })) : scope
             if (next !== scope && before) {
-              const after = findExecutableById(next.executables, updated.id)
+              const after = findExecutableById(next.executables, edited.id)
               oldRefId = before.refId
               newRefId = after?.refId ?? ''
             }
@@ -1600,7 +1726,7 @@ export default function PackageDesignerTab({
         return found
       }
     }))
-  }, [selectedNodes, activeScope, commitScopeMutation, leaveEditor])
+  }, [selectedNodes, activeScope, commitScopeMutation, followTask, leaveEditor, refuseEdit])
 
   // Open pending ScriptTask / executable editor triggered from ScriptEditorTab's "Task Settings…" navigation.
   useEffect(() => {
@@ -1612,56 +1738,24 @@ export default function PackageDesignerTab({
     openExecutableEditor(exec.id, { forceModal: true })
   }, [subTab, activeScope, openExecutableEditor])
 
-  // Load package variables & project parameters whenever a ScriptTask editor modal opens.
-  const editingScriptTaskId = editorTarget?.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-    ? editorTarget.executable.id
+  // Load package variables & project parameters whenever an editor that names variables opens.
+  const editingWithVariables = editorTarget?.kind === 'executable' && ['ScriptTask', 'ExecuteSql', 'ForEachLoop'].includes(editorTarget.executable.kind)
+    ? editorTarget.executable
     : null
+  const editingWithVariablesId = editingWithVariables?.id ?? null
+  const readsSavedVariables = editingWithVariables?.kind === 'ScriptTask'
   useEffect(() => {
-    if (!editingScriptTaskId) return
+    setAvailableScriptVariables(undefined)
+    if (!editingWithVariablesId) return
     let cancelled = false
     void ssisStudio.getPackageVariables(projectId, packageId).catch(() => null).then(pkgVars => {
       if (cancelled || !mountedRef.current || !pkgVars) return
-      const options: SsisScriptVariableOption[] = []
-      const seen = new Set<string>()
-      const pushOpt = (opt: SsisScriptVariableOption) => {
-        const key = opt.name.toLowerCase()
-        if (seen.has(key)) return
-        seen.add(key)
-        options.push(opt)
-      }
-      for (const v of pkgVars.variables) {
-        const ns = v.namespace || 'User'
-        pushOpt({
-          name: `${ns}::${v.name}`,
-          dataType: v.dataTypeName,
-          readOnly: v.readOnly || ns.toLowerCase() === 'system'
-        })
-      }
-      for (const sv of pkgVars.systemVariables) {
-        pushOpt({
-          name: `System::${sv.name}`,
-          dataType: sv.dataTypeName,
-          readOnly: true
-        })
-      }
-      for (const p of pkgVars.packageParameters) {
-        pushOpt({
-          name: `$Package::${p.name}`,
-          dataType: p.dataTypeName,
-          readOnly: true
-        })
-      }
-      for (const p of pkgVars.projectParameters) {
-        pushOpt({
-          name: `$Project::${p.name}`,
-          dataType: p.dataTypeName,
-          readOnly: true
-        })
-      }
-      setAvailableScriptVariables(options)
+      // A script is built from the saved package; a mapping may name a variable that is about to be saved with it.
+      const unsaved = readsSavedVariables ? undefined : ssisDocuments?.variables.get(packageId)
+      setAvailableScriptVariables(packageVariableOptions(pkgVars, unsaved?.dirty ? unsaved.rows : undefined))
     })
     return () => { cancelled = true }
-  }, [editingScriptTaskId, projectId, packageId, ssisStudio])
+  }, [editingWithVariablesId, readsSavedVariables, projectId, packageId, ssisStudio, ssisDocuments])
 
   // Transactional Edit Script flow: save dirty .dtsx first (abort on error), ensure externalized, reconcile, open Monaco C# editor.
   const handleEditScriptTask = useCallback(async (
@@ -1669,11 +1763,14 @@ export default function PackageDesignerTab({
     opts?: SsisEditScriptRequest,
     options?: { readonly throwOnError?: boolean }
   ) => {
-    const scopeNow = activeScope
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
-    if (!id || !scopeNow || !graphMeta) return
-    const exec = findExecutableById(scopeNow.state.executables, id)
-    if (!exec || exec.kind !== 'ScriptTask') return
+    // Linking a script may just have read the package again, which this render does not have yet.
+    const live = (taskId: string) => historyRef.current ? findExecutableAnywhere(historyRef.current.current, taskId)?.executable : undefined
+    const exec = id ? live(id) : undefined
+    if (!exec || exec.kind !== 'ScriptTask' || !graphMeta) {
+      if (options?.throwOnError) throw new Error('This task is no longer on the canvas. Undo its deletion there to open the script.')
+      return
+    }
     setSaveError('')
     try {
       const saved = await ensureAllPackageChangesSaved()
@@ -1683,7 +1780,7 @@ export default function PackageDesignerTab({
         return
       }
       if (!mountedRef.current) return
-      const liveExec = findExecutableById(historyRef.current?.current.executables ?? scopeNow.state.executables, exec.id) ?? exec
+      const liveExec = live(exec.id) ?? exec
       const targetId = liveExec.dtsId || liveExec.refId || liveExec.id
       const ext = await ssisStudio.ensureScriptExternalized({
         ...(projectId ? { projectId } : {}),
@@ -1713,28 +1810,52 @@ export default function PackageDesignerTab({
       if (mountedRef.current) setSaveError(msg)
       if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
     }
-  }, [activeScope, selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+  }, [selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
 
-  const handleLinkSharedScriptTask = useCallback(async (exec: SsisExecutableDto, sharedSourcePath: string) => {
-    setSaveError('')
-    const saved = await ensureAllPackageChangesSaved()
-    if (!saved) {
-      throw new Error('Could not save package changes before linking shared script.')
-    }
-    const targetId = exec.dtsId || exec.refId || exec.id
-    await ssisStudio.linkSharedScript({
-      ...(projectId ? { projectId } : {}),
-      packageId,
-      targetId,
-      sharedSourcePath,
-      cleanGitMode: !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
+  const handleLinkSharedScriptTask = useCallback((sharedSourcePath: string, isOpen: () => boolean): Promise<SsisExecutableDto> => {
+    const edited = editedTaskRef.current
+    return packageLinks.run(packageId, async () => {
+      // Nothing is saved for a task that is not there to take the script, and nothing is linked once its editor was closed.
+      const task = (): SsisExecutableDto => {
+        if (!isOpen()) throw new Error('The editor was closed before the script was linked.')
+        const found = edited && historyRef.current && findExecutableAnywhere(historyRef.current.current, edited.id)?.executable
+        if (!found) throw new Error('This task is no longer on the canvas. Undo its deletion there to link the script.')
+        return found
+      }
+      task()
+      setSaveError('')
+      if (!await savePackageForLink()) throw new Error('Could not save package changes before linking shared script.')
+      const { id } = task(), history = historyRef.current!, before = await ssisStudio.loadPackageGraph(packageId)
+      history.takeSavedIds(before)
+      const saved = findSavedExecutable(before, task()), cleanGitMode = !(history.current.layout.seededFromDesignTime ?? false)
+      if (!saved) throw new Error('This task was not found in the saved package, so nothing was linked.')
+      await ssisStudio.linkSharedScript({
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        targetId: saved.dtsId || saved.refId || saved.id,
+        sharedSourcePath,
+        cleanGitMode
+      })
+      // The link writes the package, so the canvas and the editor go on from the script that is in it now. Without it a save would undo the link.
+      const file = await ssisStudio.loadPackageGraph(packageId), linked = findSavedExecutable(file, saved)
+      const outside = await ssisStudio.packageChangedOutside(packageId, durableStore ? durableStore.get(packageId)?.graphMeta?.fileSha256 : fileSha256Ref.current)
+      let nowId = id
+      if (outside && mountedRef.current) {
+        showPackageGraph(file)
+        nowId = linked?.id ?? id
+      } else {
+        // The canvas stays based on the version it was read from: the link counts as Varia's own write on top of that.
+        if (linked) history.updateExecutableInPlace(id, item => takeLinkedTaskProject(item, linked))
+        if (durableStore) durableStore.notify(packageId)
+        setModel(history.current)
+        setRevisionTick(t => t + 1)
+      }
+      // Without a name: the editor applies a new one only after this.
+      if (mountedRef.current) setWinFormsNotice(`Linked the Script Task to shared script ${sharedSourcePath}.`)
+      if (edited) edited.id = nowId
+      return findExecutableAnywhere((outside && mountedRef.current ? historyRef.current! : history).current, nowId)?.executable ?? saved
     })
-    if (!mountedRef.current) return
-    await reloadPackageGraph().catch(() => {})
-    if (mountedRef.current) {
-      setWinFormsNotice(`Linked "${exec.objectName}" to shared script ${sharedSourcePath}.`)
-    }
-  }, [ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+  }, [packageLinks, savePackageForLink, ssisStudio, projectId, packageId, durableStore, showPackageGraph])
 
   const handleExtractProtectedScriptTask = useCallback(async (exec: SsisExecutableDto): Promise<boolean> => {
     setSaveError('')
@@ -1762,19 +1883,19 @@ export default function PackageDesignerTab({
 
   // Promoting takes the editor's place, with the task as it is once the editor's changes are applied or dropped.
   const promoteScript = useCallback((exec: SsisExecutableDto) => {
-    if (!leaveEditor({ kind: 'promote', exec })) return
+    if (refuseEdit() || !leaveEditor({ kind: 'promote', exec, task: followTask(exec) })) return
     setEditorTarget(null)
     setPromoteScriptExec(findExecutableById(activeScope?.state.executables ?? [], exec.id) ?? exec)
-  }, [activeScope, leaveEditor])
+  }, [activeScope, followTask, leaveEditor, refuseEdit])
 
   // Opening the script may write the package and read it again, so an editor open on the task before that would undo it.
   const editScriptOf = useCallback((targetNodeId?: string) => {
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     const exec = id && activeScope ? findExecutableById(activeScope.state.executables, id) : undefined
-    if (exec?.kind !== 'ScriptTask' || !leaveEditor({ kind: 'editScript', id: exec.id })) return
+    if (exec?.kind !== 'ScriptTask' || refuseEdit() || !leaveEditor({ kind: 'editScript', task: followTask(exec) })) return
     setEditorTarget(null)
     void handleEditScriptTask(exec.id)
-  }, [activeScope, selectedNodes, leaveEditor, handleEditScriptTask])
+  }, [activeScope, selectedNodes, followTask, leaveEditor, handleEditScriptTask, refuseEdit])
 
   const handleOpenPromoteScriptTask = useCallback((targetNodeId?: string) => {
     if (!activeScope) return
@@ -1807,7 +1928,7 @@ export default function PackageDesignerTab({
       }
       return walk(activeScope.state.executables) ?? refId
     }
-    if (!leaveEditor({ kind: 'constraint', id: pc.id }, `pc:${pc.id || pc.refId}`)) return
+    if (refuseEdit() || !leaveEditor({ kind: 'constraint', constraint: followConstraint(pc) }, `pc:${pc.id || pc.refId}`)) return
     setEditorTarget(shown => ({
       kind: 'constraint',
       opening: nextOpening(shown),
@@ -1824,14 +1945,20 @@ export default function PackageDesignerTab({
         return found
       }
     }))
-  }, [selectedConstraints, activeScope, commitScopeMutation, leaveEditor])
+  }, [selectedConstraints, activeScope, commitScopeMutation, followConstraint, leaveEditor, refuseEdit])
 
   runEditorRequestRef.current = request => {
-    if (request.kind === 'executable') openExecutableEditor(request.id, request.options)
-    else if (request.kind === 'constraint') openConstraintEditor(request.id)
-    else if (request.kind === 'promote') promoteScript(request.exec)
-    else if (request.kind === 'editScript') editScriptOf(request.id)
-    else void handleDetachScriptNode(request.id, { saveFirst: true })
+    if (request.kind === 'constraint') {
+      const pc = request.constraint()
+      if (pc) openConstraintEditor(pc.id)
+      return
+    }
+    const task = request.task()
+    if (request.kind === 'promote') promoteScript(task ?? request.exec)
+    else if (!task) return
+    else if (request.kind === 'executable') openExecutableEditor(task.id, request.options)
+    else if (request.kind === 'editScript') editScriptOf(task.id)
+    else void handleDetachScriptNode(task.id, { saveFirst: true })
   }
 
   const handleControlFlowViewportChanged = useCallback((camera: CanvasCamera, scopeKey?: string) => {
@@ -1876,7 +2003,7 @@ export default function PackageDesignerTab({
 
   const handleCreateEventHandler = useCallback((targetId: string, targetRefId: string, eventName: string) => {
     const hist = historyRef.current
-    if (!hist) return
+    if (!hist || refuseEdit()) return
     const cur = hist.current
     const created = createEventHandler(targetRefId, eventName)
 
@@ -1899,11 +2026,11 @@ export default function PackageDesignerTab({
     setSelectedNodes(new Set())
     setSelectedConstraints(new Set())
     setRevisionTick(t => t + 1)
-  }, [])
+  }, [refuseEdit])
 
   const handleDeleteEventHandler = useCallback((targetId: string, eventName: string) => {
     const hist = historyRef.current
-    if (!hist) return
+    if (!hist || refuseEdit()) return
     const cur = hist.current
     const drop = (list: readonly SsisEventHandlerDto[]) =>
       list.filter(eh => eh.eventName.toLowerCase() !== eventName.toLowerCase())
@@ -1926,13 +2053,13 @@ export default function PackageDesignerTab({
     setSelectedNodes(new Set())
     setSelectedConstraints(new Set())
     setRevisionTick(t => t + 1)
-  }, [])
+  }, [refuseEdit])
 
   const startRename = useCallback((targetNodeId?: string) => {
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
     const exec = findExecutableById(activeScope.state.executables, id)
-    if (!exec) return
+    if (!exec || refuseEdit()) return
     const ancestors = findAncestorContainerIds(activeScope.state.executables, exec.id)
     if (ancestors.length > 0) {
       commitScopeMutation('layout', (scope, scopeKey) => {
@@ -1946,10 +2073,11 @@ export default function PackageDesignerTab({
     setSelectedNodes(new Set([exec.id]))
     setSelectedConstraints(new Set())
     setRenamingNodeId(exec.id)
-  }, [selectedNodes, activeScope, commitScopeMutation])
+  }, [selectedNodes, activeScope, commitScopeMutation, refuseEdit])
 
-  const commitRename = useCallback((nodeId: string, nextName: string) => {
+  const commitRename = useCallback((nodeId: string, nextName: string): boolean => {
     const trimmed = nextName.trim()
+    if (trimmed && refuseEdit()) return false
     if (trimmed) {
       let oldRefId = ''
       let newRefId = ''
@@ -1969,7 +2097,8 @@ export default function PackageDesignerTab({
       )
     }
     setRenamingNodeId(null)
-  }, [commitScopeMutation])
+    return true
+  }, [commitScopeMutation, refuseEdit])
 
   const cancelRename = useCallback(() => {
     setRenamingNodeId(null)
@@ -2529,7 +2658,7 @@ export default function PackageDesignerTab({
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
     const exec = findExecutableById(activeScope.state.executables, id)
-    if (!exec || exec.isContainer) return
+    if (!exec || exec.isContainer || refuseEdit()) return
 
     setWinFormsNotice('')
     setSaveError('')
@@ -2584,10 +2713,12 @@ export default function PackageDesignerTab({
     saveForEditorOf,
     ssisStudio,
     packageId,
-    reloadPackageGraph
+    reloadPackageGraph,
+    refuseEdit
   ])
 
   const handleOpenRemoteExtensionEditor = useCallback(async (exec: SsisExecutableDto) => {
+    if (refuseEdit()) return
     setSaveError('')
     try {
       // M-15 + H-12: Flush dirty Control Flow & Data Flow edits before launching remote extension reflection.
@@ -2605,7 +2736,7 @@ export default function PackageDesignerTab({
         setSaveError(error instanceof Error ? error.message : 'Could not open extension properties editor.')
       }
     }
-  }, [saveForEditorOf, ssisStudio, packageId])
+  }, [saveForEditorOf, ssisStudio, packageId, refuseEdit])
 
   const handleRefreshLibrary = useCallback(() => {
     void ssisStudio.refreshSharedScripts()
@@ -2639,12 +2770,12 @@ export default function PackageDesignerTab({
   const activeScopeKeyRef = useRef<string>('')
   activeScopeKeyRef.current = activeScope?.scopeKey ?? ''
 
-  const insertSharedScriptAt = useCallback(async (
+  const insertSharedScriptAt = useCallback((
     entry: { readonly name: string; readonly sourcePath: string },
     mode: SsisLibraryInsertMode,
     position: Point,
     parentContainerId: string | null
-  ) => {
+  ): Promise<void> => withoutLink(async () => {
     if (!graphMeta || subTab !== 'controlFlow') return
     const targetSubTab = subTab
     const targetScopeKey = activeScopeKeyRef.current
@@ -2690,16 +2821,17 @@ export default function PackageDesignerTab({
         setSaveError(error instanceof Error ? error.message : 'Could not insert shared script.')
       }
     }
-  }, [graphMeta, subTab, packageId, ssisStudio, commitScopeMutation, selectAdded, openBindingInspectorForScript])
+  }), [graphMeta, subTab, packageId, ssisStudio, commitScopeMutation, selectAdded, openBindingInspectorForScript, withoutLink])
 
   const handleInsertSharedScriptFromToolbox = useCallback((entry: SsisSharedScriptIndexEntry, mode: SsisLibraryInsertMode) => {
+    if (refuseEdit()) return
     const { position, parentId } = computeNextToolboxInsertTarget()
     void insertSharedScriptAt(entry, mode, position, parentId)
-  }, [computeNextToolboxInsertTarget, insertSharedScriptAt])
+  }, [computeNextToolboxInsertTarget, insertSharedScriptAt, refuseEdit])
 
   const handleDropSharedScript = useCallback((payload: SsisSharedScriptDragPayload, position: Point, parentContainerId: string | null) => {
-    void insertSharedScriptAt({ name: payload.name, sourcePath: payload.sourcePath }, payload.mode, position, parentContainerId)
-  }, [insertSharedScriptAt])
+    if (!refuseEdit()) void insertSharedScriptAt({ name: payload.name, sourcePath: payload.sourcePath }, payload.mode, position, parentContainerId)
+  }, [insertSharedScriptAt, refuseEdit])
 
   const openBlueprintInstantiateModal = useCallback((
     blueprint: SsisBlueprintSummaryView,
@@ -2707,10 +2839,10 @@ export default function PackageDesignerTab({
     targetContainerId: string | null = null
   ) => {
     // H-18: Never open Control Flow blueprint instantiation from Event Handlers.
-    if (subTabRef.current !== 'controlFlow') return
+    if (subTabRef.current !== 'controlFlow' || refuseEdit()) return
     const pos = position ?? getActiveCanvasHandle()?.getViewportCenterWorld() ?? { x: 140, y: 120 }
     setInstantiateRequest({ blueprint, position: pos, targetContainerId })
-  }, [getActiveCanvasHandle])
+  }, [getActiveCanvasHandle, refuseEdit])
 
   const handleInsertBlueprintFromToolbox = useCallback((bp: SsisBlueprintSummaryView) => {
     openBlueprintInstantiateModal(bp)
@@ -2788,7 +2920,7 @@ export default function PackageDesignerTab({
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id) return
     const exec = findExecutableById(activeScope.state.executables, id)
-    if (!exec || !leaveEditor({ kind: 'detach', id })) return
+    if (!exec || refuseEdit() || !leaveEditor({ kind: 'detach', task: followTask(exec) })) return
     setEditorTarget(null)
     if (options?.saveFirst && (!await ensureAllPackageChangesSaved() || !mountedRef.current)) return
     setBindingDrawer(prev => (prev && (prev.targetId === exec.id || prev.targetId === exec.dtsId) ? { ...prev, detaching: true } : prev))
@@ -2796,7 +2928,7 @@ export default function PackageDesignerTab({
     const targetScopeKey = activeScopeKeyRef.current
     const targetHistory = historyRef.current
     const targetGen = scopeMutationGenRef.current
-    void ssisStudio.detachSharedScript({
+    void withoutLink(() => ssisStudio.detachSharedScript({
       projectId,
       packageId,
       targetId: exec.dtsId || exec.id,
@@ -2835,13 +2967,13 @@ export default function PackageDesignerTab({
       } else {
         await reloadPackageGraph()
       }
-    }).catch(err => {
+    })).catch(err => {
       if (mountedRef.current && scopeMutationGenRef.current === targetGen) {
         setBindingDrawer(prev => (prev ? { ...prev, detaching: false } : null))
         setSaveError(err instanceof Error ? err.message : 'Could not detach linked script to local copy.')
       }
     })
-  }, [activeScope, projectId, packageId, selectedNodes, ssisStudio, bindingDrawer, commitScopeMutation, reloadPackageGraph, leaveEditor, ensureAllPackageChangesSaved])
+  }, [activeScope, projectId, packageId, selectedNodes, ssisStudio, bindingDrawer, commitScopeMutation, reloadPackageGraph, leaveEditor, ensureAllPackageChangesSaved, refuseEdit, withoutLink])
 
   // Register active canvas controller for Varia's KeybindingService & MenuService commands.
   // P1-05 + H-09: Keep registration stable via ref (never re-registering on background slice updates!) and guard with subTab !== 'dataFlow'.
@@ -2851,6 +2983,7 @@ export default function PackageDesignerTab({
     saveOpenEditorsAndPackage,
     handleDeleteSelection,
     handleSelectAll,
+    handleSelectBeside,
     handleCommitDrag,
     handleStartExecution,
     handleStopExecution,
@@ -2884,6 +3017,7 @@ export default function PackageDesignerTab({
     saveOpenEditorsAndPackage,
     handleDeleteSelection,
     handleSelectAll,
+    handleSelectBeside,
     handleCommitDrag,
     handleStartExecution,
     handleStopExecution,
@@ -2929,7 +3063,14 @@ export default function PackageDesignerTab({
       zoomIn: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomIn(),
       zoomOut: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomOut(),
       resetZoom: () => controllerActionsRef.current.getActiveCanvasHandle()?.resetZoom(),
-      nudgeSelection: (dx, dy) => controllerActionsRef.current.handleCommitDrag(dx, dy),
+      nudgeSelection: (dx, dy, repeat) => {
+        const { selectedNodes: nodes, selectedConstraints: constraints, handleCommitDrag: move, handleSelectBeside: select } = controllerActionsRef.current
+        if (repeat && pressSelectedRef.current) return
+        pressSelectedRef.current = nodes.size === 0 && constraints.size === 0
+        if (pressSelectedRef.current) select(1)
+        else move(dx, dy)
+      },
+      selectBeside: step => controllerActionsRef.current.handleSelectBeside(step),
       runPackage: () => { void controllerActionsRef.current.handleStartExecution('package') },
       stopExecution: () => { void controllerActionsRef.current.handleStopExecution() },
       autoLayout: () => controllerActionsRef.current.handleAutoLayout(),
@@ -3005,6 +3146,8 @@ export default function PackageDesignerTab({
     return findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
   }, [activeScope, selectedConstraints])
 
+  /** Chosen in Properties while a failed reload stood in the place of the canvas, for when Retry brings that back. */
+  const revealOnceShownRef = useRef<string | null>(null)
   /** What the Properties pane's list chose. Only the shown surface follows, and an object that is elsewhere changes nothing. */
   const selectOnSurface = (target: SsisPropertyTarget) => {
     if (!active || !activeScope) return
@@ -3017,7 +3160,10 @@ export default function PackageDesignerTab({
     if (!id && !surface) return
     setSelectedNodes(new Set(id && target.kind === 'executable' ? [id] : []))
     setSelectedConstraints(new Set(id && target.kind === 'constraint' ? [id] : []))
-    if (id) getActiveCanvasHandle()?.revealItem(id)
+    const canvas = getActiveCanvasHandle()
+    // The last choice counts: the surface itself has nothing to bring into view.
+    revealOnceShownRef.current = canvas ? null : id ?? null
+    if (id) canvas?.revealItem(id)
   }
 
   // Unified Properties Pane live source + selection publishing (Control Flow & Event Handlers)
@@ -3067,7 +3213,7 @@ export default function PackageDesignerTab({
       },
       commitModel: (nextModel, rekeyedDataFlows) => {
         const hist = historyRef.current
-        if (!hist) return
+        if (!hist || packageLinks.refuse(packageId)) return false
         authoritativeLayoutRef.current = nextModel.layout
         if (durableSession) durableSession.authoritativeLayout = nextModel.layout
         hist.pushLogical(nextModel)
@@ -3091,7 +3237,7 @@ export default function PackageDesignerTab({
     })
     const disp = ssisDocuments.properties.registerLiveSource(source)
     return () => disp.dispose()
-  }, [ssisDocuments, ssisStudio, packageLoaded, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
+  }, [ssisDocuments, ssisStudio, packageLinks, packageLoaded, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
 
   useEffect(() => {
     if (!ssisDocuments || packageLoaded || !loadError) return
@@ -3236,6 +3382,20 @@ export default function PackageDesignerTab({
   }>({ height: undefined, headersHeight: 0 })
 
   const designerSurfaceReady = !loading && !loadError && Boolean(model && graphMeta)
+  useEffect(() => {
+    const id = revealOnceShownRef.current
+    if (!designerSurfaceReady || !id) return
+    revealOnceShownRef.current = null
+    // Something else, such as the project, can have been chosen after it.
+    const shown = ssisDocuments?.properties.target
+    if (shown?.kind === 'executable' ? shown.executableId === id : shown?.kind === 'constraint' && shown.constraintId === id) getActiveCanvasHandle()?.revealItem(id)
+  }, [designerSurfaceReady, getActiveCanvasHandle, ssisDocuments])
+  /** The Data Flow on view, also while the page of a failed read stands in its place. */
+  const followedDataFlowRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!active || subTab !== 'dataFlow') followedDataFlowRef.current = null
+    else if (designerSurfaceReady) followedDataFlowRef.current = activeDataFlowId ?? dataFlowTasks[0]?.id ?? null
+  }, [active, subTab, designerSurfaceReady, activeDataFlowId, dataFlowTasks])
   const bodyWidth = useDesignerWidth(designerBodyRef, designerSurfaceReady)
   useLayoutEffect(() => {
     if (!designerSurfaceReady) return
@@ -3445,8 +3605,8 @@ export default function PackageDesignerTab({
     </>}
 
     {selectedSingleConstraint && <>
-      <span className={`ssis-pill ${selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
-        {selectedSingleConstraint.value}
+      <span className={`ssis-pill ${selectedSingleConstraint.evalOp === 'Expression' ? 'neutral' : selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
+        {constraintOutcomeText(selectedSingleConstraint)}
       </span>
       <button type="button" className="ui-button primary" onClick={() => openConstraintEditor(selectedSingleConstraint.id)}>
         <Icon name="edit" />
@@ -3613,6 +3773,7 @@ export default function PackageDesignerTab({
         cleanLabel=".dtsx Clean"
         cleanTitle="Clean Git: layout lives in .varia.json without dirtying .dtsx"
         layoutSaving={layoutSaving}
+        linking={linking}
       />
 
       <button
@@ -3737,6 +3898,7 @@ export default function PackageDesignerTab({
             executables={model.executables}
             precedenceConstraints={model.precedenceConstraints}
             layout={model.layout.controlFlow}
+            fileReads={fileReads}
             selectedNodes={selectedNodes}
             selectedConstraints={selectedConstraints}
             nodeExecutionStatuses={execState?.nodeStatuses}
@@ -3790,6 +3952,7 @@ export default function PackageDesignerTab({
             selectedTargetId={ehTargetId}
             selectedEventName={ehEventName}
             eventHandlerLayouts={model.layout.eventHandlers}
+            fileReads={fileReads}
             selectedNodes={selectedNodes}
             selectedConstraints={selectedConstraints}
             interactionMode={interactionMode}
@@ -3836,6 +3999,7 @@ export default function PackageDesignerTab({
             packageGraph: fullGraphDto,
             dataFlowTasks,
             activeTaskId: activeDataFlowId,
+            followedTaskId: followedDataFlowRef.current,
             onSelectTask: setActiveDataFlowId,
             active: active && subTab === 'dataFlow',
             packageDirty: isLogicalDirty,
@@ -3945,7 +4109,7 @@ export default function PackageDesignerTab({
           canEditBindings={!!projectId}
           canDetach={!!projectId && bindingDrawer.isLinked}
           onSaveBindings={async next => {
-            if (!projectId) return false
+            if (!projectId || refuseEdit()) return false
             setBindingDrawer(prev => (prev ? { ...prev, saving: true } : null))
             try {
               await ssisStudio.updateScriptBindings({
@@ -4132,19 +4296,17 @@ export default function PackageDesignerTab({
       onClose={() => setEditorTarget(null)}
       onEditScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
         ? async opts => {
-            await handleEditScriptTask(editorTarget.executable.id, opts, { throwOnError: true })
+            await handleEditScriptTask(editedTaskRef.current?.id ?? editorTarget.executable.id, opts, { throwOnError: true })
           }
         : undefined}
-      onLinkSharedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-        ? async sharedSourcePath => {
-            await handleLinkSharedScriptTask(editorTarget.executable, sharedSourcePath)
-          }
+      onLinkSharedTaskScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? handleLinkSharedScriptTask
         : undefined}
       onPromoteScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-        ? () => promoteScript(editorTarget.executable)
+        ? () => promoteScript(editedTask(editorTarget.executable))
         : undefined}
       onExtractProtectedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-        ? () => handleExtractProtectedScriptTask(editorTarget.executable)
+        ? () => handleExtractProtectedScriptTask(editedTask(editorTarget.executable))
         : undefined}
       onOpenInSqlWorkbench={async (conn, initialSql?: string) => {
         const plan = await ssisStudio.openInSqlWorkbench({
@@ -4159,7 +4321,7 @@ export default function PackageDesignerTab({
         }
       }}
       onOpenWinForms={editorTarget.kind === 'executable' && !editorTarget.executable.isContainer
-        ? () => { void handleOpenWinFormsEditor(editorTarget.executable.id) }
+        ? () => { void handleOpenWinFormsEditor(editedTask(editorTarget.executable).id) }
         : undefined}
       winFormsDisabledReason={winFormsDisabledReason}
     />}
@@ -4171,8 +4333,8 @@ export default function PackageDesignerTab({
       solutionName={workspaceSolutionName || undefined}
       defaultSharedName={promoteScriptExec.objectName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64) || 'SharedScript'}
       existingSharedNames={sharedScripts.map(s => s.name)}
-      onPromote={async payload => {
-        const saved = await ensureAllPackageChangesSaved()
+      onPromote={payload => withoutLink(async () => {
+        const saved = await savePackageForLink()
         if (!saved) {
           return { ok: false, error: 'Could not save package changes before promoting to a shared script.' }
         }
@@ -4207,7 +4369,7 @@ export default function PackageDesignerTab({
             ...(/already exists/i.test(message) ? { code: 'ALREADY_EXISTS' } : {})
           }
         }
-      }}
+      })}
       onClose={() => setPromoteScriptExec(null)}
     /></ModalPortal>}
     {subTab === 'controlFlow' && saveBlueprintOpen && model && <ModalPortal><SaveBlueprintModal
@@ -4241,7 +4403,7 @@ export default function PackageDesignerTab({
         if (next) setInstantiateRequest(prev => (prev ? { ...prev, blueprint: next } : null))
       }}
       connections={availableConnections}
-      onInstantiate={async bindings => {
+      onInstantiate={bindings => withoutLink(async () => {
         const targetSubTab = subTab
         const targetScopeKey = activeScopeKeyRef.current
         const targetHistory = historyRef.current
@@ -4285,7 +4447,7 @@ export default function PackageDesignerTab({
         ))
         if (addedExecs.length > 0) selectAdded(addedExecs.map(e => e.id))
         setWinFormsNotice(`Inserted blueprint "${bindings.blueprintName}" (${addedExecs.length} ${addedExecs.length === 1 ? 'node' : 'nodes'}) as a single undoable operation.`)
-      }}
+      })}
       onClose={() => setInstantiateRequest(null)}
     /></ModalPortal>}
   </div>

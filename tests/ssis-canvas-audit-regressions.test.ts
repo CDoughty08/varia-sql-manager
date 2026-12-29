@@ -604,10 +604,14 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     const internals = engine as unknown as { draw(): void }
     internals.draw()
 
+    // Also after a text field had the focus, a press is no reason for the keyboard's ring.
+    const focus = vi.spyOn(root, 'focus')
+
     // 1. P2-27: Stationary middle-click preserves multi-selection!
     root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, button: 1, clientX: 20, clientY: 20 }))
     root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, button: 1, clientX: 20, clientY: 20 }))
     expect(onSelectNodes).not.toHaveBeenCalled()
+    expect(focus.mock.lastCall).toEqual([{ preventScroll: true, focusVisible: false }])
 
     // 2. P2-27: pointercancel resets stuck 'grabbing' cursor!
     root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, button: 1, clientX: 20, clientY: 20 }))
@@ -723,6 +727,43 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     expect(panned.fit).toBeUndefined()
     resized(900)
     expect(engine.getCamera()).toEqual(panned)
+    engine.dispose()
+    raf.mockRestore()
+  })
+
+  it('marks a container for a drag from the Toolbox as it does for a task that is moved into it', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    root.setPointerCapture = () => {}
+    const scene = buildControlFlowScene([{ ...makeTask('box', 'Box'), kind: 'Sequence' as const, isContainer: true }, makeTask('t1', 'Alpha')], [], {
+      nodes: { 'Package\\Box': { x: 300, y: 100, width: 340, height: 220 }, 'Package\\Alpha': { x: 20, y: 150, width: 228, height: 64 } }, annotations: []
+    })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), camera: { x: 0, y: 0, scale: 1 }, interactionMode: 'select', onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+      onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    /** The boxes on the overlay in the colour that says something is taken. */
+    const marks = () => {
+      const drawn: number[][] = []
+      let box: number[] = []
+      const layer: Record<string, unknown> = new Proxy({}, { get: (_, key) => key === 'roundRect' ? (...rect: number[]) => { box = rect; return layer } : key === 'fill' ? (style: { color: string }) => { if (style.color === colors.success) drawn.push(box); return layer } : () => layer })
+      const inner = engine as unknown as { overlayLayer: unknown; drawOverlay(c: typeof colors): void }
+      inner.overlayLayer = layer
+      inner.drawOverlay(colors)
+      inner.overlayLayer = undefined
+      return drawn
+    }
+    expect(marks()).toEqual([])
+    engine.setDropContainer('box')
+    const fromToolbox = marks()
+    expect(fromToolbox).toHaveLength(1)
+    engine.setDropContainer(null)
+    expect(marks()).toEqual([])
+
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, button: 0, buttons: 1, clientX: 100, clientY: 180 }))
+    root.dispatchEvent(new PointerEvent('pointermove', { pointerId: 3, buttons: 1, clientX: 450, clientY: 210 }))
+    expect(marks()).toContainEqual(fromToolbox[0])
     engine.dispose()
     raf.mockRestore()
   })
@@ -1219,7 +1260,7 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
 
   it.each([['60,000 rows', { p1: { rows: 60_000, active: false } }], ['Data Viewer', {}]])('draws the "%s" label of a short path clear of both components, where a click selects the path', async (label, rowCounts) => {
     perfHooks.texts.length = 0
-    const onSelectPath = vi.fn()
+    const onSelectPath = vi.fn(), focus = vi.spyOn(HTMLElement.prototype, 'focus')
     const { engine, sceneAt, root, draw, dispose } = await dataFlowCanvas(64, { width: 1000, height: 600 }, { x: 10, y: 20, scale: 1 }, onSelectPath)
     const scene = sceneAt(200)
     engine.updateDataFlow(scene, new Set(), new Set(), null, null, 'select', rowCounts as never, undefined, new Set(['p1']))
@@ -1248,6 +1289,8 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
       root.dispatchEvent(new PointerEvent('pointerdown', { ...at, pointerId: 1, button, buttons: button || 1 }))
       expect(onSelectPath, `button ${button}`).toHaveBeenLastCalledWith('p1')
     }
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true, focusVisible: false }]])
+    focus.mockRestore()
     dispose()
   })
 
@@ -1436,7 +1479,11 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     expect(Math.min(...tops)).toBeGreaterThanOrEqual(34)
     expect(Math.max(...ends)).toBeLessThanOrEqual(height)
     // With the margin a designer leaves around its diagram, names would be harder to read.
-    if (height > 180) expect(camera.scale).toBeGreaterThan(computeFitCamera(scene.bounds, 520, height, { top: 34 }).scale * 1.1)
+    if (height > 180) {
+      expect(camera.scale).toBeGreaterThan(computeFitCamera(scene.bounds, 520, height, { top: 34 }).scale * 1.1)
+      // It still leaves a little around the cards, 8 on each side at full size.
+      expect(camera.scale).toBeCloseTo(computeFitCamera({ x: 92, y: 92, width: 444, height: 300 }, 520, height, { top: 34 }).scale)
+    }
     engine.dispose()
     raf.mockRestore()
   })
@@ -1858,7 +1905,7 @@ describe('P0-02, P0-13, P0-14, P0-15, P1-03, P1-05, P1-07, P1-10, P1-19, P1-23, 
     // Round 1 fix #3: packageReloadSeq clears taskSessionsRef & calls syncDirtyRegistrations() even when !resolvedTaskId
     const reloadIdx = dfSrc.indexOf('if (packageReloadSeq === lastReloadSeqRef.current) return')
     expect(reloadIdx).toBeGreaterThan(-1)
-    const reloadBlock = dfSrc.slice(reloadIdx, reloadIdx + 650)
+    const reloadBlock = dfSrc.slice(reloadIdx, reloadIdx + 900)
     expect(reloadBlock).toContain('taskSessionsRef.current.clear()')
     expect(reloadBlock).toContain('syncDirtyRegistrations()')
     expect(reloadBlock.indexOf('syncDirtyRegistrations()')).toBeLessThan(reloadBlock.indexOf('if (!resolvedTaskId) return'))
