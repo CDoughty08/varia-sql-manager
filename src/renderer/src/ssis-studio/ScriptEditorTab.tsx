@@ -492,26 +492,14 @@ export default function ScriptEditorTab({
   useEffect(() => {
     if (!inspectorOverlay) return
     const doc = bindingsBtnRef.current?.ownerDocument ?? inspectorSlotRef.current?.ownerDocument ?? document
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      const active = doc.activeElement
-      const shouldReturnFocus = active === bindingsBtnRef.current
-        || (active instanceof Node && Boolean(inspectorSlotRef.current?.contains(active)))
-      setInspectorOverlayOpen(false)
-      if (shouldReturnFocus) bindingsBtnRef.current?.focus()
-    }
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Node)) return
       if (inspectorSlotRef.current?.contains(target) || bindingsBtnRef.current?.contains(target)) return
       setInspectorOverlayOpen(false)
     }
-    doc.addEventListener('keydown', onKeyDown, true)
     doc.addEventListener('pointerdown', onPointerDown, true)
     return () => {
-      doc.removeEventListener('keydown', onKeyDown, true)
       doc.removeEventListener('pointerdown', onPointerDown, true)
     }
   }, [inspectorOverlay])
@@ -1656,7 +1644,21 @@ export default function ScriptEditorTab({
 
   const activeIsDirty = activeFile ? dirtyKeys.has(scriptFileKey(activeFile.projectId, activeFile.relativePath)) : false
 
-  return <section className="ssis-script-tab" aria-label={`C# Script Editor: ${session.scriptName}`}>
+  return <section
+    className="ssis-script-tab"
+    aria-label={`C# Script Editor: ${session.scriptName}`}
+    onKeyDown={event => {
+      if (!inspectorOverlay || event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
+      const doc = bindingsBtnRef.current?.ownerDocument ?? inspectorSlotRef.current?.ownerDocument ?? document
+      const active = doc.activeElement
+      const shouldReturnFocus = active === bindingsBtnRef.current
+        || (active instanceof Node && Boolean(inspectorSlotRef.current?.contains(active)))
+      setInspectorOverlayOpen(false)
+      if (shouldReturnFocus) bindingsBtnRef.current?.focus()
+    }}
+  >
     <header className="ssis-script-bar">
       <div className="ssis-script-title-group">
         <span className="ssis-script-title-icon" aria-hidden="true"><Icon name="ssis-script" /></span>
