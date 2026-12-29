@@ -17,6 +17,7 @@ import { useServiceSelector, useServiceSnapshot, useWorkbench, useWorkspaceScope
 import { gridTarget } from '../grid/anchor'
 import Icon from '../Icon'
 import { listFocus } from '../core/focus'
+import { focusUnlessTaken } from '../core/modal'
 import DocumentFrame from '../kit/DocumentFrame'
 import { useHeldFocus } from '../kit/held-focus'
 import EmptyState from '../kit/EmptyState'
@@ -599,7 +600,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           } catch (error) {
             workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Could not suspend selected jobs.' })
           } finally {
-            if (workbench.documents.active?.id === documentId && service.monitorVisible(documentId)) service.focus(documentId)
+            if (workbench.documents.active?.id === documentId && service.monitorVisible(documentId)) focusUnlessTaken(() => service.focus(documentId))
           }
         }}
       />

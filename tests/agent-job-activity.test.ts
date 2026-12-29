@@ -834,12 +834,20 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     })
     const toast = vi.spyOn(notifications, 'notify')
     const focus = vi.spyOn(jobActivity, 'focus')
+    let complete!: () => void
+    const delayed = new Promise<void>(resolve => { complete = resolve })
     api.executeObjectAction.mockImplementation(async () => {
+      await delayed
       // A workspace switch can cover the monitor while the job request is in flight.
       panes.set({ ...panes.getSnapshot(), editor: visible }, undefined, true)
       return { ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }
     })
     await click('Suspend 1 job')
+    // The dialog has closed. A slow reply must not take focus back from a person filtering the list.
+    const filter = host.querySelector<HTMLInputElement>('input[placeholder="Filter jobs"]')!
+    if (visible) filter.focus()
+    await act(async () => { complete(); await settled() })
+    if (visible) expect(document.activeElement).toBe(filter)
     expect(host.querySelector('[aria-label="Disable Jobs results"]')?.textContent).toContain('NightlyDone')
     expect(focus).toHaveBeenCalledTimes(visible ? 1 : 0)
     expect(toast.mock.calls.map(([notice]) => notice.message)).toEqual(visible ? [] : [expect.stringContaining('Suspended 1 job')])
