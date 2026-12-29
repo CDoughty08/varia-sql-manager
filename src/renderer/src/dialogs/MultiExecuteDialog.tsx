@@ -661,7 +661,7 @@ export function MultiExecuteDialogModal({
                     variant="tag"
                     size="small"
                     tone="neutral"
-                    label={effectiveMode === 'fireAndForget' && sequential ? 'Sequential' : 'Independent execution, no rollback'}
+                    label={effectiveMode === 'fireAndForget' && sequential ? 'One at a time, no rollback' : 'Independent execution, no rollback'}
                   />
                 </div>
                 <p className="multi-exec-mode-desc">
@@ -671,42 +671,39 @@ export function MultiExecuteDialogModal({
             </label>
           </fieldset>
 
-          {(effectiveMode === 'fireAndForget' || isBigQuery) && (
-            <div className="multi-exec-options">
-              {effectiveMode === 'fireAndForget' && (
-                <label className="checkbox-label">
-                  <input
-                    type="checkbox"
-                    checked={sequential}
-                    onChange={event => setSequential(event.target.checked)}
-                  />
-                  <span>Sequential rollout (stop on first error)</span>
-                </label>
-              )}
-              {isBigQuery && (
-                <label className="checkbox-label" title={hasEmulator ? 'BigQuery emulator connections do not support dry-run estimation.' : undefined}>
-                  <input
-                    ref={preflightCheckboxRef}
-                    type="checkbox"
-                    disabled={hasEmulator}
-                    checked={!hasEmulator && preflightDryRun}
-                    onChange={event => setPreflightDryRun(event.target.checked)}
-                  />
-                  <span>Pre-flight Dry Run (free)</span>
-                </label>
-              )}
-              {!isBigQuery && effectiveMode === 'fireAndForget' && (
-                <label className="checkbox-label">
-                  <input
-                    type="checkbox"
-                    checked={stopOnError}
-                    onChange={event => setStopOnError(event.target.checked)}
-                  />
-                  <span>Stop on first batch error per server</span>
-                </label>
-              )}
-            </div>
-          )}
+          <div className="multi-exec-options">
+            <label className="checkbox-label" title={effectiveMode !== 'fireAndForget' ? 'Available in Fire and Forget mode.' : undefined}>
+              <input
+                type="checkbox"
+                disabled={effectiveMode !== 'fireAndForget'}
+                checked={effectiveMode === 'fireAndForget' && sequential}
+                onChange={event => setSequential(event.target.checked)}
+              />
+              <span>Sequential rollout (stop on first error)</span>
+            </label>
+            {isBigQuery ? (
+              <label className="checkbox-label" title={hasEmulator ? 'BigQuery emulator connections do not support dry-run estimation.' : undefined}>
+                <input
+                  ref={preflightCheckboxRef}
+                  type="checkbox"
+                  disabled={hasEmulator}
+                  checked={!hasEmulator && preflightDryRun}
+                  onChange={event => setPreflightDryRun(event.target.checked)}
+                />
+                <span>Pre-flight Dry Run (free)</span>
+              </label>
+            ) : (
+              <label className="checkbox-label" title={effectiveMode !== 'fireAndForget' ? 'Available in Fire and Forget mode.' : undefined}>
+                <input
+                  type="checkbox"
+                  disabled={effectiveMode !== 'fireAndForget'}
+                  checked={effectiveMode === 'fireAndForget' && stopOnError}
+                  onChange={event => setStopOnError(event.target.checked)}
+                />
+                <span>Stop on first batch error per server</span>
+              </label>
+            )}
+          </div>
 
           {isBigQuery && costSummary && (
             <section className="multi-exec-cost" aria-label="Cost by project">

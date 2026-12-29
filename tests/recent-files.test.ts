@@ -276,7 +276,7 @@ describe('Recent Files in the workbench', () => {
       api.pushRecent(recent(2))
       const running = commands.run('file.openRecent')
       await vi.waitFor(() => expect(quickInput.getSnapshot().visible).toBe(true))
-      expect(quickInput.getSnapshot().rows.map(row => [row.item.label, row.item.description])).toEqual([['q1.sql', 'C:\\Queries\\q1.sql'], ['q2.sql', 'C:\\Queries\\q2.sql']])
+      expect(quickInput.getSnapshot().rows.map(row => [row.item.label, row.item.description])).toEqual([['q1.sql', 'C:\\Queries'], ['q2.sql', 'C:\\Queries']])
       quickInput.accept(1)
       await running
       await vi.waitFor(() => expect(api.openRecentFile).toHaveBeenCalledWith('id-2'))

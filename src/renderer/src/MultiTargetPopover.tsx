@@ -884,8 +884,8 @@ export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarge
             {renderSection('sqlserver', 'SQL Server (Transact-SQL)', sqlRows, allSqlRows)}
             {renderSection('bigquery', 'BigQuery (GoogleSQL)', bqRows, allBqRows)}
           </> : tabProvider === 'bigquery'
-            ? renderSection('bigquery', 'Connected BigQuery Projects', bqRows, allBqRows)
-            : renderSection('sqlserver', 'Connected SQL Servers', sqlRows, allSqlRows)}
+            ? renderSection('bigquery', 'BigQuery Projects', bqRows, allBqRows)
+            : renderSection('sqlserver', 'SQL Servers', sqlRows, allSqlRows)}
         </div>
         <div className="multi-target-popover-foot">
           <span className="multi-target-popover-hint">
