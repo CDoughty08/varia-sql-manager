@@ -83,8 +83,7 @@ function mountSsisDockShell(options?: {
         paneIds: ssisPaneIds,
         paneTitles: ssisPaneTitles,
         canPopOut: (id): id is SsisPopoutPaneId => !!options?.allowPopout && isSsisPopoutPane(id),
-        emptyActionLabel: 'Open Solution Explorer',
-        emptyActionPane: 'solutionExplorer',
+        emptyActionPanes: ['solutionExplorer'],
         layoutManagerTitle: 'SSIS Studio layouts',
         layoutManagerPlaceholder: 'e.g. Package debugging',
         panes: {

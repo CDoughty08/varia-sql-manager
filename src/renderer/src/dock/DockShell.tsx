@@ -746,11 +746,10 @@ function DockShellInner<
   const shellContext = useMemo<PaneShellContextValue>(() => ({
     workspace,
     paneTitles,
-    emptyActionLabel: props.emptyActionLabel,
-    emptyActionPane: props.emptyActionPane,
+    emptyActionPanes: props.emptyActionPanes,
     close: id => close(id as TPaneId),
     reveal: id => reveal(id as TPaneId, { focus: true })
-  }), [workspace, paneTitles, props.emptyActionLabel, props.emptyActionPane])
+  }), [workspace, paneTitles, props.emptyActionPanes])
 
   const popoutCommands = useMemo<PopoutCommands<TPopoutPaneId>>(() => ({
     select: (windowId, pane) => popoutManager.selectInWindow(windowId, pane),

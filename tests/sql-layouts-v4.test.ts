@@ -60,11 +60,13 @@ describe('SQL workspace layout v4', () => {
   it('defaults to Explorer and the editor and keeps the old SQL and SSIS formats separate', () => {
     const current = defaultSqlLayout(1200, 800)
     expect(sizes(current)).toEqual([['2', 278, true], ['1', 922, true]])
-    expect(current.panels.editor).toMatchObject({ title: 'Query editor', renderer: 'always', minimumWidth: 320 })
+    expect(current.panels.editor).toMatchObject({ title: 'Query Editor', renderer: 'always', minimumWidth: 320 })
     expect(current.panels.explorer).toMatchObject({ title: 'Object Explorer', renderer: 'always' })
     expect(defaultSqlLayout(0, NaN).grid).toMatchObject({ width: 800, height: 600 })
     expect(sqlLayoutFile(current)).toEqual(file(4, current))
     expect(parseSqlLayoutFile(file(4, current))).toEqual(current)
+    const legacyTitle = { ...current, panels: { ...current.panels, editor: { ...current.panels.editor, title: 'Query editor' } } }
+    expect(parseSqlLayout(legacyTitle)).toEqual(current)
     expect(roundTrip(current).activeGroup).toBe('1')
     const state = { version: 4, current, saved: [named('Analysis', current)] }
     expect(parseSqlLayoutState(state)).toEqual(state)

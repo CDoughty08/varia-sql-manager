@@ -168,7 +168,7 @@ describe('ThemeService', () => {
 })
 
 describe('domThemeTarget', () => {
-  function fakeDom(forced = false) {
+  function fakeDom(forced = false, visibleLines: number[] = [1], charsPerLine = 30) {
     const properties = new Map<string, string>(), system = { canvas: 'rgb(0, 0, 0)' }
     const root = { style: { setProperty: vi.fn((name: string, value: string) => { properties.set(name, value) }), colorScheme: '' }, dataset: {} as Record<string, string> }
     const fakeMedia = (matches: boolean) => {
@@ -176,8 +176,10 @@ describe('domThemeTarget', () => {
       return { matches, listeners, addEventListener: (_: string, listener: () => void) => { listeners.add(listener) }, removeEventListener: (_: string, listener: () => void) => { listeners.delete(listener) }, change: () => { for (const listener of listeners) listener() } }
     }
     const media = fakeMedia(forced), scheme = fakeMedia(false)
-    const forceTokenization = vi.fn(), model = { tokenization: { forceTokenization } }
-    const monaco = { editor: { defineTheme: vi.fn(), setTheme: vi.fn(), getEditors: () => [{ getModel: () => model }, { getModel: () => null }] } }
+    const forceTokenization = vi.fn(), model = { tokenization: { forceTokenization }, getLineMaxColumn: () => charsPerLine + 1,
+      getOffsetAt: ({ lineNumber }: { lineNumber: number }) => lineNumber * charsPerLine }
+    const getVisibleRanges = () => visibleLines.map(endLineNumber => ({ endLineNumber }))
+    const monaco = { editor: { defineTheme: vi.fn(), setTheme: vi.fn(), getEditors: () => [{ getModel: () => model, getVisibleRanges }, { getModel: () => null, getVisibleRanges }] } }
     const target = domThemeTarget(monaco, root as unknown as HTMLElement, { forcedColors: media as unknown as MediaQueryList, darkScheme: scheme as unknown as MediaQueryList, canvas: () => system.canvas })
     return { properties, root, media, scheme, system, monaco, target, forceTokenization }
   }
@@ -192,10 +194,19 @@ describe('domThemeTarget', () => {
     expect(monaco.editor.defineTheme).toHaveBeenCalledWith('varia', expect.objectContaining({ base: 'vs', inherit: true }))
     expect(monaco.editor.setTheme).toHaveBeenCalledWith('varia')
   })
-  it('tokenizes the first line of every open editor right after the switch, so a one-line query never shows without colors', () => {
-    const { monaco, target, forceTokenization } = fakeDom()
+  it.each([
+    { visible: [1], chars: 30, through: 1 },
+    { visible: [3], chars: 30, through: 3 },
+    { visible: [10, 500], chars: 30, through: 500 },
+    { visible: [3, 501], chars: 30, through: 3 },
+    { visible: [64, 100], chars: 1024, through: 64 },
+    { visible: [501], chars: 30, through: 1 },
+    { visible: [10], chars: 100000, through: 1 },
+    { visible: [], chars: 30, through: 1 }
+  ])('tokenizes a bounded visible prefix right after a switch ($visible, $chars characters per line)', ({ visible, chars, through }) => {
+    const { monaco, target, forceTokenization } = fakeDom(false, visible, chars)
     target.apply(resolveBuiltin('light'))
-    expect(forceTokenization.mock.calls).toEqual([[1]])
+    expect(forceTokenization.mock.calls).toEqual([[through]])
     expect(forceTokenization.mock.invocationCallOrder[0]).toBeGreaterThan(monaco.editor.setTheme.mock.invocationCallOrder[0]!)
   })
   it('gives Monaco the high-contrast palette of the system background in forced colors, whatever the theme, and the theme again afterwards', () => {

@@ -71,7 +71,7 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 ## Model
 
 - **Editor area.** `src/renderer/src/editor-groups/WorkbenchEditorArea.tsx` is a shared Dockview nested inside both SQL
-  Workbench's "Query editor" panel (`EditorArea.tsx`, tablist "Query documents") and SSIS Studio's center editor panel
+  Workbench's "Query Editor" panel (`EditorArea.tsx`, tablist "Query documents") and SSIS Studio's center editor panel
   (`SsisDocumentPanels.tsx`, tablist "SSIS documents"). Each open document is one of its panels (panel id = document
   id); Dockview's tab element is the document's tab (role `tab`, name, selection, roving focus). Each group's pinned
   and unpinned shelves stay visible while at least one tab is open (closing the last tab reveals the workspace
@@ -241,7 +241,7 @@ Last Query, or results while focus is in the results pane):
   (preserving tab order, `tabRows` and `activeGroup`, stripping the floating box root `size`, splicing branch children
   when split orientation matches the grid root, unwrapping single-branch roots and populating finite positive node
   sizes), and omit `floating` on save.
-- [Workspace layouts](#workspace-layouts) arrange Object Explorer and the entire Query editor panel. Editor
+- [Workspace layouts](#workspace-layouts) arrange Object Explorer and the entire Query Editor panel. Editor
   groups and query windows are part of the session.
 - Custom documents are not kept by hot exit, so their places in the groups are not either.
 
@@ -250,12 +250,13 @@ Last Query, or results while focus is in the results pane):
 **Save Window Layout** (Window menu) opens the dialog in Layout name, and **Load Window Layout** in Saved layouts; Enter there saves
 or loads. Saving under a name already in use replaces that layout, and the dialog says so.
 
-**Reset Window Layout** returns Object Explorer to the left of Query editor. Loading a named layout restores
+**Reset Window Layout** returns Object Explorer to the left of Query Editor. Loading a named layout restores
 those panels and any Explorer window. Both actions leave query groups, OS query windows and output preferences
-alone. A layout with both panels closed stays empty. Use the Window menu to reopen either panel.
+alone. A layout with both panels closed stays empty. Choose **Open Query Editor** or **Open Object Explorer**
+in the empty workspace, or reopen either panel from the Window menu.
 
 When a panel closes or moves into a window of its own, the keyboard goes to a panel that still shows, the query first, or
-to the empty workspace's button. A panel you open or move has it. Resetting or loading a layout leaves it in the panel
+to the empty workspace's first button. A panel you open or move has it. Resetting or loading a layout leaves it in the panel
 that had it, or in one that shows. SSIS Studio's panels do the same.
 
 Varia keeps SQL layouts in `workspace-layouts-v4.json`. On upgrade, Varia reads the older `workspace-layouts.json`

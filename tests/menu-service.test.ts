@@ -615,7 +615,7 @@ describe('context menus', () => {
     // The query editor's menu opens below the caret line.
     doc.activeElement = line
     expect(menus.openForElement(line.dom, { keyboard: true })).toBe(true)
-    expect(level(menus)).toMatchObject({ label: 'Query editor', active: 0, anchor: { kind: 'below', rect: caret } })
+    expect(level(menus)).toMatchObject({ label: 'Query Editor', active: 0, anchor: { kind: 'below', rect: caret } })
     expect(titles(level(menus).items)).toEqual(['Insert Snippet…', 'Surround With…', 'Quick Fix…', '-', 'Connection', '-', 'Go To Definition', 'Peek Definition', 'Open Definition in Peek Tab', '-', 'Execute', 'Execute Current Statement', 'Cancel Executing Query', 'Parse', 'Display Estimated Execution Plan', 'Display Estimated Plan in Query Session', '-', 'Query Hints', '-', 'Cut', 'Copy', 'Paste', '-', 'Toggle Brackets', 'Move Commas to Front', 'Move Commas to End', 'Format Document', 'Format With Profile…', '-', 'Command Palette…'])
     expect(menus.openForElement(null, { keyboard: true })).toBe(false)
   })

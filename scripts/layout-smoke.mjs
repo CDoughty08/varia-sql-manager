@@ -300,7 +300,7 @@ try {
   await typesInQuery()
   await closePaneButton(page, 'explorer').click()
   await closePaneButton(page, 'editor').click()
-  await expect(emptyState(dockEmpty(page)).getByRole('button', { name: 'Open Query editor', exact: true })).toBeFocused()
+  await expect(emptyState(dockEmpty(page)).getByRole('button', { name: 'Open Query Editor', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await typesInQuery()
   await windowPane('explorer')
@@ -439,7 +439,7 @@ try {
   // The keyboard goes to the query that shows again, from the dialog and from the menu.
   const closeBoth = async () => {
     for (const id of ['explorer', 'editor']) await closePaneButton(page, id).click()
-    await expect(emptyState(dockEmpty(page)).getByRole('button', { name: 'Open Query editor', exact: true })).toBeFocused()
+    await expect(emptyState(dockEmpty(page)).getByRole('button', { name: 'Open Query Editor', exact: true })).toBeFocused()
   }
   await closeBoth()
   await manage()
@@ -483,12 +483,13 @@ try {
   application = await electron.launch(launchOptions)
   await ready(false)
   await expect(page.getByText('All panels are closed', { exact: true })).toBeVisible()
-  // The closed-panels view is the states kit's empty state: a glyph, the title, a line, and an outlined (not filled) action.
+  // The closed-panels view offers both panels with outlined actions.
   const closedPanels = emptyState(dockEmpty(page))
   await expect(emptyStateIcon(closedPanels)).toHaveAttribute('data-icon', 'layout')
   await expect(emptyStateTitle(closedPanels)).toHaveText('All panels are closed')
   await expect(emptyStateDetail(closedPanels)).toHaveText('Open a panel from the Window menu.')
-  await expect(closedPanels.getByRole('button', { name: 'Open Query editor', exact: true })).toBeVisible()
+  await expect(closedPanels.getByRole('button', { name: 'Open Query Editor', exact: true })).toBeVisible()
+  await expect(closedPanels.getByRole('button', { name: 'Open Object Explorer', exact: true })).toBeVisible()
   await expect(primaryAction(closedPanels)).toHaveCount(0)
   await expect(closedPanels).toHaveCSS('justify-content', 'center')
   // The SQL layout store caches its first read. Hold its IPC reply across this reload instead of delaying disk I/O.

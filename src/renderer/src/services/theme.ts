@@ -24,9 +24,11 @@ export interface ThemeServiceOptions {
   timeout?: number
   prefersDark?: () => boolean
 }
-type MonacoThemes = { editor: Pick<typeof Monaco.editor, 'defineTheme' | 'setTheme'> & { getEditors(): readonly { getModel(): unknown }[] } }
+type MonacoThemes = { editor: Pick<typeof Monaco.editor, 'defineTheme' | 'setTheme'> & {
+  getEditors(): readonly { getModel(): unknown; getVisibleRanges(): readonly Pick<Monaco.Range, 'endLineNumber'>[] }[]
+} }
 /** Monaco's own per-line tokenizer, which its public types leave out. */
-type TokenizedModel = { readonly tokenization?: { forceTokenization?(line: number): void } } | null
+type TokenizedModel = Pick<Monaco.editor.ITextModel, 'getLineMaxColumn' | 'getOffsetAt'> & { readonly tokenization?: { forceTokenization?(line: number): void } }
 
 const types: readonly ThemeType[] = ['dark', 'light']
 const builtinSummaries: ThemeSummary[] = types.map(type => ({ ...builtinThemes[type], source: 'builtin', types: [type], usable: true, errors: 0, warnings: 0 }))
@@ -213,11 +215,20 @@ export function domThemeTarget(monaco: MonacoThemes, root: HTMLElement = documen
   // Every editor asks for `varia` when it opens, so in forced colors that name holds the high-contrast palette: an editor
   // opened then would otherwise bring the theme's own colors back.
   const define = (theme: ResolvedTheme) => monaco.editor.defineTheme('varia', forcedColors.matches ? { base: highContrastBase(canvas()), inherit: true, rules: [], colors: {} } : toMonacoTheme(theme))
-  // Monaco drops every token when the theme changes and tokenizes the lines in view again at once, except where line 1 is the
-  // only one: that waits for idle time, so a one-line query would be drawn in plain text first.
+  // Monaco can leave popout lines plain until idle. Forcing a line scans from the start of the model, so cap
+  // both the line count and the text to scan when a long script is scrolled or folded.
   const show = () => {
     monaco.editor.setTheme('varia')
-    for (const editor of monaco.editor.getEditors()) (editor.getModel() as TokenizedModel)?.tokenization?.forceTokenization?.(1)
+    for (const editor of monaco.editor.getEditors()) {
+      const model = editor.getModel() as TokenizedModel | null
+      if (!model?.tokenization?.forceTokenization) continue
+      let through = 1
+      for (const { endLineNumber: line } of editor.getVisibleRanges()) {
+        if (line > 500 || model.getOffsetAt({ lineNumber: line, column: model.getLineMaxColumn(line) }) > 64 * 1024) break
+        through = line
+      }
+      model.tokenization.forceTokenization(through)
+    }
   }
   // Monaco itself switches to a built-in theme when forced colors begin or end, by its last theme's mode instead of the system's.
   const systemChanged = () => {
