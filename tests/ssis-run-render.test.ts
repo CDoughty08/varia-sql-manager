@@ -1250,12 +1250,12 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
   const stop = button(detail(), 'Stop Operation')
   expect(stop.disabled).toBe(false)
   expect(stop.classList.contains('danger')).toBe(true)
-  // Pause says whether this run is paused, which the list beside it is not.
+  // Pause says whether this run is paused, which the list beside it is not: by its words, so it is no pressed toggle too.
   const pause = () => [...host.querySelectorAll<HTMLButtonElement>('[data-command="ssis.pauseOperations"]')].map(verb => [!!verb.closest('.ssis-monitor-detail'), verb.textContent, verb.getAttribute('aria-pressed')])
-  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Pause', 'false']])
+  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Pause', null]])
   await act(async () => operations.executionHandle(id)!.setUserPaused(true))
   await act(async () => operations.focusPreview(id, false))
-  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Resume', 'true']])
+  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Resume', null]])
   await act(async () => operations.executionHandle(id)!.setUserPaused(false))
   // The list's header has the verb too: the question is beside the one that was pressed.
   const verbsDrawn = [...host.querySelectorAll<HTMLElement>('[data-command="ssis.stopOperation"]')]

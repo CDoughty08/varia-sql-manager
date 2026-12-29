@@ -8,7 +8,46 @@
 
 ### Fixes
 
+- **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
+- **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
+- **Match count cut off in the plan outline:** It now reads "20 matches", or "20 ranked" when the operators are ranked.
+- **Empty plan outline when a filter matched nothing:** It now says that no operators match and has Clear filters. So does the Sessions list in Activity Monitor.
+- **Long names in Missing indexes needing a scroll bar:** They now wrap.
+- **Repeated and empty rows in a plan's properties:** Each value of a thread is listed once, and an operator without an object has no Object row. An empty section says None when the plan has nothing for it, and says so when the plan did not record it or was too large to keep it.
+- **Query Store's Script drawer hiding the plan:** The drawer now opens as high as its script, and the plan keeps its height and zoom, also when you go to another tab and back.
+- **Query Store's search box out of view:** The search box of Tracked Queries and its Find button are now above the list, and choosing a view no longer moves the View list.
+- **Activity Monitor moving when the first sample arrived:** The tiles now have their full height from the start, and the charts have their time labels.
+- **Pause not changing its name:** While Activity Monitor is paused, the button now reads Resume.
+- **Tiles going blank after Resume:** Tiles that show a rate now keep their last figures, dimmed, until the next one arrives. An old figure never marks a tile as past its threshold.
+- **Activity Monitor moving when its server disconnected:** The server line now stays, with the message and Reconnect at its end, and nothing below it moves.
+- **Different controls for the same choice in Activity Monitor:** The views of Sessions and the rankings of Recent Expensive Queries now look and work like the choices in the other panes.
+- **Buffer Pool page cut off:** Its text is now one short line that fits the pane.
+- **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
+- **Uneven bars in the Log File Viewer:** The bar above the logs and the one above the entries now have the same height.
+- **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
+- **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
+- **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.
+- **The error mark missing in a narrow output pane:** The Messages tab lost its error mark when the output was narrower than 800 pixels. It now shows a red dot.
+- **Re-run of an expired BigQuery result looking like an error:** Its progress was red, and it said that the query was running while Varia was still estimating it or asking about the cost. The strip now says that the query is being estimated until it runs, in the normal colour. The toolbar says Executing while the query runs, without the numbers of the run before.
+- **Keyboard focus lost in the results search:** Choosing Cells, Columns or Both took the focus out of the search box.
+- **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
+- **Columns fading when a search finds nothing:** They now stay as they are.
+- **NULL left out of the counts in a column's filter:** The line under the values now counts NULL as Tick all and Untick all do.
+- **Column names cut off by the sort arrow in live grids:** Narrow columns in Activity Monitor and similar pages now have room for it.
+- **Columns jumping when a grid first opens:** The columns are now at their final widths when the first rows appear, also when Query Store changes its view.
+- **The close button of a result cut off in a narrow pane:** The selected result's tab is now shown whole, and the button beside it counts only the other results.
+- **Empty space beside the Client Statistics table:** The Definition column now fills it.
+- **Keyboard focus lost when a sort or filter finishes:** With the focus on its progress button, F5 did nothing afterwards. The focus now goes to the grid.
+- **The Messages line disappearing on every run:** Under the results, it now stays in place while the query runs again.
+- **Renaming or pinning a tab moved the keyboard out of the query:** Running View: Rename Tab… from the command palette now returns the caret to the editor (or wherever focus was) after Enter or Escape, while F2 and double-clicking a tab still return to the tab. Clicking the pin button on a tab also leaves the caret in the editor.
+- **Title bar controls cut off when zoomed in:** The title bar now grows with the zoom, so the menus, the workspace switcher and the search box are no longer cut off.
+- **Dialog and pop-out windows flashing blank or without icons:** Connect, Options and pop-out windows now appear with their content and icons already drawn.
+- **Object Explorer marking another window's server:** With a query open in its own window, Object Explorer's active-query server mark now follows the query shown in the main window, matching the main status bar.
+- **New queries getting the same name as a recovered query:** Recovering an unsaved `SQLQueryN.sql` tab now advances the new-query counter past it, and recovering `SQLQuery1.sql` beside the untouched start tab no longer leaves two tabs with the same name.
+- **Document tabs shrinking in a wider window:** Tabs that fit in one row now share its width, up to 252 px each, and never get narrower as the window widens. After you close a tab, the others keep their width and the strip does not scroll away while the pointer stays over it, so the next tab's Close button is where you just clicked.
+- **The keyboard on a document tab out of view:** Tab or Shift+Tab back to the document tabs now scrolls the focused tab into view. Closing a tab's menu with Escape leaves the tabs where you scrolled them.
+- **Panels showing their title twice when tabbed or popped out:** Object Explorer, Solution Explorer, Properties and Variables no longer repeat their title in the header when their tab shows it: in a window of their own, with Panel Tabs on, or tabbed with another panel.
 - **Cell Preview scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the value. A large value returns to it once it has loaded, unless you have scrolled in the meantime.
 - **Column Profile scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the list of columns.
 - **Word Wrap doing nothing on very long values in Cell Preview:** Values over 65,536 characters without an early line break cannot wrap. Word Wrap is now off for them, its tooltip says why, and your setting stays for the next cell.

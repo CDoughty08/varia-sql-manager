@@ -239,7 +239,7 @@ describe('context menu model', () => {
 
 const themeModel = { theme: { preference: { version: 1, mode: 'dark', darkTheme: 'varia-dark', lightTheme: 'varia-light' }, themes: [] } } as const
 function template(platform: NodeJS.Platform, checked: readonly CommandId[] = []) {
-  const actions = { command: vi.fn<ApplicationMenuActions['command']>(), isChecked: vi.fn<ApplicationMenuActions['isChecked']>(id => checked.includes(id)), pageHasKeyFocus: () => true, sendActionToFirstResponder: vi.fn(), setTheme: vi.fn(), createTheme: vi.fn(), openThemesFolder: vi.fn(), reloadThemes: vi.fn(), openRecent: vi.fn(), clearRecent: vi.fn() }
+  const actions = { command: vi.fn<ApplicationMenuActions['command']>(), zoom: vi.fn<ApplicationMenuActions['zoom']>(), isChecked: vi.fn<ApplicationMenuActions['isChecked']>(id => checked.includes(id)), pageHasKeyFocus: () => true, sendActionToFirstResponder: vi.fn(), setTheme: vi.fn(), createTheme: vi.fn(), openThemesFolder: vi.fn(), reloadThemes: vi.fn(), openRecent: vi.fn(), clearRecent: vi.fn() }
   return { actions, items: applicationMenuTemplate({ theme: { ...themeModel.theme, themes: [] } }, actions, platform) }
 }
 function flatten(items: readonly MenuItemConstructorOptions[]): MenuItemConstructorOptions[] {
@@ -293,8 +293,9 @@ describe('application menu template', () => {
     expect(showAbout).not.toHaveBeenCalled()
   })
   it('labels command items and never registers their accelerators', () => {
+    const zoomCommands = new Set<string>(['view.zoomIn', 'view.zoomOut', 'view.resetZoom'])
     for (const platform of platforms) {
-      const commands = flatten(template(platform).items).filter(entry => entry.id && !entry.role && commandIds.includes(entry.id.split('@')[0] as CommandId))
+      const commands = flatten(template(platform).items).filter(entry => entry.id && !entry.role && !zoomCommands.has(entry.id) && commandIds.includes(entry.id.split('@')[0] as CommandId))
       expect(commands.length, platform).toBeGreaterThan(20)
       for (const entry of commands) expect(entry.registerAccelerator, `${platform} ${entry.id}`).toBe(false)
     }
@@ -306,24 +307,34 @@ describe('application menu template', () => {
     expect(item(template('darwin').items, 'file.new')).toMatchObject({ accelerator: 'Cmd+N' })
     expect(item(items, 'view.theme').submenu).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'theme.mode.dark' })]))
   })
-  it('renders role-backed commands as Electron roles with the catalogue\'s accelerator or none', () => {
+  it('renders role-backed commands as Electron roles (and zoom roles via actions.zoom) with the catalogue\'s accelerator or none', () => {
     for (const platform of platforms) {
-      const roles = flatten(template(platform).items).filter(entry => entry.role && entry.id && commandIds.includes(entry.id.split('@')[0] as CommandId))
-      // The macOS menu bar runs Delete and Select All through their handlers, which reach the query editor.
+      const built = template(platform)
+      const roles = flatten(built.items).filter(entry => entry.role && entry.id && commandIds.includes(entry.id.split('@')[0] as CommandId))
+      // The macOS menu bar runs Delete and Select All through their handlers, which reach the query editor;
+      // zoom commands run through actions.zoom so keyboard zoom also updates popouts and the title-bar overlay height.
       expect(roles.map(entry => entry.id), platform).toEqual([...platform === 'darwin' ? [] : ['window.close'], 'edit.cut', 'edit.copy', 'edit.paste', ...platform === 'darwin' ? [] : ['edit.delete', 'edit.selectAll'],
-        'view.zoomIn', 'view.zoomOut', 'view.resetZoom', 'view.toggleFullScreen', 'developer.toggleDevTools'])
+        'view.toggleFullScreen', 'developer.toggleDevTools'])
       for (const entry of roles) {
         const id = entry.id as CommandId
         const label = menuTitle(id, platform, commandDescriptor(id).menus?.[0]?.title)
         expect(entry, `${platform} ${id}`).toEqual({ id, label, role: commandDescriptor(id).role, accelerator: menuAccelerator(id, platform) ?? '' })
       }
+      for (const [id, zoomRole] of [['view.zoomIn', 'zoomIn'], ['view.zoomOut', 'zoomOut'], ['view.resetZoom', 'resetZoom']] as const) {
+        const entry = item(built.items, id)
+        expect(entry, `${platform} ${id}`).toMatchObject({ id, label: menuTitle(id, platform, commandDescriptor(id).menus?.[0]?.title), accelerator: menuAccelerator(id, platform) ?? '' })
+        expect(entry.role).toBeUndefined()
+        expect(entry.registerAccelerator).toBeUndefined()
+        click(entry)
+        expect(built.actions.zoom).toHaveBeenLastCalledWith(zoomRole)
+      }
       // Electron's own role accelerators never apply: every role item names its accelerator, if only as none.
-      for (const entry of flatten(template(platform).items)) if (entry.role && !['appMenu', 'window', 'minimize', 'zoom', 'services', 'hide', 'hideOthers', 'unhide', 'quit'].includes(entry.role)) expect(entry, `${platform} ${entry.role}`).toHaveProperty('accelerator')
+      for (const entry of flatten(built.items)) if (entry.role && !['appMenu', 'window', 'minimize', 'zoom', 'services', 'hide', 'hideOthers', 'unhide', 'quit'].includes(entry.role)) expect(entry, `${platform} ${entry.role}`).toHaveProperty('accelerator')
     }
     const { items } = template('linux')
     expect(item(items, 'edit.copy')).toMatchObject({ role: 'copy', accelerator: 'Ctrl+C' })
     expect(item(items, 'edit.delete')).toMatchObject({ role: 'delete', accelerator: 'Delete' })
-    expect(item(items, 'view.zoomIn')).toMatchObject({ role: 'zoomIn', accelerator: 'Ctrl+=' })
+    expect(item(items, 'view.zoomIn')).toMatchObject({ label: 'Zoom In', accelerator: 'Ctrl+=' })
     // macOS menus show only keys with ⌘, so Delete has none there.
     expect(item(template('darwin').items, 'edit.delete')).toMatchObject({ label: 'Delete', type: 'normal' })
     expect(item(template('darwin').items, 'edit.delete')).not.toHaveProperty('accelerator')

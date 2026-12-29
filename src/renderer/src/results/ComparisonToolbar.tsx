@@ -7,7 +7,7 @@ import { isElement } from '../core/focus'
 import { observeResize } from '../core/windows'
 import TabLabel from '../kit/TabLabel'
 import MatchMenu from './MatchMenu'
-import { chipKinds, fallbackText, matchLabel, noticeId, pendingMatch, type CompareInfo, type CompareSource, type ComparisonNotice, type NoticeAction } from './CompareService'
+import { chipKinds, fallbackText, hiddenUnchanged, matchLabel, noticeId, pendingMatch, type CompareInfo, type CompareSource, type ComparisonNotice, type NoticeAction } from './CompareService'
 import { entryName, type EntryKey, type ResultSetEntry } from './ResultsService'
 import { heldReason } from './operations'
 import { formatCount } from './status'
@@ -25,8 +25,8 @@ const rowChoices: readonly { readonly context: number; readonly label: string; r
   { context: -1, label: 'All rows', title: 'All rows: unchanged rows stay in the comparison, uncolored' },
   { context: 0, label: 'Changes only', title: 'Changes only: only changed, added and removed rows, with a dashed rule where unchanged rows were left out' }
 ]
-/** What the count of unchanged rows adds with Changes only. */
-const hiddenWord = ' (hidden)'
+/** What the count of unchanged rows adds when Changes only leaves rows out. */
+const hiddenWord = (count: number) => ` (${formatCount(count)} hidden)`
 const chipSigns: Readonly<Record<Exclude<DiffKindName, 'same'>, string>> = { added: '+', removed: '−', changed: '~' }
 
 /**
@@ -174,8 +174,16 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
         <span className="rg-compare-position" data-room={positionRoom}>{positionLabel}</span>
       </span>
       {info.repeated > 0 && <span className="rg-compare-count is-repeated" title="Rows whose key repeats were paired in order (≈ in their row headers)"><span aria-hidden="true">≈ </span>{formatCount(info.repeated)} repeated</span>}
-      {/* Last before the gap, with the room of "(hidden)" kept, so going to Changes only and back moves and folds no control. */}
-      <span className="rg-compare-count" {...info.context !== 0 && info.same > 0 ? { 'data-room': hiddenWord } : {}} title={info.context === 0 ? 'Unchanged rows: left out by Changes only' : 'Unchanged rows'}>{formatCount(info.same)} unchanged{info.context === 0 && info.same > 0 ? hiddenWord : ''}</span>
+      {/* Last before the gap, with the room it takes when every unchanged row is hidden, so going to Changes only and back
+          moves and folds no control. */}
+      {(() => {
+        const hidden = hiddenUnchanged(info.storedRows === undefined ? { ...info, storedRows: entry.descriptor.rowsStored } : info)
+        const title = hidden > 0
+          ? hidden === info.same ? 'Unchanged rows: left out by Changes only' : `Unchanged rows: ${formatCount(hidden)} left out by Changes only; rows differing only by collation stay in view`
+          : 'Unchanged rows'
+        const unchanged = `${formatCount(info.same)} unchanged`
+        return <span className="rg-compare-count" {...info.same > 0 ? { 'data-room': unchanged + hiddenWord(info.same) } : {}} title={title}>{unchanged}{hidden > 0 ? hiddenWord(hidden) : ''}</span>
+      })()}
       <span className="rg-compare-gap" />
       <button type="button" className="results-icon-toggle" data-control="profile" data-fold-group="profile" data-panel-toggle="profile" aria-label="Column Profile" aria-pressed={profile} tabIndex={-1} title="Column Profile of this comparison: each column's changes"
         onClick={() => { focusGrid(); void commands.execute('output.toggleColumnProfile', { tabId, outputEntry: { key: entry.key, result: entry.handle.key } }, 'toolbar') }}><Icon name="graph" /></button>

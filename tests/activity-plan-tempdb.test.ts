@@ -368,12 +368,12 @@ describe('TempDbMemoryPane layout and status formatting', () => {
     expect(idleHtml).toContain('Buffer Pool')
     expect(idleHtml).toContain('data-activity-buffer-pool="idle"')
     expect(idleHtml).toContain('Capture Buffer Pool Snapshot…')
-    expect(idleHtml).toContain('never polls it on a live timer')
+    expect(idleHtml).toContain('Capture a snapshot to see cached pages by database.')
 
     fixture.activity.askBufferPoolSnapshot(id)
-    // The question is a dialog over the monitor (activity-page.test.ts), so the pane stays as it was, under one name.
+    // The question is a dialog over the monitor (activity-page.test.ts), so the pane stays as it was, with one button in the toolbar.
     expect(renderPane()).toBe(idleHtml)
-    expect([...idleHtml.matchAll(/<button[^>]*>(?:<svg.*?<\/svg>)?(?:<span>)?([^<]*Snapshot[^<]*)/g)].map(match => match[1])).toEqual(['Capture Buffer Pool Snapshot…', 'Capture Buffer Pool Snapshot…'])
+    expect([...idleHtml.matchAll(/<button[^>]*>(?:<svg.*?<\/svg>)?(?:<span>)?([^<]*Snapshot[^<]*)/g)].map(match => match[1])).toEqual(['Capture Buffer Pool Snapshot…'])
 
     let resolvePending!: (value: Awaited<ReturnType<typeof fixture.api.activityBufferPoolSnapshot>>) => void
     vi.mocked(fixture.api.activityBufferPoolSnapshot).mockImplementationOnce(() => new Promise(resolve => { resolvePending = resolve }))

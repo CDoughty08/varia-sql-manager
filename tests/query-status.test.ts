@@ -680,7 +680,8 @@ describe('grouped calm status bar and condensed SQL status chip', () => {
     expect(shrink('.query-status .query-status-segments')).toBeGreaterThan(100 * shrink('.query-status .query-status-state'))
     expect(value('.query-status .query-status-state', 'min-width')).toBe('0')
     expect(value('.query-status .query-status-text', 'text-overflow')).toBe('ellipsis')
-    // In the narrowest bar an idle script item leaves its room to them, without leaving the page: it is a live region.
+    // The idle live region gives up its padding first, then the rest of its margin.
+    expect(rules.find(rule => rule.at.includes('@media (max-width: 560px)') && rule.selector.endsWith('> .status-scripting:empty'))?.declarations).toEqual([{ property: 'margin', value: '0 4px' }, { property: 'padding', value: '0' }])
     expect(rules.find(rule => rule.at.includes('@media (max-width: 460px)') && rule.selector.endsWith('> .status-scripting:empty'))?.declarations).toEqual([{ property: 'margin', value: '0' }, { property: 'padding', value: '0' }])
     // The footer spreads its parts out; the connection stays at the dot.
     expect(value('.status-bar.query-popout-footer > .query-status', 'margin-right')).toBe('auto')
