@@ -1199,4 +1199,28 @@ describe('dropping on the Data Flow canvas', () => {
     expect(edited.columns.map(col => [col.lineageId, col.originComponentName])).toEqual(reader.columns.map(col => [col.lineageId, col.originComponentName]))
     expect(edited.columns.filter(col => upstream.includes(col.lineageId))).toHaveLength(2)
   })
+
+  it('UI-018: renaming a component leaves one alone whose name starts with the same name and a dot', () => {
+    const load = sourceOf(empty, ['A'], 40, 80), second = sourceOf(load.state, ['B'], 460, 80)
+    const named = renameDataFlowComponent(renameDataFlowComponent(second.state, load.id, 'Load'), second.id, 'Load.v2')
+    const count = addDataFlowComponentFromToolbox(named, 'RowCount', { x: 460, y: 280 }, task)
+    const drawn = connect(count.state, second.id, count.created.id), sibling = drawn.components[1]!, lineageId = sibling.columns[0]!.lineageId
+    const before: DataFlowModelState = { ...drawn, diagnostics: [{ code: 'W1', severity: 'warning', message: 'Warn', componentId: second.id, lineageId }] }
+    const after = renameDataFlowComponent(before, load.id, 'Extract')
+    expect(sibling.refId).toBe(`${task}\\Load.v2`)
+    expect(after.components.map(comp => comp.refId)).toEqual([`${task}\\Extract`, sibling.refId, count.created.refId])
+    expect(after.components.slice(1)).toEqual(before.components.slice(1))
+    expect(after.paths).toEqual(before.paths)
+    expect(after.diagnostics).toEqual(before.diagnostics)
+    expect(after.layout.nodes[sibling.refId]).toEqual(before.layout.nodes[sibling.refId])
+    expect(renameDataFlowComponent(after, second.id, 'Extract.v2').components.map(comp => comp.refId).slice(0, 2)).toEqual([`${task}\\Extract`, `${task}\\Extract.v2`])
+  })
+
+  it('UI-018: a path after a component that an error output feeds carries the error columns that arrive there', () => {
+    const source = sourceOf(empty, ['A'], 40, 80), count = addDataFlowComponentFromToolbox(source.state, 'RowCount', { x: 460, y: 80 }, task)
+    const sort = addDataFlowComponentFromToolbox(count.state, 'Sort', { x: 880, y: 80 }, task)
+    const { state, created } = addDataFlowPath(connect(sort.state, source.id, count.created.id, true), count.created.id, false, sort.created.id, task)
+    expect(namesOn(state, sort.created.id)).toEqual(['ErrorCode', 'ErrorColumn'])
+    expect(created!.carriedLineageIds).toEqual(state.components[2]!.columns.map(col => col.lineageId))
+  })
 })

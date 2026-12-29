@@ -1586,7 +1586,8 @@ export function addDataFlowPath(
     targetInputId: inEp.id,
     targetInputName: inEp.name,
     isErrorOutput: outEp.isErrorOut,
-    carriedLineageIds: src.columns.filter(c => outEp.isErrorOut || !c.isErrorColumn).map(c => c.lineageId)
+    // Its own error columns leave by its error output only. Those that arrived from another component's pass on like any column.
+    carriedLineageIds: src.columns.filter(c => outEp.isErrorOut || !c.isErrorColumn || c.originComponentId !== src.id).map(c => c.lineageId)
   }
 
   return {
@@ -1661,6 +1662,20 @@ function cascadeComponentRefId(value: string, oldRefId: string, newRefId: string
   return value
 }
 
+/**
+ * Gives RefIds the names their components have now, from the RefId of each component before and after. A name can start with
+ * another and a dot (`Load` and `Load.v2`), so a RefId belongs to the longest that fits: list those that keep theirs too.
+ */
+export function refIdRenamer(components: readonly (readonly [before: string, after: string])[]): (value: string) => string {
+  const renamed = components.filter(([before, after]) => before && after && before !== after)
+  if (renamed.length === 0) return value => value
+  const longestFirst = components.filter(([before, after]) => before && after && renamed.some(([start]) => before.startsWith(start))).sort((a, b) => b[0].length - a[0].length)
+  return value => {
+    const owner = longestFirst.find(([before]) => value === before || value.startsWith(`${before}\\`) || value.startsWith(`${before}.`))
+    return owner ? cascadeComponentRefId(value, owner[0], owner[1]) : value
+  }
+}
+
 /** An expression names its columns as #{RefId}, other properties are a RefId. */
 function cascadeProperties<T extends { readonly properties?: readonly SsisDataFlowPropertyDto[] }>(item: T, cascade: (value: string) => string): T {
   return item.properties
@@ -1668,17 +1683,13 @@ function cascadeProperties<T extends { readonly properties?: readonly SsisDataFl
     : item
 }
 
-/** A component that names other components' columns, or its own, by the RefIds that `renames` ([before, after]) gave them. */
-export function withRenamedReferences(c: SsisDataFlowComponentDto, renames: readonly (readonly [string, string])[]): SsisDataFlowComponentDto {
+/** A component that names other components' columns, or its own, by the RefIds that `rename` (see `refIdRenamer`) gives them. */
+export function withRenamedReferences(c: SsisDataFlowComponentDto, rename: (value: string) => string): SsisDataFlowComponentDto {
   let changed = false
   const cascadePrefix = (value: string): string => {
-    for (const [before, after] of renames) {
-      const next = cascadeComponentRefId(value, before, after)
-      if (next === value) continue
-      changed = true
-      return next
-    }
-    return value
+    const next = rename(value)
+    if (next !== value) changed = true
+    return next
   }
   const cascadeColDetail = <T extends {
     readonly id?: string
@@ -1740,7 +1751,7 @@ export function withRenamedReferences(c: SsisDataFlowComponentDto, renames: read
 
 /** The component under another RefId, which its inputs, outputs, connections and columns carry on. */
 export function withComponentRefId(c: SsisDataFlowComponentDto, newRefId: string): SsisDataFlowComponentDto {
-  return c.refId === newRefId ? c : { ...withRenamedReferences(c, [[c.refId, newRefId]]), refId: newRefId }
+  return c.refId === newRefId ? c : { ...withRenamedReferences(c, refIdRenamer([[c.refId, newRefId]])), refId: newRefId }
 }
 
 /** A component as `rekeyDataFlowModelForTaskRename` leaves it in the model. */
@@ -1781,12 +1792,12 @@ export function renameDataFlowComponent(
     if (!refCollides) newRefId = candidate
   }
 
-  const cascadePrefix = (value: string): string => cascadeComponentRefId(value, oldRefId, newRefId)
+  const cascadePrefix = refIdRenamer(state.components.map(c => [c.refId, c.id === componentId ? newRefId : c.refId]))
   const cascadeOpt = (value: string | undefined): string | undefined => (value ? cascadePrefix(value) : value)
 
   // Its columns are named by their lineage ids all over the Data Flow: on the cards, in what the other components read, and in expressions.
   const nextComponents = state.components.map(c => {
-    const item = withRenamedReferences(c, [[oldRefId, newRefId]])
+    const item = withRenamedReferences(c, cascadePrefix)
     const columns = item.columns.some(col => col.componentId === componentId || col.originComponentId === componentId)
       ? item.columns.map(col => ({
           ...col,
@@ -1876,12 +1887,9 @@ export function renameDataFlowComponent(
 export function followLineageId(before: DataFlowModelState, after: DataFlowModelState, lineageId: string | null): string | null {
   const traces = after.tracesByLineageId
   if (!lineageId || !traces || traces[lineageId]) return lineageId
-  for (const comp of before.components) {
-    const refId = after.components.find(c => c.id === comp.id)?.refId
-    const next: string = refId ? cascadeComponentRefId(lineageId, comp.refId, refId) : lineageId
-    if (next !== lineageId && traces[next]) return next
-  }
-  return null
+  const refIds = new Map(after.components.map(comp => [comp.id, comp.refId]))
+  const next = refIdRenamer(before.components.map(comp => [comp.refId, refIds.get(comp.id) || comp.refId]))(lineageId)
+  return traces[next] ? next : null
 }
 
 /** Rekeys matching `sidecar.scripts` & `dataFlows` layout entries when a Data Flow component is renamed. */

@@ -213,7 +213,9 @@ public static class DataFlowPipelineEditor
 
         var mergedComponents = new List<DtsxPipelineComponent>(incomingComponents.Count);
         var matchedPreExisting = new List<DtsxPipelineComponent>();
-        var renamedCompRefIds = new List<(string OldRefId, string NewRefId)>();
+        // Every component is listed, also under an unchanged RefId: a renamed "Load" must not take what belongs to "Load.v2".
+        var compRefIds = new Dictionary<DtsxPipelineComponent, (string OldRefId, string NewRefId)>(ReferenceEqualityComparer.Instance);
+        foreach (var comp in pipeline.Components) compRefIds[comp] = (comp.RefId, comp.RefId);
         var seenEffectiveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenEffectiveRefIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -232,17 +234,19 @@ public static class DataFlowPipelineEditor
                 && !oldRefId.Equals(nextRefId, StringComparison.OrdinalIgnoreCase))
             {
                 CascadeComponentStructuralIdentity(existing, oldRefId, nextRefId);
-                renamedCompRefIds.Add((oldRefId, nextRefId));
+                compRefIds[existing] = (oldRefId, nextRefId);
             }
             matchedPreExisting.Add(existing);
         }
 
+        var renamePairs = OrderRenamePairs(compRefIds.Values);
+
         // Pass B: Rewrite ALL LineageId and UnknownElements expression references across matched pre-existing components
         // ONCE in a single simultaneous longest-prefix pass BEFORE applying detailed edits (prevents double-rewriting
         // A -> B -> C or A <-> B and never touches newly created components reusing an old RefId, C-08).
-        if (renamedCompRefIds.Count > 0)
+        if (renamePairs.Length > 0)
         {
-            CascadeLineageAndExpressionReferencesOnce(matchedPreExisting, renamedCompRefIds);
+            CascadeLineageAndExpressionReferencesOnce(matchedPreExisting, renamePairs);
         }
 
         // Pass C: Apply component metadata/column/property edits and create newly added components.
@@ -373,9 +377,9 @@ public static class DataFlowPipelineEditor
 
         // Cascade stale path endpoints in a single simultaneous pass so chained/swapped renames (A -> B, B -> C or A <-> B)
         // remap every existing path cleanly while newly created paths targeting a live endpoint stay untouched (C-08).
-        if (renamedCompRefIds.Count > 0)
+        if (renamePairs.Length > 0)
         {
-            CascadePathEndpointsOnce(pipeline.Components, pathCascadeEntries, renamedCompRefIds);
+            CascadePathEndpointsOnce(pipeline.Components, pathCascadeEntries, renamePairs);
         }
     }
 
@@ -1084,7 +1088,7 @@ public static class DataFlowPipelineEditor
         {
             CascadeComponentStructuralIdentity(comp, oldPrefix, newPrefix);
         }
-        CascadeLineageAndExpressionReferencesOnce(pipeline.Components, [(oldPrefix, newPrefix)]);
+        CascadeLineageAndExpressionReferencesOnce(pipeline.Components, OrderRenamePairs([(oldPrefix, newPrefix)]));
 
         foreach (var path in pipeline.Paths)
         {
@@ -1095,27 +1099,36 @@ public static class DataFlowPipelineEditor
         }
     }
 
-    private static (string OldRefId, string NewRefId)[] OrderRenamePairs(
-        IReadOnlyList<(string OldRefId, string NewRefId)> renamedPairs) =>
-        renamedPairs
-            .Where(p => !string.IsNullOrWhiteSpace(p.OldRefId) && !string.IsNullOrWhiteSpace(p.NewRefId)
-                && !p.OldRefId.Equals(p.NewRefId, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(p => p.OldRefId.Length)
-            .ToArray();
+    /// <summary>The pairs longest first, with the unchanged RefIds that begin like a renamed one, or none when nothing was renamed.</summary>
+    private static (string OldRefId, string NewRefId)[] OrderRenamePairs(IEnumerable<(string OldRefId, string NewRefId)> pairs)
+    {
+        var named = pairs.Where(p => !string.IsNullOrWhiteSpace(p.OldRefId) && !string.IsNullOrWhiteSpace(p.NewRefId)).ToArray();
+        var renamed = named.Where(p => !IsUnchanged(p)).ToArray();
+        return renamed.Length == 0
+            ? []
+            : named
+                .Where(p => renamed.Any(r => p.OldRefId.StartsWith(r.OldRefId, StringComparison.OrdinalIgnoreCase)))
+                .OrderByDescending(p => p.OldRefId.Length)
+                .ToArray();
+    }
+
+    private static bool IsUnchanged((string OldRefId, string NewRefId) pair) =>
+        pair.OldRefId.Equals(pair.NewRefId, StringComparison.OrdinalIgnoreCase);
 
     private static string RewritePrefixSimultaneously(
         string value,
         (string OldRefId, string NewRefId)[] ordered)
     {
         if (string.IsNullOrEmpty(value)) return value;
-        foreach (var (oldPrefix, newPrefix) in ordered)
+        foreach (var pair in ordered)
         {
-            if (value.Equals(oldPrefix, StringComparison.OrdinalIgnoreCase)) return newPrefix;
+            var (oldPrefix, newPrefix) = pair;
+            if (value.Equals(oldPrefix, StringComparison.OrdinalIgnoreCase)) return IsUnchanged(pair) ? value : newPrefix;
             if (value.Length > oldPrefix.Length
                 && value.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase)
                 && (value[oldPrefix.Length] == '\\' || value[oldPrefix.Length] == '.'))
             {
-                return string.Concat(newPrefix, value.AsSpan(oldPrefix.Length));
+                return IsUnchanged(pair) ? value : string.Concat(newPrefix, value.AsSpan(oldPrefix.Length));
             }
         }
         return value;
@@ -1123,9 +1136,8 @@ public static class DataFlowPipelineEditor
 
     private static void CascadeLineageAndExpressionReferencesOnce(
         IReadOnlyList<DtsxPipelineComponent> matchedPreExisting,
-        IReadOnlyList<(string OldRefId, string NewRefId)> renamedPairs)
+        (string OldRefId, string NewRefId)[] ordered)
     {
-        var ordered = OrderRenamePairs(renamedPairs);
         if (ordered.Length == 0) return;
 
         string RewriteOnce(string value) => RewritePrefixSimultaneously(value, ordered);
@@ -1224,9 +1236,8 @@ public static class DataFlowPipelineEditor
     private static void CascadePathEndpointsOnce(
         IReadOnlyList<DtsxPipelineComponent> mergedComponents,
         IReadOnlyList<(DtsxPipelinePath Path, bool WasExisting, string? PreEditStartId, string? PreEditEndId)> pathEntries,
-        IReadOnlyList<(string OldRefId, string NewRefId)> renamedPairs)
+        (string OldRefId, string NewRefId)[] ordered)
     {
-        var ordered = OrderRenamePairs(renamedPairs);
         if (ordered.Length == 0) return;
 
         var liveEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
