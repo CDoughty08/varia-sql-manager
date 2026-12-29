@@ -8,6 +8,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import TableDesigner from '../src/renderer/src/designer/TableDesigner'
 import { TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import { designerStrings, tablePropertySpecs } from '../src/shared/designer/catalog'
 import { keptDesignerText } from '../src/shared/designer/kept'
 import type { TableDesignerModel } from '../src/shared/designer/schema'
@@ -95,6 +96,16 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
       editor2.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
     })
     expect(state().rows.map(r => r.name)).toEqual(['Id', 'Title'])
+  })
+
+  it('keeps its toolbar as the design allows while a query in another group is the active document', async () => {
+    const { fixture, id, state } = await mountDesigner(['Id', 'Name'])
+    const button = (command: 'insertColumn' | 'setPrimaryKey') => host.querySelector<HTMLButtonElement>(`.table-designer-toolbar button[aria-label="${commandDescriptor(`tableDesigner.${command}`).title}"]`)!
+    const query = fixture.documents.create('Test.sql', 'SELECT 1', 'master')
+    await act(async () => { await settled() })
+    expect([fixture.documents.getSnapshot().activeId, button('insertColumn').disabled, button('setPrimaryKey').disabled]).toEqual([query.id, false, false])
+    await act(async () => { button('insertColumn').click(); await settled() })
+    expect([fixture.designers.get(id), state().rows.map(row => row.name)]).toEqual([state(), ['', 'Id', 'Name']])
   })
 
   it('says a stopped save in a warning and a failed one in an error, as notifications that go with the next edit', async () => {

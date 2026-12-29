@@ -77,9 +77,16 @@ export interface SchedulesState {
 }
 export interface SchedulesSnapshot { readonly documents: Readonly<Record<string, SchedulesState>> }
 
-/** Puts the focus in the document: in a new schedule's Name, on the selected schedule, or in the filter box. */
-export function focusSchedules(id: string, target?: 'name' | 'selected'): void {
-  findInWindows(`[data-agent-schedules="${CSS.escape(id)}"] ${target === 'name' ? '[data-schedule-name]' : target === 'selected' ? 'button[aria-current]' : '[data-agent-schedules-focus]'}`)?.focus()
+/** Puts the focus in the document: on Delete's Cancel button while a delete confirmation is open, in a new schedule's Name, on the selected schedule, or in the filter box. */
+export function focusSchedules(id: string, target?: 'name' | 'selected' | 'deleteCancel'): void {
+  const scope = `[data-agent-schedules="${CSS.escape(id)}"]`
+  if (target === 'deleteCancel' || target === undefined) {
+    const cancel = findInWindows(`${scope} [data-schedule-delete-cancel]`)
+    if (cancel) { cancel.closest('[role="alertdialog"]')?.scrollIntoView?.({ block: 'nearest' }); cancel.focus(); return }
+    if (target === 'deleteCancel') return
+  }
+  const selector = target === 'name' ? '[data-schedule-name]' : target === 'selected' ? 'button[aria-current]' : '[data-agent-schedules-focus]'
+  findInWindows(`${scope} ${selector}`)?.focus()
 }
 
 export interface SchedulesServiceOptions extends CustomDocumentTargetOptions {
@@ -90,9 +97,8 @@ export interface SchedulesServiceOptions extends CustomDocumentTargetOptions {
   readonly notices?: DocumentNotices
   /** Opens a job's document (the Timeline's click and Enter, AG-14); throws when it cannot. */
   readonly openJob?: (connectionId: string, name: string) => void
-  /** Focus the document: its filter, or (`name`) the selected schedule's Name field, where New schedule puts the caret. */
-  /** Focus a new schedule's Name, the selected schedule's row (after the Timeline's Open schedule unmounts the focused control), or the filter. */
-  readonly focus?: (id: string, target?: 'name' | 'selected') => void
+  /** Focus a new schedule's Name, the selected schedule's row, Delete's Cancel button, or the filter. */
+  readonly focus?: (id: string, target?: 'name' | 'selected' | 'deleteCancel') => void
   readonly newId?: () => string
 }
 
@@ -123,8 +129,10 @@ export const schedulesText = {
   copyName: (name: string) => `${name} (copy)`.slice(0, agentLimits.nameChars),
   openFailed: 'The job could not be opened.',
   shared: (count: number) => `Shared by ${count} jobs.`,
+  sharedQuiet: 'A change here applies to all of them:',
   sharedRuns: 'Saving changes when all of them run:',
   sharedRenamed: 'Renaming it renames it for all of them:',
+  sharedOver: 'No longer shared once you save.',
   usedByFailed: 'Which jobs use it could not be read.',
   sharedUnseen: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} you cannot see`,
   sharedUnread: (count: number, failed: boolean) => `${count === 1 ? 'one job' : `${count} jobs`} ${failed ? 'Varia could not list' : 'still being read'}`,
@@ -246,7 +254,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
           this.pendingNames.delete(existing.id)
           const match = existing.model.schedules.find(record => record.name === scheduleName) ?? existing.model.schedules.find(record => record.name.toLowerCase() === scheduleName.toLowerCase())
           if (match) {
-            this.patch(existing.id, { mode: 'grid', view: 'all', filter: '' })
+            this.patch(existing.id, { mode: 'grid', view: 'all', filter: '', confirmDelete: undefined })
             this.select(existing.id, String(match.id))
             this.options.focus?.(existing.id, 'selected')
           }
@@ -271,7 +279,7 @@ export class SchedulesService extends SnapshotStore<SchedulesSnapshot> implement
   refresh(id: string): void {
     if (!this.canRefresh(id)) return
     this.feedback.clear(id)
-    this.patch(id, { phase: 'loading', error: undefined })
+    this.patch(id, { phase: 'loading', confirmDelete: undefined, error: undefined })
     void this.describe(id, undefined, undefined, !!this.get(id)?.restored)
   }
   /** Reads the schedules; true when this read landed (not failed, dropped for a later one, or closed). With `reread`, it is there to put
@@ -433,6 +441,11 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const total = this.usedByJobs(id)
     return total > 1 ? total : 0
   }
+  /** Whether more than one job uses the selected schedule as it was read, whatever the draft attaches or detaches. */
+  sharedAsRead(id: string): boolean {
+    const record = this.record(id, this.get(id)?.selected)
+    return !!record && !this.readOnly(id, record) && Math.max(record.jobCount, this.jobsOf(id, record.id)?.length ?? 0) > 1
+  }
   /** How many jobs use the selected schedule once the draft is saved. */
   usedByJobs(id: string): number {
     const record = this.record(id, this.get(id)?.selected)
@@ -520,7 +533,8 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const state = this.get(id)
     return !!state && Object.keys(state.drafts).some(key => this.draftChanged(id, key))
   }
-  private draftChanged(id: string, key: string): boolean {
+  /** Whether a schedule has something to save: a draft typed back to what was read has not. */
+  draftChanged(id: string, key: string): boolean {
     const draft = this.get(id)?.drafts[key]
     if (!draft) return false
     if (key === newScheduleKey) return !draft.blank || draft.jobs.length > 0 || JSON.stringify(draft.fields) !== JSON.stringify(draft.blank)
@@ -531,7 +545,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   // --- Editing ---------------------------------------------------------------------------------------------------------
 
   setView(id: string, view: SchedulesView): void { if (this.get(id)) this.patch(id, { view }) }
-  setMode(id: string, mode: SchedulesMode): void { if (this.get(id)) this.patch(id, { mode }) }
+  setMode(id: string, mode: SchedulesMode): void { if (this.get(id)) this.patch(id, { mode, ...mode === 'timeline' ? { confirmDelete: undefined } : {} }) }
   setSpan(id: string, span: TimelineSpan): void { if (this.get(id)) this.patch(id, { span }) }
   /** The Timeline's Open: the job's document, on this document's connection, with the focus. */
   openJob(id: string, name: string): void {
@@ -726,7 +740,12 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     this.patch(id, { drafts: { ...current.drafts, [key]: { base: record, fields: rebaseScheduleFields(draft.base, record, draft.fields), jobs } }, error: { ...error, message: message(schedulesText.staleKept) } })
     this.dirtyChanged(id)
   }
-  askDelete(id: string): void { if (this.canDelete(id)) this.patch(id, { mode: 'grid', confirmDelete: true, error: undefined }) }
+  askDelete(id: string): void {
+    if (!this.canDelete(id)) return
+    const already = !!this.get(id)?.confirmDelete
+    this.patch(id, { mode: 'grid', confirmDelete: true, error: undefined })
+    if (already) this.options.focus?.(id, 'deleteCancel')
+  }
   cancelDelete(id: string): void { if (this.get(id)?.confirmDelete) this.patch(id, { confirmDelete: undefined }) }
   /** Delete, after its confirmation: sp_delete_schedule without @force_delete, so one a job uses is refused (IN_USE) and kept. */
   async confirmDelete(id: string): Promise<boolean> {
@@ -752,7 +771,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   private async execute(id: string, busy: NonNullable<SchedulesState['busy']>, save: AgentScheduleSave): Promise<boolean> {
     const connectionId = this.connectionOf(id)
     if (!connectionId || !this.live(id)) { this.patch(id, { error: fallback('CONNECTION_LOST', schedulesText.disconnected) }); return false }
-    this.patch(id, { busy, error: undefined })
+    this.patch(id, { busy, confirmDelete: undefined, error: undefined })
     const result = await this.request(id, requestId => this.options.api.executeObjectAction({ action: 'agentSchedule', connectionId, requestId, target: { kind: 'agent' }, agentSchedule: save }))
     if (!this.get(id)) return false
     this.patch(id, { busy: undefined })
@@ -827,8 +846,11 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   /** Unsaved drafts close through Save / Don't Save (the document is dirty); only a save under way refuses. */
   canClose(id: string): string | undefined { return this.get(id)?.busy ? 'The Schedules document is saving. Wait for the save to finish.' : undefined }
   revision(id: string): number { return this.get(id)?.revision ?? 0 }
-  /** The tab's focus: a new schedule's Name, else the filter. */
-  focus(id: string): void { this.options.focus?.(id, this.get(id)?.selected === newScheduleKey ? 'name' : undefined) }
+  /** The tab's focus: Delete's Cancel button while open, a new schedule's Name, else the filter. */
+  focus(id: string): void {
+    const state = this.get(id)
+    this.options.focus?.(id, state?.confirmDelete ? 'deleteCancel' : state?.selected === newScheduleKey ? 'name' : undefined)
+  }
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
@@ -909,6 +931,7 @@ ${scheduleId}`, pending = this.jobReads.get(key)
       const pending = [...this.requests.get(state.id) ?? []]
       if (pending.length) { this.cancel(pending); this.requests.get(state.id)?.clear() }
       if (state.phase === 'loading') this.patch(state.id, { phase: state.model ? 'ready' : 'loadFailed', error: fallback('CONNECTION_LOST', schedulesText.disconnected) })
+      else if (state.confirmDelete) this.patch(state.id, { confirmDelete: undefined })
     }
   }
   private cancel(ids: readonly string[]): void {

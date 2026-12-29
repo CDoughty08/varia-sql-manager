@@ -13,6 +13,7 @@ import EmptyState from '../kit/EmptyState'
 import { useFocusWhenRead } from '../kit/held-focus'
 import StatusPill from '../kit/StatusPill'
 import type { GridViewState } from '../results/ResultsService'
+import { DisconnectedChip, disconnectedViewText } from './DocumentState'
 import type { AgentRunDetail as RunDetail, AgentRunState } from './AgentRunService'
 import type { JobHistoryMessage } from './JobHistoryService'
 
@@ -118,7 +119,10 @@ export default function AgentRun({ documentId: id }: { readonly documentId: stri
       : paused ? <EmptyState title="Resume to read this run" /> : <EmptyState title="Reading run…" />
   return <DocumentFrame id={id} title={displayText(state.jobName)} subtitle={`Run #${state.run.instance}`}
     attributes={{ 'data-agent-run': id }} crumbs={[{ label: displayText(state.label), title: displayText(state.server) }, { label: 'msdb' }]}
-    state={<StatusPill {...status(state)} title={state.reason} />} facts={facts} body={body}
+    state={<>
+      {phase === 'disconnected' ? <DisconnectedChip label={status(state).label} text={detail ? disconnectedViewText : 'The server was disconnected. Reconnect to read this run.'} /> : <StatusPill {...status(state)} title={state.reason} />}
+      <span className="visually-hidden" role="status">{phase === 'disconnected' ? 'The server was disconnected.' : ''}</span>
+    </>} facts={facts} body={body}
     tools={<div className="agent-run-tools">
       {(phase === 'running' || paused) && <button type="button" onClick={() => agentRuns.togglePause(id)}>{paused ? 'Resume' : 'Pause'}</button>}
       <button type="button" disabled={disabled || paused || phase === 'loading'} onClick={() => agentRuns.refresh(id)}><Icon name="refresh" />Refresh</button>

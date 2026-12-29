@@ -21,13 +21,28 @@ export interface StackLayout {
   /** The stack's height: the pane's, or more when the minimum heights overflow it. */
   readonly total: number
 }
+/** How a stack was laid out last, and from what: while `by` is the same, a comparison that shows something else leaves the
+ *  rest in place (`held`, see `heldLayout`). */
+export interface StackPlacement {
+  /** The pane's height. */
+  readonly pane: number
+  /** The pane, the sets, what is collapsed and each result's own rows. */
+  readonly by: readonly unknown[]
+  /** The shares a splitter had left (`TabViewState.weights`), by identity. */
+  readonly weights: ReadonlyMap<string, number> | undefined
+  readonly layout: StackLayout
+  /** Per set, what a comparison shows and the height it needs for it; '' for any other. */
+  readonly shows: readonly string[]
+  readonly needs: readonly string[]
+  readonly held: boolean
+}
 export interface StackSizing {
   /** Each set's `contentHeight` once it has all its rows; undefined while it streams. Weights from a splitter drag replace it as
    *  the set's height, but a set with fewer rows than the minimum may still shrink only to them. */
   readonly content?: readonly (number | undefined)[]
   /** The sets shown as their caption alone. */
   readonly collapsed?: ReadonlySet<number>
-  /** Extra fixed chrome height (e.g. multi-server notice strips) above each set's grid, added to its minimum floor. */
+  /** Extra fixed chrome height (notice strips, a comparison's toolbar and line) around each set's grid, added to its minimum floor. */
   readonly extraMin?: readonly number[]
   /** Enforce the single-set minimum floor even without extra notice strips (e.g. multi-server stack with open Summary band). */
   readonly keepFloor?: boolean
@@ -89,6 +104,19 @@ export function stackLayout(paneHeight: number, count: number, weights: readonly
     top += heights[index] + (index < count - 1 ? g.splitter : 0)
   }
   return { heights, offsets, total: Math.max(pane, top) }
+}
+
+/**
+ * The layout after only some sets (comparisons whose options were pressed) show something else: `needs` has the height each
+ * of them needs now, by place. Nothing above the control just pressed may move, and the stack may not get shorter, which
+ * would clamp its scroll and move it too: every other set keeps its height, and these only grow, downwards.
+ */
+export function heldLayout(before: readonly number[], needs: ReadonlyMap<number, number>, paneHeight: number): StackLayout {
+  const heights = before.map((height, index) => Math.max(height, needs.get(index) ?? 0))
+  const offsets: number[] = []
+  let top = 0
+  for (const height of heights) { offsets.push(top); top += height + g.splitter }
+  return { heights, offsets, total: Math.max(Math.floor(paneHeight), top - g.splitter) }
 }
 
 /**
@@ -170,16 +198,35 @@ export function mountedRange(layout: Pick<StackLayout, 'heights' | 'offsets'>, s
 }
 
 /**
- * Where the stack scrolls to bring grid `index` into view ('nearest'), or undefined when it is in view already or the
+ * Where the stack scrolls to bring grid `index` into view, its start at the top, or undefined when it is in view already or the
  * stack has no height yet: a layout made for a 0 px pane places the grids where they will not be, and the saved scroll
- * position restored once the pane has its height would undo the scroll anyway, so the reveal waits for the height.
+ * position restored once the pane has its height would undo the scroll anyway, so the reveal waits for the height. A grid
+ * taller than the view shows its start, where its name and toolbar are.
  */
 export function revealScrollTop(layout: Pick<StackLayout, 'heights' | 'offsets'>, index: number, scrollTop: number, viewportHeight: number): number | undefined {
   if (viewportHeight <= 0 || index < 0 || index >= layout.offsets.length) return undefined
   const top = layout.offsets[index], bottom = top + layout.heights[index]
-  if (top < scrollTop) return top
-  if (bottom > scrollTop + viewportHeight) return Math.max(top, bottom - viewportHeight)
-  return undefined
+  return top < scrollTop || top > scrollTop && bottom > scrollTop + viewportHeight ? top : undefined
+}
+
+/**
+ * The grid the stack has on screen: the one last used (`preferred`, -1 for none) while enough of it shows, else the first
+ * that shows whole, else the one that fills most of the view. Enough is half of it, or half of what any other shows: less
+ * can be only its summary bar. Captions do not count, and collapsed sets show no grid. Undefined when none shows.
+ */
+export function gridInView(layout: Pick<StackLayout, 'heights' | 'offsets'>, scrollTop: number, viewportHeight: number, preferred: number, collapsed?: ReadonlySet<number>): number | undefined {
+  const whole = (index: number) => layout.heights[index] - g.captionHeight
+  const shown = (index: number) => collapsed?.has(index) ? 0
+    : Math.min(layout.offsets[index] + layout.heights[index], scrollTop + viewportHeight) - Math.max(layout.offsets[index] + g.captionHeight, scrollTop)
+  let best: number | undefined, most = 0, first: number | undefined
+  for (let index = 0; index < layout.offsets.length; index++) {
+    const height = shown(index)
+    if (height > most) { best = index; most = height }
+    // Heights are fractions of a pixel, and the scroll offset is rounded to one.
+    if (first === undefined && height > 0 && height > whole(index) - 1) first = index
+  }
+  const used = preferred >= 0 && preferred < layout.offsets.length ? shown(preferred) : 0
+  return used > 0 && used >= Math.min(whole(preferred), most) / 2 ? preferred : first ?? best
 }
 
 /** A row's scroll offset that shows an item (a tab, a filter's button) from `start` to `start + width` whole, moving as little as it can (an item

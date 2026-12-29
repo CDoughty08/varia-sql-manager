@@ -634,6 +634,8 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     if (!same) this.contextStore.set({ byDocument })
   }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
+  /** Whether the document's server is there to restore on. */
+  isConnected(id: string): boolean { return this.live(id) }
   private live(id: string): boolean {
     const connectionId = this.connectionOf(id)
     return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))

@@ -15,6 +15,7 @@ import { useFocusNext } from '../kit/held-focus'
 import ResizableSplit from '../kit/ResizableSplit'
 import SearchField from '../kit/SearchField'
 import ScheduleEditor from './ScheduleEditor'
+import SharedScheduleNotice from './SharedScheduleNotice'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 
 /** How many shared schedules the pick lists at once; the search narrows the rest. */
@@ -171,36 +172,31 @@ function EntryEditor(props: DetailProps & { readonly entry: JobScheduleEntry; re
   // Without a version even its owner or sysadmin cannot save it (the guard needs it): say that, not who owns it.
   const readOnly = !changeable ? record && (record.version === undefined || !record.modified) && model.sysadmin ? jobScheduleText.unread
     : record?.owner ? jobScheduleText.readOnly(record.owner) : jobScheduleText.unknownOwner : undefined
-  // Once a shared schedule is changed, a banner names the other jobs the change moves and offers the copy, in place of the quiet card.
+  // A shared schedule that may be changed has a notice above its fields, which names the other jobs, offers the copy and warns once it is
+  // changed. The card under them lists every job, as the notice's one line of names is cut.
   // The count is the job's read and the names the shared read, which can be newer: the larger counts, so neither undercounts the other.
   const otherCount = otherCountOf(state, model, entry, record)
-  const sharedEdited = !!record && otherCount > 0 && !readOnly && scheduleEdited(record, entry.fields)
+  const shared = !!record && otherCount > 0 && !readOnly
   const jobsFailed = !!record && (state.scheduleJobs?.[record.id]?.state === 'failed' || (!!state.shared?.model?.links && !state.shared.model.jobs) || (others === undefined && state.shared?.state === 'failed'))
   // Only a read under way is pending: one never started (offline, closed) says nothing rather than reading forever.
   const jobsReading = others === undefined && !jobsFailed && (state.shared?.state === 'loading' || (!!record && state.scheduleJobs?.[record.id]?.state === 'loading'))
-  const unseen = sharedEdited && others !== undefined ? Math.max(0, otherCount - others.length) : 0
+  const unseen = shared && others !== undefined ? Math.max(0, otherCount - others.length) : 0
   // Sysadmin's read lists every job, so one it does not name is one Varia could not list, not one the login cannot see.
   const unseenText = !unseen ? '' : state.shared?.model?.links ? jobScheduleText.sharedEditedUnlisted(unseen) : jobScheduleText.sharedEditedUnseen(unseen)
-  const listing = !!others?.length || unseen > 0
-  const lead = record && scheduleRunsEdited(record, entry.fields) ? jobScheduleText.sharedEditedRuns(otherCount) : jobScheduleText.sharedEditedRenamed(otherCount)
-  const banner = sharedEdited ? <div className="agent-schedule-shared-banner" role="group" aria-label="Shared schedule">
-    <Icon name="warning" />
-    <span className="visually-hidden" role="alert">{`${jobScheduleText.sharedEdited(otherCount)} ${lead.replace(/:$/, '.')}`}</span>
-    <div>
-      <p><span aria-hidden="true"><strong>{jobScheduleText.sharedEdited(otherCount)}</strong> {listing ? lead : lead.replace(/:$/, '.')}</span> {(others ?? []).map((job, index) => <span key={job.id}>{index ? ', ' : ''}<strong>{job.name}</strong></span>)}{unseenText && <span>{(others?.length ?? 0) > 1 ? ', and ' : others?.length ? ' and ' : ''}{unseenText}</span>}{listing ? '.' : ''}</p>
-      {jobsFailed ? <p className="field-note">{jobScheduleText.jobsReadFailed}</p> : jobsReading && <p className="field-note">{jobScheduleText.jobsReading}</p>}
-      <button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.copySchedule(state.id, entry.key))}><Icon name="copy" />{jobScheduleText.copy}</button>
-    </div>
-  </div> : undefined
-  const aside = record && !sharedEdited && (otherCount > 0 || readOnly) ? <section aria-label="Also used by">
+  const notice = shared ? <SharedScheduleNotice edited={!scheduleEdited(record, entry.fields) ? undefined : scheduleRunsEdited(record, entry.fields) ? 'runs' : 'renamed'} count={otherCount}
+    words={count => ({ title: jobScheduleText.sharedEdited(count), quiet: jobScheduleText.sharedQuiet(count), runs: jobScheduleText.sharedEditedRuns(count), renamed: jobScheduleText.sharedEditedRenamed(count) })}
+    jobs={others ?? []} unnamed={unseenText} note={jobsFailed ? jobScheduleText.jobsReadFailed : jobsReading ? jobScheduleText.jobsReading : undefined}>
+    <button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.copySchedule(state.id, entry.key))}><Icon name="copy" />{jobScheduleText.copy}</button>
+  </SharedScheduleNotice> : undefined
+  const aside = record && (readOnly || otherCount > 0) ? <section aria-label="Also used by">
     <h4>Also used by <span className="field-note">{otherCount} {otherCount === 1 ? 'job' : 'jobs'}</span></h4>
     {others?.length ? <ul className="agent-schedule-jobs">{others.map(job => <li key={job.id}><Icon name="agent-job" />{job.name}{job.enabled ? '' : <span className="field-note"> · job disabled</span>}</li>)}</ul>
-      : otherCount > 0 && <p className="field-note">{jobsFailed || state.shared?.model?.links ? jobScheduleText.jobsReadFailed : jobsReading ? jobScheduleText.jobsReading : jobScheduleText.onlyYourJobs}</p>}
-    {readOnly ? <p className="field-note"><Icon name="lock" />{readOnly}</p> : otherCount > 0 && <p className="field-note">{jobScheduleText.shared(otherCount)}</p>}
-    <button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.copySchedule(state.id, entry.key))}><Icon name="copy" />{jobScheduleText.copy}</button>
+      : otherCount > 0 && <p className="field-note">{jobsFailed || state.shared?.model?.links ? jobScheduleText.jobsReadFailed : jobsReading ? jobScheduleText.jobsReading : others && jobScheduleText.onlyYourJobs}</p>}
+    {readOnly && <><p className="field-note"><Icon name="lock" />{readOnly}</p>
+      <button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.copySchedule(state.id, entry.key))}><Icon name="copy" />{jobScheduleText.copy}</button></>}
   </section> : undefined
   return <div className="agent-schedule-entry">
-    {banner}
+    {notice}
     <ScheduleEditor idPrefix={`agent-schedule-${state.id}-${entry.key.replace(/[^\w-]/g, '_')}`} fields={entry.fields} base={record ? scheduleFieldsOf(record) : undefined}
       disabled={!editable || !changeable} problems={problems} now={now} freeSlot={freeSlot(state, model, entry, now)} aside={aside} platform={model.platform} anchor={savedAnchor(state, model, entry)}
       {...fresh ? { onLeaveName: () => service.leaveField(state.id, scheduleNameField(entry.key)) } : {}} onChange={fields => service.updateSchedule(state.id, entry.key, fields)} />

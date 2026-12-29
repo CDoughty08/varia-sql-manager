@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import { areClear } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { areClear, computeFitCamera } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
@@ -134,7 +134,7 @@ vi.mock('../src/renderer/src/core/windows', () => ({
   observeResize: () => ({ dispose() {} }),
   observeIntersection: () => ({ dispose() {} }),
   windowOf: (node: Node) => node.ownerDocument?.defaultView ?? window,
-  windows: { onDidAdopt: vi.fn(() => ({ dispose() {} })) }
+  windows: { all: () => [], onDidAdopt: vi.fn(() => ({ dispose() {} })) }
 }))
 
 import {
@@ -1418,6 +1418,27 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     // The margins of the scene's bounds would leave less than this.
     expect(camera.scale).toBeGreaterThan((126 - 40) / scene.bounds.height)
     dispose()
+  })
+
+  it.each([137, 187, 199])('fits a comparison under its legend and as large as that leaves, in a canvas %d px high', async height => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperties(root, { clientWidth: { value: 520 }, clientHeight: { value: height } })
+    const at = (x: number, y: number) => ({ x, y, width: 228, height: 64 })
+    const scene = buildControlFlowScene([makeTask('t1', 'Alpha'), makeTask('t2', 'Beta')], [], { nodes: { 'Package\\Alpha': at(100, 100), 'Package\\Beta': at(300, 320) }, annotations: [] })
+    const engine = new SsisCanvasEngine({
+      root, scene, colors, selectedNodes: new Set(), selectedConstraints: new Set(), interactionMode: 'pan', fitTight: true, overlays: () => ({ top: 34, bar: 34 }), onSelectNodes() {}, onSelectConstraint() {},
+      onToggleContainerCollapse() {}, onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {}, onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    engine.zoomToFit()
+    const camera = engine.getCamera(), tops = scene.nodes.map(node => camera.y + node.y * camera.scale), ends = scene.nodes.map(node => camera.y + (node.y + node.height) * camera.scale)
+    expect(Math.min(...tops)).toBeGreaterThanOrEqual(34)
+    expect(Math.max(...ends)).toBeLessThanOrEqual(height)
+    // With the margin a designer leaves around its diagram, names would be harder to read.
+    if (height > 180) expect(camera.scale).toBeGreaterThan(computeFitCamera(scene.bounds, 520, height, { top: 34 }).scale * 1.1)
+    engine.dispose()
+    raf.mockRestore()
   })
 
   it('draws the Heat Map badge in the color of the outcome, on cards of every height', async () => {

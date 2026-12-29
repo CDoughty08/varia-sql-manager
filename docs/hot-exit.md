@@ -23,7 +23,8 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
   before eligible targets reconnect.
 - Queries reopen with output hidden. Showing it again uses your last [output position and sizes](editor-groups.md#in-the-editor).
   The session keeps no output preferences, results or Plan History document. Restoring a query never reopens a
-  closed Query editor panel or takes the foreground from Object Explorer.
+  closed Query editor panel or takes the foreground from Object Explorer. The query shown after a start has the keyboard,
+  unless you pressed a key or clicked before it was ready, or its panel is closed.
 - If the renderer crashes while reopening tabs (at startup or after Reload Window), Reload in the crash dialog retries
   the same checkpoint, unsaved text included.
 
@@ -73,8 +74,8 @@ query, following the setting and the pinned shelf as a query does; a clean one i
   password typed is not kept, so the close asks about it as before (AutoRecover keeps
   only its last copy from before the password was typed).
 - **Reopening.** The tab reopens with its changes and its unsaved mark, disconnected, with a **Kept from last session** chip in its header whose
-  popover says that its server must connect and offers **Connect**. When that target connects (at start, by Connect, or by reconnecting), the document reads
-  the object again and puts the changes on top, saying so. If the server is connected under a different login or connection settings, or the kept target was not matched automatically, the document never rebinds silently; instead, the chip's popover lists the live connection(s) for that server with their logins and offers **Use this connection** to attach explicitly (alongside **Connect**). Where the object was also changed on the server, the
+  popover says that its server must connect and offers **Reconnect…**, or **Connect** with the server filled in when Object Explorer does not have it. When that target connects (at start, by Connect, or by reconnecting), the document reads
+  the object again and puts the changes on top, saying so. If the server is connected under a different login or connection settings, or the kept target was not matched automatically, the document never rebinds silently; instead, the chip's popover lists the live connection(s) for that server with their logins and offers **Use this connection** to attach explicitly (alongside **Reconnect…** or **Connect**). Where the object was also changed on the server, the
   document's own values win and the notice asks to check them before saving; a job changed since opens the job document's
   field-by-field comparison, with Reload and keep my changes.
   If that read fails, a notification says why, the chip stays, and the changes stay on last session's read: a proxy's, credential's, alert's or operator's Save waits
@@ -100,7 +101,7 @@ and the pinned shelf as a query does; a clean or already-created designer is not
   connects (at start, by Connect, or by reconnecting), the designer attaches and refreshes the database's schemas and
   version band in place while preserving every unsaved edit. When the target is not matched automatically (for example,
   a different login or an older recovery copy), the **Restored** chip's popover offers **Use this connection** for live
-  connections to that server (naming their logins) or **Connect**.
+  connections to that server (naming their logins), beside **Reconnect…** or **Connect** as for an Agent document.
 - **AutoRecover** keeps the same state for an unsaved Table Designer draft at its interval (once per change), with its
   target and non-secret target registration metadata, and Recover reopens it the same way. An unreadable or corrupted kept state reopens nothing for that tab and
   names it.

@@ -8,7 +8,7 @@ import { ResultError } from '../src/renderer/src/results/ResultClient'
 import { comparisonTabLabel } from '../src/renderer/src/grid/result-picker'
 import { ResultsService, resultLimits, setKey, slotOf, type TabResults } from '../src/renderer/src/results/ResultsService'
 import { descriptor, fakeResultClient, summaryOf, type FakeHandle } from './fixtures/results'
-import { manualTimers } from './fixtures/workbench'
+import { manualTimers, workbenchFixture } from './fixtures/workbench'
 
 const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
 function held<T>() {
@@ -211,12 +211,12 @@ describe('the Compare popover', () => {
     const keys = run(resultLimits.sets - 1)
     const answer = held<DiffAnswer>()
     vi.mocked(handle(keys[0]).diff).mockReturnValueOnce(answer.promise)
-    const notify = vi.spyOn(results, 'notify')
+    const fail = vi.spyOn(results, 'fail')
     const first = compare.comparePair('t1', keys[0], keys[1], { exact: false })
     // 999 results and one comparison in flight: the next is refused, and says why.
     await expect(compare.comparePair('t1', keys[1], keys[2], { exact: false })).resolves.toBeUndefined()
     expect(handle(keys[1]).diff).not.toHaveBeenCalled()
-    expect(notify).toHaveBeenCalledWith('t1', compareFullText)
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', keys[2], `compare:${keys[1]}`, 'Could not compare Result 2 with Result 3: ' + compareFullText, undefined)
     // From the picker the sentence is the picker's.
     await expect(compare.comparePair('t1', keys[1], keys[2], { exact: false, quiet: true })).resolves.toMatchObject({ error: compareFullText })
     answer.resolve({ descriptor: descriptor(5000, { index: 999, kind: 'diff' }), match: { mode: 'auto', columns: ['Id'] }, same: 1, changed: 0, added: 0, removed: 0, soft: 0, approximate: false, leftOnly: [], rightOnly: [], repeated: 0, possible: 0, possibleSkipped: false, nothingPaired: false, columnChanges: [], trailingHidden: 0, overview: [], units: 0, layout: 'unified' })
@@ -407,10 +407,29 @@ describe('the Compare popover', () => {
     expect(compare.getSnapshot().pickers.t1).toMatchObject({ target: keys[1], swapped: false, exact: false })
   })
 
-  it('says a failure in the toolbar once the popover has closed, and a success closes a popover reopened on that pair', async () => {
+  it('names the pair in its notification, and replaces only what the same work said of the same result', async () => {
+    const f = workbenchFixture(), doc = f.documents.create('q.sql', 'SELECT 1', 'master')
+    f.results.begin(doc.id, 'q')
+    void f.results.finish(doc.id, 'q', { summary: summaryOf([0, 1, 2].map(index => descriptor(index + 1, { index }))) })
+    const sets = f.results.getSnapshot()[doc.id].sets, keys = sets.map(set => set.key), shown = () => f.notifications.getSnapshot().visible.map(toast => toast.message.replace(/^q\.sql: /, ''))
+    const fails = async (from: number, to: number, reason: string) => {
+      vi.mocked((sets[from].handle as unknown as FakeHandle).diff).mockRejectedValueOnce(new ResultError('TOO_LARGE', reason))
+      await f.compare.comparePair(doc.id, keys[from], keys[to], { exact: false })
+    }
+    await fails(0, 2, 'No room.')
+    await fails(1, 2, 'No room.')
+    f.results.fail(doc.id, keys[2], 'sort', 'Could not sort the results: No room.')
+    expect(shown()).toEqual(['Could not compare Result 1 with Result 3: No room.', 'Could not compare Result 2 with Result 3: No room.', 'Could not sort the results: No room.'])
+    // The same comparison again takes the place of what it said before.
+    await fails(0, 2, 'Too large to compare.')
+    expect(shown()).toEqual(['Could not compare Result 1 with Result 3: Too large to compare.', 'Could not compare Result 2 with Result 3: No room.', 'Could not sort the results: No room.'])
+    f.dispose()
+  })
+
+  it('says a failure in a notification once the popover has closed, and a success closes a popover reopened on that pair', async () => {
     const { compare, results, run, handle } = fixture()
     const keys = run(2)
-    const notify = vi.spyOn(results, 'notify')
+    const fail = vi.spyOn(results, 'fail'), notify = vi.spyOn(results, 'notify')
     compare.open('t1', keys[1])
     const failure = held<DiffAnswer>()
     vi.mocked(handle(keys[0]).diff).mockReturnValueOnce(failure.promise)
@@ -418,7 +437,8 @@ describe('the Compare popover', () => {
     compare.close('t1')
     failure.reject(new ResultError('TOO_LARGE', 'Too large to compare.'))
     await failing
-    expect(notify).toHaveBeenCalledWith('t1', 'Too large to compare.')
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', keys[1], `compare:${keys[0]}`, 'Could not compare Result 1 with Result 2: Too large to compare.', 'TOO_LARGE')
+    expect(notify).not.toHaveBeenCalled()
     expect(compare.getSnapshot().pickers.t1).toBeUndefined()
     // Closed and opened again on the same pair while it runs: the success closes the new popover too.
     compare.open('t1', keys[1])

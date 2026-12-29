@@ -72,6 +72,8 @@ const viewLines = () => page.locator('.monaco-editor .view-lines .view-line').co
 
 try {
   await launch()
+  // The query shown at the start has the keyboard, with no click first.
+  await expect(textbox()).toBeFocused()
 
   // 1. Comment Selection writes -- with no space, as SSMS does; Uncomment Selection restores the text.
   await setText('select a\nselect b\nselect c')
@@ -920,6 +922,23 @@ try {
   await expect(documentTab(page, sixth)).toHaveCount(0)
   await expect(documentTab(page, seventh)).toHaveCount(1)
   expect(await activeDocumentName(page)).toBe(seventh)
+  // From the query, a right-click on a tab that is not shown is no move to it: once the menu closes, keys reach the query.
+  await textbox().focus()
+  await documentTab(page, secondTab).click({ button: 'right' })
+  await expect(menu('Query tab')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(textbox()).toBeFocused()
+  expect(await activeDocumentName(page)).toBe(seventh)
+  // In the empty query it does nothing; on the tab it is Close.
+  await page.keyboard.press('Backspace')
+  await expect(documentTab(page, secondTab)).toHaveCount(1)
+  // Nor is a shortcut pressed over the open menu whose command is not a tab's.
+  for (let time = 0; time < 2; time++) {
+    await documentTab(page, secondTab).click({ button: 'right' })
+    await expect(menu('Query tab')).toBeVisible()
+    await page.keyboard.press('Control+R')
+    await expect(textbox()).toBeFocused()
+  }
   // A title bar menu gives focus back to such a tab too, but its Close Query closes the query on screen, as it says.
   await page.keyboard.press('Control+N')
   await expect.poll(async () => (await order()).length).toBe(4)
@@ -1730,6 +1749,69 @@ try {
   console.log('Editor checks: in a split at three widths an open transaction moves and resizes no button of its query bar.')
   console.log('Editor checks: pressing another group\'s output divider moves the keyboard to its query, which F5 then runs.')
   console.log('Editor checks: split-pane Find & Replace Close button stays clickable through compact hover tooltip in both active and inactive panes.')
+
+  // UI-006: opening a file from a focused tab, Object Explorer, or the Standard toolbar puts the keyboard in the opened
+  // file (so Backspace and typing reach it, not the prior tab or tree), and cancelling from the toolbar puts it in the query.
+  const openFocusA = 'open-focus-a.sql', openFocusB = 'open-focus-b.sql'
+  const openFocusAPath = join(profile, openFocusA), openFocusBPath = join(profile, openFocusB)
+  await writeFile(openFocusAPath, 'SELECT 1')
+  await writeFile(openFocusBPath, 'SELECT 2')
+  const tabBeforeOpen = await activeDocumentName(page)
+  await documentTab(page, tabBeforeOpen).click()
+  await expect(documentTab(page, tabBeforeOpen)).toBeFocused()
+  await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, openFocusAPath)
+  await page.keyboard.press('Control+O')
+  await expect.poll(() => activeDocumentName(page)).toBe(openFocusA)
+  await expect(textbox()).toBeFocused()
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('X')
+  await expect(documentTab(page, tabBeforeOpen)).toHaveCount(1)
+  await expect.poll(editorText).toBe('XSELECT 1')
+  // From Object Explorer: Ctrl+O focuses the opened file so typing reaches it rather than jumping the tree.
+  await explorerTree(page).focus()
+  await expect(explorerTree(page)).toBeFocused()
+  await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, openFocusBPath)
+  await page.keyboard.press('Control+O')
+  await expect.poll(() => activeDocumentName(page)).toBe(openFocusB)
+  await expect(textbox()).toBeFocused()
+  await page.keyboard.type('S')
+  await expect.poll(editorText).toBe('SSELECT 2')
+  // From the toolbar's Open button: activating an already-open file focuses it, and Cancel puts focus in the query, by mouse or keyboard and wherever it was.
+  await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, openFocusAPath)
+  await toolbarButton(page, 'Open').click()
+  await expect.poll(() => activeDocumentName(page)).toBe(openFocusA)
+  await expect(textbox()).toBeFocused()
+  await page.keyboard.type('Y')
+  await expect.poll(editorText).toBe('XYSELECT 1')
+  await application.evaluate(({ dialog }) => {
+    globalThis.__ui006CancelCalls = 0
+    dialog.showOpenDialog = async () => { globalThis.__ui006CancelCalls++; return { canceled: true, filePaths: [] } }
+  })
+  await toolbarButton(page, 'Open').click()
+  await expect.poll(() => application.evaluate(() => globalThis.__ui006CancelCalls)).toBe(1)
+  await expect(toolbarButton(page, 'Open')).toBeEnabled()
+  await expect(textbox()).toBeFocused()
+  await page.keyboard.type('Z')
+  await expect.poll(editorText).toBe('XYZSELECT 1')
+  for (const [index, [from, key]] of [[documentTab(page, openFocusA), 'J'], [explorerTree(page), 'K']].entries()) {
+    if (key === 'J') await from.click()
+    else await from.focus()
+    await expect(from).toBeFocused()
+    await toolbarButton(page, 'Open').click()
+    await expect.poll(() => application.evaluate(() => globalThis.__ui006CancelCalls)).toBe(index + 2)
+    await expect(textbox()).toBeFocused()
+    await page.keyboard.type(key)
+    await expect.poll(editorText).toBe(`XYZ${'JK'.slice(0, index + 1)}SELECT 1`)
+  }
+  await toolbarButton(page, 'Open').focus()
+  await expect(toolbarButton(page, 'Open')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect.poll(() => application.evaluate(() => globalThis.__ui006CancelCalls)).toBe(4)
+  await expect(toolbarButton(page, 'Open')).toBeEnabled()
+  await expect(textbox()).toBeFocused()
+  await page.keyboard.type('Q')
+  await expect.poll(editorText).toBe('XYZJKQSELECT 1')
+  console.log('Editor checks: opening a file from a focused tab, Object Explorer, or the toolbar puts focus in the opened query, and toolbar Open Cancel returns focus to the query.')
 
   expect(failures).toEqual([])
   await close()

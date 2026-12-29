@@ -6,7 +6,7 @@ import { focusOutput } from '../contributions/output-focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useGridSetting, usePanelShown } from './useGridSetting'
 import { useCommandEnabled } from '../core/useCommand'
-import { observeResize, windows } from '../core/windows'
+import { observeResize, watchCovered, windows } from '../core/windows'
 import { documentProvider } from '../documents'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { columnTitle } from '../grid/selection'
@@ -20,6 +20,7 @@ import { heldReason } from './operations'
 import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
 import { searchBoxKeyAction, searchCount, searchCountTitle, type SearchMode } from './search'
 import { compactCount, formatCount } from './status'
+import { useOutputStarting } from './use-running-look'
 
 /** A tool's name: its command's, as the ⋯ menu, the grid's menu and the palette show it, without the ellipsis. */
 const nameOf = (id: CommandId): string => commandDescriptor(id).title.replace(/…$/, '')
@@ -524,6 +525,7 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
     const owner = trigger.closest('[data-output-owner]')
     owner?.addEventListener('varia-dismiss-output', onBlur)
     const adoption = windows.onDidAdopt(() => { if (trigger.ownerDocument.body !== host) openChangeRef.current(false) })
+    const covered = watchCovered(trigger, onBlur)
     doc.addEventListener('pointerdown', onPointerDown, true)
     view?.addEventListener('blur', onBlur)
     return () => {
@@ -531,6 +533,7 @@ function ToolbarChoiceMenu<T extends string>({ tabId, label, icon, choices, curr
       doc.removeEventListener('pointerdown', onPointerDown, true)
       view?.removeEventListener('blur', onBlur)
       adoption.dispose()
+      covered.dispose()
     }
   }, [open, host])
 
@@ -698,6 +701,7 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
   const gridDisabled = !tab || tab.sets.length === 0 || (tabs && isSummaryActive(tab))
   // A re-run keeps the toolbar in place, disabled, until its first result arrives.
   const waiting = !!tab?.heldViews && tab.sets.length === 0
+  const starting = useOutputStarting(tabId)
   const unavailable = waiting ? 'available once a result arrives' : 'unavailable on Summary'
   // Saving to a table waits for the run's end, so its button keeps its place, disabled, while the query runs again.
   const couldSaveBqTable = useRef(false)
@@ -787,7 +791,7 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
     if (more) more.focus({ preventScroll: true })
     else onFocusLost?.()
   })
-  return <div ref={mounted} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown} {...keepFocus}>
+  return <div ref={mounted} className="results-toolbar" role="toolbar" aria-label="Results tools" data-run-starting={starting ? '' : undefined} onKeyDown={keyDown} {...keepFocus}>
     <ResultsSearchBox tabId={tabId} disabled={gridDisabled && !waiting} waiting={waiting} />
     <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled} unavailable={unavailable}
       open={openMenu === 'space'} onOpenChange={next => setOpenMenu(next ? 'space' : null)} onChoose={mode => choose(whitespaceChoices, whitespace, mode)} />

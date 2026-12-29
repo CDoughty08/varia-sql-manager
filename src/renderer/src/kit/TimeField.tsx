@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { watchCovered } from '../core/windows'
 import Icon from '../Icon'
 import {
   edgePart, eraseDigit, partNames, partNumber, partRange, partText, pickerColumns, pickerPlace, pickerStep, parseTimeText, stepPart, timeFieldClock, timeParts,
@@ -226,7 +227,8 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
     doc.addEventListener('scroll', placeCard, true)
     view.addEventListener('resize', placeCard)
     view.addEventListener('blur', blur)
-    return () => { doc.removeEventListener('pointerdown', press, true); doc.removeEventListener('scroll', placeCard, true); view.removeEventListener('resize', placeCard); view.removeEventListener('blur', blur) }
+    const covered = watchCovered(field, () => setPicker(undefined))
+    return () => { doc.removeEventListener('pointerdown', press, true); doc.removeEventListener('scroll', placeCard, true); view.removeEventListener('resize', placeCard); view.removeEventListener('blur', blur); covered.dispose() }
   }, [open])
   // Focus goes to the column of the part the field was on once the picker is drawn.
   const opened = useRef(false)

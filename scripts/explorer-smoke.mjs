@@ -1191,6 +1191,14 @@ try {
   await expect(optionsButton).toBeFocused()
   await expect(optionsButton).toHaveAttribute('aria-expanded', 'false')
   await expect(explorerSearchPopover(page, 'Search options')).toHaveCount(0)
+  // It closes as the other workspace covers it, and its button has the keyboard on return.
+  await page.keyboard.press('Enter')
+  await expect(explorerSearchPopover(page, 'Search options').locator(':focus')).toHaveCount(1)
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(optionsButton).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(optionsButton).toBeFocused()
+  await expect(explorerSearchPopover(page, 'Search options')).toHaveCount(0)
   // Types combine in a nonmodal popover, with a visible summary after it closes; no expanded chip wall.
   const typesButton = explorerSearchTypes(page), typePicker = explorerSearchPopover(page, 'Object types')
   const filter = name => explorerSearchCheck(page, name)

@@ -20,9 +20,10 @@ import Segmented from '../kit/Segmented'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
 import Switch from '../kit/Switch'
+import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
-import DocumentState, { keptNotice, unreadNotice } from './DocumentState'
+import DocumentState, { keptNotice, unreadNotice, useDocumentLive } from './DocumentState'
 import { type AgentObjectState, type AlertDocumentService } from './AlertOperatorDocumentService'
 
 type State = AgentObjectState<AgentAlertDocumentModel, AgentAlertDraft>
@@ -230,10 +231,13 @@ function OptionsSection({ state, model, draft, editable, problems, changed, serv
   </div>
 }
 
+/** The longest a fired alert usually says, for the header to keep its room. */
+const stateRoom = 'Last fired 2026-10-20 20:00:00 · 99 times'
+
 /** The header's history: last occurred and how often, or that it has never fired. */
-function History({ model }: { readonly model?: AgentAlertDocumentModel }) {
-  const alert = model?.alert
-  if (!alert) return model ? <StatusPill tone="neutral" label="Not saved yet" /> : null
+function History({ model }: { readonly model: AgentAlertDocumentModel }) {
+  const alert = model.alert
+  if (!alert) return <StatusPill tone="neutral" label="Not saved yet" />
   if (!alert.enabled) return <StatusPill tone="neutral" label="Disabled" />
   return <StatusPill tone={alert.occurrences ? 'warning' : 'success'} label={alert.lastOccurred ? `Last fired ${alert.lastOccurred.replace('T', ' ')} · ${alert.occurrences.toLocaleString()} times` : 'Never fired'} />
 }
@@ -241,14 +245,15 @@ function History({ model }: { readonly model?: AgentAlertDocumentModel }) {
 export default function AlertDocument({ documentId }: { documentId: string }) {
   const { alertDocuments, documents: openDocuments } = useWorkbench()
   const { documents } = useServiceSnapshot(alertDocuments)
+  const live = useDocumentLive(alertDocuments, documentId)
   const state = documents[documentId]
   useFocusWhenRead(openDocuments, documentId, !!state?.model)
   if (!state) return <div className="agent-alert-document" />
   const { model, draft } = state
   const editable = alertDocuments.canEdit(state.id), problems = alertDocuments.shownProblems(state.id) as readonly AgentAlertProblem[]
   const changed = model?.alert && state.base && draft ? new Set<AgentAlertField>(changedAgentAlertFields(state.base, draft)) : new Set<AgentAlertField>()
-  const args = { tabId: state.id }
-  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, ...saveVerbLabel(!!model?.alert, state.changes), reason: alertDocuments.saveBlocked(state.id), emphasis: 'primary' }]
+  const args = agentDocumentArgs(state.id, 'activeDocumentIsAgentAlert')
+  const verbs: Verb[] = [{ command: 'agentAlert.reload', args, label: 'Reload' }, { command: 'agentAlert.save', args, ...saveVerbLabel(!!model?.alert || (!model && state.target.kind === 'agentAlert'), state.changes), reason: alertDocuments.saveBlocked(state.id), emphasis: 'primary' }]
   const flowContent = !model || !draft
     ? state.phase === 'loading' ? <Skeleton rows={4} label="Reading the alert" /> : <p className="field-note">{state.phase === 'loadFailed' ? 'Nothing to show: the alert could not be read.' : ''}</p>
     : (() => {
@@ -281,11 +286,10 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   const failure = errorInDocument(state)
   const banner = <>
     {failure && <InlineError message={failure.message} code={failure.code} context={`Alert ${name} on ${state.server}`} actions={recovery} />}
-    {model?.readOnly && <p className="document-status"><Icon name="lock" />{model.readOnly}</p>}
   </>
   return <FieldHints resetKey="alert"><ObjectInspectorFrame id={`agent-alert-${state.id}`} surface="full" title={name} subtitle={model?.alert || saved ? 'Alert Properties' : 'New Alert'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Alerts' }]}
-    state={<DocumentState progress={phaseLabel} unread={unreadNotice(state)} kept={keptNotice(state, 'alert', alertDocuments.live(state.id))} keptTarget={{ documentId: state.id, server: state.server, noun: 'alert', isLive: () => alertDocuments.live(state.id) }}><History {...model ? { model } : {}} /></DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
+    state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'alert', live)} keptTarget={{ documentId, server: state.server, noun: 'alert', isLive: () => alertDocuments.live(documentId) }} {...saved ? { room: stateRoom } : {}}>{model && <History model={model} />}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
     attributes={{ 'data-agent-alert': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void alertDocuments.deliver(state.id, destination) }}
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}

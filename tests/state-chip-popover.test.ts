@@ -12,6 +12,7 @@ import {
 } from '../src/renderer/src/kit/state-popover-coordinator'
 import NotificationBell from '../src/renderer/src/kit/NotificationBell'
 import Toasts from '../src/renderer/src/kit/Toasts'
+import { windows } from '../src/renderer/src/core/windows'
 import { keepToastsClear, toastOffset, useToastClearance } from '../src/renderer/src/kit/toast-clearance'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -341,6 +342,24 @@ describe('StateChipPopover', () => {
     expect(document.activeElement).toBe(tool)
   })
 
+  it('hands on the focus it or its popover had when it goes away by itself, and leaves a focus elsewhere alone', async () => {
+    const next = document.createElement('button')
+    document.body.append(next)
+    const onFocusLost = vi.fn(() => next.focus())
+    const chip = createElement(StateChipPopover, { open: true, onOpenChange: () => {}, tone: 'warning', triggerContent: 'Chip', onFocusLost, children: createElement('button', { type: 'button' }, 'Inside') })
+    for (const focused of ['Chip', 'Inside', '']) {
+      onFocusLost.mockClear()
+      const { root } = mountIn(document, chip), other = document.createElement('input')
+      document.body.append(other)
+      const target = focused ? [...document.querySelectorAll('button')].find(button => button.textContent === focused)! : other
+      target.focus()
+      expect(document.activeElement).toBe(target)
+      act(() => { root.render(null) })
+      await settle()
+      expect([onFocusLost.mock.calls.length, document.activeElement === (focused ? next : other)], focused).toEqual([focused ? 1 : 0, true])
+    }
+  })
+
   it('respects pinned vs transient outside-click, partial-mock menus.controller, modalOpen, and focus-safe Escape', () => {
     const menuListeners = new Set<() => void>()
     const menuState = { levels: [] as unknown[], menubar: { open: null as string | null } }
@@ -515,6 +534,40 @@ describe('toasts beside an open popover', () => {
     left = 799
     resized()
     expect([popover.style.left, shift()]).toEqual(['799px', 864 - 814])
+  })
+  it('stay clear of a question docked in a pane by its place in the window, also as it is scrolled or goes to another window', () => {
+    const toasts = document.body.appendChild(document.createElement('section')), rest = box(1048, 820, 380, 44)
+    const shift = (): number => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    for (const [name, at] of Object.entries({ offsetLeft: () => rest.left, offsetTop: () => rest.top - shift(), offsetWidth: () => 380, offsetHeight: () => 44 } satisfies Record<string, () => number>)) Object.defineProperty(toasts, name, { get: at })
+    cleanups.push(keepToastsClear(toasts))
+    const pane = document.body.appendChild(document.createElement('div')), question = pane.appendChild(document.createElement('div'))
+    // Its offsets count from the pane, and say nothing about the window.
+    for (const [name, at] of Object.entries({ offsetLeft: 0, offsetTop: 600, offsetWidth: 472, offsetHeight: 71 })) Object.defineProperty(question, name, { get: () => at })
+    let top = 805
+    question.getBoundingClientRect = () => new DOMRect(968, top, 472, 71)
+    function Question({ open }: { readonly open: boolean }) {
+      useToastClearance({ current: question }, open, 'docked')
+      return null
+    }
+    const { root } = mountIn(document, createElement(Question, { open: true }))
+    expect(shift()).toBe(864 - 797)
+    top = 700
+    pane.dispatchEvent(new Event('scroll'))
+    expect(shift()).toBe(0)
+    top = 805
+    pane.dispatchEvent(new Event('scroll'))
+    expect(shift()).toBe(864 - 797)
+    // Closed, and asked again.
+    act(() => { root.render(createElement(Question, { open: false })) })
+    expect(shift()).toBe(0)
+    act(() => { root.render(createElement(Question, { open: true })) })
+    expect(shift()).toBe(864 - 797)
+    const other = document.implementation.createHTMLDocument('popout'), otherToasts = other.body.appendChild(other.createElement('section'))
+    for (const [name, at] of Object.entries({ offsetLeft: 1048, offsetTop: 820, offsetWidth: 380, offsetHeight: 44 })) Object.defineProperty(otherToasts, name, { get: () => at })
+    cleanups.push(keepToastsClear(otherToasts))
+    other.body.append(other.adoptNode(pane))
+    act(() => { windows.adopted() })
+    expect([shift(), otherToasts.style.getPropertyValue('--toast-up')]).toEqual([0, `${864 - 797}px`])
   })
 })
 

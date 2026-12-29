@@ -549,6 +549,32 @@ describe('QueryHintsService', () => {
     expect(f.hints.get(model, view)?.isIncomplete).toBe(false)
   })
 
+  it('says when a pass is on its way, and when one ended without facts', async () => {
+    const f = await fixture()
+    const reply = deferred<ApiResult<QueryHintsResult>>()
+    f.send.mockReturnValueOnce(reply.promise).mockResolvedValue({ ok: false, error: 'busy', code: 'BUSY' })
+    const { model, view, test } = f.query()
+    expect(f.hints.pending(model)).toBe(true)
+    await tick()
+    expect(f.hints.pending(model)).toBe(true)
+    const changed = vi.fn()
+    f.hints.subscribe(changed)
+    reply.resolve({ ok: false, error: 'failed', code: 'BACKEND_ERROR' })
+    await tick(0)
+    expect(changed).toHaveBeenCalledOnce()
+    expect(f.hints.pending(model)).toBe(false)
+    // Preempted once, the pass is still to come. After its one retry it is not.
+    test.edit('SELECT 2')
+    await tick()
+    expect(changed).toHaveBeenCalledOnce()
+    expect(f.hints.pending(model)).toBe(true)
+    await tick()
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(f.hints.pending(model)).toBe(false)
+    view.dispose()
+    expect(f.hints.pending(model)).toBe(false)
+  })
+
   it('excludes welcome queries, blanks, large and unmanaged models, and both multi-target modes', async () => {
     const f = await fixture()
     for (const text of [welcomeQueryText, previousWelcomeQueryText.replaceAll('\n', '\r\n'), ' \r\n ', 'x'.repeat(languageLimits.documentCharacters + 1)]) f.query(text)

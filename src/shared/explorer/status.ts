@@ -101,9 +101,10 @@ const healthWords = ['not healthy', 'partially healthy', 'healthy'] as const
 const roleWords = ['resolving', 'primary', 'secondary'] as const
 const healthTones: readonly StatusTone[] = ['critical', 'warning', 'success']
 
-/** The server's chips: running Agent jobs, running SSIS executions, then availability group health (none without groups),
- *  summed up by the least healthy group. Group names are the server's own text; the renderer shows them through
- *  displayText. */
+/** The server's chips: running Agent jobs, running SSIS executions and availability group health (none without groups),
+ *  summed up by the least healthy group. A group that is not healthy comes first, because a narrow pane shows only the first
+ *  chip and running jobs are normal; healthy groups come last. Group names are the server's own text; the renderer shows
+ *  them through displayText. */
 export function serverChips(runningJobs: number | null | undefined, groups: readonly GroupRow[] | undefined, runningSsis?: number | null): StatusChip[] {
   const chips: StatusChip[] = []
   if (runningJobs !== null && runningJobs !== undefined && runningJobs > 0) {
@@ -124,7 +125,9 @@ export function serverChips(runningJobs: number | null | undefined, groups: read
     const label = `${subject} ${healthWords[worst]}`
     const lines = groups.slice(0, maxGroupLines).map(group => `${group.name}: ${healthWords[Math.max(0, Math.min(2, group.health))]}, ${roleWords[group.role] ?? roleWords[0]}`)
     if (groups.length > maxGroupLines) lines.push(`and ${groups.length - maxGroupLines} more`)
-    chips.push({ id: 'availability', tone: healthTones[worst], label, words: `Availability groups: ${label}`, title: ['Availability groups', ...lines].join('\n'), icon: worst === 2 ? 'pass' : undefined })
+    const chip: StatusChip = { id: 'availability', tone: healthTones[worst], label, words: `Availability groups: ${label}`, title: ['Availability groups', ...lines].join('\n'), icon: worst === 2 ? 'pass' : undefined }
+    if (worst === 2) chips.push(chip)
+    else chips.unshift(chip)
   }
   return chips
 }
@@ -276,7 +279,7 @@ export const statusChipDocs: readonly { readonly kind: 'server' | 'database' | '
   { kind: 'database', chip: 'SINGLE USER / RESTRICTED USER', tone: 'warning', when: 'user_access 1 or 2' },
   { kind: 'server', chip: 'n Agent jobs', tone: 'running', when: 'running SQL Server Agent jobs: those of its current session that started and have not stopped (none while none runs)' },
   { kind: 'server', chip: 'n SSIS running', tone: 'running', when: 'active SSIS Catalog executions (running, pending or stopping; none while none runs)' },
-  { kind: 'server', chip: '<group> healthy / partially healthy / not healthy', tone: 'success, warning, critical', when: 'the least healthy availability group (several: "n AGs …"); its tooltip names each group with its health and this replica\'s role' },
+  { kind: 'server', chip: '<group> healthy / partially healthy / not healthy', tone: 'success, warning, critical', when: 'the least healthy availability group (several: "n AGs …"); its tooltip names each group with its health and this replica\'s role. A group that is not healthy comes before the other chips, so a narrow pane shows it; healthy groups come after them' },
   ...Object.entries(agentStates).map(([state, value]) => ({ kind: 'agent' as const, chip: value.label, tone: value.tone, when: `the Agent service's state ${state}: ${value.title}` })),
   { kind: 'agent', chip: 'n jobs', tone: 'running', when: 'as the server\'s chip; the node\'s sublabel says "Agent XPs disabled" while that option is 0, and an unknown service state shows no chip' },
   { kind: 'agentJob', chip: 'Running · step n/m', tone: 'running', when: 'the job is executing, waiting for a worker thread or performing completion actions (Job Activity Monitor\'s agent.jobs read, while its Jobs folder is open); the step count where msdb gives it' },

@@ -79,9 +79,9 @@ monitor samples, and only speaks for the last sample when it is paused or stoppe
 
 Sessions shows the sessions probe's rows in a live grid (one row per session, toned blocked, blocking, rolling back,
 system or departed). It is the results grid with live rows: the same header, whose sort buttons (Shift+click adds a key)
-and funnels on the facet columns ask the backend, which sorts and filters each sample, and the same selection, keys,
+and funnels on the facet columns ask the backend, which sorts and filters each sample, and the same selection (including whole-column selection from headers or Ctrl+Space), keys,
 column sizing, Copy (Ctrl+C), Copy with Headers (Ctrl+Shift+C) and Query Output's context menu (Copy, Select All, Save
-Results As, Sort, Filter › Filter Column Values… and Clear Filters, Fit Column, View › Show Spaces and Tabs and Show All White Space). A funnel (or Alt+Down) lists the column's values with their counts from the facets
+Results As, Sort, Filter › Filter Column Values… and Clear Filters, Fit Column, View › Show Spaces and Tabs and Show All White Space). In Sessions, Blocking and Active Expensive Queries no row is selected until you pick one, and when the row you picked last leaves the list (filtered out, ended, or its session id reused by another client's session) the picked rows are cleared rather than the selection moving to another session; whole columns and Select All stay selected. A funnel (or Alt+Down) lists the column's values with their counts from the facets
 and (Blanks), with a search and the results grid action list (Tick all, Untick all, the matches, the selected values); OK filters by the ticked values. The toolbar holds the view chips,
 the Show chips (System, Varia's own), the filter box (sent when typing pauses, on Enter or on leaving it; Escape clears
 it) and Clear filters, which keeps the Show chips. All of them travel as the source's args and the
@@ -270,7 +270,7 @@ were cleared; charts draw a gap there.
 
 ### Sessions (`sessions`)
 
-Probe `activity.sessions`; key `sessionId` (with `loginTime` for rates); at most 10,000 rows. Default order: Session ID ascending. Row tones: blocked (error), blocking (warning), rollback (running), departed (muted), system (muted). A selected row whose session ended stays one more sample, toned departed.
+Probe `activity.sessions`; key `sessionId` (with `loginTime` for rates); at most 10,000 rows. Default order: Session ID ascending. Row tones: blocked (error), blocking (warning), rollback (running), departed (muted), system (muted). A selected row whose session ended stays one more sample, toned departed, and leaves the selection.
 
 | Column | Id | Type | Unit | Shown | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -314,7 +314,7 @@ Probe `activity.sessions`; key `sessionId` (with `loginTime` for rates); at most
 
 ### Blocking (`blocking`)
 
-Probe `activity.sessions`; key `sessionId`; at most 2,000 rows. Order: lead blockers by sessions downstream, then longest wait, each followed by the sessions it blocks. Row tones: blocked (error), blocking (warning), departed (muted). A selected row whose session ended stays one more sample, toned departed.
+Probe `activity.sessions`; key `sessionId`; at most 2,000 rows. Order: lead blockers by sessions downstream, then longest wait, each followed by the sessions it blocks. Row tones: blocked (error), blocking (warning), departed (muted). A selected row whose session ended stays one more sample, toned departed, and leaves the selection.
 
 | Column | Id | Type | Unit | Shown | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -341,7 +341,7 @@ Probe `activity.sessions`; key `sessionId`; at most 2,000 rows. Order: lead bloc
 
 ### Active Expensive Queries (`activeQueries`)
 
-Probe `activity.sessions`; key `sessionId`, `requestId` (with `startTime` for rates); at most 100 rows. Default order: CPU (ms) descending. Row tones: blocked (error), rollback (running), departed (muted). A selected row whose session ended stays one more sample, toned departed.
+Probe `activity.sessions`; key `sessionId`, `requestId` (with `startTime` for rates); at most 100 rows. Default order: CPU (ms) descending. Row tones: blocked (error), rollback (running), departed (muted). A selected row whose session ended stays one more sample, toned departed, and leaves the selection.
 
 | Column | Id | Type | Unit | Shown | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -477,6 +477,14 @@ text and database come from a cache of 2,000 texts, read for the shown rows that
 4 statements per sample, most expensive first; until its text arrives a row says "Loading text…", which the
 filter box does not match. A text SQL Server no longer has, or one the login may not read, stays blank.
 
+Varia's own queries are left out unless **Varia's own** is on. The server's query statistics do not name the program, so
+the SQL Varia runs by itself (this monitor and the other live views, Object Explorer, search and IntelliSense, Query Store,
+deadlocks and the SSIS Catalog) starts with the comment `/* Varia SQL Manager */`, which the text statement looks for. A query
+is Varia's own when a text of it has the comment and no text read of it lacks it. They are left out before the list is cut to
+its rows, and the switch acts on the last sample at once. Some still show: a query until its text is read, the statements
+inside a system procedure that Varia calls, what an older version of Varia ran, and what you asked for, such as a script or
+an object action. SQL in your query tabs always shows.
+
 ### TempDB Files (`tempdbSpace`)
 
 Probe `activity.memory`; key `fileId`; at most 256 rows. Default order: Total (MB) descending.
@@ -543,6 +551,7 @@ Toggles: System sessions (`activityMonitor.showSystemSessions`, off by default),
 case-insensitively against Login, Database, Application, Agent Job, Host Name, Command, Wait Type, Status.
 Header funnels (or Alt+Down in a cell) list each value with its count, and (Blanks), with the results grid's action list, for Login, Database, Application, Host Name, Wait Type, Command, Status.
 Several values in one column match any of them; filters on several columns must all match.
+Recent Expensive Queries has Varia's own too (off by default).
 Resource Waits has Hide benign waits (on by default), which leaves out benign wait types and the Idle category.
 
 | Data File I/O view | Id | Shows |
@@ -682,7 +691,9 @@ Varia's: a client sets all three at login, so a pool session must also be one wh
 Object Actions connection to that server was given when it opened, and that it may still hold: an Object Actions
 session's until its connection closes, a pool session's while a connection holds it and for 10 minutes after the last
 closes, past the 4 to 8 minutes SqlClient keeps an idle pooled connection (SQL Server gives a freed id to the next
-client). A session that only claims them, under any other id, shows as itself. The ledger can be wrong for a while:
+client). SqlClient lets the login of a cancelled pooled open finish and keeps its session in the pool, so Varia takes that
+session once to record its id and gives it back (`SqlService.RecordLeftover`).
+A session that only claims them, under any other id, shows as itself. The ledger can be wrong for a while:
 SqlClient's idle connection resiliency, which the Object Explorer and Scripting pools keep, can give a held connection a
 new session id without opening it again, so that session shows as itself and its old id, which SQL Server may give to
 another client, still counts. That only labels; ending a session (`VariaSessions.Protected`, for Kill) refuses every
@@ -735,7 +746,8 @@ arrives while the row is read does not change which session it names.
 
 Right-click a row: **Details…**, **Kill Process…**, **View Live Plan** and **View Cached Plan** head Query Output's menu in those three panes, and the palette has
 **Session Details…**, **Kill Process…**, **View Live Plan** and **View Cached Plan**, which act on the row the menu was opened on, else the focused grid's active
-row, else the active row of the session pane focused last. None has a key.
+row, else the active row of the session pane focused last. They need a picked cell or row: while a whole column or everything is selected they are off, and so are the
+plan buttons, until you pick a row. Right-clicking a row picks it. A column header's menu has no session commands. None has a key.
 
 **Plan Peek** (`activity.sessionPlan`) fetches either the live execution plan (`sys.dm_exec_query_statistics_xml`) or the cached plan
 (`sys.dm_exec_query_plan` with automatic `sys.dm_exec_text_query_plan` fallback for deeply nested XML) for a running request, binding
@@ -826,7 +838,8 @@ connection; a lock wait or another passing failure waits out the keep time.
 
 The Agent Job cell is a link: a click, or Enter on it, opens the job's document (focused if it is open) at its History, which
 shows the run live. Query Output's menu in the three session panes adds **Open Job** (`activity.openJob`) and **Stop Job**
-(`activity.stopJob`), and the palette has both; they act on the row as Details does. Stop Job is the job menu's guarded
+(`activity.stopJob`), and the palette has both; they act on the row as Details does, and are off
+for a session that runs no job. Stop Job is the job menu's guarded
 Stop, run without a confirm as Object Explorer's is (the `stopJob` object action with the job id the program name carries, so a job since replaced under the name is
 refused); its answer is a notification, as Kill's (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job's name, so a
 login msdb names no job to is told why instead. The Details flyout lists the job under Identity and Now, as a link, and Copy

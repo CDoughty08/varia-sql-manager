@@ -9,7 +9,7 @@ import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize, requestFrame } from '../core/windows'
 import Icon from '../Icon'
 import { formatCount } from '../results/status'
-import { DocumentHeader, useHeaderVerbs, type Crumb, type HeaderVerb, type Verb } from './DocumentFrame'
+import { DocumentHeader, runStop, useHeaderVerbs, type Crumb, type HeaderVerb, type Verb } from './DocumentFrame'
 import type { ProblemSeverity } from './document-frame'
 import { useHeldFocus } from './held-focus'
 import {
@@ -32,6 +32,9 @@ export interface InspectorKpi {
   /** The longest value (and `sub`) it usually shows: it keeps room for them, so one that arrives later moves none of the ones after it. Several,
    *  one a line, where the font decides which is longest. */
   readonly reserve?: string
+  /** For a last fact of any length (an owner's name): it takes the room its row has left and is cut there, its tooltip being the whole of it, so
+   *  its length neither starts a row nor saves one. */
+  readonly fill?: boolean
   /** Its value is still being read: a placeholder bar stands in for it. */
   readonly pending?: boolean
 }
@@ -160,7 +163,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     }
   }, [])
   // Saving turns the fields off, or empties a password field by drawing it anew: the focus is back once it can be, else on the section's tab.
-  const heldFocus = useHeldFocus(localRootRef, () => selectedTabButton())
+  // Meanwhile a run's Stop has it.
+  const heldFocus = useHeldFocus(localRootRef, () => selectedTabButton(), () => runStop(localRootRef.current))
   const handleRootFocus = (event: FocusEvent<HTMLDivElement>) => {
     heldFocus.onFocusCapture(event)
     hadFocusRef.current = true
@@ -406,7 +410,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={headerTools} verbs={verbs} />
     {surface === 'full' && kpis.length > 0 && <dl className="inspector-kpi-strip" aria-label="Key metrics">
       {kpis.map(kpi => (
-        <div key={kpi.id} className="inspector-kpi-item" title={kpi.pending ? undefined : kpi.title ?? `${kpi.label}: ${kpi.value}`}>
+        <div key={kpi.id} className="inspector-kpi-item" data-fill={kpi.fill || undefined} title={kpi.pending ? undefined : kpi.title ?? `${kpi.label}: ${kpi.value}`}>
           <dt className="inspector-kpi-label">{kpi.label}</dt>
           <dd className="inspector-kpi-value" data-reserve={kpi.reserve}>
             {kpi.pending ? <span className="inspector-kpi-wait"><span className="visually-hidden">Loading…</span>{'\u00a0'}</span> : <span>{kpi.value}</span>}

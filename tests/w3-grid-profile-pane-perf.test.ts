@@ -21,6 +21,7 @@ import * as tilesModule from '../src/renderer/src/activity/tiles'
 import * as statusBarAppearanceModule from '../src/renderer/src/status-bar-appearance'
 import QueryPopoutWindow from '../src/renderer/src/editor-groups/QueryPopoutWindow'
 import type { EditorAreaController, QueryPopoutRecord } from '../src/renderer/src/editor-groups/EditorArea'
+import { KeptLength } from '../src/renderer/src/popouts/kept-length'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { descriptor, summaryOf } from './fixtures/results'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -861,6 +862,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
       root: document.body,
       status,
       bounds: { x: 0, y: 0, width: 800, height: 600 },
+      keptSize: { width: new KeptLength(800, 800, 16, 80), height: new KeptLength(600, 600, 16, 80) },
       title,
       dispose: () => {}
     }

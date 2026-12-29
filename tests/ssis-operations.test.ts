@@ -45,10 +45,18 @@ const ssisdb = (connectionId: string, lost = false): ExplorerMenuNode => ({
 class FakeGrid extends SnapshotStore<LiveGridSnapshot> {
   copy = vi.fn(async (_headers: boolean) => ({ ok: true as const, value: { rows: 1, bytes: 1, truncatedCells: 0, partial: false } }))
   cells: string[] = []
+  cleared = 0
+  /** The state its owner keeps for it, where a real grid notes that nothing is selected. */
+  state?: { cleared?: boolean }
+  clearSelection() {
+    this.cleared++
+    if (this.state) this.state.cleared = true
+    this.publish({ ...this.getSnapshot(), activeKey: undefined, selection: undefined })
+  }
   setKey(activeKey?: string) { this.publish({ ...this.getSnapshot(), activeKey }) }
   snapshot(key: string, left?: string, read?: Promise<void>, known = true, type = 'Create and start execution') {
     const cells = [key, type, 'Running', 'F', 'P', 'Load.dtsx', '']
-    const table = { mode: 'snapshot', handle: { getWindow: async () => { await read; return { count: 1, text: cells } } },
+    const table = { mode: 'snapshot', descriptor: { rowsAvailable: 2, truncated: true }, handle: { getWindow: async () => { await read; return { count: 1, text: cells } } },
       ...left ? { tracked: { keys: [left], rows: [-1] } } : {} }
     this.publish({ ...known ? { activeKey: key } : {}, selection: { active: { row: 1 } }, table } as unknown as LiveGridSnapshot)
   }
@@ -354,6 +362,23 @@ describe('Integration Services Operations documents', () => {
     // Filter updates pass { refresh: true } so paused or load-guarded views refresh immediately (P1-15).
     expect(handle().refreshes).toBe(2)
   })
+  it('grays Refresh while the list is paused, and says so when its filters wait for the resume', () => {
+    const { operations: service, handle, commands } = operations()
+    const id = service.open('c1', 'executions')
+    handle().set({ status: 'live' })
+    const states = () => [commands.isEnabled('ssis.refreshOperations'), commands.unavailableReason('ssis.refreshOperations'), service.filtersWait(id)]
+    expect(states()).toEqual([true, undefined, false])
+    service.togglePause(id)
+    expect(states()).toEqual([false, operationsText.resumeFirst, false])
+    // On their way to the backend, new filters do not wait: rows it holds may answer them. Those they cannot do.
+    service.update(id, filters => ({ ...filters, statuses: [4] }))
+    expect(states()).toEqual([false, operationsText.resumeFirst, false])
+    service.update(id, filters => ({ ...filters, kinds: ['validation'] }))
+    handle().argsWait('ssis.operations.list', true)
+    expect(states()).toEqual([false, operationsText.resumeFirst, true])
+    service.togglePause(id)
+    expect(states()).toEqual([true, undefined, false])
+  })
   it('says why an empty window may be empty: names match whole unless Names start with is on', () => {
     expect(emptyDetail(base)).toBe(operationsText.permissions)
     expect(emptyDetail({ ...base, statuses: [4], caller: 'sa' })).toBe(operationsText.permissions)
@@ -448,6 +473,121 @@ describe('Integration Services Operations documents', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it("highlights nothing once the user's own filters took the chosen row away, and leaves a refresh's neighbour to be chosen", async () => {
+    const { operations: service, handle, commands, context } = operations()
+    const id = service.open('c1', 'operations')
+    handle().set({ status: 'live' })
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    /** The grid takes the revision the view holds; `answers`: it was read under the filters shown. */
+    const revision = (key: string, answers = true) => {
+      if (answers) handle().applyArgs('ssis.operations.list')
+      grid.snapshot(key)
+    }
+    vi.spyOn(handle(), 'table').mockImplementation(() => grid.getSnapshot().table)
+    const open = () => commands.isEnabled('ssis.openExecution')
+    revision('108')
+    expect(open()).toBe(true)
+    // A row that leaves in a refresh hands its highlight to a neighbour nobody chose: Open waits until Enter or a menu chooses it.
+    revision('107')
+    expect([grid.cleared, open()]).toEqual([0, false])
+    await commands.execute('ssis.openExecution', undefined, 'keybinding')
+    await vi.waitFor(() => expect(service.place(id)).toMatchObject({ kind: 'execution', executionId: 107 }))
+    service.step(id, -1)
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    revision('106')
+    expect(open()).toBe(false)
+    service.menuOpens({ kind: 'ssisOperations', tabId: id })
+    expect([open(), context.getState().ssisOperationStoppable]).toEqual([true, true])
+    // A menu opened before the row is read offers both, and they wait for the read.
+    revision('105')
+    grid.unread('104')
+    expect([open(), context.getState().ssisOperationStoppable]).toEqual([false, false])
+    service.chooseHighlighted(id)
+    expect([open(), context.getState().ssisOperationStoppable]).toEqual([true, true])
+    revision('106')
+    service.chooseHighlighted(id)
+    // The Failed tile: a read already under way ends first with the old filters' rows, which settle nothing.
+    service.setFilters(id, { ...service.get(id)!.filters, statuses: [4] })
+    revision('106', false)
+    expect([grid.cleared, open()]).toEqual([0, true])
+    revision('103')
+    expect(grid.cleared).toBe(1)
+    expect(grid.getSnapshot().selection).toBeUndefined()
+    expect([open(), service.get(id)?.selected]).toEqual([false, undefined])
+    // Nor is there a row to copy, until the user chooses one.
+    const copies = ['ssis.copyOperations', 'ssis.copyOperationsWithHeaders'] as const
+    const target = { target: { kind: 'ssisOperations', tabId: id } } as const
+    expect(copies.map(command => [commands.isEnabled(command, target), commands.unavailableReason(command, target)])).toEqual(copies.map(() => [false, operationsText.copyNothing]))
+    grid.snapshot('103')
+    expect(copies.map(command => commands.isEnabled(command, target))).toEqual([true, true])
+  })
+  it('acts on whatever row the user selects next, by any key or a column header, and still on none a refresh moved to', async () => {
+    for (const preset of ['operations', 'executions'] as const) {
+      const { operations: service, handle, commands, context } = operations()
+      const id = service.open('c1', preset)
+      handle().set({ status: 'live' })
+      const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+      grid.state = service.gridState(id)
+      service.attachGrid(id, grid as unknown as LiveGrid)
+      vi.spyOn(handle(), 'table').mockImplementation(() => grid.getSnapshot().table)
+      const offered = () => [commands.isEnabled('ssis.openExecution'), context.getState().ssisOperationStoppable]
+      /** Left or Right, Select All or a header's press: the grid selects, and nothing else tells the service. */
+      const select = (key: string) => { grid.state!.cleared = undefined; grid.move(key) }
+      vi.useFakeTimers()
+      try {
+        grid.snapshot('103')
+        service.choosePreview(id, 'context')
+        await vi.advanceTimersByTimeAsync(10)
+        service.setFilters(id, { ...service.get(id)!.filters, statuses: [2] })
+        handle().applyArgs('ssis.operations.list')
+        grid.snapshot('108')
+        expect([grid.cleared, grid.getSnapshot().selection, offered()]).toEqual([1, undefined, [false, false]])
+        select('108')
+        expect(offered()).toEqual([true, true])
+        grid.setKey('108')
+        await vi.advanceTimersByTimeAsync(400)
+        expect([service.get(id)?.selected?.id, offered()]).toEqual([108, [true, true]])
+        // In a list that previews the chosen run, this one is previewed as after any other key.
+        expect(service.get(id)?.preview?.executionId).toBe(preset === 'executions' ? 108 : undefined)
+        // It stays chosen through a refresh; a row the refresh moves to instead is not chosen, until the user goes to another.
+        grid.snapshot('108')
+        expect(offered()).toEqual([true, true])
+        grid.snapshot('107')
+        expect(offered()).toEqual([false, false])
+        select('105')
+        grid.setKey('105')
+        await vi.advanceTimersByTimeAsync(400)
+        expect([service.get(id)?.selected?.id, offered()]).toEqual([105, [true, true]])
+        // Selected, but not read before the next refresh put another row in its place.
+        select('104')
+        grid.unread('102')
+        await vi.advanceTimersByTimeAsync(10)
+        grid.setKey('102')
+        expect(offered()).toEqual([false, false])
+      } finally { vi.useRealTimers() }
+    }
+  })
+  it('grays Stop Operation and Open in an open row menu once the row turns out to be one they do not fit', async () => {
+    const { operations: service, handle, commands, menus } = operations()
+    const id = service.open('c1', 'operations')
+    handle().set({ status: 'live' })
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    const target = { kind: 'ssisOperations', tabId: id } as const, args = { target, tabId: id }
+    const states = () => (['ssis.stopOperation', 'ssis.openExecution'] as const).map(command => menus.resolve('ssis.operation.context', target).flatMap(item => item.kind === 'command' && item.id === command ? [item.enabled] : []))
+    expect(service.readMenuTarget(target)).toBeUndefined()
+    // A finished validation, whose cells take a moment: everything is offered until they are there.
+    let arrive!: () => void
+    grid.select('103', ['103', 'Validate package', 'Failed', 'F', 'P', 'Load.dtsx', ''], new Promise<void>(resolve => { arrive = resolve }))
+    const read = service.readMenuTarget(target)
+    expect([states(), commands.unavailableReason('ssis.stopOperation', args)]).toEqual([[[true], [true]], undefined])
+    arrive()
+    expect(await read).toBe(target)
+    expect(states()).toEqual([[false], [false]])
+    expect(commands.unavailableReason('ssis.stopOperation', args)).toBe(operationsText.notStoppable(103))
+    expect(service.readMenuTarget(target)).toBeUndefined()
+  })
   it('keeps a choice through a refresh of the list while its row is still the active one, and never moves it to another', async () => {
     const { operations: service, panes } = operations()
     panes.set({ ...panes.getSnapshot(), editor: true })
@@ -501,7 +641,7 @@ describe('Integration Services Operations documents', () => {
     } finally { vi.useRealTimers() }
   })
   it('opens the run a double-click chose when a refresh replaces the list between its presses, and never another row\'s', async () => {
-    const { operations: service, panes } = operations()
+    const { operations: service, panes, commands } = operations()
     panes.set({ ...panes.getSnapshot(), editor: true })
     const id = service.open('c1', 'operations')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
@@ -563,6 +703,30 @@ describe('Integration Services Operations documents', () => {
       const late = open()
       await vi.advanceTimersByTimeAsync(2100)
       expect(late()).toBeUndefined()
+      // Enter, or the row's menu, before the refreshed list says where the chosen row went: it stands for that choice too,
+      // whether its operation was read before the refresh or not.
+      for (const known of [true, false]) {
+        if (known) grid.snapshot('102')
+        else grid.unread('102')
+        service.choosePreview(id, 'click')
+        if (known) await vi.advanceTimersByTimeAsync(10)
+        grid.unread('103')
+        service.menuOpens({ kind: 'ssisOperations', tabId: id })
+        void commands.execute('ssis.openExecution', undefined, 'keybinding')
+        await vi.advanceTimersByTimeAsync(10)
+        grid.setKey('103')
+        await vi.advanceTimersByTimeAsync(30)
+        expect([service.place(id)?.kind, service.get(id)?.selected]).toEqual(['list', undefined])
+      }
+      // Where the row stayed, Enter opens it.
+      grid.snapshot('102')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(10)
+      grid.unread('102')
+      void commands.execute('ssis.openExecution', undefined, 'keybinding')
+      grid.setKey('102')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(service.place(id)).toMatchObject({ kind: 'execution', executionId: 102 })
     } finally { vi.useRealTimers() }
   })
   it('never promotes a displaced row to preview or Stop while the selected execution leaves the grid', async () => {
@@ -874,6 +1038,7 @@ describe('Integration Services Operations documents', () => {
     expect(handle().refreshes).toBe(1)
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.snapshot('108')
     await commands.execute('ssis.copyOperationsWithHeaders', undefined, 'api')
     expect(grid.copy).toHaveBeenCalledWith(true)
     grid.copy.mockResolvedValueOnce({ ok: false, error: 'This live view stopped; its rows are no longer available.', code: 'RESULT_RELEASED' } as never)
@@ -886,6 +1051,7 @@ describe('Integration Services Operations documents', () => {
     handle().set({ status: 'live' })
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
     service.attachGrid(id, grid as unknown as LiveGrid)
+    grid.snapshot('108')
     await commands.execute('ssis.copyOperations', undefined, 'api')
     expect(grid.copy).toHaveBeenLastCalledWith(false)
     await settings.update({ 'queryResults.grid.copyColumnHeaders': true })

@@ -171,7 +171,7 @@ try {
   const subscribed = await calls('live.subscribe')
   expect(subscribed.at(-1).params).toMatchObject({
     source: 'activity',
-    args: { filters: [{ table: 'sessions', view: 'all', showSystem: false, showVaria: false }, { table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true }, { table: 'files', fileView: 'all', latencyWarningMs: 20, latencyErrorMs: 50 }] },
+    args: { filters: [{ table: 'sessions', view: 'all', showSystem: false, showVaria: false }, { table: 'waitCategories', hideBenign: true }, { table: 'waitTypes', hideBenign: true }, { table: 'recentQueries', showVaria: false }, { table: 'files', fileView: 'all', latencyWarningMs: 20, latencyErrorMs: 50 }] },
     probes: [{ probe: 'activity.overview', intervalMs: 2000 }, { probe: 'activity.sessions', intervalMs: 2000 }, { probe: 'activity.resources', intervalMs: 5000 }, { probe: 'activity.queries', intervalMs: 30000, paused: true }, { probe: 'activity.memory', intervalMs: 5000, paused: true }]
   })
   // Sessions and Resource Waits show on first open, so their probes run from the start.
@@ -353,15 +353,37 @@ try {
   await expect(showVaria).toHaveAttribute('aria-pressed', 'true')
   await expect(monitor().getByText(/^4 sessions · system sessions hidden$/)).toBeVisible()
   await showVaria.click()
+  // Filtering out the selected session clears the selection instead of jumping to a neighbour, and clearing the filter
+  // leaves nothing selected; column selection via header click and Ctrl+Space still works.
+  const livePlan = filters.getByRole('button', { name: 'Live Plan', exact: true })
+  const cachedPlan = filters.getByRole('button', { name: 'Cached Plan', exact: true })
+  await expect(livePlan).toBeDisabled()
+  await expect(cachedPlan).toBeDisabled()
+  await sessionsGrid.getByRole('gridcell', { name: 'app_orders', exact: true }).click()
+  await expect(livePlan).toBeEnabled()
+  await expect(cachedPlan).toBeEnabled()
   // The filter box matches the text columns once typing settles.
   await filters.getByRole('searchbox', { name: 'Filter sessions', exact: true }).fill('billing')
   await expect(monitor().getByText(/^1 session · 1 filter on/)).toBeVisible()
   await expect(sessionsGrid.getByRole('gridcell', { name: 'app_billing', exact: true })).toBeVisible()
+  await expect(livePlan).toBeDisabled()
+  await expect(cachedPlan).toBeDisabled()
+  await expect(sessionsGrid.getByRole('gridcell', { selected: true })).toHaveCount(0)
   await filters.getByRole('button', { name: 'Clear filters', exact: true }).click()
   await expect(filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })).toHaveValue('')
   // A facet column's header has the results grid's funnel: its popover lists the values with their counts from the
   // facets, and OK sends the ticked values to the backend as the source's args. A column the source cannot filter has none.
   await expect(monitor().getByText(/^3 sessions/)).toBeVisible()
+  await expect(livePlan).toBeDisabled()
+  await expect(cachedPlan).toBeDisabled()
+  await expect(sessionsGrid.getByRole('gridcell', { selected: true })).toHaveCount(0)
+  // Clicking a column header and pressing Ctrl+Space both select the whole column.
+  await columnHeader('Login').click({ position: { x: 8, y: 10 } })
+  for (const row of [0, 1, 2]) await expect(loginAt(row)).toHaveAttribute('aria-selected', 'true')
+  await sessionsGrid.getByRole('gridcell', { name: 'app_orders', exact: true }).click()
+  await expect(loginAt(1)).toHaveAttribute('aria-selected', 'false')
+  await page.keyboard.press('Control+Space')
+  for (const row of [0, 1, 2]) await expect(loginAt(row)).toHaveAttribute('aria-selected', 'true')
   await columnHeader('Session ID').hover()
   await expect(columnHeader('Session ID').locator(gridPart.funnelButton)).toBeHidden()
   await columnHeader('Database').hover()
@@ -594,7 +616,7 @@ try {
   // Details… and Kill Process… head Query Output's menu on a session row (Sessions, Blocking, Active Expensive Queries).
   const sessionMenu = async (grid, cell) => {
     // A click selects the row first, so the menu's enablement reads that row's session.
-    const target = grid.getByRole('gridcell', { name: cell, exact: true })
+    const target = typeof cell === 'string' ? grid.getByRole('gridcell', { name: cell, exact: true }) : cell
     await expect(target).toBeVisible()
     await target.click()
     await target.click({ button: 'right' })
@@ -650,18 +672,18 @@ try {
   await writeFile(join(control, 'activity-blocked'), '')
   await firstTabs.getByRole('tab', { name: /^Blocking/ }).click()
   await expect(chains.getByRole('gridcell', { name: '└─ 61', exact: true })).toBeVisible({ timeout: 15_000 })
-  await (await sessionMenu(chains, '57')).getByRole('menuitem', { name: /^Details…/ }).click()
+  await (await sessionMenu(chains, gridCell(chains, 0, 0))).getByRole('menuitem', { name: /^Details…/ }).click()
   const lead = monitor().getByRole('dialog', { name: /^Session 57/ })
   await expect(lead).toBeVisible()
   await expect.poll(async () => (await calls('activity.details')).at(-1)?.params).toMatchObject({ sessionId: 57, loginTime: '2026-11-09T08:00:00.000' })
   // Tab passes over the controls it covers, and Escape closes it from the pane under it too.
-  await chains.getByRole('gridcell', { name: '57', exact: true }).click()
+  await gridCell(chains, 0, 0).click()
   for (let stop = 0; stop < 12; stop++) {
     await page.keyboard.press('Shift+Tab')
     const [focused, over] = await Promise.all([box(monitor().locator('css=:focus')), box(lead)])
     expect(focused.x + Math.min(120, focused.width / 2), `stop ${stop} before the pane`).toBeLessThanOrEqual(focused.y + focused.height <= over.y ? Infinity : over.x + 1)
   }
-  await chains.getByRole('gridcell', { name: '57', exact: true }).click()
+  await gridCell(chains, 0, 0).click()
   await page.keyboard.press('Escape')
   await expect(lead).toHaveCount(0)
   await rm(join(control, 'activity-blocked'))
@@ -755,7 +777,7 @@ try {
   await expect.poll(async () => (await queriesPatches()).some(probe => probe.paused === false)).toBe(true)
   const recent = monitor().getByRole('grid', { name: /^Recent Expensive Queries/ })
   await expect(recent).toBeVisible()
-  await expect(monitor().getByText('3 queries by query hash', { exact: true })).toBeVisible()
+  await expect(monitor().getByText('3 queries by query hash · Varia\'s own hidden', { exact: true })).toBeVisible()
   // The first sample has no window: its rows go by total CPU. Query is the first column, in view at any width.
   const queryAt = row => recent.locator(gridCellSelector(row, 0))
   await expect(queryAt(0)).toHaveText(/^SELECT c\.CustomerId/)
@@ -778,12 +800,22 @@ try {
   await expect(rankBy.getByRole('button', { name: 'CPU', exact: true })).toHaveAttribute('aria-pressed', 'false')
   await expect.poll(async () => (await queriesPatches()).map(probe => probe.sort).filter(Boolean).at(-1)).toEqual([{ column: 'executionsPerMinute', descending: true, table: 0 }])
   await expect(queryAt(0)).toHaveText(/^UPDATE dbo\.Invoices/)
-  await expect(monitor().getByText('3 queries by query hash', { exact: true })).toBeVisible()
+  await expect(monitor().getByText('3 queries by query hash · Varia\'s own hidden', { exact: true })).toBeVisible()
   expect((await calls('live.update')).slice(rankUpdates).some(call => call.params.refresh)).toBe(false)
+  // Varia's own queries are left out until the Show chip lists them, in their place in the order; no chip or row area moves.
+  const ownQueries = monitor().getByRole('tabpanel', { name: 'Recent Expensive Queries', exact: true }).getByRole('button', { name: "Varia's own", exact: true })
+  const gridTop = (await recent.boundingBox()).y
+  await ownQueries.click()
+  await expect(ownQueries).toHaveAttribute('aria-pressed', 'true')
+  await expect(monitor().getByText('4 queries by query hash', { exact: true })).toBeVisible()
+  await expect(queryAt(1)).toHaveText(/^SELECT s\.session_id/)
+  expect((await recent.boundingBox()).y).toBe(gridTop)
+  await ownQueries.click()
+  await expect(monitor().getByText('3 queries by query hash · Varia\'s own hidden', { exact: true })).toBeVisible()
   // Leaving the pane pauses the probe again: the plan cache is read only for a pane someone can see.
   await firstTabs.getByRole('tab', { name: 'Sessions', exact: true }).click()
   await expect.poll(async () => (await queriesPatches()).at(-1)?.paused).toBe(true)
-  console.log('Recent queries passed: the probe runs only while the pane shows, rows arrive by CPU, a rank chip reorders the rows at once.')
+  console.log('Recent queries passed: the probe runs only while the pane shows, rows arrive by CPU, a rank chip reorders the rows at once, and Varia\'s own show only when asked for.')
 
   step = 'tempdb, plan peek and buffer pool'
   // View Cached Plan from the Sessions context menu opens a .sqlplan tab with connection and database context.

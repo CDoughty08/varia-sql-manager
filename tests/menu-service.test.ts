@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { actsOnTab } from '../src/shared/commands/catalog'
 import type { Platform } from '../src/shared/commands/keybindings'
 import type { ThemeSummary } from '../src/shared/theme/types'
 import type { FocusAdapter } from '../src/renderer/src/core/focus'
@@ -73,6 +74,18 @@ describe('menu service', () => {
     menus.controller.click(0, indexOf(items, 'file.save'))
     expect(order).toEqual(['closed', 'restore editor'])
     expect(fixture.commands.getSnapshot().error).toBe('“Save” is no longer available: something changed after the menu opened.')
+  })
+  it('says why instead when the command knows, as one whose menu opened before it had read what it is for', async () => {
+    const { menus, fixture } = setup()
+    let reason: string | undefined
+    vi.spyOn(fixture.commands, 'isEnabled').mockImplementation(() => !reason)
+    vi.spyOn(fixture.commands, 'unavailableReason').mockImplementation(() => reason)
+    menus.controller.openContext(menus.resolve('ssis.operation.context', { kind: 'ssisOperations', tabId: 't1' }), { kind: 'point', x: 0, y: 0 }, { keyboard: true, label: 'Operation' })
+    const { items } = menus.controller.view.levels[0]
+    expect(items[indexOf(items, 'ssis.stopOperation')]).toMatchObject({ enabled: true })
+    reason = 'Operation 103 cannot be stopped.'
+    menus.controller.click(0, indexOf(items, 'ssis.stopOperation'))
+    expect(fixture.commands.getSnapshot()).toEqual({ error: reason, kind: 'warning' })
   })
   it('returns focus when the menus close without a choice, but not when one menu replaces another', () => {
     const { menus, state, order } = setup()
@@ -410,6 +423,8 @@ describe('context menus', () => {
     const focus: FocusAdapter = { capture: () => doc.activeElement ?? undefined, restore: target => { order.push(`restore ${names.get(target) ?? String(target)}`); (target as FakeElement | undefined)?.focus() } }
     const caret = { left: 300, top: 120, right: 300, bottom: 139 }
     const menus = new MenuService({ platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme, focus, modalOpen: () => state.modal,
+      keyActsOnTab: event => { const command = fixture.keybindings.commandFor(event); return !!command && actsOnTab(command) },
+      focusBeside: ({ id }) => { order.push(`beside ${id === first.id ? 'one' : 'two'}`); line.focus() },
       targets, editorCaret: () => caret, modalContains: element => dialog.contains(element as unknown as FakeElement) })
     fixture.commands.onWillExecute(event => order.push(`execute ${event.id} from ${event.source}`))
     cleanups.push(() => { menus.dispose(); fixture.dispose() })
@@ -432,7 +447,153 @@ describe('context menus', () => {
     expect(one.tab.hasAttribute('data-menu-target')).toBe(true)
     menus.close('escape')
     expect(one.tab.hasAttribute('data-menu-target')).toBe(false)
+    expect(order).toEqual(['restore editor text'])
+  })
+  it('gives focus back to where it was before a right-click on a tab, once its menu closes without a choice', () => {
+    const { menus, one, two, line, outside, doc, order, event } = setup(), fake = fakeWindow()
+    menus.attach(fake.window)
+    /** Chromium gives the pressed tab the focus after the press, and before the menu's own event. */
+    const rightClick = (tab: typeof one) => { fake.fire('pointerdown', { target: tab.button.dom }); doc.activeElement = tab.button; menus.openFromEvent(event(tab.button)) }
+    rightClick(one)
+    menus.close('escape')
+    expect(doc.activeElement).toBe(line)
+    // Another tab's menu right after the first: still the editor. So does a press elsewhere, which then moves focus itself.
+    rightClick(one)
+    rightClick(two)
+    expect(doc.activeElement).toBe(two.button)
+    menus.close('escape')
+    expect(doc.activeElement).toBe(line)
+    // A tab that had the focus before the click keeps it.
+    doc.activeElement = one.button
+    rightClick(one)
+    menus.close('escape')
+    expect(doc.activeElement).toBe(one.button)
+    // A chosen command finds its tab focused, as before.
+    doc.activeElement = outside
+    order.length = 0
+    rightClick(two)
+    menus.controller.click(0, indexOf(level(menus).items, 'document.pin'))
+    expect(order).toEqual(['restore tab two', 'execute document.pin from menu'])
+    // The keyboard's menu belongs to the focused tab.
+    doc.activeElement = one.button
+    menus.openForElement(one.button.dom, { keyboard: true })
+    menus.close('escape')
+    expect(doc.activeElement).toBe(one.button)
+  })
+  it('gives the shown document the focus when nothing had it before a right-click on a tab, never leaving it on the tab', () => {
+    const { menus, state, one, line, password, doc, order, event } = setup(), fake = fakeWindow()
+    menus.attach(fake.window)
+    const rightClick = (before: FakeElement | null) => {
+      doc.activeElement = before
+      fake.fire('pointerdown', { target: one.button.dom })
+      doc.activeElement = one.button
+      menus.openFromEvent(event(one.button))
+      order.length = 0
+    }
+    rightClick(null)
+    menus.close('escape')
+    expect([order, doc.activeElement === line]).toEqual([['restore undefined', 'beside one'], true])
+    // As before a shortcut that is not for a tab, and past the menu when the menubar replaces it.
+    rightClick(null)
+    menus.handleKeyDown(key('n', { ctrl: true }))
+    expect([order.at(-1), doc.activeElement === line]).toEqual(['beside one', true])
+    for (const leave of [() => menus.close('escape'), () => menus.controller.click(0, indexOf(level(menus).items, 'file.new'))]) {
+      rightClick(null)
+      menus.controller.menubarPointerDown('file', { x: 10, y: 10 })
+      leave()
+      expect([order.slice(0, 2), doc.activeElement === line]).toEqual([['restore undefined', 'beside one'], true])
+    }
+    // What had it can no longer take it.
+    password.focus = () => {}
+    rightClick(password)
+    menus.close('escape')
+    expect([order, doc.activeElement === line]).toEqual([['restore password field', 'beside one'], true])
+    // A chosen command still finds its tab focused, a tab that had the focus keeps it, and a dialog open by then is left alone.
+    rightClick(null)
+    menus.controller.click(0, indexOf(level(menus).items, 'document.pin'))
+    expect(order).toEqual(['restore tab one', 'execute document.pin from menu'])
+    rightClick(one.button)
+    menus.close('escape')
     expect(order).toEqual(['restore tab one'])
+    rightClick(null)
+    state.modal = true
+    menus.close('blur')
+    expect(order).toEqual(['restore undefined'])
+  })
+  it('leaves a shortcut pressed over a tab\'s menu to that tab when its command acts on one, and else gives focus back first', () => {
+    const { menus, one, line, doc, event } = setup(), fake = fakeWindow()
+    menus.attach(fake.window)
+    /** What has the focus as the key's command runs: the names keep a failure readable. */
+    const focused = () => doc.activeElement === one.button ? 'tab' : doc.activeElement === line ? 'editor' : 'elsewhere'
+    const pressed = (...press: Parameters<typeof key>) => {
+      doc.activeElement = line
+      fake.fire('pointerdown', { target: one.button.dom })
+      doc.activeElement = one.button
+      menus.openFromEvent(event(one.button))
+      expect([menus.handleKeyDown(key(...press)), menus.ownsKeyboard()]).toEqual(['passthrough', false])
+      return focused()
+    }
+    expect(pressed('w', { ctrl: true })).toBe('tab')
+    expect(pressed('s', { ctrl: true })).toBe('tab')
+    // New Query, Switch Workspace, and a key with no command.
+    expect(pressed('n', { ctrl: true })).toBe('editor')
+    expect(pressed('w', { ctrl: true, shift: true })).toBe('editor')
+    expect(pressed('j', { ctrl: true, alt: true })).toBe('editor')
+    // The keyboard's menu belongs to the focused tab, whatever the key.
+    doc.activeElement = one.button
+    menus.openForElement(one.button.dom, { keyboard: true })
+    menus.handleKeyDown(key('n', { ctrl: true }))
+    expect(focused()).toBe('tab')
+  })
+  it('names the tab its menu is for while that is open, for a chord begun over it', () => {
+    const { menus, one, two, line, first, second, event } = setup()
+    expect(menus.menuTab()).toBeUndefined()
+    menus.openFromEvent(event(one.button))
+    expect(menus.menuTab()).toBe(first.id)
+    menus.openFromEvent(event(two.button))
+    expect(menus.menuTab()).toBe(second.id)
+    menus.openFromEvent(event(line))
+    expect(menus.menuTab()).toBeUndefined()
+    menus.openFromEvent(event(one.button))
+    menus.close('escape')
+    expect(menus.menuTab()).toBeUndefined()
+  })
+  it('gives focus back past a tab\'s menu when the menubar replaces it', () => {
+    const { menus, one, line, doc, event } = setup(), fake = fakeWindow()
+    menus.attach(fake.window)
+    fake.fire('pointerdown', { target: one.button.dom })
+    doc.activeElement = one.button
+    menus.openFromEvent(event(one.button))
+    menus.controller.menubarPointerDown('file', { x: 10, y: 10 })
+    expect(menus.controller.view.source).toBe('menubar')
+    menus.close('escape')
+    expect(doc.activeElement).toBe(line)
+  })
+  it('gives focus back in the window of the tab, when the press there came before its focus', () => {
+    const { fixture, line, doc, targets } = setup(), front = fakeWindow(), back = fakeWindow()
+    const popout = fakeDocument(), editor = new FakeElement(popout, 'span'), button = new FakeElement(popout, 'button')
+    const tab = new FakeElement(popout, 'div', { className: 'query-tab' }).append(button)
+    targets.register(tab.dom, () => ({ kind: 'documentTab', tabId: fixture.documents.getSnapshot().activeId, popout: true }))
+    Object.assign(front.window, { document: Object.assign(doc, front.window.document) })
+    Object.assign(back.window, { document: Object.assign(popout, back.window.document) })
+    let used = popout
+    vi.stubGlobal('HTMLElement', FakeElement)
+    cleanups.push(() => { vi.unstubAllGlobals() })
+    const restored: unknown[] = [], menus = new MenuService({ platform: 'win32', commands: fixture.commands, context: fixture.context, keybindings: fixture.keybindings, theme: fixture.theme, modalOpen: () => false, targets,
+      focus: { capture: () => used.activeElement ?? undefined, restore: target => { restored.push(target) } } })
+    cleanups.push(() => menus.dispose())
+    for (const { window: view } of [front, back]) menus.attach(view)
+    popout.activeElement = editor
+    back.fire('focusin', { target: { closest: () => null } })
+    used = doc
+    expect(doc.activeElement).toBe(line)
+    // The other window is still the one in use as the press arrives.
+    back.fire('pointerdown', { target: button.dom })
+    used = popout
+    popout.activeElement = button
+    menus.openFromEvent({ target: button as unknown as EventTarget, clientX: 1, clientY: 1, preventDefault() {} })
+    menus.close('escape')
+    expect([restored.length, restored[0] === editor]).toEqual([1, true])
   })
   it('runs a chosen command with the target as its arguments, after focus is back', async () => {
     const { menus, fixture, one, order, event, first } = setup()
