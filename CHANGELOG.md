@@ -38,6 +38,9 @@
 - **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
 - **Columns fading when a search finds nothing:** They now stay as they are.
 - **NULL left out of the counts in a column's filter:** The line under the values now counts NULL as Tick all and Untick all do.
+- Empty results say **No rows**. When filters hide every row, **Clear Filters** brings the rows back. The grid disables both highlight removal commands when there are no highlights to clear.
+- In a column filter, **Between** places the lowest and highest values side by side. The lists match the search box height and the resize grip sits inside the corner. Hovering highlights the whole result tab, and the overflow button disappears as soon as the tabs fit.
+- **Hide Column** and **Show All Columns** have distinct icons. The Messages strip opens on a whole line when it scrolls to an error.
 - **Column names cut off by the sort arrow in live grids:** Narrow columns in Activity Monitor and similar pages now have room for it.
 - **Columns jumping when a grid first opens:** The columns are now at their final widths when the first rows appear, also when Query Store changes its view.
 - **The close button of a result cut off in a narrow pane:** The selected result's tab is now shown whole, and the button beside it counts only the other results.

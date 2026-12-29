@@ -65,6 +65,19 @@ function positionOf(instance: MonacoEditor.IStandaloneCodeEditor, following: boo
   return { top: instance.getScrollTop(), selection: instance.getSelection() ?? undefined, following, shownError }
 }
 
+/** Show the last visual line without cutting the first one, even in a wrapped message. */
+function stripEnd(instance: MonacoEditor.IStandaloneCodeEditor): number {
+  const limit = instance.getScrollHeight() - instance.getLayoutInfo().height
+  const padding = instance.getRawOptions().padding?.bottom ?? compactPaddingBottomPx
+  if (limit <= padding) return 0
+  const first = instance.getTopForLineNumber(1)
+  const line = instance.getLineHeightForPosition({ lineNumber: 1, column: 1 })
+  const end = first + Math.ceil((limit - padding - first) / line) * line
+  // Monaco clamps the requested scroll. Leave just enough space for the final error to fit.
+  if (end > limit) instance.updateOptions({ padding: { top: first, bottom: padding + end - limit } })
+  return end
+}
+
 interface ModelSyncState {
   readonly view: MessagesViewState
   readonly model: MonacoEditor.ITextModel
@@ -524,7 +537,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
                 hasWrappedLineBelow = posBottom + 1 < instance.getTopForLineNumber(lineNumber + 1)
               } else {
                 const scrollHeight = instance.getScrollHeight?.()
-                const bottomPadding = latestRef.current.firstError ? compactPaddingBottomPx : fullPaddingBottomPx
+                const bottomPadding = latestRef.current.firstError ? instance.getRawOptions().padding?.bottom ?? compactPaddingBottomPx : fullPaddingBottomPx
                 hasWrappedLineBelow = scrollHeight === undefined || posBottom + 1 < scrollHeight - bottomPadding
               }
             }
@@ -951,6 +964,9 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
 
     const doc = latestRef.current.doc
     if (!doc) return
+    const errorLine = doc.firstErrorLine
+    // Reserve the same space before restoring a strip that was hidden while the query ran.
+    const alignedEnd = firstError && (errorLine !== undefined || tab.status === 'cancelled') ? stripEnd(instance) : undefined
     if (restore) {
       if (restore.selection) instance.setSelection(restore.selection)
       instance.setScrollTop(restore.top)
@@ -960,17 +976,16 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
       atBottom.current = tab.status === 'running'
       shownError.current = -1
     }
-    const errorLine = doc.firstErrorLine
     if (errorLine !== undefined && jumpsToError(errorLine)) {
       shownError.current = errorLine
       atBottom.current = false
       // At the very top: the line is the error's heading, and the strip is only a few lines tall for the text under it.
       const top = instance.getTopForLineNumber?.(errorLine)
-      if (top !== undefined) instance.setScrollTop?.(top)
+      if (top !== undefined) instance.setScrollTop?.(Math.min(top, alignedEnd ?? top))
     } else if (!(firstError && errorLine !== undefined) && atBottom.current && doc.lineCount > 0) {
       const scrollHeight = instance.getScrollHeight?.()
       const layoutHeight = instance.getLayoutInfo?.()?.height ?? 0
-      if (scrollHeight !== undefined && scrollHeight > layoutHeight) instance.setScrollTop?.(scrollHeight - layoutHeight)
+      if (scrollHeight !== undefined && scrollHeight > layoutHeight) instance.setScrollTop?.(alignedEnd ?? scrollHeight - layoutHeight)
     }
     syncVisibleWidgets(fullSync)
   }, [hasMonaco, editorVersion, visible, tab.messages, tail, multi, showTargetLabels, targetLabels, runKey, view, validFilter, firstError, tab.status, workbench.monaco, ownerDoc, applyDecorations, appendDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])

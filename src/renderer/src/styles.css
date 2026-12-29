@@ -2381,15 +2381,18 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
    A selected comparison's tab keeps its whole name and its Close button (--rt-selected-room: its width) before the facts
    too. Only the overflow button and its filters have theirs first (--rt-beside); in less, the name is cut, never the button. */
 .rt-results { --rt-beside: 4px; }
-.rt-results:has(> .rt-overflow) { --rt-beside: 60px; }
-.rt-results:has(.rs-filters) { --rt-beside: 140px; }
+.rt-results:has(> .rt-overflow + .rt-inline-right) { --rt-inline-gap: var(--varia-space-2); }
+.rt-results:has(> .rt-overflow) { --rt-beside: calc(60px + var(--rt-inline-gap, 0px)); }
+.rt-results:has(.rs-filters) { --rt-beside: calc(140px + var(--rt-inline-gap, 0px)); }
 .rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - var(--rt-beside))); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .rt-strip::-webkit-scrollbar { display: none; }
 .rt-results[data-clip-start] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-end] .rt-strip { mask-image: linear-gradient(to left, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-start][data-clip-end] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4), CanvasText calc(100% - var(--varia-space-4)), transparent); }
 .rt-tab { display: flex; flex: none; align-items: center; height: 24px; box-sizing: border-box; padding-right: 2px; border: 1px solid transparent; border-bottom: 0; border-radius: var(--varia-radius-sm); border-bottom-left-radius: 0; border-bottom-right-radius: 0; color: var(--varia-panelTitle-inactiveForeground); }
+.rt-tab:not([data-selected]):hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease); }
 .rt-tab[data-selected] { background: var(--varia-panel-background); border-color: var(--varia-panel-border); color: var(--varia-foreground); box-shadow: inset 0 2px 0 var(--varia-panelTitle-activeBorder); transition: none; }
+.rt-tab > [role="tab"]:hover:not(:disabled) { background: transparent; color: inherit; transition: none; }
 .rt-tab > [role="tab"] { display: inline-flex; align-items: center; gap: 5px; min-width: 0; height: 22px; padding: 0 4px 0 8px; color: inherit; font-size: var(--varia-size-sm); white-space: nowrap; }
 .rt-tab[data-selected] > [role="tab"] { font-weight: 600; }
 /* A tab that shows a name the query gave ends it in an ellipsis at its widest (--varia-resultTab); its tooltip has it
@@ -2406,6 +2409,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .rt-overflow { display: inline-flex; flex: none; align-items: center; gap: 2px; align-self: center; height: 20px; margin: 0 0 3px auto; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .rt-root[data-compact] .rt-overflow { margin: 0 0 3px 4px; }
 .rt-inline-right { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; align-self: center; min-width: 0; margin: 0 2px 2px auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
+.rt-overflow + .rt-inline-right { margin-left: var(--rt-inline-gap); }
 /* Against Save, so a fact left out leaves its room beside the tabs and not between the count and Save. */
 .rt-inline-right .rt-facts { flex: 0 1 auto; justify-content: flex-end; }
 .rt-inline-right > .result-about { justify-content: flex-end; }
@@ -2447,6 +2451,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .rt-close, .rt-save { flex: none; }
 .rt-close { height: 18px; color: inherit; opacity: .75; }
 .rt-close:hover:not(:disabled) { opacity: 1; }
+.rt-tab > .rt-close:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); color: inherit; }
 .rt-tab > [role="tab"]:focus-visible, .rt-view > [role="tab"]:focus-visible, .rt-stmt-tab:focus-visible, .rt-stmt-select:focus-visible, .rt-close:focus-visible, .rt-save:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .rt-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 /* A short pane folds the rows of tabs (tabsFold): side by side in one row, without the facts; or none, the grid alone. */
@@ -2535,8 +2540,10 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .column-filter { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3); overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .column-filter-head { display: flex; align-items: center; gap: var(--varia-space-2); }
 .column-filter-head h2 { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); font-weight: 600; }
-.column-filter select { max-width: 100%; }
+.column-filter select { max-width: 100%; text-overflow: ellipsis; }
 .column-filter-actions, .column-filter-condition { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.column-filter-condition.range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.column-filter-condition.range > select:first-child { grid-column: 1 / -1; }
 .column-filter-gap { flex: 1 1 auto; }
 /* One height while the values load, are listed or do not match; a remembered size gives it the room left instead. */
 .column-filter-body { flex: 0 1 264px; display: flex; gap: var(--varia-space-2); min-height: 0; }
@@ -2556,7 +2563,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .column-filter.sized .column-filter-body { flex: 1 1 0; }
 /* The resize grip at the corner away from the column: two short diagonal strokes, like a window's size grip. */
 .column-filter-grip { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; touch-action: none; opacity: 0.7;
-  background: linear-gradient(135deg, transparent 0 55%, var(--varia-descriptionForeground) 55% 62%, transparent 62% 75%, var(--varia-descriptionForeground) 75% 82%, transparent 82%); }
+  background: linear-gradient(135deg, transparent 0 55%, var(--varia-descriptionForeground) 55% 62%, transparent 62% 75%, var(--varia-descriptionForeground) 75% 82%, transparent 82%) 0 0 / 9px 9px no-repeat; }
 .column-filter-grip:hover { opacity: 1; }
 .column-filter-grip.start { right: auto; left: 0; cursor: nesw-resize; transform: scaleX(-1); }
 .column-filter-grip.top { bottom: auto; top: 0; cursor: nesw-resize; transform: scaleY(-1); }
@@ -2951,6 +2958,13 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .live-grid-new-rows:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .rg-overlay { position: absolute; inset: 22px 0 0; z-index: 4; display: grid; place-items: center; padding: 16px; text-align: center; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); background: var(--varia-resultsGrid-background); }
 .rg-overlay[data-empty] { pointer-events: none; }
+/* Follow the grid, excluding the header and the frame's toolbar, notices and selection summary. */
+.rg-frame:has(> .rg-empty-result) { anchor-scope: --rg-empty-grid; }
+.rg:has(+ .rg-empty-result) { anchor-name: --rg-empty-grid; }
+.rg-empty-result { position: absolute; position-anchor: --rg-empty-grid; inset: calc(anchor(top) + 22px) anchor(right) anchor(bottom) anchor(left); display: flex; flex-wrap: wrap; align-content: center; align-items: center; justify-content: center; gap: var(--varia-space-1) var(--varia-space-2); overflow: clip; pointer-events: none; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); text-align: center; }
+.rg[data-rg-wide] + .rg-empty-result { margin-bottom: var(--rg-scrollbar); }
+.rg-empty-result span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rg-empty-result button { pointer-events: auto; }
 @media (forced-colors: active) {
   /* Forced colors drop the selection's backgrounds; the system's selection colors show which cells Copy takes. */
   .rg-c.is-sel, .rg:focus-within .rg-c.is-sel, .rg:not(:focus-within) .rg-c.is-sel, .rg:not(:focus-within) .rg-c.is-sel.is-null { background: Highlight; color: HighlightText; forced-color-adjust: none; }

@@ -96,7 +96,7 @@ export const codiconIcons = [
   'add', 'archive', 'arrow-down', 'arrow-left', 'arrow-right', 'arrow-small-down', 'arrow-swap', 'arrow-up', 'beaker', 'bell', 'bell-slash', 'book', 'bookmark', 'case-sensitive', 'check', 'chevron-down', 'chevron-left', 'chevron-right',
   'chevron-up', 'chrome-maximize', 'chrome-restore', 'circle-filled', 'circle-outline', 'circle-slash', 'circuit-board', 'clear-all', 'clippy', 'close', 'close-all', 'cloud', 'cloud-download', 'code',
   'collapse-all', 'comment', 'copy', 'cursor', 'debug-disconnect', 'debug-pause', 'debug-restart', 'debug-stop', 'device-camera', 'discard', 'edit', 'ellipsis',
-  'error', 'expand-all', 'export', 'eye', 'file', 'file-code', 'filter', 'filter-filled', 'fold', 'folder', 'folder-library', 'folder-opened', 'git-commit', 'git-compare', 'go-to-file', 'graph',
+  'error', 'expand-all', 'export', 'eye', 'eye-closed', 'file', 'file-code', 'filter', 'filter-filled', 'fold', 'folder', 'folder-library', 'folder-opened', 'git-commit', 'git-compare', 'go-to-file', 'graph',
   'graph-line', 'history', 'info', 'insert', 'json', 'law', 'layers', 'layout', 'link', 'link-external', 'list-flat', 'list-ordered', 'list-tree', 'loading', 'lock', 'mail', 'map',
   'milestone', 'move', 'multiple-windows', 'new-file', 'output', 'package', 'pass', 'person', 'play', 'play-circle', 'plug', 'project', 'pulse', 'record-keys', 'redo', 'references',
   'pin', 'pinned', 'refresh', 'regex', 'remote', 'remove', 'replace', 'save', 'save-all', 'save-as', 'screen-full', 'search', 'settings-gear', 'split-horizontal', 'split-vertical', 'star-empty',
