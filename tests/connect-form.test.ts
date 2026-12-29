@@ -64,7 +64,23 @@ describe('Connect dialog v2 form', () => {
     expect(rowTitle({ displayName: 'Production Finance Reporting Cluster Primary', server: 'prod-sql-01', database: 'FinanceDW' })).toBe('Production Finance Reporting Cluster Primary\nprod-sql-01 · FinanceDW')
     expect(rowTitle({ displayName: '', server: 'localhost', database: '' })).toBe('localhost')
   })
+  it('gives saved names and details the whole row until the action buttons appear', () => {
+    const hidden = '.connection-list-row:not(:hover, :focus-within, .selected) .connection-row-actions'
+    // The buttons remain in the tab order. Once shown they take real space beside the text, preserving the name's end.
+    expect([valueOf(hidden, 'width'), valueOf(hidden, 'padding-inline-end'), valueOf(hidden, 'overflow')]).toEqual(['0', '0', 'clip'])
+    expect(valueOf('.connection-row-actions', 'display')).toBe('flex')
+    expect(valueOf('.connection-row-actions', 'flex-shrink')).toBe('0')
+    expect(valueOf('.connection-list-row:hover .connection-row-actions', 'opacity')).toBe('1')
+    expect(valueOf('.connection-list-row:focus-within .connection-row-actions, .connection-list-row.selected .connection-row-actions', 'opacity')).toBe('1')
+  })
+  it('keeps Folder, the filter and Reset aligned when History starts scrolling in either layout', () => {
+    expect(valueOf('.connect-sources-header', 'overflow')).toBe('hidden')
+    expect(valueOf('.connect-sources-header, .connect-sources-pane .connection-sources', 'scrollbar-gutter')).toBe('stable')
+    expect(valueOf('.connect-sources-pane', 'padding')?.split(' ')[1]).toBe('var(--varia-space-1)')
+  })
   it('keeps a line for each note and room for the scroll bar, so neither moves a field', () => {
+    // The grid gap already separates the database note from TLS. The usual fieldset margin would make SQL auth scroll at 900 × 730.
+    expect(valueOf('.connect-security-group', 'margin-top')).toBe('0')
     expect(valueOf('.connect-dialog .connect-note-row', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6 + var(--varia-space-1))')
     expect(valueOf('.connect-folder-note', 'min-height')).toBe('calc(var(--varia-size-xs) * 1.6)')
     expect(valueOf('.connect-form-scroll', 'scrollbar-gutter')).toBe('stable')
@@ -92,6 +108,23 @@ describe('Connect dialog v2 form', () => {
   it('scrolls the password panel\'s buttons into view with the panel\'s own edge below them', () => {
     expect(valueOf('.connect-change-password-actions', 'scroll-margin-bottom')).toBe('calc(var(--varia-space-3) + 1px)')
     expect(valueOf('.connect-change-password', 'padding')).toBe('var(--varia-space-3)')
+  })
+  it('reserves both busy labels in the footer and password panel and lets narrow actions wrap', () => {
+    const buttons = '.connect-dialog :is(.connection-footer, .connect-change-password-actions) button'
+    const label = buttons + '[data-reserve-label]', busy = buttons + '[data-reserve-busy-label]'
+    expect(valueOf(label, 'display')).toBe('grid')
+    expect(valueOf([label + ' > span', label + '::before', busy + '::after'].join(',\n'), 'grid-area')).toBe('1 / 1')
+    expect([valueOf(label + '::before', 'content'), valueOf(label + '::before', 'visibility')]).toEqual(['attr(data-reserve-label)', 'hidden'])
+    expect([valueOf(busy + '::after', 'content'), valueOf(busy + '::after', 'visibility')]).toEqual(['attr(data-reserve-busy-label)', 'hidden'])
+    const narrow = '.connect-dialog :is(.connection-footer, .connect-change-password-actions, .inline-error-actions) button'
+    expect(['min-width', 'white-space', 'overflow-wrap'].map(property => valueOf(narrow, property))).toEqual(['0', 'normal', 'anywhere'])
+  })
+  it('stacks the password fields before the labels crowd out the inputs and keeps Cancel legible', () => {
+    const narrow = ['@container password-panel (width < 300px)']
+    expect(valueOf('.connect-change-password', 'container')).toBe('password-panel / inline-size')
+    expect(valueOf('.connect-dialog .connect-change-password .property-row', 'grid-template-columns', narrow)).toBe('minmax(0, 1fr)')
+    expect(valueOf('.connect-change-password .property-row > span:empty', 'display', narrow)).toBe('none')
+    expect(valueOf('.connect-change-password-actions > button:last-child', 'flex-shrink', narrow)).toBe('0')
   })
   it('gives every warning note the warning color, its icon on the first line', () => {
     expect(valueOf('.field-note[data-tone="warning"]', 'color')).toBe('var(--varia-warningForeground)')

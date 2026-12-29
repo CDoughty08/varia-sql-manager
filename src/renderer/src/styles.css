@@ -3669,6 +3669,8 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .connection-choice small { color: var(--varia-dialog-descriptionForeground); font-size: var(--varia-size-xs); margin-top: 2px; }
 .connection-list-row.selected .connection-choice small { color: var(--varia-list-activeSelectionForeground); opacity: .88; }
 .connection-row-actions { display: flex; align-items: center; gap: 2px; padding-inline-end: var(--varia-space-1); flex-shrink: 0; opacity: 0; }
+/* Keep both buttons in the tab order. They take their space from the text only while visible, never covering a name's end. */
+.connection-list-row:not(:hover, :focus-within, .selected) .connection-row-actions { width: 0; padding-inline-end: 0; overflow: clip; }
 .connection-list-row:hover .connection-row-actions { opacity: 1; transition: opacity var(--varia-motion-fast) var(--varia-motion-ease); }
 .connection-list-row:focus-within .connection-row-actions, .connection-list-row.selected .connection-row-actions { opacity: 1; }
 .connect-live-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; margin-inline-end: 6px; background: var(--varia-objectExplorer-connectedIndicator); }
@@ -3724,6 +3726,13 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-failure { display: flex; flex-direction: column; gap: var(--varia-space-1); scroll-margin-bottom: var(--varia-space-3); }
 .connect-failure > .inline-error { padding: var(--varia-space-2) 0; }
 .connect-error-details { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin-top: 6px; }
+/* The message fills one line of the layout. Keep Copy details and the disclosure together while there is room.
+   The database list has a note of its own above its disclosure. */
+:is(.connect-failure, .connect-change-password-error) .inline-error-body { flex-flow: row wrap; align-items: center; }
+:is(.connect-failure, .connect-change-password-error) .inline-error-message { flex-basis: 100%; min-width: 0; }
+.connect-dialog .inline-error-actions { min-width: 0; }
+.inline-error-body > .connect-error-details { margin-top: 0; min-width: 0; }
+.inline-error-body > .connect-error-details[open] { flex-basis: 100%; }
 .connect-error-details summary { width: max-content; }
 .connect-error-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 6px 0 0; }
 .connect-error-details dl > div { display: contents; }
@@ -3735,7 +3744,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-dialog .connection-heading, .connect-dialog .dialog-titlebar { grid-column: 1 / -1; }
 .connect-dialog .connection-heading { padding: var(--varia-space-3) var(--varia-space-4); border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
 .connect-panes { display: contents; }
-.connect-sources-pane { grid-column: 1; grid-row: 2 / 4; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3) var(--varia-space-4); background: var(--varia-sideBar-background); }
+.connect-sources-pane { grid-column: 1; grid-row: 2 / 4; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-1) var(--varia-space-3) var(--varia-space-4); background: var(--varia-sideBar-background); }
+/* Reset and the filter share the list's gutter, including native scrollbars in high contrast. The first tab extends into the left padding. */
+.connect-sources-header { flex: none; overflow: hidden; margin-inline-start: calc(-1 * var(--varia-space-3)); padding-inline-start: var(--varia-space-3); }
+.connect-sources-header, .connect-sources-pane .connection-sources { scrollbar-gutter: stable; }
 .connect-sources-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); margin-bottom: var(--varia-space-2); }
 .connect-sources-top > .connection-tabs { margin: 0; }
 .connect-sources-pane .connection-sources { flex: 1; height: auto; min-height: 0; border-bottom: 0; padding-bottom: 0; }
@@ -3774,8 +3786,19 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-note-space > [data-drawn="icon"] { padding-inline-start: calc(16px + var(--varia-space-1)); }
 .connect-note-space > [data-drawn="pill"] { padding: 2px 8px 2px 29px; font-weight: 500; }
 .connect-dialog .property-row > label { font-size: var(--varia-size-sm); }
+/* Keep the suggestion list's native button and its full hit area. The two strokes meet at the select arrow's center. */
+.connect-dialog input.ui-field[list]::-webkit-calendar-picker-indicator {
+  appearance: none; cursor: pointer; width: 20px; min-height: calc(var(--ui-control-height) - var(--varia-space-0)); padding: 0; margin: 0 calc(-1 * var(--varia-space-1)) 0 0;
+  background: currentColor;
+  mask: linear-gradient(transparent, currentColor 25%) center / 100% 6px no-repeat intersect,
+    linear-gradient(45deg, transparent 39%, currentColor 48% 61%, transparent 70%) right 9px center / 5px 6px no-repeat,
+    linear-gradient(-45deg, transparent 39%, currentColor 48% 61%, transparent 70%) right 4px center / 5px 6px no-repeat;
+}
+@media (forced-colors: active) {
+  .connect-dialog input.ui-field[list]::-webkit-calendar-picker-indicator { forced-color-adjust: none; background: CanvasText; }
+}
 .connect-pw-saved { display: inline-flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; padding: 2px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-size: var(--varia-size-xs); font-weight: 500; }
-.connect-change-password { margin-top: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-widget-border); border-inline-start: 3px solid var(--varia-focusBorder); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); display: flex; flex-direction: column; gap: var(--varia-space-2); scroll-margin-block: var(--varia-space-3); }
+.connect-change-password { container: password-panel / inline-size; margin-top: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-widget-border); border-inline-start: 3px solid var(--varia-focusBorder); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); display: flex; flex-direction: column; gap: var(--varia-space-2); scroll-margin-block: var(--varia-space-3); }
 .connect-change-password-header { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
 .connect-change-password-header > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-focusBorder); }
 .connect-change-password-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -3784,9 +3807,26 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-change-password-login { font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-foreground); font-family: var(--varia-font-mono); overflow-wrap: anywhere; }
 .connect-change-password-error { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .connect-change-password-error > .inline-error { padding: var(--varia-space-1) 0; }
-.connect-change-password-actions { scroll-margin-bottom: calc(var(--varia-space-3) + 1px); display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
-.connect-security-group { margin-top: var(--varia-space-3); }
+.connect-change-password-actions { scroll-margin-bottom: calc(var(--varia-space-3) + 1px); display: flex; justify-content: flex-end; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
+@container password-panel (width < 300px) {
+  .connect-dialog .connect-change-password .property-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-1); }
+  .connect-change-password .property-row > span:empty { display: none; }
+  .connect-change-password-actions > button:last-child { flex-shrink: 0; }
+}
+/* The database note already has a grid gap below it. A second gap would push the last SQL authentication row below the fold. */
+.connect-security-group { margin-top: 0; }
 .connect-swatches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+/* The native input owns the whole hit target and its focus ring. Fill the space inside it behind the check. */
+.custom-connection-color { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.custom-connection-color > [data-icon] { position: absolute; pointer-events: none; }
+.custom-connection-color > input:disabled { opacity: 1; border-color: var(--varia-disabledForeground); }
+.custom-connection-color > input::-webkit-color-swatch-wrapper { padding: 0; }
+.custom-connection-color > input::-webkit-color-swatch { border: 0; }
+@media (forced-colors: active) {
+  .custom-connection-color { forced-color-adjust: none; }
+  .custom-connection-color > input { background: Canvas; border-color: CanvasText; }
+  .custom-connection-color > input:disabled { border-color: GrayText; }
+}
 .connect-swatch-btn { display: inline-flex; align-items: center; justify-content: center; position: relative; width: 20px; height: 20px; padding: 0; border: 1px solid var(--varia-button-border); border-radius: 50%; flex: none; cursor: pointer; }
 .connect-swatch-btn:hover:not(:disabled) { transform: scale(1.1); transition: transform var(--varia-motion-fast) var(--varia-motion-ease); }
 /* A check marks the chosen color, so the ring means keyboard focus alone. The surface color reads on every connection color. */
@@ -3809,14 +3849,14 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-dialog .connection-footer { flex-wrap: wrap; align-items: end; justify-content: flex-start; gap: var(--varia-space-2); }
 .connect-dialog .connection-footer > div { display: flex; gap: var(--varia-space-2); min-width: 0; max-width: 100%; }
 .connect-footer-end { margin-inline-start: auto; }
-.connect-dialog .connection-footer button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions, .inline-error-actions) button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 /* Fit the changing labels in the same space so the actions stay under the pointer during a test or connection. */
-.connect-dialog .connection-footer button[data-reserve-label] { display: grid; place-items: center; }
-.connect-dialog .connection-footer button[data-reserve-label] > span,
-.connect-dialog .connection-footer button[data-reserve-label]::before,
-.connect-dialog .connection-footer button[data-reserve-busy-label]::after { grid-area: 1 / 1; }
-.connect-dialog .connection-footer button[data-reserve-label]::before { content: attr(data-reserve-label); visibility: hidden; }
-.connect-dialog .connection-footer button[data-reserve-busy-label]::after { content: attr(data-reserve-busy-label); visibility: hidden; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-label] { display: grid; place-items: center; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-label] > span,
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-label]::before,
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-busy-label]::after { grid-area: 1 / 1; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-label]::before { content: attr(data-reserve-label); visibility: hidden; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-busy-label]::after { content: attr(data-reserve-busy-label); visibility: hidden; }
 /* At Connect: busy, notices and the failure just above the footer, which stays put at the dialog's bottom, so Connect
    and Stop never move under the pointer. Bounded against the viewport, a long message scrolls here instead of pushing
    Connect out or shrinking an auto-sized grid track. */
@@ -3824,7 +3864,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-outcome { flex: 0 1 auto; max-height: min(260px, 35vh); min-height: 0; overflow-y: auto; padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); }
 .connect-outcome > .field-note { margin: 0; }
 .connect-tested { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-.connect-tested > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; }
+.connect-wait, .connect-tested > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; }
 .connect-tested > .field-note[data-tone="success"] [data-icon] { color: var(--varia-successForeground); }
 /* A narrow window stacks the panes (saved servers above the form) in one scroll so neither is starved. */
 .connection-modal.connect-dialog.is-stacked { grid-template-columns: minmax(0, 1fr); }
