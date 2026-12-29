@@ -5,6 +5,8 @@ export interface MessagePosition {
   readonly selection?: Selection
   readonly following: boolean
   readonly shownError: number
+  /** The strip is still positioned at the error or cancellation, before any scroll by the reader. */
+  readonly automaticStrip?: boolean
 }
 
 export interface JobCardState { expanded?: boolean; childrenOpen?: boolean }

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { QueryResult } from '../../../shared/contracts'
 import { bigQueryPreviewRows } from '../../../shared/bigquery/objects'
@@ -21,6 +21,7 @@ import { pivotStrip, type PivotInfo } from '../results/pivot'
 import { cancelingLabel, cancelingTitle, formatBytes, formatCount, incompleteText } from '../results/status'
 import { useCanceling } from '../results/use-canceling'
 import { gridLimits as g } from './constants'
+import { scrollbarSize } from './scrollbar'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridShellBusy, type GridSpec, type StripLead } from './GridShell'
 import SelectionSummaryBar, { type SelectionSummaryState } from './SelectionSummaryBar'
 import { gridOperation, operationNoun } from '../results/operations'
@@ -356,7 +357,10 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
         if (target) void commands.execute('output.copy', argsFor({ ...target, drawn: shownRef.current.handle }), 'keybinding')
       },
       onEscape: () => results.cancelTabJob(tabId),
-      onWide: (wide, sized) => latest.current.onWide?.(key, wide, sized),
+      onWide: (wide, sized) => {
+        rootEl.current?.toggleAttribute('data-rg-wide', wide)
+        latest.current.onWide?.(key, wide, sized)
+      },
       onOpenValue: (row, column) => {
         const role = entry.descriptor.columns[column]?.role
         // Bare grids (Peek, Properties Preview) have no Cell Preview drawer and keep opening values in a new tab.
@@ -593,6 +597,19 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
         run: () => { if (current()) void results.rerun(tabId, key).then(refused => { if (refused && current()) results.announce(tabId, refused) }) } }
   const quiet = loadNote !== undefined && other === loadNote
   const plain = plainNote(note, loadNote) || note !== undefined && note === highlightNote && plainHighlightNote({ pivoted, outOfDate, marked }) || note !== undefined && note === truncation && previewCapped(truncated)
+  // A filter being built can still be showing the previous rows. Only the finished view's applied filters explain
+  // an empty grid. A transposed grid still draws the field names, and Changes only can draw a run of hidden rows.
+  const noMatch = !!live?.applied.length
+  const empty = shownRows === 0 && !turnedView && !loading && !expiredMark && !live?.sorting && !live?.stale
+    && snapshot.state === 'complete' && !snapshot.incomplete && target?.getSnapshot().state === 'complete'
+    && (noMatch || !snapshot.truncated && !compared?.trailingHidden)
+  const clearFilters = () => {
+    const sort = results.sortOf(tabId, key)
+    if (!current() || !sort || sort.sorting || sort.view !== target) return
+    // The button disappears on clear. Give the keys back to this grid before the service restores its order.
+    rootEl.current?.focus({ preventScroll: true })
+    results.clearFilters(tabId, key)
+  }
   // The entry's key names the grid for commands and menus; the generation and result id say which stored result it showed
   // when a target was read from it, so a target read before a re-run is told from the new one.
   return <GridShell whitespace={whitespace} mountKey={`${tabId}|${key}|${instanceKey(entry)}${turnedView ? '|transposed' : ''}`} mount={mount} onApi={onApi}
@@ -610,9 +627,16 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     sort={sort?.keys} onSort={(column, add) => results.cycleSort(tabId, key, column, add)} funnels={funnels} busy={busy} onHeld={() => results.operations.refused(tabId, key)}
     update={{ resultCount: count, showTypes, rowSize, ...turnedView ? { headerColumn: headerColumn ?? null } : {} }} gone={lost ? lostText : undefined}
     strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {}, ...plain ? { plain } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
-    summary={snapshot.state === 'open' || shownRows > 0 || turnedView || !!sort?.filters.length ? <SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? entryNumber(entry)} /> : undefined}
+    summary={snapshot.state === 'open' || shownRows > 0 || turnedView || !empty && !!sort?.filters.length ? <SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? entryNumber(entry)} /> : undefined}
     head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined}
-    headHeight={g.comparisonBarHeight + notices * g.comparisonNoticeHeight} />
+    headHeight={g.comparisonBarHeight + notices * g.comparisonNoticeHeight}>
+    {empty && <div className="rg-empty-result" style={{ '--rg-scrollbar': `${scrollbarSize()}px` } as CSSProperties}>
+      <span role="status">{noMatch ? 'No rows match the filters' : 'No rows'}</span>
+      {noMatch && <button type="button" className="ui-button" data-control-size="dense" data-control-variant="secondary"
+        title={windowed && live.keys.length ? 'Keeping the sort runs a billed query in BigQuery after an estimate.' : undefined}
+        onClick={clearFilters}>{commandDescriptor('output.clearFilters').title}</button>}
+    </div>}
+  </GridShell>
 }
 
 /**
