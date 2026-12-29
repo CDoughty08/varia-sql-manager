@@ -39,11 +39,18 @@ const input = (fields: Partial<QueryContextInput> = {}): QueryContextInput =>
 describe('query context lists', () => {
   it('keeps the disconnecting query server as a disabled value and excludes other disconnecting choices', () => {
     const closing = (id: string) => live(id, { lifecycle: { state: 'disconnecting', attemptId: crypto.randomUUID(), handle: { id, generation: 1 } } })
-    const model = queryContextModel(input({ connections: [closing('a'), closing('b'), live('c')] }))
+    const cached = databases('AppData', 'LongerDatabaseName')
+    const before = queryContextModel(input({ connections: [live('a'), live('c')], databases: cached }))
+    const model = queryContextModel(input({ connections: [closing('a'), closing('b'), live('c')], databases: cached }))
     expect(model.live).toBe(false)
     expect(model.databaseDisabled).toBe(true)
-    expect(model.databases).toEqual(['AppData'])
+    // Keep the choices until the server reports that it has disconnected.
+    expect(model.serverName).toBe(before.serverName)
+    expect(model.databases).toEqual(before.databases)
     expect(model.servers.map(server => [server.id, server.disabled])).toEqual([['', false], ['a', true], ['c', false]])
+    const after = queryContextModel(input({ connections: [live('a', { lost: true }), live('c')], databases: cached }))
+    expect(after.serverName).toBe('a.example Disconnected')
+    expect(after.databases).toEqual(['AppData'])
   })
   it('list Disconnected and every live server, and the databases of the query\'s own one', () => {
     const model = queryContextModel(input({ connections: [live('a', { displayName: 'Orders' }), live('b')] }))

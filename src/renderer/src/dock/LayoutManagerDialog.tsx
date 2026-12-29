@@ -105,7 +105,7 @@ export default function LayoutManagerDialog<TLayout>({
     }}>
       <DialogHeading id="layout-title" title={title} closeLabel="Close layout manager" disabled={busy} onClose={onClose} />
       <div className="connection-scroll">
-        <p className="field-note">Use a panel’s … menu to dock it, or turn on Window › Panel Tabs to drag it. Drag the edges between panels to resize them. {readOnly ? 'Workspace layouts cannot be saved this session. Restart Varia to retry.' : 'Your current layout is remembered automatically.'}</p>
+        <p className="field-note">Use a panel’s … menu to dock it, or turn on Window › Panel Tabs to drag it. Drag the edges between panels to resize them. {readOnly ? 'Window layouts cannot be saved this session. Restart Varia to retry.' : 'Your current layout is remembered automatically.'}</p>
         <label htmlFor="layout-name">Layout name</label>
         <form className="layout-row" onSubmit={submit(save)}>
           <input className="ui-field" id="layout-name" autoFocus={!loading} maxLength={64} value={name} placeholder={placeholder} readOnly={busy} aria-describedby="layout-replaces" onChange={event => setName(event.target.value)} />
@@ -141,7 +141,7 @@ export default function LayoutManagerDialog<TLayout>({
           })}>Export current layout…</button>
           <button className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} onClick={() => void runAction(async () => {
             if (await onReset()) setNotice('Default layout restored.')
-          })}>Reset default layout</button>
+          })}>Reset window layout</button>
         </div>
       </div>
       <DialogFooter status={<span className="layout-outcome">

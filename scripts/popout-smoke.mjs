@@ -148,7 +148,7 @@ try {
   await page.evaluate(() => { const focus = window.focus.bind(window); globalThis.mainRaised = 0; window.focus = () => { globalThis.mainRaised++; focus() } })
   await gridCell(resultGrid(results), 0, 1).click()
   await menu('layout.load')
-  await expect(page.getByRole('dialog', { name: 'Workspace layouts' })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Window layouts' })).toBeVisible()
   await expect.poll(() => page.evaluate(() => globalThis.mainRaised)).toBeGreaterThan(0)
   await page.getByRole('button', { name: 'Done', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)

@@ -649,7 +649,7 @@ try {
   console.log('Menus checks: Ctrl+R toggles the results pane and never reloads.')
 
   // 7. The editor's context menu replaces Monaco's: a right-click shows the workbench's items for the query, Copy copies
-  // the selection, and Shift+F10 or the context-menu key opens it below the caret with its first item (SSMS's Insert Snippet…) focused.
+  // the selection, and Shift+F10 or the context-menu key opens it at the caret with its first item (SSMS's Insert Snippet…) focused.
   await typeSql('SELECT 7 AS seven')
   const selectToken = page.locator('.monaco-editor .view-lines').getByText('SELECT', { exact: true }).first()
   await selectToken.click({ button: 'right', force: true })
@@ -682,10 +682,16 @@ try {
   await expect(editorMenu.getByRole('menuitem', { name: 'Insert Snippet…', exact: true })).toBeFocused()
   await expect(memoryBreakdown(page)).toBeHidden()
   await expect(page.locator(part.menuLayer)).toHaveAttribute('data-mnemonics', 'visible')
-  const caret = await page.locator('.monaco-editor .cursor').first().boundingBox(), below = await editorMenu.boundingBox()
-  expect(below.y).toBeGreaterThanOrEqual(caret.y + caret.height - 1)
-  expect(below.y).toBeLessThanOrEqual(caret.y + caret.height + 30)
-  expect(Math.abs(below.x - caret.x)).toBeLessThanOrEqual(30)
+  // On shorter screens the menu shifts up just enough to keep the last command visible.
+  const caret = await page.locator('.monaco-editor .cursor').first().boundingBox(), menuBox = await editorMenu.boundingBox()
+  const { height, overflow } = await editorMenu.evaluate(menu => ({
+    height: menu.ownerDocument.documentElement.clientHeight, overflow: menu.scrollHeight - menu.clientHeight
+  }))
+  const caretBottom = caret.y + caret.height, lastTop = height - 4 - menuBox.height
+  expect(menuBox.y).toBeGreaterThanOrEqual(Math.max(4, Math.min(caretBottom, lastTop)) - 1)
+  expect(menuBox.y).toBeLessThanOrEqual(Math.min(caretBottom + 30, lastTop + 1))
+  expect(overflow).toBeLessThanOrEqual(1)
+  expect(Math.abs(menuBox.x - caret.x)).toBeLessThanOrEqual(30)
   await page.mouse.move(5, 80)
   // By position: on a 768 px high display the menu itself covers the indicator, which hover() would wait out.
   const indicator = await memoryIndicator(page).boundingBox()

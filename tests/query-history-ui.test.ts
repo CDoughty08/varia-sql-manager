@@ -743,6 +743,16 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
     expect(releases).toEqual(['detach', 'editor', 'view', 'SELECT 42;', 'SELECT 0;'])
   })
 
+  it('replaces the recording notice when Query History resumes or pauses again', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    await fixture.settings.update({ 'environment.queryHistory.enabled': true })
+    for (const state of ['paused', 'resumed', 'paused']) {
+      await fixture.queryHistory.toggleRecording()
+      expect(fixture.notifications.getSnapshot().visible.map(toast => toast.message)).toEqual([`Query history recording ${state}.`])
+    }
+  })
+
   it('supports Pause/Resume Recording, Pin, Delete, Clear History, Open in New Tab, Insert at Caret, Copy SQL, and Diff', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
