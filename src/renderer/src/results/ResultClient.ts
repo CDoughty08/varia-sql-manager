@@ -203,7 +203,7 @@ export interface ClientStats { workerBytes: number; workerPages: number; workerW
 
 const decoderFailed = 'Results cannot be displayed; reload the workbench.'
 const workerStopped = 'The results worker stopped. Try again.'
-const unavailable = 'These results are no longer available because the SQL backend restarted.'
+const unavailable = 'These results are no longer available because the SQL backend stopped.'
 const released = 'These results were closed. Execute the query again to see them.'
 const liveEnded = 'This live view has ended.'
 const closedSentence = 'The workbench closed.'

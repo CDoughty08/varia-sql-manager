@@ -48,10 +48,26 @@ export function specificity(selector: string): [number, number, number] {
 export const compare = (x: readonly number[], y: readonly number[]) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]
 /** Shorthands set the colour longhand the cascade below compares. */
 const colorProperty: Record<string, string> = { background: 'background-color', outline: 'outline-color', border: 'border-color' }
+/** Whether a `:not()` that names only classes, parts of them or a role leaves the element in. Any other `:not()` counts as a simple
+ *  selector of its own, which the caller names, since the caller need not name every state an element is not in. */
+function leavesIn(token: string, simple: readonly string[]): boolean {
+  const names = /^:not\((.*)\)$/.exec(token)?.[1].split(/,\s*/) ?? []
+  return names.length > 0 && names.every(name => /^\[(?:class\*|role)=|^\.[\w-]+(?: \*)?$/.test(name))
+    && !names.some(name => simple.some(own => name.startsWith('[class') ? own.startsWith('.') && own.includes(/"(.*)"/.exec(name)![1]) : own === name))
+}
+/** Whether the element has an attribute that a selector names without a value, whatever the value. */
+const present = (token: string, simple: readonly string[]) => /^\[[\w-]+\]$/.test(token) && simple.some(own => own.startsWith(`${token.slice(0, -1)}=`))
+/** `work` once for each selector: the tests ask for the cascade of thousands of elements. */
+function once(work: (selector: string) => string[]): (selector: string) => string[] {
+  const done = new Map<string, string[]>()
+  return selector => { let result = done.get(selector); if (!result) done.set(selector, result = work(selector)); return result }
+}
+const tokensOf = once(compound => compound.match(/:not\([^)]*\)|\[[^\]]*\]|::?[\w-]+|[.#][\w-]+|^[a-z][\w-]*|^\*/gi) ?? [])
+const stepsOf = once(selector => selector.match(/\s*[>+~]\s*|\s+|(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+/g) ?? [])
 /** Whether a compound selector is made only of the given simple selectors (`*` is any element). */
 function compoundApplies(compound: string, simple: readonly string[]): boolean {
-  const tokens = compound.match(/:not\([^)]*\)|\[[^\]]*\]|::?[\w-]+|[.#][\w-]+|^[a-z][\w-]*|^\*/gi) ?? []
-  return tokens.join('') === compound && tokens.every(token => token === '*' || simple.includes(token))
+  const tokens = tokensOf(compound)
+  return tokens.join('') === compound && tokens.every(token => token === '*' || simple.includes(token) || present(token, simple) || leavesIn(token, simple))
 }
 const negations = [...new Set(rules.flatMap(({ selector }) => selector.match(/:not\([^()]*\)/g) ?? []))]
 /** An element with every `:not()` of styles.css that holds for it, so that `computed` follows the rules that exclude other states too. */
@@ -64,7 +80,7 @@ export function selectorPath(selector: string): string[][] | undefined {
 }
 /** Whether a selector applies to the last element of a path from the outermost named ancestor down, each the parent of the next. */
 function applies(selector: string, path: ReadonlyArray<readonly string[]>): boolean {
-  const steps = selector.match(/\s*[>+~]\s*|\s+|(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+/g) ?? []
+  const steps = stepsOf(selector)
   const from = (step: number, element: number): boolean => {
     if (element < 0 || !compoundApplies(steps[step], path[element])) return false
     if (step === 0) return true
@@ -74,29 +90,48 @@ function applies(selector: string, path: ReadonlyArray<readonly string[]>): bool
   }
   return steps.length > 0 && from(steps.length - 1, path.length - 1)
 }
-/** Each rule's selectors with their alternatives and specificity, read once for every element asked about. */
-const selectors = rules.map(rule => selectorParts(rule.selector).map(part => {
-  const alternatives = selectorAlternatives(part)
-  // `:is()` counts as its most specific argument, whichever one applies.
-  return { alternatives, rank: alternatives.map(specificity).sort(compare).at(-1)! }
-}))
+interface Candidate { readonly selector: string; readonly needs: readonly string[]; readonly rank: [number, number, number]; readonly order: number; readonly layered: boolean; readonly forcedOnly: boolean }
+/** Every plain selector of the stylesheet that `computed` can apply, by one of the simple selectors it needs: an element is then
+ *  checked only against those that name something of its path. Worked out once. */
+let index: Map<string, Candidate[]> | undefined
+function candidates(): Map<string, Candidate[]> {
+  if (index) return index
+  index = new Map()
+  for (const [order, rule] of rules.entries()) {
+    const layered = rule.at.at(-1)?.startsWith('@layer ') ?? false, at = layered ? rule.at.slice(0, -1) : rule.at
+    if (at.length && at.join(' ') !== forced) continue
+    for (const part of selectorParts(rule.selector)) {
+      const alternatives = selectorAlternatives(part)
+      // `:is()` counts as its most specific argument, whichever one applies.
+      const rank = alternatives.map(specificity).sort(compare).at(-1)!
+      for (const selector of new Set(alternatives)) {
+        const needs = [...new Set(stepsOf(selector).flatMap((step, place) => place % 2 ? [] : tokensOf(step)).filter(token => token !== '*' && !token.startsWith(':not(')))]
+        const key = needs.find(token => token.startsWith('.')) ?? needs.find(token => token.startsWith('[')) ?? needs[0] ?? ''
+        const same = index.get(key) ?? []
+        same.push({ selector, needs, rank, order, layered, forcedOnly: at.length > 0 })
+        index.set(key, same)
+      }
+    }
+  }
+  return index
+}
 /**
  * The cascade for one element: the declarations of every rule in styles.css whose selector is made only of the given simple
  * selectors (so `button:hover:not(:disabled)` applies to a hovered chip, `.dock-empty button` does not) and those of the
  * ancestors named, outermost first, at the top level or, with `forcedColors`, also inside the forced-colors block; the winner
- * by specificity, then order.
+ * by importance (that of a layer outranks the rest), then specificity, then order.
  */
 export function computed(simple: readonly string[], forcedColors = false, ancestors: ReadonlyArray<readonly string[]> = []): Map<string, string> {
-  const winners = new Map<string, { value: string; rank: [number, number, number]; order: number }>()
-  rules.forEach((rule, order) => {
-    if (rule.at.length && !(forcedColors && rule.at.join(' ') === forced)) return
-    for (const { alternatives, rank } of selectors[order]!) {
-      if (!alternatives.some(alternative => applies(alternative, [...ancestors, simple]))) continue
-      for (const { property, value } of rule.declarations) {
-        const name = colorProperty[property] ?? property, current = winners.get(name)
-        if (!current || compare(rank, current.rank) > 0 || (compare(rank, current.rank) === 0 && order >= current.order)) winners.set(name, { value, rank, order })
-      }
+  const winners = new Map<string, { value: string; tier: number; rank: [number, number, number]; order: number }>()
+  const path = [...ancestors, simple], all = path.flat(), named = new Set(['', ...all, ...all.map(token => token.replace(/^(\[[\w-]+)[~|^$*]?=.*$/, '$1]'))])
+  for (const token of named) for (const { selector, needs, rank, order, layered, forcedOnly } of candidates().get(token) ?? []) {
+    if (forcedOnly && !forcedColors || !needs.every(need => named.has(need)) || !applies(selector, path)) continue
+    for (const { property, value } of rules[order].declarations) {
+      const name = colorProperty[property] ?? property, current = winners.get(name)
+      const tier = value.endsWith('!important') ? layered ? 2 : 1 : layered ? -1 : 0
+      const ahead = current ? tier - current.tier || compare(rank, current.rank) || order - current.order : 0
+      if (ahead >= 0) winners.set(name, { value, tier, rank, order })
     }
-  })
+  }
   return new Map([...winners].map(([name, { value }]) => [name, value]))
 }

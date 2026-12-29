@@ -24,7 +24,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import Icon from '../Icon'
 import type { Camera } from '../plans/geometry'
 import type { FlowCanvas, FlowCanvasColors, FlowCanvasModel, FlowCanvasNode } from './FlowCanvas'
-import { forcedColors, forcedColorsQuery, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
+import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 import { LastRunPanel, LiveRunPanel, useFlowRun } from './FlowRunPanel'
 import { flowCamera, setFlowCamera } from './step-models'
 import { jobHistoryCopy } from './JobHistory'
@@ -115,18 +115,6 @@ function laidOutWidth(element: HTMLElement | null): number | undefined {
 }
 /** Whether the side panel goes under the graph at this width, as the container queries in styles.css have it: the editor needs more room. */
 const isStacked = (width: number | undefined, editing: boolean) => width !== undefined && width <= (editing ? 1040 : 760)
-
-/** Forced colours replace the canvas's colours, so Flow then offers List instead (as the plan viewer offers its outline). */
-export function useForcedColors(): boolean {
-  const [forced, setForced] = useState(forcedColors)
-  useEffect(() => {
-    if (typeof matchMedia !== 'function') return
-    const query = matchMedia(forcedColorsQuery), changed = () => setForced(query.matches)
-    query.addEventListener('change', changed)
-    return () => query.removeEventListener('change', changed)
-  }, [])
-  return forced
-}
 
 function Check({ check, editable, service, id }: { readonly check: FlowCheck; readonly editable: boolean; readonly service: JobDocumentService; readonly id: string }) {
   return <div className="agent-flow-check" role="listitem">

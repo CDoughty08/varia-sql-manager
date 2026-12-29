@@ -112,7 +112,7 @@ function ResultsSearchBox({ tabId, disabled = false, waiting = false }: { tabId:
     <div className="results-segments" role="group" aria-label="Search in">
       {/* Icons only, as the Show toggles: the toolbar must still fit the output pane of a 1024 px window. */}
       {searchModes.map(choice => <button key={choice.mode} type="button" className="results-icon-toggle" tabIndex={-1} disabled={off} aria-label={choice.label} aria-pressed={choice.mode === search.mode} title={choice.title}
-        onClick={() => resultsSearch.setMode(tabId, choice.mode)}><Icon name={choice.icon} /></button>)}
+        onClick={() => { resultsSearch.setMode(tabId, choice.mode); inputRef.current?.focus() }}><Icon name={choice.icon} /></button>)}
     </div>
   </div>
 }

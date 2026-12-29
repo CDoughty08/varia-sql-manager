@@ -155,7 +155,24 @@ describe('theme folder scan', () => {
     expect(scan.problems).toMatchObject([{ severity: 'warning', code: 'W_TOO_MANY_FILES', file: 't64.json' }])
     // The skipped file is listed, but it is not one of the reloaded themes with problems.
     const { appearance } = await service()
-    expect(await appearance.reload()).toMatchObject({ notice: 'Reloaded 64 themes; 0 have problems.', problems: [{ code: 'W_TOO_MANY_FILES', file: 't64.json' }] })
+    expect(await appearance.reload()).toMatchObject({ notice: 'Reloaded 64 themes.', problems: [{ code: 'W_TOO_MANY_FILES', file: 't64.json' }] })
+  })
+  it('sets no warning notice on a clean reload with no problems or fallback, and clears an earlier reload notice', async () => {
+    const { appearance } = await service()
+    const clean = await appearance.reload()
+    expect(clean.fallback).toBe(false)
+    expect(clean.notice).toBeUndefined()
+    expect(clean.problems).toEqual([])
+
+    await themeFiles({ 'broken.json': '{' })
+    const failed = await appearance.reload()
+    expect(failed.notice).toBe('Reloaded 1 theme; 1 has problems.')
+
+    await themeFiles({ 'broken.json': theme({ name: 'Fixed' }) })
+    const recovered = await appearance.reload()
+    expect(recovered.fallback).toBe(false)
+    expect(recovered.notice).toBeUndefined()
+    expect(recovered.problems).toEqual([])
   })
   it('rejects both files when ids differ only in case', async () => {
     await themeFiles({ 'Harbor.json': theme() })

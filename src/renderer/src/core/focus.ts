@@ -7,6 +7,15 @@ import { mainDocument, windows } from './windows'
 /** Where focus was before a menu or the quick input took it, and how to return there; the DOM version is `domFocusAdapter`. */
 export interface FocusAdapter { capture(): unknown; restore(target: unknown): void }
 
+let givingBack = false
+/** Whether the focus that arrives now is given back by a menu, the quick input or a dialog that closed: the user moved it nowhere. */
+export const focusGivenBack = (): boolean => givingBack
+function giveBack(focus: () => void): void {
+  const outer = givingBack
+  givingBack = true
+  try { focus() } finally { givingBack = outer }
+}
+
 /**
  * Returns focus to the element that had it before the quick input or a menu opened, so the chosen command (Undo, Find,
  * Cut) acts on it. When that element is gone, cannot take focus (hidden with its query), or is inside a dialog that is
@@ -35,7 +44,7 @@ export function domFocusAdapter(
         const open = topModalOf(target.ownerDocument) ?? mainModal ?? openModal()
         if (modal ? modal === open : !open) {
           focusWindowOf(target)
-          target.focus({ preventScroll: true })
+          giveBack(() => target.focus({ preventScroll: true }))
           if (target.ownerDocument.activeElement === target) return
         }
       }
@@ -170,7 +179,7 @@ export function returnFocusTo(element: HTMLElement | null | undefined, main: Win
   const apply = () => {
     if (!element.isConnected || view?.closed) return
     if (raise && view && view !== main) view.focus()
-    element.focus()
+    giveBack(() => element.focus())
   }
   if (element.closest('[inert]')) afterModalUninerts(doc, element, apply)
   else apply()

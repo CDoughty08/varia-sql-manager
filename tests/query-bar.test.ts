@@ -11,10 +11,11 @@ import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { densities, densityUse } from '../src/shared/theme/metrics'
 import { connectionAccent, connectionColorNames } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
-import { compare, computed, specificity } from './fixtures/css-cascade'
+import { compare, computed, selectorAlternatives, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { documentUri } from '../src/renderer/src/services/documents'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
+import type { BackendStatus } from '../src/shared/contracts'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
@@ -410,9 +411,13 @@ describe('query bar', () => {
     documents.create('a.sql', '', 'master', 'a')
     api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 } })
     const lost = render(createElement(QueryBar))
-    expect(lost).toContain(`title="${lostHint.replaceAll("'", '&#x27;')}"`)
+    const title = (backend: BackendStatus) => `title="${lostHint(backend).replaceAll("'", '&#x27;')}"`
+    expect(lost).toContain(title('restarting'))
     expect(lost).toContain('data-lost="true"')
     expect(lost).toContain('<option value="a" disabled="" selected="">a.example Disconnected</option>')
+    // Reconnect waits for the backend, so only a ready one makes it the thing to do.
+    api.push(readyBackend(2))
+    expect(render(createElement(QueryBar))).toContain(title('ready'))
     documents.create('b.sql', '', 'master')
     const disconnected = render(createElement(QueryBar))
     expect(disconnected).not.toContain('connection-swatch')
@@ -592,7 +597,7 @@ describe('query bar', () => {
   })
   it('gives every list an opaque fill: Chromium draws an open list on its background, white for a transparent one', () => {
     // In Dark the options keep the list's light text, which on white is all but invisible.
-    const targetsSelect = (selector: string) => selector.split(',').some(part => /(^|[\s>+~])select(?![\w-])[^\s>+~]*$/.test(part.trim()))
+    const targetsSelect = (selector: string) => selectorAlternatives(selector).some(part => /(^|[\s>+~])select(?![\w-])[^\s>+~]*$/.test(part.trim()))
     const clear = stylesheetRules().filter(rule => targetsSelect(rule.selector) && rule.declarations.some(item => /^background(-color)?$/.test(item.property) && /^(transparent|none)\b|rgba\([^)]*,\s*0\)/.test(item.value)))
     expect(clear.map(rule => rule.selector)).toEqual([])
     expect(stylesheetRules().find(rule => rule.selector === '.ui-field' && rule.declarations.some(item => item.property === 'background'))?.declarations.find(item => item.property === 'background')?.value).toBe('var(--varia-input-background)')

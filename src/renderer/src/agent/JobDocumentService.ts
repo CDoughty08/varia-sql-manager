@@ -207,7 +207,7 @@ export interface JobReplace {
   readonly preview?: { readonly revision: number; readonly matches: readonly ReplaceMatch[]; readonly more: boolean; readonly chosen: readonly string[] }
 }
 export interface JobStepFile { readonly key: string; readonly running: boolean; readonly failure?: string }
-export const forcedColorsQuery = '(forced-colors: active)'
+const forcedColorsQuery = '(forced-colors: active)'
 /** Forced colours replace the Flow canvas's colours, so List shows in its place. */
 export const forcedColors = () => typeof matchMedia === 'function' && matchMedia(forcedColorsQuery).matches
 /** `errors` and `failure` are the last answer's, kept while the next Parse runs. */

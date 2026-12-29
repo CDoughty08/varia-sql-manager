@@ -109,10 +109,10 @@ it('draws the plan comparison toggles pressed and Compare selected plans as the 
 
   for (const disabledToken of [':disabled', '[aria-disabled="true"]']) {
     const hcDisabled = computed(['button', '.ui-button', '[aria-pressed="true"]', disabledToken], true)
-    expect(hcDisabled.get('opacity'), disabledToken).toBe('1')
-    expect(hcDisabled.get('color'), disabledToken).toBe('GrayText')
-    expect(hcDisabled.get('background-color'), disabledToken).toBe('transparent')
-    expect(hcDisabled.get('border-color'), disabledToken).toBe('GrayText')
+    expect(hcDisabled.get('opacity'), disabledToken).toBe('1 !important')
+    expect(hcDisabled.get('color'), disabledToken).toBe('GrayText !important')
+    expect(hcDisabled.get('background-color'), disabledToken).toBe('Canvas !important')
+    expect(hcDisabled.get('border-color'), disabledToken).toBe('GrayText !important')
   }
 })
 
