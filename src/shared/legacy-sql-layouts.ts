@@ -12,6 +12,7 @@ import {
   type GenericSavedLayout,
   type GenericWorkspaceLayout
 } from './dock-layout-schema'
+import { popoutLimits } from './popouts'
 
 export const paneIds = ['explorer', 'editor', 'results', 'messages', 'plan', 'statistics'] as const
 export type PaneId = typeof paneIds[number]
@@ -46,7 +47,8 @@ const { parseLayout } = createWorkspaceLayoutSchema({
   popoutPaneIds,
   paneTitles,
   maxFileBytes: maxLayoutFileBytes,
-  errorPrefix: 'Invalid or unsupported workspace layout'
+  errorPrefix: 'Invalid or unsupported workspace layout',
+  minPopoutSize: { width: popoutLimits.minWidth, height: popoutLimits.minHeight }
 })
 
 export function parseWorkspaceLayout(value: unknown): WorkspaceLayout {

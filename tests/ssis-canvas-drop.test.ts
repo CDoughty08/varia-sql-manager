@@ -897,4 +897,29 @@ describe('dropping on the Data Flow canvas', () => {
     const loneAfter: DataFlowModelState = { ...loneBefore, components: [addCols(g1.comp)] }
     expect(settleGrownComponents(loneBefore, loneAfter)).toBe(loneAfter)
   })
+
+  it('UI-018 safety net: knows a renamed component that comes back from the save under the id another one had', () => {
+    const at = (id: string, name: string): SsisDataFlowComponentDto => ({
+      id: `${task}\\${id}`, refId: `${task}\\${name}`, name, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort',
+      inputs: [], outputs: [], columns: []
+    })
+    const node = (x: number, y: number): SsisNodeGeometryDto => ({ x, y, width: 246, height: 56 })
+    // A became B and B became C, both not saved yet; C is saved with columns that make it taller.
+    const hist = new DataFlowHistory({
+      components: [at('A', 'B'), at('B', 'C')], paths: [],
+      layout: { nodes: { [`${task}\\B`]: node(200, 200), [`${task}\\C`]: node(200, 100) }, annotations: [] }
+    })
+    const column = (name: string): SsisDataFlowColumnDto => ({
+      lineageId: `${task}\\C.${name}`, name, formattedType: 'i4', componentId: `${task}\\C`, componentName: 'C', originComponentId: `${task}\\C`, originComponentName: 'C',
+      isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+    })
+    const opened = hist.ids
+    hist.replaceCanonicalModelInPlace({ components: [at('B', 'B'), { ...at('C', 'C'), columns: [column('ColA'), column('ColB')] }] })
+    const [b, c] = scene(hist.current).components
+    expect([b!.x, b!.y]).toEqual([200, 200])
+    expect(c!.height).toBeGreaterThan(56)
+    expect(c!.y + c!.height).toBeLessThan(200)
+    expect(hist.currentId(`${task}\\A`, opened)).toBe(`${task}\\B`)
+    expect(hist.currentId(`${task}\\B`, opened)).toBe(`${task}\\C`)
+  })
 })

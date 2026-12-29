@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import PlanDocument from '../src/renderer/src/plans/PlanDocument'
+import { planLimits } from '../src/shared/plans'
 
 const retainedPlans = { getSnapshot: () => ({ entries: [] }), subscribe: () => () => {} }
 const captured = vi.hoisted(() => ({ viewer: vi.fn() }))
@@ -280,4 +281,28 @@ it('comes back to where the XML was scrolled, and to its selection when that cha
     await show(true)
     expect(calls).toEqual(['reveal 15000'])
   } finally { await act(async () => root.unmount()); host.remove() }
+})
+
+it('gives the focus the graph had to the XML of a plan that proves too large for a graph, and takes it from nothing else', async () => {
+  vi.useFakeTimers()
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  for (const other of [false, true]) {
+    const host = document.createElement('div'), root = createRoot(host), elsewhere = document.createElement('button')
+    document.body.append(host, elsewhere)
+    let filling = true, length = 10, changed: (() => void) | undefined
+    const model = { getValue: () => '', getValueLength: () => length, getVersionId: () => length, onDidChangeContent: (callback: () => void) => { changed = callback; return { dispose() {} } } }
+    const focusActive = vi.fn(), snapshot = { activeId: 'big', documents: [] }
+    const editor = { ...follows, getContainerDomNode: () => host, layout() {}, resetLineWidthCaches() {}, getModel: () => model, getSelection: () => undefined, getPosition: () => undefined }
+    const workbench = { retainedPlans, documents: { getModel: () => model, isFilling: () => filling, editorOf: () => editor, getSnapshot: () => snapshot, subscribe: () => () => {}, focusActive }, planPreparation: { takeXml: () => undefined, watchDocument() {} } } as unknown as Workbench
+    function Document() { const [source, setSource] = useState(false); return createElement(PlanDocument, { documentId: 'big', source, onSource: setSource }) }
+    try {
+      await act(async () => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Document) })))
+      expect(focusActive).not.toHaveBeenCalled()
+      if (other) elsewhere.focus()
+      filling = false; length = planLimits.characters + 1
+      await act(async () => { changed?.(); await vi.advanceTimersByTimeAsync(150) })
+      expect(focusActive).toHaveBeenCalledTimes(other ? 0 : 1)
+    } finally { await act(async () => root.unmount()); host.remove(); elsewhere.remove() }
+  }
+  vi.useRealTimers()
 })

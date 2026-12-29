@@ -10,6 +10,7 @@ import type {
   SsisWorkspaceOpenMode,
   SsisWorkspaceSnapshot
 } from '../../../../shared/ssis-studio/contracts'
+import { isPackageDirtyDoc } from './changed-files'
 import {
   unwrap,
   waitForNextPaint,
@@ -378,9 +379,7 @@ export class SsisWorkspaceLifecycleController {
       } else {
         for (const [id, entry] of [...this.host.dirtyMap.entries()]) {
           const matchesProject = !!entry.doc.projectId && closingProjectIds.has(entry.doc.projectId)
-          const matchesPkg = [...closingPackageIds].some(pkgId => (
-            id === `pkg:${pkgId}` || id === `ssis-vars:${pkgId}` || id.startsWith(`df:${pkgId}:`)
-          ))
+          const matchesPkg = [...closingPackageIds].some(pkgId => isPackageDirtyDoc(entry.doc, pkgId))
           if (matchesProject || matchesPkg) this.host.dirtyMap.delete(id)
         }
       }
@@ -404,13 +403,16 @@ export class SsisWorkspaceLifecycleController {
   }
 
   async loadProject(projectId: string): Promise<void> {
+    await this.host.runBusy(() => this.readProject(projectId))
+  }
+
+  /** `loadProject` for a caller that loads several in one busy state and says itself which of them failed. */
+  async readProject(projectId: string): Promise<void> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) return
-    await this.host.runBusy(async () => {
-      const next = unwrap(await ssis.loadProject(projectId))
-      this.host.applyWorkspace(next, { preserveRestoreSeq: true })
-      await this.refreshVault()
-    })
+    const next = unwrap(await ssis.loadProject(projectId))
+    this.host.applyWorkspace(next, { preserveRestoreSeq: true })
+    await this.refreshVault()
   }
 
   async unloadProject(projectId: string): Promise<void> {

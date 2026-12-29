@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest'
+import type { SsisDataFlowColumnDetailDto, SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
+import {
+  applyDerivedColumnConfig,
+  applyForLoopConfig,
+  parseDerivedColumnConfig,
+  parseExecuteSqlConfig,
+  parseForEachLoopConfig,
+  serializeExecuteSqlConfig,
+  serializeForEachLoopConfig,
+  type ExecuteSqlConfig
+} from '../src/shared/ssis-studio/editor-codecs'
+import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
+import { applyExecutablePropertyChange } from '../src/shared/ssis-studio/properties'
+import { DataFlowHistory, renameDataFlowComponent, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { mergeComponentEdit, mergeConstraintEdit, mergeExecutableEdit } from '../src/renderer/src/ssis-studio/editors/editor-merge'
+
+const task = (more: Partial<SsisExecutableDto> = {}): SsisExecutableDto => ({
+  id: '{1}', refId: 'Package\\Load', dtsId: '{1}', objectName: 'Load', creationName: 'Microsoft.ExecuteSQLTask', kind: 'ExecuteSql', isContainer: false, disabled: false, delayValidation: false,
+  hasDataFlow: false, dataFlowComponentCount: 0, propertyExpressions: [], executables: [], precedenceConstraints: [], eventHandlers: [], ...more
+})
+const rawSql = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><SQLTask:SqlTaskData SQLTask:Connection="{C}" SQLTask:TimeOut="0" SQLTask:SqlStatementSource="SELECT 1" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask"><SQLTask:ParameterBinding SQLTask:ParameterName="0" SQLTask:DtsVariableName="User::A" SQLTask:ParameterDirection="Input" SQLTask:DataType="3" SQLTask:ParameterSize="-1" /></SQLTask:SqlTaskData></DTS:ObjectData>'
+
+describe('what an editor changed, over an item that changed meanwhile', () => {
+  const base = task({ objectDataXml: rawSql, description: 'Old', propertyExpressions: [{ name: 'Disable', expression: 'false' }, { name: 'TimeOut', expression: '1' }] })
+  const sql = (change: Partial<ExecuteSqlConfig> = {}) => serializeExecuteSqlConfig({ ...parseExecuteSqlConfig(rawSql), ...change })
+  const opened = { ...base, objectDataXml: sql() }
+
+  it('takes the editor\'s item when nothing else changed, but not XML it only wrote in another form', () => {
+    const updated = { ...opened, objectName: 'Load 2' }
+    expect(mergeExecutableEdit(base, { base, opened, updated })).toEqual({ ...updated, objectDataXml: rawSql })
+  })
+
+  it('keeps the other settings of a task, down to those of its SQL and its expressions', () => {
+    let live = applyExecutablePropertyChange(base, 'exec:description', 'New')
+    live = applyExecutablePropertyChange(live, 'sqlTask:timeOut', '30')
+    live = { ...live, propertyExpressions: [{ name: 'Disable', expression: 'true' }, { name: 'TimeOut', expression: '1' }, { name: 'Description', expression: '"x"' }] }
+    const updated = { ...opened, objectName: 'Load 2', objectDataXml: sql({ sqlStatementSource: 'SELECT 2' }), propertyExpressions: [{ name: 'Disable', expression: 'false' }, { name: 'TimeOut', expression: '2' }] }
+    const merged = mergeExecutableEdit(live, { base, opened, updated })
+    expect(merged).toMatchObject({ objectName: 'Load 2', description: 'New' })
+    expect(parseExecuteSqlConfig(merged.objectDataXml)).toMatchObject({ sqlStatementSource: 'SELECT 2', timeOut: 30, connection: '{C}', parameterMappings: [{ variableName: 'User::A' }] })
+    expect(merged.propertyExpressions).toEqual([{ name: 'Disable', expression: 'true' }, { name: 'TimeOut', expression: '2' }, { name: 'Description', expression: '"x"' }])
+  })
+
+  it('leaves the task\'s XML as it is now when the editor did not touch it, and lets the editor win on the same setting', () => {
+    const live = applyExecutablePropertyChange(applyExecutablePropertyChange(base, 'exec:description', 'Pane'), 'sqlTask:timeOut', '30')
+    const merged = mergeExecutableEdit(live, { base, opened, updated: { ...opened, description: 'Editor' } })
+    expect(merged.description).toBe('Editor')
+    expect(merged.objectDataXml).toBe(live.objectDataXml)
+  })
+
+  it('removes what either side removed', () => {
+    const live = { ...base, propertyExpressions: [{ name: 'Disable', expression: 'false' }] }
+    const updated = { ...opened, propertyExpressions: [{ name: 'TimeOut', expression: '1' }] }
+    expect(mergeExecutableEdit(live, { base, opened, updated }).propertyExpressions).toEqual([])
+  })
+
+  it('merges a loop\'s attributes, whichever prefix they have, and its enumerator', () => {
+    const loop = task({ kind: 'ForLoop', attributes: { InitExpression: '@i = 0', MaxErrorCount: '1' } })
+    const asOpened = { ...loop, attributes: applyForLoopConfig(loop.attributes, { initExpression: '@i = 0', evalExpression: '', assignExpression: '' }) }
+    const updated = { ...loop, attributes: applyForLoopConfig(loop.attributes, { initExpression: '@i = 1', evalExpression: '', assignExpression: '' }) }
+    expect(mergeExecutableEdit({ ...loop, attributes: { InitExpression: '@i = 0', MaxErrorCount: '5' } }, { base: loop, opened: asOpened, updated }).attributes)
+      .toEqual({ 'DTS:InitExpression': '@i = 1', MaxErrorCount: '5' })
+
+    const files = (change: object) => serializeForEachLoopConfig({ ...parseForEachLoopConfig(undefined), enumeratorKind: 'File', directory: 'C:/in', ...change })
+    const each = task({ kind: 'ForEachLoop', forEachXml: files({}) })
+    const merged = mergeExecutableEdit({ ...each, forEachXml: files({ fileSpec: '*.csv' }) }, { base: each, opened: each, updated: { ...each, forEachXml: files({ directory: 'C:/out' }) } })
+    expect(parseForEachLoopConfig(merged.forEachXml)).toMatchObject({ directory: 'C:/out', fileSpec: '*.csv' })
+  })
+
+  it('keeps the comments of a task\'s XML', () => {
+    const xml = (a: string, b: string) => `<Data A="${a}"><!--kept--><Item B="${b}" /></Data>`
+    const mail = task({ kind: 'SendMail', objectDataXml: xml('1', '1') })
+    const merged = mergeExecutableEdit({ ...mail, objectDataXml: xml('2', '1') }, { base: mail, opened: mail, updated: { ...mail, objectDataXml: xml('1', '2') } })
+    expect(merged.objectDataXml!.replace(/\n\s*/g, '')).toBe('<Data A="2"><!--kept--><Item B="2" /></Data>')
+  })
+
+  it('keeps a constraint\'s tasks after one of them got another name', () => {
+    const pc: SsisPrecedenceConstraintDto = { id: 'pc', refId: 'r', dtsId: 'pc', objectName: 'C', fromRefId: 'Package\\A', toRefId: 'Package\\B', value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false }
+    expect(mergeConstraintEdit({ ...pc, fromRefId: 'Package\\A2', disabled: true }, { base: pc, opened: { ...pc }, updated: { ...pc, value: 'Failure' } }))
+      .toEqual({ ...pc, fromRefId: 'Package\\A2', disabled: true, value: 'Failure' })
+  })
+
+  const ref = 'Package\\DFT\\Derived'
+  const column = (name: string, expression: string): SsisDataFlowColumnDetailDto => ({
+    id: `${ref}.Outputs[O].Columns[${name}]`, refId: `${ref}.Outputs[O].Columns[${name}]`, lineageId: `${ref}.Outputs[O].Columns[${name}]`, name, dataType: 'wstr', length: 10,
+    properties: [{ name: 'Expression', value: expression }, { name: 'FriendlyExpression', value: expression }]
+  })
+  const derived: SsisDataFlowComponentDto = {
+    id: ref, refId: ref, name: 'Derived', componentClassId: 'Microsoft.DerivedColumn', kind: 'DerivedColumn', role: 'Transform', displayLabel: 'Derived Column', columns: [],
+    inputs: [{ id: `${ref}.Inputs[I]`, refId: `${ref}.Inputs[I]`, name: 'I', isErrorOut: false, columnCount: 0 }], outputs: [{ id: `${ref}.Outputs[O]`, refId: `${ref}.Outputs[O]`, name: 'O', isErrorOut: false, columnCount: 2 }],
+    inputDetails: [{ id: `${ref}.Inputs[I]`, refId: `${ref}.Inputs[I]`, name: 'I', inputColumns: [], externalMetadataColumns: [] }],
+    outputDetails: [{ id: `${ref}.Outputs[O]`, refId: `${ref}.Outputs[O]`, name: 'O', isErrorOut: false, outputColumns: [column('A', '1'), column('B', '1')], externalMetadataColumns: [] }]
+  }
+
+  it('keeps a component\'s new name, columns and input, with the editor\'s own changes under that name', () => {
+    const config = parseDerivedColumnConfig(derived), opened = applyDerivedColumnConfig(derived, config)
+    const [a, b] = config.entries
+    const updated = applyDerivedColumnConfig(derived, { ...config, entries: [{ ...a!, expression: '2' }, b!, { ...b!, id: 'new', name: 'C', lineageId: undefined }] })
+    const renamed = renameDataFlowComponent({ components: [derived], paths: [], layout: { nodes: {}, annotations: [] } }, ref, 'Totals').components[0]!
+    const read: SsisDataFlowColumnDetailDto = { id: 'in', refId: 'in', name: 'Id', lineageId: 'src.Id' }
+    const output = renamed.outputDetails![0]!
+    const live = {
+      ...renamed, inputDetails: [{ ...renamed.inputDetails![0]!, inputColumns: [read] }],
+      outputDetails: [{ ...output, outputColumns: [output.outputColumns[0]!, { ...output.outputColumns[1]!, length: 50 }] }]
+    }
+    const merged = mergeComponentEdit(live, { base: derived, opened, updated }), columns = merged.outputDetails![0]!.outputColumns
+    expect(merged).toMatchObject({ id: ref, name: 'Totals', refId: 'Package\\DFT\\Totals' })
+    expect(merged.inputDetails![0]!.inputColumns).toEqual([read])
+    expect(columns.map(item => [item.name, item.length, item.properties!.find(property => property.name === 'Expression')!.value])).toEqual([['A', 10, '2'], ['B', 50, '1'], ['C', 10, '1']])
+    expect(columns.map(item => item.refId)).toEqual(['A', 'B', 'C'].map(name => `Package\\DFT\\Totals.Outputs[O].Columns[${name}]`))
+  })
+
+  it('lays an edited column over the one that a rename on the canvas gave another id', () => {
+    const shown = (name: string) => ({
+      lineageId: `${ref}.Outputs[O].Columns[${name}]`, name, formattedType: 'i4', componentId: ref, componentName: 'Derived', originComponentId: ref, originComponentName: 'Derived',
+      isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+    })
+    const base = { ...derived, columns: [shown('A'), shown('B')] }
+    const live = renameDataFlowComponent({ components: [base], paths: [], layout: { nodes: {}, annotations: [] } }, ref, 'Totals').components[0]!
+    const merged = mergeComponentEdit(live, { base, opened: base, updated: { ...base, columns: [{ ...shown('A'), formattedType: 'r8' }, shown('B')] } })
+    expect(merged.columns.map(item => [item.lineageId, item.componentName, item.formattedType]))
+      .toEqual([['A', 'r8'], ['B', 'i4']].map(([name, type]) => [`Package\\DFT\\Totals.Outputs[O].Columns[${name}]`, 'Totals', type]))
+  })
+
+  it('takes a column\'s type and its sizes from one side', () => {
+    const config = parseDerivedColumnConfig(derived), opened = applyDerivedColumnConfig(derived, config)
+    const updated = applyDerivedColumnConfig(derived, { ...config, entries: [{ ...config.entries[0]!, dataType: 'i4' }, config.entries[1]!] })
+    const output = derived.outputDetails![0]!
+    const live = { ...derived, outputDetails: [{ ...output, outputColumns: [{ ...output.outputColumns[0]!, length: 50 }, output.outputColumns[1]!] }] }
+    const [first] = mergeComponentEdit(live, { base: derived, opened, updated }).outputDetails![0]!.outputColumns
+    expect(first).toMatchObject({ dataType: 'i4' })
+    expect(first!.length).toBeUndefined()
+  })
+})
+
+describe('the id of a component across saves', () => {
+  const component = (id: string, name = id): SsisDataFlowComponentDto => ({
+    id, refId: `T\\${name}`, name, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort', inputs: [], outputs: [], columns: []
+  })
+  const model = (...components: SsisDataFlowComponentDto[]): DataFlowModelState => ({ components, paths: [], layout: { nodes: {}, annotations: [] } })
+
+  it('follows a renamed one through a save, its undo and a new name of the task', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A')))
+    const opened = history.ids
+    history.pushLogical(model(component('T\\A', 'B')))
+    history.replaceCanonicalModelInPlace({ components: [component('T\\B', 'B')] })
+    const saved = history.ids
+    expect(history.currentId('T\\A', opened)).toBe('T\\B')
+    expect(history.currentId('T\\B', saved)).toBe('T\\B')
+    history.undo()
+    expect(history.currentId('T\\A', opened)).toBe('T\\A')
+    expect(history.currentId('T\\B', saved)).toBe('T\\A')
+    history.redo()
+    history.rekeyTaskRefIdInPlace('T', 'U')
+    expect(history.currentId('U\\A', opened)).toBe('U\\B')
+  })
+
+  it('does not take a new component under the old name for it', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A')))
+    const opened = history.ids
+    history.pushLogical(model(component('T\\A', 'B')))
+    history.replaceCanonicalModelInPlace({ components: [component('T\\B', 'B')] })
+    history.pushLogical(model(component('T\\B', 'B'), component('T\\A', 'A')))
+    expect(history.currentId('T\\A', opened)).toBe('T\\B')
+    const later = history.ids
+    history.undo(); history.undo()
+    expect(history.currentId('T\\A', later)).toBeUndefined()
+  })
+})

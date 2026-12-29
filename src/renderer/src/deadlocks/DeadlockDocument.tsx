@@ -1,8 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { parseDeadlockXml } from '../../../shared/deadlocks/parser'
 import { deadlockLimits } from '../../../shared/deadlocks/schema'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { measureShownEditor } from '../editor/shown-editor'
+import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import Segmented from '../kit/Segmented'
 import DeadlockViewer from './DeadlockViewer'
@@ -25,7 +26,8 @@ export default function DeadlockDocument({
 }) {
   const { documents } = useWorkbench()
   const model = documents.getModel(documentId)
-  const [version, setVersion] = useState<number>(() => model?.getVersionId() ?? 0)
+  /** Undefined until the whole file is in the model: a part of it is no graph, nor an error. */
+  const [version, setVersion] = useState<number | undefined>(() => documents.isFilling(documentId) ? undefined : model?.getVersionId() ?? 0)
   const [deadlockIndex, setDeadlockIndex] = useState<number>(0)
 
   useEffect(() => {
@@ -46,6 +48,15 @@ export default function DeadlockDocument({
 
   useLayoutEffect(() => { if (source) measureShownEditor(documents.editorOf?.(documentId)) }, [source, documents, documentId, place])
 
+  // A button that shows the XML goes away with the graph or error it sits in, so the XML takes its focus.
+  const focusXml = useRef(false)
+  const openXml = () => { focusXml.current = true; onSource(true) }
+  useLayoutEffect(() => {
+    if (!source || !focusXml.current) return
+    focusXml.current = false
+    documents.focusActive()
+  }, [source, documents])
+
   const tooLarge = useMemo(() => {
     if (!model || documents.isFilling(documentId)) return false
     return model.getValueLength() > deadlockLimits.xmlChars
@@ -55,8 +66,11 @@ export default function DeadlockDocument({
     if (tooLarge && !source) onSource(true)
   }, [tooLarge, source, onSource])
 
+  // The file's focus waited for the graph, or for the XML of a file too large for one.
+  useLayoutEffect(() => { if (version !== undefined) documents.focusWaiting(documentId) }, [documents, documentId, version, source])
+
   const xmlText = useMemo(() => {
-    if (source || tooLarge || !model || documents.isFilling(documentId)) return ''
+    if (source || tooLarge || !model || version === undefined) return ''
     return model.getValue()
   }, [source, tooLarge, model, documents, documentId, version])
 
@@ -102,14 +116,18 @@ export default function DeadlockDocument({
         <DeadlockViewer
           graph={parsed.graph}
           sourceLabel=".xdl file"
-          onOpenXml={() => onSource(true)}
+          onOpenXml={openXml}
         />
+      ) : version === undefined ? (
+        <div className="deadlock-viewer" aria-busy="true">
+          <EmptyState icon="loading" title="Loading deadlock graph…" />
+        </div>
       ) : (
         <div className="deadlock-viewer">
           <InlineError
             className="deadlock-parse-error"
             message={parsed ? parsed.error : 'This document does not contain a deadlock graph yet.'}
-            actions={[{ label: 'View XML source', run: () => onSource(true) }]}
+            actions={[{ label: 'View XML source', run: openXml }]}
           />
         </div>
       )

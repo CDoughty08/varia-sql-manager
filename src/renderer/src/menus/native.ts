@@ -39,10 +39,12 @@ export function nativeMenuRequest(token: number, menu: ContextMenuId, items: rea
 export interface NativeMenuHandlers {
   /** The menu closed, chosen or not. */
   closed(): void
+  /** An item was chosen, before or after the close; its command runs next. */
+  chosen?(): void
   /** Main could not show it; the caller shows the same items itself. */
   failed(): void
 }
-interface Pending { readonly token: number; readonly args: ReadonlyMap<CommandId, CommandArgs | undefined>; expiry?: unknown }
+interface Pending { readonly token: number; readonly args: ReadonlyMap<CommandId, CommandArgs | undefined>; readonly chosen?: () => void; expiry?: unknown }
 
 /**
  * Shows context menus as native menus (macOS): main builds them from the catalogue and reports a choice as a token and
@@ -74,7 +76,7 @@ export class NativeMenuPresenter implements Disposable {
     })
     collect(items)
     this.seq = this.seq >= maxToken ? 1 : this.seq + 1
-    const pending: Pending = { token: this.seq, args }
+    const pending: Pending = { token: this.seq, args, ...handlers.chosen ? { chosen: () => handlers.chosen!() } : {} }
     this.pending = pending
     const settle = (action: () => void) => { try { action() } catch (error) { onUnexpectedError(error) } }
     let shown: Promise<ApiResult<void>>
@@ -101,6 +103,7 @@ export class NativeMenuPresenter implements Disposable {
     if (!pending || token !== pending.token || !isCommandId(id) || !pending.args.has(id)) return
     // One choice per menu.
     this.drop()
+    try { pending.chosen?.() } catch (error) { onUnexpectedError(error) }
     void this.options.commands.execute(id, pending.args.get(id), 'menu')
   }
   private drop(): void {

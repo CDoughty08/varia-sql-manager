@@ -720,6 +720,7 @@ describe('QueryHistoryPanel and QueryHistoryService', () => {
         setModel,
         updateOptions: vi.fn(),
         getModifiedEditor: () => modifiedPane().editor,
+        getOriginalEditor: () => ({ updateOptions() {} }),
         dispose: () => { releases.push('editor') }
       }),
       createModel: (text: string) => ({

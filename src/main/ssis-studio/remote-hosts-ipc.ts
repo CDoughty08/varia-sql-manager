@@ -1,6 +1,5 @@
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   remoteTargetIdForHost,
   ssisLocalRemoteHostArmPairSchema,
@@ -27,6 +26,7 @@ import type { SsisRemoteExtensionEditorService } from './remote-extension-editor
 import type { LocalWindowsRemoteHostManager, RemoteHostRegistry } from './remote-hosts'
 import type { RemoteWinFormsClient } from './remote-winforms-client'
 import { RemoteWindowsExecutionProvider } from './remote-windows-provider'
+import { asFailure } from './failure'
 
 export interface SsisStudioRemoteHostsIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -37,14 +37,6 @@ export interface SsisStudioRemoteHostsIpcDeps {
   readonly localHostManager?: LocalWindowsRemoteHostManager
   readonly extensionEditor?: SsisRemoteExtensionEditorService
   readonly remoteWinForms?: RemoteWinFormsClient
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 /**

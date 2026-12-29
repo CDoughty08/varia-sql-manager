@@ -379,6 +379,9 @@ The badge is red (`errorForeground`) for a disabled node and an error, amber (`w
 the current login cannot open, a login denied permission to connect), gray (`descriptionForeground`) for an unavailable
 database and a lost server, and the icon's colour while loading. It sits on a disc of the row's own fill, hovered and
 selected included, so the icon under it does not show through.
+The loading badge appears once a load has taken 150 ms: a first load, which also has a **Loading…** row, or a
+refresh you started, or the one after a change you made in Varia, whose rows stay as they are until the new ones arrive. A
+refresh in the background shows none.
 
 | Status | Badge |
 | --- | --- |
@@ -493,7 +496,7 @@ never a query). Its datasets have no runtime state, so they show no chips ([docs
 | database | SINGLE USER / RESTRICTED USER | warning | user_access 1 or 2 |
 | server | n Agent jobs | running | running SQL Server Agent jobs: those of its current session that started and have not stopped (none while none runs) |
 | server | n SSIS running | running | active SSIS Catalog executions (running, pending or stopping; none while none runs) |
-| server | <group> healthy / partially healthy / not healthy | success, warning, critical | the least healthy availability group (several: "n AGs …"); its tooltip names each group with its health and this replica's role |
+| server | <group> healthy / partially healthy / not healthy | success, warning, critical | the least healthy availability group (several: "n AGs …"); its tooltip names each group with its health and this replica's role. A group that is not healthy comes before the other chips, so a narrow pane shows it; healthy groups come after them |
 | agent | STOPPED | warning | the Agent service's state 1: SQL Server Agent is stopped: jobs, alerts and schedules do not run. |
 | agent | STARTING | running | the Agent service's state 2: SQL Server Agent is starting. |
 | agent | STOPPING | running | the Agent service's state 3: SQL Server Agent is stopping. |
@@ -721,7 +724,7 @@ connection leaves the tree read-only; reconnect and open View Dependencies again
 | `siblingLoads` | 50 | Folders `*` (expand siblings) loads at once |
 | `filters` | 64 | Filtered folders remembered per session |
 | `watchdogMs` | 60,000 | Renderer timeout of one load, in ms |
-| `loadingRowDelayMs` | 150 | Delay before a "Loading…" row appears, in ms |
+| `loadingRowDelayMs` | 150 | Delay before a load shows (its badge, and a "Loading…" row in a folder without rows), in ms |
 | `typeAheadMs` | 1,000 | Type-ahead buffer reset, in ms |
 | `typeAheadMax` | 64 | Type-ahead buffer length |
 | `rowHeight` | 22 | Row height, in px |

@@ -460,7 +460,7 @@ describe('QOL-20 JobDiffDocument & Copy Job to Server UI workflows', () => {
         ...fixture.monaco.editor,
         createDiffEditor: (host: HTMLElement, options: Record<string, unknown>) => {
           hosts.push(host); created.push(options)
-          return { createViewModel: () => ({ dispose() {} }), setModel() {}, updateOptions: (next: Record<string, unknown>) => { updates.push(next) }, getModifiedEditor: () => modified.editor, dispose() {} }
+          return { createViewModel: () => ({ dispose() {} }), setModel() {}, updateOptions: (next: Record<string, unknown>) => { updates.push(next) }, getModifiedEditor: () => modified.editor, getOriginalEditor: () => ({ updateOptions() {} }), dispose() {} }
         },
         createModel: (text: string) => ({ getValue: () => text, setValue() {}, updateOptions() {}, isDisposed: () => false, dispose() {} })
       }

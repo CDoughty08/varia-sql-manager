@@ -104,7 +104,7 @@ export interface NewDatabaseServiceOptions extends CustomDocumentTargetOptions {
 export const newDatabaseMessages = {
   title: 'New Database',
   readFailed: 'The server could not be read.',
-  disconnected: 'The server was disconnected. Connect to it again and choose New Database… there.',
+  disconnected: 'The server was disconnected. Reconnect, or connect to it again and choose New Database… there.',
   creating: 'The database is being created. Stop it, or wait for it to finish.',
   cannotCreate: 'You do not have permission to create a database on this server (CREATE ANY DATABASE).',
   stopped: 'Creating the database was stopped, but SQL Server did not confirm it in time, so whether it was created is unknown. Refresh the Databases folder to check.',
@@ -623,6 +623,8 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
     if (!same) this.contextStore.set({ byDocument })
   }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
+  /** Whether the document's server is there to create the database on. */
+  isConnected(id: string): boolean { return this.live(id) }
   private live(id: string): boolean {
     const connectionId = this.connectionOf(id)
     return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))

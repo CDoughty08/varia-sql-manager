@@ -330,7 +330,8 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     parameters: [
       { name: 'Server', dataType: 'String', required: false, sensitive: false, value: 'sql-prod', valueType: 'V', valueSet: true },
       { name: 'Password', dataType: 'String', required: false, sensitive: true, valueType: 'V', valueSet: true },
-      { name: 'Token', dataType: 'String', required: false, sensitive: true, variable: 'Token', valueType: 'R', valueSet: true }
+      { name: 'Token', dataType: 'String', required: false, sensitive: true, variable: 'Token', valueType: 'R', valueSet: true },
+      { name: 'Port', dataType: 'Int32', required: false, sensitive: false, valueType: 'V', valueSet: false }
     ]
   }
   const folder: SsisFolderModel = { view: 'folder', id: 3, name: 'Finance', createdBy: 'CONTOSO\\etl', created: '2026-10-21T14:05:06+00:00', projects: 1, environments: 1 }
@@ -686,6 +687,60 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     act(() => { setInputValue(form.querySelector('input')!, 'BatchSize') })
     await submit()
     expect(fixture.api.executeSsis.mock.calls[0][0].action).toMatchObject({ verb: 'createEnvironmentVariable', variableName: 'BatchSize' })
+  })
+
+  it('says under a typed value what its type takes, turns that into the error in place, and submits nothing the type refuses', async () => {
+    const environmentWithType = { ...environment, variables: [...environment.variables, { name: 'Limit', type: 'Int32', sensitive: true }] }
+    const { fixture, container, choose, open } = await openEditor('environment', environmentWithType)
+    const whole = 'Enter a whole number from -2,147,483,648 to 2,147,483,647.'
+    const field = (id: string) => container.querySelector<HTMLInputElement>(`input[id$="${id}"]`)!
+    /** The line under the field, whether the field is marked, and whether the form can be submitted. */
+    const read = (id: string) => [field(id).parentElement!.querySelector('p')?.textContent, field(id).getAttribute('aria-invalid'), container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.disabled]
+    open('Add variable')
+    act(() => { setInputValue(field('-var-name'), 'BatchSize') })
+    // A type that takes any text keeps the line, empty, so choosing another type moves nothing.
+    expect([...read('-var-value'), field('-var-value').parentElement!.querySelectorAll('p.property-field-reserve').length]).toEqual(['', null, false, 1])
+    const type = container.querySelector<HTMLSelectElement>('select[id$="-var-type"]')!
+    act(() => { type.value = 'Int32'; type.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(read('-var-value')).toEqual([whole, null, true])
+    act(() => { setInputValue(field('-var-value'), 'abc') })
+    expect(read('-var-value')).toEqual([whole, 'true', true])
+    expect(document.getElementById(field('-var-value').getAttribute('aria-errormessage')!)?.textContent).toBe(whole)
+    await act(async () => { container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settled() })
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+    act(() => { setInputValue(field('-var-value'), ' 42 ') })
+    expect(read('-var-value')).toEqual([whole, null, false])
+    // Every type keeps the room of the longest note, which a narrow form wraps. Int64's limits are in the tooltip and for a screen reader.
+    const line = () => field('-var-value').parentElement!.querySelector('p')!, room = () => container.querySelector<HTMLElement>('.ssis-value-rule > .property-field-reserve')!.dataset.reserve
+    expect(room()).toBe(whole)
+    act(() => { type.value = 'Int64'; type.dispatchEvent(new Event('change', { bubbles: true })) })
+    const limits = 'Enter a whole number from -9,223,372,036,854,775,808 to 9,223,372,036,854,775,807.'
+    expect([line().title, line().querySelector('.visually-hidden')?.textContent, line().querySelector('[aria-hidden="true"]:not(.codicon)')?.textContent, room()]).toEqual([limits, limits, 'Enter a whole number that fits Int64.', whole])
+
+    act(() => button(container, 'Cancel').click())
+    choose('Limit')
+    open('Edit value')
+    act(() => { setInputValue(field('-edit-val'), '1.5') })
+    expect(read('-edit-val')).toEqual([whole, 'true', true])
+    act(() => button(container, 'Cancel').click())
+    open('Clone environment…')
+    const secret = container.querySelector<HTMLInputElement>('[aria-label="Sensitive value for Limit"]')!
+    // Spaces are text too, which the server takes for no number.
+    for (const text of ['abc', '  ']) {
+      act(() => { setInputValue(secret, text) })
+      expect(container.querySelector('form')!.textContent).toContain(`Limit: ${whole}`)
+      expect([secret.getAttribute('aria-invalid'), container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.disabled]).toEqual(['true', true])
+    }
+
+    const bindings = await openEditor('project')
+    bindings.choose('Port')
+    bindings.open('Edit binding…')
+    act(() => { [...bindings.container.querySelectorAll<HTMLInputElement>('input[type="radio"]')][1].click() })
+    const literal = bindings.container.querySelector<HTMLInputElement>('input[id$="-bind-literal"]')!
+    act(() => { setInputValue(literal, 'abc') })
+    expect([literal.getAttribute('aria-invalid'), button(bindings.container, 'Apply binding').disabled]).toEqual(['true', true])
+    act(() => { setInputValue(literal, '1433') })
+    expect([literal.getAttribute('aria-invalid'), button(bindings.container, 'Apply binding').disabled]).toEqual([null, false])
   })
 
   it('asks before Reset to default erases a stored sensitive value, with Cancel focused, and only then', async () => {

@@ -1,7 +1,6 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import { methodAllows } from '../../shared/ipc/methods'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import type { ProviderId } from '../../shared/providers'
 import {
   ssisEnvApplySyncSchema,
@@ -16,6 +15,7 @@ import {
 } from '../../shared/ssis-studio/env-matrix.ts'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export interface SsisStudioEnvMatrixIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -23,14 +23,6 @@ export interface SsisStudioEnvMatrixIpcDeps {
   readonly session: Pick<SsisStudioSessionService, 'resolveConnectionProject' | 'invokeBackend'>
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 function makeCodedError(code: string, message: string): Error & { code: string } {

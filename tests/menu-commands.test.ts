@@ -268,6 +268,16 @@ describe('context menu commands', () => {
     expect(commands.isEnabled('file.closeOthers', { tabId: one.id })).toBe(false)
     expect(commands.isEnabled('file.closeOthers', { tabId: pinned.id })).toBe(true)
   })
+  it('close only the queries of the tab\'s own editor group, whether beside it or to its right', async () => {
+    const { commands, documents, editorGroups } = setup()
+    const [one, two, three, other, last] = ['one', 'two', 'three', 'other', 'last'].map(name => documents.create(`${name}.sql`, '', 'master').id)
+    editorGroups.update({ activeGroup: 'g1', groups: [{ id: 'g1', documents: [one, two, three], active: two }, { id: 'g2', documents: [other], active: other }, { id: 'g3', windowId: 'p1', documents: [last], active: last }] })
+    expect([one, other, last].map(tabId => commands.isEnabled('file.closeOthers', { tabId }))).toEqual([true, false, false])
+    expect(await commands.execute('file.closeToRight', { tabId: two }, 'menu')).toBe(true)
+    expect(documents.getSnapshot().documents.map(document => document.id)).toEqual([one, two, other, last])
+    expect(await commands.execute('file.closeOthers', { tabId: two }, 'menu')).toBe(true)
+    expect(documents.getSnapshot().documents.map(document => document.id)).toEqual([two, other, last])
+  })
   it('copy a saved query\'s path and show it in its folder through main, and stay disabled for an unsaved one', async () => {
     const { commands, documents, api } = setup()
     const saved = documents.create('saved.sql', '', 'master', undefined, false, { id: '6f0c9a77-0d3b-4c39-9a2e-36c4a1f5e6a1', name: 'saved.sql', path: '/queries/saved.sql', encoding: 'utf8', readOnly: false })
@@ -835,6 +845,87 @@ describe('Query Output commands', () => {
     expect(results.getSnapshot()[tab.id].sets.at(-1)?.descriptor.kind).toBe('diff')
     expect(documents.getSnapshot().activeId).toBe(other.id)
   })
+  it('pins and compares the first result from the palette before any grid was used, and says why it cannot', async () => {
+    const pinned = await ran()
+    expect(pinned.results.getSnapshot()[pinned.tab.id].focused).toBeUndefined()
+    expect(await pinned.commands.execute('output.pinBaseline', undefined, 'palette')).toBe(true)
+    expect(pinned.compare.getSnapshot().pinPicker).toMatchObject({ tabId: pinned.tab.id, entryKey: pinned.key(0) })
+    pinned.output.hide(pinned.tab.id)
+    expect(pinned.commands.isEnabled('output.pinBaseline')).toBe(false)
+    expect(pinned.commands.unavailableReason('output.pinBaseline')).toBe('Show the query’s results first.')
+    const { commands, results, compare, tab, key } = await ran()
+    expect(commands.isEnabled('output.compareWithPrevious')).toBe(false)
+    expect(commands.unavailableReason('output.compareWithPrevious')).toBe('Click the result to compare first.')
+    expect(await commands.execute('output.compare', undefined, 'palette')).toBe(true)
+    expect(compare.getSnapshot().pickers[tab.id]).toMatchObject({ active: key(0), target: key(1) })
+    // Result 1 is the one in use now, and has nothing before it.
+    expect(commands.unavailableReason('output.compareWithPrevious')).toBe('No earlier result has a column in common with this one.')
+    results.focusEntry(tab.id, key(1))
+    expect(await commands.execute('output.compareWithPrevious', undefined, 'palette')).toBe(true)
+    expect(results.getSnapshot()[tab.id].sets.at(-1)?.descriptor.kind).toBe('diff')
+    results.begin(tab.id, 'alone')
+    expect(commands.isEnabled('output.compare')).toBe(false)
+    results.finish(tab.id, 'alone', { summary: { ...queryOutput, resultSets: [descriptor(12)] } })
+    expect(commands.unavailableReason('output.compare')).toBe('No other result has a column in common with this one.')
+  })
+  it('says why there is nothing to compare or pin, whichever result is shown and however its run stands', async () => {
+    const { commands, results, resultClient, compare, pivot, output, documents, tab, key } = await ran('win32', undefined, { 'queryResults.grid.layout': 'tabs' })
+    const ids = ['output.compare', 'output.compareWithPrevious', 'output.pinBaseline'] as const
+    /** The reason the palette shows for each: it takes the grid in use with it, as it opens. */
+    const reasons = () => ids.map(id => {
+      const { grid } = capture(results, tab.id)
+      return [commands.unavailableReason(id), commands.unavailableReason(id, grid)]
+    }).map(([now, captured]) => { expect(captured).toBe(now); return now })
+    await compare.compare(tab.id, key(1))
+    results.focusEntry(tab.id, key(2))
+    expect(results.getSnapshot()[tab.id].sets[2].descriptor.kind).toBe('diff')
+    const tables = 'Only a query result table can be compared. Select one first.'
+    expect(reasons()).toEqual([tables, tables, 'Only a query result table can be pinned as a baseline.'])
+    pivot.open(tab.id, key(0))
+    await pivot.run(tab.id)
+    const built = results.getSnapshot()[tab.id].groups[0].pivot!.key
+    results.focusEntry(tab.id, built)
+    expect(reasons()).toEqual([tables, tables, 'Only a query result table can be pinned as a baseline.'])
+    results.focusEntry(tab.id, key(0))
+    output.hide(tab.id)
+    expect(commands.unavailableReason('output.compare')).toBe('Show the query’s results first.')
+    output.show(tab.id, 'results')
+    // While the next run goes on, with its first result already there or not.
+    results.begin(tab.id, 'next')
+    expect(ids.map(id => commands.unavailableReason(id))).toEqual(Array(3).fill('Wait for the query to finish first.'))
+    resultClient.emit('next', { type: 'resultSet.opened', descriptor: descriptor(21, { index: 0 }) })
+    expect(ids.map(id => commands.unavailableReason(id))).toEqual(Array(3).fill('Wait for the query to finish first.'))
+    // Windowed in BigQuery, beside a result it could be compared with.
+    results.finish(tab.id, 'next', { summary: { ...queryOutput, resultSets: [descriptor(21, { index: 0 }), descriptor(22, { index: 1 })] } })
+    results.focusEntry(tab.id, key(0))
+    resultClient.handle(21)!.snapshot = { ...resultClient.handle(21)!.snapshot, residence: 'remote', state: 'complete' }
+    expect(commands.unavailableReason('output.compare')).toBe('Load result into memory first.')
+    // Its rows are still being read, though the run has ended.
+    results.focusEntry(tab.id, key(1))
+    const loading = resultClient.handle(22)!
+    loading.snapshot = { ...loading.snapshot, state: 'open' }
+    expect(commands.unavailableReason('output.compare')).toBe('Wait for the result to finish loading first.')
+    // Closed, a run without results, and a document that never ran.
+    results.closeResults(tab.id)
+    expect(ids.map(id => commands.unavailableReason(id))).toEqual(Array(3).fill('Execute a query that returns results first.'))
+    results.begin(tab.id, 'none')
+    results.finish(tab.id, 'none', { summary: { ...queryOutput, resultSets: [] } })
+    expect(ids.map(id => commands.unavailableReason(id))).toEqual(Array(3).fill('Execute a query that returns results first.'))
+    documents.create('Other.sql', 'SELECT 2', 'master', 'server-a')
+    expect(ids.map(id => commands.unavailableReason(id))).toEqual(Array(3).fill('Execute a query that returns results first.'))
+  })
+  it('says a result lost with the backend is gone, not that no other shares a column', async () => {
+    const { commands, results, resultClient, tab, key } = await ran()
+    results.focusEntry(tab.id, key(1))
+    const { grid } = capture(results, tab.id)
+    resultClient.lose()
+    expect(results.getSnapshot()[tab.id].sets).toHaveLength(2)
+    for (const id of ['output.compare', 'output.compareWithPrevious', 'output.pinBaseline'] as const) {
+      expect(commands.isEnabled(id, grid), id).toBe(false)
+      expect(commands.unavailableReason(id, grid), id).toBe('This result is no longer available. Execute the query again.')
+      expect(commands.unavailableReason(id), id).toBe('This result is no longer available. Execute the query again.')
+    }
+  })
   it('shows the captured comparison for Match Rows By and expires its controls after swapping sides', async () => {
     const { commands, results, compare, tab, key } = await ran('win32', undefined, { 'queryResults.grid.layout': 'tabs' })
     await compare.compare(tab.id, key(1))
@@ -1171,6 +1262,8 @@ describe('Query Output commands', () => {
     expect(pivots()).toHaveLength(1)
     // A comparison and a plan set offer no Pivot, from a menu or a key; nor does Compare take a Pivot or a plan set.
     await compare.compare(tab.id, key(1))
+    // It took the focus, which the builder follows: back to the group it was on.
+    results.focusEntry(tab.id, key(1))
     const sets = results.getSnapshot()[tab.id].sets
     expect(sets.map(set => set.label ?? set.number)).toEqual([1, 2, 'Pivot of Result 2', 3, 'Differences: Result 1 → Result 2'])
     for (const place of [3, 4]) {

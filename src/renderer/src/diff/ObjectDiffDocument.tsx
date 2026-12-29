@@ -11,7 +11,7 @@ import InlineError from '../kit/InlineError'
 import ScrollStrip from '../kit/ScrollStrip'
 import StatusPill from '../kit/StatusPill'
 import { settingsDocumentOptions } from '../services/documents'
-import { markWhenItFits, ownDiffEditor } from './own-diff-editor'
+import { markWhenItFits, ownDiffEditor, updateDiffLayout } from './own-diff-editor'
 import type { DiffSideState, ObjectDiffView } from './ObjectDiffService'
 
 interface DiffSummary {
@@ -252,8 +252,7 @@ function MonacoDiffViewport({ view, onDiffSummary, onSplit }: {
   }, [workbench, view.left.text, view.right.text, leftLang, rightLang, view.version])
 
   useEffect(() => {
-    diffRef.current?.updateOptions({
-      renderSideBySide: view.sideBySide,
+    if (diffRef.current) updateDiffLayout(diffRef.current, view.sideBySide, {
       ignoreTrimWhitespace: view.ignoreWhitespace,
       ariaLabel: `Schema diff: ${view.left.target.displayName} vs ${view.right.target.displayName}`
     })

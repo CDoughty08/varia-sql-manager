@@ -16,7 +16,7 @@ import {
   type SsisPortabilityReport
 } from '../../../shared/ssis-studio/portability'
 import type { IconId } from '../../../shared/icons'
-import { windowOf } from '../core/windows'
+import { watchCovered, windowOf } from '../core/windows'
 import ReservedLabel from '../kit/ReservedLabel'
 import CornerCount from './CornerCount'
 import ResizableDock from '../kit/ResizableDock'
@@ -133,6 +133,8 @@ export interface ExecutionOutputDockProps {
   readonly onRefreshLint?: () => void
   readonly onValidatePackage?: () => void
   readonly onClearValidation?: () => void
+  /** Whether a problem has a place to go to; without one its row has no arrow. */
+  readonly canJumpToDiagnostic?: (diagnostic: SsisDiagnosticItem) => boolean
   readonly onJumpToDiagnostic?: (diagnostic: SsisDiagnosticItem) => void
   readonly onClear: () => void
   readonly onClose: () => void
@@ -243,10 +245,12 @@ export default function RunBar({
     window.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('resize', updatePosition)
     window.addEventListener('scroll', updatePosition, true)
+    const covered = watchCovered(targetBtnRef.current, () => setTargetMenuOpen(false))
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('resize', updatePosition)
       window.removeEventListener('scroll', updatePosition, true)
+      covered.dispose()
     }
   }, [targetMenuOpen])
 
@@ -746,6 +750,7 @@ export function ExecutionOutputDock({
   onRefreshLint,
   onValidatePackage,
   onClearValidation,
+  canJumpToDiagnostic,
   onJumpToDiagnostic,
   onClear,
   onClose,
@@ -888,6 +893,7 @@ export function ExecutionOutputDock({
       onRefreshLint={onRefreshLint ?? (() => {})}
       onValidatePackage={onValidatePackage ?? (() => {})}
       onClearValidation={onClearValidation}
+      canJumpToDiagnostic={canJumpToDiagnostic ?? (() => false)}
       onJumpToDiagnostic={onJumpToDiagnostic ?? (() => {})}
     /> : <ExecutionOutputLog
       status={status}

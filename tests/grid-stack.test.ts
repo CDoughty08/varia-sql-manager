@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 import { selectorAlternatives } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { contentHeight, dragSplitter, minGridHeight, mountedRange, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from '../src/renderer/src/grid/stack'
+import { contentHeight, dragSplitter, gridInView, minGridHeight, mountedRange, revealScrollTop, setFloors, splitterMoves, stackLayout, stackMinimum } from '../src/renderer/src/grid/stack'
 import { cpuNow } from './fixtures/cpu-clock'
 
 const min = minGridHeight(15)
@@ -214,6 +214,10 @@ describe('stacked result sets', () => {
     expect(value('.rg-strip', 'font')).toMatch(/\/16px /)
     expect(value('.rg-strip', 'border-top')).toMatch(/^1px solid/)
     expect(gridLimits.stripHeight).toBe(4 + 16 + 4 + 1)
+    // A comparison's toolbar and each of its notices, whose last one ends in the strip's border.
+    expect([value('.rg-compare-bar', 'height'), value('.rg-compare-bar', 'box-sizing')]).toEqual([gridLimits.comparisonBarHeight + 'px', 'border-box'])
+    expect([value('.rg-compare-notice', 'min-height'), value('.rg-compare-notice', 'box-sizing')]).toEqual([gridLimits.comparisonNoticeHeight - 1 + 'px', 'border-box'])
+    expect([value('.rg-compare-notice + .rg-compare-notice', 'border-top'), value('.rg-compare-notices', 'border-bottom')]).toEqual(['1px solid var(--varia-panel-border)', '1px solid var(--varia-panel-border)'])
     // ...and one line, however narrow the pane: a long sentence is cut short (its tooltip has it), never wrapped onto a row.
     expect([value('.rg-strip', 'white-space'), value('.rg-strip', 'overflow'), value('.rg-strip', 'text-overflow')]).toEqual(['nowrap', 'hidden', 'ellipsis'])
     // The Messages strip's line, and the least it takes open: three lines of 12 px messages at 1.7 and the log's padding.
@@ -253,6 +257,26 @@ describe('stacked result sets', () => {
     expect([focused.get('outline'), focused.get('outline-offset')]).toEqual(['2px solid HighlightText', '-3px'])
   })
 
+  it('says which grid the view shows: the one last used while enough of it shows, else the first shown whole, else the one that fills most of it', () => {
+    const layout = { heights: [300, 300, 300], offsets: [0, 304, 608] }
+    expect(gridInView(layout, 0, 400, 0)).toBe(0)
+    expect(gridInView(layout, 0, 400, 2)).toBe(0)
+    // Half of the second grid shows, then only some of it, then the last 20 px of the first.
+    expect(gridInView(layout, 0, 480, 1)).toBe(1)
+    expect(gridInView(layout, 0, 400, 1)).toBe(0)
+    expect(gridInView(layout, 280, 400, 0)).toBe(1)
+    // A pane too short for half a grid keeps the one used while it fills at least half of what any other does.
+    expect(gridInView(layout, 200, 160, 0)).toBe(0)
+    // None used yet: the first shown whole, however tall one after it is, then the one that fills most.
+    expect(gridInView(layout, 0, 700, -1)).toBe(0)
+    expect(gridInView({ heights: [120, 500], offsets: [0, 124] }, 0, 700, -1)).toBe(0)
+    expect(gridInView({ heights: [120, 500], offsets: [0, 124] }, 60, 500, -1)).toBe(1)
+    // Scrolled away from the first grid, though it was the one used.
+    expect(gridInView(layout, 400, 400, 0)).toBe(1)
+    expect(gridInView(layout, 400, 400, 0, new Set([1]))).toBe(2)
+    expect(gridInView(layout, 0, 0, -1)).toBeUndefined()
+  })
+
   // #349: a stack mounted with a pending reveal has no height for its first layout; a scroll made then is undone by the
   // saved position restored once the pane has its height, so the reveal waits for it.
   it('scrolls a revealed grid into view, as little as it takes, only once the stack has a height', () => {
@@ -264,5 +288,9 @@ describe('stacked result sets', () => {
     expect(revealScrollTop(layout, 0, below, 300)).toBe(0)
     expect(revealScrollTop(layout, 3, below, 300)).toBeUndefined()
     expect(revealScrollTop(layout, 9, 0, 300)).toBeUndefined()
+    // One taller than the view shows its start, from either side, and stays there.
+    expect(revealScrollTop(layout, 2, 0, 100)).toBe(layout.offsets[2])
+    expect(revealScrollTop(layout, 2, layout.offsets[3], 100)).toBe(layout.offsets[2])
+    expect(revealScrollTop(layout, 2, layout.offsets[2], 100)).toBeUndefined()
   })
 })

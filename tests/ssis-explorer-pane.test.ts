@@ -485,6 +485,57 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     expect(docs.getSnapshot().documents.flatMap(doc => doc.packageId ?? [])).toEqual(['loose', 'pkg-1'])
   })
 
+  it.each(['cancel', 'discard', 'save'] as const)('opens a closed package for a search result only once its unsaved properties are answered for: %s', async decision => {
+    let answer!: (result: unknown) => void
+    const confirmClose = vi.fn((_name: string) => new Promise(resolve => { answer = resolve }))
+    const studio = new SsisStudioService({ platform: 'win32', confirmClose } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    ;(studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), workspace: sampleWorkspace, workspaces: [sampleWorkspace] })
+    const properties = { objectName: 'CustomerLoad', description: 'From the file', localeId: 1033, versionBuild: 1, protectionLevel: 'DontSaveSensitive' as const, delayValidation: false, disableEventHandlers: false, maxConcurrentExecutables: -1, propertyExpressions: [], attributes: {} }
+    const edited = { ...properties, description: 'Typed in Properties' }
+    const save = vi.spyOn(studio, 'savePackageProperties').mockResolvedValue({ packageName: 'CustomerLoad', properties: edited } as never)
+    const docs = new SsisDocumentService({ monaco: {} as never, ssisStudio: studio })
+    cleanups.push(() => { docs.dispose(); studio.dispose() })
+    const Sync = () => {
+      useSsisDocumentSync({ outerShellRef: useRef(null), openConnections: vi.fn(), openProjectParams: vi.fn(), openScriptTab: vi.fn(), openPackageVariables: vi.fn() })
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    cleanups.push(() => act(() => { root.unmount() }))
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: { ssisStudio: studio, ssisDocuments: docs } as unknown as Workbench, children: createElement(Sync) })) })
+    const tabs = () => docs.getSnapshot().documents.filter(doc => doc.kind === 'package')
+    const read = { packageName: 'CustomerLoad', properties }
+    docs.properties.setDraft({
+      targetKey: 'package:pkg-1', target: { kind: 'package', packageId: 'pkg-1', projectId: 'proj-1', packageName: 'CustomerLoad.dtsx' }, label: 'CustomerLoad.dtsx',
+      base: read, value: { ...read, properties: edited }, dirty: true, saving: false
+    })
+
+    // The two clicks of a double click ask once, and Task Settings of a script takes the same way.
+    act(() => { studio.navigateToSearchTarget({ surface: 'controlFlow', projectId: 'proj-1', packageId: 'pkg-1', nodeId: 'exec-1' }) })
+    act(() => { studio.openScriptTargetSettings({ projectId: 'proj-1', packageId: 'pkg-1', targetId: 'exec-2', kind: 'scriptTask' }) })
+    expect(confirmClose.mock.calls).toEqual([['CustomerLoad.dtsx']])
+    expect(tabs()).toEqual([])
+    expect(docs.properties.draft('package:pkg-1')?.dirty).toBe(true)
+
+    // The file is written before a designer can read it.
+    const opened = vi.spyOn(docs, 'openPackage')
+    await act(async () => { answer({ ok: true, value: decision }) })
+    expect(save).toHaveBeenCalledTimes(decision === 'save' ? 1 : 0)
+    if (decision === 'cancel') {
+      expect(tabs()).toEqual([])
+      expect(docs.properties.draft('package:pkg-1')?.dirty).toBe(true)
+      act(() => { studio.navigateToSearchTarget({ surface: 'controlFlow', projectId: 'proj-1', packageId: 'pkg-1' }) })
+      expect(confirmClose).toHaveBeenCalledTimes(2)
+      return
+    }
+    if (decision === 'save') {
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ packageId: 'pkg-1', packageProperties: edited }))
+      expect(save.mock.invocationCallOrder[0]).toBeLessThan(opened.mock.invocationCallOrder[0]!)
+    }
+    expect(docs.properties.draft('package:pkg-1')?.dirty ?? false).toBe(false)
+    expect(studio.getSnapshot().dirtyDocuments).toEqual([])
+    expect(tabs()).toEqual([expect.objectContaining({ packageId: 'pkg-1', initialSubTab: 'controlFlow', navigationRequest: expect.objectContaining({ nodeId: 'exec-2', openEditor: true }) })])
+  })
+
   it('asks before the Delete button on a blueprint row deletes one', async () => {
     const deleteBlueprint = vi.fn(async () => ({ ok: true, value: undefined }))
     const studio = new SsisStudioService({ platform: 'win32', ssisStudio: { deleteBlueprint, onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {} } } as unknown as ConstructorParameters<typeof SsisStudioService>[0])

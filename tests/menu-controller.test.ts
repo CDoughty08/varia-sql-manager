@@ -79,7 +79,7 @@ describe('menubar focus (no dropdown)', () => {
     expect(calls).toEqual([])
   })
   it('leaves with Escape, Tab, or F10, and lets Ctrl and ⌘ chords through after leaving', () => {
-    for (const [name, extra, reason, result] of [['Escape', {}, 'escape', 'consumed'], ['Tab', {}, 'tab', 'consumed'], ['Tab', { shift: true }, 'tab', 'consumed'], ['F10', {}, 'escape', 'consumed'], ['s', { ctrl: true }, 'escape', 'passthrough'], ['p', { meta: true, shift: true }, 'escape', 'passthrough']] as const) {
+    for (const [name, extra, reason, result] of [['Escape', {}, 'escape', 'consumed'], ['Tab', {}, 'tab', 'consumed'], ['Tab', { shift: true }, 'tab', 'consumed'], ['F10', {}, 'escape', 'consumed'], ['s', { ctrl: true }, 'shortcut', 'passthrough'], ['p', { meta: true, shift: true }, 'shortcut', 'passthrough']] as const) {
       const { controller, press, calls } = harness()
       controller.focusMenubar('edit')
       expect(press(name, extra), name).toBe(result)
@@ -162,7 +162,7 @@ describe('keys inside a menu', () => {
     expect(calls).toEqual(['closed escape', 'closed escape'])
   })
   it('closes everything on Tab or F10, and passes Ctrl and ⌘ chords and Alt+F4 on after closing', () => {
-    for (const [name, extra, reason, result] of [['Tab', {}, 'tab', 'consumed'], ['F10', {}, 'escape', 'consumed'], ['s', { ctrl: true }, 'escape', 'passthrough'], ['c', { meta: true }, 'escape', 'passthrough'], ['F4', { alt: true }, 'escape', 'passthrough']] as const) {
+    for (const [name, extra, reason, result] of [['Tab', {}, 'tab', 'consumed'], ['F10', {}, 'escape', 'consumed'], ['s', { ctrl: true }, 'shortcut', 'passthrough'], ['c', { meta: true }, 'shortcut', 'passthrough'], ['F4', { alt: true }, 'shortcut', 'passthrough']] as const) {
       const { controller, press, calls } = harness()
       controller.openMenubar('view', { keyboard: true, focus: 'last' })
       press('ArrowRight')

@@ -950,35 +950,15 @@ export function settleGrownComponents(before: DataFlowModelState, after: DataFlo
   const was = buildDataFlowScene(before.components, before.paths, before.layout)
   const now = buildDataFlowScene(after.components, after.paths, after.layout)
 
-  const buildLowerLookup = (scene: DataFlowScene): Map<string, PlacedDataFlowComponent> => {
-    const map = new Map<string, PlacedDataFlowComponent>()
-    for (const comp of scene.components) {
-      if (comp.id) {
-        const lowerId = comp.id.toLowerCase()
-        if (!map.has(lowerId)) map.set(lowerId, comp)
-      }
-      if (comp.refId) {
-        const lowerRef = comp.refId.toLowerCase()
-        if (!map.has(lowerRef)) map.set(lowerRef, comp)
-      }
-    }
-    return map
+  // A save gives a renamed component another id, which may even have been another component's before.
+  const prior = new Map<string, PlacedDataFlowComponent>()
+  for (const placed of was.components) {
+    const saved = findSavedComponent(after.components, placed.component)
+    if (saved && !prior.has(saved.id)) prior.set(saved.id, placed)
   }
-  const lookupIn = (
-    scene: DataFlowScene,
-    lower: ReadonlyMap<string, PlacedDataFlowComponent>,
-    comp: Pick<PlacedDataFlowComponent, 'id' | 'refId'>
-  ): PlacedDataFlowComponent | undefined =>
-    scene.componentById.get(comp.id)
-    ?? (comp.refId ? scene.componentById.get(comp.refId) : undefined)
-    ?? (comp.id ? lower.get(comp.id.toLowerCase()) : undefined)
-    ?? (comp.refId ? lower.get(comp.refId.toLowerCase()) : undefined)
-
-  const wasLower = buildLowerLookup(was)
-  const priorOf = (comp: PlacedDataFlowComponent): PlacedDataFlowComponent | undefined => lookupIn(was, wasLower, comp)
 
   const anyMoved = now.components.some(comp => {
-    const prev = priorOf(comp)
+    const prev = prior.get(comp.id)
     return !prev || comp.x !== prev.x || comp.y !== prev.y
   })
   if (!anyMoved) return after
@@ -986,7 +966,7 @@ export function settleGrownComponents(before: DataFlowModelState, after: DataFlo
   const grown: { readonly comp: PlacedDataFlowComponent; readonly start: Rect }[] = []
   const others: { readonly comp: PlacedDataFlowComponent; readonly stood: PlacedDataFlowComponent }[] = []
   for (const comp of now.components) {
-    const prev = priorOf(comp)
+    const prev = prior.get(comp.id)
     if (!prev || comp.width > prev.width || comp.height > prev.height) {
       grown.push({
         comp,
@@ -1022,9 +1002,8 @@ export function settleGrownComponents(before: DataFlowModelState, after: DataFlo
   const held = new Set<string>()
   for (let round = 0; round < 12; round++) {
     const next = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })
-    const nextLower = buildLowerLookup(next)
     const strayed = others.filter(({ comp: target, stood }) => {
-      const placed = lookupIn(next, nextLower, target)
+      const placed = next.componentById.get(target.id)
       return placed && !held.has(target.id) && (placed.x !== stood.x || placed.y !== stood.y)
     })
     if (strayed.length === 0) break
@@ -1731,6 +1710,81 @@ export function deleteDataFlowSelection(
   }
 }
 
+function cascadeComponentRefId(value: string, oldRefId: string, newRefId: string): string {
+  if (!oldRefId || !newRefId || oldRefId === newRefId) return value
+  if (value === oldRefId) return newRefId
+  if (value.startsWith(`${oldRefId}\\`)) return `${newRefId}${value.slice(oldRefId.length)}`
+  if (value.startsWith(`${oldRefId}.`)) return `${newRefId}${value.slice(oldRefId.length)}`
+  return value
+}
+
+/** The component under another RefId, which its inputs, outputs, connections and columns carry on. */
+export function withComponentRefId(c: SsisDataFlowComponentDto, newRefId: string): SsisDataFlowComponentDto {
+  if (c.refId === newRefId) return c
+  const cascadePrefix = (value: string): string => cascadeComponentRefId(value, c.refId, newRefId)
+  const cascadeColDetail = <T extends { readonly id?: string; readonly refId?: string; readonly lineageId?: string; readonly externalMetadataColumnId?: string }>(col: T): T => ({
+    ...col,
+    ...(col.id ? { id: cascadePrefix(col.id) } : {}),
+    ...(col.refId ? { refId: cascadePrefix(col.refId) } : {}),
+    ...(col.lineageId ? { lineageId: cascadePrefix(col.lineageId) } : {}),
+    ...(col.externalMetadataColumnId ? { externalMetadataColumnId: cascadePrefix(col.externalMetadataColumnId) } : {})
+  })
+  return {
+    ...c,
+    refId: newRefId,
+    inputs: c.inputs.map(inp => ({
+      ...inp,
+      id: cascadePrefix(inp.id),
+      refId: cascadePrefix(inp.refId)
+    })),
+    outputs: c.outputs.map(out => ({
+      ...out,
+      id: cascadePrefix(out.id),
+      refId: cascadePrefix(out.refId),
+      ...(out.synchronousInputId ? { synchronousInputId: cascadePrefix(out.synchronousInputId) } : {})
+    })),
+    columns: c.columns.map(col => ({ ...col, lineageId: cascadePrefix(col.lineageId) })),
+    ...(c.connections ? {
+      connections: c.connections.map(conn => ({
+        ...conn,
+        ...(conn.id ? { id: cascadePrefix(conn.id) } : {}),
+        ...(conn.refId ? { refId: cascadePrefix(conn.refId) } : {})
+      }))
+    } : {}),
+    ...(c.inputDetails ? {
+      inputDetails: c.inputDetails.map(d => ({
+        ...d,
+        id: cascadePrefix(d.id),
+        ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
+        inputColumns: d.inputColumns.map(cascadeColDetail),
+        externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+      }))
+    } : {}),
+    ...(c.outputDetails ? {
+      outputDetails: c.outputDetails.map(d => ({
+        ...d,
+        id: cascadePrefix(d.id),
+        ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
+        ...(d.synchronousInputId ? { synchronousInputId: cascadePrefix(d.synchronousInputId) } : {}),
+        outputColumns: d.outputColumns.map(cascadeColDetail),
+        externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+      }))
+    } : {})
+  }
+}
+
+/** A component as `rekeyDataFlowModelForTaskRename` leaves it in the model. */
+export function rekeyDataFlowComponentForTaskRename(component: SsisDataFlowComponentDto, oldTaskRefId: string, newTaskRefId: string): SsisDataFlowComponentDto {
+  return rekeyDataFlowModelForTaskRename({ components: [component], paths: [], layout: { nodes: {}, annotations: [] } }, oldTaskRefId, newTaskRefId).components[0]!
+}
+
+/** The component in the model that a save gave back, where a renamed one has another id than before. */
+export function findSavedComponent(components: readonly SsisDataFlowComponentDto[], before: SsisDataFlowComponentDto): SsisDataFlowComponentDto | undefined {
+  return (before.refId ? components.find(c => c.refId === before.refId) : undefined)
+    ?? components.find(c => c.name === before.name)
+    ?? components.find(c => c.id === before.id)
+}
+
 export function renameDataFlowComponent(
   state: DataFlowModelState,
   componentId: string,
@@ -1757,22 +1811,8 @@ export function renameDataFlowComponent(
     if (!refCollides) newRefId = candidate
   }
 
-  const cascadePrefix = (value: string): string => {
-    if (!oldRefId || !newRefId || oldRefId === newRefId) return value
-    if (value === oldRefId) return newRefId
-    if (value.startsWith(`${oldRefId}\\`)) return `${newRefId}${value.slice(oldRefId.length)}`
-    if (value.startsWith(`${oldRefId}.`)) return `${newRefId}${value.slice(oldRefId.length)}`
-    return value
-  }
+  const cascadePrefix = (value: string): string => cascadeComponentRefId(value, oldRefId, newRefId)
   const cascadeOpt = (value: string | undefined): string | undefined => (value ? cascadePrefix(value) : value)
-
-  const cascadeColDetail = <T extends { readonly id?: string; readonly refId?: string; readonly lineageId?: string; readonly externalMetadataColumnId?: string }>(col: T): T => ({
-    ...col,
-    ...(col.id ? { id: cascadePrefix(col.id) } : {}),
-    ...(col.refId ? { refId: cascadePrefix(col.refId) } : {}),
-    ...(col.lineageId ? { lineageId: cascadePrefix(col.lineageId) } : {}),
-    ...(col.externalMetadataColumnId ? { externalMetadataColumnId: cascadePrefix(col.externalMetadataColumnId) } : {})
-  })
 
   const cascadeColumn = (col: SsisDataFlowColumnDto): SsisDataFlowColumnDto => ({
     ...col,
@@ -1782,55 +1822,10 @@ export function renameDataFlowComponent(
   })
 
   const nextComponents = state.components.map(c => {
-    if (c.id !== componentId) {
-      const hasAffectedCol = c.columns.some(col =>
-        col.originComponentId === componentId || cascadePrefix(col.lineageId) !== col.lineageId
-      )
-      return hasAffectedCol ? { ...c, columns: c.columns.map(cascadeColumn) } : c
-    }
-    return {
-      ...c,
-      name: trimmed,
-      refId: newRefId,
-      inputs: c.inputs.map(inp => ({
-        ...inp,
-        id: cascadePrefix(inp.id),
-        refId: cascadePrefix(inp.refId)
-      })),
-      outputs: c.outputs.map(out => ({
-        ...out,
-        id: cascadePrefix(out.id),
-        refId: cascadePrefix(out.refId),
-        ...(out.synchronousInputId ? { synchronousInputId: cascadePrefix(out.synchronousInputId) } : {})
-      })),
-      columns: c.columns.map(cascadeColumn),
-      ...(c.connections ? {
-        connections: c.connections.map(conn => ({
-          ...conn,
-          ...(conn.id ? { id: cascadePrefix(conn.id) } : {}),
-          ...(conn.refId ? { refId: cascadePrefix(conn.refId) } : {})
-        }))
-      } : {}),
-      ...(c.inputDetails ? {
-        inputDetails: c.inputDetails.map(d => ({
-          ...d,
-          id: cascadePrefix(d.id),
-          ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
-          inputColumns: d.inputColumns.map(cascadeColDetail),
-          externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
-        }))
-      } : {}),
-      ...(c.outputDetails ? {
-        outputDetails: c.outputDetails.map(d => ({
-          ...d,
-          id: cascadePrefix(d.id),
-          ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
-          ...(d.synchronousInputId ? { synchronousInputId: cascadePrefix(d.synchronousInputId) } : {}),
-          outputColumns: d.outputColumns.map(cascadeColDetail),
-          externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
-        }))
-      } : {})
-    }
+    const affected = c.columns.some(col => col.componentId === componentId || col.originComponentId === componentId || cascadePrefix(col.lineageId) !== col.lineageId)
+    const columns = affected ? c.columns.map(cascadeColumn) : c.columns
+    if (c.id === componentId) return { ...withComponentRefId(c, newRefId), name: trimmed, columns }
+    return affected ? { ...c, columns } : c
   })
 
   const nextPaths = oldRefId && newRefId && oldRefId !== newRefId
@@ -2215,10 +2210,18 @@ export function toPathEdits(paths: readonly SsisDataFlowPathDto[]): readonly Ssi
  * Undo/Redo stack separating logical `.dtsx` revisions from `.varia.json` layout-only revisions
  * (Clean Git: dragging cards never dirties `.dtsx`!).
  */
+/** A save that gave components other ids: a renamed one is known by its new RefId from then on. */
+export interface SavedComponentIds {
+  readonly before?: SavedComponentIds
+  renamed: ReadonlyMap<string, string>
+}
+
 interface HistoryEntry {
   readonly model: DataFlowModelState
   readonly logicalVersion: number
   readonly layoutVersion: number
+  /** The last save its ids come from. */
+  readonly ids?: SavedComponentIds
 }
 
 export class DataFlowHistory {
@@ -2228,6 +2231,7 @@ export class DataFlowHistory {
   private savedLayoutVersion = 0
   private nextLogical = 0
   private nextLayout = 0
+  private readonly saves: SavedComponentIds[] = []
 
   constructor(initial: DataFlowModelState, private readonly maxEntries = 100) {
     this.entries = [{ model: initial, logicalVersion: 0, layoutVersion: 0 }]
@@ -2258,7 +2262,8 @@ export class DataFlowHistory {
     this.entries.push({
       model,
       logicalVersion: ++this.nextLogical,
-      layoutVersion: model.layout !== cur.model.layout ? ++this.nextLayout : cur.layoutVersion
+      layoutVersion: model.layout !== cur.model.layout ? ++this.nextLayout : cur.layoutVersion,
+      ids: cur.ids
     })
     if (this.entries.length > this.maxEntries) this.entries.shift()
     this.index = this.entries.length - 1
@@ -2270,7 +2275,8 @@ export class DataFlowHistory {
     this.entries.push({
       model,
       logicalVersion: cur.logicalVersion,
-      layoutVersion: ++this.nextLayout
+      layoutVersion: ++this.nextLayout,
+      ids: cur.ids
     })
     if (this.entries.length > this.maxEntries) this.entries.shift()
     this.index = this.entries.length - 1
@@ -2291,10 +2297,40 @@ export class DataFlowHistory {
     const model = patch.layout === undefined && (patch.components !== undefined || patch.paths !== undefined)
       ? settleGrownComponents(cur.model, patched)
       : patched
+    const renamed = new Map<string, string>()
+    for (const comp of patch.components ? cur.model.components : []) {
+      const saved = findSavedComponent(patch.components!, comp)
+      if (saved && saved.id !== comp.id) renamed.set(comp.id, saved.id)
+    }
+    const ids: SavedComponentIds | undefined = renamed.size > 0 ? { before: cur.ids, renamed } : cur.ids
+    if (ids && ids !== cur.ids) this.saves.push(ids)
     this.entries[this.index] = {
       ...cur,
-      model
+      model,
+      ids
     }
+  }
+
+  /** What the current ids come from, to keep with an id that `currentId` is asked about later. */
+  get ids(): SavedComponentIds | undefined { return this.entries[this.index]!.ids }
+
+  /** The id now of the component that had `id` when `ids` was current, across saves and the undo of what they saved. */
+  currentId(id: string, ids: SavedComponentIds | undefined): string | undefined {
+    const chain = (from: SavedComponentIds | undefined) => {
+      const saves: SavedComponentIds[] = []
+      for (let save = from; save; save = save.before) saves.push(save)
+      return saves
+    }
+    const then = chain(ids), now = chain(this.ids)
+    let found: string | undefined = id
+    const follow = (renames: Iterable<readonly [string, string]>) => {
+      const map = new Map(renames)
+      // An id that only appears on the other side belongs to another component there.
+      found = found === undefined ? undefined : map.get(found) ?? ([...map.values()].includes(found) ? undefined : found)
+    }
+    for (const save of then) if (!now.includes(save)) follow([...save.renamed].map(([before, after]) => [after, before] as const))
+    for (const save of now.reverse()) if (!then.includes(save)) follow(save.renamed)
+    return found
   }
 
   /** H-10 / H-11: Rekeys every snapshot in this task's undo history when the owning task or container is renamed/reparented. */
@@ -2304,6 +2340,8 @@ export class DataFlowHistory {
       ...entry,
       model: rekeyDataFlowModelForTaskRename(entry.model, oldTaskRefId, newTaskRefId)
     }))
+    const cascade = (id: string) => remapTaskRefId(id, oldTaskRefId, newTaskRefId)
+    for (const save of this.saves) save.renamed = new Map([...save.renamed].map(([before, after]) => [cascade(before), cascade(after)]))
   }
 
   reset(model: DataFlowModelState): void {

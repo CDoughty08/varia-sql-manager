@@ -2,11 +2,13 @@ import type { CommandId } from '../../../shared/commands/catalog'
 import type { ApiResult, RecentFile, VariaApi } from '../../../shared/contracts'
 import { shortenPath } from '../../../shared/files/recent'
 import { browserTimers, type Timers } from '../core/timers'
-import { nextFrame } from '../core/frame'
-import { focusHeld, focusWhenDrawn } from '../core/modal'
+import { focusOpened } from '../core/focus-opened'
+import { focusHeld } from '../core/modal'
+import { windows } from '../core/windows'
 import type { CommandArgs, Disposable, ExternalStore } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import type { FileService } from '../services/files'
+import { isQueryDocument, type QueryDocument } from '../documents'
 import { isBigQueryConnection } from '../services/connection-availability'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
@@ -16,15 +18,18 @@ export const procedureQueries = { 'query.newSpHelp': 'EXEC sp_help;', 'query.new
 
 /**
  * File commands act on the tab a toolbar button or query tab menu names (`tabId`), otherwise on the active query. New
- * Query with Object Explorer focused opens on the selected node's server and database, as in SSMS.
+ * Query with Object Explorer focused opens on the selected node's server and database, as in SSMS. With no tab
+ * open, or on one that belongs to no server (Getting Started, an XML value), it uses the selected node wherever the focus
+ * is, or else the only live connection. From a page whose server is disconnected it never moves to another server, and
+ * keeps that server's engine.
  */
 export function filesContribution({ files, commands, documents, context, explorer, connections, recentFiles, quickInput, recovery, editorGroups, ssisStudio, ssisDocuments, ssisEditorGroups }: Pick<Workbench, 'files' | 'commands' | 'documents'> & {
-  readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget'>; readonly connections: Pick<Workbench['connections'], 'get'>
+  readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget'>; readonly connections: Pick<Workbench['connections'], 'get' | 'live'>
   readonly recentFiles?: ExternalStore<readonly RecentFile[]>; readonly quickInput?: Pick<Workbench['quickInput'], 'pick'>
   readonly recovery?: Pick<Workbench['recovery'], 'getSnapshot' | 'refresh' | 'openDialog' | 'flush'>
-  readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup' | 'groupOf'>>
+  readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup' | 'groupOf' | 'windowOf'>>
   readonly ssisStudio?: Pick<Workbench['ssisStudio'], 'canSaveActive' | 'saveActive' | 'hasDirtyDocuments' | 'saveAllDirty' | 'canCloseActive' | 'closeActiveTab'> & Partial<Pick<Workbench['ssisStudio'], 'getSnapshot'>>
-  readonly ssisDocuments?: Pick<Workbench['ssisDocuments'], 'getSnapshot' | 'get' | 'isDirty' | 'save' | 'saveAll' | 'close' | 'closeIds' | 'closeOthers' | 'closeToRight' | 'closeAll'>
+  readonly ssisDocuments?: Pick<Workbench['ssisDocuments'], 'getSnapshot' | 'get' | 'isDirty' | 'save' | 'saveAll' | 'close' | 'closeIds' | 'closeAll'>
   readonly ssisEditorGroups?: Pick<Workbench['ssisEditorGroups'], 'groupOf'>
 }, api: Pick<VariaApi, 'writeClipboardText' | 'revealSqlFile'> & Partial<Pick<VariaApi, 'clearRecentFiles'>>): Disposable {
   // The tab menu, or a key pressed on a focused tab (Delete, Ctrl+W), names its tab; otherwise the active document.
@@ -32,29 +37,14 @@ export function filesContribution({ files, commands, documents, context, explore
   const ssisTabOf = (context?: CommandArgs) => context?.tabId ?? ssisDocuments?.getSnapshot().activeId ?? ''
   const fileOf = (context?: CommandArgs) => documents.get(tabOf(context))?.file
   const inSsis = (args?: CommandArgs) => (typeof commands.effectiveWorkspace === 'function' ? commands.effectiveWorkspace(args) : (args?.state?.activeWorkspace ?? context.get().activeWorkspace)) === 'ssis'
-  const sqlTabsToRight = (keepId: string): string[] => {
-    const groupDocs = editorGroups?.groupOf?.(keepId)?.documents
-    if (groupDocs) {
-      const idx = groupDocs.indexOf(keepId)
-      return idx < 0 ? [] : groupDocs.slice(idx + 1).filter(id => !documents.get(id)?.pinned)
-    }
-    const list = documents.getSnapshot().documents
-    const idx = list.findIndex(doc => doc.id === keepId)
-    return idx < 0 ? [] : list.slice(idx + 1).filter(doc => !doc.pinned).map(doc => doc.id)
-  }
-  // Pinned tabs stay, as in Close to the Right and SSIS Studio.
-  const sqlTabsBeside = (keepId: string): string[] => documents.getSnapshot().documents.filter(document => document.id !== keepId && !document.pinned).map(document => document.id)
-  const ssisTabsToRight = (keepId: string): string[] => {
-    if (!ssisDocuments || !keepId) return []
-    const groupDocs = ssisEditorGroups?.groupOf?.(keepId)?.documents
-    if (groupDocs) {
-      const idx = groupDocs.indexOf(keepId)
-      return idx < 0 ? [] : groupDocs.slice(idx + 1).filter(id => !ssisDocuments.get(id)?.pinned)
-    }
-    const list = ssisDocuments.getSnapshot().documents
-    const idx = list.findIndex(doc => doc.id === keepId)
-    return idx < 0 ? [] : list.slice(idx + 1).filter(doc => !doc.pinned).map(doc => doc.id)
-  }
+  // Close All But This and Close to the Right act on the strip `keepId` is in: its editor group's, in its own window. Pinned tabs stay.
+  const sqlStrip = (keepId: string): readonly string[] => editorGroups?.groupOf?.(keepId)?.documents ?? documents.getSnapshot().documents.map(document => document.id)
+  const ssisStrip = (keepId: string): readonly string[] => ssisEditorGroups?.groupOf?.(keepId)?.documents ?? ssisDocuments?.getSnapshot().documents.map(document => document.id) ?? []
+  const tabsToRight = (strip: readonly string[], keepId: string) => strip.includes(keepId) ? strip.slice(strip.indexOf(keepId) + 1) : []
+  const sqlTabsToRight = (keepId: string): string[] => tabsToRight(sqlStrip(keepId), keepId).filter(id => !documents.get(id)?.pinned)
+  const sqlTabsBeside = (keepId: string): string[] => sqlStrip(keepId).filter(id => id !== keepId && !documents.get(id)?.pinned)
+  const ssisTabsToRight = (keepId: string): string[] => tabsToRight(ssisStrip(keepId), keepId).filter(id => !ssisDocuments?.get(id)?.pinned)
+  const ssisTabsBeside = (keepId: string): string[] => ssisStrip(keepId).filter(id => id !== keepId && !ssisDocuments?.get(id)?.pinned)
   const preferStudioDockSave = (args?: CommandArgs): boolean => {
     if (args?.tabId) return false
     const panelId = ssisStudio?.getSnapshot?.().activePanelId
@@ -104,27 +94,51 @@ export function filesContribution({ files, commands, documents, context, explore
     commands.reportError('This is a SQL Server command. Select a SQL Server connection first.')
     return true
   }
+  /** A query, or a page of a server: New Query copies it, connected or not. */
+  const hasTargetSource = (document: QueryDocument | undefined): boolean =>
+    !!document && (isQueryDocument(document) || !!document.connectionId || !!document.targetId)
+  const fallbackTarget = (): { connectionId: string; database?: string } | undefined => {
+    const selected = explorer.queryTarget()
+    if (selected) return selected
+    const live = connections.live().filter(connection => connection.inExplorer !== false)
+    return live.length === 1 ? { connectionId: live[0].id, database: live[0].database || undefined } : undefined
+  }
+  const targetDatabase = (target: { readonly connectionId: string; readonly database?: string }): string =>
+    target.database ?? documents.defaultDatabase(target.connectionId)
+  // The workspace shown now, not a menu's captured args.state: opening an SSIS file switches it.
+  const focusFile = () => focusOpened(documents, () => inSsis())
   const newQuery = (args?: CommandArgs, sql = '', sqlServer = false) => {
+    const shortcutProvider = sqlServer ? 'sqlserver' : undefined
     if (args?.editorGroup && editorGroups) {
       const group = editorGroups.getSnapshot().groups.find(group => group.id === args.editorGroup)
       if (!group) return
       const source = group.active ? documents.get(group.active) : documents.active
-      const connectionId = source ? (source.connectionId ?? null) : undefined
-      if (refused(sqlServer, connectionId ?? (connectionId === null ? undefined : documents.active?.connectionId))) return
-      const database = source ? (source.database || documents.defaultDatabase(connectionId ?? undefined)) : undefined
-      const create = () => files.newFile(connectionId, database, sql)
+      const fallback = hasTargetSource(source) ? undefined : fallbackTarget()
+      const connectionId = fallback ? fallback.connectionId : source?.connectionId ?? null
+      if (refused(sqlServer, connectionId ?? undefined)) return
+      const provider = shortcutProvider ?? (fallback ? undefined : documents.inheritedProvider(source))
+      const database = fallback ? targetDatabase(fallback) : documents.inheritedDatabase(source, connectionId ?? undefined, provider)
+      const create = () => files.newFile(connectionId, database, sql, provider)
       const created = editorGroups.withTargetGroup ? editorGroups.withTargetGroup(args.editorGroup, create) : create()
       if (created) documents.focusActive()
       return
     }
-    const target = context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined
-    if (refused(sqlServer, target?.connectionId ?? documents.active?.connectionId)) return
-    if (!(target ? files.newFile(target.connectionId, target.database ?? connections.get(target.connectionId)?.database, sql) : files.newFile(undefined, undefined, sql))) return
-    // Focus stays in the tree, or on the tab last clicked, otherwise; SSMS puts it in the new query window. At once, so the
-    // next key is typed there; and again a frame later, when a palette or menu has closed and given focus back, or the
-    // closed Query Editor panel shows the new query.
-    if (!focusHeld()) documents.focusActive()
-    focusWhenDrawn(nextFrame, () => documents.focusActive(), { preserveUserInput: true })
+    const target = !hasTargetSource(documents.active) ? fallbackTarget() : context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined
+    if (refused(sqlServer, target ? target.connectionId : documents.active?.connectionId)) return
+    const created = target ? files.newFile(target.connectionId, targetDatabase(target), sql) : files.newFile(undefined, undefined, sql, shortcutProvider)
+    if (!created) return
+    focusOpened(documents)
+  }
+  const openFile = async () => {
+    const onToolbar = (element: Element | null) => !!element?.closest('.header-toolbar')
+    const fromToolbar = onToolbar(windows.activeElement()), input = windows.inputRevision
+    if (await files.open()) { focusFile(); return }
+    // Cancelled. The press left the keyboard on the toolbar's button, or nowhere, as the button is disabled while the dialog
+    // is open: back to the query, unless that is in another window, which would come forward.
+    const id = documents.active?.id
+    if (!fromToolbar || !id || inSsis() || focusHeld() || input !== windows.inputRevision || editorGroups?.windowOf?.(id)) return
+    const now = windows.activeElement()
+    if (!now || now === now.ownerDocument.body || onToolbar(now)) focusFile()
   }
   const listed = (id: string) => !!recentFiles?.getSnapshot().some(file => file.id === id)
   /** Open Recent File… from the palette: the list, newest first, filtered by name or path. */
@@ -134,14 +148,14 @@ export function filesContribution({ files, commands, documents, context, explore
       ariaLabel: 'Open Recent File', title: 'Open Recent File', placeholder: 'Type to filter recently opened files', noun: 'files', sort: 'none', matchOnDescription: true,
       items: list.map(file => ({ id: file.id, label: file.name, description: shortenPath(file.path, 120), tooltip: file.path, icon: 'history' as const }))
     })
-    if (item) await files.openRecent(item.id)
+    if (item && await files.openRecent(item.id)) focusFile()
   }
   const registrations = [
     commands.register('file.new', { when: () => files.canRun(), run: newQuery }),
     // SSMS's default query shortcuts as palette commands: a New Query holding the call, left for the user to run.
     ...Object.entries(procedureQueries).map(([id, sql]) => commands.register(id as keyof typeof procedureQueries, { when: () => files.canRun(), run: args => newQuery(args, sql, true) })),
     commands.register('file.reopenClosed', { when: () => files.canRun() && documents.canReopenClosed(), run: () => { documents.reopenClosed() } }),
-    commands.register('file.open', { when: () => files.canRun(), run: () => files.open() }),
+    commands.register('file.open', { when: () => files.canRun(), run: openFile }),
     commands.register('file.save', {
       when: args => inSsis(args) ? canSaveSsis(args) : files.canSave(args?.tabId),
       run: async args => { if (inSsis(args)) { await saveSsis(args); return } await files.save(args?.tabId) }
@@ -154,7 +168,13 @@ export function filesContribution({ files, commands, documents, context, explore
     // A Recent Files item names its entry; the palette picks one.
     commands.register('file.openRecent', {
       when: context => files.canRun() && (context?.recentFile ? listed(context.recentFile) : !!recentFiles?.getSnapshot().length),
-      run: context => context?.recentFile ? files.openRecent(context.recentFile) : pickRecent()
+      run: async args => {
+        if (args?.recentFile) {
+          if (await files.openRecent(args.recentFile)) focusFile()
+          return
+        }
+        await pickRecent()
+      }
     }),
     commands.register('file.clearRecent', {
       when: () => !!recentFiles?.getSnapshot().length,
@@ -181,14 +201,14 @@ export function filesContribution({ files, commands, documents, context, explore
         if (inSsis(args)) {
           if (!ssisDocuments || ssisDocuments.getSnapshot().busy) return false
           const keep = ssisTabOf(args)
-          return !!keep && !!ssisDocuments.get(keep) && ssisDocuments.getSnapshot().documents.some(d => d.id !== keep && !d.pinned)
+          return !!keep && !!ssisDocuments.get(keep) && ssisTabsBeside(keep).length > 0
         }
         return files.canRun() && !!documents.get(tabOf(args)) && sqlTabsBeside(tabOf(args)).length > 0
       },
       run: async args => {
         if (inSsis(args)) {
           const keep = ssisTabOf(args)
-          if (keep && ssisDocuments) await ssisDocuments.closeOthers(keep)
+          if (keep && ssisDocuments) await ssisDocuments.closeIds(ssisTabsBeside(keep))
           return
         }
         await files.closeMany(sqlTabsBeside(tabOf(args)))
