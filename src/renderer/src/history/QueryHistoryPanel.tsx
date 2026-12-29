@@ -358,13 +358,21 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     || state.filters.pinnedOnly
   )
 
+  // The filter row scrolls sideways in a narrow pane: its start comes back with the focus, so the field and its caret show.
+  const focusSearch = useCallback(() => {
+    const field = searchInputRef.current
+    const row = field?.closest<HTMLElement>('.scroll-strip-viewport')
+    if (row) row.scrollLeft = 0
+    field?.focus()
+  }, [])
+
   const focusOptionById = useCallback((entryId: string | undefined) => {
     if (entryId) {
       const target = listPaneRef.current?.querySelector<HTMLElement>(`[data-qh-option="${CSS.escape(entryId)}"]`)
       if (target) { target.focus({ preventScroll: false }); return }
     }
-    searchInputRef.current?.focus()
-  }, [])
+    focusSearch()
+  }, [focusSearch])
 
   const handleSelectEntry = useCallback((entryId: string) => {
     queryHistory.select(entryId)
@@ -434,11 +442,11 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
     setSearchInput('')
     queryHistory.resetFilters()
-    searchInputRef.current?.focus({ preventScroll: true })
+    focusSearch()
   }
 
   const resumeRecordingFromEmpty = () => {
-    searchInputRef.current?.focus({ preventScroll: true })
+    focusSearch()
     void queryHistory.toggleRecording()
   }
 
