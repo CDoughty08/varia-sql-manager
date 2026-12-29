@@ -2,7 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEve
 import { createPortal } from 'react-dom'
 import { isNode, ssisDocumentOf } from '../core/focus'
 import { modalOpen } from '../core/modal'
-import { coveredLayer, observeIntersection, observeResize, watchModals, windows } from '../core/windows'
+import { coveredLayer, observeResize, watchModals, windows } from '../core/windows'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import {
   getStatePopoverStackOffset,
@@ -130,15 +130,12 @@ export default function StateChipPopover({
   const popoverRef = useRef<HTMLDivElement>(null)
   const [triggerNode, setTriggerNodeState] = useState<HTMLElement | null>(null)
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null)
-  const [outputOwner, setOutputOwner] = useState<string>()
   const [triggerHidden, setTriggerHidden] = useState(false)
   const setTriggerNode = useCallback((node: HTMLElement | null) => {
     triggerRef.current = node
     setTriggerNodeState(node)
     // The modal guard redirects focus outside the active dialog. Keep its popovers in the same focus scope.
     setPortalRoot(node?.closest<HTMLElement>('[aria-modal="true"]') ?? node?.ownerDocument.body ?? null)
-    // Drawn outside its trigger's output, it still belongs to that query: F5 in it runs the query, whose prompt sets it aside.
-    setOutputOwner(node?.closest('[data-output-owner]')?.getAttribute('data-output-owner') ?? undefined)
     setTriggerHidden(node ? isTriggerHidden(node) : false)
   }, [])
   const onOpenChangeRef = useRef(onOpenChange)
@@ -247,23 +244,19 @@ export default function StateChipPopover({
     let resizeObs: { dispose(): void } | undefined
 
     const view = triggerNode.ownerDocument.defaultView ?? window
-    const ViewMutationObserver = (view as unknown as { MutationObserver?: typeof MutationObserver }).MutationObserver
-      ?? (typeof MutationObserver === 'function' ? MutationObserver : undefined)
 
     const syncVisibility = (reposition = false) => {
       if (closed) return
       const nextRoot = triggerNode.closest<HTMLElement>('[aria-modal="true"]') ?? triggerNode.ownerDocument.body ?? null
       setPortalRoot(prev => (prev === nextRoot ? prev : nextRoot))
-      const nextOutputOwner = triggerNode.closest('[data-output-owner]')?.getAttribute('data-output-owner') ?? undefined
-      setOutputOwner(prev => (prev === nextOutputOwner ? prev : nextOutputOwner))
 
       const nextLayer = triggerNode.closest('.workspace-layer')
       if (nextLayer !== watchedLayer) {
         layerObserver?.disconnect()
         layerObserver = undefined
         watchedLayer = nextLayer
-        if (watchedLayer && ViewMutationObserver) {
-          layerObserver = new ViewMutationObserver(() => syncVisibility(true))
+        if (watchedLayer && typeof MutationObserver === 'function') {
+          layerObserver = new MutationObserver(() => syncVisibility(true))
           layerObserver.observe(watchedLayer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
         }
       }
@@ -290,7 +283,6 @@ export default function StateChipPopover({
 
     const onResize = () => syncVisibility(true)
     view.addEventListener('resize', onResize)
-    const intersectionObs = observeIntersection(triggerNode, () => syncVisibility(true))
     const adoption = windows.onDidAdopt(() => {
       if (dismissOnOutsideClick) {
         if (!closed) {
@@ -306,7 +298,6 @@ export default function StateChipPopover({
       layerObserver?.disconnect()
       view.removeEventListener('resize', onResize)
       resizeObs?.dispose()
-      intersectionObs.dispose()
       adoption.dispose()
     }
   }, [effectiveOpen, visible, triggerNode, portaled, portalRoot, dismissOnOutsideClick, close, positionPopover])
@@ -468,6 +459,8 @@ export default function StateChipPopover({
     close(true)
   }
 
+  // Drawn outside its trigger's output, it still belongs to that query: F5 in it runs the query, whose prompt sets it aside.
+  const outputOwner = triggerNode?.closest('[data-output-owner]')?.getAttribute('data-output-owner') ?? undefined
   // Takes the focus the browser moves past either end, which only it knows for a field with parts of its own.
   const edge = tabCloses && !anchored && <span className="visually-hidden" tabIndex={0} aria-hidden="true" data-popover-edge="" onFocus={() => close(true)} />
   const popoverNode = canRenderPopover ? <div

@@ -18,7 +18,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { isNode, ssisDocumentOf } from '../core/focus'
 import { modalOpen } from '../core/modal'
-import { coveredLayer, observeIntersection, observeResize, watchCovered, watchModals, windowOf, windows } from '../core/windows'
+import { observeResize, watchCovered, watchModals, windowOf, windows } from '../core/windows'
 import ReservedLabel from '../kit/ReservedLabel'
 import CornerCount from './CornerCount'
 import ResizableDock from '../kit/ResizableDock'
@@ -252,12 +252,7 @@ export default function RunBar({
     const view = windowOf(btn)
 
     const updatePosition = (): boolean => {
-      const current = targetBtnRef.current
-      if (!current || !current.isConnected || coveredLayer(current.closest('.workspace-layer')) || current.getClientRects().length === 0) {
-        closeTargetMenu(false)
-        return false
-      }
-      const rect = current.getBoundingClientRect()
+      const rect = btn.getBoundingClientRect()
       if (rect.width === 0 && rect.height === 0) {
         closeTargetMenu(false)
         return false
@@ -303,11 +298,7 @@ export default function RunBar({
     const observed: Element[] = []
     for (let at: Element | null = btn; at; at = at.parentElement) observed.push(at)
     const resizeObs = observeResize(observed, updatePosition)
-    const intersectionObs = observeIntersection(btn, updatePosition)
-    disposers.push(() => {
-      resizeObs.dispose()
-      intersectionObs.dispose()
-    })
+    disposers.push(() => resizeObs.dispose())
 
     const covered = watchCovered(btn, () => closeTargetMenu(false))
     disposers.push(() => covered.dispose())

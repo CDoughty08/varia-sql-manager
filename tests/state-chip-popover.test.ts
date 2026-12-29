@@ -264,11 +264,56 @@ describe('StateChipPopover', () => {
     expect(restoredPop).not.toBeNull()
     expect(restoredPop.style.top).toBe('110px')
 
+    // Still on the page but no longer laid out (display: none around it), it hides as well. A scroll that comes first leaves it where it is.
+    rects.mockReturnValue([] as unknown as DOMRectList)
+    trigger.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0)
+    act(() => { window.dispatchEvent(new Event('scroll')) })
+    expect(restoredPop.style.top).toBe('110px')
+    act(() => { for (const { run, targets } of [...watching]) if (targets.includes(trigger)) run() })
+    expect(trigger.isConnected).toBe(true)
+    expect(openState).toBe(true)
+    expect(document.body.querySelector('.tab-pinned-pop')).toBeNull()
+
+    rects.mockReturnValue([new DOMRect(600, 80, 72, 24)] as unknown as DOMRectList)
+    trigger.getBoundingClientRect = () => new DOMRect(600, 80, 72, 24)
+    act(() => { for (const { run, targets } of [...watching]) if (targets.includes(trigger)) run() })
+    expect(document.body.querySelector<HTMLElement>('.tab-pinned-pop')?.style.top).toBe('110px')
+
+    // Docked elsewhere, it follows what is laid out anew around it there.
+    const dock = layer.appendChild(document.createElement('div'))
+    dock.appendChild(panel)
+    act(() => { for (const { run, targets } of [...watching]) if (targets.includes(trigger)) run() })
+    trigger.getBoundingClientRect = () => new DOMRect(600, 180, 72, 24)
+    act(() => { for (const { run, targets } of [...watching]) if (targets.includes(dock)) run() })
+    expect(document.body.querySelector<HTMLElement>('.tab-pinned-pop')?.style.top).toBe('210px')
+
     // Workspace-layer observer must still be wired after re-attachment.
     await act(async () => { layer.dataset.workspaceHidden = 'true'; await settle() })
     expect(document.body.querySelector('.tab-pinned-pop')).toBeNull()
     await act(async () => { delete layer.dataset.workspaceHidden; await settle() })
     expect(document.body.querySelector('.tab-pinned-pop')).not.toBeNull()
+  })
+
+  it('neither takes the focus nor closes another popover when it opens while its trigger is not laid out', () => {
+    const closeOther = vi.fn()
+    cleanups.push(registerStatePopover(document, { id: 'other', pinned: false, placement: 'below', edge: 'start', close: closeOther, notify: vi.fn() }))
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    const changes = { pinned: vi.fn(), transient: vi.fn() }
+    const render = (kind: 'pinned' | 'transient', open: boolean) => createElement(StateChipPopover, {
+      open, onOpenChange: changes[kind], tone: 'info', placement: 'below', dismissOnOutsideClick: kind === 'transient', dismissOnModal: false, autoFocusPopover: true,
+      triggerContent: kind, popoverClassName: `unlaid-${kind}`, children: createElement('button', null, 'Resume')
+    })
+    for (const kind of ['pinned', 'transient'] as const) {
+      const { host, root } = mountIn(document, render(kind, false))
+      vi.spyOn(host.querySelector('button')!, 'getClientRects').mockReturnValue([] as unknown as DOMRectList)
+      elsewhere.focus()
+      act(() => { root.render(render(kind, true)) })
+      expect(document.activeElement).toBe(elsewhere)
+      expect(closeOther).not.toHaveBeenCalled()
+    }
+    expect(document.body.querySelector('.unlaid-pinned')).toBeNull()
+    expect(changes.pinned).not.toHaveBeenCalled()
+    expect(changes.transient.mock.calls).toEqual([[false, undefined]])
   })
 
   it('never mounts popover content when an already-mounted trigger opens while its workspace is hidden, and respects visible={false}', async () => {
@@ -378,10 +423,14 @@ describe('StateChipPopover', () => {
       cleanups.push(() => size.mockRestore())
     }
     cleanups.push(keepToastsClear(toasts))
-    popoutDoc.body.appendChild(popoutDoc.adoptNode(panel))
+    const output = popoutDoc.body.appendChild(popoutDoc.createElement('section'))
+    output.dataset.outputOwner = 'q2'
+    output.appendChild(popoutDoc.adoptNode(panel))
     act(() => { windows.adopted() })
     expect(document.body.querySelector('.adopted-pinned-pop')).toBeNull()
     expect(popoutDoc.body.querySelector('.adopted-pinned-pop')).not.toBeNull()
+    // Keys in it are those of the output its trigger is in now.
+    expect(popoutDoc.body.querySelector('.adopted-pinned-pop')!.getAttribute('data-output-owner')).toBe('q2')
     expect(toasts.style.getPropertyValue('--toast-up')).toBe(`${864 - 797}px`)
 
     // Hiding the main window's workspace layer must not hide the popped-out pinned popover.
@@ -409,9 +458,18 @@ describe('StateChipPopover', () => {
     expect(open).toBe(true)
     expect(onOpenChange).not.toHaveBeenCalled()
     rects.mockReturnValue([] as unknown as DOMRectList)
-    act(() => { window.dispatchEvent(new Event('resize')) })
+    // Several watchers can report it before the closed popover is drawn anew.
+    act(() => { window.dispatchEvent(new Event('resize')); window.dispatchEvent(new Event('resize')); windows.adopted() })
     expect(open).toBe(false)
     expect(onOpenChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes a transient popover when its content moves to another window', () => {
+    const onOpenChange = vi.fn()
+    mountIn(document, createElement(StateChipPopover, { open: true, onOpenChange, tone: 'info', triggerContent: 'chip', children: 'text' }))
+    expect(onOpenChange).not.toHaveBeenCalled()
+    act(() => { windows.adopted() })
+    expect(onOpenChange.mock.calls).toEqual([[false, undefined]])
   })
 
   it('stays beside its control when the page around it is laid out anew, which moves the control at its own size', () => {

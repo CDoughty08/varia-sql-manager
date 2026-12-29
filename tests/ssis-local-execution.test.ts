@@ -715,12 +715,17 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
         await Promise.resolve()
       })
       expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+      // Nor does it open under one that is there already.
+      act(() => { targetBtn.click() })
+      expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+      expect(targetBtn.getAttribute('aria-expanded')).toBe('false')
       modal.remove()
 
       // 6. Detaching the host without changing the active prop also closes the target menu, once its button is laid out as nothing.
       act(() => { targetBtn.click() })
       expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
       host.remove()
+      targetBtn.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0)
       act(() => { for (const { run, targets } of [...watching]) if (targets.includes(targetBtn)) run() })
       expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
       layer.appendChild(host)
@@ -733,7 +738,40 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     }
   })
 
-  it('portals RunBar execution target menu into a popout ownerDocument, navigates Refresh by keyboard, restores focus on Tab, and dismisses on pointerdown inside that document', () => {
+  it('focuses the checked target once the menu is drawn, unless something in the menu has the focus by then', () => {
+    let frames: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback))
+    const runFrames = () => act(() => { for (const frame of frames.splice(0)) frame(0) })
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    const noop = () => {}
+    try {
+      act(() => {
+        root.render(createElement(RunBar, {
+          status: 'idle', selectedCount: 0, pauseAtStart: false, outputOpen: false, errorCount: 0, warningCount: 0,
+          onRunPackage: noop, onRunSelected: noop, onTogglePauseAtStart: noop, onStop: noop, onToggleOutput: noop, onSelectTarget: noop, onRefreshTargets: noop
+        }))
+      })
+      const targetBtn = host.querySelector<HTMLButtonElement>('[data-testid="ssis-target-selector-btn"]')!
+      targetBtn.getBoundingClientRect = () => new DOMRect(300, 80, 140, 26)
+      act(() => { targetBtn.click() })
+      runFrames()
+      expect((document.activeElement as HTMLElement).dataset.testid).toBe('ssis-target-option-auto')
+
+      act(() => { targetBtn.click() })
+      frames = []
+      act(() => { targetBtn.click() })
+      const refresh = document.body.querySelector<HTMLButtonElement>('button[aria-label="Refresh target capabilities"]')!
+      act(() => { refresh.focus() })
+      runFrames()
+      expect(document.activeElement).toBe(refresh)
+    } finally {
+      act(() => { root.unmount() })
+      host.remove()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('portals RunBar execution target menu into a popout ownerDocument, navigates Refresh by keyboard, restores focus on Tab, and dismisses on pointerdown inside that document or a modal over the main window', async () => {
     const popoutDoc = document.implementation.createHTMLDocument('popout-runbar')
     const host = popoutDoc.body.appendChild(popoutDoc.createElement('div'))
     const root = createRoot(host)
@@ -783,6 +821,15 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       act(() => { targetBtn.click() })
       expect(popoutDoc.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
       act(() => { popoutDoc.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+      expect(popoutDoc.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
+
+      // A dialog over the main window holds every popout too.
+      act(() => { targetBtn.click() })
+      expect(popoutDoc.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
+      const modal = document.createElement('div')
+      modal.setAttribute('aria-modal', 'true')
+      await act(async () => { document.body.appendChild(modal); await Promise.resolve() })
+      modal.remove()
       expect(popoutDoc.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
     } finally {
       act(() => { root.unmount() })
