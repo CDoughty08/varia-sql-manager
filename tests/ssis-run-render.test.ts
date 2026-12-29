@@ -1760,3 +1760,80 @@ it('shows what is off, on its way or picked: dimmed, or outlined where a theme l
   expect(css('.ssis-cmp-delta-hero-caption')).toMatchObject({ 'font-size': 'var(--varia-size-xs)' })
   expect(stylesheetRules().filter(rule => rule.selector.includes('.ssis-cmp-delta-hero') && rule.declarations.some(({ property }) => property === 'text-transform'))).toEqual([])
 })
+
+it('shows warning Not loaded when a preview, run tab, package or comparison cannot be read, and keeps red Failed for runs that failed', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const timedOut = 'The SQL backend did not answer within 50 seconds'
+  api.executionSsis.mockResolvedValue({ ok: false, code: 'TIMEOUT', error: timedOut })
+  api.packageRunsSsis.mockResolvedValue({ ok: false, code: 'TIMEOUT', error: timedOut })
+
+  // All Executions preview pane whose read times out says Not loaded in warning tone, never Failed.
+  const list = operations.open('source', 'executions')
+  await mount([list])
+  await act(async () => operations.preview(list, 102))
+  await settle()
+  const previewPill = host.querySelector<HTMLElement>('.ssis-monitor-detail .document-heading .status-pill')!
+  expect(previewPill.textContent).toBe('Not loaded')
+  expect(previewPill.dataset.tone).toBe('warning')
+  expect(previewPill.title).toBe(timedOut)
+  expect(host.querySelector('.ssis-monitor-detail .inline-error')!.textContent).toContain(timedOut)
+
+  // Execution's own tab whose read times out also says Not loaded in warning tone.
+  let runTab = ''
+  await act(async () => { runTab = operations.openRunTab('source', 102) })
+  await mount([runTab])
+  await settle()
+  const runTabPill = host.querySelector<HTMLElement>('.document-heading .status-pill')!
+  expect(runTabPill.textContent).toBe('Not loaded')
+  expect(runTabPill.dataset.tone).toBe('warning')
+  expect(runTabPill.title).toBe(timedOut)
+
+  // Package runs page and Compare page whose initial read fails also say Not loaded in warning tone.
+  let pkg = ''
+  await act(async () => { pkg = operations.openPackage('source', 'Finance', 'Loads', 'Daily.dtsx') })
+  await mount([pkg])
+  await settle()
+  const pkgPill = host.querySelector<HTMLElement>('.document-heading .status-pill')!
+  expect(pkgPill.textContent).toBe('Not loaded')
+  expect(pkgPill.dataset.tone).toBe('warning')
+  expect(pkgPill.title).toBe(timedOut)
+
+  let cmp = ''
+  await act(async () => { cmp = operations.openCompare('source', 101, 102) })
+  await mount([cmp])
+  await settle()
+  const cmpPill = host.querySelector<HTMLElement>('.document-heading .status-pill')!
+  expect(cmpPill.textContent).toBe('Not loaded')
+  expect(cmpPill.dataset.tone).toBe('warning')
+  expect(cmpPill.title).toBe(timedOut)
+
+  // An actual failed run still shows Failed in critical tone, in both preview and its own tab.
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, 4)) as never)
+  await act(async () => { operations.go(list, { kind: 'list' }) })
+  await mount([list])
+  await act(async () => operations.preview(list, 103))
+  await settle()
+  const failedPreviewPill = host.querySelector<HTMLElement>('.ssis-monitor-detail .document-heading .status-pill')!
+  expect(failedPreviewPill.textContent).toBe('Failed')
+  expect(failedPreviewPill.dataset.tone).toBe('critical')
+
+  let failedTab = ''
+  await act(async () => { failedTab = operations.openRunTab('source', 104) })
+  await mount([failedTab])
+  await settle()
+  const failedTabPill = host.querySelector<HTMLElement>('.document-heading .status-pill')!
+  expect(failedTabPill.textContent).toBe('Failed')
+  expect(failedTabPill.dataset.tone).toBe('critical')
+
+  // Unexpectedly ended runs (status 6) also keep critical tone.
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, 6)) as never)
+  let unexpectedTab = ''
+  await act(async () => { unexpectedTab = operations.openRunTab('source', 105) })
+  await mount([unexpectedTab])
+  await settle()
+  const unexpectedPill = host.querySelector<HTMLElement>('.document-heading .status-pill')!
+  expect(unexpectedPill.textContent).toBe('Ended unexpectedly')
+  expect(unexpectedPill.dataset.tone).toBe('critical')
+})
