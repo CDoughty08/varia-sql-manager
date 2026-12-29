@@ -16468,6 +16468,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
   /* What a disabled state dims besides the controls below: the lists and rows around them, their labels and icons. */
   .column-filter-actionlist[aria-disabled="true"], .compare-match-list[aria-disabled="true"], .new-database-fieldset:disabled, .time-field[data-disabled], .sql-fmt-rule-row[data-disabled="true"], .switch:disabled + .switch-state, .qs-plan-bar-actions[data-previous] > .qs-compare-picker,
   .ssis-toolbox-item.is-disabled, .ssis-toolbox-item.is-disabled :is(.ssis-toolbox-ic, .ssis-toolbox-name, .ssis-toolbox-desc, .ssis-toolbox-vendor-badge, .ssis-toolbox-role-badge) { opacity: 1; color: GrayText; }
+  .qs-plan-bar-actions[data-previous] > .qs-compare-picker { transition: color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay); }
   .notification-bell[aria-disabled="true"] .codicon { opacity: 1; }
   /* The color stays, as it is what is chosen; its edge says it cannot be. */
   .connect-swatch-btn:disabled, .tab-studio-swatch:disabled { opacity: 1; border-color: GrayText; }
@@ -16487,9 +16488,13 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
       /* Chosen all the same: an edge thicker than any at rest (a failed count has 2 px), in the selection's color where the keyboard is. */
       &:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]:not([role="option"]), [aria-expanded="true"], [aria-current], [data-active], [data-selected], [data-holds-selected], .active, .selected, .is-active, .is-selected, .is-pressed, .is-open, .is-following, .has-expr, .object-diff-btn-active) { outline: 3px solid GrayText !important; outline-offset: -3px !important; border-color: GrayText !important; }
       &:is(:focus-visible, [role="option"][aria-selected="true"]) { outline-color: Highlight !important; }
+      /* Without this, a fade that the marks below started would run on inside after the control has turned gray. */
+      & * { transition: none !important; }
       /* What a quick query or a quick plan turns off keeps its look for a moment, as it does in the themes. Forced colors
          themselves gray plain text at once; this holds the fills and edges. */
-      :is([data-run-starting], [data-previous]) &, :is([data-run-starting], [data-previous]) & * { transition: forced-color-adjust var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) allow-discrete, opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), background-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), border-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), outline var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) allow-discrete, outline-offset var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) !important; }
+      :is([data-run-starting], [data-previous]) & { transition: forced-color-adjust var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) allow-discrete, opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), background-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), border-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), outline var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) allow-discrete, outline-offset var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) !important; }
+      /* What is inside inherits the opt-out: a transition of its own would start late and run on after a quick query. */
+      :is([data-run-starting], [data-previous]) & * { transition: opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), background-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), border-color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay), outline var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) allow-discrete, outline-offset var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay) !important; }
     }
   }
 }

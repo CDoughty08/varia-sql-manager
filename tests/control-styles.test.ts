@@ -1138,16 +1138,24 @@ describe('forced colors', () => {
       expect([...marks].sort()).toEqual(['[data-previous]', '[data-run-starting]'])
       const longhand: Record<string, string> = { background: 'background-color', 'outline-color': 'outline' }
       const changed = new Set(allRules.filter(({ at }) => at.at(-1) === '@layer held').flatMap(({ declarations }) => declarations.map(({ property }) => longhand[property] ?? property)).filter(property => !property.startsWith('transition')))
-      for (const [part, ...inside] of [[['button', '.ui-button', '[aria-pressed="true"]', ':disabled']], [['.codicon'], ['button', '.results-icon-toggle', '[aria-pressed="true"]', ':disabled']]]) {
-        for (const mark of marks) {
-          const delayed = computed(part, true, [['.query-bar', mark], ...inside]).get('transition')?.split(', ').filter(each => each.includes(' var(--varia-motion-delay)')) ?? []
-          expect([...changed].filter(property => !delayed.some(each => each.startsWith(`${property} `))), mark).toEqual([])
-          // These two do not fade, so they would change at once.
-          for (const property of ['forced-color-adjust', 'outline']) expect(delayed.find(each => each.startsWith(`${property} `)), mark).toContain(' allow-discrete')
-        }
+      const delayed = (part: string[], ...ancestors: string[][]) => computed(part, true, ancestors).get('transition')?.split(', ').filter(each => each.includes(' var(--varia-motion-delay)')) ?? []
+      const button = ['button', '.ui-button', '[aria-pressed="true"]', ':disabled']
+      for (const mark of marks) {
+        const control = delayed(button, ['.query-bar', mark]), inside = delayed(['.codicon'], ['.query-bar', mark], button)
+        const missing = (transitions: string[]) => [...changed].filter(property => !transitions.some(each => each.startsWith(`${property} `)))
+        expect(missing(control), mark).toEqual([])
+        // Inherited from the control. With a transition of its own it would change after a quick query is over, and black out the text.
+        expect(missing(inside), mark).toEqual(['forced-color-adjust'])
+        // These two do not fade, so they would change at once.
+        for (const property of ['forced-color-adjust', 'outline']) expect(control.find(each => each.startsWith(`${property} `)), mark).toContain(' allow-discrete')
+        expect(inside.find(each => each.startsWith('outline ')), mark).toContain(' allow-discrete')
       }
-      // Without a mark they gray at once.
-      expect(computed(['button', '.ui-button', ':disabled'], true, [['.query-bar']]).get('transition')).toBe('none !important')
+      // The labels of Query Store's plan list are no control, so forced colors leave their gray to this rule.
+      const picker = computed(['.qs-compare-picker'], true, [['.qs-plan-bar-actions', '[data-previous]']])
+      expect([picker.get('opacity'), picker.get('color'), picker.get('transition')]).toEqual(['1', 'GrayText', 'color var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay)'])
+      // Without a mark they gray at once, and what is inside with them: a fade that began under the mark ends with it.
+      expect(computed(button, true, [['.query-bar']]).get('transition')).toBe('none !important')
+      expect(computed(['.codicon'], true, [['.query-bar'], button]).get('transition')).toBe('none !important')
     })
 
     it('write what is inside in the same gray, on no fill of its own', () => {
