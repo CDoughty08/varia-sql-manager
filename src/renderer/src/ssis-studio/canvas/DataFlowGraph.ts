@@ -354,17 +354,22 @@ function findDataFlowGeometry(
   return undefined
 }
 
+function lowerCaseNodes(nodes: Readonly<Record<string, SsisNodeGeometryDto>>): ReadonlyMap<string, SsisNodeGeometryDto> {
+  const lowerNodes = new Map<string, SsisNodeGeometryDto>()
+  for (const [key, geom] of Object.entries(nodes)) {
+    const lower = key.toLowerCase()
+    if (!lowerNodes.has(lower)) lowerNodes.set(lower, geom)
+  }
+  return lowerNodes
+}
+
 export function buildDataFlowScene(
   components: readonly SsisDataFlowComponentDto[],
   paths: readonly SsisDataFlowPathDto[],
   layout: SsisCanvasLayoutDto,
   diagnostics: readonly SsisDataFlowDiagnosticDto[] = []
 ): DataFlowScene {
-  const lowerNodes = new Map<string, SsisNodeGeometryDto>()
-  for (const [key, geom] of Object.entries(layout.nodes)) {
-    const lower = key.toLowerCase()
-    if (!lowerNodes.has(lower)) lowerNodes.set(lower, geom)
-  }
+  const lowerNodes = lowerCaseNodes(layout.nodes)
 
   // M-07: Skip full topological auto-layout & redundant layoutColumnPills when all components already have saved geometry.
   const needsDefaults = components.some(comp => !findDataFlowGeometry(comp, layout.nodes, lowerNodes))
@@ -990,13 +995,15 @@ export function settleGrownComponents(before: DataFlowModelState, after: DataFlo
   // Only a card that the scene would draw elsewhere needs its place saved. That can change what separates the others, or what
   // an automatic layout does, so look again until all of them are where they should be.
   const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
-  const held = new Set<string>()
+  const lowerNodes = lowerCaseNodes(after.layout.nodes), held = new Set<string>()
   for (let scene = now; ; scene = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })) {
     const strayed = scene.components.filter(comp => !held.has(comp.id) && moved(comp, places.get(comp.id)))
     if (strayed.length === 0) break
     for (const comp of strayed) {
       held.add(comp.id)
-      nodes[comp.refId || comp.id] = places.get(comp.id)!
+      // Not the height its columns give it now: the scene adds that, and a saved one would stay when the columns go.
+      const height = findDataFlowGeometry(comp, after.layout.nodes, lowerNodes)?.height ?? DF_CARD_HEADER_HEIGHT
+      nodes[comp.refId || comp.id] = { ...places.get(comp.id)!, height }
     }
   }
   return held.size > 0 ? { ...after, layout: { ...after.layout, nodes } } : after
@@ -1095,10 +1102,11 @@ function columnsAfterEdit(state: DataFlowModelState, existing: SsisDataFlowCompo
   return columns.length > 0 ? columns : existing.columns
 }
 
-/** Finishes an edit that can change which columns arrive where: the cards that show them are as high now as after the save. */
+/** Finishes an edit that can change which columns arrive where: the cards that show them are as high now as after the save, and the paths count them. */
 function passOnColumns(before: DataFlowModelState, after: DataFlowModelState): DataFlowModelState {
-  const components = withArrivingColumns(before, after)
-  return components === after.components ? after : settleGrownComponents(after, { ...after, components })
+  const { components, paths } = withArrivingColumns(before, after)
+  const counted = paths === after.paths ? after : { ...after, paths }
+  return components === after.components ? counted : settleGrownComponents(counted, { ...counted, components })
 }
 
 function measureCardHeight(componentId: string, columns: readonly SsisDataFlowColumnDto[], width = DF_CARD_WIDTH): number {
@@ -1586,18 +1594,14 @@ export function addDataFlowPath(
     targetInputId: inEp.id,
     targetInputName: inEp.name,
     isErrorOutput: outEp.isErrorOut,
-    // Its own error columns leave by its error output only. Those that arrived from another component's pass on like any column.
-    carriedLineageIds: src.columns.filter(c => outEp.isErrorOut || !c.isErrorColumn || c.originComponentId !== src.id).map(c => c.lineageId)
+    carriedLineageIds: []
   }
-
-  return {
-    created,
-    state: passOnColumns(state, {
-      ...state,
-      components: nextComponents,
-      paths: [...state.paths, created]
-    })
-  }
+  const next = passOnColumns(state, {
+    ...state,
+    components: nextComponents,
+    paths: [...state.paths, created]
+  })
+  return { created: next.paths.at(-1)!, state: next }
 }
 
 export function deleteDataFlowSelection(

@@ -105,8 +105,14 @@ function changedInPlace(col: SsisDataFlowColumnDto, change: SsisDataFlowColumnDe
   }
 }
 
-/** What each component that declares no columns shows instead: the columns that arrive over its paths. */
-function arrivingColumns(components: readonly SsisDataFlowComponentDto[], paths: readonly SsisDataFlowPathDto[]): ReadonlyMap<string, readonly SsisDataFlowColumnDto[]> {
+interface ArrivingColumns {
+  /** What each component that declares no columns shows instead: the columns that arrive over its paths. */
+  readonly shown: ReadonlyMap<string, readonly SsisDataFlowColumnDto[]>
+  /** The lineage ids of the columns that leave by the output a path starts at. */
+  readonly carried: (path: SsisDataFlowPathDto) => readonly string[] | undefined
+}
+
+function arrivingColumns(components: readonly SsisDataFlowComponentDto[], paths: readonly SsisDataFlowPathDto[]): ArrivingColumns {
   const inputsOf = (comp: SsisDataFlowComponentDto) => comp.inputDetails ?? comp.inputs
   const outputsOf = (comp: SsisDataFlowComponentDto) => comp.outputDetails ?? comp.outputs
   type Endpoint = { readonly comp: SsisDataFlowComponentDto; readonly id: string }
@@ -128,9 +134,10 @@ function arrivingColumns(components: readonly SsisDataFlowComponentDto[], paths:
     return only && others.length === 0 ? { comp, id: only.id } : undefined
   }
 
+  const startOf = (path: SsisDataFlowPathDto) => outputs.get(path.sourceOutputId.toLowerCase()) ?? outputs.get(path.startId.toLowerCase())
   const incoming = new Map<string, string[]>(), targets = new Map<string, SsisDataFlowComponentDto[]>()
   for (const path of paths) {
-    const from = outputs.get(path.sourceOutputId.toLowerCase()) ?? outputs.get(path.startId.toLowerCase()), to = inputs.get(path.targetInputId.toLowerCase()) ?? inputs.get(path.endId.toLowerCase())
+    const from = startOf(path), to = inputs.get(path.targetInputId.toLowerCase()) ?? inputs.get(path.endId.toLowerCase())
     if (!from || !to) continue
     incoming.set(to.id, [...incoming.get(to.id) ?? [], from.id])
     targets.set(from.comp.id, [...targets.get(from.comp.id) ?? [], to.comp])
@@ -188,7 +195,13 @@ function arrivingColumns(components: readonly SsisDataFlowComponentDto[], paths:
       shown.set(comp.id, [...all.values()].map(({ usageType: _usage, ...col }) => ({ ...col, componentId: comp.id, componentName: comp.name, hasBrokenLineage: false })))
     }
   }
-  return shown
+  return {
+    shown,
+    carried: path => {
+      const columns = leaving.get(startOf(path)?.id ?? '')
+      return columns && [...columns.values()].map(col => col.lineageId)
+    }
+  }
 }
 
 function sameColumns(a: readonly SsisDataFlowColumnDto[], b: readonly SsisDataFlowColumnDto[]): boolean {
@@ -204,15 +217,27 @@ interface ColumnFlow {
   readonly paths: readonly SsisDataFlowPathDto[]
 }
 
-/** The components after an edit, where those without columns of their own show what arrives now. The edit leaves all others as they are. */
-export function withArrivingColumns(before: ColumnFlow, after: ColumnFlow): readonly SsisDataFlowComponentDto[] {
+const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, index) => id === b[index])
+
+/**
+ * The components and paths after an edit, where the components without columns of their own show what arrives now, and the paths
+ * carry it. The edit leaves all others as they are.
+ */
+export function withArrivingColumns(before: ColumnFlow, after: ColumnFlow): ColumnFlow {
   const was = arrivingColumns(before.components, before.paths), now = arrivingColumns(after.components, after.paths)
-  let changed = false
+  let componentsChanged = false, pathsChanged = false
   const components = after.components.map(comp => {
-    const columns = now.get(comp.id), earlier = was.get(comp.id)
+    const columns = now.shown.get(comp.id), earlier = was.shown.get(comp.id)
     if (!columns || (earlier && sameColumns(earlier, columns)) || sameColumns(comp.columns, columns)) return comp
-    changed = true
+    componentsChanged = true
     return { ...comp, columns }
   })
-  return changed ? components : after.components
+  const drawnBefore = new Map(before.paths.map(path => [path.id, path]))
+  const paths = after.paths.map(path => {
+    const drawn = drawnBefore.get(path.id), carriedLineageIds = now.carried(path), earlier = drawn && was.carried(drawn)
+    if (!carriedLineageIds || (earlier && sameIds(earlier, carriedLineageIds)) || sameIds(path.carriedLineageIds, carriedLineageIds)) return path
+    pathsChanged = true
+    return { ...path, carriedLineageIds }
+  })
+  return { components: componentsChanged ? components : after.components, paths: pathsChanged ? paths : after.paths }
 }

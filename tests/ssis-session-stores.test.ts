@@ -572,7 +572,8 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       // Settled layout was persisted BEFORE flushAllDirtyDataFlows resolved (no timer flush needed) and survives immediate close!
       expect(savePackageLayout).toHaveBeenCalledTimes(1)
       const persistedTaskLayout = savePackageLayout.mock.calls[0]?.[0]?.layout.dataFlows[taskRef]
-      expect(persistedTaskLayout?.nodes[added.created.refId]).toMatchObject({ x: srcAfter.x, y: srcAfter.y, height: 86 })
+      // The place only: the height its columns give it is not kept.
+      expect(persistedTaskLayout?.nodes[added.created.refId]).toMatchObject({ x: srcAfter.x, y: srcAfter.y, height: 56 })
 
       // A layout that could not be written is reported, and written by the next save, here that of the other Data Flow.
       const growAgain = (name: string, x: number) => {
@@ -603,7 +604,7 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(savePackageLayout).toHaveBeenCalledTimes(3)
       const retried = savePackageLayout.mock.lastCall![0].layout.dataFlows
       expect(retried[taskRef]).toEqual(dfHist.current.layout)
-      expect(retried[taskRef]!.nodes[second]!.height).toBe(86)
+      expect(retried[taskRef]!.nodes[second]!.height).toBe(56)
       expect(retried[task2Ref]).toEqual(task2Hist.current.layout)
       editTask2(880)
       expect(await store.saveDataFlowTask('pkg-sales', 'df-load-summary')).toBe(true)

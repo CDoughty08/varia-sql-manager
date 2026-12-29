@@ -981,6 +981,8 @@ describe('dropping on the Data Flow canvas', () => {
     const automatic = { ...state, layout: { nodes: {}, annotations: [] } }
     const was = placesOf(automatic), after = settleGrownComponents(automatic, taller(automatic, [ids[0]!])), now = placesOf(after)
     expect([...now].slice(1)).toEqual([...was].slice(1))
+    expect(Object.values(after.layout.nodes).map(node => node.height)).toEqual(Object.values(after.layout.nodes).map(() => 56))
+    expect(Object.keys(after.layout.nodes)).not.toHaveLength(0)
     expect(settleGrownComponents(automatic, taller(automatic, [ids[2]!])).layout).toBe(automatic.layout)
   })
 
@@ -1222,5 +1224,51 @@ describe('dropping on the Data Flow canvas', () => {
     const { state, created } = addDataFlowPath(connect(sort.state, source.id, count.created.id, true), count.created.id, false, sort.created.id, task)
     expect(namesOn(state, sort.created.id)).toEqual(['ErrorCode', 'ErrorColumn'])
     expect(created!.carriedLineageIds).toEqual(state.components[2]!.columns.map(col => col.lineageId))
+  })
+
+  it('UI-018: paths carry what the cards show, in whatever order they are drawn, and after each later edit', () => {
+    const source = sourceOf(empty, letters, 40, 80)
+    const derived = addDataFlowComponentFromToolbox(source.state, 'DerivedColumn', { x: 460, y: 80 }, task), [output, errors] = derived.created.outputDetails!
+    const adding = replaceDataFlowComponent(derived.state, { ...derived.created, outputDetails: [{ ...output!, outputColumns: [{ name: 'Tax', lineageId: `${output!.refId}.Columns[Tax]`, dataType: 'i4' }] }, errors!] })
+    const count = addDataFlowComponentFromToolbox(adding, 'RowCount', { x: 880, y: 80 }, task), sort = addDataFlowComponentFromToolbox(count.state, 'Sort', { x: 1300, y: 80 }, task)
+    const steps: readonly (readonly [string, string])[] = [[count.created.id, sort.created.id], [derived.created.id, count.created.id], [source.id, derived.created.id]]
+    const carriedFrom = (state: DataFlowModelState, id: string) => state.paths.find(path => path.sourceComponentId === id)!.carriedLineageIds
+    const idsOn = (state: DataFlowModelState, id: string) => state.components.find(comp => comp.id === id)!.columns.map(col => col.lineageId)
+    for (const order of [steps, [...steps].reverse()]) {
+      const wired = order.reduce<DataFlowModelState>((state, [from, to]) => connect(state, from, to), sort.state)
+      expect(carriedFrom(wired, source.id)).toHaveLength(6)
+      // The error columns of the Derived Column do not leave by this path.
+      for (const id of [derived.created.id, count.created.id]) expect(carriedFrom(wired, id)).toHaveLength(7)
+      expect(carriedFrom(wired, derived.created.id)).toEqual(idsOn(wired, count.created.id))
+      expect(carriedFrom(wired, count.created.id)).toEqual(idsOn(wired, sort.created.id))
+
+      const cut = deleteDataFlowSelection(wired, new Set([source.id]), new Set())
+      for (const id of [derived.created.id, count.created.id]) expect(carriedFrom(cut, id)).toEqual([`${output!.refId}.Columns[Tax]`])
+    }
+    // A path whose columns an edit does not change stays the one the save answered with.
+    const wired = steps.reduce<DataFlowModelState>((state, [from, to]) => connect(state, from, to), sort.state)
+    const answered = { ...wired, paths: wired.paths.map(path => ({ ...path, carriedLineageIds: ['as saved'] })) }
+    expect(replaceDataFlowComponent(answered, { ...answered.components[1]!, description: 'Adds tax' }).paths).toBe(answered.paths)
+  })
+
+  it('UI-018: a card that moved to make room has no empty space once its columns are gone', () => {
+    const source = sourceOf(empty, letters, 600, 200)
+    const middle = addDataFlowComponentFromToolbox(source.state, 'Sort', { x: 100, y: 200 }, task)
+    const below = addDataFlowComponentFromToolbox(middle.state, 'RowCount', { x: 100, y: 300 }, task)
+    const cardOf = (state: DataFlowModelState) => scene(state).componentById.get(middle.created.id)!
+    const wired = connect(below.state, source.id, middle.created.id)
+    expect(cardOf(wired).height).toBeGreaterThan(86)
+    expect(cardOf(wired).y).toBeLessThan(200)
+    const { y } = cardOf(wired)
+    for (const cut of [deleteDataFlowSelection(wired, new Set([source.id]), new Set()), deleteDataFlowSelection(wired, new Set(), new Set([wired.paths[0]!.id]))]) {
+      expect([cardOf(cut).x, cardOf(cut).y, cardOf(cut).height]).toEqual([100, y, 56])
+    }
+    // A height that was saved before is kept, also under a RefId in other letter case.
+    const node = below.state.layout.nodes[middle.created.refId]!
+    const withNode = (saved: SsisNodeGeometryDto) => {
+      const { [middle.created.refId]: _middle, ...others } = below.state.layout.nodes
+      return connect({ ...below.state, layout: { ...below.state.layout, nodes: { ...others, [middle.created.refId.toUpperCase()]: saved } } }, source.id, middle.created.id).layout.nodes[middle.created.refId]
+    }
+    expect(withNode({ ...node, height: 70 })).toMatchObject({ height: 70 })
   })
 })
