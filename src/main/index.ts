@@ -92,13 +92,13 @@ import { lossDetails } from '../shared/files/recovery'
 import { commandTitle } from '../shared/settings/catalog'
 import { SettingsConflictError } from '../shared/settings/schema'
 import { anyPopoutWindowName, dialogWindowKind, dialogWindowName, editorPopoutWindowName } from '../shared/popouts'
-import { windowControls } from '../shared/theme/metrics'
+import { scaledOverlayHeight, windowControls } from '../shared/theme/metrics'
 import { AppearanceService, windowChromeFor } from './appearance'
 import { applicationMenuTemplate, dispatchApplicationCommand, type ApplicationMenuActions } from './application-menu'
 import { NativeMenuBridge } from './native-menu'
 import { nextActivationSequence, rendererRoleSchema, runRole, UserActivation } from './window-roles'
 import { installPermissionHandlers } from './permissions'
-import { PopoutWindows, settledNativeTheme } from './popout-windows'
+import { PopoutWindows, settledNativeTheme, zoomFactor } from './popout-windows'
 import { closeAction, holdsSessionEnd, mergeCloseIntent, type CloseIntent } from './close-intent'
 import { processAlive, RendererWatchdog } from './renderer-watchdog'
 import { ContextMenuPopups } from './context-menu'
@@ -297,7 +297,12 @@ const popouts = new PopoutWindows<BrowserWindow>({
   platform: process.platform,
   workAreas: () => screen.getAllDisplays().map(display => display.workArea),
   zoomLevel: () => mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed() ? mainWindow.webContents.getZoomLevel() : 0,
-  setZoomLevel: level => { if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.setZoomLevel(level) },
+  setZoomLevel: level => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.setZoomLevel(level)
+      applyWindowChrome()
+    }
+  },
   changed: open => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && !testSeams) },
   parent: () => mainWindow ?? undefined,
   parentFocusSeq: () => mainFocusSeq,
@@ -1000,7 +1005,8 @@ function applyWindowChrome(): void {
   const chrome = windowChromeFor(previewTheme ?? appearance.state.active, { active: windowActive })
   window.setBackgroundColor(chrome.backgroundColor)
   if (process.platform !== 'darwin') {
-    try { window.setTitleBarOverlay(chrome.overlay) } catch { /* Cosmetic; some window managers reject overlay updates. */ }
+    const height = window.webContents.isDestroyed() ? windowControls().overlayHeight : scaledOverlayHeight(zoomFactor(window.webContents.getZoomLevel()))
+    try { window.setTitleBarOverlay({ ...chrome.overlay, height }) } catch { /* Cosmetic; some window managers reject overlay updates. */ }
   }
 }
 
@@ -1082,8 +1088,13 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
   window.on('minimize', sendHidden); window.on('restore', sendHidden); window.on('hide', sendHidden); window.on('show', sendHidden)
   window.on('restore', () => { if (mainWindow !== window) return; mainZSeq = nextActivationSequence() })
   window.on('show', () => { if (mainWindow !== window) return; mainZSeq = nextActivationSequence() })
-  // Chromium's own zoom (Ctrl+wheel, a pinch) in the main window reaches the popouts too.
-  contents.on('zoom-changed', () => setImmediate(() => { if (!contents.isDestroyed()) popouts.zoom(contents.getZoomLevel()) }))
+  // Chromium's own zoom (Ctrl+wheel, a pinch) in the main window reaches the popouts and updates the overlay height too.
+  contents.on('zoom-changed', () => setImmediate(() => {
+    if (!contents.isDestroyed()) {
+      popouts.zoom(contents.getZoomLevel())
+      applyWindowChrome()
+    }
+  }))
   contents.on('will-navigate', event => event.preventDefault())
   contents.on('will-frame-navigate', event => event.preventDefault())
   contents.on('will-redirect', event => event.preventDefault())
@@ -2119,7 +2130,10 @@ app.whenReady().then(async () => {
     const recentInput = target.activation.recent() || userActivation.recent() || !!popouts.recent()
     try { runRole(role, target.window, () => windowFocused && recentInput) }
     catch (error) { if (role === 'reload') sessionCheckpoint = undefined; throw error }
-    if (zoom) popouts.zoom(main.webContents.getZoomLevel())
+    if (zoom) {
+      popouts.zoom(main.webContents.getZoomLevel())
+      applyWindowChrome()
+    }
   })
   // Beforeunload cannot wait for an async handoff. Only the trusted page with a pending reload can replace its
   // checkpoint here, and the handler does only bounded validation and encoding in memory.

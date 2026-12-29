@@ -1273,4 +1273,39 @@ describe('editor group tab shelves', () => {
       host.remove()
     }
   })
+
+  it('keeps single-row document tabs wide up to 252 px when widening the window, shared across shelves, and holds width while pointer stays over strip after close (UI-303)', () => {
+    const view = fixture(0, 4)
+    // At 1440 px (~1008 px strip) and 1920 px (~1448 px strip), 4 tabs stay 252 px instead of shrinking to 206 px.
+    view.resize(1008, 864)
+    expect(view.shelf(false).cellWidth).toBe(252)
+    expect(view.nodes.get('q1')!.style.width).toBe('252px')
+    view.resize(1448, 864)
+    expect(view.shelf(false).cellWidth).toBe(252)
+    expect(view.nodes.get('q1')!.style.width).toBe('252px')
+
+    // Six tabs in 1448 px share the free space (241 px each) rather than dropping to 7-column 206 px width.
+    const mixed = fixture(2, 6)
+    mixed.resize(1448, 864)
+    expect(mixed.shelf(true).cellWidth).toBe(241)
+    expect(mixed.shelf(false).cellWidth).toBe(241)
+    expect(mixed.nodes.get('p1')!.style.width).toBe('241px')
+    expect(mixed.nodes.get('q1')!.style.width).toBe('241px')
+
+    // Closing a tab while the pointer is inside the strip holds tab widths stable until the pointer leaves.
+    mixed.list.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }))
+    const removed = mixed.tabs.pop()!
+    mixed.group.panels.pop()
+    mixed.nodes.get(removed.id)!.remove()
+    mixed.documents.set([...mixed.tabs])
+    flushFrames()
+    expect(mixed.shelf(false).cellWidth).toBe(241)
+    expect(mixed.nodes.get('q1')!.style.width).toBe('241px')
+
+    // Leaving the strip releases the hold and widens the remaining 5 tabs to 252 px.
+    mixed.list.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }))
+    expect(mixed.shelf(false).cellWidth).toBe(252)
+    expect(mixed.nodes.get('p1')!.style.width).toBe('252px')
+    expect(mixed.nodes.get('q1')!.style.width).toBe('252px')
+  })
 })

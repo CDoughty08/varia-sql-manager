@@ -8,6 +8,13 @@
 
 ### Fixes
 
+- **Renaming or pinning a tab moved the keyboard out of the query:** Running View: Rename Tab… from the command palette now returns the caret to the editor (or wherever focus was) after Enter or Escape, while F2 and double-clicking a tab still return to the tab. Clicking the pin button on a tab also leaves the caret in the editor.
+- **Title bar controls cut off when zoomed in:** The native window-controls overlay now scales with the page zoom, so the menus, workspace switcher and search box stay whole inside the title bar at 144% zoom and above.
+- **Dialog and pop-out windows flashing blank or without icons:** Connect, Options and pop-out windows now suppress root scrollbars and wait for the icon font as well as stylesheets (up to the existing 150 ms limit) before revealing.
+- **Object Explorer marking another window's server:** With a query open in its own window, Object Explorer's active-query server mark now follows the query shown in the main window, matching the main status bar.
+- **New queries getting the same name as a recovered query:** Recovering an unsaved `SQLQueryN.sql` tab now advances the new-query counter past it, and recovering `SQLQuery1.sql` beside the untouched start tab no longer leaves two tabs with the same name.
+- **Document tabs shrinking in a wider window:** When all tabs fit in one row, they now keep up to 252 px of width rather than shrinking when another column fits, and hold their width while the pointer stays over the strip after closing a tab.
+- **Object Explorer showing its title twice when tabbed or popped out:** Panels whose tab already names them (in a pop-out window, with Panel Tabs on, or tabbed with another panel) now hide the duplicate title in their inner header while keeping the header buttons in place.
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.

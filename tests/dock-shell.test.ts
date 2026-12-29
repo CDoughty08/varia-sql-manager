@@ -1136,4 +1136,33 @@ describe('DockShell shared outer dock', () => {
       if (prevScreenY) Object.defineProperty(window, 'screenY', prevScreenY)
     }
   })
+
+  it('marks dock groups with data-pane-tabbed whenever Panel Tabs or multi-panel tabbing shows the group tab header (UI-325)', async () => {
+    const { handleRef, f } = mountSsisDockShell()
+    await flushMicrotasks()
+    const api = handleRef.current!.getApi()!
+    const explorerGroup = () => api.getPanel('solutionExplorer')!.group
+
+    // Single docked panel with Panel Tabs off: header is hidden and data-pane-tabbed is absent.
+    expect(explorerGroup().header.hidden).toBe(true)
+    expect(explorerGroup().element.hasAttribute('data-pane-tabbed')).toBe(false)
+
+    // Turning Panel Tabs on shows the tab header and sets data-pane-tabbed so redundant pane titles hide.
+    await act(async () => { await f.settings.update({ 'environment.layout.panelTabs': true }) })
+    await flushMicrotasks()
+    expect(explorerGroup().header.hidden).toBe(false)
+    expect(explorerGroup().element.hasAttribute('data-pane-tabbed')).toBe(true)
+
+    // Turning Panel Tabs off clears data-pane-tabbed on single-panel groups again.
+    await act(async () => { await f.settings.update({ 'environment.layout.panelTabs': false }) })
+    await flushMicrotasks()
+    expect(explorerGroup().header.hidden).toBe(true)
+    expect(explorerGroup().element.hasAttribute('data-pane-tabbed')).toBe(false)
+
+    // Tabbing two panels together shows the group tab header and sets data-pane-tabbed even with Panel Tabs off.
+    act(() => { handleRef.current?.tabWith('solutionExplorer', 'editor') })
+    await flushMicrotasks()
+    expect(explorerGroup().header.hidden).toBe(false)
+    expect(explorerGroup().element.hasAttribute('data-pane-tabbed')).toBe(true)
+  })
 })

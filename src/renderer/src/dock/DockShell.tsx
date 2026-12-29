@@ -262,6 +262,7 @@ function DockShellInner<
     for (const group of api.groups) {
       const hiddenHeader = propsRef.current.hidesHeader({ location: group.api.location.type, panels: group.panels.map(panel => panel.id) }, panelTabsRef.current)
       if (group.header.hidden !== hiddenHeader) { group.header.hidden = hiddenHeader; group.relayout() }
+      group.element?.toggleAttribute?.('data-pane-tabbed', !hiddenHeader)
     }
   }
 

@@ -3,7 +3,7 @@ import type { editor } from 'monaco-editor'
 import { afterClose, kindInfo } from '../src/renderer/src/documents'
 import { commandCatalog } from '../src/shared/commands/catalog'
 import { gridLimits } from '../src/renderer/src/grid/constants'
-import { closedQueryLimits } from '../src/renderer/src/services/documents'
+import { closedQueryLimits, welcomeQueryText } from '../src/renderer/src/services/documents'
 import { documentFixture, deferred, TestEditor, type SaveResponse } from './fixtures/documents'
 import { bigQueryCommitTimeout } from '../src/shared/sessions'
 
@@ -739,5 +739,51 @@ describe('document kinds', () => {
   it('open a Properties tab with the icon of the command that opens it, for both engines', () => {
     expect([kindInfo.tableProperties.icon, kindInfo.bigQueryProperties.icon]).toEqual([commandCatalog['explorer.properties'].icon, commandCatalog['explorer.bigQueryProperties'].icon])
     expect(kindInfo.bigQueryProperties.icon).toBe(kindInfo.tableProperties.icon)
+  })
+})
+
+describe('recovery query numbering (UI-295)', () => {
+  it('advances the new-query counter past recovered SQLQueryN.sql names for single-server and multi-server queries', () => {
+    const { documents } = documentFixture()
+    documents.restore('SQLQuery4.sql', 'SELECT 4', 'sql', 'lf')
+    expect(documents.newQuery().name).toBe('SQLQuery5.sql')
+    documents.restore('SQLQuery9.sql', 'SELECT 9', 'sql', 'lf', undefined, undefined, undefined, {
+      multiMode: 'same',
+      multiTargets: [{ targetId: 't1', provider: 'sqlserver', database: 'master', enabled: true }]
+    })
+    expect(documents.newQuery().name).toBe('SQLQuery10.sql')
+  })
+
+  it('replaces an untouched unconnected welcome SQLQuery1.sql on recovery without duplicating it or recording a closed query', () => {
+    const { documents } = documentFixture()
+    const welcome = documents.create('SQLQuery1.sql', welcomeQueryText, 'master')
+    const recovered = documents.restore('SQLQuery1.sql', 'SELECT 42 AS recovered', 'sql', 'lf')
+    expect(documents.get(welcome.id)).toBeUndefined()
+    expect(documents.getSnapshot().documents.map(doc => doc.name)).toEqual(['SQLQuery1.sql'])
+    expect(documents.getSnapshot().activeId).toBe(recovered.id)
+    expect(documents.canReopenClosed()).toBe(false)
+    expect(documents.newQuery().name).toBe('SQLQuery2.sql')
+  })
+
+  it('renumbers an untouched connected welcome tab on collision and leaves a user-edited SQLQuery1.sql intact', () => {
+    const { documents, model } = documentFixture()
+    const connectedWelcome = documents.create('SQLQuery1.sql', welcomeQueryText, 'master', 'conn-1')
+    documents.restore('SQLQuery1.sql', 'SELECT 100', 'sql', 'lf')
+    expect(documents.get(connectedWelcome.id)?.name).toBe('SQLQuery2.sql')
+    expect(documents.get(connectedWelcome.id)?.connectionId).toBe('conn-1')
+    // Recovering SQLQuery2.sql right after bumps the same untouched connected welcome tab again.
+    documents.restore('SQLQuery2.sql', 'SELECT 200', 'sql', 'lf')
+    expect(documents.get(connectedWelcome.id)?.name).toBe('SQLQuery3.sql')
+    expect(new Set(documents.getSnapshot().documents.map(doc => doc.name)).size).toBe(3)
+    expect(documents.newQuery().name).toBe('SQLQuery4.sql')
+
+    // User-edited SQLQuery1.sql is never closed or renamed away on recovery.
+    const editedFixture = documentFixture()
+    const edited = editedFixture.documents.create('SQLQuery1.sql', welcomeQueryText, 'master')
+    editedFixture.model(edited.id).edit('SELECT 1 AS user_edit')
+    editedFixture.documents.restore('SQLQuery1.sql', 'SELECT 2 AS recovered', 'sql', 'lf')
+    expect(editedFixture.documents.get(edited.id)).toBeDefined()
+    expect(editedFixture.model(edited.id).getValue()).toBe('SELECT 1 AS user_edit')
+    expect(model).toBeDefined()
   })
 })

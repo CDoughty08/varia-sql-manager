@@ -378,6 +378,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 }
 /* Squeezed below that, the title goes before it is a sliver of a letter. */
 @container explorer (width < 120px) { .explorer-header > .pane-title { visibility: hidden; } }
+/* When a popout tab or dock panel tab already names the panel, hide the redundant header title while keeping its buttons in place. */
+:is(.popout-window, .dv-groupview[data-pane-tabbed]) .pane-header > .pane-title { visibility: hidden; }
+:is(.popout-window, .dv-groupview[data-pane-tabbed]) .ssis-props-header-lines > .pane-title { display: none; }
 .pane-menu { flex-shrink: 0; }
 .explorer-header .pane-menu { color: var(--varia-objectExplorer-actionForeground); }
 .explorer-toolbar .icon-button { color: var(--varia-objectExplorer-actionForeground); }

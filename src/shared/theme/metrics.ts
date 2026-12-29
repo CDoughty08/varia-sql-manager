@@ -167,6 +167,13 @@ export function windowControls(density: Density = defaultDensity): { readonly ov
   return { overlayHeight: header - 1, trafficLights: { x: 12, y: (header - 16) / 2 } }
 }
 
+/** The native window-controls overlay height in screen DIPs for a page at `zoomFactor`, so `env(titlebar-area-height)`
+ *  stays at one header row of CSS pixels at every zoom level. */
+export function scaledOverlayHeight(zoomFactor: number, density: Density = defaultDensity): number {
+  const scale = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1
+  return Math.max(1, Math.round(windowControls(density).overlayHeight * scale))
+}
+
 const px = (value: number) => `${value}px`
 const ms = (value: number) => `${value}ms`
 

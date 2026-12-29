@@ -18,7 +18,7 @@ import type { EditorGroupService } from '../services/editor-groups'
 import { afterPointer } from './pointer'
 import type { ExternalStore, TabDialect, TabDocumentItem, TabDocumentSnapshot, TabMarks, TabRenameHost } from './tab-document-host'
 
-const tabWidth = 196
+const tabWidth = 196, maxTabWidth = 252
 /** The place for the count of tabs out of view, and the group width under which a lone tab, never out of view, takes it for its name. */
 const countWidth = 40, roomyGroup = 280
 const wheelGestureMs = 220
@@ -124,6 +124,11 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
   private disposed = false
   private readonly visible = new Map<boolean, readonly string[]>()
   private frozen?: ReadonlyMap<boolean, readonly string[]>
+  private pointerInside = false
+  private lastWidth = 0
+  private lastMaxSection = 0
+  private lastCellWidth = 0
+  private heldCellWidth?: number
   private readonly pointer: ReturnType<typeof afterPointer>
   private gesture?: { pinned: boolean; x: number; y: number; last: number; total: number; control?: number }
   private readonly disposables: { dispose(): void }[] = []
@@ -165,6 +170,8 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     mutations.observe(this.list, { childList: true, subtree: true })
     group.element.addEventListener('wheel', this.wheel, { passive: false, capture: true })
     this.list.addEventListener('pointerdown', this.freeze, true)
+    this.list.addEventListener('pointerenter', this.pointerEntered)
+    this.list.addEventListener('pointerleave', this.pointerLeft)
     this.list.addEventListener('scroll', this.resetScroll)
     this.list.addEventListener('focusin', this.refresh)
     this.disposables.push(
@@ -201,6 +208,16 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
 
   private resetScroll = () => { this.list.scrollLeft = 0; this.list.scrollTop = 0 }
 
+  private pointerEntered = (): void => { this.pointerInside = true }
+
+  private pointerLeft = (): void => {
+    this.pointerInside = false
+    if (this.heldCellWidth !== undefined) {
+      this.heldCellWidth = undefined
+      this.refresh()
+    }
+  }
+
   private freeze = (event: PointerEvent): void => {
     const target = event.target
     if (this.frozen || event.button !== 0 || !isElement(target) || target.closest('.tab-pin, .tab-close, .tab-rename') || !target.closest('.dv-tab')) return
@@ -235,7 +252,21 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     const membership = JSON.stringify([pinned.map(tab => tab.id), unpinned.map(tab => tab.id)])
     if (membership !== this.membership) { this.membership = membership; this.gesture = undefined }
     const columns = Math.max(1, Math.floor(width / tabWidth))
-    const cellWidth = Math.max(1, Math.floor(width / columns))
+    const gridCellWidth = Math.max(1, Math.floor(width / columns))
+    const maxSection = Math.max(pinned.length, unpinned.length)
+    // When every non-empty section fits in one row with spare space, let tabs grow up to maxTabWidth so widening a window never shrinks them.
+    const naturalCellWidth = maxSection > 0 && maxSection < columns
+      ? Math.max(gridCellWidth, Math.min(maxTabWidth, Math.floor(width / maxSection)))
+      : gridCellWidth
+    if (width !== this.lastWidth || maxSection > this.lastMaxSection) {
+      this.heldCellWidth = undefined
+    } else if (this.pointerInside && maxSection < this.lastMaxSection && this.heldCellWidth === undefined && this.lastCellWidth > 0 && this.lastCellWidth < naturalCellWidth) {
+      this.heldCellWidth = this.lastCellWidth
+    }
+    const cellWidth = this.heldCellWidth !== undefined ? Math.min(this.heldCellWidth, naturalCellWidth) : naturalCellWidth
+    this.lastWidth = width
+    this.lastMaxSection = maxSection
+    this.lastCellWidth = cellWidth
     const sections = [pinned, unpinned]
     const allocated = sections.map((section, index) => Math.min(section.length ? this.rows[index ? 'unpinned' : 'pinned'] : 0, Math.ceil(section.length / columns)))
     this.contentHeight = Math.max(rowHeight, allocated.reduce((sum, rows) => sum + rows, 0) * rowHeight)
@@ -329,7 +360,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     this.shelves = shelves.map(shelf => ({ ...shelf, scrollTop: this.scrollTop }))
     const listed = (items: readonly TTab[]) => items.map(tab => [tab.id, tab.name, tab.overflowKey ?? tab.overflowTooltip ?? tab.tooltip ?? '', tab.icon, tab.readOnly, tab.busy, tab.dirty])
     const signature = JSON.stringify([width, this.viewportHeight, this.scrollTop, shelves.map(shelf => [
-      shelf.pinned, shelf.top, shelf.height, shelf.rows, shelf.limit, listed(shelf.hidden)
+      shelf.pinned, shelf.top, shelf.height, shelf.rows, shelf.limit, shelf.cellWidth, listed(shelf.hidden)
     ]), listed(outside)])
     if (signature !== this.signature) {
       this.signature = signature
@@ -448,6 +479,8 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     this.disposables.forEach(value => value.dispose())
     this.group.element.removeEventListener('wheel', this.wheel, true)
     this.list.removeEventListener('pointerdown', this.freeze, true)
+    this.list.removeEventListener('pointerenter', this.pointerEntered)
+    this.list.removeEventListener('pointerleave', this.pointerLeft)
     this.pointer.dispose()
     this.list.removeEventListener('scroll', this.resetScroll)
     this.list.removeEventListener('focusin', this.refresh)

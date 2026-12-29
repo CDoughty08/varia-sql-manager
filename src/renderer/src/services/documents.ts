@@ -827,6 +827,20 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     this.insertDocument(document)
     return document
   }
+  /** Moves `queryCounter` past `SQLQueryN.sql` names so later new queries never duplicate a reopened or recovered tab. */
+  private noteQueryName(name: string): void {
+    const number = /^SQLQuery(\d+)\.sql$/i.exec(name)?.[1]
+    if (number && Number(number) < 1_000_000) this.queryCounter = Math.max(this.queryCounter, Number(number))
+  }
+  /** Finds an untouched welcome tab with the same name as a recovered query so recovery never creates duplicate tab names. */
+  private findCollidingWelcomeTab(name: string): QueryDocument | undefined {
+    const target = name.toLowerCase()
+    return this.getSnapshot().documents.find(doc => {
+      if (doc.name.toLowerCase() !== target || !isQueryDocument(doc) || doc.dirty || doc.file || doc.pinned || doc.multiMode || doc.baseName !== undefined) return false
+      const entry = this.entries.get(doc.id)
+      return !!entry && !entry.fill && mayBeWelcomeQuery(entry.model.getValueLength()) && isWelcomeQuery(entry.model.getValue())
+    })
+  }
   /**
    * Opens a query AutoRecover kept: its text, unsaved, with no connection, its line ending, and its original file when
    * main registered it again. A large value has no bracket matching or colours, as `openText` opens it.
@@ -835,8 +849,10 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     multi?: { readonly multiMode: 'same' | 'cross'; readonly multiTargets: readonly MultiDocumentTarget[]; readonly crossView?: 'split' | 'file' }): QueryDocument {
     // A kept custom document's copy is its state, which its service reopens (reopenKept), never as text.
     if (isKeptCustomKind(kind)) throw new Error(`${name} could not be reopened.`)
-    if (kind === 'sql' && multi) {
-      return this.openMultiQuery({
+    this.noteQueryName(name)
+    const colliding = this.findCollidingWelcomeTab(name)
+    const document = kind === 'sql' && multi
+      ? this.openMultiQuery({
         mode: multi.multiMode,
         targets: multi.multiTargets,
         name,
@@ -847,9 +863,16 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
         eol,
         ...provider ? { provider } : {}
       })
+      : this.add(name, text, kind !== 'sql' || provider === 'bigquery' ? '' : 'master', undefined, true, file, kind === 'sql' ? undefined : kind, kind !== 'sql' && text.length > gridLimits.documentBracketChars, eol, { ...provider ? { provider } : {}, ...kind === 'sql' && jobKey ? { jobKey } : {} })
+    if (colliding) {
+      if (!colliding.connectionId && !colliding.targetId) {
+        const entry = this.entries.get(colliding.id)
+        if (entry) this.closeText(colliding.id, entry, false)
+      } else {
+        this.replace(colliding.id, { name: `SQLQuery${++this.queryCounter}.sql` })
+      }
     }
-    const value = kind === 'sql' ? undefined : kind
-    return this.add(name, text, value || provider === 'bigquery' ? '' : 'master', undefined, true, file, value, !!value && text.length > gridLimits.documentBracketChars, eol, { ...provider ? { provider } : {}, ...!value && jobKey ? { jobKey } : {} })
+    return document
   }
   /**
    * Opens a value from the results as a text document: no connection, not dirty, in its language. A long text opens
@@ -870,8 +893,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   reopen(o: RestoredDocument): QueryDocument {
     if (isKeptCustomKind(o.kind)) throw new Error(`${o.name} could not be reopened.`)
     const kind = o.kind === 'sql' ? undefined : o.kind
-    const number = /^SQLQuery(\d+)\.sql$/i.exec(o.baseName ?? o.name)?.[1]
-    if (number && Number(number) < 1_000_000) this.queryCounter = Math.max(this.queryCounter, Number(number))
+    this.noteQueryName(o.baseName ?? o.name)
     if (!kind && o.multiMode) {
       const targets: MultiDocumentTarget[] = (o.multiTargets ?? []).map(target => ({
         ...target.targetId !== undefined ? { targetId: target.targetId, attachWanted: target.attachWanted ?? false } : {},
@@ -1388,8 +1410,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       throw new Error('The approved queries changed before local close. All tabs stayed open.')
     for (const { id } of approved) this.closeText(id, this.entries.get(id)!)
   }
-  private closeText(id: string, entry: DocumentEntry): void {
-    this.keepClosed(id, entry)
+  private closeText(id: string, entry: DocumentEntry, remember = true): void {
+    if (remember) this.keepClosed(id, entry)
     const current = this.getSnapshot(), next = this.closing(id)
     this.unshow(id, current.activeId === id ? next.activeId : undefined)
     entry.fill?.finish()

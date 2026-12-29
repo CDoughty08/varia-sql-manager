@@ -14,8 +14,22 @@ export interface PopoutDocument {
 const ownAttributes: ReadonlySet<string> = new Set(['data-window-focus'])
 const styleSelector = 'style:not([data-monaco-style]), link[rel="stylesheet"]'
 
-/** Maximum wait before revealing a popout if a cloned `<link rel="stylesheet">` never fires `load`/`error`. */
+/** Maximum wait before revealing a popout if a cloned `<link rel="stylesheet">` or the icon font never finishes loading. */
 export const popoutStylesFallbackMs = 150
+const iconFont = '16px codicon'
+const iconFontFamily = 'codicon'
+
+function needsIconFont(doc: Document): boolean {
+  const fonts = doc.fonts
+  if (!fonts || typeof fonts.load !== 'function') return false
+  let found = false
+  for (const face of fonts) {
+    if (face.family.replace(/['"]/g, '') !== iconFontFamily) continue
+    found = true
+    if (face.status === 'loaded') return false
+  }
+  return found
+}
 
 /** Current page zoom factor (e.g. 1.0 at 100%, 1.2 at +1 level). */
 export function pageZoomFactor(): number {
@@ -59,8 +73,21 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
   const pendingLinks = new Set<HTMLLinkElement>()
   let revealTimer: ReturnType<typeof setTimeout> | undefined
   let holdingReveal = false
+  let waitingForFonts = false
   let disposed = false
   const linkListeners = new Map<HTMLLinkElement, () => void>()
+  const applyHoldStyles = () => {
+    // Use opacity: 0 rather than visibility: hidden so controls inside OS dialogs remain focusable on initial mount,
+    // and hide root overflow so the viewport never paints stray browser scrollbars before stylesheets settle.
+    doc.documentElement.style.opacity = '0'
+    doc.documentElement.style.overflow = 'hidden'
+  }
+  const beginHold = () => {
+    if (holdingReveal || disposed || child.closed) return
+    holdingReveal = true
+    applyHoldStyles()
+    revealTimer = setTimeout(reveal, popoutStylesFallbackMs)
+  }
   const reveal = () => {
     holdingReveal = false
     if (revealTimer !== undefined) { clearTimeout(revealTimer); revealTimer = undefined }
@@ -70,7 +97,21 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
     }
     linkListeners.clear()
     pendingLinks.clear()
-    if (!child.closed && doc.documentElement.style.opacity === '0') doc.documentElement.style.opacity = ''
+    if (!child.closed) {
+      if (doc.documentElement.style.opacity === '0') doc.documentElement.style.opacity = ''
+      if (doc.documentElement.style.overflow === 'hidden') doc.documentElement.style.overflow = ''
+    }
+  }
+  const finishStyles = () => {
+    if (disposed || child.closed) { reveal(); return }
+    if (needsIconFont(doc)) {
+      if (waitingForFonts) return
+      waitingForFonts = true
+      beginHold()
+      void doc.fonts.load(iconFont).then(reveal, reveal)
+      return
+    }
+    reveal()
   }
   const onLinkSettled = (link: HTMLLinkElement) => {
     pendingLinks.delete(link)
@@ -80,7 +121,7 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
       link.removeEventListener('error', listener)
       linkListeners.delete(link)
     }
-    if (pendingLinks.size === 0) reveal()
+    if (pendingLinks.size === 0) finishStyles()
   }
   // Sheets in the main document's order; a dev-server sheet replaced by hot reload is replaced here too.
   const syncStyles = (initial = false) => {
@@ -98,8 +139,8 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
       else if (source.tagName === 'LINK' && clone.getAttribute('href') !== source.getAttribute('href')) clone.setAttribute('href', source.getAttribute('href') ?? '')
       return clone
     })
-    // Hold paint until cloned external `<link rel="stylesheet">` tags finish loading (bounded by popoutStylesFallbackMs)
-    // so popouts and OS dialogs never flash unstyled HTML on open.
+    // Hold paint until cloned external `<link rel="stylesheet">` tags and the icon font finish loading (bounded by
+    // popoutStylesFallbackMs) so popouts and OS dialogs never flash blank frames, stray scrollbars, or missing icons.
     if (initial && addedLinks.length > 0) {
       for (const link of addedLinks) {
         const listener = () => onLinkSettled(link)
@@ -113,15 +154,14 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
     // (its title changes with the active query) that leave the sheets as they were.
     const placed = [...head.children].filter(element => wanted.includes(element))
     if (placed.length !== wanted.length || placed.some((element, index) => element !== wanted[index])) for (const clone of wanted) head.append(clone)
-    if (initial && pendingLinks.size > 0) {
-      for (const link of [...pendingLinks]) {
-        if (link.sheet) onLinkSettled(link)
-      }
-      if (pendingLinks.size > 0 && !disposed) {
-        holdingReveal = true
-        // Use opacity: 0 rather than visibility: hidden so controls inside OS dialogs remain focusable on initial mount.
-        doc.documentElement.style.opacity = '0'
-        revealTimer = setTimeout(reveal, popoutStylesFallbackMs)
+    if (initial) {
+      if (pendingLinks.size > 0) {
+        for (const link of [...pendingLinks]) {
+          if (link.sheet) onLinkSettled(link)
+        }
+        if (pendingLinks.size > 0 && !disposed) beginHold()
+      } else if (needsIconFont(doc) && !disposed) {
+        finishStyles()
       }
     }
   }
@@ -129,7 +169,7 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
     const from = main.documentElement, to = doc.documentElement
     for (const attribute of [...to.attributes]) if (!ownAttributes.has(attribute.name) && !from.hasAttribute(attribute.name)) to.removeAttribute(attribute.name)
     for (const attribute of [...from.attributes]) if (!ownAttributes.has(attribute.name) && to.getAttribute(attribute.name) !== attribute.value) to.setAttribute(attribute.name, attribute.value)
-    if (holdingReveal && !disposed) to.style.opacity = '0'
+    if (holdingReveal && !disposed) applyHoldStyles()
   }
   syncRoot()
   syncStyles(true)

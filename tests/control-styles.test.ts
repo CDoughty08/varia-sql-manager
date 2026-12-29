@@ -154,6 +154,9 @@ describe('shared control styles', () => {
     for (const title of ['.pane-title', '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child']) expect([value(title, 'overflow'), value(title, 'text-overflow')], title).toEqual(['hidden', 'ellipsis'])
     // A flex item keeps its text's width unless told otherwise.
     expect([value('.pane-title', 'min-width'), value('.ssis-props-header-lines', 'min-width'), value('.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child', 'min-width')]).toEqual(['0', '0', '0'])
+    // When a popout tab or dock panel tab already names the panel, hide the redundant header title (UI-325).
+    expect(value(':is(.popout-window, .dv-groupview[data-pane-tabbed]) .pane-header > .pane-title', 'visibility')).toBe('hidden')
+    expect(value(':is(.popout-window, .dv-groupview[data-pane-tabbed]) .ssis-props-header-lines > .pane-title', 'display')).toBe('none')
   })
 
   it('gives the buttons of a squeezed Solution Explorer a row of their own, so its search box keeps room for text', () => {
