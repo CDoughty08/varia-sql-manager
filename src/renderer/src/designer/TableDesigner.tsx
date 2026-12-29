@@ -2,7 +2,8 @@ import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent, type 
 import { columnPropertySpecs, designerCommandEntries, designerStrings, designerToolbar, tablePropertySpecs, type DesignerCommandId } from '../../../shared/designer/catalog.ts'
 import { keptDesignerText } from '../../../shared/designer/kept.ts'
 import { identityAllowed, parseTypeText } from '../../../shared/designer/type-text.ts'
-import { emptyConnections, emptyDocuments, KeptRebindPopoverContent, liveRebindCandidates } from '../agent/DocumentState'
+import { emptyConnections, emptyDocuments, KeptRebindPopoverContent } from '../agent/DocumentState'
+import { keptCandidates, noCandidates } from '../agent/kept-documents'
 import { useCommandsEnabled, useKeybindingLabel } from '../core/useCommand'
 import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
@@ -69,7 +70,7 @@ function StateChip({ label, icon, detail, restored }: {
   const list = useServiceSnapshot(workbench?.connections ?? emptyConnections)
   useServiceSnapshot(workbench?.documents ?? emptyDocuments)
   const live = restored ? restored.isLive() : false
-  const candidates = restored && !live ? liveRebindCandidates(workbench, list, restored.server, restored.documentId) : []
+  const { connections: candidates } = restored && !live ? keptCandidates(workbench, list, restored.server, restored.documentId) : noCandidates
   const attachText = (count: number) => keptDesignerText.restoredAttach(restored?.server ?? '', count)
   const triggerTitle = restored ? (live ? keptDesignerText.notReread : candidates.length > 0 ? attachText(candidates.length) : detail) : detail
   return <StateChipPopover open={open} onOpenChange={setOpen} tone="info" placement="below" align="end" triggerClassName="table-designer-chip" triggerTitle={triggerTitle} popoverAriaLabel={label}

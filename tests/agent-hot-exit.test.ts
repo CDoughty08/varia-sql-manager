@@ -7,7 +7,7 @@ import { scheduleFieldsOf, type AgentScheduleRecord, type AgentSchedulesModel } 
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import { defaultSchedule } from '../src/shared/agent/schedule'
 import { decodeKeptState, encodeKeptState, keptAgentLimits, keptAgentText, keptJson, rebaseKeptDraft, sameShape } from '../src/shared/agent/kept'
-import type { ConnectionAuthentication } from '../src/shared/connection-targets'
+import { connectionTargetOptions, type ConnectionAuthentication } from '../src/shared/connection-targets'
 import type { RestoredSession } from '../src/shared/contracts'
 import { sessionWriteSchema } from '../src/main/session-store'
 import { recoveryWriteSchema } from '../src/main/recovery-store'
@@ -1073,5 +1073,35 @@ describe('crash recovery when the server was added since the last clean quit (UI
     expect(f.schedules.live(doc.id)).toBe(false)
     expect(f.schedules.get(doc.id)?.restored).toBe(true)
     expect(f.documents.get(doc.id)?.targetId).toBe(oldTargetId)
+  })
+
+  it('connectSavedProfile connects a server removed from Object Explorer under its own target, so the queries on it come back', async () => {
+    const targetId = uuid(181), options = { ...connectionOptions, username: undefined, authentication: 'windows' as const }
+    const connectFolder = async (principal: boolean) => {
+      const f = bench()
+      const { username: _username, ...clean } = connectionTargetOptions(options)
+      f.connectionTargets.add({
+        id: targetId, options: clean as typeof clean & { username?: string }, details: { autoReconnect: 'inherit' }, inExplorer: false, resumeWanted: false,
+        ...principal ? { expectedPrincipal: { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'sid:01' } } : {}
+      })
+      const query = f.documents.create('q.sql', 'SELECT 1', 'master').id
+      f.documents.update(query, { targetId, attachWanted: true })
+      const connect = vi.fn(async (_options: unknown, request?: { targetId?: string }) => ({
+        ok: true as const,
+        value: { ...connectionInfo(uuid(182), 1), server: options.server, database: options.database, login: 'reader', targetId: request?.targetId, authentication: { principal: { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'sid:01' } } }
+      }))
+      const outcome = await connectSavedProfile({
+        api: { connect: connect as never, acceptConnectionRequest: vi.fn(async () => ({ ok: true as const, value: { accepted: true, retained: true } })) as never, cancelConnectionRequests: vi.fn() as never },
+        connections: f.connections, targets: f.targets, backend: f.backend, documents: f.documents
+      }, { kind: 'sql', hasSavedPassword: false, profile: { id: uuid(183), options: clean, favorite: false, registered: false, saved: true, autoReconnect: 'inherit' } })
+      expect(outcome).toEqual({ ok: true, connectionId: uuid(182) })
+      return { sent: connect.mock.calls[0]?.[1]?.targetId, query: f.documents.get(query) }
+    }
+    // With its account known, and also when it is not: only a draft on it would then attach to an account nobody verified.
+    for (const principal of [true, false]) {
+      const { sent, query } = await connectFolder(principal)
+      expect(sent).toBe(targetId)
+      expect(query).toMatchObject({ targetId, connectionId: uuid(182) })
+    }
   })
 })

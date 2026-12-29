@@ -1,7 +1,8 @@
 import type { VariaApi } from '../../../shared/contracts'
 import type { BigQueryConnectionProfile } from '../../../shared/bigquery-connections'
 import type { ConnectionProfile } from '../../../shared/connections'
-import { bigQueryTargetOptions, connectionTargetOptions } from '../../../shared/connection-targets'
+import { bigQueryTargetOptions, connectionTargetOptions, type ConnectionTarget } from '../../../shared/connection-targets'
+import { isKeptCustomKind } from '../../../shared/files/session'
 import { liveGeneration, type BackendStateService } from './backend'
 import { detailsOf, type ConnectionService } from './connections'
 import { acceptConnectionReceipt } from './connection-receipts'
@@ -48,14 +49,12 @@ export async function connectSavedProfile(
   if (matching.some(target => target.lifecycle.state === 'connecting' || target.lifecycle.state === 'disconnecting')) {
     return { ok: false, error: 'This connection is already changing.', cancelled: true }
   }
-  // Never hijack a hidden (!inExplorer) SQL target (such as a crash-recovered or removed-from-Explorer target) or an
-  // uncredentialed principal-pinned Explorer target when using a saved password: a fresh target prevents silent rebind
-  // without a verified principal, avoids failing completeConnect on credential mismatch, avoids leaking a ghost Explorer
-  // node on failure, and lets attachTarget auto-rebind verified kept documents and prune the old hidden target.
-  const prior = matching.find(target =>
-    ['disconnected', 'lost'].includes(target.lifecycle.state)
-    && !(entry.kind === 'sql' && (!target.inExplorer || (target.expectedPrincipal && !target.credential && entry.hasSavedPassword)))
-  )
+  // A server out of Object Explorer is connected again under its own target, which the queries on it follow, except when a
+  // draft on it would then attach to an account nobody verified, or main would refuse the saved password for its account.
+  const unusable = (target: ConnectionTarget) => entry.kind === 'sql' && !target.inExplorer && (target.expectedPrincipal
+    ? !target.credential && entry.hasSavedPassword
+    : documents.getSnapshot().documents.some(document => document.targetId === target.id && isKeptCustomKind(document.kind)))
+  const prior = matching.find(target => ['disconnected', 'lost'].includes(target.lifecycle.state) && !unusable(target))
   const foreground = pauseStartup ? startupReconnect?.beginManual?.() : undefined
   if (prior) startupReconnect?.cancel?.(prior.id)
   const details = detailsOf(options, entry.profile.autoReconnect ?? 'inherit'), requestId = crypto.randomUUID()

@@ -18,7 +18,7 @@ export interface AuthoritativeRecoveryTarget {
 /**
  * Enforces main's trust boundary on `RecoveryWrite.target`:
  * - A BigQuery pin refuses any SQL Server target metadata.
- * - An authoritative SQL Server pin (or main-owned taken recovery target) supplies `options` and `expectedPrincipal`,
+ * - What main itself knows of the target (ConnectionAuthenticationGuard.evidence) supplies `options` and `expectedPrincipal`,
  *   preserving only non-secret `details` and `profileId` from the renderer.
  * - When main holds no authoritative record for `targetId`, strips untrusted renderer-supplied `expectedPrincipal` so a
  *   compromised renderer cannot forge verified account evidence on disk.

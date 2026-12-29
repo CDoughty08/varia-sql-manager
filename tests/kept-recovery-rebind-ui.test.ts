@@ -9,6 +9,8 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { WorkbenchEvent } from '../src/renderer/src/core/types'
 import { scheduleFieldsOf, type AgentScheduleRecord, type AgentSchedulesModel } from '../src/shared/actions/agent-schedule'
 import type { ActionDescribeResult } from '../src/shared/actions/schema'
+import { keptCandidates, keptConnectionLabels } from '../src/renderer/src/agent/kept-documents'
+import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { encodeKeptState } from '../src/shared/agent/kept'
 import { defaultSchedule } from '../src/shared/agent/schedule'
 import { encodeKeptDesignerState, keptDesignerText } from '../src/shared/designer/kept'
@@ -304,5 +306,75 @@ describe('Kept document chip popover rebind & connect actions (UI-013)', () => {
     await act(async () => { designChip.click() })
     await act(async () => { schedChip.click() })
     expect([...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].map(button => button.textContent?.trim())).toEqual(['Reconnect…'])
+  })
+
+  /** Schedules kept on a server called Prod, with its chip's popover open. */
+  async function openProdChip(f: ReturnType<typeof workbenchFixture>, registered?: string) {
+    const s = scheduleRecord(1, 'Nightly')
+    const state = encodeKeptState({
+      version: 1, kind: 'agentSchedules', target: { kind: 'agent' }, server: 'Prod',
+      model: schedulesModel([s]) as unknown as Record<string, unknown>,
+      draft: { 1: { base: s, fields: { ...scheduleFieldsOf(s), name: 'Nightly mine' }, jobs: [] } },
+      extra: { view: 'all', filter: '' }
+    })!
+    const doc = f.documents.reopenKept('agentSchedules', { name: 'Schedules - Prod', state, targetId: uuid(61) })
+    if (registered) f.connectionTargets.add({
+      id: uuid(61), options: { server: registered, database: 'master', authentication: 'sql', username: 'sa', trustServerCertificate: true, encrypt: 'mandatory' },
+      details: { displayName: 'Prod', autoReconnect: 'inherit' }, inExplorer: false, resumeWanted: false
+    })
+    const { host, render } = mount(f, createElement(SchedulesDocument, { documentId: doc.id }))
+    await render()
+    await act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent?.includes('Kept from last session'))!.click() })
+    return document.body.querySelector('[role="dialog"]')!
+  }
+  const buttonsOf = (popover: Element) => [...popover.querySelectorAll<HTMLButtonElement>('button')].map(button => button.textContent?.trim())
+
+  it('never offers a connection to another server that only has the same name', async () => {
+    const f = workbenchFixture()
+    cleanups.push(() => f.dispose())
+    f.api.push(readyBackend())
+    connectSql(f, uuid(62), uuid(63), 'server-b', 'sa', 'Prod')
+    const popover = await openProdChip(f, 'server-a')
+    expect(buttonsOf(popover)).toEqual(['Connect'])
+    expect(popover.textContent).not.toContain('server-b')
+  })
+
+  it('says that only the name matches for a copy without its server, and leaves several to the user', async () => {
+    const f = workbenchFixture()
+    cleanups.push(() => f.dispose())
+    f.api.push(readyBackend())
+    connectSql(f, uuid(62), uuid(63), 'server-b', 'sa', 'Prod')
+    const popover = await openProdChip(f)
+    expect(popover.textContent).toContain('A connection called Prod is open: check that it is the same server')
+    expect(popover.textContent).toContain('Prod (server-b) — sa')
+    expect(buttonsOf(popover)).toEqual(['Use this connection', 'Connect'])
+
+    await act(async () => { connectSql(f, uuid(64), uuid(65), 'server-a', 'sa', 'Prod') })
+    const select = popover.querySelector<HTMLSelectElement>('select')!, use = () => [...popover.querySelectorAll('button')].find(button => button.textContent === 'Use this connection')!
+    expect(select.value).toBe('')
+    expect(use().disabled).toBe(true)
+    await act(async () => { select.value = uuid(65); select.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(use().disabled).toBe(false)
+    expect(use().title).toBe('Attach to Prod (server-a) — sa')
+  })
+
+  it('never takes the name of another connection for a table design\'s server', async () => {
+    const f = workbenchFixture()
+    cleanups.push(() => f.dispose())
+    f.api.push(readyBackend())
+    const state = encodeKeptDesignerState({
+      version: 1, kind: 'tableDesigner', server: 'server-a', database: 'AppData', schema: 'dbo', name: 'Orders', nameChosen: true,
+      rows: [{ name: 'Id', typeText: 'int', allowNulls: false }], primaryKey: [0]
+    })!
+    const doc = f.documents.reopenKept('tableDesigner', { name: 'Orders', state, targetId: uuid(61) })
+    connectSql(f, uuid(62), uuid(63), 'server-b', 'sa', 'server-a')
+    expect(keptCandidates(f as unknown as Workbench, f.connections.getSnapshot(), 'server-a', doc.id)).toEqual({ connections: [], known: true })
+  })
+
+  it('tells connections with one label apart', () => {
+    const live = (options: Partial<typeof connectionOptions>, login = 'sa') => ({ ...connectionInfo(uuid(70), 1), server: 'server-a', database: options.database ?? 'master', displayName: undefined, login, options: { ...connectionOptions, encrypt: 'mandatory', trustServerCertificate: true, ...options } }) as unknown as LiveConnection
+    expect(keptConnectionLabels([live({}), live({ trustServerCertificate: false }), live({}, 'reader')])).toEqual(['server-a — sa, trusts the server certificate', 'server-a — sa, checks the server certificate', 'server-a — reader'])
+    expect(keptConnectionLabels([live({}), live({ database: 'AppData', encrypt: 'strict' })])).toEqual(['server-a — sa, database master, encryption Mandatory', 'server-a — sa, database AppData, encryption Strict'])
+    expect(keptConnectionLabels([live({}), live({})])).toEqual(['server-a — sa (1)', 'server-a — sa (2)'])
   })
 })

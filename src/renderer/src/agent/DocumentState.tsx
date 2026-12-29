@@ -1,6 +1,5 @@
 import { useCallback, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { keptAgentText } from '../../../shared/agent/kept'
-import { isSqlServerTarget } from '../../../shared/connection-targets'
 import type { IconId } from '../../../shared/icons'
 import type { CommandArgs, ExternalStore } from '../core/types'
 import { useCommandEnabled } from '../core/useCommand'
@@ -10,31 +9,12 @@ import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import type { LiveConnection } from '../services/connections'
 import type { DocumentSnapshot } from '../services/documents'
-import { keptConnectionLabel, matchingServerConnections } from './kept-documents'
+import { keptCandidates, keptConnectionLabels, noCandidates } from './kept-documents'
 
 const noConnections: readonly LiveConnection[] = Object.freeze([])
 export const emptyConnections: ExternalStore<readonly LiveConnection[]> = { getSnapshot: () => noConnections, subscribe: () => () => {} }
 const noDocuments: DocumentSnapshot = Object.freeze({ documents: Object.freeze([]), activeId: '', busy: false })
 export const emptyDocuments: ExternalStore<DocumentSnapshot> = { getSnapshot: () => noDocuments, subscribe: () => () => {} }
-
-/** Live SQL Server connections on `server` (or the tab's registered target server / displayName) that own a durable target. */
-export function liveRebindCandidates(
-  workbench: {
-    readonly targets?: { targetForConnection(id: string): string | undefined }
-    readonly documents?: { get(id: string): { readonly targetId?: string } | undefined }
-    readonly connectionTargets?: { get(id: string): { readonly options: Parameters<typeof isSqlServerTarget>[0]['options'] } | undefined }
-  } | null | undefined,
-  connections: readonly LiveConnection[],
-  server: string,
-  documentId?: string
-): LiveConnection[] {
-  const targets = workbench?.targets
-  if (!targets) return []
-  const targetId = documentId ? workbench.documents?.get(documentId)?.targetId : undefined
-  const registered = targetId ? workbench.connectionTargets?.get(targetId) : undefined
-  const registeredServer = registered && isSqlServerTarget(registered) ? registered.options.server : undefined
-  return matchingServerConnections(connections, server, registeredServer).filter(connection => !!targets.targetForConnection(connection.id))
-}
 
 /** Context a restored Agent document gives `DocumentState` so the chip's popover can attach to a live connection or open Connect. */
 export interface KeptDocumentTarget {
@@ -89,7 +69,8 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
 
 /**
  * Shared popover body for disconnected restored Agent documents and Table Designer drafts: offers `Use this connection`
- * when one or more live SQL Server connections match the server name (with a picker when multiple match, showing logins),
+ * when live SQL Server connections are open to its server (with a picker for several, showing logins), or, where a copy holds only a
+ * name, to one called the same, which the text then says and the picker leaves for the user to choose,
  * and beside it the way to the server the document was on: `Reconnect…` while that is still in Object Explorer, else `Connect`,
  * with that server filled in. Never rebinds silently by server name alone.
  */
@@ -108,7 +89,7 @@ export function KeptRebindPopoverContent({
   readonly isLive: () => boolean
   readonly disconnectedText: string
   readonly connectedText: string
-  readonly attachText: (count: number) => string
+  readonly attachText: (count: number, known: boolean) => string
   readonly dismiss: () => void
   readonly warningIcon?: boolean
 }) {
@@ -117,28 +98,30 @@ export function KeptRebindPopoverContent({
   useServiceSnapshot(workbench?.documents ?? emptyDocuments)
   const selectId = useId()
   const live = isLive()
-  const candidates = !live ? liveRebindCandidates(workbench, connections, server, documentId) : []
+  const { connections: candidates, known } = live ? noCandidates : keptCandidates(workbench, connections, server, documentId)
+  const labels = keptConnectionLabels(candidates)
   const [chosenId, setChosenId] = useState('')
   const targetId = workbench?.documents?.get(documentId)?.targetId
   const remembered = targetId ? connections.find(connection => connection.targetId === targetId && connection.inExplorer !== false) : undefined
-  const selectedConnection = candidates.find(item => item.id === chosenId) ?? candidates[0]
-  const summary = live ? connectedText : candidates.length > 0 ? attachText(candidates.length) : disconnectedText
+  const selectedConnection = candidates.find(item => item.id === chosenId) ?? (known || candidates.length === 1 ? candidates[0] : undefined)
+  const summary = live ? connectedText : candidates.length > 0 ? attachText(candidates.length, known) : disconnectedText
   return <>
     {warningIcon
       ? <div className="agent-suspend-pop-head"><Icon name="warning" className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{summary}</p></div>
       : <p className="table-designer-chip-detail">{summary}</p>}
-    {!live && candidates.length === 1 && <p className="kept-connection-identity">{keptConnectionLabel(candidates[0])}</p>}
+    {!live && candidates.length === 1 && <p className="kept-connection-identity">{labels[0]}</p>}
     {!live && candidates.length > 1 && <label className="fleet-config-row kept-connection-picker" htmlFor={selectId}>
       <span>Connection</span>
       <select id={selectId} aria-label="Connection" value={selectedConnection?.id ?? ''} onChange={event => setChosenId(event.target.value)}>
-        {candidates.map(connection => <option key={connection.id} value={connection.id}>{keptConnectionLabel(connection)}</option>)}
+        {!selectedConnection && <option value="" disabled>Choose a connection</option>}
+        {candidates.map((connection, index) => <option key={connection.id} value={connection.id}>{labels[index]}</option>)}
       </select>
     </label>}
     {!live && (workbench?.targets || workbench?.events) && <div className="agent-suspend-pop-actions">
-      {selectedConnection && workbench?.targets && <button type="button" className="primary" title={`Attach to ${keptConnectionLabel(selectedConnection)}`}
-        onClick={() => { dismiss(); workbench.targets.rebindKeptDocument(documentId, selectedConnection.id) }}>Use this connection</button>}
-      {remembered ? <ReconnectKept connectionId={remembered.id} server={server} primary={!selectedConnection} dismiss={dismiss} />
-        : workbench?.events && <button type="button" className={selectedConnection ? undefined : 'primary'}
+      {candidates.length > 0 && workbench?.targets && <button type="button" className="primary" disabled={!selectedConnection} title={selectedConnection && `Attach to ${labels[candidates.indexOf(selectedConnection)]}`}
+        onClick={() => { if (!selectedConnection) return; dismiss(); workbench.targets.rebindKeptDocument(documentId, selectedConnection.id) }}>Use this connection</button>}
+      {remembered ? <ReconnectKept connectionId={remembered.id} server={server} primary={!candidates.length} dismiss={dismiss} />
+        : workbench?.events && <button type="button" className={candidates.length ? undefined : 'primary'}
         onClick={() => { dismiss(); workbench.events.emit({ type: 'kept.connectRequested', tabId: documentId, server }) }}>Connect</button>}
     </div>}
   </>
@@ -193,11 +176,11 @@ function KeptChip({ target }: { readonly target: KeptDocumentTarget }) {
   const connections = useServiceSnapshot(workbench?.connections ?? emptyConnections)
   useServiceSnapshot(workbench?.documents ?? emptyDocuments)
   const live = target.isLive()
-  const candidates = !live ? liveRebindCandidates(workbench, connections, target.server, target.documentId) : []
+  const { connections: candidates, known } = live ? noCandidates : keptCandidates(workbench, connections, target.server, target.documentId)
   const disconnectedText = keptAgentText.restored(target.noun, target.server)
   const connectedText = keptAgentText.notReread(target.noun)
-  const attachText = (count: number) => keptAgentText.restoredAttach(target.noun, target.server, count)
-  const triggerTitle = live ? connectedText : candidates.length > 0 ? attachText(candidates.length) : disconnectedText
+  const attachText = (count: number, sure: boolean) => sure ? keptAgentText.restoredAttach(target.noun, target.server, count) : keptAgentText.restoredNamed(target.noun, target.server, count)
+  const triggerTitle = live ? connectedText : candidates.length > 0 ? attachText(candidates.length, known) : disconnectedText
   return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={triggerTitle}
     popoverAriaLabel={keptChip.about} autoFocusOnKeyboard onFocusLost={() => workbench?.documents.focusAfterRead(target.documentId)}
     triggerContent={<><Icon name="warning" /><span>{keptChip.label}</span></>}>

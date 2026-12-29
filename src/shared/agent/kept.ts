@@ -134,6 +134,10 @@ export const keptAgentText = {
   restoredAttach: (noun: string, server: string, count: number) => count === 1
     ? `Your unsaved changes were kept from the last session. ${server} is connected, but its login or settings were not matched automatically. Use this connection to read the ${noun} again and save them, or connect another account.`
     : `Your unsaved changes were kept from the last session. Choose a live connection to ${server} to read the ${noun} again and save them, or connect another account.`,
+  /** A copy that holds only what the server was called, which may be the name its connection was given. */
+  restoredNamed: (noun: string, server: string, count: number) => count === 1
+    ? `Your unsaved changes were kept from the last session, without the address of their server. A connection called ${server} is open: check that it is the same server, then use it to read the ${noun} again and save them, or connect to another.`
+    : `Your unsaved changes were kept from the last session, without the address of their server. Several connections called ${server} are open: choose the one to the same server to read the ${noun} again and save them, or connect to another.`,
   reread: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now.`,
   conflicts: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now. ${noun.endsWith('s') ? 'They were' : 'It was'} also changed on the server since, and where you both changed a value yours is kept: check it before saving.`,
   jobChanged: 'Your unsaved changes were kept from the last session, and the job was changed on the server since. Compare them, then reload keeping your changes or discard them.',

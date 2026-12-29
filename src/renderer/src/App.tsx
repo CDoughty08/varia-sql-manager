@@ -53,11 +53,11 @@ import { useCommandEnabled } from './core/useCommand'
 import EditorArea from './editor-groups/EditorArea'
 import DockWorkspace, { type WorkspaceHandle } from './DockWorkspace'
 import ConnectDialog from './ConnectDialog'
-import { busyRequestNotice, nextConnectReconnecting, planConnectFollowUp, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
+import { busyRequestNotice, keptServerNamed, nextConnectReconnecting, planKeptConnect, planConnectFollowUp, planConnectRequest, type ConnectIncomingRequest, type ConnectRequestTrigger } from './connect-form'
 import ConnectionDetailsDialog from './ConnectionDetailsDialog'
 import DisconnectDialog from './disconnect/DisconnectDialog'
 import { QueryRunReview } from './editor/QueryRunReview'
-import { detailsOf, optionsWith, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
+import { detailsOf, type ConnectionAttempt, type TargetConnectionInfo } from './services/connections'
 import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation, pendingQueryCallbacks, withChangedDetails, yieldReviewToClose, type OpenedConnection } from './services/connection-opening'
 import { acceptInteractiveConnection, interactiveConnectChangedMessage } from './services/connection-receipts'
 import type { ReconnectFailure } from './services/startup-reconnect'
@@ -618,25 +618,13 @@ export default function App() {
       }
       if (event.type === 'activity.connectRequested') triggerConnect({ kind: 'monitor', engine: 'sqlserver' })
       if (event.type === 'kept.connectRequested') {
-        const tab = documents.get(event.tabId)
-        const rawTarget = tab?.targetId ? workbench.connectionTargets.get(tab.targetId) : undefined
-        const target = rawTarget && isSqlServerTarget(rawTarget) ? rawTarget : undefined
-        const remembered = target ? workbench.connections.getSnapshot().find(item => item.targetId === target.id) : undefined
-        const pinTarget = !!target && target.inExplorer
-        const fallbackServer = event.server.trim()
-        triggerConnect({
-          kind: 'reconnect',
-          engine: 'sqlserver',
-          keepFocus: true,
-          stayInDocument: true,
-          ...(target ? {
-            ...(pinTarget ? { reconnecting: remembered?.id ?? target.id, targetId: target.id } : {}),
-            options: remembered?.options ?? optionsWith(target.options, target.details),
-            autoReconnect: target.details.autoReconnect
-          } : fallbackServer ? {
-            options: { ...connectionDefaults(workbench.platform), server: fallbackServer }
-          } : {})
-        })
+        const tab = documents.get(event.tabId), target = tab?.targetId ? workbench.connectionTargets.get(tab.targetId) : undefined
+        const blank = connectionDefaults(workbench.platform)
+        if (target && isSqlServerTarget(target)) triggerConnect(planKeptConnect({ target, remembered: workbench.connections.getSnapshot().find(item => item.targetId === target.id), blank }))
+        // A table design holds the server itself; an Agent document's copy may hold only the name its connection was given.
+        else if (tab?.kind === 'tableDesigner') triggerConnect(planKeptConnect({ server: event.server, blank }))
+        else void window.varia.loadConnectionLibrary().catch(() => undefined).then(loaded =>
+          triggerConnect(planKeptConnect({ server: loaded?.ok ? keptServerNamed(event.server, loaded.value.library.profiles) : undefined, blank })))
       }
       if (event.type === 'ssis.openInSqlWorkbench') {
         const { plan } = event

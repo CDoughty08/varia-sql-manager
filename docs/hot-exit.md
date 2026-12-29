@@ -74,8 +74,8 @@ query, following the setting and the pinned shelf as a query does; a clean one i
   password typed is not kept, so the close asks about it as before (AutoRecover keeps
   only its last copy from before the password was typed).
 - **Reopening.** The tab reopens with its changes and its unsaved mark, disconnected, with a **Kept from last session** chip in its header whose
-  popover says that its server must connect and offers **Reconnect…**, or **Connect** with the server filled in when Object Explorer does not have it. When that target connects (at start, by Connect, or by reconnecting), the document reads
-  the object again and puts the changes on top, saying so. If the server is connected under a different login or connection settings, or the kept target was not matched automatically, the document never rebinds silently; instead, the chip's popover lists the live connection(s) for that server with their logins and offers **Use this connection** to attach explicitly (alongside **Reconnect…** or **Connect**). Where the object was also changed on the server, the
+  popover says that its server must connect and offers **Reconnect…**, or **Connect** when Object Explorer does not have it, with the server filled in. (A copy of an older version may hold only the name the connection was given; the server is then filled in if one saved connection has that name.) When that target connects (at start, by Connect, or by reconnecting), the document reads
+  the object again and puts the changes on top, saying so. A connection to that server with another login or other connection settings is never taken by itself: the chip's popover lists the open connections to the server with their logins (and what else tells them apart) and offers **Use this connection**, beside **Reconnect…** or **Connect**. For an older copy that holds only a name, it lists the connections called that and asks to check the server. Where the object was also changed on the server, the
   document's own values win and the notice asks to check them before saving; a job changed since opens the job document's
   field-by-field comparison, with Reload and keep my changes.
   If that read fails, a notification says why, the chip stays, and the changes stay on last session's read: a proxy's, credential's, alert's or operator's Save waits
@@ -84,7 +84,7 @@ query, following the setting and the pinned shelf as a query does; a clean one i
   source, Compare with source) is not kept. A Create several jobs table is not kept, so closing it asks; a row's full
   editor is clean while its row takes its edits, and comes back as a New Job only once it is a copy of its own.
 - **AutoRecover** keeps the same state for an unsaved Agent document at its interval (once per change), with its target
-  and non-secret target registration metadata (server, authentication, TLS settings, and verified account — never passwords or tokens; a document with no saved connection target is not copied), so Recover reopens and re-attaches it when the same server and account connect even if that server was added since the last clean quit. A kept state that cannot be read (a different shape, a damaged file) reopens
+  and non-secret target registration metadata (server, authentication, TLS settings, and verified account — never passwords or tokens; a document with no saved connection target is not copied), so Recover reopens it and it attaches when the same server connects with the same account and settings, also after another restart, even if that server was added since the last clean quit. A kept state that cannot be read (a different shape, a damaged file) reopens
   nothing for that document and names it.
 
 ## Table Designer drafts
@@ -193,6 +193,6 @@ close flow, restore, remembered database), `tests/close-intent.test.ts` (which s
 `tests/recovery-service.test.ts` (`file.autoRecoverNow`), `tests/agent-hot-exit.test.ts` (Agent documents: records,
 reopening, the reread and its conflicts, the gate, secrets never kept, AutoRecover), `tests/table-designer-service.test.ts`
 (Table Designer drafts: hot exit, AutoRecover, reconnect metadata refresh, corrupt-state handling), `scripts/agent-hot-exit-smoke.mjs` (a
-job with an unsaved edit kept by a quit, reopened and read again), and `scripts/hot-exit-smoke.mjs` (rename three ways, quit,
+job with an unsaved edit kept by a quit, reopened and read again, and one recovered after a crash), and `scripts/hot-exit-smoke.mjs` (rename three ways, quit,
 relaunch, crashes during and after a restore, a Windows session end). Other smoke suites run with `VARIA_TEST_HOT_EXIT=0`
 (the fixture's default) so their save prompts stay.

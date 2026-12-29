@@ -88,7 +88,7 @@ import { connectionKey } from '../shared/connections'
 import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionWriteSchema, type SessionInput, type SessionRecord, type SessionRecordDocument } from './session-store'
 import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSession, type RestoredSsisDocument, type RestoredSsisWorkspace, type SessionWrite } from '../shared/files/session'
 import { remapEditorGroups, type EditorGroupsLayout } from '../shared/editor-groups'
-import { lossDetails, type RecoveryTarget } from '../shared/files/recovery'
+import { lossDetails } from '../shared/files/recovery'
 import { commandTitle } from '../shared/settings/catalog'
 import { SettingsConflictError } from '../shared/settings/schema'
 import { anyPopoutWindowName, dialogWindowKind, dialogWindowName, editorPopoutWindowName } from '../shared/popouts'
@@ -202,9 +202,6 @@ let rendererGeneration = 0
 let pageGeneration = 0
 // The outgoing page's file registrations until `did-navigate` commits its replacement (resetRendererState replaces `files` earlier).
 let pageFiles = files
-// Non-secret SQL Server targets main handed to each page generation via `varia:recovery-take`, so later AutoRecover
-// rewrites before reconnect preserve main-owned target metadata without trusting renderer-forged principals.
-const takenRecoveryTargets = new Map<number, Map<string, RecoveryTarget>>()
 // Restart SQL Backend while one is pending (a double-click on the banner's Restart) shares it.
 let restarting: Promise<boolean> | undefined
 // The answer to "Workbench not responding", while it waits or shows; repeated closes share it.
@@ -551,7 +548,6 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   reloadApproved = false
   reloadRefresh = 'waiting'
   rendererGeneration++
-  for (const gen of takenRecoveryTargets.keys()) if (gen !== pageGeneration && gen !== rendererGeneration) takenRecoveryTargets.delete(gen)
   const checkpoint = sessionCheckpoint
   sessionCheckpoint = replacePage && checkpoint && (
     checkpoint.kind === 'disk'
@@ -1107,7 +1103,6 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
     if (details.isMainFrame && !details.isSameDocument && rendererLoaded && details.url === contents.getURL()) resetRendererState({ replacePage: true })
   })
   contents.on('did-navigate', () => { pageGeneration = rendererGeneration; pageFiles = files })
-  contents.on('did-navigate', () => { for (const generation of takenRecoveryTargets.keys()) if (generation !== pageGeneration) takenRecoveryTargets.delete(generation) })
   // The renderer blocks unload only while queries are unsaved or servers are connected. This reload waits; the prompt
   // takes its turn after any open dialog, and Reload starts it again, allowed this time.
   contents.on('will-prevent-unload', event => {
@@ -2433,10 +2428,7 @@ app.whenReady().then(async () => {
   // off (settings that cannot be read leave it on, as Options shows), or once the window is closing or replaced.
   handle('varia:recovery-write', async value => {
     const parsed = recoveryWriteSchema.parse(value)
-    const authoritative = parsed.targetId && isKeptCustomKind(parsed.kind)
-      ? connectionAuthentication.resolve(parsed.targetId) ?? takenRecoveryTargets.get(pageGeneration)?.get(parsed.targetId)
-      : undefined
-    const request = sanitizeRecoveryWriteTarget(parsed, authoritative)
+    const request = sanitizeRecoveryWriteTarget(parsed, parsed.targetId ? connectionAuthentication.evidence(parsed.targetId) : undefined)
     await writePageRecovery(recovery, request, {
       pageGeneration: () => pageGeneration,
       pageFiles: () => pageFiles,
@@ -2448,11 +2440,7 @@ app.whenReady().then(async () => {
   handle('varia:recovery-list', () => recovery.list(pageGeneration))
   handle('varia:recovery-take', async (value): Promise<RecoveredDocument> => {
     const generation = pageGeneration, record = await recovery.take(recoveryTakeSchema.parse(value).id, generation)
-    if (record.targetId && record.target && isKeptCustomKind(record.kind) && generation === rendererGeneration && generation === pageGeneration) {
-      let byTarget = takenRecoveryTargets.get(generation)
-      if (!byTarget) { byTarget = new Map(); takenRecoveryTargets.set(generation, byTarget) }
-      byTarget.set(record.targetId, record.target)
-    }
+    if (record.targetId && record.target && isKeptCustomKind(record.kind) && generation === rendererGeneration && generation === pageGeneration) connectionAuthentication.recover(record.targetId, record.target)
     const file = record.path && !isKeptCustomKind(record.kind) && generation === rendererGeneration ? await files.register(record.path, record.kind, { baseSha256: record.fileSha256 }) : undefined
     // A BigQuery copy brings its job key back, with the jobs main still has records of under it, to re-attach to.
     const jobs = record.jobKey ? await jobRecords.load().then(() => restoredJobs(jobRecords.forKeys([record.jobKey!])), () => []) : []
