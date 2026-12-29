@@ -1459,7 +1459,7 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     expect(el.scrollTop).toBeGreaterThan(300)
   })
 
-  it('keeps keyboard focus in the tree on title/footer clicks and formats cluster server names in the footer (UI-182, UI-194)', async () => {
+  it('keeps keyboard focus in the tree on title, search row and footer clicks and formats cluster server names in the footer (UI-182, UI-194)', async () => {
     const harness = createExplorerHarness('win32'), { workbench } = harness
     const server1 = 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local'
     const server2 = 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local'
@@ -1490,6 +1490,22 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     await act(async () => { title.dispatchEvent(titlePress) })
     expect(titlePress.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(tree())
+
+    // So do the blank ends of the search row, but not a press on the search box, which types there.
+    const searchRow = host.querySelector<HTMLElement>('.object-search-bar')!
+    const press = async (target: Element) => {
+      outside.focus()
+      const event = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+      await act(async () => { target.dispatchEvent(event) })
+      return event.defaultPrevented
+    }
+    expect(await press(searchRow)).toBe(true)
+    expect(document.activeElement).toBe(tree())
+    await press(searchRow.querySelector('.search-field')!)
+    expect(document.activeElement).toBe(searchRow.querySelector('input[type="search"]'))
+    // Nor on the text of its Search options, whose popover lies inside the row.
+    expect(await press(searchRow.querySelector('[popover] label')!)).toBe(false)
+    expect(document.activeElement).toBe(outside)
 
     // Clicking a header button leaves focus with the button rather than stealing it to the tree.
     const refresh = host.querySelector<HTMLButtonElement>('.explorer-header button[aria-label="Refresh"]')!

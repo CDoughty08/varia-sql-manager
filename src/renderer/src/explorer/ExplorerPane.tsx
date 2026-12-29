@@ -39,9 +39,10 @@ function ToolbarButton({ tool, enabled, tabbable, buttonRef, onFocus, onBlur }: 
 /** Focuses the tree in the window `near` is in: Object Explorer may be in a popout window (docs/popout-windows.md). */
 const focusTree = (near: Element | null | undefined) => (near?.ownerDocument ?? document).querySelector<HTMLElement>('[data-explorer-tree]')?.focus()
 
-/** Keeps keyboard focus on the tree when a primary click lands on non-interactive pane chrome (header or footer). */
+/** Keeps keyboard focus on the tree when a primary click lands on non-interactive pane chrome (header, search row or footer). */
 const keepTreeFocus = (event: MouseEvent<HTMLDivElement>) => {
-  if (event.button !== 0 || (event.target as Element | null)?.closest('button, input, select, textarea, a, [contenteditable="true"]')) return
+  // The search box takes a press on its own edges, and a popover opened from the chrome is not part of it.
+  if (event.button !== 0 || (event.target as Element | null)?.closest('button, input, select, textarea, a, label, .search-field, [popover], [contenteditable="true"]')) return
   event.preventDefault()
   focusTree(event.currentTarget)
 }
@@ -138,7 +139,7 @@ function ExplorerSearch({ connectionId, inlineTools, tookFocus }: { readonly con
   useLayoutEffect(() => objectSearch.followExplorer(connectionId), [objectSearch, connectionId])
   // Search in Object Explorer asks for focus, perhaps before this pane was shown.
   useLayoutEffect(() => { if (objectSearch.takePaneFocus()) { input.current?.focus(); input.current?.select() } }, [objectSearch, paneFocus])
-  return <SearchPanel searchId={explorerSearchId} layout="pane" inputRef={input} onLeave={() => focusTree(input.current)} inlineTools={inlineTools} />
+  return <SearchPanel searchId={explorerSearchId} layout="pane" inputRef={input} onLeave={() => focusTree(input.current)} onChromeMouseDown={keepTreeFocus} inlineTools={inlineTools} />
 }
 
 /**
