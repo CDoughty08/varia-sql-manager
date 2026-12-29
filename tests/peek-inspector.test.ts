@@ -21,6 +21,7 @@ import { PeekService, type OpenPeek } from '../src/renderer/src/explorer/PeekSer
 import PeekTabView from '../src/renderer/src/explorer/PeekTab'
 import { PeekTabService } from '../src/renderer/src/explorer/PeekTabService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
+import { computed } from './fixtures/css-cascade'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -1026,6 +1027,9 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       const inline = errHost.querySelector('.inline-error')!
       expect(inline).not.toBeNull()
       expect(inline.textContent).toContain('The read timed out.')
+      // The pane's own padding is its only inset, so it starts where the tab's other content does.
+      expect(inline.parentElement?.classList.contains('inspector-pane-flow')).toBe(true)
+      expect(computed(['.inline-error'], false, [['.inspector-pane-flow']]).get('padding')).toBe('0')
       const buttons = [...inline.querySelectorAll('button')].map(btn => btn.textContent)
       expect(buttons).toEqual(['Retry', 'Copy details'])
       // Vitals omits the duplicate error while the main pane shows it.

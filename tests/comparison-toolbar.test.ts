@@ -76,7 +76,7 @@ describe('a comparison\'s toolbar', () => {
     expect(kept('exact')).toEqual(['Exact text'])
     for (const kind of ['added', 'removed', 'changed']) expect(kept(`chip-${kind}`), kind).toEqual([expect.stringMatching(/^[\d,]+$/), kind])
     const rules = stylesheetRules()
-    for (const selector of ['.rg-compare-exact[aria-pressed="true"]', '.rg-compare-chip[aria-pressed="true"]', '.tab-label::after']) {
+    for (const selector of ['button.rg-compare-exact[aria-pressed="true"]', 'button.rg-compare-chip[aria-pressed="true"]', '.tab-label::after']) {
       expect(rules.filter(rule => selectorAlternatives(rule.selector).includes(selector) && !rule.at.length).flatMap(rule => rule.declarations).findLast(item => item.property === 'font-weight')?.value, selector).toBe('600')
     }
   })
