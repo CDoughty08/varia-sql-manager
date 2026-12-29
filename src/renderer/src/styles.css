@@ -55,6 +55,7 @@ button:where(.primary, .qs-btn-primary, .bq-profile-run-btn, .intellisense-popov
 /* The text color shows on the button's fill, whether that is the canvas or the selection color. */
 @media (forced-colors: active) { button:focus-visible { outline-color: currentColor; } }
 button:disabled { opacity: .4; cursor: default; }
+@media (forced-colors: active) { button:disabled { opacity: 1; color: GrayText; } }
 /* A footer button that waits keeps its focus, so it is dimmed rather than disabled. */
 .dialog-footer button[aria-disabled="true"] { opacity: .4; cursor: default; }
 @media (forced-colors: active) { .dialog-footer button[aria-disabled="true"] { opacity: 1; color: GrayText; } }
@@ -1980,7 +1981,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .results-choice-check { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; color: var(--varia-focusBorder); }
 .results-choice-item:hover .results-choice-check, .results-choice-item:focus-visible .results-choice-check { color: inherit; }
 @media (forced-colors: active) {
-  .results-choice-trigger[aria-expanded="true"]:not(:disabled), .results-choice-trigger[data-active]:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; transition: none; }
+  .results-choice-trigger[aria-expanded="true"]:not(:disabled), .results-choice-trigger[data-active]:not(:disabled),
+  .results-segments button.results-choice-trigger[aria-expanded="true"]:not(:disabled), .results-segments button.results-choice-trigger[data-active]:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; transition: none; }
+  .results-segments button.results-choice-trigger[data-active]:disabled { color: GrayText; opacity: 1; transition: none; }
   .results-choice-menu { border-color: CanvasText; }
   .results-choice-item:focus-visible { forced-color-adjust: none; background: Highlight; color: HighlightText; outline-color: HighlightText; }
 }
@@ -2666,7 +2669,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-rn[data-large]::before { background: var(--varia-warningForeground); opacity: 0.22; }
 /* Dockview's 4 px sash overlaps a docked pane's outer 2 px, so 4 px inset leaves a crisp 2 px left warning edge visible. */
 .rg:not([data-gutter='diff']) .rg-rn[data-large] { box-shadow: inset 4px 0 0 var(--varia-warningForeground); }
-@media (forced-colors: active) { .rg-rn[style*='--rg-rs']::before { background: Highlight; opacity: 0.4; forced-color-adjust: none; } }
+@media (forced-colors: active) {
+  .rg-rn[style*='--rg-rs']::before { top: auto; height: 2px; background: GrayText; opacity: 1; forced-color-adjust: none; }
+  .rg-rn.sel[style*='--rg-rs']::before { background: HighlightText; }
+}
 .rg-rn.sel { background: var(--varia-resultsGrid-headerSelectionBackground); color: var(--varia-resultsGrid-headerSelectionForeground); }
 /* A transposed grid (GridView's `transposed`): the frozen first column names the result's columns, each name cell with a
    header's type, sort button and funnel. A drawn column is a row of the result, so its header carries the row's
@@ -2700,7 +2706,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg[data-orientation='transposed'] .rg-ch[data-large]::before { background: var(--varia-warningForeground); opacity: 0.22; }
 .rg[data-orientation='transposed'] .rg-ch[data-large] { box-shadow: inset 0 2px 0 var(--varia-warningForeground); }
 @media (forced-colors: active) {
-  .rg[data-orientation='transposed'] .rg-ch[style*='--rg-rs']::before { background: Highlight; opacity: 0.4; forced-color-adjust: none; }
+  .rg[data-orientation='transposed'] .rg-ch[style*='--rg-rs']::before { top: auto; height: 2px; background: GrayText; opacity: 1; forced-color-adjust: none; }
+  .rg[data-orientation='transposed'] .rg-ch.sel[style*='--rg-rs']::before { background: HighlightText; }
   /* Forced colors drop the tints: a highlighted row's header gets a bar, as a highlighted row's number does, and a matched name an outline. */
   .rg-band { display: none; }
   .rg-ch.hl { border-top: 3px double CanvasText; }
@@ -3905,6 +3912,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .object-dialog-grid th { text-align: left; font-weight: 400; color: var(--varia-resultsGrid-headerForeground); background: var(--varia-resultsGrid-headerBackground); }
 .object-dialog-grid th, .object-dialog-grid td { padding: 3px 6px; border: 1px solid var(--varia-resultsGrid-gridlines); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .object-dialog-grid td.object-dialog-cell-message { white-space: normal; overflow-wrap: anywhere; }
+@media (forced-colors: active) { .object-dialog-grid th, .object-dialog-grid td { border-color: CanvasText; } }
 .object-dialog-warnings { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .object-dialog-warnings > li { display: flex; align-items: flex-start; gap: 6px; padding: 4px 6px; border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); overflow-wrap: anywhere; }
 /* D4c: why OK is greyed reads as an error, and what does not fail the DROP as a plain note (only the blocking ones are warnings). */
@@ -6604,7 +6612,7 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .agent-timeline-note .agent-schedules-link { margin-left: var(--varia-space-1); white-space: nowrap; }
 @media (forced-colors: active) {
   .agent-timeline-bar { background: CanvasText; forced-color-adjust: none; }
-  .agent-timeline-bar[data-overlap] { background: Mark; }
+  .agent-timeline-bar[data-overlap] { background: Mark; box-shadow: inset 0 0 0 1px CanvasText; }
   .agent-timeline-bar[data-off] { background: Canvas; border-color: GrayText; }
   .agent-timeline-bar[data-active] { outline-color: Highlight; }
   .agent-timeline-now { background: Highlight; forced-color-adjust: none; }
@@ -7097,10 +7105,11 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .ssis-folder-actions { margin-top: var(--varia-space-3); }
 
 @media (forced-colors: active) {
-  .ssis-history-plot > .ssis-history-bar[data-outcome], .ssis-track > i { background: Highlight; forced-color-adjust: none; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome], .ssis-track > i { background: Highlight; box-shadow: inset 0 0 0 1px CanvasText; forced-color-adjust: none; }
   .ssis-history-plot > .ssis-history-bar[data-outcome="failed"], .ssis-timeline-row[data-failed] .ssis-track > i { background: Mark; }
   .ssis-history-plot > .ssis-history-bar[data-outcome="canceled"] { background: GrayText; }
-  .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); box-shadow: none; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); }
+  .ssis-track { outline: 1px solid CanvasText; }
   .ssis-history-bar[aria-current="true"] { outline-color: CanvasText; }
   .ssis-history-bar[data-selected] { outline: 1px dashed CanvasText; }
   .ssis-history-bar:focus-visible { outline: 2px solid Highlight; }
@@ -7109,10 +7118,11 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
   .ssis-history-band { background: none; opacity: 1; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
   .ssis-history-legend { forced-color-adjust: none; color: CanvasText; }
   .ssis-history-legend i, .ssis-history-legend i[data-outcome="succeeded"] { background: Highlight; opacity: 1; }
+  .ssis-history-legend i[data-outcome] { box-shadow: inset 0 0 0 1px CanvasText; }
   .ssis-history-legend .ssis-history-key-warnings { background: CanvasText; }
   .ssis-history-legend i[data-outcome="failed"] { background: Mark; }
   .ssis-history-legend i[data-outcome="canceled"] { background: GrayText; }
-  .ssis-history-legend i[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); box-shadow: none; }
+  .ssis-history-legend i[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); }
   .ssis-history-legend .ssis-history-key-median { background: none; border-top-color: CanvasText; }
   .ssis-history-legend .ssis-history-key-band { background: none; border-top: 1px dotted CanvasText; border-bottom: 1px dotted CanvasText; }
   .ssis-history-bar[data-warnings]::after { background: CanvasText; }
@@ -8899,6 +8909,10 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 
 @media (forced-colors: active) {
   .workspace-switch-btn.active, button.workspace-switch-btn.active:hover:not(:disabled) { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .workspace-switch-btn.active .workspace-switch-count { background: HighlightText; color: Highlight; }
+  .workspace-switch-btn > .status-dot[data-run="running"]::before { border-color: GrayText; border-top-color: Highlight; }
+  .workspace-switch-btn > .status-dot[data-run="finished"] { background: Highlight; box-shadow: 0 0 0 1px Highlight; }
+  .workspace-switch-btn.active > .status-dot { background: HighlightText; box-shadow: none; }
   .ssis-start-card:hover:not(:disabled) { border-color: Highlight; }
 }
 
@@ -16366,6 +16380,8 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .rg-compare-bar .results-icon-toggle[aria-pressed="true"],
     .profile-head .icon-button[aria-pressed="true"],
     .cell-preview-actions .icon-button[aria-pressed="true"],
+    .table-designer-toolbar .icon-button[aria-pressed="true"],
+    .table-designer-section-head .icon-button[aria-pressed="true"],
     .comparison-pairing > button[aria-pressed="true"],
     .compare-match-item.active,
     .column-filter-item.selected,
@@ -16373,7 +16389,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .column-filter-actionlist:focus .column-filter-action.active,
     .bq-plan-fallback-card.selected,
     .bq-tt-preset.active,
-    .plan-tools button[aria-pressed="true"],
     .qs-btn[aria-pressed="true"],
     .deadlock-node-chip[aria-selected="true"],
     .deadlock-recent-item[aria-selected="true"],
@@ -16411,4 +16426,66 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
   .deadlock-legend-line[data-kind="owner"] { background: CanvasText; }
   .deadlock-legend-line[data-kind="waiter"] { background: repeating-linear-gradient(90deg, CanvasText 0 4px, transparent 4px 7px); }
   .qs-plan-legend-pill.is-selected .live-chart-swatch line { stroke: HighlightText; }
+  /* Disabled controls already use GrayText in forced colors; keep them at full opacity instead of greying twice. */
+  :is(
+    .dialog-window-close:disabled,
+    .dialog-window-control:disabled,
+    .about-update-action[aria-disabled="true"],
+    .shortcuts-new:disabled,
+    .peek-action:disabled,
+    .results-choice-item[aria-disabled="true"],
+    .column-filter-actionlist[aria-disabled="true"],
+    .column-filter-actionlist:not([aria-disabled]) .column-filter-action[aria-disabled],
+    .monaco-message-source-link:disabled,
+    .bq-job-btn:disabled,
+    .bq-job-icon-btn:disabled,
+    .bq-job-table-link:disabled,
+    .memory-biggest-close:disabled,
+    .property-row input:disabled:where(:not(.ui-field)),
+    .property-row select:disabled:where(:not(.ui-field)),
+    .inline-error-actions button[aria-disabled="true"],
+    .inline-error-actions button[aria-disabled="true"]:hover,
+    .document-verb[aria-disabled="true"],
+    .document-verb[aria-disabled="true"]:hover:not(:disabled),
+    .ssis-filters input:disabled,
+    .ssis-filters select:disabled,
+    .property-input:disabled,
+    .property-browse:disabled,
+    .segmented-option:disabled,
+    .segmented-option[aria-disabled="true"],
+    .switch:disabled,
+    .switch:disabled + .switch-state,
+    .new-database-fieldset:disabled,
+    .compare-load-remote:disabled,
+    .compare-match-list[aria-disabled="true"],
+    .output-toolbar .job-strip.compare-refused button[aria-disabled="true"],
+    .agent-timeline-zoom[aria-disabled="true"],
+    .agent-timeline-scroll[aria-disabled="true"],
+    .ssis-nav-button:disabled,
+    .ssis-selection-overflow-item:disabled,
+    .ssis-toolbox-item.is-disabled,
+    .ssis-toolbox-item.is-disabled .ssis-toolbox-ic,
+    .ssis-toolbox-item.is-disabled .ssis-toolbox-name,
+    .ssis-toolbox-item.is-disabled .ssis-toolbox-desc,
+    .ssis-delivery-pill:disabled,
+    .ssis-script-head-btn:disabled,
+    .ssis-script-ref-rm:disabled,
+    .ssis-prop-change-row > input[type="checkbox"]:disabled,
+    .ssis-script-ed-mode-card:disabled,
+    .ssis-ed-fx-btn:disabled,
+    .ssis-exec-action-btn:disabled,
+    .ssis-deploy-browse-btn:disabled,
+    .object-diff-btn:disabled,
+    .qh-filter-select:disabled,
+    .qh-options-actions > .ui-button[aria-disabled="true"]:hover,
+    .qs-btn:disabled,
+    .qs-plan-bar-actions[data-previous] > .qs-btn:disabled,
+    .sql-fmt-rule-row[data-disabled="true"],
+    .bq-profile-run-btn:disabled,
+    .time-field[data-disabled]
+  ) { opacity: 1; color: GrayText; }
+  .plan-tools button[aria-pressed="true"]:not(:disabled), .plan-tools button[aria-pressed="true"]:not(:disabled):hover { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; transition: none; }
+  .plan-tools button[aria-pressed="true"]:not(:disabled):focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
+  .plan-tools button[aria-pressed="true"]:disabled, .results-segments button[aria-pressed="true"]:disabled { opacity: 1; color: GrayText; background: transparent; transition: none; }
+  .menu-item[aria-disabled="true"] .menu-gutter, .notification-bell[aria-disabled="true"] .codicon { opacity: 1; }
 }

@@ -820,6 +820,8 @@
 
 @media (forced-colors: active) {
   .ssis-props-mod-dot { forced-color-adjust: none; background: CanvasText; }
+  .ssis-props-readonly { border-color: Canvas; }
+  .ssis-props-fx-btn:disabled, .ssis-props-fx-strip:disabled { opacity: 1; color: GrayText; }
   :is(.ssis-props-sort-btn.is-active, .ssis-props-fx-btn.has-expr):is(*, :hover:not(:disabled)) {
     forced-color-adjust: none;
     background: Highlight;

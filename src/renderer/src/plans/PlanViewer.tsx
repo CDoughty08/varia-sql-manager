@@ -30,6 +30,7 @@ import ScrollStrip from '../kit/ScrollStrip'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import { ZoomControls, ZoomStore } from '../kit/GraphZoom'
+import { useForcedColors } from '../live/LiveChart'
 import PlanHistoryButton, { PlanHistoryEmptyState } from './PlanHistoryButton'
 import { collectPlanMissingIndexes, formatMissingIndexImpact, resolveMissingIndexBatchDatabase, resolvePlanSqlConnectionId } from './missing-index-script'
 
@@ -256,8 +257,11 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const [showSql, setShowSql] = useState(saved?.showSql ?? false)
   const [onScreen, setOnScreen] = useState(false)
   const [canvasOnScreen, setCanvasOnScreen] = useState(false)
+  const forced = useForcedColors()
+  const forcedRef = useRef(forced)
+  forcedRef.current = forced
   const active = visible && onScreen
-  const graphActive = active && canvasOnScreen && !showSql
+  const graphActive = active && canvasOnScreen && !showSql && !forced
   const sameLayoutContext = layoutState.scope === scope && layoutState.identity === identity
   const exactLayout = sameLayoutContext && layoutState.topology === topology
   const activeLayout = exactLayout ? layoutState : graphActive && sameLayoutContext && statements.length > 0 && !layoutState.error && layoutState.layout ? layoutState : undefined
@@ -418,7 +422,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   const events = useRef({ onCameraChanged, onSelectionChanged })
   events.current = { onCameraChanged, onSelectionChanged }
   useImperativeHandle(controllerRef, () => ({ getCamera: () => camera.current ? { ...camera.current } : undefined,
-    drawsGraph: () => !!canvas.current && !gpuFailedRef.current,
+    drawsGraph: () => !!canvas.current && !gpuFailedRef.current && !forcedRef.current,
     statementArea: id => layoutRef.current.layout?.statements[layoutRef.current.statements.findIndex(entry => entry.id === id)],
     openAgain: () => canvas.current?.openAgain(),
     getSelectedOperator: () => latest.current.selected,
@@ -504,8 +508,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       } else setLayoutState({ scope, identity, topology, error: reply.error })
     })
   }, [identity, scope, topology, retry, graphActive, planPreparation, released, layoutOwner, seat])
-  // With its operators read, a viewer whose graph is not in view (SQL shown, scrolled away) has nothing more to draw.
-  const ready = drawn || gpuFailed || !!content.error || !!content.empty || statements.length > 0 && (showSql || active && !canvasOnScreen)
+  // With its operators read, a viewer whose graph is not in view (SQL shown, forced colors, scrolled away) has nothing more to draw.
+  const ready = drawn || gpuFailed || !!content.error || !!content.empty || statements.length > 0 && (showSql || forced || active && !canvasOnScreen)
   const readyRef = useRef(onReady)
   readyRef.current = onReady
   useEffect(() => { if (ready) readyRef.current?.() }, [ready])
@@ -819,7 +823,8 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     })
   }, [notifications])
   const noCapture = released && !sources.length
-  const noGraph = !content.layout || showSql || gpuFailed
+  const noGraph = !content.layout || showSql || gpuFailed || forced
+  const forcedNote = forced ? 'the graph is not drawn in high contrast' : undefined
   const placeholder = waiting ? waiting : noCapture ? live?.running ? 'An actual plan will appear here if SQL Server returns one.' : 'No actual plan is available for this query.'
     : statements.length || sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.'
   // Always in view, however narrow the toolbar. The notices, which can come while a query runs, are first and so move none of the others.
@@ -909,14 +914,14 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
       <div className="plan-tools-group">
         <PlanTool buttonRef={outlineButton} icon="list-tree" label="Outline" pressed={outline} run={() => void settings.toggle('queryResults.plan.outline')} />
         <PlanTool icon="list-flat" label="Properties" pressed={inspector} run={() => { if (compact) setCompactInspector(value => !value); else void settings.toggle('queryResults.plan.properties') }} />
-        <PlanTool icon="map" label="Minimap" pressed={minimap} disabled={showSql || minimapState === 'small'}
-          note={showSql ? undefined : minimapState === 'small' ? 'the graph is too small to show it' : minimapState === 'whole' ? 'shows when part of the plan is out of view' : undefined} run={() => void settings.toggle('queryResults.plan.minimap')} />
-        <PlanTool icon="row-flow" label="Row flow" pressed={flow} disabled={showSql} description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." run={() => void settings.toggle('queryResults.plan.rowFlow')} />
+        <PlanTool icon="map" label="Minimap" pressed={minimap} disabled={showSql || forced || minimapState === 'small'}
+          note={forcedNote ?? (showSql ? undefined : minimapState === 'small' ? 'the graph is too small to show it' : minimapState === 'whole' ? 'shows when part of the plan is out of view' : undefined)} run={() => void settings.toggle('queryResults.plan.minimap')} />
+        <PlanTool icon="row-flow" label="Row flow" pressed={flow} disabled={showSql || forced} note={forcedNote} description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." run={() => void settings.toggle('queryResults.plan.rowFlow')} />
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
       <div className="plan-tools-group">
-        <PlanTool icon={collapsed.has(selected) ? 'unfold' : 'fold'} label={collapsed.has(selected) ? 'Expand inputs' : 'Collapse inputs'} disabled={showSql || !selectedNode || !branches.has(selected)} run={() => toggleBranch(selected)} />
-        <PlanTool icon="expand-all" label="Expand all" disabled={showSql || !collapsed.size} run={() => setCollapsed(new Set())} />
+        <PlanTool icon={collapsed.has(selected) ? 'unfold' : 'fold'} label={collapsed.has(selected) ? 'Expand inputs' : 'Collapse inputs'} disabled={showSql || forced || !selectedNode || !branches.has(selected)} note={forcedNote} run={() => toggleBranch(selected)} />
+        <PlanTool icon="expand-all" label="Expand all" disabled={showSql || forced || !collapsed.size} note={forcedNote} run={() => setCollapsed(new Set())} />
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
       <select className="ui-field" aria-label="Plan statement" title="Statement" value={current?.id ?? ''} onChange={event => selectStatement(event.target.value)} disabled={!content.statements.length}>

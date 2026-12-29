@@ -783,7 +783,13 @@ describe('forced colors', () => {
     const state = /\.(?:is-(?:selected|active|pressed|current|open|on|following)|active|selected|current)(?![\w-])|\[(?:aria-(?:selected|pressed|checked)="true"|aria-current(?:="\w+")?|data-(?:holds-)?selected)\]/.exec(elements.at(-1) ?? '')?.[0]
     if (!state) return []
     const classes = (element: string) => element.replace(state, '').match(/\.[\w-]+/g) ?? []
-    const own = classes(elements.at(-1)!), names = own.length ? own : elements.slice(0, -1).flatMap(classes).slice(-1)
+    const own = classes(elements.at(-1)!)
+    const shared = new Set(['.icon-button', '.ui-button', '.results-icon-toggle', '.results-choice-trigger', '.activity-tool'])
+    const specific = own.filter(name => !shared.has(name))
+    if (specific.length) return specific.map(name => `${name}${state}`)
+    const parent = elements.slice(0, -1).flatMap(classes).slice(-1)
+    if (own.length && parent.length) return own.map(name => `${parent[0]} ${name}${state}`)
+    const names = own.length ? own : parent
     return names.map(name => `${name}${own.length ? '' : ' *'}${state}`)
   }
 
@@ -808,7 +814,8 @@ describe('forced colors', () => {
   })
 
   it('marks what is selected or switched on with the system selection colors', () => {
-    const selected = ['.profile-head .icon-button[aria-pressed="true"]', '.cell-preview-actions .icon-button[aria-pressed="true"]', 'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
+    const selected = ['.profile-head .icon-button[aria-pressed="true"]', '.cell-preview-actions .icon-button[aria-pressed="true"]', '.table-designer-toolbar .icon-button[aria-pressed="true"]', '.table-designer-section-head .icon-button[aria-pressed="true"]',
+      'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]:not(:disabled)',
       '.deadlock-recent-item[aria-selected="true"]', '.deadlock-node-chip[aria-selected="true"]', '.deadlock-matrix tbody tr[data-selected]', '.qs-plan-legend-pill.is-selected',
       '.ssis-tree-row.is-selected', '.output-views button.active', '.ssis-sub-tab.is-active', '.ssis-dock-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active',
       '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']
@@ -1046,6 +1053,81 @@ describe('forced colors', () => {
     // The rule above holds the prompt's text only while the prompt draws it in that box.
     expect(readFileSync('src/renderer/src/BigQueryCostPrompt.tsx', 'utf8')).toContain('className="bigquery-cost-copy"')
     expect([value('.rg-strip.plain', 'color'), value('.rg-strip', 'color')]).toEqual(['var(--varia-descriptionForeground)', 'var(--varia-resultsGrid-truncationForeground)'])
+  })
+
+  it('draws row-size bars as a bottom strip in GrayText on unselected rows and HighlightText on selected rows, never Highlight', () => {
+    for (const [selector, ancestors] of [
+      [['.rg-rn', "[style*='--rg-rs']", '::before'], []],
+      [['.rg-ch', "[style*='--rg-rs']", '::before'], [['.rg', "[data-orientation='transposed']"]]]
+    ] as const) {
+      const bar = computed(selector, true, ancestors)
+      expect([bar.get('top'), bar.get('height'), bar.get('background-color'), bar.get('opacity'), bar.get('forced-color-adjust')], selector.join('')).toEqual(['auto', '2px', 'GrayText', '1', 'none'])
+      const selected = computed([selector[0], '.sel', ...selector.slice(1)], true, ancestors)
+      expect(selected.get('background-color'), `${selector[0]}.sel`).toBe('HighlightText')
+    }
+  })
+
+  it('keeps disabled controls at full opacity in GrayText in forced colors, never double-greyed', () => {
+    const plain = computed(['button', ':disabled'], true)
+    expect([plain.get('opacity'), plain.get('color')]).toEqual(['1', 'GrayText'])
+    const planDisabled = computed(['button', '[aria-pressed="true"]', ':disabled'], true, [['.plan-tools']])
+    expect([planDisabled.get('opacity'), planDisabled.get('color'), planDisabled.get('background-color')]).toEqual(['1', 'GrayText', 'transparent'])
+    const toolbox = computed(['.ssis-toolbox-item', '.is-disabled'], true)
+    expect([toolbox.get('opacity'), toolbox.get('color')]).toEqual(['1', 'GrayText'])
+    expect(computed(['.ssis-toolbox-name'], true, [['.ssis-toolbox-item', '.is-disabled']]).get('color')).toBe('GrayText')
+    // Every rule across all stylesheets that dims a disabled control must reset opacity to 1 under forced colors.
+    const forcedOpaque = new Set(allRules.filter(({ at, declarations }) => at.includes('@media (forced-colors: active)') && declarations.some(({ property, value }) => property === 'opacity' && value === '1'))
+      .flatMap(({ selector }) => selectorAlternatives(selector).map(part => part.trim())))
+    const dimmed = allRules.filter(({ at, selector, declarations }) => !at.includes('@media (forced-colors: active)') && !at.includes('@media (forced-colors: none)')
+      && /disabled/i.test(selector) && declarations.some(({ property, value }) => property === 'opacity' && Number.parseFloat(value) < 1))
+      .flatMap(({ selector }) => selectorAlternatives(selector).map(part => part.trim()))
+      .filter(selector => /disabled/i.test(selector) && !/:not\([^)]*disabled/i.test(selector))
+    expect(dimmed.length).toBeGreaterThan(20)
+    expect(dimmed.filter(selector => !forcedOpaque.has(selector))).toEqual([])
+  })
+
+  it('draws the workspace switch count, active dot, running ring and finished dot in system colors', () => {
+    const count = computed(['.workspace-switch-count'], true, [['.workspace-switch-btn', '.active']])
+    expect([count.get('background-color'), count.get('color')]).toEqual(['HighlightText', 'Highlight'])
+    const activeDot = computed(['.status-dot', '.online'], true, [['.workspace-switch-btn', '.active']])
+    expect([activeDot.get('forced-color-adjust'), activeDot.get('background-color')]).toEqual(['none', 'HighlightText'])
+    const running = computed(['.status-dot', '[data-run="running"]', '::before'], true, [['.workspace-switch-btn']])
+    expect([running.get('border-color'), running.get('border-top-color')]).toEqual(['GrayText', 'Highlight'])
+    const finished = computed(['.status-dot', '[data-run="finished"]'], true, [['.workspace-switch-btn']])
+    expect([finished.get('background-color'), finished.get('box-shadow')]).toEqual(['Highlight', '0 0 0 1px Highlight'])
+  })
+
+  it('edges Mark-filled SSIS run bars, legend dots, task bars and Agent overlap marks with CanvasText and outlines the task track', () => {
+    const edge = 'inset 0 0 0 1px CanvasText'
+    for (const outcome of ['succeeded', 'failed', 'canceled', 'running']) {
+      const bar = computed(['.ssis-history-bar', '[data-outcome]', `[data-outcome="${outcome}"]`], true, [['.ssis-history-plot']])
+      expect([bar.get('forced-color-adjust'), bar.get('box-shadow')], `bar ${outcome}`).toEqual(['none', edge])
+      const key = computed(['i', '[data-outcome]', `[data-outcome="${outcome}"]`], true, [['.ssis-history-legend']])
+      expect(key.get('box-shadow'), `legend ${outcome}`).toBe(edge)
+    }
+    const taskBar = computed(['i'], true, [['.ssis-timeline-row', '[data-failed]'], ['.ssis-track']])
+    expect([taskBar.get('forced-color-adjust'), taskBar.get('background-color'), taskBar.get('box-shadow')]).toEqual(['none', 'Mark', edge])
+    expect(computed(['.ssis-track'], true).get('outline-color')).toBe('1px solid CanvasText')
+    const overlap = computed(['.agent-timeline-bar', '[data-overlap]'], true)
+    expect([overlap.get('forced-color-adjust'), overlap.get('background-color'), overlap.get('box-shadow')]).toEqual(['none', 'Mark', edge])
+  })
+
+  it('highlights Choose Columns and Pin as Baseline in forced colors when open or active inside .results-segments', () => {
+    for (const state of ['[aria-expanded="true"]', '[data-active]']) {
+      const trigger = computed(['button', '.results-choice-trigger', state, ':not(:disabled)'], true, [['.results-segments']])
+      expect([trigger.get('forced-color-adjust'), trigger.get('background-color'), trigger.get('color'), trigger.get('border-color')], state)
+        .toEqual(['none', 'Highlight', 'HighlightText', 'Highlight'])
+    }
+    const disabledActive = computed(['button', '.results-choice-trigger', '[data-active]', ':disabled'], true, [['.results-segments']])
+    expect([disabledActive.get('opacity'), disabledActive.get('color')]).toEqual(['1', 'GrayText'])
+  })
+
+  it('draws object dialog table lines in CanvasText without opting out of forced colors, and hides read-only SSIS property borders', () => {
+    for (const cell of ['th', 'td']) {
+      const style = computed([cell], true, [['.object-dialog-grid']])
+      expect([style.get('border-color'), style.get('forced-color-adjust')], cell).toEqual(['CanvasText', undefined])
+    }
+    expect(having('.ssis-props-readonly', 'border-color', 'Canvas')).toBe(true)
   })
 
   it('keeps each Cross-Engine pane\'s servers on one row, so both editors start level', () => {
