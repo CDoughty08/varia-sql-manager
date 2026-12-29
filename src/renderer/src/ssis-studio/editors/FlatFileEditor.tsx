@@ -15,12 +15,14 @@ import {
   type FlatFileSourceConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface FlatFileEditorProps {
   readonly component: SsisDataFlowComponentDto
   readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
   readonly connections: readonly SsisConnectionManagerView[]
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -33,10 +35,16 @@ export default function FlatFileEditor(props: FlatFileEditorProps) {
   return <FlatFileSourceForm {...props} />
 }
 
-function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatFileEditorProps) {
+function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCancel }: FlatFileEditorProps) {
   const [config, setConfig] = useItemState<FlatFileSourceConfig>(() => parseFlatFileSourceConfig(component))
+  const nameCheck = useObjectNameCheck(config.name, nameProblem)
   const buildUpdated = () => applyFlatFileSourceConfig(component, config)
-  useRegisterSsisEditorApply(() => { onApply(buildUpdated()); return true }, buildUpdated)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
   const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
   const pickerConns = ffConns.length > 0 ? ffConns : connections
 
@@ -44,17 +52,7 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
     <div className="ssis-ed-body">
       <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Source Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Flat File Source Name"
-              maxLength={260}
-              value={config.name}
-              onChange={e => setConfig(prev => ({ ...prev, name: e.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Source Name" ariaLabel="Flat File Source Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Flat File Connection Manager</span>
             <select
@@ -141,7 +139,7 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => onApply(buildUpdated())}>
+      <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
@@ -150,10 +148,16 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
   </div>
 }
 
-function FlatFileDestinationForm({ component, upstreamColumns, connections, onApply, onCancel, onDirtyChange }: FlatFileEditorProps) {
+function FlatFileDestinationForm({ component, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: FlatFileEditorProps) {
   const [config, setConfig] = useItemState<FlatFileDestinationConfig>(() => parseFlatFileDestinationConfig(component))
+  const nameCheck = useObjectNameCheck(config.name, nameProblem)
   const buildUpdated = () => applyFlatFileDestinationConfig(component, config)
-  useRegisterSsisEditorApply(() => { onApply(buildUpdated()); return true }, buildUpdated)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
   const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
   const pickerConns = ffConns.length > 0 ? ffConns : connections
 
@@ -187,17 +191,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
     <div className="ssis-ed-body">
       <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Destination Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Flat File Destination Name"
-              maxLength={260}
-              value={config.name}
-              onChange={e => setConfig(prev => ({ ...prev, name: e.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Destination Name" ariaLabel="Flat File Destination Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Flat File Connection Manager</span>
             <select
@@ -335,7 +329,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => onApply(buildUpdated())}>
+      <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>

@@ -81,9 +81,11 @@ describe('keybinding dispatch', () => {
     expect(mac.ran()).toEqual(['document.next', 'document.previous'])
   })
   it('consumes an auto-repeated key without running it again, unless the rule allows repeats', () => {
-    const { press, ran } = service('linux')
+    const { press, ran, execute } = service('linux')
     expect(press(letter('n', 'linux', { repeat: true })).consumed).toBe(true)
     expect(press(key('Tab', 'Tab', { ctrl: true, repeat: true })).consumed).toBe(true)
+    // The command can tell a key still held from another press.
+    expect(execute.mock.lastCall![1]).toEqual({ repeat: true })
     expect(press(key('Tab', 'Tab', { ctrl: true, shift: true, repeat: true })).consumed).toBe(true)
     expect(ran()).toEqual(['document.next', 'document.previous'])
   })

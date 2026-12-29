@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { packageLinks } from './fixtures/package-links'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 import { decodeControl, encodeControl } from '../src/shared/ipc/wire/msgpack'
@@ -243,6 +244,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     const properties = new SsisPropertiesStore()
     const emptyConnections: readonly never[] = []
     const ssisBase: Record<string, unknown> = {
+      packageLinks: packageLinks(),
       getSnapshot: () => ssisSnapshot,
       subscribe: () => () => {},
       loadPackageGraph,
@@ -354,7 +356,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       portabilityByPackage: {}, sharedScripts: [], blueprints: [], connectionsByProject: { [pkgId]: [] }, connectionsLoading: true, testResults: {}, testingConnectionIds: [], busy: false
     }
     const openWinFormsEditor = vi.fn(async () => ({ supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: { answer: 'cancel' } }))
-    const studio: Record<string, unknown> = { getSnapshot: () => snapshot, subscribe: () => () => {}, loadPackageGraph: async () => graph, openWinFormsEditor, registerActiveDocumentSaveHandler: () => () => {} }
+    const studio: Record<string, unknown> = { packageLinks: packageLinks(), getSnapshot: () => snapshot, subscribe: () => () => {}, loadPackageGraph: async () => graph, openWinFormsEditor, registerActiveDocumentSaveHandler: () => () => {} }
     const theme = { active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }, connections: readonly never[] = [], panes = {}
     const notify = vi.fn(), subscribe = () => () => {}
     const workbench = {
@@ -477,6 +479,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     const emptyConnections: readonly never[] = []
     const themeSnap = { active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }
     const ssisProxy = new Proxy<Record<string, unknown>>({
+      packageLinks: packageLinks(),
       getSnapshot: () => ssisSnapshot,
       subscribe: () => () => {},
       loadDataFlow,

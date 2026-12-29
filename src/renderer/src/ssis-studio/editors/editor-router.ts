@@ -218,6 +218,9 @@ export function unlistedSettingsNote(item: {
     if (resolveDataFlowEditorRoute(component).isNativeEditor) return null
     // The grid never has a column's data type, however many columns there are.
     if (component.kind === 'DataConversion') return 'The columns to convert and their data types cannot be set here yet: set them in Visual Studio.'
+    // Nor a component's connection, whether the package has one or not.
+    if (component.kind === 'AdoNetSource') return 'The connection and the columns of this source cannot be set here yet: set them in Visual Studio.'
+    if (component.kind === 'AdoNetDestination') return 'The connection and the column mappings of this destination cannot be set here yet: set them in Visual Studio.'
     const columnNote = descriptors.some(({ id }) => /^dfCol:(?:in|out)\d+\.\d+:/.test(id)) ? undefined : columnSettingsNotes[isMergeComponent(component) ? 'UnionAll' : component.kind]
     if (columnNote) return columnNote
   }

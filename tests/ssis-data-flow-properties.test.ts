@@ -318,6 +318,13 @@ describe('Data Flow unified properties helpers & live source', () => {
     // Duplicate sibling rename & invalid SSIS characters are rejected cleanly.
     expect(handle.source.apply(compTarget, 'dfComp:name', 'ole db destination')).toBe(false)
     expect(handle.source.apply(compTarget, 'dfComp:name', 'Bad/Name')).toBe(false)
+    const nameProblem = (name: string) => handle.source.valueProblem!(compTarget, 'dfComp:name', name)
+    expect(nameProblem('ole db destination')).toBe('An item named "ole db destination" already exists in this scope.')
+    expect(nameProblem('Bad/Name')).toMatch(/^Name cannot contain/)
+    expect(nameProblem(' ')).toBe('Name cannot be empty.')
+    for (const name of ['OLE DB Source', 'ole db source', 'Customers Source']) expect(nameProblem(name)).toBeNull()
+    expect(handle.source.valueProblem!(compTarget, 'dfProp:CommandTimeout', 'Bad/Name')).toBeNull()
+    expect(handle.source.valueProblem!({ ...compTarget, taskId: 'another' }, 'dfComp:name', 'Bad/Name')).toBeNull()
 
     // Valid component rename cascades refId onto outputs, paths, and layout in one logical step.
     expect(handle.source.apply(compTarget, 'dfComp:name', 'Customers Source')).toBe(true)

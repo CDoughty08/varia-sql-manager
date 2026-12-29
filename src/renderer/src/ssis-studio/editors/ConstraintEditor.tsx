@@ -14,6 +14,7 @@ import {
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
+import FieldProblem, { useRequiredExpression } from './FieldProblem'
 import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConstraintEditorProps {
@@ -49,6 +50,7 @@ export default function ConstraintEditor({
 
   const expressionEnabled = config.evalOp !== 'Constraint'
   const valueEnabled = config.evalOp !== 'Expression'
+  const required = useRequiredExpression<HTMLTextAreaElement>(config.expression, expressionEnabled, 'Enter the expression that decides whether the constraint is met.')
 
   const handleOpenFx = async () => {
     const res = await openExpression({
@@ -70,8 +72,12 @@ export default function ConstraintEditor({
   }
 
   const buildUpdated = () => applyConstraintConfig(constraint, config)
-  const handleSave = () => { onApply(buildUpdated()) }
-  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
+  const handleSave = (): boolean => {
+    if (required.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
@@ -121,7 +127,7 @@ export default function ConstraintEditor({
           </label>
         </div>
 
-        <div className="ssis-ed-field">
+        <div className="ssis-ed-field ssis-ed-checked-field">
           <span className="ssis-ed-label-row">
             <span className="ssis-ed-label">Expression</span>
             <button
@@ -136,14 +142,19 @@ export default function ConstraintEditor({
             </button>
           </span>
           <textarea
+            ref={required.fieldRef}
             className="ui-field ssis-ed-mono ssis-ed-expr-area"
             aria-label="Precedence Constraint Expression"
+            aria-required={expressionEnabled}
+            aria-invalid={required.problem ? true : undefined}
+            aria-describedby={required.problem ? required.errorId : undefined}
             disabled={!expressionEnabled}
-            placeholder="@[User::RowCount] > 0"
+            placeholder="e.g. @[User::RowCount] > 0"
             spellCheck={false}
             value={config.expression}
             onChange={event => setConfig(prev => ({ ...prev, expression: event.target.value }))}
           />
+          {required.problem && <FieldProblem id={required.errorId} text={required.problem} refused={required.refused} />}
         </div>
 
         <div className="ssis-ed-card">

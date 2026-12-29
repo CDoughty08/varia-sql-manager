@@ -17,6 +17,7 @@ import type { SsisCanvasOptions } from '../src/renderer/src/ssis-studio/canvas/S
 import { registerExpressionEditorHook, type SsisExpressionEditorResult } from '../src/shared/ssis-studio/expression-hook'
 import SsisEditorModal, { type SsisEditorModalProps } from '../src/renderer/src/ssis-studio/editors/SsisEditorModal'
 import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
+import { packageLinks } from './fixtures/package-links'
 import {
   liveSourceKeyForDataFlow,
   liveSourceKeyForPackage,
@@ -258,6 +259,7 @@ describe('an open editor and changes made beside it', () => {
     const subscribe = () => () => {}
     const constant = (value: unknown) => ({ getSnapshot: () => value, subscribe })
     const studio: Record<string, unknown> = {
+      packageLinks: packageLinks(),
       getSnapshot: () => snapshot,
       subscribe,
       loadPackageGraph: async () => pkgGraph,
@@ -607,9 +609,9 @@ describe('an open script editor and changes made beside it', () => {
   it('says how linking went after the package was read again for it', async () => {
     stubScripts(['{11111111-1111-1111-1111-111111111111}'], { isLinked: true, sourcePath: 'shared-scripts/Audit' })
     const shared = { kind: 'scriptTask', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: 'Unused', usages: [] }
-    const form = openOn('executable', makeScript(), {
+    const form: ReturnType<typeof openOn<SsisExecutableDto>> = openOn('executable', makeScript(), {
       sharedScripts: [shared] as never,
-      onLinkSharedScript: async () => { form.set({ ...form.live(), description: 'Read again' }); await Promise.resolve() }
+      onLinkSharedTaskScript: async (): Promise<SsisExecutableDto> => { form.set({ ...form.live(), description: 'Read again' }); await Promise.resolve(); return form.live() }
     })
     await act(async () => {})
     act(() => { [...form.host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.getAttribute('role') !== 'radio' && button.textContent!.trim() === 'Link Shared Script')!.click() })
@@ -617,6 +619,24 @@ describe('an open script editor and changes made beside it', () => {
     await act(async () => {})
     expect(form.host.textContent).toContain('Linked to shared-scripts/Audit.')
     expect([...form.host.querySelectorAll('input')].map(field => field.value)).toContain('Read again')
+  })
+
+  it('looks for a linked script under the id of a save after the link', async () => {
+    const id = (name: string) => `Package\\Flow\\${name}`, { inspectScriptTarget } = stubScripts([id('Linked')], { isLinked: true, sourcePath: 'shared-scripts/Audit' })
+    const shared = { kind: 'scriptComponent', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: 'Unused', usages: [] }
+    const { host, change } = openOn('component', scriptComponent(id('Load')), {
+      sharedScripts: [shared] as never,
+      // The link saves the package first, which gives a renamed component its new id.
+      onLinkSharedComponentScript: async () => scriptComponent(id('Linked'))
+    }, { upstreamColumns: [] })
+    await act(async () => {})
+    act(() => { setInputValue(host.querySelector<HTMLSelectElement>('select[aria-label="Script Source"]')!, 'shared-scripts/Audit') })
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent!.trim() === 'Link')!.click() })
+    const asked = () => inspectScriptTarget.mock.lastCall![0].targetId
+    expect(asked()).toBe(id('Linked'))
+    change({ id: id('Later'), refId: id('Later') })
+    await act(async () => {})
+    expect(asked()).toBe(id('Later'))
   })
 
   it('says how extracting went after the package was read again for it', async () => {
@@ -700,5 +720,52 @@ describe('an editor with an Expression Editor open', () => {
     expect(onApply).not.toHaveBeenCalled()
     await act(async () => { answer({ accepted: false, expression: '' }) })
     await vi.waitFor(async () => { await act(async () => {}); expect([...host.querySelectorAll('input')].map(field => field.value)).toContain('New beside') })
+  })
+})
+
+describe('an open editor while a shared script is linked in its package', () => {
+  it.each([['is done', true], ['has failed', false]])('neither applies nor changes before the link %s, and shows the task as it is after that', async (_, links) => {
+    const lock = packageLinks(), workbench = { platform: 'win32', ssisStudio: { packageLinks: lock } } as unknown as Workbench
+    let live = makeExec()
+    const onApply = vi.fn(), onFollow = vi.fn()
+    const element = () => createElement(WorkbenchProvider, { workbench, children: editor({ kind: 'executable', executable: makeExec(), current: () => ({ executable: live }), onApply, onFollow }) })
+    const { host, rerender } = mount(element())
+    const timeOut = () => labelled(host, 'Command Timeout Seconds').value
+    const linkMeanwhile = async (work: () => void) => {
+      let end!: () => void
+      const run = lock.run('pkg-1', () => new Promise<void>((resolve, reject) => { end = links ? resolve : () => reject(new Error('No link')) })).catch(() => {})
+      await act(async () => {})
+      expect(lock.isLocked('pkg-1')).toBe(true)
+      work()
+      await act(async () => { end(); await run })
+    }
+
+    await linkMeanwhile(() => {
+      live = { ...live, objectDataXml: makeSqlXml(45) }
+      rerender(element())
+      expect(timeOut()).toBe('30')
+      expect(onFollow).not.toHaveBeenCalled()
+      clickButton(host, 'Apply Changes')
+      expect(onApply).not.toHaveBeenCalled()
+      expect(host.textContent).toContain('A shared script is still being linked in this package.')
+    })
+    expect(timeOut()).toBe('45')
+    expect(onFollow).toHaveBeenCalledTimes(1)
+
+    // What was typed stays, and is applied over the task as the form last showed it.
+    act(() => { setInputValue(labelled(host, 'Execute SQL Task Name'), 'Renamed') })
+    await linkMeanwhile(() => {
+      live = { ...live, objectDataXml: makeSqlXml(60) }
+      rerender(element())
+      clickButton(host, 'Apply Changes')
+      expect(onApply).not.toHaveBeenCalled()
+    })
+    expect(labelled(host, 'Execute SQL Task Name').value).toBe('Renamed')
+    expect(onFollow).toHaveBeenCalledTimes(1)
+    await vi.waitFor(async () => { await act(async () => {}); expect(host.textContent).not.toContain('still being linked') })
+    clickButton(host, 'Apply Changes')
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onApply.mock.calls[0]![0].objectName).toBe('Renamed')
+    expect(parseExecuteSqlConfig(onApply.mock.calls[0]![1].objectDataXml).timeOut).toBe(45)
   })
 })
