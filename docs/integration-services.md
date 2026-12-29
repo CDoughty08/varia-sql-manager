@@ -23,7 +23,12 @@ run, or press Space on the selected one. In a narrow group the preview takes the
 execution** returns to the list; the filters fold behind a **Filters** button, which counts those that
 are on, so the rows keep most of the height. Press Enter or choose **Open** for the full page. Opening the preview keeps the loaded messages, your place in the
 grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
-continue working. When a run already has its own tab, **Focus run** returns there.
+continue working. When a run already has its own tab, a wide group shows **Focus run** in the preview's place, which goes to
+that tab. A narrow group keeps the list, and **Open** on the run goes to its tab. The list also stays when **Open beside**, chosen in
+the list, makes the group narrow while another run is previewed, and when you close the run's own
+tab, also while another tab covers Operations; once you work in the preview of a wide group, a group made narrow again shows
+the preview. **Return to execution #N**, beside **Filters**, a click on the run's row, or
+Space on it shows the preview; moving along that row with the keys, or dragging across its cells, keeps the list.
 
 A click loads a preview after 90 ms. Keyboard selection waits 350 ms so stepping through the list skips
 intermediate reads. A run being read already has its whole header, with a dash for each fact and the buttons that need the

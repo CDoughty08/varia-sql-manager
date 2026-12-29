@@ -6645,6 +6645,9 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 /* A narrow tab's filters fold into a popover, and its tiles take less, so the rows have the height. */
 .ssis-filter-fold { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-filter-fold .chip-count { min-width: 1ch; }
+/* One line at any width, and the way back no taller than the Filters button: neither may move the rows. The window gives up its room first. */
+.ssis-filter-window { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-monitor .ssis-filter-fold > .ssis-preview-picker { display: block; align-self: auto; flex: 0 1 auto; min-width: 0; height: var(--varia-control); padding-block: 0; margin: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; }
 .state-chip-popover.ssis-filters-popover { width: min(560px, calc(100vw - 16px)); max-width: none; }
 .ssis-monitor[data-compact="true"] .ssis-tile .tile { padding: var(--varia-space-1) var(--varia-space-2); min-width: 0; }
 /* The preview's place before a run is chosen. */
