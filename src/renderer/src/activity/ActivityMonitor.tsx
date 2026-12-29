@@ -111,8 +111,10 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
     { command: 'activity.refresh' as const, args: { tabId: documentId }, reason: stopped ?? (paused ? 'Resume sampling first.' : undefined) },
     { command: 'activity.toggleSplit' as const, args: { tabId: documentId } }
   ] as const, [documentId, stopped, paused])
-  const liveFacts = monitorFacts(connection)
-  if (liveFacts.length > 0) activity.rememberServerFacts?.(documentId, liveFacts)
+  const liveFacts = useMemo(() => monitorFacts(connection), [connection])
+  useLayoutEffect(() => {
+    if (liveFacts.length > 0) activity.rememberServerFacts?.(documentId, liveFacts)
+  }, [activity, documentId, liveFacts])
   // The way the last Tab went, for the focus it puts under the Details flyout: that one focus, and never a click's.
   const tabbed = useRef<-1 | 0 | 1>(0)
   if (!state || !handle || !snapshot) return null

@@ -147,13 +147,30 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const wasScriptOpen = useRef(false)
   const [lockedPlanHeight, setLockedPlanHeight] = useState<number>()
   const scriptOpen = Boolean(doc?.script.open)
+  const scriptSize = doc?.script.size
+  const scriptAutoSize = doc?.script.autoSize
   // Remember the plan viewer's height while the Script drawer is closed so opening Script keeps the plan's size and zoom.
+  // Release the lock if the container or window resizes while the drawer is open.
   useLayoutEffect(() => {
     const justOpened = scriptOpen && !wasScriptOpen.current
     wasScriptOpen.current = scriptOpen
     if (scriptOpen) {
       if (justOpened && lastPlanHeight.current) setLockedPlanHeight(lastPlanHeight.current)
-      return
+      const container = root.current
+      const openedHeight = container?.clientHeight ?? 0
+      const openedWidth = container?.clientWidth ?? 0
+      const release = () => setLockedPlanHeight(undefined)
+      const observer = container && typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+          if (container.clientHeight !== openedHeight || container.clientWidth !== openedWidth) release()
+        })
+        : undefined
+      if (container) observer?.observe(container)
+      window.addEventListener('resize', release)
+      return () => {
+        observer?.disconnect()
+        window.removeEventListener('resize', release)
+      }
     }
     setLockedPlanHeight(undefined)
     const el = planWrap.current
@@ -164,10 +181,10 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
     observer?.observe(el)
     return () => observer?.disconnect()
   }, [scriptOpen, doc?.view, doc?.selectedQueryId])
-  // Release the height lock if the user resizes the list or chart while the drawer is open.
+  // Release the height lock if the user resizes the list, chart, or Script drawer while the drawer is open.
   useEffect(() => {
     setLockedPlanHeight(undefined)
-  }, [sections.list.size, sections.chart.size])
+  }, [sections.list.size, sections.chart.size, scriptSize, scriptAutoSize])
   const selectedPlan = useMemo(() => doc?.detail?.plans.find(p => p.planId === doc.selectedPlanId), [doc?.detail, doc?.selectedPlanId])
   const [confirmAction, setConfirmAction] = useState<PlanActionTarget | undefined>()
 
@@ -786,7 +803,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
         content={doc.script.content}
         notice={doc.script.notice}
         onToggle={() => queryStore.toggleScriptDrawer(documentId)}
-        onResize={size => queryStore.resizeScriptDrawer(documentId, size)}
+        onResize={size => { setLockedPlanHeight(undefined); queryStore.resizeScriptDrawer(documentId, size) }}
         onDeliver={dest => void queryStore.deliverActionScript(documentId, dest)}
       />
     </div>

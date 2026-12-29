@@ -71,9 +71,10 @@ function mount<P extends object>(Component: React.ComponentType<P>, props: P, wo
 function fullWorkbench() {
   const fixture = workbenchFixture()
   cleanups.push(() => fixture.dispose())
+  const themeSnapshot = { active: { colors: dark } }
   const workbench = {
     ...fixture,
-    theme: { getSnapshot: () => ({ active: { colors: dark } }), subscribe: () => () => {}, accent: () => undefined }
+    theme: { getSnapshot: () => themeSnapshot, subscribe: () => () => {}, accent: () => undefined }
   } as unknown as Workbench
   return { fixture, workbench }
 }
@@ -142,10 +143,29 @@ describe('Batch 8 UI fixes (Plans, Query Store, Deadlocks, Logs, Activity Monito
 
     const offStyle = computed(['button', '.ui-button'])
     const onStyle = computed(['button', '.ui-button', '[aria-pressed="true"]'])
-    const onHoverStyle = computed(['button', '.ui-button', '[aria-pressed="true"]', ':hover', ':not(:disabled)'])
+    const onHoverStyle = computed(['button', '.ui-button', '[aria-pressed="true"]', ':hover', ':not(:disabled)', ':not([aria-disabled="true"])'])
     expect(onStyle.get('background-color')).toBe('var(--varia-list-activeSelectionBackground)')
     expect(onHoverStyle.get('background-color')).toBe('var(--varia-list-activeSelectionBackground)')
     expect(onStyle.get('background-color')).not.toBe(offStyle.get('background-color'))
+
+    // Forced-colors: enabled pressed uses Highlight/HighlightText, focused adds a HighlightText ring, disabled uses GrayText.
+    const hcEnabled = computed(['button', '.ui-button', '[aria-pressed="true"]', ':not(:disabled)', ':not([aria-disabled="true"])'], true)
+    expect(hcEnabled.get('forced-color-adjust')).toBe('none')
+    expect(hcEnabled.get('background-color')).toBe('Highlight')
+    expect(hcEnabled.get('color')).toBe('HighlightText')
+    expect(hcEnabled.get('border-color')).toBe('Highlight')
+
+    const hcFocused = computed(['button', '.ui-button', '[aria-pressed="true"]', ':not(:disabled)', ':not([aria-disabled="true"])', ':focus-visible'], true)
+    expect(hcFocused.get('outline-color')).toBe('2px solid HighlightText')
+    expect(hcFocused.get('outline-offset')).toBe('-3px')
+
+    for (const disabledToken of [':disabled', '[aria-disabled="true"]']) {
+      const hcDisabled = computed(['button', '.ui-button', '[aria-pressed="true"]', disabledToken], true)
+      expect(hcDisabled.get('opacity'), disabledToken).toBe('1')
+      expect(hcDisabled.get('color'), disabledToken).toBe('GrayText')
+      expect(hcDisabled.get('background-color'), disabledToken).toBe('transparent')
+      expect(hcDisabled.get('border-color'), disabledToken).toBe('GrayText')
+    }
   })
 
   it('UI-160 & UI-316: Sessions uses Segmented for View and shows an empty message with Clear filters when filtered to 0 rows', async () => {
@@ -168,13 +188,15 @@ describe('Batch 8 UI fixes (Plans, Query Store, Deadlocks, Logs, Activity Monito
     const showGroup = view.host.querySelector('[role="group"][aria-label="Show"]')!
     expect(showGroup.querySelectorAll('button.chip')).toHaveLength(2)
 
-    // UI-160: Empty filtered grid shows message + Clear filters button that resets the filter.
+    // UI-160: Empty filtered grid shows message + Clear filters button that resets the filter and focuses the filter box.
     const emptyBox = view.host.querySelector('.activity-pane-empty')!
     expect(emptyBox.textContent).toContain('No sessions match the filters.')
     const clearBtn = emptyBox.querySelector('button')!
     expect(clearBtn.textContent).toBe('Clear filters')
     await act(async () => { clearBtn.click() })
     expect(fixture.activity.get(docId)!.processes.text).toBe('')
+    const filterInput = view.host.querySelector<HTMLInputElement>('input[type="search"]')!
+    expect(document.activeElement).toBe(filterInput)
   })
 
   it('UI-316: Recent Expensive Queries uses Segmented for Rank by and keeps Chip for Show', async () => {
@@ -229,6 +251,81 @@ describe('Batch 8 UI fixes (Plans, Query Store, Deadlocks, Logs, Activity Monito
     }))
     expect(manualHtml).not.toContain('data-auto-size')
     expect(manualHtml).toContain('flex-basis:40%')
+  })
+
+  it('UI-208: QueryStoreDocument locks plan height when Script opens and releases it on Script resize or window resize', async () => {
+    const { fixture, workbench } = fullWorkbench()
+    fixture.connect(connectionInfo('c1'))
+    const docId = 'qs-lock-test'
+    const baseDoc = {
+      documentId: docId,
+      connectionId: 'c1',
+      serverLabel: 'sql01',
+      database: 'AppData',
+      disconnected: false,
+      view: 'tracked' as const,
+      window: '1h' as const,
+      metric: 'duration' as const,
+      statistic: 'avg' as const,
+      searchText: '',
+      loadingOverview: false,
+      loadingRanked: false,
+      loadingDetail: false,
+      loadingPlanXml: false,
+      executingAction: false,
+      rows: [{
+        queryId: 42, objectName: 'dbo.GetOrders', queryTextPreview: 'SELECT 1', planCount: 1, executions: 10,
+        totalDurationMs: 50, avgDurationMs: 5, totalCpuMs: 20, avgCpuMs: 2, totalLogicalReads: 100, avgLogicalReads: 10,
+        totalLogicalWrites: 0, avgLogicalWrites: 0, totalPhysicalReads: 0, avgPhysicalReads: 0, totalRowCount: 10, avgRowCount: 1,
+        totalMemoryGrantKb: 0, avgMemoryGrantKb: 0, totalTempdbSpaceUsedKb: 0, avgTempdbSpaceUsedKb: 0,
+        hasForcedPlan: false, hasForceFailure: false, lastExecutionTime: ''
+      }],
+      rowsTruncated: false,
+      selectedQueryId: 42,
+      selectedPlanId: 7,
+      detail: {
+        queryId: 42, objectName: 'dbo.GetOrders', sqlText: 'SELECT 1', sqlTruncated: false,
+        plans: [{ planId: 7, isForcedPlan: false, isParallelPlan: false, forceFailureCount: 0, lastForceFailureReasonDesc: '', planTypeDesc: '', compatibilityLevel: 160, queryPlanHash: '0x01', executions: 10, avgDurationMs: 5, avgCpuMs: 2, avgLogicalReads: 10, avgLogicalWrites: 0, avgPhysicalReads: 0, avgRowCount: 1, avgMemoryGrantKb: 0, avgTempdbSpaceUsedKb: 0, totalDurationMs: 50, totalCpuMs: 20, totalLogicalReads: 100, firstExecutionTime: '', lastExecutionTime: '' }],
+        intervals: []
+      },
+      script: { open: false, size: 0.28, autoSize: true, content: { state: 'idle' as const } }
+    }
+    fixture.queryStore.seedDocument(baseDoc)
+    const view = mount(QueryStoreDocument, { documentId: docId }, workbench)
+    await view.render()
+
+    const planWrap = view.host.querySelector<HTMLDivElement>('.qs-plan-viewer-wrap')!
+    expect(planWrap).not.toBeNull()
+    Object.defineProperty(planWrap, 'clientHeight', { value: 360, configurable: true })
+
+    // Re-trigger closed measurement via a query change so lastPlanHeight captures 360.
+    await act(async () => {
+      fixture.queryStore.seedDocument({ ...baseDoc, selectedQueryId: 43, detail: { ...baseDoc.detail, queryId: 43 } })
+    })
+    await view.render()
+    expect(fixture.queryStore.getSnapshot().documents[docId]!.script.autoSize).toBe(true)
+
+    // Opening Script locks planWrap minHeight to 360px.
+    await act(async () => { fixture.queryStore.toggleScriptDrawer(docId) })
+    await view.render()
+    expect(planWrap.style.minHeight).toBe('360px')
+
+    // Resizing the Script drawer clears autoSize and releases lockedPlanHeight.
+    await act(async () => { fixture.queryStore.resizeScriptDrawer(docId, 0.35) })
+    await view.render()
+    expect(fixture.queryStore.getSnapshot().documents[docId]!.script.autoSize).toBe(false)
+    expect(planWrap.style.minHeight).toBe('')
+
+    // Closing and reopening locks again; window resize releases the lock.
+    await act(async () => { fixture.queryStore.toggleScriptDrawer(docId) })
+    await view.render()
+    await act(async () => { fixture.queryStore.toggleScriptDrawer(docId) })
+    await view.render()
+    expect(planWrap.style.minHeight).toBe('360px')
+
+    await act(async () => { window.dispatchEvent(new Event('resize')) })
+    await view.render()
+    expect(planWrap.style.minHeight).toBe('')
   })
 
   it('UI-209: Tracked Queries puts the search form in the Ranked queries header instead of the shared toolbar', async () => {

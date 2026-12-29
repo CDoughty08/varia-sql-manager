@@ -74,6 +74,7 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
   }
   const viewId = useId()
   const clearFilters = () => { setClearSeq(seq => seq + 1); activity.clearProcessesFilter(state.id) }
+  const clearFromEmpty = () => { clearFilters(); pane.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus() }
   const filteredEmpty = table?.descriptor.rowsAvailable === 0 && !problem && activeFilters(filter) > 0
   return <div ref={pane} className="activity-pane-content" data-activity-grid="processes" onFocus={sessionRows.onFocus}>
     <PaneTools label="Sessions filters" end={<>
@@ -96,7 +97,7 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
     </PaneTools>
     <PaneState problem={problem} hasRows={!!table} waiting={waiting}
       empty={filteredEmpty ? 'No sessions match the filters.' : undefined}
-      emptyAction={filteredEmpty ? { label: 'Clear filters', run: clearFilters } : undefined}>
+      emptyAction={filteredEmpty ? { label: 'Clear filters', run: clearFromEmpty } : undefined}>
       <LiveGridPane pickedRows identity={sessionIdentity('sessions')} live={handle} probe={probe} table={0} label="Sessions" toneLabel={processesToneLabel} state={activity.gridState(state.id, 'processes')} filters={filters} onFind={find}
         onGrid={sessionRows.onGrid} rows={sessionRows.rows} onOpenLink={sessionRows.onOpenLink} />
     </PaneState>
