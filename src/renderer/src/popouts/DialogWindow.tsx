@@ -353,7 +353,8 @@ function childLooksMaximized(child: Window, platform: Platform, zoom = pageZoomF
 /**
  * Shows `children` (a dialog's `role="dialog"` element) in a dialog window of `kind`, or over the main window where it
  * cannot open. `onClose` runs when the user closes the window itself (its close button, Alt+F4, ⌘W); `raise` brings an open
- * window forward whenever it changes (Tools › Options… again while it is open).
+ * window forward whenever it changes (Tools › Options… again while it is open). `returnsFocus` is asked as the window goes:
+ * false leaves the opener's window where it is, for a dialog that closes by itself while the user works elsewhere.
  */
 export default function DialogWindow({
   kind,
@@ -362,6 +363,7 @@ export default function DialogWindow({
   onBackdropMouseDown,
   onClose,
   raise,
+  returnsFocus,
   children
 }: {
   readonly kind: DialogWindowKind
@@ -370,6 +372,7 @@ export default function DialogWindow({
   readonly onBackdropMouseDown?: () => void
   readonly onClose: () => void
   readonly raise?: unknown
+  readonly returnsFocus?: () => boolean
   readonly children: ReactNode
 }) {
   const workbench = useOptionalWorkbench()
@@ -390,6 +393,8 @@ export default function DialogWindow({
   const closeRef = useRef(onClose)
   const fellBack = useRef(false)
   closeRef.current = onClose
+  const returnsFocusRef = useRef(returnsFocus)
+  returnsFocusRef.current = returnsFocus
   const titleRef = useRef(title)
   titleRef.current = title
 
@@ -526,6 +531,7 @@ export default function DialogWindow({
       if (!child.closed) child.close()
       // The main window takes the keyboard back for the focus the dialog returns, when the dialog opened from it;
       // a parent dialog window (e.g. SsisEditorModal -> ExpressionEditorModal) regains focus directly.
+      if (returnsFocusRef.current?.() === false) return
       if (!opener || opener === window) window.focus()
       else if (!opener.closed && typeof opener.focus === 'function') opener.focus()
     }

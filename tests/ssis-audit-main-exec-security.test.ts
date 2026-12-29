@@ -36,6 +36,9 @@ import {
 } from '../src/main/ssis-studio/execution-router'
 import { GitDiffRunner, isUncOrNtDevicePath, validateWorkspaceGitEntry } from '../src/main/ssis-studio/git-diff-runner'
 import { HybridExecutionCoordinator, type HybridLocalProviderLike } from '../src/main/ssis-studio/hybrid-coordinator'
+import { BackendError } from '../src/main/backend/errors'
+import { unwrap } from '../src/renderer/src/ssis-studio/services/types'
+import type { ApiResult, ErrorDetails } from '../src/shared/contracts'
 import { registerSsisStudioIpc } from '../src/main/ssis-studio/ipc'
 import { SsisPortabilityService, SsisPortabilityUntrustedError } from '../src/main/ssis-studio/portability'
 import { materializeProjectStream } from '../src/main/ssis-studio/project-stream'
@@ -411,6 +414,25 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
       expect(trustWorkspace.mock.calls).toEqual([['/work/contoso']])
       await trust()
       expect(confirmTrust).toHaveBeenCalledTimes(2)
+    })
+
+    it('tells the renderer which row a save was refused for, and nothing else of the details', async () => {
+      const { ipcMain, invoke } = makeIpcHarness()
+      let details: ErrorDetails = { row: 2, field: 'value', exception: 'System.Exception (0x80131500)' }
+      registerSsisStudioIpc({
+        ipcMain,
+        trusted: () => true,
+        getWindow: () => null,
+        session: { savePackageVariables: async () => { throw new BackendError('INVALID_PARAMS', 'Row 2 was refused.', details) } } as unknown as SsisStudioSessionService
+      })
+      const save = () => invoke<ApiResult<never>>('varia:ssis-studio-save-package-variables', { packageId: randomUUID(), variables: [] })
+      const refused = await save()
+      expect(refused).toEqual({ ok: false, error: 'Row 2 was refused.', code: 'INVALID_PARAMS', details: { row: 2, field: 'value' } })
+      let thrown: unknown
+      try { unwrap(refused) } catch (error) { thrown = error }
+      expect(thrown).toMatchObject({ details: { row: 2, field: 'value' } })
+      details = { exception: 'System.Exception (0x80131500)' }
+      expect(await save()).toEqual({ ok: false, error: 'Row 2 was refused.', code: 'INVALID_PARAMS' })
     })
 
     it('scrubs data viewer buffers for all packages on varia:ssis-studio-unload-project', async () => {

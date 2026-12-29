@@ -300,7 +300,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     outputGridComparison: target?.kind === 'output' && target.view === 'grid' && target.resultKind === 'diff',
     outputLiveSortable: target?.kind === 'output' && !!target.live?.sortable,
     outputLiveFilterable: target?.kind === 'output' && !!target.live?.filterable,
-    outputLiveRows: target?.kind === 'output' ? target.live?.rows?.kind ?? '' : '',
+    outputLiveRows: target?.kind === 'output' && !(target.live?.rows?.kind === 'session' && target.column !== undefined && target.row === undefined) ? target.live?.rows?.kind ?? '' : '',
     pane: target?.kind === 'dockTab' ? target.pane : '',
     panePopout: target?.kind === 'dockTab' && target.popout,
     explorerToolsLost: target?.kind === 'explorerTools' && !!target.node?.lost,
