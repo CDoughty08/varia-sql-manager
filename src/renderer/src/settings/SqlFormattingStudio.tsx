@@ -1145,6 +1145,17 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
       .map(sec => ({ section: sec, ...FORMAT_SECTION_META[sec], rules: map.get(sec)! }))
   }, [filteredRules])
 
+  const profileNameOf = (id: string | null | undefined, fallback: string) =>
+    id ? allProfiles.find(profile => profile.id === id)?.name ?? id : fallback
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!renaming) return
+    const input = renameInputRef.current
+    if (!input) return
+    input.focus({ preventScroll: true })
+    input.select()
+  }, [renaming])
+
   const failed = !!status.failed && !!status.message
   const feedback = status.message || detectEvidence || lastRunFallbackNotice || selectedProfile.description || 'Hover or focus a rule to inspect affected preview lines and a Before / After snippet.'
 
@@ -1159,6 +1170,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               ref={profileSelectRef}
               id="sql-fmt-profile-select"
               className="ui-field sql-fmt-profile-select"
+              title={selectedProfile.name}
               value={selectedProfile.id}
               onChange={event => { setSelectedProfileId(event.target.value); clearFailure(); setRenaming(false); setCreating(false) }}
             >
@@ -1222,6 +1234,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                     onChange={event => setNewProfileName(event.target.value)}
                     onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleCreateProfile(dismiss) } }}
                   />
+                  <span className="sql-fmt-char-count" aria-live="polite">{newProfileName.length}/64</span>
                   <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleCreateProfile(dismiss)}>
                     Create
                   </button>
@@ -1254,6 +1267,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               {dismiss => (
                 <div className="sql-fmt-inline-form">
                   <input
+                    ref={renameInputRef}
                     type="text"
                     className="ui-field sql-fmt-inline-input"
                     maxLength={64}
@@ -1263,6 +1277,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                     onChange={event => setRenameText(event.target.value)}
                     onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleRenameProfile(dismiss) } }}
                   />
+                  <span className="sql-fmt-char-count" aria-live="polite">{renameText.length}/64</span>
                   <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleRenameProfile(dismiss)}>
                     Save Name
                   </button>
@@ -1318,8 +1333,9 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
             <label htmlFor="sql-fmt-extends-select" className="sql-fmt-field-label">Extends</label>
             <select
               id="sql-fmt-extends-select"
-              className="ui-field sql-fmt-compact-select"
+              className="ui-field sql-fmt-compact-select sql-fmt-extends-select"
               disabled={isBuiltIn}
+              title={profileNameOf(selectedProfile.extends, 'Calm Pro Defaults (Root)')}
               value={selectedProfile.extends ?? ''}
               onChange={event => handleExtendsChange(event.target.value)}
             >
@@ -1441,6 +1457,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               className="ui-field sql-fmt-tiny-select"
               data-control-size="dense"
               aria-label="Global default formatting profile"
+              title={profileNameOf(profilesState.defaults.global, 'Built-in fallback')}
               value={profilesState.defaults.global ?? ''}
               onChange={event => void handleSetScope('global', event.target.value || null)}
             >
@@ -1458,6 +1475,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               className="ui-field sql-fmt-tiny-select"
               data-control-size="dense"
               aria-label="T-SQL default formatting profile"
+              title={profileNameOf(profilesState.defaults.dialect.tsql, `Inherit (${profileNameOf(profilesState.defaults.global, 'Varia Calm Pro')})`)}
               value={profilesState.defaults.dialect.tsql ?? ''}
               onChange={event => void handleSetScope('dialect', event.target.value || null, 'tsql')}
             >
@@ -1475,6 +1493,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               className="ui-field sql-fmt-tiny-select"
               data-control-size="dense"
               aria-label="BigQuery default formatting profile"
+              title={profileNameOf(profilesState.defaults.dialect.bigquery, `Inherit (${profileNameOf(profilesState.defaults.global, 'Varia Calm Pro')})`)}
               value={profilesState.defaults.dialect.bigquery ?? ''}
               onChange={event => void handleSetScope('dialect', event.target.value || null, 'bigquery')}
             >
@@ -1493,6 +1512,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                 className="ui-field sql-fmt-tiny-select"
                 data-control-size="dense"
                 aria-label="Connection default formatting profile"
+                title={profileNameOf(profilesState.defaults.connections[activeConnectionKey], 'Inherit')}
                 value={profilesState.defaults.connections[activeConnectionKey] ?? ''}
                 onChange={event => void handleSetScope('connection', event.target.value || null)}
               >

@@ -6,6 +6,7 @@ import { builtinThemes } from '../../../shared/theme/palette'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { themeChoice } from '../../../shared/theme/choice'
 import type { ThemeMode, ThemePreference, ThemePreview, ThemeState, ThemeSummary, ThemeType } from '../../../shared/theme/types'
+import { editorFontFamily } from '../fonts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import Switch from '../kit/Switch'
@@ -19,7 +20,7 @@ import { trapFocus } from '../trap-focus'
 import {
   ancestorIds, commitOptions, firstPage, labelParts, loadOptionsRailWidth,
   optionsRailLimits, pageForm, pendingSettingsCount, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue, shortProblem,
-  ruleDescription, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowDescription, type RowGroup, type SettingRow
+  sqlSyntaxCssVars, ruleDescription, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, valueProblem, type OptionsDraft, type RowDescription, type RowGroup, type SettingRow
 } from './options-form'
 import { applicableOptions, editHints, editOptions, followOptions, optionsWrite, resolveOptionsConflict, startOptionsEdit } from './options-edit'
 import { effectiveModeSummary, HintActions, HintPicker, HintPresets, OptionsConflict } from './QueryHintOptions'
@@ -43,7 +44,7 @@ import { useShortcuts, useShortcutsSnapshot } from '../core/ShortcutsContext'
 import type { ShortcutFile } from '../../../shared/commands/shortcut-schema'
 import type { CaptureSource } from './shortcuts/CaptureField'
 import ShortcutsPage from './shortcuts/ShortcutsPage'
-import { followStored, gestureClash, sameShortcuts, saveRevision, shortcutsToSave, stagedChanges, startShortcutEdit, type ShortcutEdit } from './shortcuts/shortcut-draft'
+import { firstGestureClash, followStored, sameShortcuts, saveRevision, shortcutsToSave, stagedChanges, startShortcutEdit, type ShortcutEdit } from './shortcuts/shortcut-draft'
 
 const shortcutsPage = 'environment.shortcuts'
 /** Its rules are saved profiles, which the footer's reset does not touch. */
@@ -122,7 +123,6 @@ interface RowProps {
   grouped?: boolean
   onFocusKey(key: SettingKey): void
   onHoverKey(key: SettingKey): void
-  onLeaveKey(key: SettingKey): void
   /** A typed field lost the focus, so its value can be checked. */
   onBlurKey(key: SettingKey): void
   onChangeKey(key: SettingKey, text: string): void
@@ -137,7 +137,7 @@ export const rowHint = (row: SettingRow): string => [row.def.type === 'integer' 
  * A compact single-line form row: label + badges on the left, optional search description snippet only when
  * matching in the description rather than the label, and aligned control + reserved per-row reset slot on the right.
  */
-const FormRow = memo(function FormRow({ row, effective, error, focused, searchQuery, showDescriptionSnippet, appliesOnPage, canRevert, grouped, onFocusKey, onHoverKey, onLeaveKey, onBlurKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
+const FormRow = memo(function FormRow({ row, effective, error, focused, searchQuery, showDescriptionSnippet, appliesOnPage, canRevert, grouped, onFocusKey, onHoverKey, onBlurKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
   const { def, key } = row, id = controlId(key), hint = rowHint(row), isSegmented = def.type === 'enum' && def.presentation === 'radio'
   const onFocus = () => onFocusKey(key)
   const onBlur = () => onBlurKey(key)
@@ -174,7 +174,7 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
     : row.changed
       ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${def.label}`} title={`Reset ${def.label} to default`} onClick={event => { event.stopPropagation(); focusBesideReset(event.currentTarget, '.options-form-row', '.options-page', { otherwise: event.currentTarget.closest('.options-page')?.querySelector<HTMLElement>('.options-search-crumb') }); onResetKey(key) }}><Icon name="discard" /></button>
       : <span className="options-row-reset-slot" aria-hidden="true" />
-  return <div className="options-form-row" data-focused={focused || undefined} data-changed={row.changed || undefined} data-disabled={row.disabled || undefined} onPointerDown={onFocus} onPointerEnter={() => onHoverKey(key)} onPointerLeave={() => onLeaveKey(key)}>
+  return <div className="options-form-row" data-focused={focused || undefined} data-changed={row.changed || undefined} data-disabled={row.disabled || undefined} onPointerDown={onFocus} onPointerEnter={() => onHoverKey(key)}>
     <div className="options-row-meta">
       <div className="options-row-title">
         {row.changed && <span className="options-row-dot" aria-hidden="true" title="Customized from default" />}
@@ -208,7 +208,6 @@ const FormRow = memo(function FormRow({ row, effective, error, focused, searchQu
   && prev.grouped === next.grouped
   && prev.onFocusKey === next.onFocusKey
   && prev.onHoverKey === next.onHoverKey
-  && prev.onLeaveKey === next.onLeaveKey
   && prev.onBlurKey === next.onBlurKey
   && prev.onChangeKey === next.onChangeKey
   && prev.onResetKey === next.onResetKey
@@ -281,16 +280,13 @@ function ThemeSection({ preference, themes, activeType, highlight, onChange, onC
   </section>
 }
 
-function SqlFontPreview({ fontSize, theme }: { readonly fontSize: number; readonly theme?: ThemeState['active'] }) {
+function SqlFontPreview({ fontSize, lineHeight, platform, theme }: { readonly fontSize: number; readonly lineHeight: number; readonly platform: string; readonly theme?: ThemeState['active'] }) {
   const numeric = Number.isFinite(fontSize) ? Math.min(72, Math.max(8, Math.round(fontSize))) : 13
-  const syntaxVars = theme ? {
-    '--sql-kw': theme.syntax.keyword.foreground,
-    '--sql-fn': theme.syntax.predefined.foreground,
-    '--sql-str': theme.syntax.string.foreground,
-    '--sql-num': theme.syntax.number.foreground,
-    '--sql-cm': theme.syntax.comment.foreground
-  } as CSSProperties : undefined
-  const codeStyle = { fontSize: `${numeric}px` } as CSSProperties
+  const effectiveLineHeight = Number.isFinite(lineHeight) && lineHeight > 0
+    ? Math.min(48, Math.max(8, Math.round(lineHeight)))
+    : Math.max(8, Math.round(numeric * (platform === 'darwin' ? 1.5 : 1.35)))
+  const syntaxVars = sqlSyntaxCssVars(theme) as CSSProperties | undefined
+  const codeStyle = { fontFamily: editorFontFamily, fontSize: `${numeric}px`, lineHeight: `${effectiveLineHeight}px` } as CSSProperties
   return <div className="options-sql-preview" style={syntaxVars} aria-label="Editor font size preview">
     <div className="options-sql-preview-head">
       <span>Live Query Editor Preview · {numeric} px</span>
@@ -432,6 +428,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const errors = useMemo<ReadonlyMap<string, string>>(() => new Map([...marks].filter(([key]) => valueProblem(settingDef(key as SettingKey), draft[key as SettingKey]) !== undefined)), [marks, draft])
   const [error, setError] = useState('')
   const [conflicts, setConflicts] = useState<readonly SettingKey[]>([])
+  const [revealGesture, setRevealGesture] = useState<{ readonly id: string; readonly seq: number }>()
   const [saving, setSaving] = useState(false)
   /** What last succeeded here (Apply, an export), in the footer until the next edit or another view. */
   const [notice, setNotice] = useState('')
@@ -584,8 +581,9 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const focusRow = useCallback((key: SettingKey) => {
     const id = appearanceHint(key)
     if (id) setAppearanceId(id)
+    hoverStore.set(undefined)
     setFocused(key)
-  }, [])
+  }, [hoverStore])
   useEffect(() => {
     if (request === firstRequest.current || !request.open) return
     firstRequest.current = request
@@ -611,15 +609,15 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setConfirmClose(false)
     formElement?.focus()
   }
-  const showPage = (id: string, node = firstPage(id)) => {
-    const target = firstPage(id)
+  const showPage = (id: string, node?: string) => {
+    const target = shownTree ? firstPage(id, shownTree) : firstPage(id)
     if (target === hintAppearancePage && showingUnified) {
       const matches = unifiedEntries.find(entry => entry.pageId === target)?.settings.map(row => appearanceHint(row.key))
       const first = matches?.find(kind => kind !== undefined)
       if (first && !matches?.includes(appearanceId)) setAppearanceId(first)
     }
     setPage(target)
-    setTreeFocus(node)
+    setTreeFocus(node ?? target)
     setBrowseScope('page')
     setNotice('')
     setSection('all')
@@ -681,7 +679,9 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (problem) setErrors(current => current.get(key) === problem ? current : new Map(current).set(key, problem))
   }, [])
   const hoverRow = useCallback((key: SettingKey) => hoverStore.set(key), [hoverStore])
-  const leaveRow = useCallback((key: SettingKey) => hoverStore.clear(key), [hoverStore])
+  // Leaving an individual row keeps its description until another row is entered, focus moves, or the pointer leaves the page area.
+  const leaveRow = useCallback((_key: SettingKey) => {}, [])
+  const clearHover = useCallback(() => hoverStore.set(undefined), [hoverStore])
   const hoverStudioRow = useCallback((key: string | undefined) => hoverStore.set(key), [hoverStore])
   const change = useCallback((key: SettingKey, text: string) => {
     setDraft(current => setDraftValue(current, key, text))
@@ -742,10 +742,11 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       if (!keepOpen) finishClose()
       return
     }
-    const clash = shortcutFile && gestureClash(shortcutFile, platform)
+    const clash = shortcutFile && firstGestureClash(shortcutFile, platform)
     if (clash) {
-      setError(`Shortcuts were not saved: ${clash} Choose another modifier in the Mouse view.`)
+      setError(`Shortcuts were not saved: ${clash.message} Choose another modifier in the Mouse view.`)
       if (page !== shortcutsPage || showingUnified) showPage(shortcutsPage)
+      setRevealGesture(current => ({ id: clash.id, seq: (current?.seq ?? 0) + 1 }))
       return
     }
     const asking = settings.dialog.getSnapshot()
@@ -841,7 +842,16 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const searchQuery = searchResult ? query : ''
   const highlight = (label: string): ReactNode => highlightText(label, searchQuery)
   const unifiedRows = useMemo(() => unifiedEntries.flatMap(entry => entry.settings), [unifiedEntries])
-  const showDescription = (showingUnified && unifiedEntries.length > 0) || (!showingUnified && form.page.layout !== 'shortcuts')
+  const showDescription = showingUnified || form.page.layout !== 'shortcuts'
+  const unifiedFallbackText = searchResult
+    ? unifiedEntries.length === 0
+      ? 'No settings match your search. Try a shorter term or clear the search box.'
+      : unifiedRows.length === 0
+        ? 'Select a page link above to view or change its options.'
+        : 'Point at a setting, or move the focus to it, to see what it does.'
+    : unifiedEntries.length === 0
+      ? 'Settings you change appear here until you apply or save them.'
+      : 'Point at a modified setting, or move the focus to it, to see what it does.'
 
   const groups = (list: readonly RowGroup[]) => list.map((group, index) => <section key={group.label ?? index} className="options-group" role="group" aria-label={group.label} aria-description={group.description}>
     {group.label && <div className="options-section-head">
@@ -851,7 +861,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     </div>}
     <div className="options-grid">
       {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} grouped appliesOnPage={!!pageApplies} effective={effectiveModeSummary(hints, row.key)}
-        onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting} />)}
+        onFocusKey={focusRow} onHoverKey={hoverRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting} />)}
     </div>
   </section>)
 
@@ -881,6 +891,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   return <DialogWindow kind="options" onClose={requestClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-busy={saving || undefined} aria-labelledby="options-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); void commit(false) }} onKeyDown={keyDown}>
     <DialogHeading id="options-title" title="Options" closeLabel="Close options" disabled={saving} onClose={requestClose} />
+    <div className="options-body-wrap" style={{ '--options-rail': `${railWidth}px` } as CSSProperties}>
     <ResizableSplit
       className="options-body"
       railClassName="options-nav"
@@ -929,14 +940,14 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           </h3>
           {unifiedEntries.length === 0
             ? <p className="options-empty" role="status">{query.trim() ? 'No settings match.' : 'No unsaved changes.'}</p>
-            : <div className="options-form options-search-results">
+            : <div className="options-form options-search-results" onPointerLeave={clearHover}>
               {unifiedEntries.map(entry => <div key={entry.pageId} className="options-search-group">
                 <button type="button" className="options-search-crumb" data-page={entry.pageId} onClick={() => openFromPage(entry.pageId)}>{entry.path} ›</button>
                 {entry.appearance && <MatchingHints {...entry.appearance} onSelect={selectAppearance} />}
                 {entry.showTheme && themeState && <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />}
                 {entry.settings.length > 0 && <div className="options-grid">
                   {entry.settings.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} showDescriptionSnippet={!!searchResult} effective={effectiveModeSummary(hints, row.key)}
-                    onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting}
+                    onFocusKey={focusRow} onHoverKey={hoverRow} onBlurKey={checkRow} onChangeKey={change} onResetKey={resetOneSetting}
                     canRevert={modifiedOnly && unsavedSet.has(row.key)} onRevertKey={revertInList} />)}
                 </div>}
                 {entry.hidden?.map(def => <div key={def.key} className="options-hint-toolbar">
@@ -964,8 +975,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           {form.page.id === 'objectExplorer.commands' && indexStorageText && <p className="options-note" data-tone="warning" role="note"><Icon name="warning" /><span>{indexStorageText}</span></p>}
           {form.page.layout === 'shortcuts'
             ? <ShortcutsPage draft={shortcutDraft} stored={shortcutEdit.base.file} platform={platform} files={shortcuts} capture={capture} linked={linked} onOpenPage={openFromPage}
-              salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onStatus={setNotice} onChange={next => { setShortcutDraft(next); setError(''); setNotice(''); setConfirmClose(false) }} />
-            : <div className="options-form">
+              salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onStatus={setNotice} revealGesture={revealGesture} onChange={next => { setShortcutDraft(next); setError(''); setNotice(''); setConfirmClose(false) }} />
+            : <div className="options-form" onPointerLeave={clearHover}>
                 {form.provider === 'theme' && (themeState
                   ? <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />
                   : <p className="options-note">{highlight('Color theme')}: View › Theme</p>)}
@@ -993,21 +1004,33 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 {form.page.id === 'textEditor.queryHints.general' && <HintPresets hints={hints} onEdit={changeHints} />}
                 {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
                 {form.page.id === 'environment.queryHistory' && <QueryHistoryOptionsSection />}
-                {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} theme={themeState?.active} />}
+                {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} lineHeight={Number(draft['textEditor.monaco.lineHeight']) || 0} platform={platform} theme={themeState?.active} />}
                 {form.page.id === 'integrationServices.remoteHost' && <SsisRemoteHostSection platform={platform} />}
               </div>}
         </>}
       </div>
     </ResizableSplit>
-    {showDescription && <OptionsDescriptionBar hover={hoverStore} rule={ruleStore} focusedRule={focusedRuleStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
-      fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
-      prompt={showingUnified ? undefined : pagePrompts[form.page.id]} fallbackText={showingUnified ? '' : form.page.description ?? ''} />}
-    {error && <p className="connect-error options-error" role="alert">{error}</p>}
-    {conflicts.length > 0 && <OptionsConflict keys={conflicts} onResolve={keep => {
-      okButton.current?.focus()
-      setEdit(current => resolveOptionsConflict(current, conflicts, keep))
-      setConflicts([]); setError(''); setNotice('')
-    }} />}
+    {!showDescription && (conflicts.length > 0 || error) && <div className="options-overlay-alert">
+      {error && <p className="connect-error options-error" role="alert">{error}</p>}
+      {conflicts.length > 0 && <OptionsConflict keys={conflicts} onResolve={keep => {
+        okButton.current?.focus()
+        setEdit(current => resolveOptionsConflict(current, conflicts, keep))
+        setConflicts([]); setError(''); setNotice('')
+      }} />}
+    </div>}
+    </div>
+    {showDescription && (conflicts.length > 0 || error
+      ? <div className="options-description options-description-status">
+        {error && <p className="connect-error options-error" role="alert">{error}</p>}
+        {conflicts.length > 0 && <OptionsConflict keys={conflicts} onResolve={keep => {
+          okButton.current?.focus()
+          setEdit(current => resolveOptionsConflict(current, conflicts, keep))
+          setConflicts([]); setError(''); setNotice('')
+        }} />}
+      </div>
+      : <OptionsDescriptionBar hover={hoverStore} rule={ruleStore} focusedRule={focusedRuleStore} focused={focused} rows={showingUnified ? unifiedRows : visibleRows} errors={errors}
+        fallbackTitle={showingUnified ? (searchResult ? 'Search Results' : 'Modified Settings') : form.page.title}
+        prompt={showingUnified ? undefined : pagePrompts[form.page.id]} fallbackText={showingUnified ? unifiedFallbackText : form.page.description ?? ''} />)}
     <DialogFooter
       leading={!showingUnified && form.page.layout !== 'shortcuts' && form.page.id !== 'integrationServices.remoteHost' ? <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={() => {
         setDraft(current => resetPage(current, page, platform))

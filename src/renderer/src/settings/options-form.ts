@@ -8,7 +8,28 @@ import { SettingsConflictError, valueSchema, type SettingsPatch } from '../../..
 import { FORMAT_RULE_UI_BY_KEY, FORMAT_RULES, STYLE_CLASS_BADGES, type SqlFormatRuleKey } from '../../../shared/formatting'
 import type { ApiResult } from '../../../shared/contracts'
 import type { ShortcutFile } from '../../../shared/commands/shortcut-schema'
-import type { ThemePreference, ThemePreferencePatch } from '../../../shared/theme/types'
+import type { ResolvedTheme, SyntaxStyle, ThemePreference, ThemePreferencePatch } from '../../../shared/theme/types'
+
+function syntaxTokenVars(prefix: string, style: SyntaxStyle): Record<string, string> {
+  const parts = new Set(style.fontStyle.split(/\s+/).filter(Boolean))
+  return {
+    [`--sql-${prefix}`]: style.foreground,
+    [`--sql-${prefix}-style`]: parts.has('italic') ? 'italic' : 'normal',
+    [`--sql-${prefix}-weight`]: parts.has('bold') ? '700' : '400'
+  }
+}
+
+/** CSS custom properties for SQL syntax tokens in Options previews, matching the active theme's foreground and fontStyle. */
+export function sqlSyntaxCssVars(theme?: ResolvedTheme): Record<string, string> | undefined {
+  if (!theme) return undefined
+  return {
+    ...syntaxTokenVars('kw', theme.syntax.keyword),
+    ...syntaxTokenVars('fn', theme.syntax.predefined),
+    ...syntaxTokenVars('str', theme.syntax.string),
+    ...syntaxTokenVars('num', theme.syntax.number),
+    ...syntaxTokenVars('cm', theme.syntax.comment)
+  }
+}
 
 export const optionsRailLimits = { minWidth: 180, maxWidth: 340, defaultWidth: 224 } as const
 const railStorageKey = 'varia.options.railWidth'
@@ -55,11 +76,19 @@ export interface RowGroup { readonly label?: string; readonly description?: stri
 export interface PageForm { readonly page: SettingPage; readonly provider?: 'theme'; readonly groups: readonly RowGroup[] }
 
 const booleanChoices: readonly OptionChoice[] = [{ value: 'true', label: 'True' }, { value: 'false', label: 'False' }]
-/** The first page at or under `id` that has a layout: selecting a category shows it. */
-export function firstPage(id: string): string {
+/** The first page at or under `id` that has a layout (and is in `allowed`, when filtered): selecting a category shows it. */
+export function firstPage(id: string, allowed?: ReadonlySet<string>): string {
   const page = pageById(id)
   if (!page || page.layout) return id
-  const child = settingPages.find(node => node.parent === id)
+  const children = settingPages.filter(node => node.parent === id)
+  if (allowed) {
+    for (const child of children) {
+      if (!allowed.has(child.id)) continue
+      const found = firstPage(child.id, allowed)
+      if (allowed.has(found)) return found
+    }
+  }
+  const child = children[0]
   return child ? firstPage(child.id) : id
 }
 export const childrenOf = (id: string | undefined): readonly SettingPage[] => settingPages.filter(page => page.parent === id)
@@ -89,9 +118,19 @@ export function treeRows(expanded: ReadonlySet<string>, shown?: ReadonlySet<stri
 }
 
 const textOf = (value: boolean | number | string) => String(value)
-/** Greyed: a `disabledWhen` setting is True, or an `enabledBy` setting is False, in the draft. */
-export const rowDisabled = (def: SettingDef, draft: OptionsDraft): boolean =>
-  (def.disabledWhen !== undefined && draft[def.disabledWhen as SettingKey] === true) || (def.enabledBy !== undefined && draft[def.enabledBy as SettingKey] === false)
+/** Greyed: a `disabledWhen` setting is True, or an `enabledBy` rule is not satisfied, in the draft. */
+export function rowDisabled(def: SettingDef, draft: OptionsDraft): boolean {
+  if (def.disabledWhen !== undefined && draft[def.disabledWhen as SettingKey] === true) return true
+  const rule = def.enabledBy
+  if (rule === undefined) return false
+  if (typeof rule === 'string') return draft[rule as SettingKey] === false
+  if ('values' in rule) return !rule.values.includes(String(draft[rule.key as SettingKey]))
+  const base = draft[rule.defaultKey as SettingKey]
+  return !rule.routes.some(routeKey => {
+    const override = draft[routeKey as SettingKey]
+    return (override === 'default' ? base : override) === rule.value
+  })
+}
 export function settingRow(def: SettingDef, draft: OptionsDraft): SettingRow {
   const key = def.key as SettingKey, value = draft[key]
   return {

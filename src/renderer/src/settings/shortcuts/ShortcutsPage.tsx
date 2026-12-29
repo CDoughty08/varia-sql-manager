@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import type { ApiResult } from '../../../../shared/contracts'
 import type { CommandId } from '../../../../shared/commands/catalog'
@@ -48,6 +48,8 @@ interface Props {
   readonly onOpenPage?: (page: string) => void
   /** Says in the dialog's footer what an action here did. */
   readonly onStatus?: (text: string) => void
+  /** Switches to the Mouse view and scrolls this clashing gesture row into view. */
+  readonly revealGesture?: { readonly id: string; readonly seq: number }
 }
 
 const chipTitles: Readonly<Record<ChipToken, string>> = { modified: 'Modified', conflicts: 'Conflicts', unbound: 'Unbound' }
@@ -81,7 +83,7 @@ type SheetState =
  * Record Keys; the table lists every command with its shortcuts, and the inspector below edits the selected one.
  * Every change is staged in `draft` until OK.
  */
-export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked, onOpenPage, onStatus }: Props) {
+export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked, onOpenPage, onStatus, revealGesture }: Props) {
   const [view, setView] = useState<ShortcutsView>('all')
   const [query, setQuery] = useState('')
   const [recording, setRecording] = useState(false)
@@ -94,6 +96,27 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   const [showNotices, setShowNotices] = useState(false)
   const [busy, setBusy] = useState(false)
   const [pinned, setPinned] = useState<{ readonly command: CommandId; readonly query: string }>()
+  const pageRef = useRef<HTMLDivElement>(null)
+  const lastRevealSeq = useRef(0)
+
+  useEffect(() => {
+    if (!revealGesture || revealGesture.seq === lastRevealSeq.current) return
+    if (view !== 'mouse') {
+      setView('mouse')
+      setRecording(false)
+      setRecord([])
+      setQuery('')
+      return
+    }
+    const row = pageRef.current?.querySelector<HTMLElement>(`tr[data-gesture="${CSS.escape(revealGesture.id)}"]`)
+    if (!row && query) {
+      setQuery('')
+      return
+    }
+    lastRevealSeq.current = revealGesture.seq
+    row?.scrollIntoView?.({ block: 'center' })
+    row?.querySelector<HTMLElement>('select')?.focus({ preventScroll: true })
+  }, [revealGesture, view, query])
 
   const effective = useMemo(() => effectiveRules(platform, draft), [platform, draft])
   const rows = useMemo(() => commandRows(draft, platform, effective), [draft, platform, effective])
@@ -189,7 +212,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   const reset = resetAllCounts(draft, platform)
   const staged = stagedChanges(draft, stored)
 
-  return <div className="shortcuts-page">
+  return <div ref={pageRef} className="shortcuts-page">
     <div className="shortcuts-head">
       <div ref={viewGroup} className="shortcuts-head-main">
         <h4 className="shortcuts-title">Keyboard and mouse shortcuts</h4>

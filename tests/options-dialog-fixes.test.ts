@@ -8,15 +8,17 @@ import { createFakeShortcutsService } from '../src/renderer/src/core/ShortcutsSe
 import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { editorFontFamily } from '../src/renderer/src/fonts'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import * as optionsFormMod from '../src/renderer/src/settings/options-form'
+import SqlFormattingStudio from '../src/renderer/src/settings/SqlFormattingStudio'
 import { SsisRemoteHostSection } from '../src/renderer/src/settings/SsisRemoteHostSection'
 import { searchPages } from '../src/renderer/src/settings/search'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
-import type { SettingsPatch } from '../src/shared/settings/schema'
+import { SettingsConflictError, type SettingsPatch } from '../src/shared/settings/schema'
 import { defaultThemePreference } from '../src/shared/theme/format'
-import type { ThemePreference, ThemeSummary } from '../src/shared/theme/types'
+import type { ResolvedTheme, ThemePreference, ThemeSummary } from '../src/shared/theme/types'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { stylesheetRules } from './fixtures/css-rules'
 import { deferred } from './fixtures/documents'
@@ -40,12 +42,13 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     localStorage.clear()
   })
 
-  async function mountOptions(page: string, options: { shortcuts?: ReturnType<typeof createFakeShortcutsService>; commands?: CommandService; themes?: ThemeSummary[] } = {}) {
-    let values = { ...defaultSettings }
+  async function mountOptions(page: string, options: { shortcuts?: ReturnType<typeof createFakeShortcutsService>; commands?: CommandService; themes?: ThemeSummary[]; platform?: 'win32' | 'darwin' | 'linux'; activeTheme?: ResolvedTheme; initialValues?: Partial<SettingsValues>; updateSettings?: (patch: SettingsPatch, expected?: SettingsPatch) => Promise<{ ok: true; value: { revision: number; values: SettingsValues } } | { ok: false; error: string; code?: string; conflicts?: readonly string[] }> } = {}) {
+    let values = { ...defaultSettings, ...options.initialValues }
     let revision = 1
-    const updateSettings = vi.fn(async (patch: SettingsPatch) => {
+    const updateSettings = vi.fn(async (patch: SettingsPatch, expected?: SettingsPatch) => {
+      if (options.updateSettings) return options.updateSettings(patch, expected)
       values = { ...values, ...patch } as SettingsValues
-      return { ok: true, value: { revision: ++revision, values } }
+      return { ok: true as const, value: { revision: ++revision, values } }
     })
     const settings = new SettingsService({
       getSettings: async () => ({ ok: true, value: { revision, values } }),
@@ -57,7 +60,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     let themeState = {
       revision: 0,
       preference: { ...defaultThemePreference, mode: 'dark' } as ThemePreference,
-      active: resolveBuiltin('dark'),
+      active: options.activeTheme ?? resolveBuiltin('dark'),
       fallback: false, themes: options.themes ?? [], problems: [], problemsOmitted: 0, noticeId: 0
     }
     const themeListeners = new Set<() => void>()
@@ -67,7 +70,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const shortcuts = options.shortcuts ?? createFakeShortcutsService()
     const workbench = {
       settings,
-      platform: 'win32',
+      platform: options.platform ?? 'win32',
       dialogWindows: false,
       keybindings: { capture: () => () => {}, getRevision: () => 0, subscribe: () => () => {}, lookup: () => undefined },
       documents: { focusActive: vi.fn() },
@@ -346,7 +349,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(keep.parentElement!.querySelector('.options-hint')?.textContent).toBe('days')
 
     await act(async () => { treeItem('environment.network').click() })
-    const mode = host.querySelector<HTMLSelectElement>('select[data-setting="environment.network.proxyMode"]')
+    const mode = host.querySelector<HTMLSelectElement>('select[data-setting="environment.network.proxy"]')
     if (mode) await act(async () => { mode.value = 'manual'; mode.dispatchEvent(new Event('change', { bubbles: true })) })
     const proxy = host.querySelector<HTMLInputElement>('input[data-setting="environment.network.proxyServer"]')!
     await act(async () => { proxy.focus(); setInputValue(proxy, 'http://u@x'); proxy.blur() })
@@ -760,5 +763,231 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     }
     expect(pageFormSpy).not.toHaveBeenCalled()
     expect(pendingSpy).not.toHaveBeenCalled()
+  })
+
+  it('opens the first matching page when clicking a category during a search (UI-126)', async () => {
+    await mountOptions('environment.general')
+    const search = host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!
+    await act(async () => { setInputValue(search, 'word wrap') })
+    await act(async () => { treeItem('textEditor').click() })
+    expect(treeItem('textEditor.transactSql.general').getAttribute('aria-selected')).toBe('true')
+    expect(host.querySelector('.options-title')?.textContent).toBe('General')
+    expect(host.querySelector('.options-crumb')?.textContent).toContain('Transact-SQL')
+  })
+
+  it('keeps the description panel mounted during searches and empty Modified views with a hint (UI-225)', async () => {
+    await mountOptions('environment.general')
+    const search = host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!
+    await act(async () => { setInputValue(search, 'word wrap') })
+    expect(host.querySelector('.options-description')).not.toBeNull()
+    await act(async () => { setInputValue(search, 'word wrapx') })
+    const noMatchDesc = host.querySelector('.options-description')
+    expect(noMatchDesc).not.toBeNull()
+    expect(noMatchDesc!.querySelector('p')?.textContent?.trim().length).toBeGreaterThan(0)
+    await act(async () => { setInputValue(search, 'shortcut') })
+    const shortcutDesc = host.querySelector('.options-description')
+    expect(shortcutDesc).not.toBeNull()
+    expect(shortcutDesc!.querySelector('p')?.textContent?.trim().length).toBeGreaterThan(0)
+    await act(async () => { setInputValue(search, '') })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    const emptyModDesc = host.querySelector('.options-description')
+    expect(emptyModDesc).not.toBeNull()
+    expect(emptyModDesc!.querySelector('p')?.textContent?.trim().length).toBeGreaterThan(0)
+    // Shortcuts page itself still hides the description panel to keep room for its table.
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    await act(async () => { treeItem('environment.shortcuts').click() })
+    expect(host.querySelector('.options-description')).toBeNull()
+  })
+
+  it('keeps the hovered setting description across row gaps and clears it on focus or page leave (UI-246)', async () => {
+    await mountOptions('environment.liveData')
+    const rows = [...host.querySelectorAll<HTMLElement>('.options-form-row')]
+    const formEl = host.querySelector<HTMLElement>('.options-form')!
+    expect(rows.length).toBeGreaterThan(2)
+    const descTitle = () => host.querySelector('.options-description strong')?.textContent
+    const labelOf = (row: HTMLElement) => row.querySelector('.options-label')!.textContent
+    await act(async () => { rows[1].dispatchEvent(new MouseEvent('pointerover', { bubbles: true })) })
+    expect(descTitle()).toBe(labelOf(rows[1]))
+    // Leaving row 1 into a gap between rows or groups keeps row 1's description instead of flashing back to row 0.
+    await act(async () => { rows[1].dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: formEl })) })
+    expect(descTitle()).toBe(labelOf(rows[1]))
+    // Keyboard focus on another row immediately takes over.
+    const thirdControl = rows[2].querySelector<HTMLElement>('input, select, button')!
+    await act(async () => { thirdControl.focus() })
+    expect(descTitle()).toBe(labelOf(rows[2]))
+    // Hovering row 1 again, then leaving .options-form returns to the focused row.
+    await act(async () => { rows[1].dispatchEvent(new MouseEvent('pointerover', { bubbles: true })) })
+    expect(descTitle()).toBe(labelOf(rows[1]))
+    await act(async () => { formEl.dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body })) })
+    expect(descTitle()).toBe(labelOf(rows[2]))
+  })
+
+  it('shows conflicts and errors inside the reserved description slot or as a floating overlay on Shortcuts, scrolling clashing gestures into view (UI-224)', async () => {
+    const conflictErr = new SettingsConflictError(['textEditor.queryHints.typingPause'])
+    await mountOptions('textEditor.queryHints.general', {
+      updateSettings: async () => { throw conflictErr }
+    })
+    const pause = host.querySelector<HTMLInputElement>('input[data-setting="textEditor.queryHints.typingPause"]')!
+    await act(async () => { setInputValue(pause, '400') })
+    await act(async () => { footerButton('Apply')!.click() })
+    // Conflict sits inside .options-description (the reserved 88 px slot), never as an extra sibling pushing .options-body.
+    expect(host.querySelector('.options-description .options-hint-conflict')).not.toBeNull()
+    expect(host.querySelectorAll('.options-dialog > .options-error, .options-dialog > .options-hint-conflict')).toHaveLength(0)
+
+    // On Shortcuts > Mouse, a gesture clash renders in .options-overlay-alert (position: absolute) and scrolls the first clashing row into view.
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mountOptions('environment.shortcuts')
+    const mouseRadio = [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(el => el.textContent === 'Mouse')!
+    await act(async () => { mouseRadio.click() })
+    const insertSelect = host.querySelector<HTMLSelectElement>('tr[data-gesture="explorer.dropServerName"] select')!
+    const addServersSelect = host.querySelector<HTMLSelectElement>('tr[data-gesture="explorer.dropServersAdd"] select')!
+    const scrolled: Element[] = []
+    const origScroll = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function () { scrolled.push(this) }
+    try {
+      await act(async () => {
+        insertSelect.value = 'alt'
+        insertSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => {
+        addServersSelect.value = 'alt'
+        addServersSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => { footerButton('Apply')!.click() })
+      expect(host.querySelector('.options-overlay-alert .options-error')?.textContent).toContain('Shortcuts were not saved:')
+      expect(host.querySelectorAll('.options-dialog > .options-error')).toHaveLength(0)
+      expect(scrolled.some(el => el.getAttribute('data-gesture') === 'explorer.dropServerName' || el.getAttribute('data-gesture') === 'explorer.dropServersAdd')).toBe(true)
+    } finally {
+      Element.prototype.scrollIntoView = origScroll
+    }
+    const rules = stylesheetRules()
+    expect(rules.some(r => r.selector === '.options-overlay-alert' && r.declarations.some(d => d.property === 'position' && d.value === 'absolute'))).toBe(true)
+  })
+
+  it('uses editorFontFamily, platform lineHeight, and theme syntax fontStyle in the live SQL previews (UI-293)', async () => {
+    const baseTheme = resolveBuiltin('dark')
+    const customTheme: ResolvedTheme = {
+      ...baseTheme,
+      syntax: { ...baseTheme.syntax, keyword: { foreground: '#93a4ff', fontStyle: 'bold' }, comment: { foreground: '#868e9b', fontStyle: 'italic' } }
+    }
+    await mountOptions('environment.fontsAndColors', {
+      platform: 'win32',
+      activeTheme: customTheme,
+      initialValues: { 'environment.fonts.editorFontSize': 20, 'textEditor.monaco.lineHeight': 0 }
+    })
+    const preview = host.querySelector<HTMLElement>('.options-sql-preview')!
+    const pre = host.querySelector<HTMLElement>('.options-sql-preview-code')!
+    expect(pre.style.fontFamily.replaceAll('"', "'")).toBe(editorFontFamily)
+    expect(pre.style.fontSize).toBe('20px')
+    expect(pre.style.lineHeight).toBe('27px')
+    expect(preview.style.getPropertyValue('--sql-cm-style')).toBe('italic')
+    expect(preview.style.getPropertyValue('--sql-kw-weight')).toBe('700')
+
+    // On macOS, automatic lineHeight ratio is 1.5 (30 px at 20 px font), and explicit lineHeight overrides auto.
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mountOptions('environment.fontsAndColors', {
+      platform: 'darwin',
+      initialValues: { 'environment.fonts.editorFontSize': 20, 'textEditor.monaco.lineHeight': 0 }
+    })
+    expect(host.querySelector<HTMLElement>('.options-sql-preview-code')!.style.lineHeight).toBe('30px')
+    expect(host.querySelector<HTMLElement>('.options-sql-preview')!.style.getPropertyValue('--sql-kw-weight')).toBe('400')
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mountOptions('environment.fontsAndColors', {
+      platform: 'win32',
+      initialValues: { 'environment.fonts.editorFontSize': 20, 'textEditor.monaco.lineHeight': 32 }
+    })
+    expect(host.querySelector<HTMLElement>('.options-sql-preview-code')!.style.lineHeight).toBe('32px')
+
+    // CSS lets <code> inherit font-family and drops hardcoded 600 weight on keywords in both previews.
+    const rules = stylesheetRules()
+    expect(rules.some(r => r.selector === '.options-sql-preview-code code' && r.declarations.some(d => d.property === 'font-family' && d.value === 'inherit'))).toBe(true)
+    for (const sel of ['.options-sql-preview-code .sql-kw', '.monaco-preview .sql-kw']) {
+      const decls = rules.filter(r => r.selector === sel).flatMap(r => r.declarations)
+      expect(decls.some(d => d.property === 'font-weight' && d.value === '600'), sel).toBe(false)
+    }
+  })
+
+  it('draws Remote Execution Host network fields and toggles as standard Options rows in plain words (UI-294)', async () => {
+    await mountOptions('integrationServices.remoteHost')
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(host.querySelector('.ssis-rhost-policy-grid')).toBeNull()
+    expect(host.querySelector('.ssis-rhost-toggles')).toBeNull()
+    const durationInput = host.querySelector<HTMLInputElement>('#ssis-rhost-duration')!
+    expect(durationInput.classList.contains('options-number')).toBe(true)
+    expect(durationInput.closest('.options-form-row')?.querySelector('.options-hint')?.textContent).toBe('seconds')
+    const text = host.querySelector('.ssis-rhost-opts')!.textContent!
+    for (const jargon of ['1-hop', 'gMSA', 'HKCU logon task', 'AllowedRoots']) {
+      expect(text, jargon).not.toContain(jargon)
+    }
+  })
+
+  it('selects the old name when Rename opens on SQL Formatting, shows the 64-char counter, and uses fixed-width selects with tooltips (UI-226)', async () => {
+    const longName = 'Custom Formatting Profile With A Very Long Descriptive Name 0123'
+    const customProfile = { id: 'custom-1', name: longName, baseVersion: 1 as const, extends: 'varia-calm', overrides: {}, enabledClasses: { layout: true, casing: true, normalize: true, rewrite: true } }
+    const origVaria = (window as unknown as { varia?: unknown }).varia
+    ;(window as unknown as { varia?: unknown }).varia = {
+      formattingProfiles: {
+        listState: async () => ({
+          ok: true,
+          value: {
+            customProfiles: [customProfile],
+            defaults: { global: 'custom-1', dialect: { tsql: 'custom-1', bigquery: null }, connections: {} }
+          }
+        }),
+        listTrustedFolders: async () => ({ ok: true, value: [] })
+      }
+    }
+    try {
+      const settings = new SettingsService({
+        getSettings: async () => ({ ok: true, value: { revision: 1, values: { ...defaultSettings } } }),
+        updateSettings: async () => ({ ok: true, value: { revision: 2, values: { ...defaultSettings } } }),
+        onSettingsChanged: () => () => {}
+      } as never)
+      await settings.load()
+      const docSnap = { documents: [], activeId: '' }
+      const connSnap: never[] = []
+      const workbench = {
+        settings,
+        platform: 'win32',
+        documents: { getSnapshot: () => docSnap, subscribe: () => () => {} },
+        connections: { getSnapshot: () => connSnap, subscribe: () => () => {} },
+        sqlFormatting: { format: vi.fn(async () => ({ ok: true, value: { sql: 'SELECT 1' } })) }
+      } as unknown as Workbench
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench,
+          children: createElement(SqlFormattingStudio, { draft: optionsFormMod.draftFrom(defaultSettings) })
+        }))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const profileSelect = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
+      await act(async () => {
+        profileSelect.value = 'custom-1'
+        profileSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(profileSelect.title).toBe(longName)
+      expect(host.querySelector<HTMLSelectElement>('#sql-fmt-extends-select')!.title).toBe('Varia Calm Pro')
+      expect(host.querySelector<HTMLSelectElement>('[aria-label="Global default formatting profile"]')!.title).toBe(longName)
+      expect(host.querySelector<HTMLSelectElement>('[aria-label="T-SQL default formatting profile"]')!.title).toBe(longName)
+
+      const renameButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Rename'))!
+      await act(async () => { renameButton.click() })
+      const renameInput = document.querySelector<HTMLInputElement>('input[aria-label="Rename profile"]')!
+      expect(renameInput).not.toBeNull()
+      expect(renameInput.selectionStart).toBe(0)
+      expect(renameInput.selectionEnd).toBe(longName.length)
+      expect(document.querySelector('.sql-fmt-char-count')?.textContent).toBe(`${longName.length}/64`)
+    } finally {
+      ;(window as unknown as { varia?: unknown }).varia = origVaria
+    }
+    const rules = stylesheetRules()
+    expect(rules.some(r => r.selector === '.sql-fmt-profile-select' && r.declarations.some(d => d.property === 'width'))).toBe(true)
+    expect(rules.some(r => r.selector === '.sql-fmt-extends-select' && r.declarations.some(d => d.property === 'width'))).toBe(true)
+    expect(rules.some(r => r.selector === '.sql-fmt-scope-item > .sql-fmt-tiny-select' && r.declarations.some(d => d.property === 'width'))).toBe(true)
   })
 })

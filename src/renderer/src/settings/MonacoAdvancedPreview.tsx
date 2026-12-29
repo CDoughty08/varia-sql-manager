@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react'
 import type { ThemeState } from '../../../shared/theme/types'
-import type { OptionsDraft } from './options-form'
+import { editorFontFamily } from '../fonts'
+import { sqlSyntaxCssVars, type OptionsDraft } from './options-form'
 
 interface Props {
   readonly draft: OptionsDraft
@@ -47,11 +48,7 @@ export default function MonacoAdvancedPreview({ draft, theme }: Props) {
   const lineNumbersStyle = String(draft['textEditor.monaco.lineNumbersStyle'] ?? 'on')
 
   const syntaxVars = theme ? {
-    '--sql-kw': theme.syntax.keyword.foreground,
-    '--sql-fn': theme.syntax.predefined.foreground,
-    '--sql-str': theme.syntax.string.foreground,
-    '--sql-num': theme.syntax.number.foreground,
-    '--sql-cm': theme.syntax.comment.foreground,
+    ...sqlSyntaxCssVars(theme),
     '--sql-b1': theme.colors['editorBracketHighlight.foreground1'],
     '--sql-b2': theme.colors['editorBracketHighlight.foreground2']
   } as CSSProperties : undefined
@@ -59,6 +56,7 @@ export default function MonacoAdvancedPreview({ draft, theme }: Props) {
   // Match Monaco's pixel floor (MINIMUM_LINE_HEIGHT = 8) enforced by EditorOptionsService.
   const effectiveLineHeight = lineHeight > 0 ? Math.min(48, Math.max(8, lineHeight)) : 0
   const surfaceStyle: CSSProperties = {
+    fontFamily: editorFontFamily,
     ...effectiveLineHeight > 0 ? { lineHeight: `${effectiveLineHeight}px` } : {},
     ...letterSpacing !== 0 ? { letterSpacing: `${Math.min(10, Math.max(-2, letterSpacing))}px` } : {}
   }

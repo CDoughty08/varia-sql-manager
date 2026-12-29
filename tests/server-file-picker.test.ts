@@ -43,7 +43,7 @@ async function mountPicker() {
     return async () => { wait.resolve(answer({ files: { purpose: 'backup', path: folder(index) } } as ActionDescribeRequest)); await settle() }
   }
   const go = async (index: number) => { await act(async () => { serverFiles.setFileName(folder(index)); void serverFiles.ok() }); await settle() }
-  return { serverFiles, hold, go, settle, tree: () => document.querySelector<HTMLElement>('[role="tree"]')! }
+  return { serverFiles, describeObject, hold, go, settle, tree: () => document.querySelector<HTMLElement>('[role="tree"]')! }
 }
 
 it('brings a typed folder to the top once: rows that come later leave the user\'s own scrolling alone', async () => {
@@ -69,4 +69,28 @@ it('gives up bringing a typed folder into view once the user opens or closes a f
   await act(async () => { tree().scrollTop = 5 * 22; tree().dispatchEvent(new Event('scroll', { bubbles: true })) })
   await release()
   expect(tree().scrollTop).toBe(5 * 22)
+})
+
+it('shows errors in place of the info banner without inserting a bar above the list, so double-clicking a file still works (UI-229)', async () => {
+  const { serverFiles, describeObject, settle } = await mountPicker()
+  const banners = () => document.querySelectorAll('.server-files-banner')
+  expect(banners()).toHaveLength(1)
+  expect(banners()[0].classList.contains('is-error')).toBe(false)
+  expect(document.querySelector('.server-file-picker .object-dialog-message')).toBeNull()
+
+  // Typing a non-existent folder path triggers open.error without inserting a second banner above the tree.
+  describeObject.mockResolvedValueOnce({ ok: true, value: { elapsedMs: 1, error: { code: 'PATH_NOT_FOUND', message: 'The folder C:\\Nope\\ was not found.', retryable: true } } })
+  await act(async () => { serverFiles.setFileName('C:\\Nope\\file.bak'); void serverFiles.ok() })
+  await settle()
+  expect(serverFiles.current?.error?.message).toContain('C:\\Nope\\')
+  expect(banners()).toHaveLength(1)
+  expect(banners()[0].classList.contains('is-error')).toBe(true)
+  expect(banners()[0].getAttribute('role')).toBe('alert')
+  expect(document.querySelector('.server-file-picker .object-dialog-message')).toBeNull()
+
+  // Clicking a row clears the error and swaps back to the single info banner in the exact same slot.
+  await act(async () => { serverFiles.select(folder(0)) })
+  expect(serverFiles.current?.error).toBeUndefined()
+  expect(banners()).toHaveLength(1)
+  expect(banners()[0].classList.contains('is-error')).toBe(false)
 })

@@ -334,4 +334,39 @@ describe('Options v2 search, reset, rail clamping and Apply/theme commit', () =>
     expect(clampOptionsRailWidth(340, 640)).toBe(269)
     expect(clampOptionsRailWidth(Number.NaN, 960)).toBe(224)
   })
+
+  it('picks the first matching page under a category when filtered (UI-126)', () => {
+    const found = searchAllOptions('word wrap', 'win32')!
+    expect(firstPage('textEditor', found.shown)).toBe('textEditor.transactSql.general')
+    expect(firstPage('textEditor')).toBe('textEditor.general')
+    expect(firstPage('textEditor', new Set())).toBe('textEditor.general')
+  })
+
+  it('greys proxy fields and word wrap column when the controlling choice switches them off (UI-141)', () => {
+    const row = (page: string, key: string, overrides: Partial<OptionsDraft> = {}) =>
+      pageForm(page, { ...draftFrom(defaultSettings), ...overrides }, 'win32').groups.flatMap(g => g.rows).find(r => r.key === key)!
+
+    // Word wrap column is disabled on Viewport edge ('on'), enabled on At wrap column and Bounded.
+    expect(row('textEditor.monacoAdvanced', 'textEditor.monaco.wordWrapColumn', { 'textEditor.monaco.wordWrapMode': 'on' }).disabled).toBe(true)
+    expect(row('textEditor.monacoAdvanced', 'textEditor.monaco.wordWrapColumn', { 'textEditor.monaco.wordWrapMode': 'wordWrapColumn' }).disabled).toBe(false)
+    expect(row('textEditor.monacoAdvanced', 'textEditor.monaco.wordWrapColumn', { 'textEditor.monaco.wordWrapMode': 'bounded' }).disabled).toBe(false)
+
+    // Proxy server and Bypass proxy for are disabled while Proxy and every Per use route are Automatic/None.
+    for (const key of ['environment.network.proxyServer', 'environment.network.proxyBypass']) {
+      expect(row('environment.network', key, { 'environment.network.proxy': 'automatic' }).disabled, `${key} automatic`).toBe(true)
+      expect(row('environment.network', key, { 'environment.network.proxy': 'none' }).disabled, `${key} none`).toBe(true)
+      expect(row('environment.network', key, { 'environment.network.proxy': 'manual' }).disabled, `${key} manual`).toBe(false)
+      // Enabled when a single Per use route selects 'manual', even with Proxy on Automatic.
+      expect(row('environment.network', key, { 'environment.network.proxy': 'automatic', 'environment.network.updates': 'manual' }).disabled, `${key} updates manual`).toBe(false)
+      expect(row('environment.network', key, { 'environment.network.proxy': 'automatic', 'environment.network.bigQuery': 'manual' }).disabled, `${key} bigQuery manual`).toBe(false)
+      // Disabled when Proxy is manual but every Per use route overrides it to Automatic or None.
+      expect(row('environment.network', key, {
+        'environment.network.proxy': 'manual',
+        'environment.network.bigQuery': 'none',
+        'environment.network.bigQueryStorage': 'automatic',
+        'environment.network.entra': 'none',
+        'environment.network.updates': 'automatic'
+      }).disabled, `${key} all overridden`).toBe(true)
+    }
+  })
 })

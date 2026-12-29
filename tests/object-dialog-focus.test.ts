@@ -318,4 +318,54 @@ describe('ObjectDialog problems and lost servers', () => {
     // From another page the user stays there: nothing on it is the password.
     expect((await resume(23, 'status', () => host.querySelector<HTMLElement>('.object-dialog-page:not([hidden]) input')!.focus()))?.getAttribute('type')).toBe('radio')
   })
+
+  it('disables Take Offline\'s Drop All Active Connections checkbox after success and removes the shifting blue note (UI-142, UI-228)', async () => {
+    const { host, dialogs } = await mountDialog()
+    const baseTakeOffline: OpenObjectDialog = {
+      id: 40,
+      dialog: 'takeOffline',
+      title: 'Take Database Offline - AppData',
+      connectionId: 'c1',
+      server: 'srv-1',
+      login: 'sa',
+      nodeId: 12,
+      target: { kind: 'database', name: 'AppData' },
+      label: 'AppData',
+      page: 'general',
+      phase: 'ready',
+      model: { name: 'AppData', state: 0, readOnly: false, standby: false, sessions: 2, withTransaction: 0, sessionList: [], sessionsTruncated: false, warnings: [], files: [], filesTruncated: false, confirmOffline: false } as never,
+      draft: { dropConnections: false } as never
+    }
+    await act(async () => { dialogs.openDialog(baseTakeOffline) })
+    const box = () => host.querySelector<HTMLInputElement>('input[aria-label="Drop All Active Connections"]')!
+    expect(box().disabled).toBe(false)
+    expect(box().title).toContain('WITH ROLLBACK IMMEDIATE')
+    // No conditional info note banner above Check Again (the footer's blockedReason already explains why OK is disabled).
+    expect(host.querySelector('.object-dialog-note:not(.warning)')).toBeNull()
+
+    await act(async () => { dialogs.openDialog({ ...baseTakeOffline, phase: 'succeeded', draft: { dropConnections: true } as never }) })
+    expect(box().disabled).toBe(true)
+    expect(box().checked).toBe(true)
+  })
+
+  it('opens General, marks aria-invalid, focuses and selects the password on PASSWORD_POLICY from another page (UI-143)', async () => {
+    const { host, dialogs } = await mountDialog()
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 50, page: 'securables', phase: 'executing' }) })
+    const pwdInput = () => host.querySelector<HTMLInputElement>('#new-login-password')
+    await act(async () => {
+      dialogs.openDialog({
+        ...loginDialog,
+        id: 50,
+        page: 'general',
+        phase: 'failed',
+        problemField: 'new-login-password',
+        error: { code: 'PASSWORD_POLICY', message: 'Password validation failed.', retryable: true }
+      })
+    })
+    const input = pwdInput()!
+    expect(input).not.toBeNull()
+    expect(input.closest('.object-dialog-page')?.hasAttribute('hidden')).toBe(false)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(input)
+  })
 })
