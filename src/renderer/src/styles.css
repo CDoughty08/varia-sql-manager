@@ -2418,8 +2418,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
-/* A new grid's headers and cells wait in place for the first measured widths, so the columns appear once (GridView.holdColumns). */
-.rg[data-measuring] .rg-ch, .rg[data-measuring] .rg-head-pin, .rg[data-measuring] .rg-rows { visibility: hidden; }
+/* A new grid's headers and cells, or only the cells under headers already shown, wait in place for the first measured widths, so the columns appear once (GridView.holdColumns). */
+.rg[data-measuring="all"] .rg-ch, .rg[data-measuring="all"] .rg-head-pin, .rg[data-measuring] .rg-rows { visibility: hidden; }
 .rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .rg-corner { position: sticky; left: 0; top: 0; z-index: 3; flex: none; width: var(--rg-rhw); }
 .rg-head-pin { position: sticky; left: var(--rg-rhw); top: 0; z-index: 3; flex: none; width: var(--rg-pinw, 0px); height: 22px; box-sizing: border-box; }

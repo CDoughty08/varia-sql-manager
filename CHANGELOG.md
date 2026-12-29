@@ -12,13 +12,13 @@
 - **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
 - **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.
 - **The error mark missing in a narrow output pane:** The Messages tab lost its error mark when the output was narrower than 800 pixels. It now shows a red dot.
-- **Re-run of an expired BigQuery result looking like an error:** Its progress was red, and showed while Varia was still asking about the cost. It now shows in the normal colour once the query runs, and the toolbar says Executing.
+- **Re-run of an expired BigQuery result looking like an error:** Its progress was red, and it said that the query was running while Varia was still estimating it or asking about the cost. The strip now says which it is, in the normal colour. The toolbar says Executing while the query runs, without the numbers of the run before.
 - **Keyboard focus lost in the results search:** Choosing Cells, Columns or Both took the focus out of the search box.
 - **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
 - **Columns fading when a search finds nothing:** They now stay as they are.
 - **NULL left out of the counts in a column's filter:** The line under the values now counts NULL as Tick all and Untick all do.
 - **Column names cut off by the sort arrow in live grids:** Narrow columns in Activity Monitor and similar pages now have room for it.
-- **Columns jumping when a grid first opens:** The headers and rows now appear once their widths are known.
+- **Columns jumping when a grid first opens:** The columns are now at their final widths when the first rows appear, also when Query Store changes its view.
 - **The close button of a result cut off in a narrow pane:** The selected result's tab is now shown whole, and the button beside it counts only the other results.
 - **Empty space beside the Client Statistics table:** The Definition column now fills it.
 - **Keyboard focus lost when a sort or filter finishes:** With the focus on its progress button, F5 did nothing afterwards. The focus now goes to the grid.

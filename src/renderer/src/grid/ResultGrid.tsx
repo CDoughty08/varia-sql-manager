@@ -99,6 +99,8 @@ export function loadOffer(o: { loading: string; loadable: boolean; other: string
   if (o.loadable && o.other === windowedText) return 'load'
   return o.sampleable && o.other === windowedFullText ? 'sample' : undefined
 }
+/** An expired result's strip from Re-run… until its query runs: neither its estimate nor its cost prompt costs anything. */
+export const estimatingText = 'Estimating the query before it runs again in BigQuery…'
 /** A load into memory's strip: how many rows it has read of how many, or that it is stopping; a sample's or re-run's, that
  *  it runs in BigQuery or is stopping. */
 export function loadingText(loading: string, snapshot: { rowsAvailable: number; rowsExpected?: number; rowsTotal?: number; residence?: string }): string | undefined {
@@ -586,7 +588,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
     // Stop pressed again while stopping does nothing (stopLoad keeps the first).
     : rerunning ? { text: loadingText(loading, snapshot), label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: stopLoad }
       // Asked for and not begun: BigQuery estimates it, or its cost prompt waits for an answer.
-      : loadStatus?.pending ? { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Estimating the query before it runs again', waiting: true, run: () => {} }
+      : loadStatus?.pending ? { text: loadStatus.stopping ? loadingText('rerunStopping', snapshot) : estimatingText, label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: 'Stop before the query runs again: the result stays as it was', run: stopLoad }
       : { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Run this result\'s query again in BigQuery and show the new result here: it is estimated first',
         run: () => { if (current()) void results.rerun(tabId, key).then(refused => { if (refused && current()) results.announce(tabId, refused) }) } }
   const quiet = loadNote !== undefined && other === loadNote

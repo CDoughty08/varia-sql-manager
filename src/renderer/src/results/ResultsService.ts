@@ -419,7 +419,7 @@ export interface GridViewState {
   topRow: number; virtualTop: number; scrollLeft: number; widths?: Float64Array
   pushed?: PushedView
   userSized?: Set<number>; sized: boolean
-  /** The columns have been on screen (GridView.holdColumns): measuring them again never hides them. */
+  /** These columns have been on screen with rows (GridView.holdColumns): measuring them again never hides them. */
   columnsShown?: boolean
   /** The widths the first rows asked for, without the user's own (NaN for a column sized before them): what a re-run's grid
    *  starts from (ResultsService.keepWidths). */

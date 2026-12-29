@@ -347,7 +347,7 @@ describe('Re-run in the results service', () => {
     expect(entryName(f.tab().sets[0])).toBe('Open orders')
     f.service.dispose()
   })
-  it('stops a re-run, leaving the result as it was', async () => {
+  it('stops a re-run that is still being estimated, leaving the result as it was', async () => {
     const f = serviceFixture()
     const running = f.service.rerun('t1', f.key)
     await vi.waitFor(() => expect(f.signals.length).toBe(1))
@@ -356,7 +356,7 @@ describe('Re-run in the results service', () => {
     // Its strip is a status that says it is stopping (loadingText 'rerunStopping'), so nothing is announced besides.
     f.timers.advance(1_000)
     expect(f.tab().announcement ?? '').not.toContain('Stopping')
-    expect(f.tab().loads?.get(f.key)).toEqual(expect.objectContaining({ kind: 'rerun', stopping: true }))
+    expect(f.tab().loads?.get(f.key)).toEqual(expect.objectContaining({ kind: 'rerun', stopping: true, pending: true }))
     f.answers[0].reject(new RemoteDeclined())
     await running
     expect(f.tab().sets[0].descriptor.resultId).toBe(1)

@@ -583,7 +583,7 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   result's own statement again in BigQuery (read from its job with `jobs.get`, free, with the default dataset it ran
   with: a script statement's alone), after its estimate and the cost prompts, outside the tab's session, and the new
   result replaces the old one in place, keeping its number, column widths and place; its sort and filters are removed
-  (the screen reader hears so). While it runs the strip says so and offers Stop, which leaves the result as it was, and
+  (the screen reader hears so). While it is estimated and while it runs the strip says so and offers Stop, which leaves the result as it was, and
   closing the result cancels it. Only a query's own result (or a re-run's) runs again: a view, value list or sample reads
   a table that may be gone, so its query is run again from the editor. A result whose job BigQuery names a script, or
   anything but one SELECT (a script whose statements were not listed; in emulator mode, which names no type, text that

@@ -1449,8 +1449,9 @@ try {
   await clickToolbarAction(runBar, 'Problems')
   const problemsPanel = page.getByRole('region', { name: /Problems for LoadSales/ })
   await expect(problemsPanel).toBeVisible()
-  // The shown tab has the colours of the query output's shown tab.
-  expect(await problemsPanel.getByRole('tab', { name: /^Problems/, selected: true }).evaluate(tab => {
+  // The dock's shown tab has the colours of the query output's shown tab.
+  const problemsTab = page.getByRole('region', { name: 'Problems', exact: true }).getByRole('tab', { name: /^Problems/, selected: true })
+  await expect.poll(() => problemsTab.evaluate(tab => {
     const probe = document.body.appendChild(document.createElement('i'))
     probe.style.cssText = 'background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground)'
     const [shown, wanted] = [tab, probe].map(element => { const style = getComputedStyle(element); return [style.backgroundColor, style.color] })

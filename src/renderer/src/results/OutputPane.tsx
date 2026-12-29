@@ -97,16 +97,18 @@ function RunSummaryView({ tabId, tab }: { tabId: string; tab: TabResults }) {
   const now = useTicker(isRunning, 1000, startedAt)
   const elapsedMs = isRunning ? now - startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? tab.parseSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   const say = (): RunWords => {
+    // A result's query running again: the rows, batches, bytes and cost at hand are the run's before it.
+    if (rerunning && !hasMultiSummary(tab)) return runSummary({ status: 'running', elapsedMs, completedBatches: 0, totalBatches: 0, canceling: rerunning.stopping })
     if (!hasMultiSummary(tab)) return runSummary({
-      status: rerunning ? 'running' : tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
-      bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly, canceling: rerunning ? rerunning.stopping : canceling
+      status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
+      bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly, canceling
     })
     const outcome = rerunning
       ? { label: rerunning.stopping ? cancelingLabel : 'Executing', tone: 'running' as const, icon: 'loading' as IconId }
       : multiOutcomeInfo(tab, canceling)
     const tone = outcome.tone === 'ok' ? 'success' : outcome.tone === 'warn' ? 'warning' : outcome.tone === 'err' ? 'error' : 'running'
-    const bytes = aggregateBytesProcessed(tab.multi!.targets)
-    const facts = multiCounts(tab)
+    const bytes = rerunning ? undefined : aggregateBytesProcessed(tab.multi!.targets)
+    const facts = rerunning ? [] : multiCounts(tab)
     if (bytes !== undefined) facts.push(processedFact(bytes, prices))
     facts.push(isRunning ? formatElapsed(elapsedMs) : formatDuration(elapsedMs))
     const time = isRunning ? '' : endedAt(tab.multiSummary?.completedAt)

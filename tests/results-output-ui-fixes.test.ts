@@ -11,6 +11,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { GridView } from '../src/renderer/src/grid/GridView'
 import GridShell from '../src/renderer/src/grid/GridShell'
+import { GrownGrid } from '../src/renderer/src/grid/LocalGrid'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 import ComparisonToolbar from '../src/renderer/src/results/ComparisonToolbar'
 import type { CompareInfo } from '../src/renderer/src/results/CompareService'
@@ -200,7 +201,7 @@ describe('UI-152: Expired BigQuery rerun strip tone and toolbar running status',
     expect(rerunStrip.getAttribute('title')).toBe(progressText)
   })
 
-  it('holds Re-run… off, in place and focusable, while the query is estimated and its cost prompt waits', async () => {
+  it('offers Stop in place of Re-run…, without saying that the query runs, while it is estimated and its cost prompt waits', async () => {
     const f = workbenchFixture()
     cleanups.push(f.dispose)
     const tabId = f.documents.create('bq.sql', 'SELECT 1', 'master').id
@@ -216,16 +217,20 @@ describe('UI-152: Expired BigQuery rerun strip tone and toolbar running status',
     const button = () => host.querySelector<HTMLButtonElement>('.rg-strip-action')!
     await act(() => vi.waitFor(() => expect(button()?.textContent).toBe('Re-run…')))
     expect(button().hasAttribute('aria-disabled')).toBe(false)
-    const rerun = vi.spyOn(f.results, 'rerun').mockResolvedValue(undefined)
-    const before = button()
-    act(() => {
+    const stopLoad = vi.spyOn(f.results, 'stopLoad').mockImplementation(() => {})
+    const before = button(), strip = () => host.querySelector('.rg-strip-text')!.textContent
+    const pend = (stopping: boolean) => act(() => {
       const snap = f.results.getSnapshot()
-      ;(f.results as unknown as { publish: (s: unknown) => void }).publish({ ...snap, [tabId]: { ...snap[tabId], loads: new Map([[key, { stopping: false, kind: 'rerun' as const, pending: true }]]) } })
+      ;(f.results as unknown as { publish: (s: unknown) => void }).publish({ ...snap, [tabId]: { ...snap[tabId], loads: new Map([[key, { stopping, kind: 'rerun' as const, pending: true }]]) } })
     })
+    pend(false)
+    // The same element, so the focus stays on it.
     expect(button()).toBe(before)
-    expect([button().textContent, button().disabled, button().getAttribute('aria-disabled'), button().title]).toEqual(['Re-run…', false, 'true', 'Estimating the query before it runs again'])
+    expect([button().textContent, button().hasAttribute('aria-disabled'), strip()]).toEqual(['Stop', false, 'Estimating the query before it runs again in BigQuery…'])
     act(() => button().click())
-    expect(rerun).not.toHaveBeenCalled()
+    expect(stopLoad).toHaveBeenCalledWith(tabId, key, expect.objectContaining({ pending: true }))
+    pend(true)
+    expect(strip()).toBe('Stopping the re-run: the result stays as it was.')
   })
 
   it('OutputPane RunSummaryView shows Executing while a non-pending rerun is running, and Completed while pending', () => {
@@ -242,6 +247,7 @@ describe('UI-152: Expired BigQuery rerun strip tone and toolbar running status',
     const key = f.results.getSnapshot()[tabId].sets[0].key
     const { host } = mountIn(f as unknown as Workbench, createElement(OutputPane, { tabId, name: 'bq.sql', cross: false, axis: 'below', activate: vi.fn() }))
     expect(host.querySelector('.run-outcome')?.textContent).toBe('Completed')
+    expect(host.querySelector('.run-status')?.getAttribute('title')).toContain('100 rows')
 
     // Pending rerun (cost prompt still open): toolbar still says Completed.
     act(() => {
@@ -259,6 +265,28 @@ describe('UI-152: Expired BigQuery rerun strip tone and toolbar running status',
     })
     expect(host.querySelector('.run-outcome')?.textContent).toBe('Executing')
     expect(host.querySelector('.run-status')?.getAttribute('data-status')).toBe('running')
+    // Nothing of the run before it: its rows, batches, bytes and cost are not this one's.
+    expect(host.querySelector('.run-status')?.getAttribute('title')).toMatch(/^Executing[^·]* · 00:00:0\d$/)
+  })
+
+  it('leaves the old run\'s servers, rows and bytes out of a multi-server summary while a result\'s query runs again', () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const tabId = f.documents.create('bq.sql', 'SELECT 1', 'master').id
+    cleanups.push(f.output.mount(tabId, document))
+    act(() => {
+      f.results.begin(tabId, 'q1', undefined, { multi: { mode: 'fireAndForget', targets: [{ targetKey: 'a', connectionId: 'c', server: 's', database: 'd', provider: 'bigQuery' }] as never } })
+      f.results.finish(tabId, 'q1', { summary: summaryOf([descriptor(1, { residence: 'remote', rowsRead: 100, rowsStored: 0, rowsAvailable: 100 })]) })
+      f.output.show(tabId, 'results')
+    })
+    const { host } = mountIn(f as unknown as Workbench, createElement(OutputPane, { tabId, name: 'bq.sql', cross: false, axis: 'below', activate: vi.fn() }))
+    const said = () => host.querySelector('.run-status')?.getAttribute('title')
+    expect(said()).toMatch(/server/)
+    act(() => {
+      const snap = f.results.getSnapshot()
+      ;(f.results as unknown as { publish: (s: unknown) => void }).publish({ ...snap, [tabId]: { ...snap[tabId], loads: new Map([[snap[tabId].sets[0].key, { stopping: false, kind: 'rerun' as const, startedAt: Date.now() }]]) } })
+    })
+    expect(said()).toMatch(/^Executing · 00:00:0\d$/)
   })
 })
 
@@ -386,9 +414,9 @@ describe('UI-192: ClientStatisticsPane passes fillColumn for Definition', () => 
 })
 
 describe('UI-219 & UI-220: Live grid header control room and first-measure paint hold', () => {
-  function makeGrid(o: { growColumns?: boolean; onSort?: boolean; filterable?: ReadonlySet<number>; columns: readonly string[]; unsized?: boolean; rows?: number; state?: GridViewState; measureDelay?: () => Promise<{ rows: number; widths: Uint16Array }> }) {
+  function makeGrid(o: { growColumns?: boolean; onSort?: boolean; filterable?: ReadonlySet<number>; columns: readonly string[]; unsized?: boolean; rows?: number; complete?: boolean; state?: GridViewState; measureDelay?: () => Promise<{ rows: number; widths: Uint16Array }> }) {
     const cols = o.columns.map(name => ({ name, dataType: 'nvarchar', wire: 'text' as const, nullable: true }))
-    const snapshotOf = (rows: number) => ({ rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells: 0, state: o.rows === undefined ? 'complete' as const : 'open' as const, incomplete: false })
+    const snapshotOf = (rows: number) => ({ rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells: 0, state: o.rows === undefined || o.complete ? 'complete' as const : 'open' as const, incomplete: false })
     let snapshot = snapshotOf(o.rows ?? 2), notify = () => {}
     const handle = {
       key: { generation: 1, resultId: 1 },
@@ -431,7 +459,8 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
     expect(sortableFiltered.state.widths![1] - plain.state.widths![1]).toBe(gridLimits.sortButtonWidth)
   })
 
-  const held = (grid: { root: HTMLElement }) => grid.root.hasAttribute('data-measuring')
+  const held = (grid: { root: HTMLElement }) => grid.root.getAttribute('data-measuring') === 'all'
+  const rowsHeld = (grid: { root: HTMLElement }) => grid.root.getAttribute('data-measuring') === 'rows'
   const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
   const stalled = () => new Promise<never>(() => {})
 
@@ -491,14 +520,96 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
     watch.disconnect()
   })
 
-  it('UI-220: shows the headers when the first rows are slow, and leaves them there', async () => {
-    const grid = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, measureDelay: stalled })
+  it('UI-220: shows the headers when the first rows are slow, then moves them once, with the rows', async () => {
+    let answer!: (v: { rows: number; widths: Uint16Array }) => void
+    const grid = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, measureDelay: () => new Promise(resolve => { answer = resolve }) })
     grid.view.invalidate()
     await vi.waitFor(() => expect(held(grid)).toBe(true))
     await vi.waitFor(() => expect(held(grid)).toBe(false))
+    expect(grid.state.columnsShown).toBeUndefined()
     grid.arrive(2)
-    await vi.waitFor(() => expect(grid.handle.measure).toHaveBeenCalled())
+    await vi.waitFor(() => expect(rowsHeld(grid)).toBe(true))
+    answer({ rows: 2, widths: Uint16Array.from([30, 30]) })
+    await vi.waitFor(() => expect(grid.root.hasAttribute('data-measuring')).toBe(false))
+    expect(grid.state).toMatchObject({ sized: true, columnsShown: true })
+  })
+
+  // A live table's or data viewer's sample is complete, and may have no rows yet.
+  it('UI-220: does not take an empty grid\'s columns for shown, and holds only its first rows until they are measured', async () => {
+    const grid = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, complete: true, measureDelay: stalled })
+    const seen: (string | null)[] = []
+    const watch = new MutationObserver(() => seen.push(grid.root.getAttribute('data-measuring')))
+    watch.observe(grid.root, { attributes: true, attributeFilter: ['data-measuring'] })
+    cleanups.push(() => watch.disconnect())
+    grid.view.invalidate()
     await frame()
-    expect(held(grid)).toBe(false)
+    expect(grid.state.columnsShown).toBeUndefined()
+    grid.arrive(2)
+    await vi.waitFor(() => expect(rowsHeld(grid)).toBe(true))
+    // At the limit the rows show at the widths there are; from then on nothing is held.
+    await vi.waitFor(() => expect(grid.state.columnsShown).toBe(true))
+    grid.view.invalidate()
+    await frame()
+    expect(seen).toEqual(['rows', null])
+  })
+
+  it('UI-220: holds other columns under a kept state, which have not been shown', async () => {
+    const first = makeGrid({ columns: ['a', 'b'], unsized: true })
+    first.view.invalidate()
+    await vi.waitFor(() => expect(first.state).toMatchObject({ sized: true, columnsShown: true }))
+    first.view.dispose()
+    const other = makeGrid({ columns: ['a', 'b', 'c'], state: first.state, measureDelay: stalled })
+    other.view.invalidate()
+    await vi.waitFor(() => expect(held(other)).toBe(true))
+  })
+
+  describe('local tables', () => {
+    const table = (columns: number, rows: number, text = 'a value much longer than its header') => ({ columns: Array.from({ length: columns }, (_, at) => ({ name: 'C' + at })), rows: Array.from({ length: rows }, () => Array.from({ length: columns }, () => text)) })
+    /** Every distinct frame of a LocalGrid under one kept state: its headers' places, whether it draws rows, and what is hidden. */
+    async function show(state: GridViewState, tables: readonly ReturnType<typeof table>[]): Promise<{ headers: string; rows: boolean; measuring: string | null }[][]> {
+      for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) vi.spyOn(HTMLElement.prototype, name, 'get').mockReturnValue(value)
+      cleanups.push(() => vi.restoreAllMocks())
+      const f = workbenchFixture()
+      cleanups.push(f.dispose)
+      const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+      cleanups.push(() => { act(() => root.unmount()); host.remove() })
+      type Frames = { headers: string; rows: boolean; measuring: string | null }[]
+      const steps: Frames[] = [], painted = GridView.prototype as unknown as { render(): void }, render = painted.render
+      let frames: Frames = []
+      vi.spyOn(painted, 'render').mockImplementation(function (this: GridView) {
+        render.call(this)
+        const headers = [...host.querySelectorAll<HTMLElement>('.rg-ch')].filter(header => header.style.display !== 'none').map(header => header.style.left + '/' + header.style.width).join(' ')
+        const next = { headers, rows: !!host.querySelector('.rg-rows')?.textContent, measuring: host.querySelector('.rg')!.getAttribute('data-measuring') }
+        if (JSON.stringify(next) !== JSON.stringify(frames.at(-1))) frames.push(next)
+      })
+      for (const data of tables) {
+        steps.push(frames = [])
+        act(() => { root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(GrownGrid, { table: data, state, label: 'Queries', preset: 'page' }) })) })
+        for (let count = 0; count < 5; count++) await act(async () => { await frame() })
+      }
+      return steps
+    }
+    const fresh = (): GridViewState => ({ topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false })
+
+    it('UI-220: puts the columns at their fitted places in the frame that first draws rows in an empty grid', async () => {
+      const state = fresh(), [empty, filled] = await show(state, [table(3, 0), table(3, 5)])
+      expect(empty).toEqual([{ headers: expect.any(String), rows: false, measuring: null }])
+      expect(filled).toEqual([{ headers: expect.any(String), rows: true, measuring: null }])
+      expect(filled[0].headers).not.toBe(empty[0].headers)
+      expect(state).toMatchObject({ sized: true, columnsShown: true })
+    })
+
+    it('UI-220: does so for other columns under the same state, and for rows that come back', async () => {
+      const state = fresh(), [seven, eight, empty, back] = await show(state, [table(7, 5), table(8, 5), table(7, 0), table(7, 5)])
+      for (const frames of [seven, eight, back]) expect(frames).toEqual([{ headers: expect.any(String), rows: true, measuring: null }])
+      expect(empty.every(item => !item.rows && item.measuring === null)).toBe(true)
+    })
+
+    it('UI-220: moves the columns of a list with longer values with its rows, and never hides them', async () => {
+      const [first, longer] = await show(fresh(), [table(3, 5, 'short'), table(3, 5, 'a value that has outgrown the first widths')])
+      expect(first).toHaveLength(1)
+      expect(longer).toEqual([{ headers: expect.any(String), rows: true, measuring: null }])
+      expect(longer[0].headers).not.toBe(first[0].headers)
+    })
   })
 })
