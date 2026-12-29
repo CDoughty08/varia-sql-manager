@@ -1701,13 +1701,14 @@ describe('editor group tab shelves', () => {
       expect(drawn()).toBe(252)
     })
 
-    it('shows a tab that had the keyboard before when a script or a screen reader focuses it again', () => {
+    it.each([['another tab became the active one', true], ['the strip was only scrolled', false]])('shows a tab that had the keyboard before when a script or a screen reader focuses it again after %s', (_since, another) => {
       const { view, box } = strip(600, 8), editor = document.createElement('button')
       document.body.append(editor)
       view.activate('q1')
       view.nodes.get('q1')!.focus({ preventScroll: true })
+      if (!another) view.wheel(10, 0, { ctrlKey: false, deltaX: 100_000 })
       editor.focus()
-      view.activate('q8')
+      if (another) view.activate('q8')
       expect(box('q1')[0]).toBe(-1000)
       view.nodes.get('q1')!.focus({ preventScroll: true })
       expect(box('q1')[0]).toBe(0)
