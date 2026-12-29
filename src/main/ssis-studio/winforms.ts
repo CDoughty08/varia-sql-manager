@@ -1,6 +1,5 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
@@ -17,6 +16,7 @@ import type { SsisExecutionRouter } from './execution-router'
 import { savePackageXml, type SsisOutsideChangeCheck } from './package-xml-save'
 import type { RemoteWinFormsClient } from './remote-winforms-client'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export class SsisUntrustedWorkspaceError extends Error {
   readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
@@ -47,14 +47,6 @@ function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTa
   if (version === 'SQLServer2019') return '15.0'
   if (version === 'SQLServer2025') return '17.0'
   return '16.0'
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 /**

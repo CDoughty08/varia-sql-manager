@@ -1,9 +1,9 @@
 // Calm Pro Interactive Live Data Viewer Panel hosted in PackageDesignerTab (PR 7B).
 // Renders live streamed Data Flow rows in Varia's virtualized GridView via DataViewerGrid,
-// with Pause/Resume/Next Buffer/Detach backpressure controls, in-grid Find bar (Ctrl+F via KeybindingService),
-// Transpose toggle, and dedicated Main-process Export IPC (CSV/TSV/JSON with sensitive-data export notice).
+// with Pause/Resume/Next Buffer/Detach backpressure controls, a Find box over the grid (Ctrl+F via KeybindingService),
+// Transpose toggle, and dedicated Main-process Export IPC (CSV/TSV/JSON, asked in a popover with the sensitive-data notice).
 // Zero inline <svg>, zero Unicode arrow glyphs (tests/icons.test.ts), zero raw HTML DOM sinks (tests/grid-lint.test.ts).
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   dataViewerIsLive,
   ssisDataViewerExportFormats,
@@ -17,16 +17,18 @@ import {
   type SsisDataViewerExportResult,
   type SsisExecutionStatus
 } from '../../../shared/ssis-studio/execution'
-import { windowOf } from '../core/windows'
+import { windowOf, windows } from '../core/windows'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import ReservedLabel from '../kit/ReservedLabel'
 import ResizableDock from '../kit/ResizableDock'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
+import StateChipPopover from '../kit/StateChipPopover'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import { runStatusChip, type RunStatusChip } from './run-status-labels'
 import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel, overflowText } from './ToolbarOverflow'
-import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
+import DataViewerGrid, { maxDataViewerMatches, type DataViewerRow } from './DataViewerGrid'
 
 export interface SsisLiveDataViewerState {
   readonly runId: string
@@ -78,6 +80,11 @@ export interface DataViewerPanelProps {
 }
 
 const exportFormats = ssisDataViewerExportFormats.map(format => ({ value: format, label: format.toUpperCase() }))
+const controlFailures: Record<SsisDataViewerAction, string> = { pause: 'pause', resume: 'resume', stepBuffer: 'read the next buffer of', detach: 'detach' }
+const matchCount = (shown: number, count: number) => `${shown.toLocaleString()} of ${count.toLocaleString()}`
+/** The widest count of matches, whose room the Find box keeps, so nothing in it moves while a search is typed. */
+const widestMatchCount = [matchCount(maxDataViewerMatches, maxDataViewerMatches)]
+const exportPopoverClass = 'ssis-dv-export-popover'
 
 /** `ended`: how the viewer's run ended, which is then the viewer's state too. A path that ends before its run has finished. */
 export function viewerStatusBadge(state: string, paused: boolean, ended?: SsisExecutionStatus): RunStatusChip {
@@ -118,6 +125,44 @@ export function viewerSampleNote(live: SsisLiveDataViewerState): string | undefi
   return stripParts.length > 0 ? stripParts.join(' ') : undefined
 }
 
+/** Asked on the Export button, above it: the rows stay where they are and in view. */
+function ExportQuestion({ anchor, pathName, format, transposed, onFormat, onExport, onCancel, onFocusLost }: {
+  readonly anchor: () => HTMLElement | null
+  readonly pathName: string
+  readonly format: SsisDataViewerExportFormat
+  readonly transposed: boolean
+  readonly onFormat: (format: SsisDataViewerExportFormat) => void
+  readonly onExport: () => void
+  readonly onCancel: () => void
+  /** It went with the focus still in it: exported, or its viewer or rows are gone. */
+  readonly onFocusLost: () => void
+}) {
+  const id = useId(), focusLost = useRef(onFocusLost)
+  focusLost.current = onFocusLost
+  useLayoutEffect(() => () => {
+    if (windows.activeElement()?.closest(`.${exportPopoverClass}`)) focusLost.current()
+  }, [])
+  return <StateChipPopover open anchor={anchor} tone="warning" placement="above" align="end" autoFocusPopover onOpenChange={next => { if (!next) onCancel() }}
+    popoverClassName={exportPopoverClass} popoverRole="alertdialog" popoverAriaLabel="Export Data Viewer rows" popoverAriaDescribedBy={`${id}-notice`}>
+    {dismiss => <div className="ssis-dv-export">
+      <Icon name="warning" className="state-chip-popover-icon" />
+      <p id={`${id}-notice`}>
+        <strong>Sensitive Data Notice:</strong> Buffered Data Viewer rows from <code>{pathName}</code> may contain sensitive pipeline data (PII, tokens, or business secrets). Export writes plaintext {format.toUpperCase()}{transposed ? ' (transposed)' : ''} to disk.
+      </p>
+      <div className="ssis-dv-export-actions">
+        <Segmented id={`${id}-format`} label="Data Viewer export format" value={format} segments={exportFormats} onChange={next => onFormat(next as SsisDataViewerExportFormat)} />
+        <button type="button" className="ui-button primary" onClick={onExport}>
+          <Icon name="export" />
+          <span>Choose File &amp; Export</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" data-autofocus="" onClick={dismiss}>
+          <span>Cancel</span>
+        </button>
+      </div>
+    </div>}
+  </StateChipPopover>
+}
+
 export default function DataViewerPanel({
   open,
   packageId,
@@ -133,6 +178,7 @@ export default function DataViewerPanel({
   onClose,
   dockLayout
 }: DataViewerPanelProps) {
+  const notifications = useOptionalWorkbench()?.notifications
   const viewerEntries = useMemo(() => {
     const byId = new Map<string, { readonly viewerId: string; readonly pathId: string; readonly pathName: string; readonly live?: SsisLiveDataViewerState }>()
     for (const spec of attachedSpecs) {
@@ -158,7 +204,6 @@ export default function DataViewerPanel({
 
   const [selectedViewerId, setSelectedViewerId] = useState<string>('')
   const [transposed, setTransposed] = useState(false)
-  const exportId = useId()
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [findMatchIndex, setFindMatchIndex] = useState(0)
@@ -168,11 +213,12 @@ export default function DataViewerPanel({
   const [exportConfirmViewerId, setExportConfirmViewerId] = useState<string | null>(null)
   const [exportBusy, setExportBusy] = useState(false)
   const [controlBusy, setControlBusy] = useState(false)
-  const [bannerNotice, setBannerNotice] = useState<{ readonly kind: 'ok' | 'err' | 'info'; readonly text: string } | null>(null)
 
   const currentOrderRef = useRef<readonly number[] | undefined>(undefined)
   const activeViewerIdRef = useRef<string | undefined>(undefined)
   const barRef = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const exportRef = useRef<HTMLButtonElement>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
   const findRafRef = useRef<number | null>(null)
   const findRafViewRef = useRef<(Window & typeof globalThis) | null>(null)
@@ -186,7 +232,6 @@ export default function DataViewerPanel({
   }, [viewerEntries, selectedViewerId])
 
   activeViewerIdRef.current = activeEntry?.viewerId
-  const exportConfirmOpen = Boolean(activeEntry && exportConfirmViewerId === activeEntry.viewerId)
 
   useEffect(() => {
     if (activeEntry && activeEntry.viewerId !== selectedViewerId) {
@@ -197,7 +242,6 @@ export default function DataViewerPanel({
   useEffect(() => {
     currentOrderRef.current = undefined
     setExportConfirmViewerId(null)
-    setBannerNotice(null)
   }, [activeEntry?.viewerId])
 
   useEffect(() => {
@@ -240,59 +284,63 @@ export default function DataViewerPanel({
   const canControl = !!effectiveRunId && !!activeEntry && executionActive && dataViewerIsLive(activeLive?.state)
   const isPaused = activeLive?.state === 'paused' || activeLive?.paused === true
   const hasBufferedData = !!activeLive && activeLive.columns.length > 0 && activeLive.rows.length > 0
+  const exportConfirmOpen = hasBufferedData && exportConfirmViewerId === activeEntry?.viewerId
+
+  // A new run clears the rows: the question does not come back with the next ones.
+  useEffect(() => {
+    if (!hasBufferedData) setExportConfirmViewerId(null)
+  }, [hasBufferedData])
+
+  const focusGrid = useCallback(() => { bodyRef.current?.querySelector<HTMLElement>('[role="grid"]')?.focus({ preventScroll: true }) }, [])
+  const closeFind = useCallback(() => {
+    // The box goes with the focus in it.
+    focusGrid()
+    setFindOpen(false)
+  }, [focusGrid])
+  // Folded, Export is in the More actions menu, whose button then stands in for it.
+  const exportAnchor = useCallback(() => exportRef.current?.closest('[data-overflowed]')
+    ? barRef.current?.querySelector<HTMLElement>('[data-overflow-trigger] > button') ?? null
+    : exportRef.current, [])
 
   const handleControlAction = useCallback(async (action: SsisDataViewerAction) => {
     if (!effectiveRunId || !activeEntry) return
-    const targetViewerId = activeEntry.viewerId
+    const { viewerId, pathName } = activeEntry, key = `ssis:viewer-control:${viewerId}`
     setControlBusy(true)
-    setBannerNotice(null)
+    notifications?.dismissByKey(key, { silent: true })
     try {
-      await onControl(effectiveRunId, targetViewerId, action)
+      await onControl(effectiveRunId, viewerId, action)
     } catch (error) {
-      if (activeViewerIdRef.current === targetViewerId) {
-        setBannerNotice({
-          kind: 'err',
-          text: error instanceof Error ? error.message : `Could not ${action} Data Viewer.`
-        })
-      }
+      notifications?.notify({ key, severity: 'error', message: `Could not ${controlFailures[action]} the Data Viewer on ${pathName}${error instanceof Error ? `: ${error.message}` : '.'}` })
     } finally {
       setControlBusy(false)
     }
-  }, [effectiveRunId, activeEntry, onControl])
+  }, [effectiveRunId, activeEntry, onControl, notifications])
 
   const handleConfirmExport = useCallback(async () => {
     if (!effectiveRunId || !activeEntry || !hasBufferedData || exportConfirmViewerId !== activeEntry.viewerId) return
-    const targetViewerId = activeEntry.viewerId
+    const { viewerId, pathName } = activeEntry, key = `ssis:viewer-export:${viewerId}`
     setExportBusy(true)
     setExportConfirmViewerId(null)
-    setBannerNotice(null)
+    notifications?.dismissByKey(key, { silent: true })
     try {
       const result = await onExport({
         runId: effectiveRunId,
-        viewerId: targetViewerId,
+        viewerId,
         format: exportFormat,
         transposed,
-        suggestedName: `${packageName}_${activeEntry.pathName}`,
+        suggestedName: `${packageName}_${pathName}`,
         ...(currentOrderRef.current ? { rowOrder: currentOrderRef.current } : {})
       })
-      if (result && activeViewerIdRef.current === targetViewerId) {
+      if (result) {
         const capNote = result.capped > 0 ? ` (${result.capped.toLocaleString()} transposed rows beyond cap omitted)` : ''
-        setBannerNotice({
-          kind: 'ok',
-          text: `Exported ${result.rows.toLocaleString()} ${result.rows === 1 ? 'row' : 'rows'} (${result.format.toUpperCase()}) to ${result.fileName}${capNote}.`
-        })
+        notifications?.notify({ key, severity: 'success', message: `Exported ${result.rows.toLocaleString()} ${result.rows === 1 ? 'row' : 'rows'} (${result.format.toUpperCase()}) to ${result.fileName}${capNote}.` })
       }
     } catch (error) {
-      if (activeViewerIdRef.current === targetViewerId) {
-        setBannerNotice({
-          kind: 'err',
-          text: error instanceof Error ? error.message : 'Could not export Data Viewer buffer.'
-        })
-      }
+      notifications?.notify({ key, severity: 'error', message: `Could not export the rows of ${pathName}${error instanceof Error ? `: ${error.message}` : '.'}` })
     } finally {
       setExportBusy(false)
     }
-  }, [effectiveRunId, activeEntry, hasBufferedData, exportConfirmViewerId, exportFormat, transposed, packageName, onExport])
+  }, [effectiveRunId, activeEntry, hasBufferedData, exportConfirmViewerId, exportFormat, transposed, packageName, onExport, notifications])
 
   const handleGridExportRequest = useCallback((order: readonly number[] | undefined) => {
     currentOrderRef.current = order
@@ -453,10 +501,13 @@ export default function DataViewerPanel({
         </button>
 
         <button
+          ref={exportRef}
           type="button"
           {...overflowItem}
           className="ui-button ssis-dv-btn"
           data-control-variant="secondary"
+          aria-haspopup="dialog"
+          aria-expanded={exportConfirmOpen}
           disabled={!hasBufferedData || exportBusy}
           title="Export the buffered rows (up to 512 columns and 50,000 rows) to a CSV, TSV or JSON file"
           onClick={() => setExportConfirmViewerId(prev => prev === activeEntry.viewerId ? null : activeEntry.viewerId)}
@@ -480,100 +531,82 @@ export default function DataViewerPanel({
       </button>
     </div>
 
-    {/* Sensitive-Data Export Notice Banner (required before writing buffered rows to disk) */}
-    {exportConfirmOpen && activeEntry && <div className="ssis-dv-notice is-warn" role="alert">
-      <Icon name="warning" />
-      <span>
-        <strong>Sensitive Data Notice:</strong> Buffered Data Viewer rows from <code>{activeEntry.pathName}</code> may contain sensitive pipeline data (PII, tokens, or business secrets). Export writes plaintext {exportFormat.toUpperCase()}{transposed ? ' (transposed)' : ''} to disk.
-      </span>
-      <div className="ssis-dv-notice-actions">
-        <Segmented id={`${exportId}-format`} label="Data Viewer export format" value={exportFormat} segments={exportFormats} onChange={next => setExportFormat(next as SsisDataViewerExportFormat)} />
-        <button type="button" className="ui-button primary" onClick={() => { void handleConfirmExport() }}>
-          <Icon name="export" />
-          <span>Choose File &amp; Export</span>
-        </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExportConfirmViewerId(null)}>
-          <span>Cancel</span>
-        </button>
-      </div>
-    </div>}
-
-    {bannerNotice && <div className={`ssis-dv-notice is-${bannerNotice.kind}`} role={bannerNotice.kind === 'err' ? 'alert' : 'status'}>
-      <Icon name={bannerNotice.kind === 'err' ? 'error' : bannerNotice.kind === 'ok' ? 'pass' : 'info'} />
-      <span>{bannerNotice.text}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss Data Viewer notice" onClick={() => setBannerNotice(null)}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {/* Inline Calm Pro In-Grid Find Bar (opened via Find button or Ctrl+F via KeybindingService) */}
-    {findOpen && <div className="ssis-dv-find-bar" role="search" aria-label="Find in Data Viewer">
-      <SearchField
-        inputRef={findInputRef}
-        className="ssis-dv-find-input"
-        label="Find in Data Viewer rows"
-        placeholder="Find in buffered rows…"
-        value={findQuery}
-        onChange={setFindQuery}
-        onKeyDown={event => {
-          if (event.key === 'Enter' && findMatchCount > 0) {
-            event.preventDefault()
-            setFindMatchIndex(i => (event.shiftKey ? i - 1 : i + 1))
-          } else if (event.key === 'Escape' && !findQuery) {
-            // With text in it, the box clears itself first.
-            event.preventDefault()
-            setFindOpen(false)
-          }
-        }}
-      />
-      <button
-        type="button"
-        className={`ui-button icon-button${findCaseSensitive ? ' is-pressed' : ''}`}
-        aria-pressed={findCaseSensitive}
-        title="Match Case"
-        aria-label="Match Case"
-        onClick={() => setFindCaseSensitive(v => !v)}
-      >
-        <Icon name="case-sensitive" />
-      </button>
-      <span className="ssis-dv-find-count" role="status" aria-live="polite">
-        {findQuery.trim()
-          ? (findMatchCount > 0 ? `${displayedMatch} of ${findMatchCount.toLocaleString()}` : 'No matches')
-          : ''}
-      </span>
-      <button
-        type="button"
-        className="ui-button icon-button"
-        disabled={findMatchCount === 0}
-        title="Previous Match (Shift+Enter)"
-        aria-label="Previous Match"
-        onClick={() => setFindMatchIndex(i => i - 1)}
-      >
-        <Icon name="chevron-up" />
-      </button>
-      <button
-        type="button"
-        className="ui-button icon-button"
-        disabled={findMatchCount === 0}
-        title="Next Match (Enter)"
-        aria-label="Next Match"
-        onClick={() => setFindMatchIndex(i => i + 1)}
-      >
-        <Icon name="chevron-down" />
-      </button>
-      <button
-        type="button"
-        className="ui-button icon-button"
-        title="Close Find"
-        aria-label="Close Find"
-        onClick={() => { setFindOpen(false); setFindQuery('') }}
-      >
-        <Icon name="close" />
-      </button>
-    </div>}
+    {exportConfirmOpen && activeEntry && <ExportQuestion
+      anchor={exportAnchor}
+      pathName={activeEntry.pathName}
+      format={exportFormat}
+      transposed={transposed}
+      onFormat={setExportFormat}
+      onExport={() => { void handleConfirmExport() }}
+      onCancel={() => setExportConfirmViewerId(null)}
+      onFocusLost={focusGrid}
+    />}
 
     {/* Main GridView Surface */}
-    <div className="ssis-dv-body">
+    <div ref={bodyRef} className="ssis-dv-body">
+      {/* Over the grid's header, at its end (Find button, or Ctrl+F via KeybindingService): no row moves or is hidden. */}
+      {findOpen && activeEntry && <div className="ssis-dv-find-bar" role="search" aria-label="Find in Data Viewer">
+        <SearchField
+          inputRef={findInputRef}
+          label="Find in Data Viewer rows"
+          placeholder="Find in buffered rows…"
+          value={findQuery}
+          onChange={setFindQuery}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && findMatchCount > 0) {
+              event.preventDefault()
+              setFindMatchIndex(i => (event.shiftKey ? i - 1 : i + 1))
+            } else if (event.key === 'Escape' && !findQuery) {
+              // With text in it, the box clears itself first.
+              event.preventDefault()
+              closeFind()
+            }
+          }}
+        >
+          <button
+            type="button"
+            className="ui-button icon-button"
+            aria-pressed={findCaseSensitive}
+            title="Match Case"
+            aria-label="Match Case"
+            onClick={() => setFindCaseSensitive(v => !v)}
+          >
+            <Icon name="case-sensitive" />
+          </button>
+          <span className="ssis-dv-find-count" role="status" aria-live="polite">
+            <ReservedLabel text={!findQuery.trim() ? '' : findMatchCount > 0 ? matchCount(displayedMatch, findMatchCount) : 'No matches'} options={widestMatchCount} />
+          </span>
+          <button
+            type="button"
+            className="ui-button icon-button"
+            disabled={findMatchCount === 0}
+            title="Previous Match (Shift+Enter)"
+            aria-label="Previous Match"
+            onClick={() => setFindMatchIndex(i => i - 1)}
+          >
+            <Icon name="chevron-up" />
+          </button>
+          <button
+            type="button"
+            className="ui-button icon-button"
+            disabled={findMatchCount === 0}
+            title="Next Match (Enter)"
+            aria-label="Next Match"
+            onClick={() => setFindMatchIndex(i => i + 1)}
+          >
+            <Icon name="chevron-down" />
+          </button>
+          <button
+            type="button"
+            className="ui-button icon-button"
+            title="Close Find"
+            aria-label="Close Find"
+            onClick={() => { closeFind(); setFindQuery('') }}
+          >
+            <Icon name="close" />
+          </button>
+        </SearchField>
+      </div>}
       {activeEntry ? <DataViewerGrid
         key={activeEntry.viewerId}
         packageId={packageId}

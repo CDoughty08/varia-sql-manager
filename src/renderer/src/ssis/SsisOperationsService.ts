@@ -30,6 +30,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { LiveGrid, LiveGridState } from '../live/LiveGrid'
 import { documentOwner, isTransientResultError, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
+import type { MenuTarget } from '../menus/targets'
 import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService } from '../services/documents'
 import type { PaneService } from '../services/panes'
@@ -172,6 +173,9 @@ export interface SsisOperationsServiceOptions extends CustomDocumentTargetOption
   readonly newId?: () => string
 }
 
+/** A page's first control that works: an arrow with no run known beside it is on the page, but leads nowhere. */
+export const firstWorkingControl = '.document-actions button:not(:disabled, [aria-disabled="true"])'
+
 /** Focuses a document's rows, or in a narrow tab whose list is hidden the way back to it. A page without either has its
  *  first control, unless one has the focus already; a page still being read takes it once it is (StepFocus). */
 export function focusOperations(id: string, options?: FocusOptions): void {
@@ -180,7 +184,7 @@ export function focusOperations(id: string, options?: FocusOptions): void {
   const picker = findInWindows(`.ssis-monitor:has(${document}) .ssis-preview-picker`)
   if (picker) return picker.focus(options)
   const page = findInWindows(`${document}:not([data-ssis-reading], :has(.skeleton))`), active = page?.ownerDocument.activeElement
-  if (!active || !page.contains(active) || active.matches(':disabled')) page?.querySelector<HTMLElement>('.document-actions button:not(:disabled)')?.focus(options)
+  if (!active || !page.contains(active) || active.matches(':disabled')) page?.querySelector<HTMLElement>(firstWorkingControl)?.focus(options)
 }
 
 export const operationsText = {
@@ -193,6 +197,9 @@ export const operationsText = {
   noCatalog: 'This server has no SSIS Catalog. Create it on the Integration Services Catalogs node, or connect to a server that has one, then open Operations again.',
   failed: 'Operations stopped reading the catalog.',
   disconnected: (server: string) => `${server} is not connected. Connect to it again to refresh these operations.`,
+  resumeFirst: 'Resume first: a paused view reads nothing.',
+  copyNothing: 'Select an operation first.',
+  waitingFilters: 'Paused, filters apply on resume',
   noRuns: (name: string) => `The catalog has no runs of ${name} that this login may read.`,
   copyFailed: (message: string) => `Could not copy the rows: ${message}`,
   permissions: 'The catalog shows each login only the operations it has permission to read.',
@@ -345,13 +352,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly stopPlaces: () => void
   private readonly handles = new Map<string, LiveHandle>()
   private readonly fetchedFilters = new Map<string, SsisOperationsFilters>()
+  /** The args (LiveHandle.argsState) a change of filters was sent with, until the rows that answer them place the chosen one. */
+  private readonly refiltered = new Map<string, number>()
   private readonly execViews = new Map<string, { readonly executionId: number; readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void; fetchedTypes?: readonly number[]; fetchedSource?: string; tickSeq: number; tasksSeq: number; flowsSeq: number; countsSeq: number; tasksDirty: boolean; flowsDirty: boolean; countsDirty: boolean; settledTriggered: boolean }>()
   private readonly pendingLastRuns = new Map<string, () => void>()
   /** The live view of a run its document stepped from, kept until the next run is read: the page shows its rows meanwhile. */
   private readonly leftViews = new Map<string, { readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void }>()
   private readonly execGridStates = new Map<string, LiveGridState>()
   private readonly gridStates = new Map<string, LiveGridState>()
-  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void>; shown?: { readonly table?: object; readonly key?: string } }>()
+  private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void>; shown?: { readonly table?: object; readonly key?: string; readonly row?: number; readonly cleared: boolean } }>()
   // A stop outlives its initiating tab. Request IDs remain unique even across a reconnect.
   private readonly stopRequests = new Map<string, { connectionId: string; generation: number; targetId?: string; operationId: number }>()
   private readonly watches = new Map<string, () => void>()
@@ -728,6 +737,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const serial = (this.choices.get(id) ?? 0) + 1
     this.choices.set(id, serial)
     this.intent.set(id, { table })
+    this.publishContext()
     clearTimeout(this.selectionTimers.get(id))
     // The gesture chose the operation the grid had active once it handled it, and no other: a refresh in the meantime keeps
     // the choice only while that operation is still the active one (selectionChanged cancels it otherwise).
@@ -822,7 +832,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (place) this.releaseRun(place.key)
   }
 
-  private cancelPreviewChoice(id: string): void {
+  /** The chosen row stays chosen, but the preview still to come of it does not open. */
+  cancelPreviewChoice(id: string): void {
     this.choices.set(id, (this.choices.get(id) ?? 0) + 1)
     clearTimeout(this.selectionTimers.get(id))
     this.selectionTimers.delete(id)
@@ -1390,14 +1401,19 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const missing = code === 'CATALOG_MISSING'
     return { ...code ? { code } : {}, message: missing ? operationsText.noCatalog : snapshot.ended?.message ?? snapshot.error?.message ?? operationsText.failed, missing }
   }
-  /** Refresh applies to a running view, and to one that failed for a reason other than a missing catalog. */
+  /** Refresh applies to a running view, which one the user paused is not, and to one that failed for a reason other than a missing catalog. */
   refreshable(id: string): boolean {
     if (!this.live(id)) return false
     const snapshot = this.handles.get(id)?.getSnapshot()
     if (!snapshot) return false
-    if (snapshot.status !== 'ended') return true
+    if (snapshot.status !== 'ended') return snapshot.pausedBy !== 'user'
     const end = this.ended(id)
     return !!end && !end.missing
+  }
+  /** Whether the paused list shows rows its filters do not answer. Rows it holds are narrowed at once, but a paused view reads none. */
+  filtersWait(id: string): boolean {
+    const snapshot = this.handles.get(id)?.getSnapshot()
+    return !!snapshot?.probes[operationsProbe]?.argsWait && snapshot.pausedBy === 'user' && this.live(id)
   }
   /** Pause applies while the active view (list or live execution run page) runs: an ended or settling one reads nothing to pause. */
   pausable(id: string, preview = false): boolean {
@@ -1432,6 +1448,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const canRecompute = !needsResubscribe && !!fetched && hasUntruncatedData && operationsFiltersCovered(fetched, filters)
     if (!canRecompute) this.fetchedFilters.set(id, filters)
     handle.setArgs(operationsArgs(filters), !needsResubscribe && !canRecompute ? { refresh: true } : undefined)
+    this.refiltered.set(id, handle.argsState?.(operationsProbe).seq ?? 0)
     // A view that failed or went dormant reads nothing: new filters subscribe again with them.
     if (needsResubscribe) handle.refresh()
   }
@@ -1462,6 +1479,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   grid(id: string): LiveGrid | undefined { return this.grids.get(id)?.grid }
 
   private selectionChanged(id: string): void {
+    this.followSelection(id)
+    // A chosen row not read yet is in no document's state, and Stop Operation is offered on it.
+    this.publishContext()
+  }
+  private followSelection(id: string): void {
     const entry = this.grids.get(id)
     if (!entry) return
     const snapshot = entry.grid.getSnapshot()
@@ -1469,7 +1491,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const state = this.get(id)
     const current = state?.selected
     const read = ++entry.read, last = entry.shown
-    entry.shown = { table, key }
+    entry.shown = { table, key, row, cleared: !!this.gridState(id).cleared }
     if (table && state?.preview) {
       const expected = String(state.preview.executionId)
       const at = table.tracked?.keys?.indexOf(expected) ?? -1
@@ -1480,6 +1502,19 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     }
     // The grid moves a vanished row's highlight to its neighbour. A highlight alone is not permission to act.
     if (table?.mode === 'snapshot') {
+      const refiltered = this.filtersAnswered(id, table)
+      // Its rows place the chosen one, or there are none to choose from.
+      if (refiltered && (row === undefined || this.placed(table, key))) {
+        this.refiltered.delete(id)
+        if (!table.descriptor.rowsAvailable) entry.grid.clearSelection()
+      }
+      // Only a swap moves the highlight by itself, so another row of the same revision is the user's choice, however it was
+      // made (Left or Right, Select All, a column's header). The first cell of a fresh list comes from no row, and is not.
+      if (row !== undefined && last?.table === table && last.row !== row && (last.row !== undefined || last.cleared) && this.intent.get(id)?.table !== table) {
+        this.protect(id)
+        this.cancelPreviewChoice(id)
+        this.intent.set(id, { table, ...last.cleared && state?.preset === 'executions' ? { pending: { table, row, delay: 350 } } : {} })
+      }
       let guard = this.intent.get(id)
       // A gesture on the row already active changes no selection: it chose what its revision last showed.
       if (guard?.table && guard.table !== table && guard.table === last?.table) guard.key ??= last.key
@@ -1494,6 +1529,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         if (guard) guard.table = undefined
         this.cancelPreviewChoice(id)
         if (current) this.patch(id, { selected: undefined })
+        // The user's own filters took the chosen row away: its neighbour would look chosen, so nothing is.
+        if (refiltered) { this.refiltered.delete(id); entry.grid.clearSelection() }
         return
       }
       if (key && guard?.table !== table) this.intent.set(id, guard = { key, ...guard?.pending ? { pending: guard.pending } : {} })
@@ -1538,6 +1575,41 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     })
   }
 
+  /** Whether `table` says where the row of `key` is in it: until then the grid holds the highlight where the row was. */
+  private placed(table: LiveTable, key: string | undefined): boolean {
+    const at = key === undefined ? -1 : table.tracked?.keys?.indexOf(key) ?? -1
+    return at >= 0 && table.tracked!.rows[at] >= 0
+  }
+  /** Whether `table` answers the user's latest change of filters, whose effect on the chosen row is still to be seen. */
+  private filtersAnswered(id: string, table: LiveTable): boolean {
+    const seq = this.refiltered.get(id), handle = this.handles.get(id)
+    return seq !== undefined && handle?.table(operationsProbe, 0) === table && (handle.argsState?.(operationsProbe).appliedSeq ?? seq) >= seq
+  }
+  /** What a menu opened on a row of the list does first (MenuService's `opens`): its commands act on the row that is highlighted. */
+  readonly menuOpens = (target: MenuTarget): void => { if (target.kind === 'ssisOperations') this.chooseHighlighted(target.tabId) }
+  /** The target of a menu opened on a row whose operation is still being read, once it is: every item is offered until then, and
+   *  the open menu then greys those that do not fit it. Undefined where nothing is left to read. */
+  readMenuTarget(target: MenuTarget): Promise<MenuTarget> | undefined {
+    if (target.kind !== 'ssisOperations' || !this.grids.has(target.tabId)) return undefined
+    const id = target.tabId, reading = () => !!this.get(id)?.selected?.pending || this.choiceUnread(id)
+    return reading() ? this.choiceRead(id, reading).then(() => target) : undefined
+  }
+  /** Why Stop Operation does not apply to the operation chosen in the list, once it is read; undefined where that is not why. */
+  stopRefused(id: string): string | undefined {
+    const state = this.get(id), selected = state?.selected
+    return selected && !selected.pending && this.live(id) && this.actionPlace(id)?.kind === 'list' && !operationStoppable(selected.type, selected.status) ? operationsText.notStoppable(selected.id) : undefined
+  }
+  /** Enter, or a menu opened on the highlighted row, chooses it: a refresh may have moved the highlight there by itself. */
+  chooseHighlighted(id: string): void {
+    const { table, activeKey } = this.grids.get(id)?.grid.getSnapshot() ?? {}
+    // A choice whose row a refresh has unread still stands: the row now in its place is not what the user chose.
+    if (!table || this.get(id)?.selected || (activeKey === undefined && this.choiceUnread(id))) return
+    this.protect(id)
+    this.choices.set(id, (this.choices.get(id) ?? 0) + 1)
+    this.intent.set(id, { table })
+    this.selectionChanged(id)
+  }
+
   /** Reads which operation a gesture chose from the revision it was made on, for a refresh that comes before the grid knows. */
   private nameChoice(id: string, guard: Intent, table: LiveTable, row: number): void {
     if (guard.naming?.row === row) return
@@ -1562,7 +1634,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (!state?.connectionId || !this.live(id) || state.confirm) return false
     // A preview toolbar may render while the list still has focus. Never borrow its selection.
     if (preview) return !!state.preview && !!this.stopTarget(id, false, state.preview)
-    if (this.actionPlace(id)?.kind === 'list' && state.selected?.pending) return !state.stopping.includes(state.selected.id)
+    if (this.actionPlace(id)?.kind === 'list' && (state.selected?.pending || this.choiceUnread(id))) return !state.selected || !state.stopping.includes(state.selected.id)
     return !!this.stopTarget(id)
   }
 
@@ -1603,13 +1675,13 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (!guard || this.get(id)?.selected || table?.mode !== 'snapshot' || row === undefined || table.departed?.includes(row)) return false
     return key === undefined ? !!guard.table : key === guard.key
   }
-  /** Waits for that row's operation: whether the same choice, and no later one, has it. */
-  private choiceRead(id: string): Promise<boolean> {
+  /** Waits for that row's operation, or for what `reading` says is still read of it: whether the same choice, and no later one, has it. */
+  private choiceRead(id: string, reading = () => this.choiceUnread(id)): Promise<boolean> {
     const entry = this.grids.get(id)!, serial = this.choices.get(id)
     return new Promise(resolve => {
       const check = () => {
         const same = this.grids.get(id) === entry && this.choices.get(id) === serial
-        if (same && this.choiceUnread(id)) return
+        if (same && reading()) return
         finish(same && !!this.get(id)?.selected)
       }
       const finish = (read: boolean) => { clearTimeout(timer); stopState(); stopGrid(); resolve(read) }
@@ -1658,6 +1730,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const place = this.actionPlace(id)
     if (!place || this.get(id)?.confirm) return
     if (place.kind === 'list') {
+      // The row a menu opened on is chosen before the grid has read which operation it is.
+      if (this.choiceUnread(id) && !await this.choiceRead(id)) return
       const entry = this.grids.get(id), before = this.get(id)
       const selected = before?.selected, generation = this.generations.get(id)
       if (!entry || !selected || !before?.connectionId) return
@@ -1823,10 +1897,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       handle.setUserPaused(pause)
     }
   }
-  /** Copy (with headers): the rows selected in the grid, as the results grid copies them. */
   listFocused(id: string): boolean { return this.actionPlace(id)?.kind === 'list' }
+  /** Copy (with headers): the rows selected in the grid, as the results grid copies them; with none selected there is nothing to copy. */
+  copyable(id: string): boolean { return this.listFocused(id) && !!this.grids.get(id)?.grid.getSnapshot().selection }
   async copy(id: string, headers: boolean): Promise<void> {
-    if (!this.listFocused(id)) return
+    if (!this.copyable(id)) return
     const result = await this.grids.get(id)?.grid.copy(headers)
     if (result && !result.ok && result.code !== 'CANCELLED') this.tell(id, 'error', operationsText.copyFailed(result.error))
   }
@@ -1875,6 +1950,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
     this.fetchedFilters.delete(id)
+    this.refiltered.delete(id)
     this.gridStates.delete(id)
     this.indexOwner(closed)
     this.runPackages.delete(id)

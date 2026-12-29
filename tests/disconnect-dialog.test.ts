@@ -83,6 +83,19 @@ describe('disconnect dialog', () => {
     await act(async () => { void view.service.request({ servers: [production, development] }); view.button('Cancel').click() })
     expect(view.dialog().querySelector('h2')?.textContent).toBe('Disconnect 2 connections?')
   })
+  it('lists the multi-server tabs that use a server apart from its own, and says they stay open', async () => {
+    const shared = { id: 'query-m', name: 'Everywhere.sql', dirty: false, running: false }
+    const view = await mount({ servers: [{ ...development, targetOf: [shared, { ...shared, id: 'query-x', name: 'Cross.sql', running: true }] }] })
+    const list = (name: string) => [...view.dialog().querySelectorAll(`[aria-label="${name}"] > li`)].map(item => item.textContent)
+    expect(list('Affected query tabs')).toEqual(['Draft.sql'])
+    expect(list('Multi-server query tabs')).toEqual(['Everywhere.sql', 'Cross.sql — running'])
+    expect(view.dialog().textContent).toContain('These multi-server tabs use it and stay open:')
+    // Its run ends with the disconnect, so the question says so.
+    expect(view.dialog().textContent).toContain('Running queries are canceled once you confirm.')
+    await act(async () => { void view.service.request({ servers: [production, { ...development, tabs: [], targetOf: [shared] }] }); view.button('Cancel').click() })
+    expect(list('Multi-server query tabs that use Development')).toEqual(['Everywhere.sql'])
+    expect(view.dialog().textContent).toContain('Development — no query tabs of its ownThis multi-server tab uses it and stays open:')
+  })
   it('says that a query which waits at a prompt is not sent yet, not that it runs', async () => {
     const view = await mount({ servers: [{ ...production, tabs: [{ id: 'query-a', name: 'Deployment.sql', dirty: false, running: false, unsent: true }] }] }), text = view.dialog().textContent!
     expect(text).toContain('Deployment.sql — not sent yet')

@@ -112,7 +112,12 @@ describe('SSIS Studio unified Properties commands & keybindings', () => {
     expect(ssisHost.reveal).toHaveBeenCalledWith('properties', { focus: true })
 
     await expect(commands.execute('ssisWindow.columnLineage', undefined, 'menu')).resolves.toBe(true)
-    expect(ssisHost.reveal).toHaveBeenCalledWith('columnLineage', { raise: true })
+    expect(ssisHost.reveal).toHaveBeenCalledWith('columnLineage', { focus: true })
+    // Every panel the Window menu opens has the keyboard.
+    for (const pane of ['solutionExplorer', 'variables', 'search'] as const) {
+      await expect(commands.execute(`ssisWindow.${pane}`, undefined, 'menu')).resolves.toBe(true)
+      expect(ssisHost.reveal).toHaveBeenLastCalledWith(pane, { focus: true })
+    }
 
     const fromExplorer = { target: { kind: 'dockTab' as const, pane: 'solutionExplorer' as const, popout: false, workspace: 'ssis' as const } }
     const fromProperties = { target: { kind: 'dockTab' as const, pane: 'properties' as const, popout: false, workspace: 'ssis' as const } }

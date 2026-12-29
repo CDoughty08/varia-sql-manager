@@ -50,7 +50,7 @@ export function cellText(cell: Element): string {
     if (!isElement(node) || node.matches(skipped)) return
     if (node.matches('input')) {
       const input = node as HTMLInputElement
-      if (input.type !== 'hidden') add(input.type === 'checkbox' || input.type === 'radio' ? checkText(input.checked) : input.value || input.placeholder, true)
+      if (input.type !== 'hidden') add(input.type === 'checkbox' || input.type === 'radio' ? checkText(input.checked) : input.value || input.placeholder.replace(/^\u2066|\u2069$/g, '') /* EndInput's isolates */, true)
       return
     }
     if (node.matches('textarea')) { add((node as HTMLTextAreaElement).value, true); return }

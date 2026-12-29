@@ -3,6 +3,7 @@ import type { Workbench } from '../core/workbench'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { QuickPickItem } from '../quickinput/QuickInputService'
 import { documentProvider, isQueryDocument, runsFresh } from '../documents'
+import { cancelingTitle } from '../results/status'
 import { executeMultiTab } from '../services/multi-execute'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
@@ -79,6 +80,7 @@ export function queryContribution(
 ): Disposable {
   const canCancel = (args?: CommandArgs) => args?.outputQueryId === undefined
     || !!args.tabId && queries.getSnapshot()[args.tabId]?.running?.queryId === args.outputQueryId
+  const canceling = (args?: CommandArgs) => { const tab = targetTab(args?.tabId); return !!tab && !!queries.getSnapshot()[tab.id]?.running?.canceling }
   const targetTab = (tabId?: string) => tabId === undefined ? documents.active : documents.get(tabId)
   /** Only an idle single-server query may request explicit connection. Multi-target tabs never fall through here. */
   const connectsFirst = (tabId?: string) => {
@@ -354,7 +356,13 @@ export function queryContribution(
       }
     }),
     // A results strip's Stop query and a split group's query bar name their own tab; menus and keys cancel the active one.
-    commands.register('query.cancel', { when: canCancel, run: args => { if (canCancel(args)) return queries.cancel(args?.tabId) } }),
+    // The command waits, unavailable, while the server stops the query: it has nothing more to send.
+    commands.register('query.cancel', {
+      when: canCancel,
+      targetState: args => args?.tabId === undefined ? {} : { queryCanceling: canceling(args) },
+      unavailable: args => canceling(args) ? cancelingTitle : undefined,
+      run: args => { if (canCancel(args)) return queries.cancel(args?.tabId) }
+    }),
     commands.register('query.parse', {
       when: args => { const tab = targetTab(args?.tabId); return executesAttached(args?.tabId) && !!tab && documentProvider(tab) !== 'bigquery' },
       run: args => { const tab = targetTab(args?.tabId); if (executesAttached(args?.tabId) && tab && documentProvider(tab) !== 'bigquery') return queries.parse(args?.tabId) }
@@ -516,8 +524,13 @@ export function queryContribution(
       })
     } })
   ]
+  // The notice that a key pressed meanwhile brings goes once nothing is stopping any more.
+  const stopWatching = queries.subscribe(() => {
+    if (commands.getSnapshot().error === cancelingTitle && !Object.values(queries.getSnapshot()).some(state => state.running?.canceling)) commands.clearError(cancelingTitle)
+  })
   return {
     dispose: () => {
+      stopWatching()
       for (const [tabId, signal] of [...activeMultiGates]) queries.endMultiGate(tabId, true, signal)
       activeMultiGates.clear()
       registrations.forEach(registration => registration.dispose())

@@ -12,8 +12,10 @@ import type { PortRequest } from '../src/shared/ipc/port-messages'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { NotificationService } from '../src/renderer/src/core/notifications'
+import { gridLimits } from '../src/renderer/src/grid/constants'
 import { LocalGrid } from '../src/renderer/src/grid/LocalGrid'
 import ResultGrid from '../src/renderer/src/grid/ResultGrid'
+import { scrollbarSize } from '../src/renderer/src/grid/scrollbar'
 import SelectionSummaryBar, { formatSelectionNumericDisplay } from '../src/renderer/src/grid/SelectionSummaryBar'
 import { ResultError } from '../src/renderer/src/results/ResultClient'
 import { buildSelectionPlan, isSelectionTextColumn, SelectionStatsAccumulator } from '../src/renderer/src/results/selection-stats-math'
@@ -481,6 +483,46 @@ describe('SelectionSummaryBar UI & LocalGrid integration', () => {
       await act(async () => { root.unmount() })
       host.remove()
       globalThis.ResizeObserver = OriginalRO
+      f.dispose()
+    }
+  })
+
+  it('leaves the summary out of a comparison whose toolbar and notices would leave its grid less than two rows', async () => {
+    const f = workbenchFixture()
+    const tab = f.documents.create('summary-compared.sql', 'SELECT 1', 'master')
+    const sets = [0, 1].map(index => resultDescriptor(45 + index, { index, rowsRead: 5, rowsStored: 5, rowsAvailable: 5 }))
+    f.results.begin(tab.id, 'q-summary-compared')
+    for (const descriptor of sets) f.resultClient.emit('q-summary-compared', { type: 'resultSet.opened', descriptor })
+    await f.results.finish(tab.id, 'q-summary-compared', { summary: summaryOf(sets) })
+    const [one, two] = f.results.getSnapshot()[tab.id]!.sets
+    await f.compare.comparePair(tab.id, one.key, two.key, { exact: false })
+    const { entry } = f.results.getSnapshot()[tab.id]!.comparisons[0]
+    let notices = 0
+    vi.spyOn(f.compare, 'noticeCount').mockImplementation(() => notices)
+    let height = 0
+    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get(this: HTMLElement) { return this.classList.contains('rg-frame') ? height : 0 } })
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    try {
+      for (notices of [0, 1, 2]) {
+        const strip = () => host.querySelector('.rg-strip') ? gridLimits.stripHeight : 0
+        const draw = async (to: number) => {
+          height = to
+          const root = createRoot(host)
+          await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(ResultGrid, { tabId: tab.id, entry, count: 3, focused: true, onFocus: () => {} }) })) })
+          const drawn = { summary: !!host.querySelector('.rg-selection-bar'), strip: strip() }
+          await act(async () => { root.unmount() })
+          return drawn
+        }
+        const bars = gridLimits.comparisonBarHeight + notices * gridLimits.comparisonNoticeHeight + (await draw(1_000)).strip
+        const least = bars + gridLimits.headerHeight + 2 * gridLimits.rowHeight + scrollbarSize() + gridLimits.selectionSummaryHeight
+        expect((await draw(least)).summary, `${notices} notices`).toBe(true)
+        expect((await draw(least - 1)).summary, `${notices} notices`).toBe(false)
+      }
+    } finally {
+      host.remove()
+      if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight)
       f.dispose()
     }
   })

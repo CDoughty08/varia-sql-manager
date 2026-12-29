@@ -10,6 +10,7 @@ import { comparedNames, comparisonColumns, comparisonName, entryName, entryNumbe
 import { ResultError, type ResultClient, type ResultHandle } from './ResultClient'
 import { formatCount } from './status'
 import { landingFor, noneShownText, noPartnerText, partnerHiddenText, partnerKind, positionText, rowUnits, stepWithin, type DiffUnit } from '../grid/diff-navigation'
+import { stackReveals } from '../grid/result-picker'
 
 /** What a diff set compared, for its grid's strip. */
 export interface CompareInfo {
@@ -227,6 +228,8 @@ export const layoutFor = (wanted: DiffLayout, pairs: number): { readonly layout:
 export const fallbackText = 'Too many columns to show one row per entry, so two rows are shown.'
 const sameOptions = (a: CompareOptions, b: CompareOptions): boolean => a.exact === b.exact && a.layout === b.layout && a.context === b.context && JSON.stringify(a.match ?? null) === JSON.stringify(b.match ?? null)
 
+/** What a failure said away from the popover starts with, as its reason alone does not say which comparison failed. */
+const compareFailed = ([from, to]: readonly [string, string]): string => `Could not compare ${from} with ${to}: `
 /** The refusal of a comparison a run has no room for (plan: Concurrency and limits, the 1,000 rule). */
 export const compareFullText = `This query's results already hold ${formatCount(resultLimits.sets)} results, comparisons and pivots included, the most a run keeps. Close some results to compare these.`
 
@@ -262,7 +265,7 @@ interface Running {
   cancelled?: boolean
 }
 
-type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'replaceComparison' | 'discard' | 'notify' | 'focusEntry' | 'operations' | 'sortOf' | 'setKindFilter' | 'comparing'> & Partial<Pick<ResultsService, 'diffControls' | 'columnLayout' | 'setBaselineChecker' | 'refreshComparing'>>
+type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'replaceComparison' | 'discard' | 'fail' | 'focusEntry' | 'operations' | 'sortOf' | 'setKindFilter' | 'comparing'> & Partial<Pick<ResultsService, 'diffControls' | 'columnLayout' | 'setBaselineChecker' | 'refreshComparing'>>
 type BaselineApi = Pick<VariaApi, 'pinBaseline' | 'unpinBaseline' | 'renameBaseline'>
 type BaselineClient = Pick<ResultClient, 'open' | 'onGeneration'> & Partial<Pick<ResultClient, 'forget'>>
 /** A move between a comparison's differences: its entry and details, its mounted grid, the handle the grid shows, and the
@@ -964,12 +967,18 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     return closed ? (closed.baseline ? `${closed.name} was unpinned` : `${closed.name} is closed`) : undefined
   }
 
+  /** Makes a comparison the run's focused result: Tabs selects it, and Stacked scrolls to it and opens it. */
+  private show(tabId: string, key: EntryKey): void {
+    this.results.focusEntry(tabId, key)
+    stackReveals.request(tabId, key)
+  }
+
   /** The popover's Compare: shows the comparison of its sides when the run has it, else starts it. Once the comparison is
    *  there, while the popover still shows that pair and holds the focus (`holdsFocus`, asked then), the popover closes and
    *  the comparison takes the focus. Closed meanwhile (Escape, Close, a press or key elsewhere) or moved to another pair,
    *  the comparison is only added, and the focus stays where the user put it; with the focus in another dialog (the
    *  palette) the popover stays, offering Show It, for that dialog to give the focus back to. A failure is said in the
-   *  popover while it shows that pair, else in the toolbar. Returns the entry focused. */
+   *  popover while it shows that pair, else in a notification. Returns the entry focused. */
   async run(tabId: string, o: { readonly holdsFocus?: () => boolean; readonly context?: number } = {}): Promise<EntryKey | undefined> {
     const picker = this.getSnapshot().pickers[tabId], sides = this.sidesOf(tabId)
     if (!picker || !sides) return undefined
@@ -977,7 +986,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const shown = this.existing(tabId, oldId, newId)
     // Show It on a pair the run has applies the popover's Exact text (D13): it only focuses the comparison when that
     // matches, else Update replaces it, with its progress, Cancel and failure in the popover as a first run's are.
-    if (shown && this.stateOf(tabId, shown)?.exact === picker.exact && o.context === undefined) { this.remember(tabId, picker, false); this.close(tabId); this.results.focusEntry(tabId, shown.key); return shown.key }
+    if (shown && this.stateOf(tabId, shown)?.exact === picker.exact && o.context === undefined) { this.remember(tabId, picker, false); this.close(tabId); this.show(tabId, shown.key); return shown.key }
     this.choose(tabId, { error: undefined, cancelled: false, refusedRows: false }, false)
     const context = o.context === undefined ? {} : { context: o.context }
     // A first run from the popover takes the match remembered for its pair of names.
@@ -985,19 +994,19 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       : await this.comparePair(tabId, oldId, newId, { exact: picker.exact, quiet: true, remember: true, ...context })
     const same = this.shows(tabId, picker.queryId, oldId, newId, picker.exact)
     if (outcome && 'error' in outcome) {
-      // A failure is said where it was asked for: in the picker while it still shows that pair, else in the toolbar; a
+      // A failure is said where it was asked for: in the picker while it still shows that pair, else in a notification; a
       // refusal of All rows offers Show changes only there, or in the results area's actionable notice.
       const rows = outcome.code === 'DIFF_ROWS_TOO_LARGE'
       if (same) this.update(tabId, rows ? { error: rowsRefusedText, refusedRows: true } : { error: outcome.error })
       // A change of the pair's comparison is refused on that comparison, whose notice asks it again with Changes only.
       else if (rows && shown) this.refuse(shown.key, { exact: picker.exact, ...context })
       else if (rows && outcome.options) this.setActionable(tabId, picker.queryId, oldId, newId, outcome.options)
-      else this.results.notify(tabId, outcome.error)
+      else this.results.fail(tabId, newId, `compare:${oldId}`, compareFailed(pairNames(sides.oldSide, sides.newSide, this.results.getSnapshot()[tabId]?.sets)) + outcome.error, outcome.code)
       return undefined
     }
     if (outcome === undefined || !same || (o.holdsFocus && !o.holdsFocus())) return undefined
     this.close(tabId)
-    this.results.focusEntry(tabId, outcome.key)
+    this.show(tabId, outcome.key)
     return outcome.key
   }
 
@@ -1027,7 +1036,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     return !!picker && (queryId === undefined || picker.queryId === queryId) && sides?.oldSide.id === old && sides.newSide.id === neu && picker.exact === exact
   }
 
-  /** Compare with Previous Result: a grid's set against its previous Table; a failure is said in the toolbar, or in the
+  /** Compare with Previous Result: a grid's set against its previous Table; a failure is said in a notification, or in the
    *  popover while it shows that pair. Cross-engine pairs default to exact text when `exact` is omitted. */
   async compare(tabId: string, key: EntryKey, o: { exact?: boolean } = {}): Promise<void> {
     const from = this.previousOf(tabId, key)
@@ -1036,15 +1045,20 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const exact = o.exact ?? isCrossEnginePair(tab, from, entryOf(tab?.sets, key))
     // The run's comparison of the pair is focused and never turned Exact text off; the Exact Text variant turns it on (D13).
     const shown = this.existing(tabId, from.key, key)
-    if (!shown) { await this.comparePair(tabId, from.key, key, { exact, remember: true }); return }
-    this.results.focusEntry(tabId, shown.key)
+    if (!shown) {
+      const made = await this.comparePair(tabId, from.key, key, { exact, remember: true })
+      // A new one takes the focus too, unless another result was used while it was made.
+      if (made && 'key' in made && this.results.getSnapshot()[tabId]?.focused === tab?.focused) this.show(tabId, made.key)
+      return
+    }
+    this.show(tabId, shown.key)
     if (o.exact && !this.stateOf(tabId, shown)?.exact) await this.replace(tabId, shown.key, { exact: true })
   }
 
   /**
    * Compares two Tables of a run, `old` (−) with `neu` (+), and adds their diff as a comparison. Returns the comparison's
    * entry key; undefined when nothing was started (not two comparable Tables sharing a column, the same comparison already
-   * running) or it was given up; or, with `quiet`, the sentence of a failure instead of saying it in the toolbar.
+   * running) or it was given up; or, with `quiet`, the sentence of a failure instead of saying it in a notification.
    */
   async comparePair(tabId: string, old: EntryKey, neu: EntryKey, o: CompareOptions & { quiet?: boolean; remember?: boolean }): Promise<{ readonly key: EntryKey } | CompareFailure | undefined> {
     const tab = this.results.getSnapshot()[tabId]
@@ -1057,15 +1071,13 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const from = fromSide.entry, to = toSide.entry
     // One comparison per ordered pair: the run's is focused, not made again.
     const shown = this.existing(tabId, old, neu)
-    if (shown) { this.results.focusEntry(tabId, shown.key); return { key: shown.key } }
+    if (shown) { this.show(tabId, shown.key); return { key: shown.key } }
     // Its comparison is being swapped away: that one is focused, with its Cancel, until the swap settles.
     const leaving = this.leaving(tabId, old, neu)
-    if (leaving !== undefined) { this.results.focusEntry(tabId, leaving); return undefined }
+    if (leaving !== undefined) { this.show(tabId, leaving); return undefined }
     const pairing = pairColumns(from.descriptor.columns, to.descriptor.columns), pairs = pairing.pairs.length
     const { layout, fallback } = layoutFor(o.layout ?? this.layout(), pairs)
-    const [fromName, toName] = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
-      ? comparedNames(from, to, tab.sets)
-      : [fromSide.name, toSide.name]
+    const [fromName, toName] = pairNames(fromSide, toSide, tab.sets)
     // The match remembered for the pair of names (D3), for a first run from the popover or Compare with Previous Result: a
     // key column that no longer pairs leaves it to Automatic, and the comparison says so.
     const remembered = o.remember && !o.match ? this.rememberedMatch(tabId, fromName, toName) : undefined
@@ -1086,14 +1098,14 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const running = items?.get(id)
     if (running && sameOptions(running.options, options)) return undefined
     running?.abort.abort()
-    // Said in the popover while it shows this pair (it offers this comparison's Cancel), else in the toolbar; a refusal of
+    // Said in the popover while it shows this pair (it offers this comparison's Cancel), else in a notification; a refusal of
     // All rows offers Show changes only there, or in the results area's actionable notice.
     const fail = (text: string, code?: string): CompareFailure | undefined => {
       if (o.quiet) return { error: text, ...code ? { code } : {}, options }
       const rows = code === 'DIFF_ROWS_TOO_LARGE'
       if (this.shows(tabId, tab.queryId, old, neu, o.exact)) this.update(tabId, rows ? { error: rowsRefusedText, refusedRows: true } : { error: text })
       else if (rows) this.setActionable(tabId, tab.queryId, old, neu, options)
-      else this.results.notify(tabId, text)
+      else this.results.fail(tabId, neu, `compare:${old}`, compareFailed([fromName, toName]) + text, code)
       return undefined
     }
     // A run keeps at most resultLimits.sets results, derived ones included: one that would pass it, counting those in
@@ -1126,7 +1138,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
       if (abort.signal.aborted) { this.results.discard(result.descriptor); return undefined }
       // A comparison that came back to this pair meanwhile (its swap cancelled or failed) is the pair's (D9).
       const already = this.existing(tabId, old, neu)
-      if (already) { this.results.discard(result.descriptor); this.results.focusEntry(tabId, already.key); return { key: already.key } }
+      if (already) { this.results.discard(result.descriptor); this.show(tabId, already.key); return { key: already.key } }
       const label = comparisonName(fromName, toName, o.exact)
       const externalSources = crossBudget ? [toExternalRef(fromSide, fromName), toExternalRef(toSide, toName)] : undefined
       // Only the run that holds both sets takes the diff; otherwise (a re-run, a closed tab) it is released, and the strip
@@ -1178,13 +1190,11 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (!localSide) return undefined
     const from = fromSide.entry, to = toSide.entry
     const crossBudget = fromSide.kind !== 'sameTab' || toSide.kind !== 'sameTab'
-    const [fromName, toName] = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
-      ? comparedNames(from, to, tab.sets)
-      : [fromSide.name, toSide.name]
+    const [fromName, toName] = pairNames(fromSide, toSide, tab.sets)
     if (old !== info.left || neu !== info.right) {
       // The pair's comparison, or another one swapping into it, is focused instead (D9).
       const other = this.existing(tabId, old, neu)
-      if (other && other.key !== key) { this.results.focusEntry(tabId, other.key); return { key: other.key } }
+      if (other && other.key !== key) { this.show(tabId, other.key); return { key: other.key } }
       // The pair's first run is in flight: it will be the pair's comparison, so this one stays as it is, and says why.
       const first = items?.get(pairId(old, neu))
       if (first && !first.abort.signal.aborted) {
@@ -1299,6 +1309,11 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const all = [...change ? [{ kind: 'change', text: change, tone: 'warning' as const, ...refused.has(key) && this.refusedChange(key) ? { actions: ['changesOnly' as const] } : {} }] : [], ...comparisonNotices(info)]
     const hidden = dismissed.get(key)
     return hidden ? all.filter(notice => !hidden.has(noticeId(notice))) : all
+  }
+  /** How many notices a result shows under its toolbar, for the room it needs: none for anything but a comparison. */
+  noticeCount(entry: Pick<ResultSetEntry, 'key' | 'descriptor'>): number {
+    const info = entry.descriptor.kind === 'diff' ? this.getSnapshot().info.get(setKey(entry.descriptor)) : undefined
+    return info ? this.visibleNotices(entry.key, info).length : 0
   }
   /** Dismisses a notice of a comparison's strip: it stays hidden while its kind and text are unchanged (a change notice
    *  is cleared). */
@@ -1499,9 +1514,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   pickerMatch(tabId: string): { readonly text: string; readonly remembered: boolean } | undefined {
     const tab = this.results.getSnapshot()[tabId], sides = this.sidesOf(tabId)
     if (!tab || !sides) return undefined
-    const [oldName, newName] = sides.oldSide.kind === 'sameTab' && sides.newSide.kind === 'sameTab'
-      ? comparedNames(sides.old, sides.neu, tab.sets)
-      : [sides.oldSide.name, sides.newSide.name]
+    const [oldName, newName] = pairNames(sides.oldSide, sides.newSide, tab.sets)
     const remembered = this.rememberedMatch(tabId, oldName, newName)
     return remembered ? { text: rememberedLabel(remembered), remembered: true } : { text: 'Automatic', remembered: false }
   }
@@ -1522,10 +1535,8 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   private setActionable(tabId: string, queryId: string, old: EntryKey, neu: EntryKey, options: CompareOptions): void {
     const tab = this.results.getSnapshot()[tabId], fromSide = this.resolveSide(tabId, old), toSide = this.resolveSide(tabId, neu)
     if (!tab || !fromSide || !toSide) return
-    const names = fromSide.kind === 'sameTab' && toSide.kind === 'sameTab'
-      ? comparedNames(fromSide.entry, toSide.entry, tab.sets)
-      : [fromSide.name, toSide.name] as const
-    this.publish({ ...this.getSnapshot(), actionable: { ...this.getSnapshot().actionable, [tabId]: { queryId, old, neu, names: [names[0], names[1]], text: rowsRefusedText, options } } })
+    const names = pairNames(fromSide, toSide, tab.sets)
+    this.publish({ ...this.getSnapshot(), actionable: { ...this.getSnapshot().actionable, [tabId]: { queryId, old, neu, names, text: rowsRefusedText, options } } })
   }
   /** Clears the tab's actionable notice: dismissed, acted on, or (with `old` and `neu`) once that pair's comparison is shown. */
   clearActionable(tabId: string, old?: EntryKey, neu?: EntryKey): void {
@@ -1548,7 +1559,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     if (!notice || this.actionableReason(tabId) !== undefined) return undefined
     this.clearActionable(tabId)
     const outcome = await this.comparePair(tabId, notice.old, notice.neu, { ...notice.options, context: 0 })
-    if (outcome && 'key' in outcome) { this.results.focusEntry(tabId, outcome.key); return outcome.key }
+    if (outcome && 'key' in outcome) { this.show(tabId, outcome.key); return outcome.key }
     return undefined
   }
 
@@ -1630,6 +1641,9 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
   }
 }
 
+/** A pair's names, old then new: those of two of the run's results are told apart by their numbers when they share a name. */
+const pairNames = (old: CompareSide, neu: CompareSide, sets: readonly ResultSetEntry[] | undefined): [string, string] =>
+  old.kind === 'sameTab' && neu.kind === 'sameTab' ? comparedNames(old.entry, neu.entry, sets) : [old.name, neu.name]
 function localToSide(tabId: string, entry: ResultSetEntry, sets: readonly ResultSetEntry[]): CompareSide {
   return { id: entry.key, kind: 'sameTab', entry, tabId, name: comparedNames(entry, entry, sets)[0] }
 }
@@ -1697,7 +1711,8 @@ export function keysByName(info: { readonly asked?: DiffMatch; readonly match: {
  *  after a change, then what follows it (the notices it newly shows, chips released). */
 export function publishText(info: CompareInfo, updated: boolean, then: readonly string[] = []): string {
   const by = info.match.mode === 'position' ? 'matched by position' : info.match.columns.length > 0 && info.match.mode !== 'rows' ? `matched by ${info.match.columns.join(', ')}` : 'matched by whole rows'
-  const text = `Comparison ${updated ? 'updated' : 'ready'}: ${by}, ${formatCount(info.changed)} changed, ${formatCount(info.added)} added, ${formatCount(info.removed)} removed.`
+  const found = nothingDiffers(info) ? 'no differences' : `${formatCount(info.changed)} changed, ${formatCount(info.added)} added, ${formatCount(info.removed)} removed`
+  const text = `Comparison ${updated ? 'updated' : 'ready'}: ${by}, ${found}.`
   return [text, ...then].join(' ')
 }
 
@@ -1768,12 +1783,20 @@ export function matchLabel(state: { readonly asked?: DiffMatch; readonly match: 
   return { text: `Automatic: ${by}`, name: `Match rows automatically, by ${by}` }
 }
 
+/** What the Match button reads while a change runs: a change that keeps the sides and the matching asked for (Rows, Layout
+ *  or Exact text) keeps saying what Automatic found, so the button keeps its width and the controls after it their place. */
+export function pendingMatch(pending: ChangeBase, info: CompareInfo): Parameters<typeof matchLabel>[0] {
+  const asked = (match: DiffMatch | undefined) => JSON.stringify(match ?? { mode: 'auto' })
+  const kept = pending.left === info.left && pending.right === info.right && asked(pending.asked) === asked(info.asked)
+  return { ...pending.asked ? { asked: pending.asked } : {}, match: kept ? info.match : { columns: pending.match.columns } }
+}
+
 /**
  * What a comparison says under its toolbar, in order (plan: Toolbar and notices): the remembered match it could not use,
  * two rows past the one-row limit, rows that look alike (with Choose key columns… and, when both inputs have as many
  * rows, Match by row position), possible matches not looked for, nothing paired (the same buttons), columns not
- * compared, long values compared by their stored part, soft differences, the empty cases, and that the inputs' filters
- * and sorts were not applied (only when one had any).
+ * compared, long values compared by their stored part, soft differences, two empty results, and that the inputs' filters
+ * and sorts were not applied (only when one had any). That nothing differs is its strip's to say (`compareDetails`).
  */
 export function comparisonNotices(info: CompareInfo): readonly ComparisonNotice[] {
   const notices: ComparisonNotice[] = []
@@ -1797,10 +1820,7 @@ export function comparisonNotices(info: CompareInfo): readonly ComparisonNotice[
   if (others.length > 0) notices.push({ kind: 'notCompared', tone: 'info', text: `Not compared: ${others.join(', ')}.` })
   if (info.approximate) notices.push({ kind: 'approximate', tone: 'info', text: 'Long values were compared by the part these results keep, so a difference past it does not show.' })
   if (info.soft > 0) notices.push({ kind: 'soft', tone: 'info', text: `${count(info.soft, 'value differs', 'values differ')} only by collation (case or trailing spaces), underlined.` })
-  if (info.leftRows === 0 && info.rightRows === 0) notices.push({ kind: 'empty', tone: 'info', text: 'Both results are empty.' })
-  else if (info.changed + info.added + info.removed === 0) {
-    notices.push({ kind: 'empty', tone: 'info', text: info.context === 0 && info.same > 0 ? `No differences. ${count(info.same, 'unchanged row')} hidden.` : 'No differences.' })
-  }
+  if (bothEmpty(info)) notices.push({ kind: 'empty', tone: 'info', text: 'Both results are empty.' })
   if (info.filtered) notices.push({ kind: 'filtered', tone: 'info', text: 'Filters and sorts on the inputs were not applied: all their stored rows were compared, in their own order.' })
   return notices
 }
@@ -1854,12 +1874,17 @@ export function matchedBy(match: DiffMatchUsed): string {
   return match.columns.length > 0 && match.mode !== 'rows' ? `rows matched by ${match.columns.join(', ')}` : 'whole rows matched'
 }
 
-/** What a diff grid's strip says after its two inputs: how rows matched and the counts, with the unchanged rows Changes
- *  only left out. What else the comparison says is in its notice strip, under its toolbar. */
+const bothEmpty = (info: CompareInfo) => info.leftRows === 0 && info.rightRows === 0
+/** Whether two results that have rows came out equal. */
+const nothingDiffers = (info: CompareInfo) => !bothEmpty(info) && info.changed + info.added + info.removed === 0
+
+/** What a diff grid's strip says after its two inputs: how rows matched and the counts (that nothing differs, first, when
+ *  all are zero), with the unchanged rows Changes only left out. What else the comparison says is in its notice strip, under its toolbar. */
 export function compareDetails(info: CompareInfo): string {
-  const by = matchedBy(info.match)
+  const by = matchedBy(info.match) + (info.exact ? ', text compared exactly' : '')
   const hidden = info.context === 0 && info.same > 0 ? ` (${formatCount(info.same)} hidden)` : ''
-  return `${by}${info.exact ? ', text compared exactly' : ''}: ${count(info.changed, 'changed row')}, ${count(info.added, 'added row')}, ${count(info.removed, 'removed row')}, ${formatCount(info.same)} unchanged${hidden}.`
+  if (nothingDiffers(info)) return `no differences: ${by}, ${formatCount(info.same)} unchanged${hidden}.`
+  return `${by}: ${count(info.changed, 'changed row')}, ${count(info.added, 'added row')}, ${count(info.removed, 'removed row')}, ${formatCount(info.same)} unchanged${hidden}.`
 }
 
 /** The whole strip as text (its tooltip, and what a screen reader reads): the inputs, a closed one so marked, then the details. */

@@ -2,7 +2,6 @@ import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisPluginsInstallSchema,
   ssisPluginsListSchema,
@@ -28,6 +27,7 @@ import {
 } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export class SsisPluginUntrustedError extends Error {
   readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
@@ -53,14 +53,6 @@ export interface SsisStudioPluginsIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly plugins: SsisPluginsService
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 /**

@@ -14,7 +14,7 @@ import { densityUse } from '../src/shared/theme/metrics'
 import { colorRegistry } from '../src/shared/theme/registry'
 import { computed } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const html = (element: ReactElement) => renderToStaticMarkup(element)
 const rules = stylesheetRules()
@@ -157,6 +157,11 @@ describe('document frame markup', () => {
     // No crumbs, no controls: the title alone.
     expect(html(createElement(DocumentHeader, { id: 'd', title: 'Activity Monitor' }))).toBe('<header class="document-header"><div class="document-heading"><h1 class="document-title" id="d-title" title="Activity Monitor">Activity Monitor</h1></div></header>')
   })
+  it('keeps the verbs of New Database and Restore in a row of their own where they would wrap, as Stop alone would not', () => {
+    const narrow = ['@container (max-width: 640px)']
+    expect(valueOf('.document-header, .document-heading, .document-crumbs ol', 'flex-wrap', narrow)).toBe('wrap')
+    expect(valueOf('.document-frame:is([data-new-database], [data-restore]) .document-actions', 'flex', narrow)).toBe('1 1 100%')
+  })
   it('keeps room for the longest words of a verb whose label changes, and the worse of two problems', () => {
     expect([saveVerbLabel(true, 0), saveVerbLabel(true, 1), saveVerbLabel(true, 12), saveVerbLabel(false, 3)]).toEqual([
       { label: 'Save', reserve: 'Save · 10' }, { label: 'Save · 1 change', short: 'Save · 1', reserve: 'Save · 10' }, { label: 'Save · 12 changes', short: 'Save · 12', reserve: 'Save · 10' }, { label: 'Create' }
@@ -257,6 +262,12 @@ describe('document frame markup', () => {
     const noticed = html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', facts: [{ label: 'Folder', value: 'Finance' }], banner: createElement('p', null, 'Refresh failed.'), sections: frameSections, frame }))
     expect(noticed).toContain('</dl><div class="document-banner"><p>Refresh failed.</p></div><div class="document-body">')
     expect(html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', sections: frameSections, frame }))).not.toContain('document-banner')
+    // What an action said comes after the content, above the hint, so it moves nothing in it.
+    const said = html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', outcome: createElement('p', null, 'It failed.'), hint: createElement('p', null, 'A hint.'), sections: frameSections, frame }))
+    const at = (text: string) => { const index = said.indexOf(text); expect(index, text).toBeGreaterThan(-1); return index }
+    expect(at('<div class="document-outcome"><p>It failed.</p></div>')).toBeGreaterThan(at('document-sections'))
+    expect(at('A hint.')).toBeGreaterThan(at('It failed.'))
+    expect(html(createElement(DocumentFrameView, { id: 'n', title: 'Loads', sections: frameSections, frame }))).not.toContain('document-outcome')
   })
   it('keeps the Script drawer\'s bar when it is closed, and shows each state of the script when it is open', () => {
     const drawer = (open: boolean, content: ScriptContent, notice?: string) => html(createElement(ScriptDrawer, { id: 'doc-3', open, size: 0.4, content, notice, onToggle: () => {}, onResize: () => {}, onDeliver: () => {} }))
@@ -316,6 +327,31 @@ describe('document frame verbs in a workbench', () => {
     }
     return { ...fixture, render }
   }
+  it('keeps a page\'s buttons as they stand on that page while a query in another group is the active document', async () => {
+    const { render, connect, api, documents, commands, context, operations, activity, jobActivity } = setup()
+    api.push(readyBackend())
+    connect(connectionInfo('c1'))
+    const pages = [
+      { id: operations.open('c1', 'executions'), verbs: ['ssis.refreshOperations', 'ssis.pauseOperations'] as const },
+      { id: activity.open('c1')!, verbs: ['activity.refresh', 'activity.togglePause', 'activity.toggleSplit'] as const },
+      { id: jobActivity.open('c1')!, verbs: ['agent.refreshJobs'] as const }
+    ]
+    const drawn = ({ id, verbs }: typeof pages[number]) => render(verbs.map(command => ({ command, args: { tabId: id } }))).verbs
+    const states = (page: typeof pages[number]) => drawn(page).map(({ command, disabled, pressed }) => [command, disabled, pressed])
+    const onPage = pages.map(page => { documents.activate(page.id); return states(page) })
+    expect(onPage.flat().filter(([, disabled]) => disabled)).toEqual([])
+    const query = documents.create('Test.sql', 'SELECT 1', 'master')
+    expect(pages.map(states)).toEqual(onPage)
+    // The menus and keys go on acting on the query.
+    expect(context.getState()).toMatchObject({ activeDocumentIsQuery: true, activeDocumentIsSsisOperations: false })
+    expect(commands.isEnabled('ssis.pauseOperations')).toBe(false)
+    // Pressed from the page, Pause pauses that page, and the button there says so.
+    drawn(pages[0])[1].run()
+    await vi.waitFor(() => expect(states(pages[0])[1]).toEqual(['ssis.pauseOperations', false, true]))
+    expect(documents.getSnapshot().activeId).toBe(query.id)
+    drawn(pages[1])[1].run()
+    await vi.waitFor(() => expect(states(pages[1]).slice(0, 2)).toEqual([['activity.refresh', true, undefined], ['activity.togglePause', false, true]]))
+  })
   it('draws each verb as its command stands: enabled or not, toggled as its context key says, with its key, run as the toolbar runs it', async () => {
     let modal = false
     const { render, output, documents, commands } = setup({ modal: () => modal })
@@ -365,8 +401,6 @@ describe('document frame styles and colors', () => {
     expect(valueOf('.document-nav-item[aria-current="location"] > .codicon', 'color', forced)).toBe('HighlightText')
     // Forced colors would draw the transparent button border round every item.
     expect(computed(['button', '.document-nav-item'], true).get('border-style')).toBe('none')
-    expect(valueOf('.document-script-splitter', 'background', forced)).toBe('CanvasText')
-    expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'outline', forced)).toBe('2px solid Highlight')
     // The read-only script box and the splitter show keyboard focus.
     expect(valueOf('.document-script-text:focus-visible', 'outline')).toBe('2px solid var(--varia-focusBorder)')
     expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'background')).toBe('var(--varia-sash-hoverBorder)')

@@ -2,8 +2,9 @@ export interface Rect { x: number; y: number; width: number; height: number }
 export interface Camera { x: number; y: number; scale: number }
 /** The statement a camera was fitted to. A plan document numbers its statements, so after an edit an id can be another statement's: the text tells them apart. */
 export interface FittedStatement { readonly id: string; readonly text: string }
-/** `fitted` marks a camera that shows the whole batch, or one statement: it is worked out again when the pane is resized or the graph changes. */
-export interface PlanCamera extends Camera { fitted?: 'batch' | FittedStatement }
+/** `fitted` marks a camera that shows the whole batch, or one statement: it is worked out again when the pane is resized or the graph changes.
+ * `opening` is the view a plan opens with, which each time chooses between the two (openingFit). */
+export interface PlanCamera extends Camera { fitted?: 'opening' | 'batch' | FittedStatement }
 /** Where the fitted statement is now, or -1 when it is gone. A live plan may learn a statement's text later, so an empty one matches by id. */
 export function fittedIndex(fitted: FittedStatement, statements: readonly FittedStatement[]): number {
   const at = statements.findIndex(entry => entry.id === fitted.id && (entry.text === fitted.text || !entry.text || !fitted.text))
@@ -30,6 +31,32 @@ export function fit(rect: Rect, width: number, height: number, margin = 24): Cam
   const usable = (size: number) => size - Math.min(margin * 2, size / 4)
   const scale = Math.max(0.00001, Math.min(1, usable(width) / Math.max(1, rect.width), usable(height) / Math.max(1, rect.height)))
   return { scale, x: (width - rect.width * scale) / 2 - rect.x * scale, y: (height - rect.height * scale) / 2 - rect.y * scale }
+}
+/** The zoom from which an operator shows its name and icon: under it a plan is empty boxes. */
+export const namedOperatorScale = 0.35
+const contains = (outer: Rect, inner: Rect) => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height
+/** Where a plan opens for the chosen statement: on it, or on the next one with operators, as after SET or DECLARE. Undefined: there is none. */
+export function statementToOpen(layout: Pick<PlanLayout, 'nodes' | 'statements'>, chosen: number): Rect | undefined {
+  const drawn = new Set(layout.nodes.map(node => node.statement)), count = layout.statements.length
+  for (let step = 0; step < count; step++) if (drawn.has((chosen + step) % count)) return layout.statements[(chosen + step) % count]
+  return undefined
+}
+/**
+ * The view a plan opens with: the whole batch, or `target` (a statement, or in a linked comparison both plans' statements) where
+ * the batch would be too small to name its operators and the target comes out larger, or where the batch does not show it, as a
+ * statement of the other plan. The minimap (`map`, its place in the canvas) then shows the rest, and the target is beside it
+ * where it would be under it and there is room to read it.
+ */
+export function openingFit(bounds: Rect, target: Rect | undefined, width: number, height: number, map?: Rect): Camera {
+  const batch = fit(bounds, width, height)
+  if (!target) return batch
+  const shown = contains(viewport(batch, width, height), target)
+  if (shown && batch.scale >= namedOperatorScale) return batch
+  const alone = fit(target, width, height)
+  if (shown && alone.scale <= batch.scale) return batch
+  if (!map || !intersects(map, { x: alone.x + target.x * alone.scale, y: alone.y + target.y * alone.scale, width: target.width * alone.scale, height: target.height * alone.scale })) return alone
+  const beside = fit(target, map.x, height)
+  return beside.scale >= namedOperatorScale ? beside : alone
 }
 /** Keep the same world point at the center after a pane resize, including after a manual pan or zoom. */
 export function resizeCamera(camera: Camera, previous: Pick<Rect, 'width' | 'height'>, width: number, height: number): Camera {

@@ -17,7 +17,8 @@ function formatTimestamp(iso: string): string {
 }
 
 export default function RecentDeadlocksDocument({ documentId }: { readonly documentId: string }) {
-  const { deadlocks, connections, documents, files, notifications } = useWorkbench()
+  const { commands, deadlocks, connections, documents, files, notifications } = useWorkbench()
+  const openXdl = useCallback(() => { void commands.execute('deadlocks.openFile', undefined, 'toolbar') }, [commands])
   const state = useServiceSelector(deadlocks, snapshot => snapshot.tabs[documentId])
   const connection = useServiceSelector(connections, list => state ? list.find(c => c.id === state.connectionId) : undefined)
   const [noteOpen, setNoteOpen] = useState(false)
@@ -113,7 +114,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
     <button type="button" className="document-verb" disabled={state.loading} onClick={() => void deadlocks.refresh(documentId)}>
       <Icon name="refresh" /><span>Refresh</span>
     </button>
-    <button type="button" className="document-verb" onClick={() => void files.open('xdl')}>
+    <button type="button" className="document-verb" onClick={openXdl}>
       <Icon name="folder-opened" /><span>Open .xdl…</span>
     </button>
   </>
@@ -130,7 +131,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
         icon="info"
         title="Server-level system_health is unavailable here"
         detail={state.listResult?.note ?? 'This SQL Server edition does not expose server-level system_health Extended Events.'}
-        actions={[{ label: 'Open .xdl file…', primary: true, run: () => void files.open('xdl') }]}
+        actions={[{ label: 'Open .xdl file…', primary: true, run: openXdl }]}
       />
     }
     if (listState === 'permissionDenied') {
@@ -158,7 +159,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
         icon="warning"
         title="system_health session unavailable"
         detail={state.listResult?.note ?? 'No active system_health Extended Events target was found on this server.'}
-        actions={[{ label: 'Retry', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: () => void files.open('xdl') }]}
+        actions={[{ label: 'Retry', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: openXdl }]}
       />
     }
     if (listState === 'error') {
@@ -181,7 +182,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
         icon="pass"
         title="No recent deadlocks found"
         detail={`No xml_deadlock_report events were found in ${searched}. Older rolled-over system_health*.xel files on the server were not searched; you can open a saved .xdl file directly.`}
-        actions={[{ label: 'Refresh', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: () => void files.open('xdl') }]}
+        actions={[{ label: 'Refresh', run: () => void deadlocks.refresh(documentId) }, { label: 'Open .xdl file…', run: openXdl }]}
       />
     }
 

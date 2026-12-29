@@ -489,7 +489,39 @@ internal static class SsisOperationsChecks
         check(cappedPlan.Recomputes.Count == 0 && cappedPlan.Rereads?.SequenceEqual([LiveSql.OperationsProbe]) == true,
             "a truncated Operations window falls back to SQL reread even when narrowing");
 
-        // Concurrent non-recomputable ApplyArgs arriving mid-flight during ReadAsync must NOT re-enable canCache or project through the incompatible display filter.
+        // Filters the window does not answer, then ones it does, with no read between (a paused list): the rows held answer again.
+        static SsisOperationsLiveArgs Args(string? folder = null, int[]? statuses = null) => new(Folder: folder, Statuses: statuses, WindowHours: 24, Limit: 100);
+        List<string>? Answer(SsisOperationsReader source, SsisOperationsLiveArgs args)
+        {
+            var plan = source.ApplyArgs(args);
+            var answer = source.Recompute(due)?.Tables[0].Rows.Select(row => row.Cells[0].Text!).ToList();
+            return plan.Recomputes.Count == 1 && plan.Rereads?.Count == 0 ? answer : plan.Rereads?.Count == 1 ? null : throw new InvalidOperationException("An Operations plan names one way to answer.");
+        }
+        var paused = new SsisOperationsReader(catalog, Args(), () => "SSISDB");
+        paused.SeedCacheForTest(seeded, Now, 1000);
+        var waits = Answer(paused, Args("Finance"));
+        var failedOnly = Answer(paused, Args(statuses: [4]));
+        var waitsAgain = Answer(paused, Args("Sales"));
+        var back = Answer(paused, Args());
+        var kept = ReferenceEquals(paused.Take(), paused.Window.Filter) && paused.Window.HasData;
+        check(waits is null && failedOnly?.SequenceEqual(["10"]) == true && waitsAgain is null && back?.SequenceEqual(["10", "9", "8"]) == true && kept,
+            "Operations filters the held rows answer apply again after ones that wait for a read, which is then called off");
+
+        // A window at its limit answers the filters it was read under, and no others.
+        var cappedHeld = new SsisOperationsReader(catalog, Args(statuses: [4, 7]), () => "SSISDB");
+        cappedHeld.SeedCacheForTest(seeded, Now, 1000, capped: true);
+        check(Answer(cappedHeld, Args("Finance")) is null && Answer(cappedHeld, Args(statuses: [4, 7, 2])) is null && Answer(cappedHeld, Args(statuses: [7, 4]))?.SequenceEqual(["10", "9"]) == true,
+            "a truncated Operations window answers only the very filters it was read under");
+
+        // Once a sample reads under the new filters, or the connection was lost, the old rows answer nothing.
+        paused.ApplyArgs(Args("Finance"));
+        paused.Take();
+        var taken = Answer(paused, Args());
+        paused.SeedCacheForTest(seeded, Now, 1000);
+        paused.Reset();
+        check(taken is null && Answer(paused, Args(statuses: [4])) is null, "Operations rows answer nothing once a read under other filters began, or after a lost connection");
+
+        // Concurrent non-recomputable ApplyArgs arriving mid-flight during ReadAsync must NOT project through the incompatible display filter.
         var raceReader = new SsisOperationsReader(catalog, new SsisOperationsLiveArgs(WindowHours: 24, Limit: 100), () => "SSISDB");
         raceReader.Take();
         var midFlightPlan = raceReader.ApplyArgs(new SsisOperationsLiveArgs(Folder: "Finance", WindowHours: 24, Limit: 100));
@@ -497,6 +529,6 @@ internal static class SsisOperationsChecks
         var completedIds = completed.Rows.Select(row => row.Cells[0].Text).ToList();
         check(midFlightPlan.Recomputes.Count == 0 && midFlightPlan.Rereads?.SequenceEqual([LiveSql.OperationsProbe]) == true
             && completedIds.SequenceEqual(["10", "9", "8"]) && raceReader.Recompute(due) is null,
-            $"mid-flight non-recomputable ApplyArgs leaves canCache=false and returns completed read rows without mis-projecting: [{string.Join(",", completedIds)}]");
+            $"a mid-flight non-recomputable ApplyArgs returns completed read rows without mis-projecting: [{string.Join(",", completedIds)}]");
     }
 }

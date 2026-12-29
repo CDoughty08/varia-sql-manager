@@ -48,8 +48,12 @@ export function costChip(state: EstimateState, settings: Pick<SettingsValues, 'q
   }
 }
 
-function hintBadgeTitle(totalHints: number): string {
-  return `${totalHints} free cost-hygiene ${totalHints === 1 ? 'hint' : 'hints'} (0 bytes billed). Click to inspect.`
+/** Why the check leaves tables out: only their full name says for certain which table they are. */
+const limitedNote = 'Tables written without their project are not checked: what ran in this query\'s session may have changed its default project or dataset, or made a temporary table of the same name. Write project.dataset.table to check them, or use a new query.'
+
+function hintBadgeTitle(totalHints: number, limited: boolean): string {
+  const found = `${totalHints} free cost-hygiene ${totalHints === 1 ? 'hint' : 'hints'} (0 bytes billed). Click to inspect.`
+  return limited ? totalHints ? `${found} ${limitedNote}` : limitedNote : found
 }
 
 /** A missing partition filter reads the whole table, so it warns; the other hints are advice. */
@@ -98,10 +102,11 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
     </span>
   ) : null
 
-  if (hints.length === 0) return <span className="bigquery-cost-group">{estimateNode}</span>
+  const limited = !!tabHygiene?.limited
+  if (hints.length === 0 && !limited) return <span className="bigquery-cost-group">{estimateNode}</span>
 
   const popoverTone: StateChipTone = hints.some(hint => hintTone(hint) === 'warning') ? 'warning' : 'info'
-  const triggerAria = `Cost hygiene: ${totalHints} ${totalHints === 1 ? 'hint' : 'hints'}`
+  const triggerAria = 'Cost hygiene: ' + [...hints.length ? [`${totalHints} ${totalHints === 1 ? 'hint' : 'hints'}`] : [], ...limited ? ['some tables not checked'] : []].join(', ')
 
   return (
     <span className="bigquery-cost-group">
@@ -116,14 +121,14 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
         dismissOnModal
         autoFocusOnKeyboard
         triggerClassName="bigquery-hygiene-trigger"
-        triggerTitle={hintBadgeTitle(totalHints)}
+        triggerTitle={hintBadgeTitle(totalHints, limited)}
         triggerAriaLabel={triggerAria}
         triggerDataAttributes={{ 'data-hygiene-count': String(totalHints) }}
         triggerOnPointerDown={keepFocus}
         triggerContent={
           <span className="bigquery-hygiene-badge" aria-hidden="true">
             <Icon name={popoverTone} />
-            <span>{totalHints}</span>
+            {hints.length > 0 && <span>{totalHints}</span>}
           </span>
         }
         popoverClassName="bigquery-hygiene-popover"
@@ -131,9 +136,10 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
         popoverAriaLabel="BigQuery Cost Hygiene Hints"
       >
         <div className="bigquery-hygiene-head">
-          <strong>Cost Hygiene ({totalHints})</strong>
+          <strong>Cost Hygiene{hints.length > 0 ? ` (${totalHints})` : ''}</strong>
           <span>Free metadata check · 0 B billed</span>
         </div>
+        {limited && <div className="bigquery-hygiene-truncated-note">{limitedNote}</div>}
         {totalHints > hints.length && (
           <div className="bigquery-hygiene-truncated-note">
             Showing first {hints.length} of {totalHints} hints.
@@ -144,7 +150,7 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
             <StatusPill tone={chip.tone} label={chip.label} size="small" />
           </div>
         )}
-        <div className="bigquery-hygiene-list">
+        {hints.length > 0 && <div className="bigquery-hygiene-list">
           {hints.map((hint, idx) => (
             <div key={`${hint.code}-${hint.span.start}-${idx}`} className="bigquery-hygiene-item" data-code={hint.code} data-tone={hintTone(hint)}>
               <div className="bigquery-hygiene-item-main">
@@ -179,7 +185,7 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
               </div>
             </div>
           ))}
-        </div>
+        </div>}
         <div className="bigquery-hygiene-foot">
           <button type="button" className="ui-button" onClick={() => setOpen(false)}>Close</button>
         </div>

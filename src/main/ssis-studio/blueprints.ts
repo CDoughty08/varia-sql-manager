@@ -1,6 +1,5 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisBlueprintCheckUpdatesSchema,
   ssisBlueprintDeleteSchema,
@@ -30,19 +29,12 @@ import {
 } from '../../shared/ssis-studio/blueprints.ts'
 import { isPathContained, SsisPathViolationError } from '../ssis-workspace-registry'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export interface SsisStudioBlueprintsIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly session: SsisStudioSessionService
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 async function getTargetSolutionSnapshot(session: SsisStudioSessionService, solutionId?: string) {

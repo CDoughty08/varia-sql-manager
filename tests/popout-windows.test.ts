@@ -213,6 +213,41 @@ describe('PopoutWindows', () => {
     child.window.destroy()
     expect(popouts.raise(name)).toBe(false)
   })
+  it('keeps the size a window was asked for when hiding its menu bar gives the page the bar\'s height', () => {
+    /** The page's size after the next layout, as a BrowserWindow has it: until then it reads as before the bar went. */
+    const adopt = (platform: NodeJS.Platform, frameName: string) => {
+      const child = fakeWindow(1), size = { width: 760, height: 560 }
+      let freed = 0
+      Object.assign(child.window, {
+        getContentBounds: () => ({ x: 100, y: 80, ...size }),
+        setMenuBarVisibility: vi.fn(() => { freed = 26 }),
+        setContentSize: vi.fn((width: number, height: number) => { freed = 0; Object.assign(size, { width, height }) })
+      })
+      const { popouts } = registry({ platform })
+      popouts.open(request({ frameName, features: 'left=100,top=80,width=760,height=560' }), base)
+      popouts.adopt(child.window, frameName)
+      return [size.width, size.height + freed, vi.mocked(child.window.setContentSize!).mock.calls.length]
+    }
+    for (const platform of ['win32', 'linux'] as const) for (const frameName of ['varia-editor-' + crypto.randomUUID(), name]) expect(adopt(platform, frameName), platform).toEqual([760, 560, 1])
+    // A dialog window is frameless, without a bar, and macOS keeps its own at the top of the screen.
+    expect(adopt('win32', 'varia-dialog-options-' + crypto.randomUUID())[2]).toBe(0)
+    expect(adopt('darwin', name)).toEqual([760, 560, 0])
+  })
+  it('gives a window the size it was asked for where the display scale has rounded it up', () => {
+    // As at 125 %: the window has grown before it is adopted, and each content size set comes out two pixels higher.
+    const child = fakeWindow(1), other = fakeWindow(2), editor = 'varia-editor-' + crypto.randomUUID()
+    const size = { width: 746, height: 533 }
+    Object.assign(child.window, { getContentBounds: () => ({ x: 100, y: 80, ...size }), setContentSize: vi.fn((width: number, height: number) => { Object.assign(size, { width, height: height + 2 }) }) })
+    Object.assign(other.window, { getContentBounds: () => ({ x: 0, y: 0, width: 900, height: 900 }), setContentSize: vi.fn() })
+    const { popouts } = registry(), second = 'varia-editor-' + crypto.randomUUID()
+    popouts.open(request({ frameName: editor, features: 'left=100,top=80,width=740,height=526' }), base)
+    popouts.open(request({ frameName: second, features: 'left=100,top=80,width=600,height=400' }), base)
+    // Each by its own name, in whichever order they arrive. One whose size reads as before, late, is not set by that.
+    popouts.adopt(other.window, second)
+    popouts.adopt(child.window, editor)
+    expect(vi.mocked(other.window.setContentSize!).mock.calls).toEqual([[600, 400]])
+    expect(size).toEqual({ width: 740, height: 526 })
+  })
   it('gives every window the zoom Chromium set on one (Ctrl+wheel, a pinch)', async () => {
     const { popouts, setZoomLevel } = registry()
     const first = fakeWindow(1), second = fakeWindow(2)
@@ -892,6 +927,13 @@ describe('editor popout windows', () => {
     const rects = popouts.windowRects({ window: main.window, zSeq: 1 })
     expect(rects.findIndex(r => r.name === editorDlgName)).toBeLessThan(rects.findIndex(r => r.name === ssisPopoutName))
     expect(rects.findIndex(r => r.name === exprDlgName)).toBeLessThan(rects.findIndex(r => r.name === ssisPopoutName))
+
+    // The page holds the popout's close to ask about the editor's changes: the dialogs go back above it.
+    ssisPopout.emit('close', { preventDefault: vi.fn() })
+    expect(editorDlg.window.setParentWindow).toHaveBeenLastCalledWith(null)
+    ssisPopout.emitContents('will-prevent-unload')
+    expect(editorDlg.window.setParentWindow).toHaveBeenLastCalledWith(ssisPopout.window)
+    expect(exprDlg.window.setParentWindow).toHaveBeenLastCalledWith(ssisPopout.window)
 
     // Closing parent popout via closeByName detaches child dialogs cleanly BEFORE destroying the parent!
     expect(popouts.closeByName(ssisPopoutName)).toBe(true)

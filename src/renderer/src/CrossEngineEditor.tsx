@@ -7,6 +7,7 @@ import { observeResize, windowOf } from './core/windows'
 import { createQueryEditor, type QueryEditorInstance } from './editor/create-editor'
 import { AreaContext } from './editor-groups/EditorArea'
 import Icon from './Icon'
+import { useRunStarting } from './results/use-running-look'
 import { requestMultiTargetPopover, resolveMultiTargets, type ResolvedTargetVisual } from './MultiTargetPopover'
 
 /** Dedicated Monaco marker owner for the live Cross-Engine read-only guard. */
@@ -253,6 +254,7 @@ function CrossEngineEditorBody({
   const crossView: 'split' | 'file' = tab?.crossView === 'file' ? 'file' : 'split'
   const activePane: 'primary' | 'secondary' = tab?.activePane === 'secondary' ? 'secondary' : 'primary'
   const locked = running || busy
+  const starting = useRunStarting(tabId)
 
   const barRef = useRef<HTMLDivElement>(null)
   const primaryHostRef = useRef<HTMLDivElement>(null)
@@ -491,7 +493,7 @@ function CrossEngineEditorBody({
   }
 
   const renderTargetChips = (dialect: ProviderId, items: typeof resolvedTargets, emptyLabel: string) => <TargetChips
-    items={items} emptyLabel={emptyLabel} locked={locked} accent={color => theme.accent(color)}
+    items={items} emptyLabel={emptyLabel} locked={locked} starting={starting} accent={color => theme.accent(color)}
     onRemove={(item, button) => { const index = (tab.multiTargets ?? []).indexOf(item.target); if (index >= 0) removeTarget(index, button) }}
     onPick={owner => { onActivate?.(); requestMultiTargetPopover(tabId, dialect, owner) }} />
 
@@ -603,10 +605,11 @@ function CrossEngineEditorBody({
 
 /** A pane's servers on one row, so both editors start on the same line however many each has: names give way first, and the ones with no
  *  room fold into "+N", which opens the same picker as Add / Change. */
-function TargetChips({ items, emptyLabel, locked, accent, onRemove, onPick }: {
+function TargetChips({ items, emptyLabel, locked, starting, accent, onRemove, onPick }: {
   readonly items: readonly ResolvedTargetVisual[]
   readonly emptyLabel: string
   readonly locked: boolean
+  readonly starting: boolean
   readonly accent: (color: string | undefined) => string | undefined
   readonly onRemove: (item: ResolvedTargetVisual, button: HTMLButtonElement) => void
   readonly onPick: (owner: Document) => void
@@ -634,7 +637,7 @@ function TargetChips({ items, emptyLabel, locked, accent, onRemove, onPick }: {
   }, [width])
   const target = (item: ResolvedTargetVisual) => item.target.database || (item.target.provider === 'bigquery' ? 'no default dataset' : 'master')
   const folded = items.slice(count).map(item => `${item.name} · ${target(item)}${item.live ? '' : ' (disconnected)'}`)
-  return <div className="cross-engine-chips" ref={row}>
+  return <div className="cross-engine-chips" data-run-starting={starting ? '' : undefined} ref={row}>
     {items.slice(0, count).map((item, index) => {
       return <span key={`${item.target.connectionId ?? item.target.targetId ?? item.name}-${index}`} className="cross-engine-chip" data-live={item.live || undefined} title={`${item.name} · ${target(item)}`}>
         <span className="cross-engine-chip-dot" style={{ background: accent(item.color) ?? 'var(--varia-connection-default)' }} aria-hidden="true" />

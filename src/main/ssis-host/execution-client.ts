@@ -178,7 +178,10 @@ const hostNodeStatusEventSchema = z.object({
     durationMs: z.number().int().min(0).optional(),
     startedAtMs: z.number().int().min(0).optional(),
     endedAtMs: z.number().int().min(0).optional(),
-    hostOrigin: z.string().min(1).max(160).optional()
+    hostOrigin: z.string().min(1).max(160).optional(),
+    nodeId: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+    parentNodeId: z.string().min(1).max(ssisExecutionLimits.maxIdChars).optional(),
+    kind: z.string().min(1).max(64).optional()
   }).strict()).max(512)
 }).strict()
 

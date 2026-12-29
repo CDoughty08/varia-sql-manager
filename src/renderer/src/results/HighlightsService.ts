@@ -121,13 +121,13 @@ const complete = (entry: ResultSetEntry | undefined): entry is ResultSetEntry =>
  */
 export class HighlightsService extends SnapshotStore<HighlightsSnapshot> implements Disposable {
   private readonly tabs = new Map<string, Map<Owner, Marks>>()
-  private readonly results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'drawnViewOf' | 'holdView' | 'selection' | 'notify'>
+  private readonly results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'drawnViewOf' | 'holdView' | 'selection' | 'notify' | 'fail'>
   private readonly timers: Timers
   private readonly unsubscribe: () => void
   private scheduled = false
   private disposed = false
 
-  constructor(results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'drawnViewOf' | 'holdView' | 'selection' | 'notify'>, o: { timers?: Timers } = {}) {
+  constructor(results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'drawnViewOf' | 'holdView' | 'selection' | 'notify' | 'fail'>, o: { timers?: Timers } = {}) {
     super({})
     this.results = results
     this.timers = o.timers ?? browserTimers
@@ -214,7 +214,7 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
       await this.refresh(tabId, index)
     } catch (error) {
       if ((error as Error).name === 'AbortError') return
-      this.results.notify(tabId, 'Could not highlight the rows: ' + (error instanceof Error ? error.message : 'The rows could not be told apart.'))
+      this.results.fail(tabId, entry.key, 'highlight', 'Could not highlight the rows: ' + (error instanceof Error ? error.message : 'The rows could not be told apart.'), error)
     } finally {
       release?.()
     }
@@ -317,7 +317,7 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
         return true
       }, error => {
         if (marks.bound === binding && (error as Error).name !== 'AbortError') {
-          this.results.notify(tabId, 'Could not find the highlighted rows: ' + (error instanceof Error ? error.message : 'The rows could not be told apart.'))
+          this.results.fail(tabId, entry.key, 'findHighlights', 'Could not find the highlighted rows: ' + (error instanceof Error ? error.message : 'The rows could not be told apart.'), error)
           binding.failed = true
         }
         return false
@@ -354,7 +354,7 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
         if (handle === entry.handle) this.settleCarry(tabId, index, marks, handle, found.truncated, foundIds)
       } catch (error) {
         if ((error as Error).name === 'AbortError' || marks.bound !== binding) return
-        // Remembered so the notice's own snapshot (resultsChanged) does not search again, and again, while the error lasts.
+        // Remembered so the next snapshot (resultsChanged) does not search again, and again, while the error lasts.
         marks.failed.set(handle, version)
         const code = (error as { code?: unknown }).code
         // A passing error is tried again a few times, each after a longer wait; one that comes while a retry waits (another
@@ -369,7 +369,7 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
           }, highlightLimits.retryMs[marks.retries++])
           return
         }
-        this.results.notify(tabId, 'Could not find the highlighted rows: ' + (error instanceof Error ? error.message : 'The search failed.'))
+        this.results.fail(tabId, entry.key, 'findHighlights', 'Could not find the highlighted rows: ' + (error instanceof Error ? error.message : 'The search failed.'), error)
       } finally {
         if (marks.finding.get(handle) === version) marks.finding.delete(handle)
       }
