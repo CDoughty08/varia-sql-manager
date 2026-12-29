@@ -1,5 +1,5 @@
 import { useRef, useState, type AriaAttributes, type KeyboardEvent } from 'react'
-import { scrollRow } from './Chip'
+import { useScrollRow } from './Chip'
 
 export interface Segment {
   readonly value: string
@@ -78,8 +78,9 @@ export default function Segmented({ id, labelledBy, label, segments, value, onCh
     if (!manual) choose(segments[next].value, true)
     group.current?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus()
   }
+  useScrollRow(group, !!scroll)
   return <div ref={group} id={id} className={scroll ? 'segmented scroll' : 'segmented'} role="radiogroup" aria-labelledby={labelledBy} aria-label={label} aria-disabled={disabled || busy || undefined} data-changed={changed || undefined} {...aria} onFocusCapture={onFocus}
-    onBlur={manual ? event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(undefined) } : undefined} onKeyDown={keyDown} onWheel={scroll ? scrollRow : undefined}>
+    onBlur={manual ? event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(undefined) } : undefined} onKeyDown={keyDown}>
     {segments.map((segment, index) => <button key={segment.value} type="button" role="radio" className="segmented-option" data-value={segment.value} data-label={segment.label} aria-label={segment.name} title={segment.title} aria-checked={index === chosen} disabled={disabled || segment.disabled} aria-disabled={busy || undefined}
       {...index === 0 && dataSetting ? { 'data-setting': dataSetting } : {}}
       tabIndex={index === stop ? 0 : -1} onFocus={manual ? () => setFocused(index) : undefined} onClick={event => choose(segment.value, event.detail === 0)}>{segment.label}</button>)}
