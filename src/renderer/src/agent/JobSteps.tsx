@@ -401,10 +401,10 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
   }
   return <div className="agent-step-edit" role="group" tabIndex={-1} aria-label={`Step ${position + 1}: ${step.name || 'unnamed'}`}>
     <div className="agent-step-tools">
-      <button type="button" disabled={!editable || position === 0} title={withKey('Move up', upKey)} onClick={() => service.moveStepBy(state.id, step.key, -1)}><Icon name="arrow-up" />Move up</button>
-      <button type="button" disabled={!editable || position === count - 1} title={withKey('Move down', downKey)} onClick={() => service.moveStepBy(state.id, step.key, 1)}><Icon name="arrow-down" />Move down</button>
-      <button type="button" disabled={!editable || state.draft!.steps.startKey === step.key} onClick={() => service.setStartStep(state.id, step.key)}><Icon name="pin" />Make Start step</button>
-      <button type="button" className="danger" disabled={!editable} onClick={event => remove(event.currentTarget)}><Icon name="trash" />Delete</button>
+      <button type="button" disabled={!editable || position === 0} title={withKey('Move up', upKey)} onClick={() => service.moveStepBy(state.id, step.key, -1)}><Icon name="arrow-up" /><span className="agent-step-tool-label">Move up</span></button>
+      <button type="button" disabled={!editable || position === count - 1} title={withKey('Move down', downKey)} onClick={() => service.moveStepBy(state.id, step.key, 1)}><Icon name="arrow-down" /><span className="agent-step-tool-label">Move down</span></button>
+      <button type="button" disabled={!editable || state.draft!.steps.startKey === step.key} title="Make Start step" onClick={() => service.setStartStep(state.id, step.key)}><Icon name="pin" /><span className="agent-step-tool-label">Make Start step</span></button>
+      <button type="button" className="danger" disabled={!editable} title="Delete step" onClick={event => remove(event.currentTarget)}><Icon name="trash" /><span className="agent-step-tool-label">Delete</span></button>
     </div>
     <FieldMessages text={flowNote} id={`${id}-flow`} />
     <div className="agent-step-grid">
@@ -466,6 +466,9 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
           focusNext(() => doc.getElementById(`${id}-package`))
           setSsisText(false)
         }}>{ssisAsText() ? stepText.choosePackage : stepText.asFields}</button>}
+        {parse && (parse.running || (!parse.failure && !parse.errors?.length)) && <span className="agent-step-parse-inline" role="status" title={parse.running ? 'Parsing…' : stepText.parseOk}>
+          {parse.running ? <><Icon name="loading" spin /><span>Parsing…</span></> : <><Icon name="pass" /><span>{stepText.parseOk}</span></>}
+        </span>}
         <span className="agent-step-inline">
           {step.subsystem === 'TSQL' && <button type="button" onClick={() => void service.parseStep(state.id, step.key)} disabled={parse?.running}><Icon name="parse" />Parse</button>}
           {step.subsystem === 'TSQL' && <button type="button" onClick={() => service.openStepInQuery(state.id, step.key)}><Icon name="link-external" />Open in query window</button>}
@@ -476,11 +479,9 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
         readOnly={!editable} label={`Step ${position + 1} command`} onChange={value => update({ command: value })} handle={commandEditor} />
       <FieldMessages text={command} id={`${id}-command`} />
       {stepFile?.failure && <p className="property-field-error" role="alert"><Icon name="error" />{stepFile.failure}</p>}
-      {parse && <div className="agent-step-parse" role="status">
-        {parse.running ? <p><Icon name="loading" spin />Parsing…</p>
-          : parse.failure ? <p className="property-field-error"><Icon name="error" />{parse.failure}</p>
-            : parse.errors?.length ? <ul aria-label="Parse errors">{parse.errors.map((error, at) => <li key={at}><Icon name="error" />{`Line ${error.line}, column ${error.column}: ${error.message}`}</li>)}{parse.truncated && <li>More errors were not listed.</li>}</ul>
-              : <p><Icon name="pass" />{stepText.parseOk}</p>}
+      {parse && (parse.failure || !!parse.errors?.length) && <div className="agent-step-parse" role="status">
+        {parse.failure ? <p className="property-field-error"><Icon name="error" />{parse.failure}</p>
+          : <ul aria-label="Parse errors">{parse.errors!.map((error, at) => <li key={at}><Icon name="error" />{`Line ${error.line}, column ${error.column}: ${error.message}`}</li>)}{parse.truncated && <li>More errors were not listed.</li>}</ul>}
       </div>}
       <p className="field-note">{step.subsystem === 'TSQL' ? stepText.tsqlContext(step.databaseName || 'master')
         : step.subsystem === 'PowerShell' ? stepText.powerShellHelp(state.server, account) : step.subsystem === 'CmdExec' ? stepText.cmdExecHelp(state.server, account) : ''}</p>
@@ -613,7 +614,7 @@ export default function JobSteps(outer: StepsProps) {
                 {types.map(type => <option key={type} value={type}>{stepTypeShort(type)}</option>)}
               </select>
             </div>
-            <p className="field-note">{stepText.dragHint}</p>
+            <p className="field-note">{editable ? stepText.dragHint : stepText.readOnlyHint}</p>
           </div>
         </>}
       >

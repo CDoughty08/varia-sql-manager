@@ -410,6 +410,15 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
 
   // --- Script ----------------------------------------------------------------------------------------------------------
 
+  scriptBlocked(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state?.model || !state.draft || !this.connectionOf(id)) return noScriptNotice
+    const problems = this.draftProblems(state.model, state.draft, typedSecret)
+    if (!savable(problems)) return problems.find(problem => problem.severity === 'error')?.message ?? noScriptNotice
+    if (!this.buildSave(state.model, state.draft)) return noScriptNotice
+    if (!this.live(id)) return this.text.disconnected
+    return undefined
+  }
   async deliver(id: string, destination: ScriptDestination): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return

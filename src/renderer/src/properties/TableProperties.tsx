@@ -544,6 +544,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
     }
   ]
 
+  const scriptBlocked = tableProperties.scriptBlocked(state.id)
   return <FieldHints resetKey={state.activeTab}>
     <ObjectInspectorFrame
       id={`table-properties-${state.id}`}
@@ -564,7 +565,7 @@ export default function TableProperties({ documentId }: { documentId: string }) 
       onSelectTab={id => tableProperties.selectTab(state.id, id as TableInspectorTabId)}
       vitals={model ? <TableVitals model={model} /> : <AwaitedVitals loading={state.phase === 'loading'} />}
       attributes={{ 'data-table-properties': state.id }}
-      script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void tableProperties.deliver(state.id, destination) }}
+      script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void tableProperties.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen}
       scriptSize={state.frame.scriptSize}
       onScriptToggle={() => tableProperties.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}

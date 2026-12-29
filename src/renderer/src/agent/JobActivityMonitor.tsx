@@ -197,6 +197,11 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
     return () => { releasePreview.current = undefined; release() }
   }, [needsHistory, documentId, service, job, candidate, connectionId, retry])
 
+  // View activity opens Current run while the job runs, or Last run once it has ended.
+  useEffect(() => {
+    if (expanded.fallback && current && shown?.idle && !shown.run) service.showRun(documentId, false)
+  }, [expanded.fallback, current, shown?.idle, shown?.run, service, documentId])
+
   // An explicit selection is an instance id. A sort, step retry or arriving outcome cannot change it.
   const rows = shown?.steps ?? noSteps
   const selectedStep = run ? expanded.step : summaryStep

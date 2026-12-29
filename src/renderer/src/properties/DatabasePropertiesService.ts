@@ -414,6 +414,16 @@ export class DatabasePropertiesService extends SnapshotStore<PropertiesSnapshot>
 
   // --- Script ----------------------------------------------------------------------------------------------------------
 
+  scriptBlocked(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state?.model || !state.draft || !this.connectionOf(id)) return noScriptNotice
+    const built = definition.request(state.target, state.model, state.draft)
+    if (!built) return noScriptNotice
+    if ('problem' in built) return built.problem
+    if (!this.live(id)) return propertiesMessages.disconnected
+    return undefined
+  }
+
   /**
    * One of the drawer's ways out: the whole script of the current changes, made again if the preview is behind. Its own
    * script stands for the latest edit, so the preview that edit scheduled is not sent too; a preview a later edit starts

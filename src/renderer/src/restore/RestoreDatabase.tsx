@@ -427,11 +427,12 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
     {state.runNotice && <p className="document-status" role="status"><Icon name="warning" />{state.runNotice}</p>}
     {state.refusal && <p className="document-status" role="alert"><Icon name="warning" />{state.refusal}</p>}
   </>
+  const scriptBlocked = restore.scriptBlocked(state.id)
   return <><DocumentFrame id={`restore-${state.id}`} title={draft?.destination ? `${title} - ${draft.destination}` : title} subtitle={source && source !== draft?.destination ? `from ${source}` : undefined}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
     state={<DocumentState progress={progress}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={restoreServiceMessages.disconnected}>{pill}</ServerState></DocumentState>} verbs={verbs} banner={banner} outcome={said} sections={sections} brief={!!summaries} frame={state.frame}
     onFrame={frame => restore.setFrame(state.id, frame)} attributes={{ 'data-restore': state.id }}
-    script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void restore.deliver(state.id, destination) }} />
+    script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void restore.deliver(state.id, destination) }} />
     {run?.phase === 'confirm' && run.confirm && <RunConfirm state={state} lines={run.confirm} service={restore} />}
     {run?.phase === 'running' && run.stopConfirm && <StopConfirm state={state} run={run} service={restore} />}
     {state.dialog === 'devices' && draft && <SelectBackupDevices state={state} draft={draft} service={restore} browse={browse} />}

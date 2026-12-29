@@ -646,6 +646,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
   // Keep agentJobFields referenced in case tree-shaking or lint checks imports.
   void agentJobFields
 
+  const scriptBlocked = jobDocuments.scriptBlocked(state.id)
   return <FieldHints resetKey={activeTab}>
     <ObjectInspectorFrame
       id={frameId}
@@ -661,8 +662,9 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))}
       vitals={model && draft ? <JobVitals state={state} live={live} model={model} draft={draft} problems={problems} {...missing ? { missing } : {}} nextRun={nextRun} usualSeconds={usualSeconds} onSelectTab={tabId => jobDocuments.setFrame(state.id, selectSection(state.frame, tabSections, tabId))} /> : <AwaitedVitals loading={state.phase === 'loading'} />}
       vitalsTitle="Vitals"
+      vitalsOverlayWidth={900}
       attributes={{ 'data-agent-job': state.id }}
-      script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void jobDocuments.deliver(state.id, destination) }}
+      script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void jobDocuments.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen}
       scriptSize={state.frame.scriptSize}
       onScriptToggle={() => jobDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}

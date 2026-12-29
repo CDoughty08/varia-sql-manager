@@ -78,6 +78,8 @@ export interface ObjectInspectorFrameViewProps {
   readonly vitalsTitle?: string
   readonly vitalsOpen?: boolean
   readonly vitalsWidth?: number
+  /** Below this container width (above `vitalsLimits.narrowHideWidth`), Vitals hides from inline split flow and its button opens it as a floating overlay. */
+  readonly vitalsOverlayWidth?: number
   readonly onVitalsOpenChange?: (open: boolean) => void
   readonly onVitalsWidthChange?: (width: number) => void
   readonly onVitalsWidthReset?: () => void
@@ -133,7 +135,7 @@ function formatTabCount(count: number | string): string {
 export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   const {
     id, title, crumbs, subtitle, state, tools, verbs = [], surface = 'full', kpis = [], banner,
-    tabs, activeTab, onSelectTab, vitals, vitalsTitle = 'Vitals', vitalsOpen = true, vitalsWidth,
+    tabs, activeTab, onSelectTab, vitals, vitalsTitle = 'Vitals', vitalsOpen = true, vitalsWidth, vitalsOverlayWidth,
     onVitalsOpenChange, onVitalsWidthChange, onVitalsWidthReset, hint, script, scriptOpen = false,
     scriptSize = 0.35, onScriptToggle, onScriptResize, modHeld = false, shortcutScope = false, platform = 'win32',
     gestures, attributes, className, style, role = 'region', ariaLabel, ariaModal, tabIndex, onKeyDown, rootRef
@@ -384,17 +386,55 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   }
 
   const [containerWidth, setContainerWidth] = useState<number | undefined>(undefined)
+  const [overlayOpen, setOverlayOpen] = useState(false)
+  const vitalsToggleRef = useRef<HTMLButtonElement>(null)
+  const vitalsOverlayRef = useRef<HTMLElement>(null)
 
   const showShortcutCues = surface === 'peek' || (modHeld && hasFocus)
   const hiddenCount = offEdge.size
   const selectedHidden = offEdge.has(currentId) ? currentTab?.title : undefined
   const narrow = containerWidth !== undefined && containerWidth <= vitalsLimits.narrowHideWidth
-  const showVitals = !!vitals && vitalsOpen && !narrow
-  const vitalsToggle = vitals && onVitalsOpenChange && !narrow ? (
-    <button type="button" className="document-verb inspector-vitals-toggle" aria-pressed={showVitals}
-      aria-controls={`${id}-vitals`} aria-label={showVitals ? `Hide ${vitalsTitle} panel` : `Show ${vitalsTitle} panel`}
-      title={showVitals ? `Hide ${vitalsTitle}` : `Show ${vitalsTitle}`}
-      onClick={() => onVitalsOpenChange(!vitalsOpen)}>
+  const overlayMode = !!vitals && !narrow && vitalsOverlayWidth !== undefined && containerWidth !== undefined && containerWidth <= vitalsOverlayWidth
+  useEffect(() => { if (!overlayMode) setOverlayOpen(false) }, [overlayMode])
+  const showOverlay = overlayMode && overlayOpen
+  const showVitals = !!vitals && vitalsOpen && !narrow && !overlayMode
+  const vitalsVisible = showVitals || showOverlay
+  useEffect(() => {
+    if (!showOverlay) return
+    const doc = localRootRef.current?.ownerDocument ?? document
+    const onPointerDown = (event: Event) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (vitalsOverlayRef.current?.contains(target) || vitalsToggleRef.current?.contains(target)) return
+      setOverlayOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setOverlayOpen(false)
+      vitalsToggleRef.current?.focus({ preventScroll: true })
+    }
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    doc.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+      doc.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [showOverlay])
+  const toggleVitals = () => {
+    if (overlayMode) setOverlayOpen(open => !open)
+    else onVitalsOpenChange?.(!vitalsOpen)
+  }
+  const hideOverlay = () => {
+    setOverlayOpen(false)
+    vitalsToggleRef.current?.focus({ preventScroll: true })
+  }
+  const vitalsToggle = vitals && (onVitalsOpenChange || overlayMode) && !narrow ? (
+    <button ref={vitalsToggleRef} type="button" className="document-verb inspector-vitals-toggle" aria-pressed={vitalsVisible}
+      aria-controls={`${id}-vitals`} aria-label={vitalsVisible ? `Hide ${vitalsTitle} panel` : `Show ${vitalsTitle} panel`}
+      title={vitalsVisible ? `Hide ${vitalsTitle}` : `Show ${vitalsTitle}`}
+      onClick={toggleVitals}>
       <Icon name="layout" /><span className="document-verb-label">{vitalsTitle}</span>
     </button>
   ) : undefined
@@ -538,6 +578,17 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
           {tab.content}
         </div>
       })}
+      {showOverlay && <aside ref={vitalsOverlayRef} id={`${id}-vitals`} aria-label={vitalsTitle} className="inspector-vitals-rail inspector-vitals-overlay"
+        style={{ '--inspector-vitals-width': `${vitalsWidth ?? defaultInspectorVitals[surface].width}px` } as CSSProperties}
+        onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); hideOverlay() } }}>
+        <div className="inspector-vitals-head">
+          <span className="inspector-vitals-title">{vitalsTitle}</span>
+          <button type="button" className="icon-button inspector-vitals-close" aria-label={`Hide ${vitalsTitle} panel`} title={`Hide ${vitalsTitle}`} onClick={hideOverlay}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="inspector-vitals-body">{vitals}</div>
+      </aside>}
     </ResizableSplit>
     {hint}
     {script && <ScriptDrawer id={id} open={scriptOpen} size={scriptSize} {...script}

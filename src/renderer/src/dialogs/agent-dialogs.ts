@@ -24,6 +24,9 @@ export const agentDialogText = {
   /** The service dialogs' question, as SSMS asks it before it starts, stops or restarts a service. */
   confirm: (action: AgentServiceAction, service: string, machine: string) =>
     `Are you sure you want to ${action === 'startAgent' ? 'start' : action === 'stopAgent' ? 'stop' : 'restart'} the ${service} service on ${machine}?`,
+  /** What the service dialog says once its steps have succeeded. */
+  outcome: (action: AgentServiceAction, service: string, machine: string) =>
+    `The ${service} service on ${machine} is ${action === 'stopAgent' ? 'stopped' : 'running'}.`,
   stopNote: 'Jobs that are running stop with it, and schedules and alerts do not run until it starts again.',
   restartNote: 'Jobs that are running stop with it.',
   state: (state: AgentServiceStateName) => ({

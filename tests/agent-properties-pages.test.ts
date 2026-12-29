@@ -55,6 +55,32 @@ describe('SQL Server Agent Properties pages', () => {
     expect(controls(readOnlyHistory).every(control => control.disabled)).toBe(true)
     expect(controls(readOnlyPurge).every(control => control.disabled)).toBe(true)
   })
+  it('keeps the Kept after OK column, puts the server-tighter warning below Delete history, and uses UI font for headers', () => {
+    const described = model({
+      history: { total: 980, recent: 1200, jobs: [{ name: 'Nightly', rows: 100, recent: 50 }], jobsTruncated: false, ages: [] }
+    })
+    const host = draw(AgentHistoryPage, described)
+    const headers = [...host.querySelectorAll('.agent-retention-table thead th')].map(th => th.textContent)
+    expect(headers).toEqual(['Job', 'Rows written', 'Kept now', 'Kept after OK'])
+    expect(host.querySelectorAll('.agent-retention-table tbody td')[3]?.textContent).toBe('—')
+    const purge = host.querySelector('.agent-purge')!
+    const warning = host.querySelector('.object-dialog-warnings')!
+    expect(purge).not.toBeNull()
+    expect(warning).not.toBeNull()
+    expect(purge.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Switching the size limit off keeps the exact same 4 columns and removes the warning below Delete history.
+    const unCappedDraft = { ...initialAgentPropertiesDraft(described), limit: false }
+    const open = { id: 1, dialog: 'agentProperties', phase: 'ready', target: { kind: 'agent' }, server: 'box', connectionId: 'a', model: described, draft: unCappedDraft } as unknown as OpenObjectDialog
+    const afterHost = document.createElement('div')
+    afterHost.innerHTML = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: { dialogs: {} } as unknown as Workbench, children: createElement(AgentHistoryPage, { open, editable: true }) }))
+    expect([...afterHost.querySelectorAll('.agent-retention-table thead th')].map(th => th.textContent)).toEqual(headers)
+    expect(afterHost.querySelectorAll('.agent-retention-table tbody td')[3]?.textContent).not.toBe('—')
+    expect(afterHost.querySelector('.object-dialog-warnings')).toBeNull()
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toContain('.agent-table .num { text-align: right; font-variant-numeric: tabular-nums; }')
+    expect(css).toContain('.agent-table tbody .num { font-family: var(--varia-font-mono); }')
+  })
+
   it('words its reasons as the backend sends them', () => {
     const backend = readFileSync('backend/Varia.Backend/Actions/AgentProperties.cs', 'utf8')
     for (const text of [agentPropertiesText.linux, agentPropertiesText.managedInstance, agentPropertiesText.notSysadmin, agentPropertiesText.historyHidden]) expect(backend).toContain(`"${text}"`)

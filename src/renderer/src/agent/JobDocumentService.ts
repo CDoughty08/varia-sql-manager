@@ -1712,6 +1712,15 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
 
   // --- Script ----------------------------------------------------------------------------------------------------------
 
+  scriptBlocked(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state?.draft || !this.connectionOf(id)) return noScriptNotice
+    const problems = this.problems(id)
+    if (!agentJobSavable(problems)) return problems.find(problem => problem.severity === 'error')?.message ?? noScriptNotice
+    if (!this.request(state)) return noScriptNotice
+    if (!this.live(id)) return jobDocumentText.disconnected
+    return undefined
+  }
   async deliver(id: string, destination: ScriptDestination): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return

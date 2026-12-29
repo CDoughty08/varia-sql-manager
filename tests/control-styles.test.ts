@@ -528,14 +528,23 @@ describe('shared control styles', () => {
     expect([value('.ssis-history-band', 'background'), value('.ssis-history-legend .ssis-history-key-band', 'background')]).toEqual(Array(2).fill('var(--varia-charts-succeeded)'))
   })
 
-  it('keeps the outcomes of a run history apart in both themes, and draws the unknown one hollow', () => {
-    // An unknown run shares Canceled's gray, as an outline.
-    const outcomes = (Object.keys(outcomeChartColor) as (keyof typeof outcomeChartColor)[]).filter(outcome => outcome !== 'unknown')
+  it('keeps the outcomes of a run history apart in both themes, draws running hatched in iris, and draws unknown hollow', () => {
+    // Running shares Succeeded's iris as a hatch/dashed pattern; Unknown shares Canceled's gray as an outline.
+    expect(outcomeChartColor.running).toBe('charts.succeeded')
+    const outcomes = (Object.keys(outcomeChartColor) as (keyof typeof outcomeChartColor)[]).filter(outcome => outcome !== 'unknown' && outcome !== 'running')
     for (const type of ['dark', 'light'] as const) {
       const { colors } = resolveBuiltin(type)
       for (const outcome of outcomes) for (const other of [...outcomes, 'unknown' as const].filter(item => item !== outcome && !(outcome === 'canceled' && item === 'unknown')))
         expect(deltaEOK(hexColor(colors[outcomeChartColor[outcome]]), hexColor(colors[outcomeChartColor[other]])), `${type} ${outcome} and ${other}`).toBeGreaterThanOrEqual(0.09)
     }
+    const runningRules = base.filter(({ selector }) => /history|agent-step-track/.test(selector) && selector.includes('[data-outcome="running"]') && !selector.includes('-card-status'))
+    expect(runningRules.map(({ selector }) => selector.split(' ')[0])).toEqual(['.ssis-history-legend', '.agent-job-history-legend'])
+    for (const { declarations } of runningRules) {
+      expect(declarations.find(({ property }) => property === 'background')?.value).toContain('var(--varia-charts-succeeded)')
+      expect(declarations.find(({ property }) => property === 'box-shadow')?.value).toContain('var(--varia-charts-succeeded)')
+    }
+    expect(value('.ssis-history-card-status[data-outcome="running"]', 'color')).toBe('var(--varia-statusPill-runningForeground)')
+    expect(value('.agent-job-history-card-status[data-outcome="running"]', 'color')).toBe('var(--varia-statusPill-runningForeground)')
     const unknown = base.find(({ selector }) => selector.startsWith('.agent-job-history-legend') && selector.includes('"unknown"'))!
     expect(unknown.selector).toContain('.agent-step-track > i[data-outcome="unknown"]')
     expect(unknown.declarations).toEqual([{ property: 'background', value: 'none' }, { property: 'box-shadow', value: 'inset 0 0 0 1px var(--varia-descriptionForeground)' }])

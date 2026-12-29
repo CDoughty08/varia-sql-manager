@@ -172,8 +172,12 @@ describe('what an Agent document says about its last action', () => {
     expect(valueOf('container')).toBe('document-progress / inline-size')
     // Without room for the pill its spinner still shows, over the gap: out of flow, so it takes nothing either.
     const bare = rules.filter(rule => rule.at.join().startsWith('@container document-progress'))
+    const maxWidth = Number(/max-width:\s*(\d+)px/.exec(bare[0]?.at.join() ?? '')?.[1] ?? 0)
+    expect(maxWidth).toBeGreaterThanOrEqual(90)
     expect(bare.find(rule => rule.selector.endsWith('> .status-pill'))?.declarations).toContainEqual({ property: 'position', value: 'absolute' })
     expect(bare.find(rule => rule.selector.endsWith('.status-pill-label'))?.declarations).toEqual([{ property: 'display', value: 'none' }])
+    expect(rules.filter(rule => rule.selector.includes('.document-crumbs ~ .document-progress')).flatMap(rule => rule.declarations))
+      .toContainEqual({ property: 'margin-inline-end', value: 'calc(-1 * var(--document-path-gap, 0px))' })
     const shrink = (selector: string) => {
       const declared = stylesheetRules().filter(rule => rule.selector.split(',').some(part => part.trim() === selector)).flatMap(rule => rule.declarations)
       return Number(declared.find(item => item.property === 'flex-shrink')?.value ?? declared.find(item => item.property === 'flex')!.value.split(' ')[1])

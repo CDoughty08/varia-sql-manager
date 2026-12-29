@@ -97,7 +97,9 @@ function Grid({ state, model, draft, editable, service, selected, onSelect }: {
       </table>
     </div>
     <div className="agent-operators-foot">
-      <p className="field-note">Click a cell (or press Enter or Space on it; the arrow keys move between cells) to cycle e-mail (E), e-mail and pager (EP), pager (P) and none.</p>
+      <p className="field-note">{editable
+        ? 'Click a cell (or press Enter or Space on it; the arrow keys move between cells) to cycle e-mail (E), e-mail and pager (EP), pager (P) and none.'
+        : 'Cells show e-mail (E), e-mail and pager (EP), pager (P) or none. Use the arrow keys to move between cells.'}</p>
       {model.alertsTruncated && <p className="field-note">Only the first {agentLimits.alertRows} alerts are shown.</p>}
       {model.operatorsTruncated && <p className="field-note">Only the first {agentLimits.operatorRows} operators are shown.</p>}
     </div>
@@ -267,12 +269,13 @@ export default function OperatorsDocument({ documentId }: { documentId: string }
     <button type="button" disabled={!operatorsDocuments.canReload(state.id) || !model.alerts || state.changes > 0} title={state.changes > 0 ? agentObjectText.saveFirst : undefined} onClick={() => setDialog('recommended')}><Icon name="add" />Add Recommended Alerts…</button>
     <button type="button" disabled={!live} onClick={() => void commands.execute('agent.newOperator', { tabId: state.id }, 'toolbar')}><Icon name="add" />New Operator</button>
   </span> : null
+  const scriptBlocked = operatorsDocuments.scriptBlocked(state.id)
   return <>
     <ObjectInspectorFrame id={`agent-operators-${state.id}`} surface="full" title="Operators and notifications"
       crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
       state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'notifications', live)} keptTarget={{ documentId, server: state.server, noun: 'notifications', isLive: () => operatorsDocuments.live(documentId) }} />} tools={tools} verbs={verbs} banner={banner} tabs={tabs} activeTab={activeTab} onSelectTab={id => setActiveTab(id as 'matrix' | 'jobs')}
       attributes={{ 'data-agent-operators': state.id }}
-      script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorsDocuments.deliver(state.id, destination) }}
+      script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void operatorsDocuments.deliver(state.id, destination) }}
       scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
       onScriptToggle={() => operatorsDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
       onScriptResize={size => operatorsDocuments.setFrame(state.id, resizeScript(state.frame, size))} />

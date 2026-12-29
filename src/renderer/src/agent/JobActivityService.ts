@@ -136,6 +136,7 @@ export interface ExpandedJob {
   readonly id: string
   readonly name: string
   readonly current?: boolean
+  readonly fallback?: boolean
   readonly revision?: number
   readonly run?: HistoryRunKey
   readonly step?: number
@@ -602,7 +603,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   /** An explicit activity link must not toggle an already visible job closed. */
   viewRunActivity(connectionId: string, jobId: string, jobName: string): string {
     const id = this.open(connectionId)
-    this.setState(id, { expanded: { id: jobId.toLowerCase(), name: jobName, current: true, revision: (this.get(id)?.expanded?.revision ?? 0) + 1 } })
+    this.setState(id, { expanded: { id: jobId.toLowerCase(), name: jobName, current: true, fallback: true, revision: (this.get(id)?.expanded?.revision ?? 0) + 1 } })
     this.options.documents.focusActive()
     return id
   }

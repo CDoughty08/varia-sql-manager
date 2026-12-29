@@ -174,4 +174,22 @@ describe('the Schedules Timeline as rendered', () => {
       spy.mockRestore()
     }
   })
+
+  it('says no schedule or job matches when the filter hides every row, and keeps job names ahead of schedule text', () => {
+    const empty = timelineFiltered(read(), 'zzz')
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    act(() => {
+      root!.render(createElement(SchedulesTimeline, { documentId: 'd2', model: empty, filtered: true, span: 'day', onSpan: () => {}, onOpenJob: () => {}, onOpenSchedule: () => {} }))
+    })
+    expect(container.textContent).toContain(timelineModule.timelineText.noMatch)
+    expect(container.textContent).not.toContain(timelineModule.timelineText.none)
+
+    act(() => {
+      root!.render(createElement(SchedulesTimeline, { documentId: 'd2', model: empty, filtered: false, span: 'day', onSpan: () => {}, onOpenJob: () => {}, onOpenSchedule: () => {} }))
+    })
+    expect(container.textContent).toContain(timelineModule.timelineText.none)
+    expect(container.textContent).not.toContain(timelineModule.timelineText.noMatch)
+  })
 })

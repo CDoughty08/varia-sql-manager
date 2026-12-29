@@ -490,6 +490,22 @@ describe('Job Activity Monitor run drawer', () => {
     expect(button('Open in tab').disabled).toBe(false)
   })
 
+  it('opens Last run when View activity finds that a started job has already finished, while Current run still reports idle', async () => {
+    const { service, id, host, list, history, button } = await mount(true)
+    const idle = [[job, name, 'sa', 'No', 'Yes']]
+    await sample(history()[0], 1, { 0: [run(11, true)], 2: idle })
+    expect(service.get(id)?.expanded?.current).toBe(false)
+    await sample(list, 1, { 1: [result(11, 'Completed run')] })
+    expect(host.textContent).toContain('Completed run')
+    expect(host.textContent).not.toContain('This job is not running.')
+    // Choosing Current run explicitly still reports that the job is not running.
+    await act(async () => button('Current run').click())
+    expect(service.get(id)?.expanded?.current).toBe(true)
+    await sample(history().at(-1)!, 2, { 0: [run(11, true)], 2: idle })
+    expect(service.get(id)?.expanded?.current).toBe(true)
+    expect(host.textContent).toContain('This job is not running.')
+  })
+
   it('cancels message reads and blocks drawer actions on a lost connection with its id retained', async () => {
     const { fixture, service, id, host, list, button } = await mount()
     const clipped = 'x'.repeat(agentLimits.gridMessageChars - 1) + '…'

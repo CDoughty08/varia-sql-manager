@@ -214,8 +214,9 @@ registry of starts, keyed by authenticated connection target and immutable job I
 handle and generation), so a job is not started twice by accident.
 
 - **Start requested** means Agent accepted the request: `sp_start_job` only posts it, so a row can still show the
-  previous run. **View activity** opens Current run in Job Activity Monitor by job ID, keeping the monitor's selection
-  and filters. **View current run** is offered for a job already running.
+  previous run. **View activity** opens Current run in Job Activity Monitor by job ID while the job is running, or Last
+  run once it has ended, keeping the monitor's selection and filters. **View current run** is offered for a job already
+  running.
 - A definite refusal releases the reservation. After an accepted request, a completed run seen in either monitor, Job
   Properties, History or the status bar releases it when the run started at or after the server-dated request and after
   the previous run. This works for fast jobs and for jobs outside the status bar's watch limit.
