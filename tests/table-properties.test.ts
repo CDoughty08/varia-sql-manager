@@ -592,6 +592,35 @@ describe('Table Properties unified inspector helpers and view', () => {
     expect(singleHtml).toContain('(1 extended property)')
   })
 
+  it('shows every part that could not be read as the shared error, whose Retry reads it again with the focus on the tab', async () => {
+    const fixture = opened(), { tableProperties, id, state, api } = fixture
+    await settled()
+    const failed = { ok: false, error: 'The read timed out.', code: 'TIMEOUT' } as never
+    api.scriptObjects.mockImplementation(async () => failed)
+    api.explorerPeek.mockImplementation(async () => failed)
+    api.explorerPeekDependencies.mockImplementation(async () => failed)
+    api.execute.mockImplementation(async () => failed)
+    const page = mount(fixture)
+    for (const [tab, part, read] of [['definition', 'definition', api.scriptObjects], ['columns', 'catalog', api.explorerPeek], ['indexes', 'catalog', api.explorerPeek], ['dependencies', 'dependencies', api.explorerPeekDependencies], ['preview', 'preview', api.execute]] as const) {
+      await act(async () => { tableProperties.selectTab(id, tab); await settled() })
+      expect(state()[part], tab).toEqual({ status: 'error', message: 'The read timed out.' })
+      const error = page.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden]) .inline-error')!
+      expect(error.querySelector('[role="alert"]')?.textContent, tab).toBe('The read timed out.')
+      expect(error.querySelector('[data-icon="error"]'), tab).not.toBeNull()
+      const buttons = [...error.querySelectorAll('button')]
+      expect(buttons.map(button => button.textContent), tab).toEqual(['Retry', 'Copy details'])
+      const calls = read.mock.calls.length
+      buttons[0]!.focus()
+      await act(async () => { buttons[0]!.click(); await settled() })
+      expect(read.mock.calls.length, tab).toBe(calls + 1)
+      expect(document.activeElement, tab).toBe(page.querySelector('[role="tab"][aria-selected="true"]'))
+    }
+    // Without its server there is nothing to read from: Retry stays in place and does nothing.
+    act(() => { fixture.connections.remove(fixture.connectionId) })
+    const retry = [...page.querySelectorAll<HTMLButtonElement>('.inline-error button')].find(button => button.textContent === 'Retry')
+    expect(retry?.getAttribute('aria-disabled')).toBe('true')
+  })
+
   it('delivers the latest script instead of failing with "No script was produced." when an edit supersedes an in-flight preview', async () => {
     const { tableProperties, id, state, api, clock } = opened()
     await settled()

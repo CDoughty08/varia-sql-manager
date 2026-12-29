@@ -13,6 +13,7 @@ import type { EntryKey, ResultsService } from './ResultsService'
 import { formatCount, plural } from './status'
 import { waitingQueryOf } from '../core/focus'
 import { watchCovered } from '../core/windows'
+import InlineError from '../kit/InlineError'
 import SearchField from '../kit/SearchField'
 
 /** The column the popover filters, and its band (`GridView.filterAnchor`): the popover opens beside it, never over it. */
@@ -768,7 +769,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
           </div>}
         </div>
         {/* Said over the empty list, so the popover keeps its size while it loads and as a search narrows it. */}
-        {load.status === 'error' ? <p className="column-filter-note column-filter-empty error" role="alert">{load.message}</p>
+        {load.status === 'error' ? <div className="column-filter-empty error"><InlineError message={load.message} context={`Filter ${columnName}`} /></div>
           : <p className="column-filter-note column-filter-empty" role="status">{load.status === 'loading' ? 'Listing values…' : empty ? 'No values match.' : ''}</p>}
       </div>
     </div>

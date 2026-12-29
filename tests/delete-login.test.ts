@@ -243,4 +243,9 @@ describe('ObjectDialogService on a login\'s Delete (D4c)', () => {
     expect(third.explorer.folderNode).not.toHaveBeenCalled()
     expect(third.explorer.reconcile.mock.calls).toEqual([[3]])
   })
+
+  it('words the mapped-users orphan note so it holds whether or not the delete-users box is checked (UI-256)', () => {
+    expect(loginDeleteText.orphanNote).toMatch(/^Unless they are deleted too,/)
+    expect(loginDeleteText.orphanNote).not.toContain('Deleting a login does not delete')
+  })
 })

@@ -2,7 +2,9 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExplorerNodeRef } from '../src/shared/explorer/refs'
-import ExplorerRow, { rowClick, changedSentence, connectionState, itemCount, Label, liveDatabase, liveJob, recoveryLabel, RowEnd, rowDescription, rowName, rowTooltip, schemaPrefix, shownSublabel, waitingNote, type RowActions, type RowProps } from '../src/renderer/src/explorer/ExplorerRow'
+import ExplorerRow, { PinnedServerRow, rowClick, changedSentence, connectionState, itemCount, Label, liveDatabase, liveJob, recoveryLabel, RowEnd, rowDescription, rowName, rowTooltip, schemaPrefix, shownSublabel, waitingNote, type RowActions, type RowProps } from '../src/renderer/src/explorer/ExplorerRow'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
 import ExplorerPinnedBand from '../src/renderer/src/explorer/ExplorerPinnedBand'
 import { onlineStatus, type RowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { agentChips, agentJobChips, databaseChips, serverChips } from '../src/shared/explorer/status'
@@ -578,5 +580,33 @@ describe('Object Explorer row styles', () => {
     expect([held().get('--oe-label-share'), held('.has-chips', '.static-chips').get('--oe-label-share')]).toEqual(['min(35cqw, 10em, var(--oe-label-room))', '65cqw'])
     expect(declared('.explorer-row.has-chips > .oe-label', 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-share), max(0px, var(--oe-label-most))))'])
     expect(declared('.explorer-row.has-chips > .oe-label', 'min-width')).toEqual(['0'])
+  })
+  it('drop a one-line row\'s sublabel whole below 4em instead of cutting it to a stray "(" (UI-193)', () => {
+    expect(declared('.oe-sublabel', 'min-width')).toEqual(['calc-size(max-content, min(size, 4em))'])
+    expect(declared('.oe-server-sub .oe-sublabel', 'min-width')).toEqual(['0'])
+    expect(declared('.explorer-row.has-chips > .oe-sublabel', 'min-width')).toEqual(['0'])
+    const subRow = '.explorer-row:not(.server, .has-chips):has(> .oe-sublabel)'
+    expect([declared(subRow, 'flex-wrap'), declared(subRow, 'align-content'), declared(subRow, 'overflow')]).toEqual([['wrap'], ['flex-start'], ['clip']])
+    expect([declared(`${subRow} > .oe-label`, 'flex'), declared(`${subRow} > .oe-label`, 'width'), declared(`${subRow} > .oe-label`, 'min-width')])
+      .toEqual([['1000 1 auto'], ['calc-size(max-content, min(size, var(--oe-label-room)))'], ['0']])
+    expect(declared('.explorer-row.column .oe-label', 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-room)))'])
+    expect(declared('.explorer-row:not(.server, .has-chips):has(> .oe-sublabel):has(> .oe-end > .oe-actions) > .oe-end', 'position')).toEqual(['absolute'])
+  })
+  it('draw jump arrows (arrow-up / arrow-down) instead of expand chevrons on pinned server bands (UI-292)', () => {
+    const server = node({ id: 1, kind: 'server', ref: { type: 'object', object: { kind: 'server' } }, label: 'prod-sql-02', level: 1, expanded: false })
+    const pinned = (edge: 'top' | 'bottom') => renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench: {
+        explorer: { menuNode: () => undefined, settle: () => ({ multiSelected: [] }) },
+        gestures: { matches: () => false },
+        menus: { registerTarget: () => ({ dispose: () => {} }) },
+        theme: { getSnapshot: () => ({ resolved: { type: 'dark', colors: {} } }), subscribe: () => () => {} }
+      } as unknown as Workbench,
+      children: createElement(PinnedServerRow, { node: server, edge, current: false, selected: false, active: false, color: undefined, menu: false, jump: () => {} })
+    }))
+    const topHtml = pinned('top'), bottomHtml = pinned('bottom')
+    expect(topHtml).toContain('data-icon="arrow-up"')
+    expect(topHtml).not.toContain('data-icon="chevron-up"')
+    expect(bottomHtml).toContain('data-icon="arrow-down"')
+    expect(bottomHtml).not.toContain('data-icon="chevron-down"')
   })
 })

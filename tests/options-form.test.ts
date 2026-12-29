@@ -97,7 +97,7 @@ describe('Options search', () => {
       ['customize a hint', 'textEditor.queryHints.appearance'], ['label defaults', 'textEditor.queryHints.appearance'], ['hint to customize', 'textEditor.queryHints.appearance']]) expect(searchPages(text, 'win32')!.pages, text).toContain(page)
     expect(searchPages('live preview', 'win32')!.pages).toEqual(['textEditor.editorTabAndStatusBar', 'textEditor.monacoAdvanced', 'textEditor.sqlFormatting'])
     // Found by its name or its description alone, a page with no settings still has something to open.
-    for (const text of ['remote execution host', 'mTLS']) expect(searchAllOptions(text, 'win32')!.pages.find(item => item.page.id === 'integrationServices.remoteHost'), text).toMatchObject({ settings: [], opensPage: true })
+    for (const text of ['remote execution host', 'SSIS installed on a Windows', 'mTLS']) expect(searchAllOptions(text, 'win32')!.pages.find(item => item.page.id === 'integrationServices.remoteHost'), text).toMatchObject({ settings: [], opensPage: true })
     // Off Windows that page has only a note, which its name still finds.
     expect(searchPages('pairing', 'darwin')!.pages).toEqual([])
     expect(searchPages('remote execution host', 'darwin')!.pages).toContain('integrationServices.remoteHost')
@@ -138,8 +138,9 @@ describe('Options pages', () => {
     expect(greyed(draft)).toEqual(versionRows)
     expect(greyed(set(draft, 'objectExplorer.scripting.matchSourceSettings', 'false'))).toEqual([])
     const interval = fixture({ key: 'environment.fixtureInterval', enabledBy: 'objectExplorer.scripting.matchSourceSettings' })
-    expect(rowDisabled(interval, draft)).toBe(false)
-    expect(rowDisabled(interval, set(draft, 'objectExplorer.scripting.matchSourceSettings', 'false'))).toBe(true)
+    const withInterval = { ...draft, [interval.key]: interval.default } as OptionsDraft
+    expect(rowDisabled(interval, withInterval)).toBe(false)
+    expect(rowDisabled(interval, set(withInterval, 'objectExplorer.scripting.matchSourceSettings', 'false'))).toBe(true)
   })
   it('renders a provider page\'s note first, then its own settings; hides hidden settings and other platforms\'', () => {
     const defs = [fixture({ key: 'environment.everywhere' }), fixture({ key: 'environment.mac', platforms: ['darwin'] }), fixture({ key: 'environment.hidden', hidden: true })]
@@ -333,5 +334,44 @@ describe('Options v2 search, reset, rail clamping and Apply/theme commit', () =>
     expect(clampOptionsRailWidth(500, 960)).toBe(340)
     expect(clampOptionsRailWidth(340, 640)).toBe(269)
     expect(clampOptionsRailWidth(Number.NaN, 960)).toBe(224)
+  })
+
+  it('picks the first matching page under a category when filtered (UI-126)', () => {
+    const found = searchAllOptions('word wrap', 'win32')!
+    expect(firstPage('textEditor', found.shown)).toBe('textEditor.transactSql.general')
+    expect(firstPage('textEditor')).toBe('textEditor.general')
+    expect(firstPage('textEditor', new Set())).toBe('textEditor.general')
+  })
+
+  it('greys proxy fields and word wrap column when the controlling choice switches them off (UI-141)', () => {
+    const row = (page: string, key: string, overrides: Partial<OptionsDraft> = {}) =>
+      pageForm(page, { ...draftFrom(defaultSettings), ...overrides }, 'win32').groups.flatMap(g => g.rows).find(r => r.key === key)!
+
+    // Word wrap column is disabled on Viewport edge ('on'), enabled on At wrap column and Bounded.
+    expect(row('textEditor.monacoAdvanced', 'textEditor.monaco.wordWrapColumn', { 'textEditor.monaco.wordWrapMode': 'on' }).disabled).toBe(true)
+    expect(row('textEditor.monacoAdvanced', 'textEditor.monaco.wordWrapColumn', { 'textEditor.monaco.wordWrapMode': 'wordWrapColumn' }).disabled).toBe(false)
+    expect(row('textEditor.monacoAdvanced', 'textEditor.monaco.wordWrapColumn', { 'textEditor.monaco.wordWrapMode': 'bounded' }).disabled).toBe(false)
+
+    // Proxy server and Bypass proxy for are disabled while Proxy and every Per use route are Automatic/None.
+    for (const key of ['environment.network.proxyServer', 'environment.network.proxyBypass']) {
+      expect(row('environment.network', key, { 'environment.network.proxy': 'automatic' }).disabled, `${key} automatic`).toBe(true)
+      expect(row('environment.network', key, { 'environment.network.proxy': 'none' }).disabled, `${key} none`).toBe(true)
+      expect(row('environment.network', key, { 'environment.network.proxy': 'manual' }).disabled, `${key} manual`).toBe(false)
+      // Enabled when a single Per use route selects 'manual', even with Proxy on Automatic.
+      expect(row('environment.network', key, { 'environment.network.proxy': 'automatic', 'environment.network.updates': 'manual' }).disabled, `${key} updates manual`).toBe(false)
+      expect(row('environment.network', key, { 'environment.network.proxy': 'automatic', 'environment.network.bigQuery': 'manual' }).disabled, `${key} bigQuery manual`).toBe(false)
+      // Disabled when Proxy is manual but every Per use route overrides it to Automatic or None.
+      expect(row('environment.network', key, {
+        'environment.network.proxy': 'manual',
+        'environment.network.bigQuery': 'none',
+        'environment.network.bigQueryStorage': 'automatic',
+        'environment.network.entra': 'none',
+        'environment.network.updates': 'automatic'
+      }).disabled, `${key} all overridden`).toBe(true)
+    }
+
+    // A value that cannot be saved keeps its field open, whatever the controlling choice.
+    expect(row('textEditor.monacoAdvanced', 'textEditor.monaco.wordWrapColumn', { 'textEditor.monaco.wordWrapMode': 'on', 'textEditor.monaco.wordWrapColumn': 10 }).disabled).toBe(false)
+    expect(row('environment.network', 'environment.network.proxyServer', { 'environment.network.proxyServer': 'http://u@x' }).disabled).toBe(false)
   })
 })
