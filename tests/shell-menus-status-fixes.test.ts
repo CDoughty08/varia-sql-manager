@@ -246,8 +246,11 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
     ])
     expect(theme.some(({ property }) => property.startsWith('--dv-active-sash-transition'))).toBe(false)
     const ring = rules.find(rule => rule.selector.includes('.varia-dock .rg:focus-visible::after'))
-    expect(ring?.selector).toContain('.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle, .plan-operator-tree)')
+    expect(ring?.selector).toContain('.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle)')
     expect(ring?.declarations).toEqual([{ property: 'outline-offset', value: '-3px' }])
+    // The plan's operator rows paint over an outline of their tree, so the tree's frame draws the ring; estimated-plans-smoke measures it.
+    expect(ring?.selector).toContain('.plan-outline-list:has(> .plan-operator-tree:focus-visible)::after')
+    expect(rules.find(rule => rule.selector === '.plan-operator-tree:focus-visible')?.declarations).toEqual([{ property: 'outline', value: 'none' }])
     // A panel's own tab has Dockview's 1 px ring, which would lie on that pixel; layout-smoke measures it.
     const tab = rules.find(rule => rule.selector.startsWith('.varia-dock .dv-tab:focus-visible::after'))
     expect(tab?.declarations).toContainEqual({ property: 'outline-offset', value: '-2px' })

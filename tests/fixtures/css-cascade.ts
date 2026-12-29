@@ -90,7 +90,7 @@ function applies(selector: string, path: ReadonlyArray<readonly string[]>): bool
   }
   return steps.length > 0 && from(steps.length - 1, path.length - 1)
 }
-interface Candidate { readonly selector: string; readonly needs: readonly string[]; readonly rank: [number, number, number]; readonly order: number; readonly layered: boolean; readonly forcedOnly: boolean }
+interface Candidate { readonly selector: string; readonly needs: readonly string[]; readonly rank: [number, number, number]; readonly order: number; readonly layered: boolean; readonly forcedOnly: boolean; readonly conditional: boolean }
 /** Every plain selector of the stylesheet that `computed` can apply, by one of the simple selectors it needs: an element is then
  *  checked only against those that name something of its path. Worked out once. */
 let index: Map<string, Candidate[]> | undefined
@@ -99,7 +99,9 @@ function candidates(): Map<string, Candidate[]> {
   index = new Map()
   for (const [order, rule] of rules.entries()) {
     const layered = rule.at.at(-1)?.startsWith('@layer ') ?? false, at = layered ? rule.at.slice(0, -1) : rule.at
-    if (at.length && at.join(' ') !== forced) continue
+    // Other at-rules (a container's width) may or may not apply; these never do beside forced colors, or are no rules for an element.
+    const others = at.filter(each => each !== forced)
+    if (others.some(each => /^@(?:keyframes|font-face|property)|forced-colors: none/.test(each))) continue
     for (const part of selectorParts(rule.selector)) {
       const alternatives = selectorAlternatives(part)
       // `:is()` counts as its most specific argument, whichever one applies.
@@ -108,7 +110,7 @@ function candidates(): Map<string, Candidate[]> {
         const needs = [...new Set(stepsOf(selector).flatMap((step, place) => place % 2 ? [] : tokensOf(step)).filter(token => token !== '*' && !token.startsWith(':not(')))]
         const key = needs.find(token => token.startsWith('.')) ?? needs.find(token => token.startsWith('[')) ?? needs[0] ?? ''
         const same = index.get(key) ?? []
-        same.push({ selector, needs, rank, order, layered, forcedOnly: at.length > 0 })
+        same.push({ selector, needs, rank, order, layered, forcedOnly: at.includes(forced), conditional: others.length > 0 })
         index.set(key, same)
       }
     }
@@ -119,13 +121,14 @@ function candidates(): Map<string, Candidate[]> {
  * The cascade for one element: the declarations of every rule in styles.css whose selector is made only of the given simple
  * selectors (so `button:hover:not(:disabled)` applies to a hovered chip, `.dock-empty button` does not) and those of the
  * ancestors named, outermost first, at the top level or, with `forcedColors`, also inside the forced-colors block; the winner
- * by importance (that of a layer outranks the rest), then specificity, then order.
+ * by importance (that of a layer outranks the rest), then specificity, then order. With `conditional`, the rules in other at-rules,
+ * such as a container query, count as well.
  */
-export function computed(simple: readonly string[], forcedColors = false, ancestors: ReadonlyArray<readonly string[]> = []): Map<string, string> {
+export function computed(simple: readonly string[], forcedColors = false, ancestors: ReadonlyArray<readonly string[]> = [], conditional = false): Map<string, string> {
   const winners = new Map<string, { value: string; tier: number; rank: [number, number, number]; order: number }>()
   const path = [...ancestors, simple], all = path.flat(), named = new Set(['', ...all, ...all.map(token => token.replace(/^(\[[\w-]+)[~|^$*]?=.*$/, '$1]'))])
-  for (const token of named) for (const { selector, needs, rank, order, layered, forcedOnly } of candidates().get(token) ?? []) {
-    if (forcedOnly && !forcedColors || !needs.every(need => named.has(need)) || !applies(selector, path)) continue
+  for (const token of named) for (const { selector, needs, rank, order, layered, forcedOnly, conditional: depends } of candidates().get(token) ?? []) {
+    if (forcedOnly && !forcedColors || depends && !conditional || !needs.every(need => named.has(need)) || !applies(selector, path)) continue
     for (const { property, value } of rules[order].declarations) {
       const name = colorProperty[property] ?? property, current = winners.get(name)
       const tier = value.endsWith('!important') ? layered ? 2 : 1 : layered ? -1 : 0

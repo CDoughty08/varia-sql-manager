@@ -1686,6 +1686,22 @@ describe('editor group tab shelves', () => {
       })
     })
 
+    it('keeps the active tab of a stack in view when unpinning another tab puts its row lower', () => {
+      const view = fixture(2, 30, { pinned: 1, unpinned: 9 })
+      view.resize(600, 250)
+      const top = () => parseFloat(view.nodes.get('q15')!.style.top), height = () => parseFloat(view.list.style.height)
+      view.activate('q15')
+      flushFrames()
+      view.wheel(10, -9999, { ctrlKey: false })
+      flushFrames()
+      expect(top() + 36).toBeLessThanOrEqual(height())
+      Object.assign(view.tabs[1], { pinned: false })
+      view.documents.set([...view.tabs])
+      flushFrames()
+      expect(top()).toBeGreaterThanOrEqual(0)
+      expect(top() + 36).toBeLessThanOrEqual(height())
+    })
+
     it('leaves nothing held after a move, so the tabs take their natural width at once', () => {
       const { view, pointer, drawn } = strip(799, 4)
       view.activate('q4')
@@ -1701,13 +1717,14 @@ describe('editor group tab shelves', () => {
       expect(drawn()).toBe(252)
     })
 
-    it('shows a tab that had the keyboard before when a script or a screen reader focuses it again', () => {
+    it.each([['another tab became the active one', true], ['the strip was only scrolled', false]])('shows a tab that had the keyboard before when a script or a screen reader focuses it again after %s', (_since, another) => {
       const { view, box } = strip(600, 8), editor = document.createElement('button')
       document.body.append(editor)
       view.activate('q1')
       view.nodes.get('q1')!.focus({ preventScroll: true })
+      if (!another) view.wheel(10, 0, { ctrlKey: false, deltaX: 100_000 })
       editor.focus()
-      view.activate('q8')
+      if (another) view.activate('q8')
       expect(box('q1')[0]).toBe(-1000)
       view.nodes.get('q1')!.focus({ preventScroll: true })
       expect(box('q1')[0]).toBe(0)
