@@ -132,7 +132,13 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
 
     protected override async Task PromoteAsync(Side side)
     {
-        await UntilAsync($"{side.Database} takes over", async () => { await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] FORCE_FAILOVER_ALLOW_DATA_LOSS"); return true; });
+        await UntilAsync($"{side.Database} takes over", async () =>
+        {
+            // On a server that has just started, the command can end with an error and have worked all the same. A second one is then refused.
+            if (await HasRoleAsync(Copy, side, "PRIMARY")) return true;
+            await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] FORCE_FAILOVER_ALLOW_DATA_LOSS");
+            return true;
+        });
         // Now there is no copy that could confirm.
         if (!side.Behind) await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] SET (REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 0)");
         await UntilAsync($"{side.Database} can be written", async () => (string)(await new SqlServerTarget(Direct(Copy, side)).ScalarAsync("SELECT CONVERT(varchar(20), DATABASEPROPERTYEX(DB_NAME(), 'Updateability'))"))! == "READ_WRITE");
