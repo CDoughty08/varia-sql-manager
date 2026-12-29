@@ -129,7 +129,7 @@ export interface SsisOperationsState {
   readonly server: string
   /** The server as the document names it (its display name, else the server). */
   readonly label: string
-  /** What opened it last (Active Operations, All Executions, …): the header's subtitle. */
+  /** What opened it last (Active Operations, All Executions, …); the header subtitle follows the active kind and status filters. */
   readonly preset: OperationsPreset
   readonly filters: SsisOperationsFilters
   readonly selected?: SelectedOperation

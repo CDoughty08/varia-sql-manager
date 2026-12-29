@@ -178,7 +178,7 @@ export const guideCatalog = {
       { id: 'plans', title: 'Inspect live and cached execution plans' },
       { id: 'tempdb', title: 'Watch TempDB, memory clerks and buffer pool' },
       { id: 'query-store', title: 'Inspect Query Store regressions and forced plans' },
-      { id: 'deadlocks', title: 'Investigate deadlocks from system_health or .xdl files' }
+      { id: 'deadlocks', title: 'Investigate deadlocks and .xdl files' }
     ],
     related: ['connect', 'run-query', 'sql-server-agent'],
     commands: [
@@ -252,9 +252,9 @@ export const guideCatalog = {
     sections: [
       { id: 'overview', title: 'End-to-end workflow and workspace switch' },
       { id: 'projects', title: '1. Create, load and trust projects' },
-      { id: 'design', title: '2. Design with Toolbox, Data Flow and Schema Propagation' },
+      { id: 'design', title: '2. Design with Toolbox and Data Flow' },
       { id: 'reuse', title: '3. Shared scripts and cross-project blueprints' },
-      { id: 'run', title: '4. Cross-platform runs, Portability, Remote Hosts and Gantt' },
+      { id: 'run', title: '4. Cross-platform and Remote Host runs' },
       { id: 'analyze', title: '5. Search, Linter, Env Matrix and Git Diff' },
       { id: 'deploy', title: '6. Build .ispac and deploy to SSISDB' },
       { id: 'catalog-ops', title: '7. Manage SSISDB environments, bindings and presets' },

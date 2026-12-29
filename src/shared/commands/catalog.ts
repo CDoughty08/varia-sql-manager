@@ -189,9 +189,9 @@ export const commandCatalog = {
     unavailableHint: 'No files were opened recently.'
   },
   'file.clearRecent': { title: 'Clear Recent Files', category: 'File', keywords: ['recent', 'mru'], precondition: 'hasRecentFiles', unavailableHint: 'No files were opened recently.', providers: both },
-  // The Recover dialog again, for queries AutoRecover kept that were neither recovered nor discarded when it first showed.
+  // The Recover dialog again, for documents AutoRecover kept that were neither recovered nor discarded when it first showed.
   'file.recoverUnsaved': {
-    title: 'Recover Unsaved Queries…', category: 'File', icon: 'history', keywords: ['autorecover', 'recover', 'recovery', 'crash', 'unsaved'], precondition: 'hasRecoveryFiles', providers: both,
+    title: 'Recover Unsaved Documents…', category: 'File', icon: 'history', keywords: ['autorecover', 'recover', 'recovery', 'crash', 'unsaved', 'queries'], precondition: 'hasRecoveryFiles', providers: both,
     unavailableHint: 'AutoRecover has nothing to recover.'
   },
   // Main runs it as Windows ends the session (shut down, restart, log off): a copy of every unsaved query before the process can be ended.

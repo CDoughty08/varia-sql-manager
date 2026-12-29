@@ -115,8 +115,10 @@ describe('BigQuery job card helpers', () => {
     expect(priced.find(f => f.label === 'Use legacy SQL')?.value).toBe('false (GoogleSQL)')
     expect(priced.find(f => f.label === 'Job priority')?.value).toBe('INTERACTIVE')
     expect(priced.find(f => f.label === 'Session')?.value).toBe('Active tab session')
-    // Monospace is for IDs and table names only.
-    expect(priced.filter(f => f.mono).map(f => f.label)).toEqual(['Job ID', 'Destination table'])
+    // Monospace is for IDs and table names only; Job ID sits at the end spanning the full width so short facts show first.
+    expect(priced.filter(f => f.mono).map(f => f.label)).toEqual(['Destination table', 'Job ID'])
+    expect(priced.at(-1)).toMatchObject({ label: 'Job ID', mono: true, wide: true })
+    expect(priced[0]?.label).toBe('User')
     expect(priced.find(f => f.label === 'Destination table')).toMatchObject({ lead: 'Temporary table · ', value: expect.stringMatching(/^`.+`$/) })
     const bytesOnly = jobDetailFacts(job, false, 1420)
     expect(bytesOnly.find(f => f.label === 'Bytes billed')?.value).not.toContain('$')
@@ -245,12 +247,13 @@ describe('BigQueryJobCard in MessagesView', () => {
     expect(details.textContent).toContain('INTERACTIVE')
     expect(details.textContent).toContain('false (GoogleSQL)')
     expect(details.textContent).toContain('varia_client=varia')
-    // Only the ID and the table's name are in the code font; the words before the name are not.
-    const facts = [...details.querySelectorAll('.bq-job-fact')].map(fact => ({ label: fact.querySelector('dt')!.textContent, text: fact.querySelector('dd')!.textContent, mono: fact.querySelector('.bq-job-mono')?.textContent }))
+    // Only the ID and the table's name are in the code font; the words before the name are not. Job ID spans full width at the end.
+    const facts = [...details.querySelectorAll('.bq-job-fact')].map(fact => ({ label: fact.querySelector('dt')!.textContent, text: fact.querySelector('dd')!.textContent, mono: fact.querySelector('.bq-job-mono')?.textContent, wide: fact.hasAttribute('data-wide') }))
     expect(facts.filter(fact => fact.mono !== undefined)).toEqual([
-      { label: 'Job ID', text: expect.any(String), mono: facts.find(fact => fact.label === 'Job ID')!.text },
-      { label: 'Destination table', text: `Temporary table · ${destinationSqlRef(job.destination!)}`, mono: destinationSqlRef(job.destination!) }
+      { label: 'Destination table', text: `Temporary table · ${destinationSqlRef(job.destination!)}`, mono: destinationSqlRef(job.destination!), wide: false },
+      { label: 'Job ID', text: expect.any(String), mono: facts.find(fact => fact.label === 'Job ID')!.text, wide: true }
     ])
+    expect(detailsBtn.textContent).toContain('Hide job details')
   })
 
   it.each([
@@ -268,7 +271,7 @@ describe('BigQueryJobCard in MessagesView', () => {
     const into = vi.spyOn(Element.prototype, 'scrollIntoView'), rect = Element.prototype.getBoundingClientRect
     cleanups.add(() => { into.mockRestore(); Element.prototype.getBoundingClientRect = rect })
     Element.prototype.getBoundingClientRect = function () { return this.classList.contains('bq-job-details') ? new DOMRect(0, 780 - body.scrollTop, 500, 300) : rect.call(this) }
-    const toggle = () => act(() => { [...head.querySelectorAll('button')].find(button => /Job details|Hide job info/.test(button.textContent!))!.click() })
+    const toggle = () => act(() => { [...head.querySelectorAll('button')].find(button => /Job details|Hide job details/.test(button.textContent!))!.click() })
     toggle()
     expect([head.hasAttribute('data-scrolls'), body.querySelector('.bq-job-details')!.getBoundingClientRect().top - 600, into.mock.calls.length]).toEqual([scrolls, detailsTop, 0])
     // Closed again, the header is whole.

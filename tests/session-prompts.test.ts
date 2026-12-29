@@ -115,11 +115,17 @@ describe('session prompts', () => {
     const bigQuery = detail([{ ...unchecked('b.sql'), provider: 'bigquery' }])
     expect(bigQuery).toContain('For a BigQuery query marked "not checked"')
     expect(bigQuery).not.toContain('SHOWPLAN')
+    // UI-276: BigQuery has no nested transactions, so "every nesting level" is omitted.
+    expect(bigQuery).not.toContain('every nesting level')
+    expect(bigQuery).toContain('Yes commits; No rolls back.')
+    expect(detail([{ ...open('b.sql'), provider: 'bigquery' }])).toContain('Yes commits; No rolls back.')
+    expect(detail([{ ...open('b.sql'), provider: 'bigquery' }])).not.toContain('every nesting level')
     expect(detail([unchecked('a.sql')])).toContain('SHOWPLAN')
     expect(detail([unchecked('a.sql')])).not.toContain('BigQuery')
     const mixed = detail([unchecked('a.sql'), { ...unchecked('b.sql'), provider: 'bigquery' }])
     expect(mixed).toContain('SHOWPLAN')
     expect(mixed).toContain('For a BigQuery query marked "not checked"')
+    expect(mixed).toContain('Yes commits every nesting level; No rolls back.')
   })
   it('asks before a BigQuery query switches its session to another location', () => {
     const location = { dataset: 'sales_eu', from: 'US', to: 'EU' }

@@ -446,7 +446,7 @@ function bigQueryTargetSignature(targets: readonly ResolvedTarget[]): string {
     .join('|')
 }
 
-function findDisconnectedEnabledTargets(
+export function findDisconnectedEnabledTargets(
   tabId: string,
   deps: Pick<MultiExecuteDeps, 'documents' | 'connections' | 'targets'>
 ): string[] {
