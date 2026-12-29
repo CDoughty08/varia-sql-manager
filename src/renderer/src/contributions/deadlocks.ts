@@ -1,3 +1,4 @@
+import { focusOpened } from '../core/focus-opened'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf } from '../menus/targets'
@@ -74,7 +75,9 @@ export function deadlocksContribution({
     }),
     commands.register('deadlocks.openFile', {
       when: () => files.canRun(),
-      run: async () => { await files.open('xdl') }
+      run: async () => {
+        if (await files.open('xdl')) focusOpened(documents, () => commands.effectiveWorkspace() === 'ssis')
+      }
     })
   ]
 

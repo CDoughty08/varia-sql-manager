@@ -916,13 +916,14 @@ internal sealed partial class SqlService
                 status = stopRequested ? "cancelled" : "timedOut";
                 var sentence = stopRequested ? CancelledSentence : TimedOutSentence;
                 messages.Add(sentence, MessageKind.Error);
+                // Not Info: the job may still run or be billed, so the closed Messages line shows under earlier results, as for a server's warning.
                 if (unconfirmedCancel)
-                    messages.Add("Varia could not confirm that BigQuery job " + JobName(project, location, jobId) + " was started by this account, so it was not canceled; it may still be running. Check it in BigQuery's job history.");
+                    messages.Add("Varia could not confirm that BigQuery job " + JobName(project, location, jobId) + " was started by this account, so it was not canceled; it may still be running. Check it in BigQuery's job history.", MessageKind.Server);
                 else if (cancelFailed)
-                    messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + " but could not confirm the request reached BigQuery; it may still be running. Check it in BigQuery's job history.");
+                    messages.Add("Varia asked BigQuery to cancel job " + JobName(project, location, jobId) + " but could not confirm the request reached BigQuery; it may still be running. Check it in BigQuery's job history.", MessageKind.Server);
                 else if (running.UserCancelled && !complete && sent)
                     messages.Add((created ? "Varia asked BigQuery to cancel job " : "If BigQuery received job ") + JobName(project, location, jobId)
-                        + (created ? "" : ", Varia asked it to cancel the job") + ". Canceling is best-effort: BigQuery may still bill work done before the job stopped.");
+                        + (created ? "" : ", Varia asked it to cancel the job") + ". Canceling is best-effort: BigQuery may still bill work done before the job stopped.", MessageKind.Server);
                 failure = new(stopRequested ? "CANCELLED" : "TIMEOUT", sentence, 1, 1);
             }
             else

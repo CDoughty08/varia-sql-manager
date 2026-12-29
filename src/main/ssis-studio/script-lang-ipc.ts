@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   scriptLangLimits,
   type ScriptLangFileInput,
@@ -74,6 +73,7 @@ import type { ScriptLangSupervisor } from '../ssis-lang-host'
 import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedChild, resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { ScriptBuildRunner } from './script-build-runner'
+import { asFailure } from './failure'
 
 export interface SsisScriptBackendClient {
   request<M extends 'ssisStudio.scripts.stageTierA' | 'ssisStudio.scripts.finalizeTierA' | 'ssisStudio.scripts.stageTierB' | 'ssisStudio.scripts.finalizeTierB'>(
@@ -2007,14 +2007,6 @@ export interface SsisScriptLangIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly host: SsisScriptEditorHost
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 /** Registers `varia:ssis-studio-script-*` IPC channels for the Monaco C# editor & lazy Roslyn language host. */

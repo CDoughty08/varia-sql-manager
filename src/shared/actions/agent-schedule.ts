@@ -156,9 +156,9 @@ export function jobScheduleChangeCount(base: readonly JobScheduleEntry[], entrie
 export const jobScheduleText = {
   readOnly: (owner: string) => `Owned by ${owner}: only its owner and sysadmin can change it. Copy it for this job to change when this job runs.`,
   unknownOwner: 'Owned by another login: only its owner and sysadmin can change it. Copy it for this job to change when this job runs.',
-  shared: (count: number) => `Shared: a change here changes when ${count === 1 ? 'the other job runs' : `the other ${count} jobs run`} too. To change only this job, copy the schedule first.`,
   copy: 'Copy for this job only',
   sharedEdited: (count: number) => `Also used by ${count === 1 ? 'one other job' : `${count} other jobs`}.`,
+  sharedQuiet: (count: number) => `A change here applies to ${count === 1 ? 'it' : 'them'} too:`,
   sharedEditedRuns: (count: number) => `Saving changes when ${count === 1 ? 'it runs' : 'they run'} too:`,
   sharedEditedRenamed: (count: number) => `Renaming it renames it for ${count === 1 ? 'that job' : 'those jobs'} too:`,
   sharedEditedUnlisted: (count: number) => `${count === 1 ? 'one job' : `${count} jobs`} Varia could not list`,

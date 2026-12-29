@@ -7,7 +7,7 @@ import { serverItems } from './query'
 
 /**
  * SQL Server Agent's alert and operator commands (AG-7, docs/sql-server-agent.md › Alerts and operators). New Alert…, New Operator… and the grid open on the server of the Object Explorer node
- * their menu runs on, else the active document's, else the selected node's, else the one live connection or the one picked from several.
+ * their menu runs on, or of the document whose button runs them (`tabId`), else the active document's, else the selected node's, else the one live connection or the one picked from several.
  * Each document's verbs act on the document whose header runs them (`tabId`), else the active one.
  */
 export function agentObjectsContribution({ commands, documents, connections, explorer, quickInput, alertDocuments, operatorDocuments, operatorsDocuments }:
@@ -16,19 +16,22 @@ export function agentObjectsContribution({ commands, documents, connections, exp
   const target = (args?: CommandArgs): string | undefined => {
     const node = explorerNodeOf(args)
     if (node) return node.lost ? undefined : live(node.connectionId)
+    if (args?.tabId) return live(documents.get(args.tabId)?.connectionId)
     return live(documents.active?.connectionId) ?? live(explorer.menuNode(explorer.getSnapshot().selected)?.connectionId)
   }
+  // What names its server, a node or a document, never opens on another one.
+  const onServer = { when: (args?: CommandArgs) => !(explorerNodeOf(args) || args?.tabId) || target(args) !== undefined }
   /** Opens a document, which takes the focus on its main control. */
   const report = (run: () => void, fallback: string) => { try { run(); documents.focusActive() } catch (error) { commands.reportError(error instanceof Error ? error.message : fallback) } }
   const withServer = (args: CommandArgs | undefined, title: string, then: (connectionId: string) => void) => {
     const connectionId = target(args)
     if (connectionId) return then(connectionId)
+    if (!onServer.when(args)) { commands.reportError('Connect to the server first.'); return }
     const choices = connections.liveSqlServer()
     if (choices.length === 1) return then(choices[0].id)
     if (!choices.length) { commands.reportError('Connect to a SQL Server first.'); return }
     quickInput.show({ ariaLabel: title, placeholder: 'Select a server', noun: 'servers', items: serverItems(choices), onDidAccept: item => then(item.id) })
   }
-  const onServer = { when: (args?: CommandArgs) => { const node = explorerNodeOf(args); return !node || (!node.lost && connections.isLiveSqlServer(node.connectionId)) } }
   /** The document a verb acts on: the one whose header runs it, else the active one, if it is this service's. */
   const docOf = <M, D>(service: AlertOperatorDocumentService<M, D>, args?: CommandArgs) => { const id = args?.tabId ?? documents.getSnapshot().activeId; return id && service.get(id) ? id : undefined }
   const on = <M, D>(service: AlertOperatorDocumentService<M, D>, when: (id: string) => boolean, run: (id: string) => unknown) => ({

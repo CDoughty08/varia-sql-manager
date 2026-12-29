@@ -2,7 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEve
 import { createPortal } from 'react-dom'
 import { isNode } from '../core/focus'
 import { modalOpen } from '../core/modal'
-import { observeResize, watchModals, windows } from '../core/windows'
+import { coveredLayer, observeResize, watchCovered, watchModals, windows } from '../core/windows'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import {
   getStatePopoverStackOffset,
@@ -11,6 +11,7 @@ import {
   type StatePopoverEdge,
   type StatePopoverPlacement
 } from './state-popover-coordinator'
+import { handOnFrom } from './focus-lost'
 import { popoverMoved, useToastClearance } from './toast-clearance'
 
 export type StateChipTone = 'info' | 'success' | 'warning' | 'error'
@@ -59,6 +60,8 @@ export interface StateChipPopoverProps {
   readonly autoFocusOnKeyboard?: boolean
   /** When true, Tab past either end closes the popover and returns focus to the trigger, as Escape does. */
   readonly tabCloses?: boolean
+  /** For a chip that goes away by itself: places the focus that it or its open popover had, which would otherwise be left on the page. */
+  readonly onFocusLost?: () => void
   /** Form actions can dismiss and return focus to the trigger just like Escape. */
   readonly children: ReactNode | ((dismiss: () => void) => ReactNode)
 }
@@ -74,9 +77,6 @@ function documentOf(control: Element): Element | null {
   const own = control.closest('[data-document-frame]')
   return own?.parentElement?.closest('[data-document-frame]') ?? own
 }
-
-/** Whether the other workspace covers this one, which stays mounted under it. */
-const coveredLayer = (layer: Element | null | undefined) => layer?.getAttribute('data-workspace-hidden') === 'true'
 
 /**
  * Reusable Tier 2 zero-shift feedback primitive: renders an interactive status/toolbar chip directly in a Fragment
@@ -110,6 +110,7 @@ export default function StateChipPopover({
   autoFocusPopover = false,
   autoFocusOnKeyboard = false,
   tabCloses = false,
+  onFocusLost,
   children
 }: StateChipPopoverProps) {
   const workbench = useOptionalWorkbench()
@@ -131,6 +132,10 @@ export default function StateChipPopover({
   onOpenChangeRef.current = onOpenChange
   const anchorRef = useRef(anchor)
   anchorRef.current = anchor
+  const onFocusLostRef = useRef(onFocusLost)
+  onFocusLostRef.current = onFocusLost
+  // Both are still on the page here, whichever of them has the focus.
+  useLayoutEffect(() => () => { if (onFocusLostRef.current) handOnFrom([triggerRef.current, popoverRef.current], onFocusLostRef.current) }, [])
   const anchored = anchor !== undefined
   const [covered, setCovered] = useState(false)
   // Before the effects below, which read the trigger.
@@ -315,12 +320,8 @@ export default function StateChipPopover({
       disposers.push(() => adoption.dispose())
 
       // The popover is outside the workspace of its trigger, which keeps its place while the other workspace covers it.
-      const layer = trigger?.closest('.workspace-layer')
-      if (layer && typeof MutationObserver === 'function') {
-        const switched = new MutationObserver(() => { if (coveredLayer(layer)) close(false) })
-        switched.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
-        disposers.push(() => switched.disconnect())
-      }
+      const switched = watchCovered(trigger, () => close(false))
+      disposers.push(() => switched.dispose())
     }
 
     if (dismissOnModal) {

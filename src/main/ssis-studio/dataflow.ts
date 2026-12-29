@@ -1,7 +1,6 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import { methodAllows } from '../../shared/ipc/methods'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import type { ProviderId } from '../../shared/providers'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
@@ -27,6 +26,7 @@ import type { SsisHostMetadataClient } from '../ssis-host/metadata-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export interface SsisStudioDataFlowIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -37,14 +37,6 @@ export interface SsisStudioDataFlowIpcDeps {
   readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'>
     & Partial<Pick<SsisHostMetadataClient, 'supportsMetadataRefresh'>>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTargetBand | undefined {

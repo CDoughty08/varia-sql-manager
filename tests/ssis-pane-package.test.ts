@@ -1,14 +1,18 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react'
+import { Window as HappyWindow } from 'happy-dom'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import SsisColumnLineagePane from '../src/renderer/src/ssis-studio/properties/SsisColumnLineagePane'
 import SsisPropertiesPane from '../src/renderer/src/ssis-studio/properties/SsisPropertiesPane'
 import { SsisVariablesPane } from '../src/renderer/src/ssis-studio/SsisOuterPanes'
 import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
+import { ColumnLineageStore, type ColumnLineageBinding } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
 import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
 import { emptySsisWorkspace, initialSsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
+import { useSavePane } from '../src/renderer/src/ssis-studio/use-save-pane'
 import { panePackagePlace } from '../src/renderer/src/ssis-studio/properties/pane-package'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -52,6 +56,8 @@ it('names that package in Properties, Column Lineage and Variables, and gives wa
     const text = ['.ssis-lineage-package', '.ssis-properties-pane .pane-header'].map(selector => host.querySelector(selector)?.textContent)
     // A narrow Variables bar leaves the name out while it is marked as in front.
     const inFront = host.querySelector('.ssis-dock-pkg-name')!.classList.contains('is-front')
+    act(() => { host.querySelector('.ssis-variables-dock')!.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
+    expect(workbench.ssisStudio.setActivePanel).toHaveBeenLastCalledWith('ssis-variables-dock')
     act(() => { root.unmount() })
     return [...text, inFront]
   }
@@ -59,6 +65,143 @@ it('names that package in Properties, Column Lineage and Variables, and gives wa
   // A tab that is no package, such as Overview or Project.params.
   expect(render([main('overview', ['overview', 'pkg:sales'])])).toEqual(['LoadSales.dtsx', 'PropertiesLoadSales.dtsx', false])
   expect(render([main('pkg:demo'), { id: 'g2', documents: ['pkg:sales'], active: 'pkg:sales', windowId: 'w1' }])).toEqual(['LoadSales.dtsx, in another window', 'PropertiesLoadSales.dtsx, in another window', false])
+})
+
+it('saves what is edited in Properties and Variables while the focus is there', () => {
+  let activePanelId: string | null = 'ssis-pkg-sales'
+  const ssisStudio = { getSnapshot: () => ({ activePanelId }), setActivePanel: (id: string | null) => { activePanelId = id } }
+  const Pane = ({ id }: { id: 'ssis-properties-dock' | 'ssis-variables-dock' }) => createElement('section', { ...useSavePane(ssisStudio as never, id) }, createElement('input'))
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  act(() => { root.render([createElement(Pane, { key: 'p', id: 'ssis-properties-dock' }), createElement(Pane, { key: 'v', id: 'ssis-variables-dock' }), createElement('div', { key: 'm', role: 'menubar', tabIndex: 0 }), createElement('button', { key: 'b' })]) })
+  const [properties, variables] = host.querySelectorAll('input')
+  const focus = (element: HTMLElement) => { act(() => element.focus()); return activePanelId }
+  expect([focus(properties!), focus(variables!), focus(host.querySelector<HTMLElement>('[role=menubar]')!)]).toEqual(['ssis-properties-dock', 'ssis-variables-dock', 'ssis-variables-dock'])
+  expect([focus(variables!), focus(host.querySelector('button')!)]).toEqual(['ssis-variables-dock', null])
+  focus(variables!)
+  act(() => { root.unmount() })
+  expect(activePanelId).toBeNull()
+  host.remove()
+})
+
+it('goes back to saving the document once the user leaves Properties or Variables without the focus going straight to another element', async () => {
+  const { SsisDirtyAndPanelsController } = await import('../src/renderer/src/ssis-studio/services/dirty-and-panels')
+  for (const id of ['ssis-properties-dock', 'ssis-variables-dock'] as const) {
+    let snapshot = { ...initialSsisStudioSnapshot(), activePackageId: 'a', openPackages: [{ id: 'a' }], dirtyDocuments: [{ id: 'pkg:a' }, { id: 'ssis-vars:a' }] }
+    const controller = new SsisDirtyAndPanelsController({ getSnapshot: () => snapshot, patch: (next: object) => { snapshot = { ...snapshot, ...next } }, dirtyMap: new Map() } as never, undefined as never, undefined as never)
+    const ssisStudio = { getSnapshot: () => snapshot, setActivePanel: (panel: string | null) => controller.setActivePanel(panel) }
+    const Pane = () => createElement('section', { ...useSavePane(ssisStudio as never, id) }, createElement('input'))
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    act(() => { root.render([createElement(Pane, { key: 'p' }), createElement('div', { key: 'c', className: 'canvas', tabIndex: 0 }), createElement('div', { key: 's', className: 'splitter' }), createElement('div', { key: 'm', role: 'menubar' })]) })
+    const input = host.querySelector('input')!
+    const canvas = host.querySelector<HTMLElement>('.canvas')!
+    const splitter = host.querySelector('.splitter')!
+    const press = (element: Element, type = 'pointerdown') => { act(() => { element.dispatchEvent(new Event(type, { bubbles: true })) }) }
+    const edit = () => { act(() => { input.blur(); input.focus() }); expect(snapshot.activePanelId).toBe(id) }
+
+    // The focused control is gone, and the pane stays the one to save until the focus lands elsewhere.
+    edit()
+    act(() => input.blur())
+    press(document.body, 'keydown')
+    press(host.querySelector('[role=menubar]')!)
+    expect(snapshot.activePanelId).toBe(id)
+    act(() => canvas.focus())
+    expect(snapshot.activePanelId).toBeNull()
+
+    // A press on something that takes no focus leaves too, whether the focus goes with it or had gone before.
+    edit()
+    press(splitter)
+    expect(snapshot.activePanelId, 'the focus is still in the pane').toBe(id)
+    act(() => input.blur())
+    expect(snapshot.activePanelId).toBeNull()
+    edit()
+    act(() => input.blur())
+    press(splitter)
+    expect(snapshot.activePanelId).toBeNull()
+
+    // Another window of the workbench, where nothing has the focus.
+    const other = new HappyWindow() as unknown as Window
+    const popout = windows.add(other)
+    for (const leave of [
+      () => press(other.document.body, 'keydown'),
+      () => { const button = other.document.createElement('button'); other.document.body.append(button); button.focus() }
+    ]) {
+      edit()
+      act(leave)
+      expect(snapshot.activePanelId).toBeNull()
+    }
+    popout.dispose()
+
+    edit()
+    act(() => input.blur())
+    act(() => canvas.focus())
+    const saved: string[] = []
+    ;(controller as unknown as { dirtyCloseGuard: unknown }).dirtyCloseGuard = { saveDocument: async (doc: string) => { saved.push(doc); return true } }
+    await controller.saveActive()
+    expect(saved).toContain('pkg:a')
+    act(() => { root.unmount() })
+    host.remove()
+  }
+})
+
+it('keeps the keyboard in Variables and Column Lineage as they turn to another package or are used', async () => {
+  const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+  const empty = { scopes: [{ id: 'root', name: 'Package', path: 'Package', kind: 'package' }], variables: [], systemVariables: [] } as never
+  let saved = () => {}
+  const variables = new VariablesSessionStore({ loadVariables: async () => empty, saveVariables: vi.fn(), registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+  const columnLineage = new ColumnLineageStore()
+  const bind = (packageId: string) => columnLineage.bind({ ownerKey: packageId, packageId, components: [], tracesByLineageId: { a: { lineageId: 'a', columnName: 'Amount', originComponentName: 'Source', formattedType: 'DT_I4', hops: [], diagnostics: [], highlightedComponentIds: [], highlightedPathIds: [], errorBranchPathIds: [] } }, diagnostics: [], activeLineageId: null, selectedComponentId: null, onSelectLineage: vi.fn(), onFocusComponent: vi.fn() } as unknown as ColumnLineageBinding)
+  const follow = (packageId: string) => variables.followActivePackage({ projectId: 'p', packageId, packageName: packageId })
+  const workbench = {
+    ssisStudio: { ...store({ ...initialSsisStudioSnapshot() }), setActivePanel: () => {}, getPackageVariables: async () => empty, savePackageVariables: () => new Promise(resolve => { saved = () => resolve(empty) }) }, ssisDocuments: { ...store({ documents, activeId: '', busy: false }), columnLineage, variables },
+    ssisEditorGroups: store({ groups: [], activeGroup: '' }), ssisPanes: { ...store({}), location: () => 'grid' }, panes: { location: () => 'grid' },
+    menuTargets: { register: () => {} }, menus: { menuFor: store(null), register: () => ({ dispose: () => {} }) }, notifications: { notify: vi.fn() }
+  }
+  const mount = (pane: string, content: Parameters<typeof createElement>[0], props = {}) => {
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    Object.assign(host.dataset, { pane, paneWorkspace: 'ssis' })
+    act(() => root.render(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(content, props) })))
+    return { host, end: () => { act(() => root.unmount()); host.remove() } }
+  }
+  act(() => { follow('sales'); bind('sales') })
+  const vars = mount('variables', SsisVariablesPane as never, { mounted: true, onRequestClose: vi.fn() }), lineage = mount('columnLineage', SsisColumnLineagePane)
+  try {
+    const filter = () => vars.host.querySelector<HTMLElement>('[aria-label="Filter package variables"]')!, first = filter()
+    // Both go as they are used, which only the dock in the pane knows of: a row's Delete with its row, and Save by being disabled.
+    await act(async () => { await variables.load('p', 'sales', 'sales') })
+    act(() => { variables.addVariable('sales') })
+    for (const name of ['Delete variable', 'Save variables']) {
+      const button = [...vars.host.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.title).startsWith(name))!
+      button.focus()
+      expect(document.activeElement).toBe(button)
+      act(() => button.click())
+      expect(button.isConnected && !button.disabled).toBe(false)
+      expect(document.activeElement).toBe(filter())
+    }
+    await act(async () => saved())
+    expect(filter()).toBe(first)
+    act(() => follow('demo'))
+    expect(filter()).not.toBe(first)
+    expect(document.activeElement).toBe(filter())
+    // Its tabs go with the Data Flow, not the pane.
+    // A search with no match: Clear search goes as it is used, which only the panel in the pane knows of.
+    const search = lineage.host.querySelector<HTMLInputElement>('[aria-label="Search pipeline columns"]')!
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zz'); search.dispatchEvent(new Event('input', { bubbles: true })) })
+    const clear = [...lineage.host.querySelectorAll('button')].find(button => button.textContent === 'Clear search')!
+    clear.focus()
+    act(() => clear.click())
+    expect(clear.isConnected).toBe(false)
+    expect(document.activeElement).toBe(lineage.host.querySelector('section'))
+    lineage.host.querySelector<HTMLElement>('[role="tab"]')!.focus()
+    act(() => columnLineage.clear('sales'))
+    expect(document.activeElement).toBe(lineage.host.querySelector('section'))
+    // Focus elsewhere is left alone.
+    act(() => { follow('sales'); bind('demo') })
+    expect(document.activeElement).toBe(lineage.host.querySelector('section'))
+  } finally { vars.end(); lineage.end() }
 })
 
 it('keeps the active popped-out package when interacting with docked SSIS follower panes, .dv-tab headers, follower-owned menus, and menubar', async () => {

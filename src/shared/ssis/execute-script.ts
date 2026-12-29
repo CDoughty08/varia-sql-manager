@@ -2,6 +2,7 @@
 // validating required inputs and generating SSMS-style T-SQL scripts (with a commented SYNCHRONIZED option). Pure, erasable TS.
 import { catalogDatabase, loggingLevels } from './catalog.ts'
 import type { SsisEnvironmentVariablePreview, SsisExecutePackage, SsisPackageExecuteModel, SsisParameter } from './schema.ts'
+import { ssisValueProblem } from './values.ts'
 
 export interface ExecuteParameterEntry {
   readonly objectType: 20 | 30
@@ -129,6 +130,19 @@ export function missingRequiredParameters(
   check(20, model.projectParameters)
   check(30, model.packageParameters)
   return missing
+}
+
+/** The parameters set for this run to text their data type does not take, with what each must be. */
+export function invalidParameterValues(
+  model: Pick<SsisPackageExecuteModel, 'projectParameters' | 'packageParameters'>,
+  overrides: Readonly<Record<string, string>>
+): ReadonlyMap<string, string> {
+  const invalid = new Map<string, string>()
+  for (const [objectType, list] of [[20, model.projectParameters], [30, model.packageParameters]] as const) for (const { name, dataType } of list) {
+    const key = parameterOverrideKey(objectType, name), problem = Object.hasOwn(overrides, key) ? ssisValueProblem(dataType, overrides[key]) : undefined
+    if (problem) invalid.set(key, problem)
+  }
+  return invalid
 }
 
 const sqlLiteral = (text: string): string => `N'${text.replaceAll("'", "''")}'`

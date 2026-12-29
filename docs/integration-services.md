@@ -26,7 +26,8 @@ grid and any pause you set. **Open in tab** and **Open beside** keep an executio
 continue working. When a run already has its own tab, a wide group keeps **Focus run** in the preview pane while a narrow group keeps the list visible so you can keep choosing runs beside it.
 
 A click loads a preview after 90 ms. Keyboard selection waits 350 ms so stepping through the list skips
-intermediate reads. Each monitor keeps up to three recent previews in memory, including the selected run.
+intermediate reads. A run being read already has its whole header, with a dash for each fact and the buttons that need the
+run off, so no button moves when it arrives. Each monitor keeps up to three recent previews in memory, including the selected run.
 Only completed runs are reused after selecting another row. Cycling through four or more runs in order
 reloads each preview on every pass. Hidden run pages retain their last model. Live Data settings control
 when updates pause and resume. Switching tabs does not reload the full message log.
@@ -65,6 +66,9 @@ T-SQL **Script** drawer):
 - **Missing values**: while a required parameter or a preset's secret has no value, the header shows how many are missing.
   Choose it for the list, and choose a name to go to its field, whichever tab, filter or connection manager hides it. In a
   short document the whole page scrolls, so the table keeps room for a few rows.
+- **Values of the wrong type**: a value that its parameter's type cannot take, such as `abc` for an Int32, is marked at once. The
+  Source column says in a few words what is wrong, with the whole rule in its tooltip, the header counts the value with the
+  missing ones, and **Execute** stays off until it is corrected or reset. A date in an unusual form is only checked when you choose **Execute**, before the run is created.
 - **Advanced**: set **Logging level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
   dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count; runs on any
   available enabled worker), and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
@@ -117,7 +121,8 @@ Either way Apply waits for a Refresh, which reads the catalog again and keeps th
 (Ctrl+S) applies too, and says why when it cannot.
 
 The properties are read-only for a login that is not ssis_admin or sysadmin (the catalog shows such a login no properties)
-and for a SQL Server login on a box server, which `configure_catalog` refuses as every catalog write does. The SSIS Server
+and for a SQL Server login on a box server, which `configure_catalog` refuses as every catalog write does; the header's
+**Read-only** chip gives the reason. The SSIS Server
 Maintenance Job in SQL Server Agent does the cleanup these settings control. The values each property takes are listed
 under Configure Catalog in the reference below.
 
@@ -148,6 +153,10 @@ F5 or Refresh reads the shown step again. A new step after Back drops the steps 
   tiles keep their last counts, dimmed, with the time they were read, and the filters turn gray until you connect again. A name still being typed in one then waits there, applied to nothing.
   Back and Forward still walk the pages already read; a page that was not read says **Disconnected**, and Older run, Newer run,
   Last execution and the bars of the run history lead nowhere until then.
+  When a filter or a tile leaves the selected operation out, nothing is selected until you choose another row. When a refresh takes it
+  away, the highlight moves to the next row, which Enter or its menu then chooses. While the list is paused it reads nothing, so
+  **Refresh** is gray. A filter that the rows already read can answer still applies; for any other, the header says
+  **Paused · filters apply on resume**.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
   a row goes to that run, and the grid's selected run is outlined in the chart. Failed runs are tinted as in Operations, and
@@ -278,6 +287,10 @@ runs it, unless you have gone elsewhere while the page was read. Choosing the co
 you typed, also while another section of the page has a form open; choosing it for another variable or parameter starts over.
 Enter submits the form (one still held from opening it does not) and Escape closes it, back to its button. Questions (delete,
 remove, reset) open with **Cancel** focused.
+
+Under the value, **Add variable**, **Edit value** and **Edit binding…** say what its type takes (a whole number from 0 to 255, for
+example). Text that does not fit turns that line into an error, and the form cannot be submitted. **Clone environment** marks a
+sensitive value that does not fit, and the line above its button names the variable.
 
 ## Execution comparison and SSIS Studio deep link
 

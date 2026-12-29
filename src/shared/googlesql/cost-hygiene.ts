@@ -1,5 +1,5 @@
 import { formatBytes } from '../bigquery/cost'
-import { findStarsInQuery, matchesStarPath, selectedStarSources, starPathKey, supportsBigQueryStarShape, type ExpandStarDefaults, type StarFromSource, type StarTarget } from '../completion/expand-star'
+import { findStarsInQuery, keywordOf, matchesStarPath, selectedStarSources, starPathKey, supportsBigQueryStarShape, type ExpandStarDefaults, type StarFromSource, type StarTarget } from '../completion/expand-star'
 import type { IndexLookup, TextSpan } from '../completion/model'
 import { languageLookupLimits, type LanguageLookupAnswer, type LanguageLookupObject, type LanguageLookupPath } from '../language-lookup'
 import { googleSqlReservedKeywords } from './catalog'
@@ -44,6 +44,8 @@ export interface CostHygieneAnalysisResult {
   readonly hints: readonly CostHygieneHint[]
   readonly totalHints: number
   readonly truncated: boolean
+  /** Some tables were left out: their names need a default project or dataset that is not certain. */
+  readonly limited?: true
 }
 
 interface Tok extends GoogleSqlToken {
@@ -56,6 +58,19 @@ interface BlockTableSource {
   readonly alias?: string
   readonly refName: string
   readonly span: TextSpan
+  /** The first word of a dotted path, in lower case, and the range variables around the block: one of that name makes the path its array, not a table. */
+  readonly outer?: { readonly name: string; readonly ranges: RangeScope }
+}
+
+/** The range variables (table names and aliases) of a block's FROM, and of the blocks around it. */
+interface RangeScope {
+  readonly parent?: RangeScope
+  readonly names: Set<string>
+}
+
+function hasRange(scope: RangeScope | undefined, nameLower: string): boolean {
+  for (let cur = scope; cur; cur = cur.parent) if (cur.names.has(nameLower)) return true
+  return false
 }
 
 interface PredicateRef {
@@ -65,7 +80,7 @@ interface PredicateRef {
 }
 
 interface QueryBlockInfo {
-  readonly sources: readonly BlockTableSource[]
+  sources: readonly BlockTableSource[]
   readonly predicateRefs: readonly PredicateRef[]
   readonly outerPredicateRefs: PredicateRef[]
   /** True when this block sits inside a CTE or derived subquery whose outer query has a WHERE/ON predicate. */
@@ -82,6 +97,8 @@ interface CteScope {
   readonly parent?: CteScope
   readonly entries?: ReadonlyMap<string, CteEntry>
   readonly visibleUpTo: number
+  /** What a correlated subquery here can name besides tables. */
+  readonly ranges?: RangeScope
 }
 
 const EMPTY_CTE_SCOPE: CteScope = { visibleUpTo: -1 }
@@ -119,8 +136,10 @@ interface AnalysisContext {
 
 const RESERVED: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
 const JOIN_WORDS = new Set(['JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'NATURAL', 'OUTER'])
-const FROM_END = new Set(['WHERE', 'GROUP', 'HAVING', 'QUALIFY', 'WINDOW', 'ORDER', 'LIMIT', 'OFFSET', 'FETCH', 'SET', 'SELECT', 'WHEN', 'OPTIONS', 'PIVOT', 'UNPIVOT', 'UNION', 'INTERSECT', 'EXCEPT'])
-const PREDICATE_END = new Set(['GROUP', 'ORDER', 'LIMIT', 'OFFSET', 'FETCH', 'WINDOW', 'UNION', 'INTERSECT', 'EXCEPT', 'SET', 'WHEN', 'VALUES', 'RETURNING'])
+// A FROM and a predicate end only at reserved words, since any other can be a table, an alias or a column in them:
+// `WITH OFFSET offset`, `UNNEST(p.options) AS options`. isPivot tells the PIVOT operator from such a name.
+const FROM_END = new Set(['WHERE', 'GROUP', 'HAVING', 'QUALIFY', 'WINDOW', 'ORDER', 'LIMIT', 'FETCH', 'SET', 'SELECT', 'WHEN', 'UNION', 'INTERSECT', 'EXCEPT'])
+const PREDICATE_END = new Set(['GROUP', 'ORDER', 'LIMIT', 'FETCH', 'WINDOW', 'UNION', 'INTERSECT', 'EXCEPT', 'SET', 'WHEN'])
 const NOT_ALIAS_WORDS = new Set([...FROM_END, ...JOIN_WORDS, 'ON', 'USING', 'WITH', 'AS', 'FOR', 'TABLESAMPLE', 'AND', 'OR', 'NOT', 'FROM', 'INTO', 'BY'])
 const NON_COLUMN_WORDS = new Set([
   'AND', 'OR', 'NOT', 'IN', 'IS', 'NULL', 'TRUE', 'FALSE', 'BETWEEN', 'LIKE', 'ILIKE', 'REGEXP', 'CONTAINS',
@@ -137,6 +156,11 @@ const isWord = (t: Tok | undefined, ...words: string[]): boolean => !!t && t.kin
 const isPunct = (t: Tok | undefined, ...chars: string[]): boolean => !!t && t.kind === 'punctuation' && chars.includes(t.text)
 const isName = (t: Tok | undefined): t is Tok => !!t && (t.kind === 'word' || t.kind === 'quotedIdentifier')
 const isPiece = (t: Tok | undefined): t is Tok => !!t && (t.kind === 'word' || t.kind === 'number')
+
+const startsQuery = (t: Tok | undefined): boolean => isWord(t, 'SELECT', 'WITH', 'FROM')
+
+/** The pipe operator `|>`, which ends every clause before it. */
+const isPipe = (toks: readonly Tok[], at: number): boolean => isPunct(toks[at], '|') && isPunct(toks[at + 1], '>') && toks[at].end === toks[at + 1].start
 
 function unescapeQuoted(part: string): string {
   return part.replace(/\\(.)/g, '$1')
@@ -173,7 +197,8 @@ function tokenize(sql: string): Tok[] {
       out.push({ kind: 'punctuation', start: tok.end - 1, end: tok.end, text: '.', upper: '' })
       continue
     }
-    out.push({ ...tok, text, upper: tok.kind === 'word' ? text.toUpperCase() : '' })
+    // After a dot any word is a name: `t.order` starts no clause.
+    out.push({ ...tok, text, upper: tok.kind === 'word' && out.at(-1)?.text !== '.' ? keywordOf(text, out) : '' })
   }
   return out
 }
@@ -249,8 +274,22 @@ function readTableName(toks: readonly Tok[], from: number, end: number): { parts
   return parts.length ? { parts, next: i, span: { start, end: endOff } } : undefined
 }
 
-function isAliasTok(tok: Tok | undefined): boolean {
-  if (!tok) return false
+/** Whether the word at `at` is the PIVOT or UNPIVOT operator, not a table or an alias named so. */
+function isPivot(toks: readonly Tok[], at: number): boolean {
+  if (!isWord(toks[at], 'PIVOT', 'UNPIVOT')) return false
+  return isPunct(toks[at + 1], '(')
+    || isWord(toks[at], 'UNPIVOT') && isWord(toks[at + 1], 'INCLUDE', 'EXCLUDE') && isWord(toks[at + 2], 'NULLS') && isPunct(toks[at + 3], '(')
+}
+
+/** Whether a join starts at `at`. `LEFT(` and `RIGHT(` call the string functions. */
+function startsJoin(toks: readonly Tok[], at: number): boolean {
+  const tok = toks[at]
+  return tok?.kind === 'word' && JOIN_WORDS.has(tok.upper) && !(isWord(tok, 'LEFT', 'RIGHT') && isPunct(toks[at + 1], '('))
+}
+
+function isAliasAt(toks: readonly Tok[], at: number): boolean {
+  const tok = toks[at]
+  if (!tok || isPivot(toks, at)) return false
   if (tok.kind === 'quotedIdentifier') return true
   if (tok.kind !== 'word') return false
   return !RESERVED.has(tok.upper) && !NOT_ALIAS_WORDS.has(tok.upper)
@@ -261,21 +300,53 @@ function skipModifiers(toks: readonly Tok[], at: number, end: number, match: Int
   while (i < end) {
     if (isWord(toks[i], 'FOR') && isWord(toks[i + 1], 'SYSTEM_TIME')) {
       i += 2
-      while (i < end && !isPunct(toks[i], ',', ')') && !JOIN_WORDS.has(toks[i].upper) && !FROM_END.has(toks[i].upper) && !isWord(toks[i], 'ON', 'USING', 'AS')) {
+      // The AS of `AS OF` names no alias.
+      if (isWord(toks[i], 'AS') && isWord(toks[i + 1], 'OF')) i += 2
+      while (i < end && !isPipe(toks, i) && !isPunct(toks[i], ',', ')') && !startsJoin(toks, i) && !FROM_END.has(toks[i].upper) && !isPivot(toks, i) && !isWord(toks[i], 'ON', 'USING', 'AS')) {
         if (isPunct(toks[i], '(')) { i = match[i] >= 0 ? match[i] + 1 : end; continue }
         i++
       }
       continue
     }
-    if (isWord(toks[i], 'TABLESAMPLE', 'PIVOT', 'UNPIVOT')) {
+    const pivot = isPivot(toks, i)
+    if (pivot || isWord(toks[i], 'TABLESAMPLE')) {
       i++
-      if (i < end && toks[i].kind === 'word') i++
+      if (pivot) { while (i < end && !isPunct(toks[i], '(')) i++ }
+      else if (i < end && toks[i].kind === 'word') i++
       if (i < end && isPunct(toks[i], '(')) i = match[i] >= 0 ? match[i] + 1 : end
       continue
     }
     break
   }
   return i
+}
+
+/** Reads the alias and the modifiers after a table or a subquery. An alias after PIVOT or UNPIVOT names the rows instead of one before it. */
+function readRangeAlias(toks: readonly Tok[], at: number, end: number, match: Int32Array): { alias?: string; next: number } {
+  let next = skipModifiers(toks, at, end, match)
+  let alias: string | undefined
+  while (next < end) {
+    if (next + 1 < end && isWord(toks[next], 'AS') && isName(toks[next + 1])) next++
+    else if (!isAliasAt(toks, next)) break
+    alias = partsOf(toks[next]).at(-1)
+    const after = skipModifiers(toks, next + 1, end, match)
+    const modified = after > next + 1
+    next = after
+    if (!modified) break
+  }
+  return { alias, next }
+}
+
+/** Whether the parentheses at `open`, where a FROM expects a table, hold a join (or one table) rather than a query. */
+function holdsJoin(toks: readonly Tok[], match: Int32Array, open: number): boolean {
+  for (let at = open; at - open <= COST_HYGIENE_MAX_DEPTH; at++) {
+    if (startsQuery(toks[at + 1])) return false
+    if (!isPunct(toks[at + 1], '(')) return true
+    // A group first inside it: what follows that one tells, and where nothing does, the parentheses are doubled.
+    const after = match[at + 1] + 1
+    if (after !== match[at]) return !isWord(toks[after], 'UNION', 'INTERSECT', 'EXCEPT', 'ORDER', 'LIMIT') && !isPipe(toks, after)
+  }
+  return false
 }
 
 /** Collects column references inside a pruning predicate token range (WHERE / ON / USING), without descending into subqueries. */
@@ -296,8 +367,7 @@ function collectPredicateRefs(
     if (isPunct(tok, '(')) {
       const close = match[i]
       if (close > i && close < end) {
-        const first = toks[i + 1]
-        if (isWord(first, 'SELECT', 'WITH')) {
+        if (startsQuery(toks[i + 1])) {
           analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
         } else {
           collectPredicateRefs(toks, match, i + 1, close, out, ctx, ctes, depth + 1)
@@ -391,13 +461,13 @@ function analyzeRange(
       const cteOrder = order++
       const cteEntry: CteEntry = { order: cteOrder }
       frameEntries.set(cteName, cteEntry)
-      const bodyScope: CteScope = { parent: outerCtes, entries: frameEntries, visibleUpTo: cteOrder }
+      const bodyScope: CteScope = { parent: outerCtes, entries: frameEntries, visibleUpTo: cteOrder, ranges: outerCtes.ranges }
       cteEntry.node = analyzeRange(toks, match, bodyOpen + 1, bodyClose, bodyScope, ctx, depth + 1)
       i = bodyClose + 1
       if (i < end && isPunct(toks[i], ',')) { i++; continue }
       break
     }
-    if (order > 0) ctes = { parent: outerCtes, entries: frameEntries, visibleUpTo: order - 1 }
+    if (order > 0) ctes = { parent: outerCtes, entries: frameEntries, visibleUpTo: order - 1, ranges: outerCtes.ranges }
   }
 
   // Split top-level UNION / INTERSECT / EXCEPT segments (ignoring `* EXCEPT (...)`).
@@ -437,35 +507,51 @@ function analyzeSingleBlock(
   const predicateRefs: PredicateRef[] = []
   const referencedNested: { readonly alias?: string; readonly cteName?: string; readonly target: BlockNode }[] = []
   const lead = toks[from]
+  // A subquery in an expression sees this block's range variables. A derived table in its FROM sees only those around the block.
+  const ranges: RangeScope = { parent: ctes.ranges, names: new Set() }
+  const inner: CteScope = { ...ctes, ranges }
 
-  const addObjectSource = (read: { parts: string[]; next: number; span: TextSpan }): number => {
-    let next = skipModifiers(toks, read.next, end, match)
-    let alias: string | undefined
-    if (next + 1 < end && isWord(toks[next], 'AS') && isName(toks[next + 1])) {
-      alias = partsOf(toks[next + 1]).at(-1)
-      next += 2
-    } else if (next < end && isAliasTok(toks[next])) {
-      alias = partsOf(toks[next]).at(-1)
-      next++
-    }
-    next = skipModifiers(toks, next, end, match)
-    const cteHit = read.parts.length === 1 ? lookupCte(ctes, read.parts[0].toLowerCase()) : { found: false }
-    if (cteHit.found) {
-      if (cteHit.node) referencedNested.push({ alias, cteName: read.parts[0].toLowerCase(), target: cteHit.node })
-    } else if (!(next < end && isPunct(toks[read.next], '('))) {
-      const refName = alias ?? read.parts[read.parts.length - 1]
-      sources.push({ parts: read.parts, alias, refName, span: read.span })
-    }
+  /** Skips an array's `WITH OFFSET [[AS] name]`, whose name is a range variable too. */
+  const skipOffset = (at: number): number => {
+    if (!isWord(toks[at], 'WITH') || !isWord(toks[at + 1], 'OFFSET') || at + 1 >= end) return at
+    let next = at + 2
+    let alias: Tok | undefined
+    if (next + 1 < end && isWord(toks[next], 'AS') && isName(toks[next + 1])) { alias = toks[next + 1]; next += 2 }
+    else if (next < end && isAliasAt(toks, next)) alias = toks[next++]
+    ranges.names.add(alias ? partsOf(alias).at(-1)!.toLowerCase() : 'offset')
     return next
   }
 
+  const addObjectSource = (read: { parts: string[]; next: number; span: TextSpan }, at: number): number => {
+    const first = isPunct(toks[at + 1], '.') ? partsOf(toks[at]) : []
+    const name = first.length === 1 ? first[0].toLowerCase() : undefined
+    const { alias, next } = readRangeAlias(toks, read.next, end, match)
+    const cteHit = read.parts.length === 1 ? lookupCte(ctes, read.parts[0].toLowerCase()) : { found: false }
+    const refName = alias ?? read.parts[read.parts.length - 1]
+    // `FROM t, t.items` reads the array `items` of each row of `t`.
+    const implicitUnnest = name !== undefined && ranges.names.has(name)
+    if (cteHit.found) {
+      if (cteHit.node) referencedNested.push({ alias, cteName: read.parts[0].toLowerCase(), target: cteHit.node })
+    } else if (!implicitUnnest && !(next < end && isPunct(toks[read.next], '('))) {
+      sources.push({ parts: read.parts, alias, refName, span: read.span, ...name !== undefined && ctes.ranges ? { outer: { name, ranges: ctes.ranges } } : {} })
+    }
+    ranges.names.add(refName.toLowerCase())
+    return skipOffset(next)
+  }
+
   let i = from
+  // A query in parentheses: what follows it (a set operation's other side is a block of its own) filters its rows.
+  if (isPunct(lead, '(') && match[from] > from && match[from] < end) {
+    const target = analyzeRange(toks, match, from + 1, match[from], ctes, ctx, depth + 1)
+    if (target) referencedNested.push({ target })
+    i = match[from] + 1
+  }
   // Handle DML target: DELETE [FROM] tbl, UPDATE tbl, MERGE [INTO] tbl
   if (isWord(lead, 'DELETE', 'UPDATE', 'MERGE')) {
     let at = from + 1
     if (at < end && isWord(toks[at], 'FROM', 'INTO')) at++
     const read = readTableName(toks, at, end)
-    if (read) i = addObjectSource(read)
+    if (read) i = addObjectSource(read, at)
   }
 
   while (i < end) {
@@ -473,19 +559,37 @@ function analyzeSingleBlock(
     if (isPunct(tok, '(')) {
       const close = match[i]
       if (close > i && close < end) {
-        if (isWord(toks[i + 1], 'SELECT', 'WITH')) analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
+        if (startsQuery(toks[i + 1])) analyzeRange(toks, match, i + 1, close, inner, ctx, depth + 1)
         i = close + 1
         continue
       }
     }
 
-    if (isWord(tok, 'FROM') || (isWord(tok, 'USING') && isWord(lead, 'MERGE'))) {
+    // `|> AS name` names the piped rows, for the arrays a later JOIN reads from them.
+    if (isPipe(toks, i) && isWord(toks[i + 2], 'AS') && i + 3 < end && isName(toks[i + 3])) {
+      ranges.names.add(partsOf(toks[i + 3]).at(-1)!.toLowerCase())
+      i += 4
+      continue
+    }
+
+    // So does the alias of `|> PIVOT(...)` and `|> UNPIVOT(...)`.
+    if (isPipe(toks, i) && i + 2 < end && isPivot(toks, i + 2)) {
+      const { alias, next } = readRangeAlias(toks, i + 2, end, match)
+      if (alias) ranges.names.add(alias.toLowerCase())
+      i = next
+      continue
+    }
+
+    const pipedJoin = isPipe(toks, i) && i + 2 < end && startsJoin(toks, i + 2)
+    if (pipedJoin || isWord(tok, 'FROM') || (isWord(tok, 'USING') && isWord(lead, 'MERGE'))) {
       const isMergeUsing = isWord(tok, 'USING')
-      i++
+      i += pipedJoin ? 2 : 1
+      // A table's name can only come first, or after a comma or a join: any other word belongs to what was read before it.
+      let expected = true
       while (i < end) {
         const cur = toks[i]
-        if (cur.kind === 'word' && (FROM_END.has(cur.upper) || cur.upper === 'FROM')) break
-        if (isPunct(cur, ',') || (cur.kind === 'word' && JOIN_WORDS.has(cur.upper))) { i++; continue }
+        if (cur.kind === 'word' && (FROM_END.has(cur.upper) || cur.upper === 'FROM') || isPipe(toks, i)) break
+        if (isPunct(cur, ',') || startsJoin(toks, i)) { expected = true; i++; continue }
         if (isWord(cur, 'ON')) {
           const onStart = i + 1
           let onEnd = onStart
@@ -497,12 +601,13 @@ function analyzeSingleBlock(
               if (t.upper === 'CASE') { caseDepth++; onEnd++; continue }
               if (t.upper === 'END') { if (caseDepth > 0) caseDepth--; onEnd++; continue }
               if (t.upper === 'WHEN' && caseDepth > 0) { onEnd++; continue }
-              if (JOIN_WORDS.has(t.upper) || FROM_END.has(t.upper) || t.upper === 'FROM') break
+              if (startsJoin(toks, onEnd) || FROM_END.has(t.upper) || t.upper === 'FROM') break
             }
-            if (isPunct(t, ',')) break
+            // The closing parenthesis is that of a join in parentheses, which a PIVOT and its alias can follow.
+            if (isPunct(t, ',', ')') || isPipe(toks, onEnd)) break
             onEnd++
           }
-          collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes, depth + 1)
+          collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, inner, depth + 1)
           i = onEnd
           continue
         }
@@ -510,7 +615,7 @@ function analyzeSingleBlock(
           const open = i + 1
           const close = match[open]
           if (close > open && close < end) {
-            collectPredicateRefs(toks, match, open + 1, close, predicateRefs, ctx, ctes, depth + 1)
+            collectPredicateRefs(toks, match, open + 1, close, predicateRefs, ctx, inner, depth + 1)
             i = close + 1
             continue
           }
@@ -518,19 +623,13 @@ function analyzeSingleBlock(
         if (isPunct(cur, '(')) {
           const close = match[i]
           if (close > i && close < end) {
-            let derivedNode: BlockNode | undefined
-            if (isWord(toks[i + 1], 'SELECT', 'WITH')) {
-              derivedNode = analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1)
-            }
-            i = close + 1
-            let derivedAlias: string | undefined
-            if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) {
-              derivedAlias = partsOf(toks[i + 1]).at(-1)
-              i += 2
-            } else if (i < end && isAliasTok(toks[i])) {
-              derivedAlias = partsOf(toks[i]).at(-1)
-              i++
-            }
+            // A join in parentheses: its tables are read like any others.
+            if (expected && holdsJoin(toks, match, i)) { i++; continue }
+            const derivedNode = expected ? analyzeRange(toks, match, i + 1, close, ctes, ctx, depth + 1) : undefined
+            expected = false
+            const { alias: derivedAlias, next } = readRangeAlias(toks, close + 1, end, match)
+            i = next
+            if (derivedAlias) ranges.names.add(derivedAlias.toLowerCase())
             if (derivedNode) {
               referencedNested.push({ alias: derivedAlias, target: derivedNode })
             }
@@ -541,14 +640,19 @@ function analyzeSingleBlock(
         if (isWord(cur, 'UNNEST') && i + 1 < end && isPunct(toks[i + 1], '(')) {
           const close = match[i + 1]
           i = close >= 0 && close < end ? close + 1 : end
-          if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) i += 2
-          else if (i < end && isAliasTok(toks[i])) i++
+          let alias: Tok | undefined
+          if (i + 1 < end && isWord(toks[i], 'AS') && isName(toks[i + 1])) { alias = toks[i + 1]; i += 2 }
+          else if (i < end && isAliasAt(toks, i)) alias = toks[i++]
+          if (alias) ranges.names.add(partsOf(alias).at(-1)!.toLowerCase())
+          i = skipOffset(i)
+          expected = false
           if (isMergeUsing) break
           continue
         }
-        const read = readTableName(toks, i, end)
+        const read = expected ? readTableName(toks, i, end) : undefined
         if (read) {
-          i = addObjectSource(read)
+          i = addObjectSource(read, i)
+          expected = false
           if (isMergeUsing) break
           continue
         }
@@ -573,7 +677,7 @@ function analyzeSingleBlock(
         }
         onEnd++
       }
-      collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, ctes, depth + 1)
+      collectPredicateRefs(toks, match, onStart, onEnd, predicateRefs, ctx, inner, depth + 1)
       i = onEnd
       continue
     }
@@ -599,7 +703,7 @@ function analyzeSingleBlock(
         at++
       }
       if (andPos >= 0 && thenPos > andPos + 1) {
-        collectPredicateRefs(toks, match, andPos + 1, thenPos, predicateRefs, ctx, ctes, depth + 1)
+        collectPredicateRefs(toks, match, andPos + 1, thenPos, predicateRefs, ctx, inner, depth + 1)
       }
       i = thenPos >= 0 ? thenPos + 1 : at
       continue
@@ -623,9 +727,10 @@ function analyzeSingleBlock(
           if (t.upper === 'WHEN' && caseDepth > 0) { clauseEnd++; continue }
           if (PREDICATE_END.has(t.upper) || isWord(t, 'WHERE', 'HAVING', 'QUALIFY')) break
         }
+        if (isPipe(toks, clauseEnd)) break
         clauseEnd++
       }
-      collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, ctx, ctes, depth + 1)
+      collectPredicateRefs(toks, match, clauseStart, clauseEnd, predicateRefs, ctx, inner, depth + 1)
       i = clauseEnd
       continue
     }
@@ -853,11 +958,13 @@ const EMPTY_RESULT: CostHygieneAnalysisResult = { hints: [], totalHints: 0, trun
  * 1. Unfiltered partitioned tables (`requirePartitionFilter === true`, or partitioned tables `>= 100 MiB`)
  * 2. `SELECT *` on wide tables (`>= 15` top-level columns AND `>= 50 MiB`), reusing `expand-star.ts` and skipping struct wildcards
  * 3. Non-leading clustering column filters (`clusterCols[1..]` filtered while omitting `clusterCols[0]`).
+ * `uncertain` names the defaults that may no longer hold: a table only they can place is not checked, and says so (`limited`).
  */
 export async function analyzeBigQueryCostHygieneResult(
   sql: string,
   defaults: Pick<ExpandStarDefaults, 'project' | 'dataset'>,
-  lookup: IndexLookup
+  lookup: IndexLookup,
+  uncertain?: Pick<ExpandStarDefaults, 'project' | 'dataset'>
 ): Promise<CostHygieneAnalysisResult> {
   if (!sql.trim()) return EMPTY_RESULT
 
@@ -897,6 +1004,11 @@ export async function analyzeBigQueryCostHygieneResult(
   }
   propagateOuterPredicates(ctx.nodes)
   const { blocks } = ctx
+  // Only now are the range variables of every enclosing block known: a SELECT list comes before its FROM.
+  for (const block of blocks) {
+    if (block.sources.some(({ outer }) => outer && hasRange(outer.ranges, outer.name)))
+      block.sources = block.sources.filter(({ outer }) => !outer || !hasRange(outer.ranges, outer.name))
+  }
 
   // Reuse QOL-08's `findStarsInQuery` for accurate `SELECT *` / `alias.*` / `EXCEPT` / `REPLACE` detection.
   const candidates = findStarsInQuery(sql, 'bigquery')
@@ -907,10 +1019,16 @@ export async function analyzeBigQueryCostHygieneResult(
 
   // Collect all unique 3-part table paths to resolve from the index (bounded).
   const uniquePaths = new Map<string, readonly [string, string, string]>()
+  let limited = false
   const addPath = (parts: readonly string[]) => {
     if (uniquePaths.size >= COST_HYGIENE_MAX_TABLES) return
     const resolved = resolveTablePath(parts, defaults)
-    if (!resolved) return
+    if (!resolved) {
+      // These two name no dataset: a temporary table, which has no other name, and views that get no hints.
+      const ownPlace = parts.length === 2 && /^(?:_SESSION|INFORMATION_SCHEMA)$/i.test(parts[0])
+      if (!ownPlace && uncertain && resolveTablePath(parts, uncertain)) limited = true
+      return
+    }
     const key = starPathKey(resolved)
     if (!uniquePaths.has(key)) uniquePaths.set(key, resolved)
   }
@@ -922,7 +1040,8 @@ export async function analyzeBigQueryCostHygieneResult(
       if (source.kind === 'object') addPath(source.parts)
     }
   }
-  if (uniquePaths.size === 0) return EMPTY_RESULT
+  const nothing: CostHygieneAnalysisResult = limited ? { ...EMPTY_RESULT, limited } : EMPTY_RESULT
+  if (uniquePaths.size === 0) return nothing
 
   // Batch `language.lookup` requests in chunks of `languageLookupLimits.requests` (16).
   const entries = [...uniquePaths.entries()]
@@ -961,7 +1080,7 @@ export async function analyzeBigQueryCostHygieneResult(
     }
   }
 
-  if (metaByKey.size === 0) return EMPTY_RESULT
+  if (metaByKey.size === 0) return nothing
 
   const blockHints: CostHygieneHint[] = []
   const starHints: CostHygieneHint[] = []
@@ -1115,7 +1234,7 @@ export async function analyzeBigQueryCostHygieneResult(
   const merged = starHints.length === 0 ? blockHints : blockHints.length === 0 ? starHints : [...blockHints, ...starHints]
   merged.sort((a, b) => a.span.start - b.span.start || a.span.end - b.span.end)
   const hints = merged.length > COST_HYGIENE_MAX_HINTS ? merged.slice(0, COST_HYGIENE_MAX_HINTS) : merged
-  return { hints, totalHints, truncated: totalHints > hints.length }
+  return { hints, totalHints, truncated: totalHints > hints.length, ...limited ? { limited } : {} }
 }
 
 /** Convenience wrapper returning the bounded hint list from `analyzeBigQueryCostHygieneResult`. */

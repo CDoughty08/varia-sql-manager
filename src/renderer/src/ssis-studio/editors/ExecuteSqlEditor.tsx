@@ -17,11 +17,11 @@ import {
   type SqlResultSetMode,
   type SqlSourceType
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import TabLabel from '../../kit/TabLabel'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ExecuteSqlEditorProps {
   readonly executable: SsisExecutableDto
@@ -60,6 +60,7 @@ export default function ExecuteSqlEditor({
   winFormsDisabledReason
 }: ExecuteSqlEditorProps) {
   const [tab, setTab] = useState<SqlEditorTab>('general')
+  const openExpression = useExpressionOpener()
   const [objectName, setObjectName] = useState(executable.objectName)
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
@@ -91,7 +92,7 @@ export default function ExecuteSqlEditor({
   }
 
   const handleOpenFx = async (propName: string) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: executable.refId,
@@ -183,11 +184,11 @@ export default function ExecuteSqlEditor({
     }))
   }
 
-  const handleSave = () => {
+  const buildUpdated = (): SsisExecutableDto => {
     const serialized = executable.hasProtectedObjectData
       ? undefined
       : (!parseResult.ok ? parseResult.rawXml : serializeExecuteSqlConfig(config))
-    const updated: SsisExecutableDto = {
+    return {
       ...executable,
       objectName: objectName.trim() || executable.objectName,
       ...(description ? { description } : { description: undefined }),
@@ -196,8 +197,9 @@ export default function ExecuteSqlEditor({
       propertyExpressions,
       ...(serialized !== undefined ? { objectDataXml: serialized } : {})
     }
-    onApply(updated)
   }
+  const handleSave = () => { onApply(buildUpdated()) }
+  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="Execute SQL Task sections">

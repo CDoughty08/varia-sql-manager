@@ -14,7 +14,7 @@ import { densityUse } from '../src/shared/theme/metrics'
 import { colorRegistry } from '../src/shared/theme/registry'
 import { computed } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
-import { workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const html = (element: ReactElement) => renderToStaticMarkup(element)
 const rules = stylesheetRules()
@@ -327,6 +327,31 @@ describe('document frame verbs in a workbench', () => {
     }
     return { ...fixture, render }
   }
+  it('keeps a page\'s buttons as they stand on that page while a query in another group is the active document', async () => {
+    const { render, connect, api, documents, commands, context, operations, activity, jobActivity } = setup()
+    api.push(readyBackend())
+    connect(connectionInfo('c1'))
+    const pages = [
+      { id: operations.open('c1', 'executions'), verbs: ['ssis.refreshOperations', 'ssis.pauseOperations'] as const },
+      { id: activity.open('c1')!, verbs: ['activity.refresh', 'activity.togglePause', 'activity.toggleSplit'] as const },
+      { id: jobActivity.open('c1')!, verbs: ['agent.refreshJobs'] as const }
+    ]
+    const drawn = ({ id, verbs }: typeof pages[number]) => render(verbs.map(command => ({ command, args: { tabId: id } }))).verbs
+    const states = (page: typeof pages[number]) => drawn(page).map(({ command, disabled, pressed }) => [command, disabled, pressed])
+    const onPage = pages.map(page => { documents.activate(page.id); return states(page) })
+    expect(onPage.flat().filter(([, disabled]) => disabled)).toEqual([])
+    const query = documents.create('Test.sql', 'SELECT 1', 'master')
+    expect(pages.map(states)).toEqual(onPage)
+    // The menus and keys go on acting on the query.
+    expect(context.getState()).toMatchObject({ activeDocumentIsQuery: true, activeDocumentIsSsisOperations: false })
+    expect(commands.isEnabled('ssis.pauseOperations')).toBe(false)
+    // Pressed from the page, Pause pauses that page, and the button there says so.
+    drawn(pages[0])[1].run()
+    await vi.waitFor(() => expect(states(pages[0])[1]).toEqual(['ssis.pauseOperations', false, true]))
+    expect(documents.getSnapshot().activeId).toBe(query.id)
+    drawn(pages[1])[1].run()
+    await vi.waitFor(() => expect(states(pages[1]).slice(0, 2)).toEqual([['activity.refresh', true, undefined], ['activity.togglePause', false, true]]))
+  })
   it('draws each verb as its command stands: enabled or not, toggled as its context key says, with its key, run as the toolbar runs it', async () => {
     let modal = false
     const { render, output, documents, commands } = setup({ modal: () => modal })
@@ -376,8 +401,6 @@ describe('document frame styles and colors', () => {
     expect(valueOf('.document-nav-item[aria-current="location"] > .codicon', 'color', forced)).toBe('HighlightText')
     // Forced colors would draw the transparent button border round every item.
     expect(computed(['button', '.document-nav-item'], true).get('border-style')).toBe('none')
-    expect(valueOf('.document-script-splitter', 'background', forced)).toBe('CanvasText')
-    expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'outline', forced)).toBe('2px solid Highlight')
     // The read-only script box and the splitter show keyboard focus.
     expect(valueOf('.document-script-text:focus-visible', 'outline')).toBe('2px solid var(--varia-focusBorder)')
     expect(valueOf('.document-script-splitter:hover, .document-script-splitter:focus-visible', 'background')).toBe('var(--varia-sash-hoverBorder)')

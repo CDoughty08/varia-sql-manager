@@ -6,6 +6,7 @@ import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf, outputOf, type ExplorerMenuNode, type LiveRowAction } from '../menus/targets'
 import type { QuickPickItem } from '../quickinput/QuickInputService'
+import { operationsText } from '../ssis/SsisOperationsService'
 import { ssisTime } from '../ssis/properties-view'
 
 /**
@@ -297,16 +298,31 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
       run: args => ssisProperties.refresh(args?.tabId ?? documents.getSnapshot().activeId)
     }),
     ...operationsPresets.map(preset => commands.register(operationsPresetSpecs[preset].command, open(preset))),
-    commands.register('ssis.stopOperation', on(id => operations.requestStop(id), id => operations.stoppable(id))),
-    commands.register('ssis.refreshOperations', on(id => operations.refreshPlace(id), id => operations.placeRefreshable(id))),
+    commands.register('ssis.stopOperation', {
+      ...on(id => operations.requestStop(id), id => operations.stoppable(id)),
+      unavailable: args => { const id = documentOf(args); return id ? operations.stopRefused(id) : undefined }
+    }),
+    commands.register('ssis.refreshOperations', {
+      ...on(id => operations.refreshPlace(id), id => operations.placeRefreshable(id)),
+      unavailable: args => { const id = documentOf(args); return id && operations.actionPlace(id)?.kind === 'list' && operations.paused(id) ? operationsText.resumeFirst : undefined }
+    }),
     commands.register('ssis.pauseOperations', on(id => operations.togglePause(id), id => operations.pausable(id))),
-    commands.register('ssis.copyOperations', on(id => operations.copy(id, settings.getSnapshot().values['queryResults.grid.copyColumnHeaders']), id => operations.listFocused(id))),
-    commands.register('ssis.copyOperationsWithHeaders', on(id => operations.copy(id, true), id => operations.listFocused(id))),
+    ...([
+      ['ssis.copyOperations', () => settings.getSnapshot().values['queryResults.grid.copyColumnHeaders']],
+      ['ssis.copyOperationsWithHeaders', () => true]
+    ] as const).map(([command, headers]) => commands.register(command, {
+      ...on(id => operations.copy(id, headers()), id => operations.copyable(id)),
+      unavailable: args => { const id = documentOf(args); return id && operations.listFocused(id) ? operationsText.copyNothing : undefined }
+    })),
     // Open on an execution's row drills to its run page in place; Back and Forward walk the document's places.
-    commands.register('ssis.openExecution', on(async id => {
-      const execution = await operations.selectedExecution(id)
-      if (execution) operations.go(id, { kind: 'execution', executionId: execution.executionId })
-    }, id => operations.executionSelected(id))),
+    commands.register('ssis.openExecution', {
+      // Enter opens the highlighted row, which a refresh may have moved the highlight to; a button acts on the chosen one only.
+      capture: args => { const id = args?.tabId || args?.target ? undefined : documentOf(args); if (id) operations.chooseHighlighted(id); return args },
+      ...on(async id => {
+        const execution = await operations.selectedExecution(id)
+        if (execution) operations.go(id, { kind: 'execution', executionId: execution.executionId })
+      }, id => operations.executionSelected(id))
+    }),
     commands.register('ssis.openRunTab', on(id => operations.openSelectedTab(id), id => operations.canOpenTab(id))),
     commands.register('ssis.openRunBeside', on(id => operations.openSelectedTab(id, true), id => operations.canOpenTab(id))),
     commands.register('ssis.compareExecutions', {

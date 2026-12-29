@@ -6,6 +6,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { modalOpen } from '../core/modal'
 import { watchModals } from '../core/windows'
 import Icon from '../Icon'
+import ReservedLabel from '../kit/ReservedLabel'
 import { useToastClearance } from '../kit/toast-clearance'
 import { memoryLevel, memoryTotalLabel, type MemoryUsage, type MemoryUsageService } from './memory'
 import { anyCompressed, formatBaselineTime, indexNerdMetrics, indexStoreLine, nerdMetrics, panelBytes, resultNames, resultTargets, type BaselineRow, type ResultTarget } from './memory-details'
@@ -306,7 +307,7 @@ export default function MemoryIndicator() {
       onClick={() => { if (!modalOpen() && !menus.ownsKeyboard()) setMode(current => current === 'pinned' ? undefined : 'pinned') }}>
       {alert && <Icon name="warning" />}
       {readings.map(item => <Ring key={item.feature} reading={item} />)}
-      <span className="memory-indicator-label">{totalLabel ?? 'Memory'}</span>
+      <span className="memory-indicator-label"><ReservedLabel text={totalLabel ?? 'Memory'} options={['Memory']} /></span>
     </button>
     {/* The panel is portaled to the end of the page, so while it is pinned these stops carry Tab into it right after the
         Memory control, and out of it back to what follows the control. Each only hands focus on: no key listener. */}

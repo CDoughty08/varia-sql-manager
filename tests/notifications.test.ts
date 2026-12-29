@@ -11,6 +11,7 @@ import { connectFix } from '../src/renderer/src/connect-fix'
 import { FailureDetails } from '../src/renderer/src/ConnectDialog'
 import { advancedDefaults } from '../src/shared/connections'
 import { computeContextKeys } from '../src/renderer/src/core/contextkeys'
+import { ResultError } from '../src/renderer/src/results/ResultClient'
 import { deferred } from './fixtures/documents'
 import { descriptor, summaryOf } from './fixtures/results'
 import { manualTimers, workbenchFixture } from './fixtures/workbench'
@@ -477,6 +478,25 @@ describe('notifications in the workbench', () => {
       clock.advance(8000)
       expect(results.getSnapshot()[tabId].jobNotice).toBe('')
     }
+  })
+  it('says a failed sort whole in an error that stays, not in the notice beside how the run went', async () => {
+    const { results, resultClient, notifications, documents, tabId, entry, clock } = saveFixture()
+    const reason = 'Resources exceeded during query execution. '.repeat(30).trim(), text = 'Could not sort the results: ' + reason
+    const failOnce = async () => {
+      vi.mocked(resultClient.handle(1)!.sort).mockRejectedValueOnce(new ResultError('BACKEND_ERROR', reason))
+      results.sortBy(tabId, entry, 0, 'ascending')
+      await vi.waitFor(() => expect(results.sortOf(tabId, entry)).toBeUndefined())
+    }
+    await failOnce()
+    expect(results.getSnapshot()[tabId].jobNotice).toBe('')
+    expect(notifications.getSnapshot().visible).toMatchObject([{ severity: 'error', full: text, whole: true, report: { code: 'BACKEND_ERROR' } }])
+    clock.advance(60_000)
+    expect(notifications.getSnapshot().visible).toHaveLength(1)
+    // The same grid's next failure takes its place, and says which query while that query is not the one on screen.
+    const name = documents.get(tabId)!.name
+    documents.newQuery()
+    await failOnce()
+    expect(notifications.getSnapshot().visible).toMatchObject([{ full: `${name}: ${text}` }])
   })
   it('keeps a save notice in an inactive query whose Results are visible in another group', async () => {
     const { tabId, documents, editorGroups, save, output, notifications, results } = saveFixture()

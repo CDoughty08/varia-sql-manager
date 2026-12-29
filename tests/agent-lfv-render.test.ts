@@ -180,6 +180,17 @@ describe('LogFileViewer Option A', () => {
     expect(area()).not.toMatch(/No runs|Loading/)
   })
 
+  it('keeps Refresh and Delete History… while a query of another engine is active beside it, and neither without its server', async () => {
+    const { fixture, host } = await mountViewer()
+    const off = () => ['Refresh', 'Delete History…'].map(label => [...host.querySelectorAll<HTMLButtonElement>('.document-header button')].find(button => button.textContent === label)!.disabled)
+    expect(off()).toEqual([false, false])
+    await act(async () => { fixture.documents.newQuery('', undefined, null, undefined, false, 'bigquery'); await settled() })
+    expect(fixture.context.get().activeDocumentProvider).toBe('bigquery')
+    expect(off()).toEqual([false, false])
+    await act(async () => { fixture.connections.markLostBefore(2); await settled() })
+    expect(off()).toEqual([true, true])
+  })
+
   it('stops saying that the history is loading once its view has ended, and keeps what is checked while it waits', async () => {
     const { fixture, host, id } = await mountViewer()
     const history = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.source === 'agent.history')!

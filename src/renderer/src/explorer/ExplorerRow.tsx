@@ -627,7 +627,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: 
       <Icon name={starRole === 'starred' ? 'star-full' : 'star-empty'} />
     </button>
   </span> : node.pinnedItem ? <PinnedItemActions rowId={rowId} label={node.label} onUnpin={actions.unpin} /> : undefined
-  const folderBadge = isConnectionFolder ? <ConnectionFolderBadge count={node.total ?? 0} live={node.connectionFolderLiveCount ?? 0} /> : undefined
+  const folderBadge = isConnectionFolder ? <ConnectionFolderBadge count={node.connectionFolderTotal ?? 0} live={node.connectionFolderLiveCount ?? 0} /> : undefined
   const count = itemCount(node), counted = count !== undefined && !chips?.length
   const rowStyle = { ...style, '--oe-indent': `${(level - 1) * explorerLimits.indent}px`, ...chips?.length ? { '--oe-first-digits': chips[0].value?.length ?? 0 } : {} } as CSSProperties
   const rowIcon = isPinnedFolder ? 'pinned' : folder && node.expanded ? 'folder-opened' : node.icon

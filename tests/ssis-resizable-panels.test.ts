@@ -272,6 +272,7 @@ function makeFakeMonaco() {
         return {
           createViewModel: () => ({ dispose: () => {} }),
           getModifiedEditor: () => modifiedPane().editor,
+          getOriginalEditor: () => ({ updateOptions: () => {} }),
           setModel: () => {},
           updateOptions: () => {},
           layout: layoutSpy,

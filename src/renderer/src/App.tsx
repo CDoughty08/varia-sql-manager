@@ -34,6 +34,7 @@ import UnsavedDocumentsDialog from './UnsavedDocumentsDialog'
 import ScriptingStatus from './scripting/ScriptingStatus'
 import BackendBanner from './BackendBanner'
 import MemoryIndicator from './results/MemoryIndicator'
+import { useRunLook } from './results/use-running-look'
 import DiscardStatus from './results/DiscardStatus'
 import AgentJobStatus from './agent/AgentJobStatus'
 import AgentStartReviews from './agent/AgentStartReviews'
@@ -61,11 +62,11 @@ import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation,
 import { acceptInteractiveConnection, interactiveConnectChangedMessage } from './services/connection-receipts'
 import type { ReconnectFailure } from './services/startup-reconnect'
 import { focusWhenDrawn } from './core/modal'
+import { trackWorkspacePlaces } from './core/workspace-places'
 import { guardModals } from './core/modal-guard'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
 import { connectionEdge, statusBarAppearance } from './status-bar-appearance'
-import { useUnsentRunWaiting } from './query-prompts'
 import EnvironmentDialog from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
 import { environmentTag } from '../../shared/environments'
@@ -310,8 +311,7 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
   const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === shownId) ?? emptyTab)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
-  const activeRunning = useServiceSelector(workbench.queries, snapshot => !!snapshot[active.id]?.running)
-  const activeWaiting = !!useUnsentRunWaiting(active.id)
+  const activeRunning = useRunLook(active.id).running
   const queryStatusBar = useServiceSelector(workbench.shellOptions, snapshot => snapshot.queryStatusBar)
   const activeKind = documentKind(active), isQuery = activeKind === 'sql', isCustom = isCustomKind(activeKind)
   const connection = connections.find(value => value.id === active.connectionId)
@@ -347,7 +347,7 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
   const compactConnection = backendState.status === 'ready' && !!active.id && isQuery && !queryStatusBar
   const queryStatus = active.id && !isCustom ? <QueryStatusBar tab={active} connection={connection} versions={versions} variant={queryStatusBar ? 'bar' : 'segment'} compact={compactConnection} /> : null
   const backendTooltip = backendState.status === 'ready' ? ['SQL backend: ' + backendState.runtime, versions].filter(Boolean).join('\n') : undefined
-  const sqlDataState = severity ?? (activeRunning && !activeWaiting ? 'executing' : !activeConnected ? 'disconnected' : 'ready')
+  const sqlDataState = severity ?? (activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready')
 
   return <footer className="status-bar" aria-label="Status bar"
     data-state={activeWorkspace === 'ssis' ? (severity ?? 'ready') : sqlDataState}
@@ -377,7 +377,7 @@ export default function App() {
   const appRef = useRef<HTMLDivElement>(null)
   const sqlLayerRef = useRef<HTMLDivElement>(null)
   const ssisLayerRef = useRef<HTMLDivElement>(null)
-  const lastFocusByWorkspaceRef = useRef<{ sql: HTMLElement | null; ssis: HTMLElement | null }>({ sql: null, ssis: null })
+  const workspacePlacesRef = useRef<ReturnType<typeof trackWorkspacePlaces> | null>(null)
   const prevWorkspaceRef = useRef(activeWorkspace)
   const pendingBridgeSqlRef = useRef<{ readonly sql: string; readonly database?: string } | undefined>(undefined)
   // 0 while Connect is closed; each open/reconnect request increments it, raising the existing window when open.
@@ -440,21 +440,16 @@ export default function App() {
       return true
     })
   }, [workbench])
-  // Remember the last focused element inside each workspace layer so switching workspaces restores keyboard focus cleanly (P2-31).
+  // Remember where the keyboard last was inside each workspace layer so switching workspaces restores it cleanly (P2-31).
   useEffect(() => {
-    const trackFocus = (event: FocusEvent) => {
-      const target = event.target
-      if (!(target instanceof HTMLElement)) return
-      if (sqlLayerRef.current?.contains(target)) lastFocusByWorkspaceRef.current.sql = target
-      else if (ssisLayerRef.current?.contains(target)) lastFocusByWorkspaceRef.current.ssis = target
-    }
-    document.addEventListener('focusin', trackFocus, true)
-    return () => document.removeEventListener('focusin', trackFocus, true)
-  }, [])
+    const places = trackWorkspacePlaces(document, workspace => (workspace === 'ssis' ? ssisLayerRef : sqlLayerRef).current, workbench.menus)
+    workspacePlacesRef.current = places
+    return () => places.dispose()
+  }, [workbench.menus])
   /** Focus back in a workspace: where it last was there, else its query or its solution. */
   const focusWorkspace = useCallback((workspace: 'sql' | 'ssis') => {
     const layer = workspace === 'ssis' ? ssisLayerRef.current : sqlLayerRef.current
-    const remembered = lastFocusByWorkspaceRef.current[workspace]
+    const remembered = workspacePlacesRef.current?.last(workspace)
     // A query waiting at its own prompt gives focus to the prompt; its editor is inert.
     if (remembered?.isConnected && layer?.contains(remembered)) focusInPlace(remembered)
     else if (workspace === 'sql') documents.focusActive()
@@ -468,7 +463,7 @@ export default function App() {
   /** For the backend's notice, whose buttons go away with it: the next key runs the query. */
   const focusAfterNotice = useCallback(() => {
     if (workbench.workspace.getSnapshot().active === 'ssis') { focusWorkspace('ssis'); return }
-    focusDocumentAfter(() => sqlLayerRef.current, documents, () => lastFocusByWorkspaceRef.current.sql ?? undefined)
+    focusDocumentAfter(() => sqlLayerRef.current, documents, () => workspacePlacesRef.current?.last('sql'))
   }, [documents, focusWorkspace, workbench.workspace])
   useEffect(() => {
     if (prevWorkspaceRef.current === activeWorkspace) return

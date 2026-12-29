@@ -5,7 +5,6 @@ import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } fro
 import type { ApiResult } from '../../shared/contracts'
 import type { SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
 import { methodAllows } from '../../shared/ipc/methods'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import type { ProviderId } from '../../shared/providers'
 import {
   ssisBuildIspacSchema,
@@ -40,6 +39,7 @@ import {
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import { computeScriptBuildMemoKey, hashScriptSourceTree, type ScriptBuildRunner } from './script-build-runner'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 const MAX_ISPAC_PICK_BYTES = 256 * 1024 * 1024
 const MAX_TRACKED_HANDLES = 128
@@ -78,14 +78,6 @@ export interface SsisStudioDeployIpcDeps {
   readonly bundledSdkDir?: string
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
   readonly pathGuardDeps?: SsisPathGuardDeps
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 function makeCodedError(code: string, message: string): Error & { code: string } {

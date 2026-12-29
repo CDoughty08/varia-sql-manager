@@ -40,6 +40,7 @@ import { onGridHeader, registerLiveOutput, type LiveOutput } from '../menus/targ
 import { useMenuTarget } from '../menus/useMenuTarget'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount, plural } from '../results/status'
+import { agentDocumentArgs } from './document-args'
 import { AgentBulkResults } from './AgentBulkResults'
 import { selectionRows } from './JobActivityService'
 import { bulkIcon, foldedVerbs, JobToolbarEnd, JobToolbarMenu, JobToolbarVerbs, useToolbarFold, type JobMenuItem, type JobToolbarVerb } from './JobToolbar'
@@ -229,6 +230,7 @@ function FleetGridBody({ bound, rows, state, onSelection, onActivate }: FleetGri
       clipboardKeys: false,
       sortable: true,
       pickedRows: true,
+      columnSelection: false,
       growColumns: true,
       toneLabel,
       cellDecorator: decorateCell,
@@ -520,7 +522,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     <span>{state.servers.length > 0 ? `${formatCount(state.servers.length)} ${plural(state.servers.length, 'server')} · ${pollSeconds}s` : scoped ? 'Not connected' : 'No Agent servers'}</span>
   </span>
 
-  const headerVerbs = [{ command: 'agent.refreshFleetJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
+  const headerVerbs = [{ command: 'agent.refreshFleetJobs' as const, args: agentDocumentArgs(documentId, 'activeDocumentIsFleetJobActivity'), label: 'Refresh' }]
 
   return <DocumentFrame
     id={`agent-fleet-${documentId}`}

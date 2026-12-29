@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { dragStrip, enlargeOutput, sizeOutput, stripSize, stripValues } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, cellPreview, cellPreviewPinned, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, messagesStripShows, outputStatus, part, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
+  anyResultGrid, backendReady, cellPreview, cellPreviewPinned, documentTabId, editorGroupForDocument, newQueryInGroupButton, captionFits, comparisonTools, connectDialogWindow, searchPlaceholderFit, runSummaryShown, fitsAcross, memoryBreakdown, memoryIndicator, moreResultsTools, activeDocument, moveQueryToWindow, nameCut, namedResultGrid, dockQueryPopoutBack, hideOutput, outputPane, outputPosition, outputSash, resultsToolbarFit, resultsToolsMenu, resultTabsFold, resultToggle, columnProfile, gridCell, messagesSash, messagesStrip, messagesStripShows, outputStatus, part, pivotFieldsHeight, pivotPanel, pivotSource, quickInputActive, resultGrid, resultsOverflow, resultsPicker, resultsPickerFilter,
   resultsPickerOption, resultsSearchCount, resultsToolbar, resultTab, resultTabPanel, resultTabs, submitConnect, tabClose, toolbarButton, viewTab, viewTabs, outputView, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -415,7 +415,8 @@ try {
   await tabsItem().click()
   await expect(resultsToolsMenu(page)).toHaveCount(0)
   await expect(resultTabs(page)).toHaveCount(1)
-  await run(`-- varia-fake: sets=N1*5,N1*5 names=${encodeURIComponent(name128)},`)
+  const longNamed = `-- varia-fake: sets=N1*5,N1*5 names=${encodeURIComponent(name128)},`
+  await run(longNamed)
   const longTab = resultTabs(page).getByRole('tab').first()
   await expect(longTab).toHaveText(name128)
   await expect(longTab).toHaveAttribute('title', `${name128} · Result 1`)
@@ -450,26 +451,43 @@ try {
   const inPanel = locator => locator.evaluate(element => { const box = element.getBoundingClientRect(), panel = element.closest('[role="tabpanel"]').getBoundingClientRect(); return box.height > 0 && box.top >= panel.top - 0.5 && box.bottom <= panel.bottom + 0.5 })
   await expect.poll(() => inPanel(anyResultGrid(page).getByRole('columnheader').first())).toBe(true)
   await expect.poll(() => inPanel(gridCell(anyResultGrid(page), 0, 0))).toBe(true)
-  // The Pivot builder in that short pane: with a Pivot built, its "Building again replaces…" note goes, so Build Pivot
-  // stays whole inside the builder.
+  // The Pivot builder at the output's default height (262 px): a Pivot built and then a build refused leave its fields their
+  // room (the note and the reason are among them), the reason in view, and Build Pivot whole.
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
+  await run('-- varia-fake: sets=W1*400')
   await moreResultsTools(page).click()
   await resultsToolsMenu(page).getByRole('menuitem', { name: 'Pivot Results…', exact: true }).click()
   const builder = pivotPanel(page)
-  await builder.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ index: 1 })
-  await builder.getByRole('button', { name: 'Build Pivot', exact: true }).click()
-  await expect(viewTabs(page).getByRole('tab')).toHaveCount(2)
-  await expect(builder.getByText(/^Building again replaces /)).toBeVisible()
-  await sizeOutput(page, 120)
-  await expect(builder.getByText(/^Building again replaces /)).toBeHidden()
+  const build = () => builder.getByRole('button', { name: 'Build Pivot', exact: true }).click()
   const buildWhole = () => builder.getByRole('button', { name: 'Build Pivot', exact: true }).evaluate(button => {
     const box = button.getBoundingClientRect(), panel = button.closest('aside').getBoundingClientRect()
     return box.height > 0 && box.top >= panel.top - 0.5 && box.bottom <= panel.bottom + 0.5
   })
+  await build()
+  await expect(viewTabs(page).getByRole('tab')).toHaveCount(2)
+  await sizeOutput(page, 262)
+  await builder.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: 'key' })
+  await build()
+  await expect(builder.getByRole('status').filter({ hasText: 'The column group has 400 distinct values' })).toBeInViewport({ ratio: 0.9 })
+  await expect(builder.getByText(/^Building again replaces /)).toBeAttached()
+  expect(await pivotFieldsHeight(page)).toBeGreaterThanOrEqual(100)
+  await expect.poll(buildWhole).toBe(true)
+  // In the pane of a small window too, the choice and the reason are in view together.
+  await sizeOutput(page, 193)
+  await build()
+  await expect(builder.getByRole('status').filter({ hasText: 'The column group has 400 distinct values' })).toBeInViewport({ ratio: 0.9 })
+  await expect(builder.getByRole('combobox', { name: 'Column group', exact: true })).toBeInViewport({ ratio: 1 })
+  // The named results again, with a Pivot: Build Pivot stays whole in the short pane too.
+  await builder.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: '(None)' })
+  await run(longNamed)
+  await builder.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ index: 1 })
+  await build()
+  await expect(viewTabs(page).getByRole('tab')).toHaveCount(2)
+  await sizeOutput(page, 120)
   await expect.poll(buildWhole).toBe(true)
   await builder.getByRole('button', { name: 'Close Pivot', exact: true }).click()
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)
-  console.log('Grouped results checks: a narrow pane folds the results toolbar with ⋯ holding every tool, a 128-character name is cut in its tab, caption and picker row without pushing anything out, the search field keeps its whole placeholder, and a short pane keeps the toolbar one row and Build Pivot whole.')
+  console.log('Grouped results checks: a narrow pane folds the results toolbar with ⋯ holding every tool, a 128-character name is cut in its tab, caption and picker row without pushing anything out, the search field keeps its whole placeholder, a short pane keeps the toolbar one row and Build Pivot whole, and a refused build leaves the Pivot builder its fields.')
 
   // 10. Popped out, Results shows the same names, and its toolbar folds to the popout's width, its ⋯ opening there.
   const popout = await moveQueryToWindow(application, activeDocument(page))
@@ -844,6 +862,23 @@ try {
   await dockQueryPopoutBack(own)
   await expect.poll(() => strip(editorGroupForDocument(page, { id: firstId }))).toBe(chosen - 6)
   console.log('Grouped results checks: each query keeps the height of its Messages strip beside another query, in its own window and back in a group.')
+
+  // 13. A new query window draws a comparison's toolbar before its style sheets apply: it still folds to the window, with
+  // Save, its only one, inside it.
+  const docked = editorGroupForDocument(page, { id: firstId })
+  await newQueryInGroupButton(docked).click()
+  await expect(docked).toHaveCount(0)
+  await run('SELECT * FROM Items -- DIFF_FIXTURE')
+  await resultTab(page, 'Result 2').click()
+  await gridCell(resultGrid(page, 'Result 2'), 0, 0).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Compare with Previous Result', exact: true }).click()
+  await expect(comparisonTools(page, 'Result 3')).toBeVisible()
+  const compared = await moveQueryToWindow(application, activeDocument(page))
+  compared.on('pageerror', error => failures.push(error.message))
+  await expect.poll(() => fitsAcross(comparisonTools(compared, 'Result 3'))).toBe(true)
+  await expect(comparisonTools(compared, 'Result 3').getByRole('button', { name: 'Save Results As', exact: true })).toBeInViewport({ ratio: 1 })
+  await dockQueryPopoutBack(compared)
+  console.log('Grouped results checks: a comparison moved to its own window keeps its Save button in it.')
   expect(failures).toEqual([])
   console.log('Grouped results checks passed: tabs and view tabs with one grid, state kept across switches, Find Next across tabs, closing with focus, the Messages strip, a row too long to fit, switching from a grid with its focus kept and Stacked again.')
 } catch (error) {

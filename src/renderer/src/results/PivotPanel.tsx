@@ -1,4 +1,4 @@
-import { useId, type ChangeEvent } from 'react'
+import { useId, useLayoutEffect, useRef, type ChangeEvent } from 'react'
 import type { PivotAggregate, PivotValueSpec, ResultColumn } from '../../../shared/contracts'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -25,6 +25,14 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
   const state = useServiceSnapshot(pivot).tabs[tabId]
   useServiceSnapshot(results)
   const ids = useId()
+  const errorRef = useRef<HTMLDivElement>(null), error = state?.error
+  // A refused build says why under Columns, which the fields can be scrolled away from: the section, or in a short form the
+  // choice and as much of the reason as fits under it, show.
+  useLayoutEffect(() => {
+    const reason = errorRef.current
+    if (!error || !reason) return
+    for (const part of [reason.parentElement, reason, reason.previousElementSibling]) part?.scrollIntoView({ block: 'nearest' })
+  }, [error])
   if (!state) return null
   const entry = entryOf(tab.sets, state.source)
   const columns = entry?.descriptor.columns ?? []
@@ -99,6 +107,7 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
           <option value="">(None)</option>
           {usable.filter(column => !draft.rows.includes(column)).map(column => <option key={column} value={column}>{nameOf(columns[column])}</option>)}
         </select>
+        {state.error && <div ref={errorRef} className="profile-note error" role="status">{state.error}</div>}
         {draft.column !== undefined && <div className="pivot-hint">A column per distinct value, then a Total. A column with more than {formatCount(columnGroupLimit(draft.rows.length, draft.values.length))} values is refused.</div>}
       </section>
       <section className="pivot-section" aria-labelledby={ids + 'values'}>
@@ -118,17 +127,16 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
         </ul>
         <button type="button" disabled={draft.values.length >= wire.pivot.maxValues} onClick={() => set({ values: [...draft.values, { aggregate: 'count' }] })}><Icon name="add" /> Add value</button>
       </section>
+      {/* Explanations go with the fields, so the foot, which never scrolls, keeps its height as they come and go. */}
+      {viewed && <div className="profile-note">The pivot reads the rows as the grid shows them, sorted and filtered.</div>}
+      {entry && state.pivot !== undefined && <div className="profile-note">{state.running ? `${built} stays as it is until the new one is built.` : `Building again replaces ${built} once the new one is built.`}</div>}
     </div>
     <div className="pivot-foot">
-      {state.error && <div className="profile-note error" role="status">{state.error}</div>}
       {!entry ? <div className="profile-note">{state.sourceName ? `${state.sourceName} is not among these results.` : 'None of these results can be pivoted.'}</div>
         : !pivotable(entry) && !state.running ? <div className="profile-note">{entry.handle.getSnapshot().residence === 'remote' ? windowedPivotText : entry.handle.getSnapshot().state === 'complete' ? 'This result cannot be pivoted.' : 'Pivot this result after it finishes loading.'}</div> : null}
       {entry && pivotable(entry) && sorting && !state.running && <div className="profile-note">Pivot after the grid finishes sorting and filtering.</div>}
       {/* Mounted while the builder is, so a note added to it is announced. */}
       <div role="status">{waiting && <div className="profile-note">{waiting}</div>}</div>
-      {/* pivot-aside: explanations a short panel drops (styles.css), so Build Pivot stays whole; errors and states stay. */}
-      {viewed && <div className="profile-note pivot-aside">The pivot reads the rows as the grid shows them, sorted and filtered.</div>}
-      {entry && state.pivot !== undefined && <div className="profile-note pivot-aside">{state.running ? `${built} stays as it is until the new one is built.` : `Building again replaces ${built} once the new one is built.`}</div>}
       {state.running
         ? <button type="button" onClick={() => pivot.cancel(tabId)}>Cancel</button>
         : <button type="button" className="primary" disabled={!can} onClick={() => void pivot.run(tabId)}>Build Pivot</button>}

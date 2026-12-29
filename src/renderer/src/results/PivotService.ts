@@ -61,7 +61,7 @@ export interface PivotSnapshot {
   readonly building: Readonly<Record<string, readonly number[]>>
 }
 
-type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'discard' | 'sortOf' | 'holdView' | 'notify' | 'copyingEntry' | 'operations'> & Partial<Pick<ResultsService, 'viewState' | 'panelRequests'>>
+type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'discard' | 'sortOf' | 'holdView' | 'notify' | 'fail' | 'copyingEntry' | 'operations'> & Partial<Pick<ResultsService, 'viewState' | 'panelRequests'>>
 /** How each query lays results out (queryResults.grid.layout) and whether the Results panel shows, for whether a Pivot is shown. Without one no Pivot follows its
  *  Table's filters by itself (the checks that do not ask for it). */
 export interface PivotFollowHost {
@@ -75,7 +75,7 @@ export interface PivotFollowHost {
  *  still waits for a place, and whether the user cancelled it. */
 interface Build {
   readonly abort: AbortController; readonly queryId: string; readonly source: EntryKey; readonly sourceSet: string; readonly ordinal: number; readonly replaces?: EntryKey
-  /** Update started it (the Pivot's own recipe, not the builder's draft): what it says goes to the toolbar too, since the
+  /** Update started it (the Pivot's own recipe, not the builder's draft): what it says is shown outside the builder too, since the
    *  builder may be closed or on another group. */
   readonly update: boolean
   /** It rebuilds by itself, for the Table's stored set and filters: a newer change gives it up. */
@@ -90,6 +90,8 @@ interface Built { readonly result: ResultsPivotResult; readonly filters: readonl
 /** A Pivot's stored recipe as a request's spec, copied so the request never shares the provenance's arrays. */
 const recipeSpec = (recipe: PivotProvenance['recipe']): PivotSpec =>
   ({ rows: [...recipe.rows], ...recipe.column === undefined ? {} : { column: recipe.column }, values: recipe.values.map(value => ({ ...value })) }) as PivotSpec
+/** What a failed Update's notification starts with, as its reason alone does not say what failed. */
+const updateFailed = (group: Pick<ResultGroup, 'table' | 'pivot'>) => `Could not update ${groupPivotName(group)}: `
 /** What the builder says when the user cancels a build while the group shows a Pivot, which stays. */
 const cancelledText = (group: Pick<ResultGroup, 'table' | 'pivot'>) => `Building was canceled, so ${groupPivotName(group)} still shows its last build.`
 /** "Pivot of Result 2", "Pivot of Open orders": how the builder names a group's Pivot. */
@@ -262,7 +264,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
    * Update: builds a group's Pivot again from its own recipe (what it was last built with, not the builder's draft, which
    * stays as it is) over the Table as its grid shows it now, through Build Pivot's path: the old Pivot stays readable until
    * the new one publishes in its slot, the build takes one of the workbench's places, and a failure, a cancellation or a
-   * refusal keeps the old Pivot and says why in the toolbar (and in the builder while it is on that group). `key` is the
+   * refusal keeps the old Pivot and says why in a notification (and in the builder while it is on that group). `key` is the
    * Pivot's grid or its Table's. It does nothing while the group has no Pivot, cannot be pivoted now, or its Pivot is being
    * built.
    */
@@ -273,7 +275,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     const resolved = this.resolveRecipe(group)
     if ('error' in resolved) {
       this.fail(tabId, group.ordinal, resolved.error, false)
-      this.results.notify(tabId, resolved.error)
+      this.results.fail(tabId, group.table.key, 'pivot', updateFailed(group) + resolved.error)
       this.refresh(tabId)
       return
     }
@@ -379,7 +381,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     this.publishBuilding()
     // The toolbar's strip and the Table grid's bar show the build; their Cancel is the caption's.
     const ticket = this.results.operations.begin(tabId, { kind: 'pivot', target: distinctName(entry, this.results.getSnapshot()[tabId]?.sets ?? []), entry: entry.key, cancel: () => this.cancel(tabId, group.ordinal) })
-    let error: string | undefined, done = false
+    let error: string | undefined, code: string | undefined, done = false
     try {
       const built = await this.jobs.run<Built>(() => this.build(tabId, entry, spec, shown, item, (phase, percent) => ticket.progress(phase, percent)), {
         signal: abort.signal, onWait: why => { item.queued = why; this.refresh(tabId) }, onStart: () => { item.queued = undefined; item.startedAt = this.now(); this.refresh(tabId) }
@@ -419,6 +421,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
       this.fresh.set(setKey(result.descriptor), { tabId, queryId: tab.queryId })
       this.publish({ ...current, info: new Map([...this.shown(current.info), [setKey(result.descriptor), info]]) })
     } catch (failure) {
+      code = (failure as { code?: string }).code
       this.recheckFollow(tabId, item)
       if (abort.signal.aborted) {
         // Cancelled by the user while a Pivot is shown: it stays, and the builder says so.
@@ -438,13 +441,16 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
       if (builds?.get(item.ordinal) === item) {
         builds.delete(item.ordinal)
         if (builds.size === 0) this.running.delete(tabId)
-        // A failed Build Pivot's reason stays in the builder until the user acts: an automatic build's failure goes only to
-        // the toolbar. A cancel is not the draft's failure, so a later build over the Pivot's recipe clears what it said.
+        // A failed Build Pivot's reason stays in the builder until the user acts: an automatic build's failure is only
+        // a notification. A cancel is not the draft's failure, so a later build over the Pivot's recipe clears what it said.
         const keeps = item.auto !== undefined && !!this.errors.get(tabId)?.get(item.ordinal)?.draft
         if (error && !keeps) this.fail(tabId, item.ordinal, error, !item.update && !item.cancelled)
-        // Update's caller, or a caption's Cancel, may not be looking at the builder: the toolbar says it too, while the run is still the one it
-        // updated (a new run or a closed tab has nothing to say it about).
-        if (error && (item.update || item.cancelled) && this.results.getSnapshot()[tabId]?.queryId === item.queryId) this.results.notify(tabId, error)
+        // Update's caller, or a caption's Cancel, may not be looking at the builder: a notification says the failure too, and the
+        // toolbar the cancel, while the run is still the one it updated (a new run or a closed tab has nothing to say it about).
+        if (error && (item.update || item.cancelled) && this.results.getSnapshot()[tabId]?.queryId === item.queryId) {
+          if (item.cancelled) this.results.notify(tabId, error)
+          else this.results.fail(tabId, group.table.key, 'pivot', updateFailed(group) + error, code)
+        }
         this.refresh(tabId)
         this.publishBuilding()
         // A build that ends without publishing (a failure, a refusal) publishes no results: the Pivot is looked at again

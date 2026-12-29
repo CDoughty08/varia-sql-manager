@@ -9,7 +9,8 @@ import {
   assignConnectionToFolder, connectionFolderLimits, connectionFolderMemberKey, connectionFoldersStateSchema,
   createConnectionFolder, deleteConnectionFolder, emptyConnectionFoldersState, folderIdOfConnection, folderOfConnection,
   groupConnectionsByFolder, parseConnectionFoldersState, pruneConnectionFolderAssignments, renameConnectionFolder,
-  reorderConnectionFolder, reorderConnectionInFolder, setConnectionFolderCollapsed
+  reorderConnectionFolder, reorderConnectionInFolder, setConnectionFolderCollapsed,
+  type ConnectionFoldersState
 } from '../src/shared/connection-folders'
 import { connectionDefaults, connectionKey, type ConnectionLibrary, type ConnectionProfile, type ConnectionProfileInput } from '../src/shared/connections'
 import type { VariaApi } from '../src/shared/contracts'
@@ -32,6 +33,8 @@ import { EventBus } from '../src/renderer/src/core/events'
 import { fakeLive } from './fixtures/live-handle'
 import { deferred, type TestModel } from './fixtures/documents'
 import { readyBackend, workbenchFixture } from './fixtures/workbench'
+import { autoHides, notificationLimits } from '../src/renderer/src/core/notifications'
+import { folderConnectKey, folderConnectNotice } from '../src/renderer/src/services/folder-connect'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -435,6 +438,51 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     folders.dispose()
   })
 
+  it('counts a folder\'s saved connections that are not open, as Connect does, but none whose saved entry is gone', async () => {
+    const library = (servers: readonly string[]) => ({ library: { version: 1 as const, profiles: servers.map(server => ({ id: crypto.randomUUID(), options: makeOptions(server), favorite: false, registered: false })) }, bigQuery: { profiles: [] } })
+    const reply = deferred<Awaited<ReturnType<VariaApi['loadConnectionLibrary']>>>()
+    const loadConnectionLibrary = vi.fn<VariaApi['loadConnectionLibrary']>(() => reply.promise)
+    const loadConnectionFolders = vi.fn<VariaApi['loadConnectionFolders']>(), warned = vi.fn()
+    const folders = new ConnectionFoldersService({ api: { loadConnectionFolders, loadConnectionLibrary }, onWarning: warned })
+    const connections = new ConnectionService(), events = new EventBus()
+    const explorer = new ExplorerService({
+      api: { explorerChildren: vi.fn(async () => ({ ok: true as const, value: { nodes: [], elapsedMs: 1 } })), explorerCancel: vi.fn(async () => ({ ok: true as const, value: { cancelled: 0 } })) },
+      connections, events, connectionFolders: folders, groupConnectionsByFolder: { get: () => true, subscribe: () => () => {} }, schedule: cb => cb()
+    })
+    const counts = () => { const node = explorer.settle().rows.nodes.find(item => item?.syntheticKind === 'connectionFolder')!; return [node.connectionFolderLiveCount, node.connectionFolderTotal, node.total] }
+    try {
+      let state: ConnectionFoldersState = { version: 1, folders: [{ id: folderAId, name: 'Production EU' }], assignments: {} }
+      for (const server of ['eu-1', 'eu-2', 'eu-3', 'deleted']) state = assignConnectionToFolder(state, connectionFolderMemberKey({ options: makeOptions(server) }), folderAId).state
+      loadConnectionFolders.mockResolvedValue({ ok: true, value: { state } })
+      connections.add(makeServerInfo('11111111-1111-4111-8111-111111111111', 'outside'), makeOptions('outside'))
+      await folders.load()
+      expect(counts()).toEqual([0, 4, 0])
+      // The library, once read, leaves out the member whose saved connection was deleted. It is read once for the same members.
+      reply.resolve({ ok: true, value: { ...library(['outside', 'eu-1', 'eu-2', 'eu-3']), savedPasswords: [], windowsIdentity: '', passwordStorage: { available: true }, warning: 'Set aside.' } })
+      await vi.waitFor(() => expect(counts()).toEqual([0, 3, 0]))
+      expect(warned).toHaveBeenCalledExactlyOnceWith('Set aside.')
+      folders.setCollapsed(folderAId, true)
+      expect(loadConnectionLibrary).toHaveBeenCalledOnce()
+
+      connections.add(makeServerInfo('22222222-2222-4222-8222-222222222222', 'eu-2'), makeOptions('eu-2'))
+      await vi.waitFor(() => expect(counts()).toEqual([1, 3, 1]))
+      // One deleted while it is open stays in the folder with its server.
+      folders.setSaved(library(['outside', 'eu-1']))
+      expect(counts()).toEqual([1, 2, 1])
+      // One saved since the library was read, by connecting to it, is looked for once it is closed, and only then.
+      expect(loadConnectionLibrary).toHaveBeenCalledOnce()
+      loadConnectionLibrary.mockResolvedValue({ ok: true, value: { ...library(['eu-1', 'eu-2']), savedPasswords: [], windowsIdentity: '', passwordStorage: { available: true } } })
+      connections.remove('22222222-2222-4222-8222-222222222222')
+      await vi.waitFor(() => expect(counts()).toEqual([0, 2, 0]))
+      folders.setCollapsed(folderAId, false)
+      folders.setCollapsed(folderAId, true)
+      expect(loadConnectionLibrary).toHaveBeenCalledTimes(2)
+    } finally {
+      explorer.dispose()
+      folders.dispose()
+    }
+  })
+
   it('wires explorer.groupConnectionsByFolder, explorer.connectFolder, and explorer.disconnectFolder commands', async () => {
     const fixture = workbenchFixture()
     try {
@@ -669,20 +717,21 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   })
 
-  /** Servers 1 to `count` of one folder in Object Explorer, those of `online` connected, each with a query. */
-  async function folderOfServers(count: number, online: readonly number[]) {
+  /** Servers 1 to `count` of one folder in Object Explorer, those of `online` connected, each with a query, and those of `signIn` without the account they had. */
+  async function folderOfServers(count: number, online: readonly number[], signIn: readonly number[] = []) {
     const fixture = workbenchFixture({ startupReady: Promise.resolve() })
     const uuid = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, '0')}`
     const principal = { provider: 'sqlserver' as const, authentication: 'windows' as const, id: 'CONTOSO\\dba' }, auth = { principal }
     const optionsOf = (value: number) => ({ server: `srv-${value}`, database: 'master', authentication: 'windows' as const, trustServerCertificate: true })
     const info = (value: number) => ({ id: uuid(100 + value), targetId: uuid(value), generation: 1, server: `srv-${value}`, database: 'master', serverVersion: '16.0', authentication: auth })
     const servers = Array.from({ length: count }, (_, index) => index + 1)
-    fixture.connectionTargets.restore({ version: 1, targets: servers.map(value => ({ id: uuid(value), options: connectionTargetOptions(optionsOf(value)), details: { autoReconnect: 'off' as const }, inExplorer: true, resumeWanted: true, expectedPrincipal: principal })) })
+    fixture.connectionTargets.restore({ version: 1, targets: servers.map(value => ({ id: uuid(value), options: connectionTargetOptions(optionsOf(value)), details: { autoReconnect: 'off' as const }, inExplorer: true, resumeWanted: true, ...signIn.includes(value) ? {} : { expectedPrincipal: principal } })) })
     await fixture.settings.load()
     fixture.api.push(readyBackend(1))
     await fixture.commands.execute('explorer.groupConnectionsByFolder', undefined, 'api')
+    const accept = (value: number) => fixture.connections.accept(info(value), optionsOf(value), uuid(value), auth, fixture.connections.beginConnect(optionsOf(value), 1, uuid(value))!)
     for (const value of online) {
-      fixture.connections.accept(info(value), optionsOf(value), uuid(value), auth, fixture.connections.beginConnect(optionsOf(value), 1, uuid(value))!)
+      accept(value)
       fixture.documents.update(fixture.documents.newQuery('SELECT 1').id, { connectionId: info(value).id, targetId: uuid(value) })
     }
     const keyOf = (value: number) => connectionFolderMemberKey({ options: optionsOf(value) })
@@ -691,7 +740,8 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     const folder = () => fixture.explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'connectionFolder')!
     const node = fixture.explorer.menuNode(folder().id)!
     return {
-      ...fixture, info, folder, keyOf,
+      ...fixture, info, folder, keyOf, accept, targetIdOf: uuid,
+      canConnect: () => fixture.commands.isEnabled('explorer.connectFolder', { target: { kind: 'explorer', node } }),
       states: () => servers.map(value => fixture.connectionTargets.get(uuid(value))?.lifecycle.state),
       run: (command: 'explorer.connectFolder' | 'explorer.disconnectFolder') => fixture.commands.execute(command, { target: { kind: 'explorer', node } }, 'api'),
       answer: (choice: 'keep-tabs' | 'cancel') => fixture.disconnectPrompts.answer(fixture.disconnectPrompts.getSnapshot()!.promptId, choice)
@@ -735,6 +785,146 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     } finally {
       view.dispose()
     }
+  })
+
+  it('Connect Folder sums up offline servers it reconnects in one notice, which Disconnect Folder takes away while it runs', async () => {
+    const view = await folderOfServers(4, [1])
+    const notices = () => view.notifications.getSnapshot().visible.map(item => [item.key, item.severity, item.message])
+    try {
+      view.api.connect.mockImplementation(async options => {
+        const server = (options as { server: string }).server
+        return server === 'srv-2' ? { ok: true, value: view.info(2) } : { ok: false, error: `Refused by ${server}.` }
+      })
+      await view.run('explorer.connectFolder')
+      expect(notices()).toEqual([[folderConnectKey(folderAId), 'info', 'Connecting 3 connections in Batch…']])
+      await vi.waitFor(() => expect(notices()).toEqual([[folderConnectKey(folderAId), 'error', 'Connected 1 connection in Batch, and 2 did not connect.\nsrv-3: Refused by srv-3.\nsrv-4: Refused by srv-4.']]))
+      view.api.connect.mockImplementation(() => new Promise(() => {}))
+      await view.run('explorer.connectFolder')
+      expect(notices()).toEqual([[folderConnectKey(folderAId), 'info', 'Connecting 2 connections in Batch…']])
+      const disconnecting = view.run('explorer.disconnectFolder')
+      await vi.waitFor(() => expect(view.disconnectPrompts.getSnapshot()).toBeDefined())
+      view.answer('keep-tabs')
+      await disconnecting
+      await vi.waitFor(() => expect(view.states()).toEqual(Array(4).fill('disconnected')))
+      expect(notices()).toEqual([])
+    } finally {
+      view.dispose()
+    }
+  })
+  it('Connect Folder chosen again leaves the servers still waiting for their turn to the run they are in, never to a sign-in', async () => {
+    const view = await folderOfServers(6, [])
+    const notices = () => view.notifications.getSnapshot().visible.map(item => [item.severity, item.message, item.autoHide])
+    try {
+      const hold = deferred<void>()
+      let refused = 0
+      view.api.connect.mockImplementation(async options => {
+        const value = Number((options as { server: string }).server.slice(4))
+        if (value === 1 && !refused++) return { ok: false, error: 'Refused.' }
+        await hold.promise
+        return { ok: true, value: view.info(value) }
+      })
+      await view.run('explorer.connectFolder')
+      // The first is refused at once, two are connecting and three wait.
+      await vi.waitFor(() => expect(view.states()).toEqual(['disconnected', 'connecting', 'connecting', 'disconnected', 'disconnected', 'disconnected']))
+      await view.run('explorer.connectFolder')
+      expect(notices()).toEqual([['info', 'Connecting 6 connections in Batch…', false]])
+      // Nothing is left to start: the command is off, and run all the same it keeps the notice.
+      expect(view.canConnect()).toBe(false)
+      await view.run('explorer.connectFolder')
+      expect(notices()).toEqual([['info', 'Connecting 6 connections in Batch…', false]])
+      hold.resolve()
+      await vi.waitFor(() => expect(notices()).toEqual([['info', 'Connected 6 connections in Batch.', undefined]]))
+    } finally { view.dispose() }
+  })
+  it('Connect Folder keeps "Connecting…" when chosen again for a server that only a sign-in opens', async () => {
+    const view = await folderOfServers(3, [], [3])
+    const notices = () => view.notifications.getSnapshot().visible.map(item => [item.message, item.autoHide])
+    try {
+      const hold = deferred<void>()
+      view.api.connect.mockImplementation(async options => { await hold.promise; return { ok: true, value: view.info(Number((options as { server: string }).server.slice(4))) } })
+      const connecting = [['Connecting 2 connections in Batch… (1 require interactive sign-in)', false]]
+      await view.run('explorer.connectFolder')
+      expect(notices()).toEqual(connecting)
+      expect(view.canConnect()).toBe(true)
+      await view.run('explorer.connectFolder')
+      expect(notices()).toEqual(connecting)
+      hold.resolve()
+      await vi.waitFor(() => expect(notices()).toEqual([['Connected 2 connections in Batch (1 require interactive sign-in).', undefined]]))
+    } finally { view.dispose() }
+  })
+  it('Connect Folder leaves no "Connecting…" behind when the only server it connects is removed meanwhile', async () => {
+    const view = await folderOfServers(2, [1])
+    try {
+      const answer = deferred<void>()
+      view.api.connect.mockImplementation(async () => { await answer.promise; return { ok: false, code: 'CANCELLED', error: 'The request was canceled.' } })
+      await view.run('explorer.connectFolder')
+      expect(view.notifications.getSnapshot().visible.map(item => item.message)).toEqual(['Connecting 1 connection in Batch…'])
+      view.connectionTargets.removeFromExplorer(view.targetIdOf(2))
+      answer.resolve()
+      await vi.waitFor(() => expect(view.notifications.getSnapshot().visible).toEqual([]))
+    } finally { view.dispose() }
+  })
+  it('Connect Folder counts a server that turns out to be one that is open already', async () => {
+    for (const others of [0, 1]) {
+      const view = await folderOfServers(2 + others, [1])
+      try {
+        view.api.connect.mockImplementation(async options => (options as { server: string }).server === 'srv-2' ? { ok: true, value: view.info(1) } : { ok: false, error: 'Refused.' })
+        await view.run('explorer.connectFolder')
+        await vi.waitFor(() => expect(view.notifications.getSnapshot().visible.map(item => item.message)).toEqual([others ? 'Connected 1 connection in Batch, and 1 did not connect.\nsrv-3: Refused.' : 'Connected 1 connection in Batch.']))
+        expect(view.connectionTargets.get(view.targetIdOf(2))?.inExplorer).toBeFalsy()
+      } finally { view.dispose() }
+    }
+  })
+  it('Connect Folder counts a waiting server that Reconnect connected first', async () => {
+    const view = await folderOfServers(4, [])
+    try {
+      const hold = deferred<void>()
+      view.api.connect.mockImplementation(async (options, request) => {
+        const value = Number((options as { server: string }).server.slice(4))
+        if (value < 3 && !(request as { recordRecent?: boolean }).recordRecent) await hold.promise
+        return { ok: true, value: view.info(value) }
+      })
+      await view.run('explorer.connectFolder')
+      await vi.waitFor(() => expect(view.api.connect).toHaveBeenCalledTimes(2))
+      const reconnecting = view.startupReconnect.reconnect(view.targetIdOf(4), 1)
+      hold.resolve()
+      expect(await reconnecting).toMatchObject({ status: 'connected' })
+      await vi.waitFor(() => expect(view.notifications.getSnapshot().visible.map(item => [item.severity, item.message])).toEqual([['info', 'Connected 4 connections in Batch.']]))
+    } finally { view.dispose() }
+  })
+  it('Connect Folder counts a waiting server that Connect connected first', async () => {
+    const view = await folderOfServers(3, [])
+    try {
+      const hold = deferred<void>()
+      view.api.connect.mockImplementation(async options => { await hold.promise; return { ok: true, value: view.info(Number((options as { server: string }).server.slice(4))) } })
+      await view.run('explorer.connectFolder')
+      await vi.waitFor(() => expect(view.api.connect).toHaveBeenCalledTimes(2))
+      view.startupReconnect.cancel(view.targetIdOf(3))
+      view.accept(3)
+      hold.resolve()
+      await vi.waitFor(() => expect(view.notifications.getSnapshot().visible.map(item => [item.severity, item.message])).toEqual([['info', 'Connected 3 connections in Batch.']]))
+    } finally { view.dispose() }
+  })
+  it('Connect Folder names the servers whose attempts a restart of the backend cut short', async () => {
+    const view = await folderOfServers(3, [1])
+    try {
+      view.api.connect.mockImplementation(async () => ({ ok: false, code: 'CANCELLED', error: 'The request was canceled.' }))
+      await view.run('explorer.connectFolder')
+      await vi.waitFor(() => expect(view.notifications.getSnapshot().visible.map(item => [item.severity, item.message.split('\n').sort()])).toEqual([['error', ['2 connections in Batch did not connect.', 'srv-2: The connection was interrupted.', 'srv-3: The connection was interrupted.']]]))
+    } finally { view.dispose() }
+  })
+  it('names every failed connection of a large folder, cutting the reasons rather than the list', () => {
+    const outcomes = Array.from({ length: 60 }, (_, index) => ({ name: `Reporting node ${index}`, connected: false, error: 'A network-related or instance-specific error occurred. '.repeat(8) }))
+    const { message, severity, whole } = folderConnectNotice('Production EU', [{ name: 'Main', connected: true }, ...outcomes])
+    expect([severity, whole]).toEqual(['error', true])
+    expect(message.length).toBeLessThanOrEqual(notificationLimits.fullMessage)
+    const lines = message.split('\n')
+    expect(lines[0]).toBe('Connected 1 connection in Production EU, and 60 did not connect.')
+    expect(outcomes.every(({ name }, index) => lines[index + 1].startsWith(`${name}: A network`))).toBe(true)
+    // One the user canceled is no failure, and not connected either.
+    expect(folderConnectNotice('Production EU', [{ name: 'Main', connected: true }, { name: 'Other', connected: false }])).toEqual({ severity: 'info', message: 'Connected 1 connection in Production EU, and 1 did not connect.' })
+    // Nor does a run say "0 of 1" beside a folder that shows 2/3.
+    expect(folderConnectNotice('Production EU', [{ name: 'Other', connected: false, error: 'Refused.' }], 1).message).toBe('1 connection in Production EU did not connect (1 require interactive sign-in).\nOther: Refused.')
   })
 
   it('Disconnect Folder ends a reconnect an earlier Connect Folder still has under way', async () => {
@@ -1029,13 +1219,18 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       const folderMenu = fixture.explorer.menuNode(folderNode.id)!
 
       await fixture.commands.execute('explorer.connectFolder', { target: { kind: 'explorer', node: folderMenu } }, 'api')
+      const notice = () => fixture.notifications.getSnapshot().visible.find(item => item.key === folderConnectKey(folderAId))
+      expect(notice()).toMatchObject({ message: 'Connecting 1 connection in Production… (1 require interactive sign-in)', autoHide: false })
+      const shown = notice()!.id
       await vi.waitFor(() => {
         expect(fixture.api.connect).toHaveBeenCalledTimes(1)
         expect(fixture.connections.live().some(c => c.server === 'unopened-win')).toBe(true)
+        expect(notice()?.message).toBe('Connected 1 connection in Production (1 require interactive sign-in).')
       })
-      const notice = fixture.notifications.getSnapshot().visible.find(item => item.key === 'explorer.folder.connect')
-      expect(notice?.message).toContain('Connecting 1 connection in Production')
-      expect(notice?.message).toContain('1 require interactive sign-in')
+      // The same notice says how it ended, and then leaves by itself.
+      expect(notice()).toMatchObject({ id: shown, severity: 'info' })
+      expect(notice()!.autoHide).toBeUndefined()
+      expect(fixture.notifications.getSnapshot().queued + fixture.notifications.getSnapshot().visible.length).toBe(1)
     } finally {
       fixture.dispose()
     }
@@ -1179,6 +1374,8 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
   it('ExplorerTree renders grouped folders, pins a table, unpins via inline Unpin button, and handles cross-folder drag-drop with hidden saved members', async () => {
     const workbench = workbenchFixture()
     workbench.api.push(readyBackend())
+    workbench.api.loadConnectionLibrary.mockResolvedValue({ ok: true, value: { library: { version: 1, profiles: [{ id: '99999999-9999-4999-8999-000000000009', options: { server: 'hidden-saved', database: '', authentication: 'sql', username: 'sa', trustServerCertificate: false }, favorite: false, registered: false }] },
+      savedPasswords: [], windowsIdentity: '', passwordStorage: { available: true }, bigQuery: { profiles: [] } } })
     const optsA = { server: 'tree-srv-a', database: 'master', authentication: 'sql' as const, username: 'sa', trustServerCertificate: true }
     const optsB = { server: 'tree-srv-b', database: 'master', authentication: 'sql' as const, username: 'sa', trustServerCertificate: true }
     const optsC = { server: 'tree-srv-c', database: 'master', authentication: 'sql' as const, username: 'sa', trustServerCertificate: true }
@@ -1242,6 +1439,10 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       const tree = host.querySelector<HTMLElement>('[role="tree"]')!
       expect(tree).toBeTruthy()
 
+      // The folder's count names its connected servers and every connection it has, as Connect's does.
+      const count = host.querySelector('.oe-folder-count')!
+      expect([count.textContent, count.getAttribute('title')]).toEqual(['2/3', '2 of 3 connections connected'])
+
       // 1. Click inline Unpin button on pinned dbo.Orders row
       const unpinBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Unpin dbo.Orders"]')!
       expect(unpinBtn).toBeTruthy()
@@ -1288,7 +1489,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
     }
   })
 
-  it('Connect Folder deduplicates in-flight saved profiles, cancels on Disconnect Folder / dispose, and keeps per-profile failure toasts distinct', async () => {
+  it('Connect Folder deduplicates in-flight saved profiles, cancels on Disconnect Folder / dispose, and names every failure in one notice that stays', async () => {
     const fixture = workbenchFixture({ startupReady: Promise.resolve() })
     const p1: ConnectionProfile = {
       id: '77777777-7777-4777-8777-000000000001',
@@ -1320,12 +1521,12 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
         }
       })
       let releaseSlow!: () => void
-      const slowGate = new Promise<void>(resolve => { releaseSlow = resolve })
+      let slowGate = new Promise<void>(resolve => { releaseSlow = resolve })
       fixture.api.connect.mockImplementation(async options => {
         const srv = options.provider === 'bigquery' ? options.project : options.server
         if (srv === 'slow-srv-1') {
           await slowGate
-          return { ok: false, error: 'Canceled.', code: 'CANCELLED' }
+          return { ok: false, error: 'Login timeout\r\nexpired.' }
         }
         return { ok: false, error: `Cannot reach ${srv}.` }
       })
@@ -1349,14 +1550,21 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       const slowCalls = fixture.api.connect.mock.calls.filter(c => c[0].provider !== 'bigquery' && c[0].server === 'slow-srv-1')
       expect(slowCalls).toHaveLength(1)
 
-      // L3: p2 and p3 failure toasts carry distinct per-profile notification keys
-      const failureKeys = fixture.notifications.getSnapshot().visible
-        .filter(n => n.key?.startsWith('explorer.folder.connect.error.'))
-        .map(n => n.key)
-      expect(failureKeys).toContain(`explorer.folder.connect.error.${p2.id}`)
-      expect(failureKeys).toContain(`explorer.folder.connect.error.${p3.id}`)
+      // While one is still connecting there is one notice, and it says so.
+      const notices = () => fixture.notifications.getSnapshot().visible.filter(item => item.key?.startsWith('explorer.folder.connect'))
+      expect(notices()).toHaveLength(1)
+      expect(notices()[0]).toMatchObject({ message: expect.stringMatching(/^Connecting [23] connections in Batch…$/), autoHide: false })
+      releaseSlow()
+      await vi.waitFor(() => expect(notices()[0]?.severity).toBe('error'))
+      expect(notices()).toHaveLength(1)
+      expect(notices()[0].message.split('\n').sort()).toEqual(['3 connections in Batch did not connect.', 'fail-srv-2: Cannot reach fail-srv-2.', 'fail-srv-3: Cannot reach fail-srv-3.', 'slow-srv-1: Login timeout expired.'])
+      expect(autoHides(notices()[0])).toBe(false)
 
-      // M2: Disposing cancels the still-in-flight p1 request via cancelConnectionRequests
+      // Disposing cancels the still-in-flight p1 request via cancelConnectionRequests
+      slowGate = new Promise<void>(resolve => { releaseSlow = resolve })
+      fixture.api.cancelConnectionRequests.mockClear()
+      await fixture.commands.execute('explorer.connectFolder', { target: { kind: 'explorer', node: folderMenu } }, 'api')
+      await vi.waitFor(() => expect(fixture.api.connect.mock.calls.filter(c => c[0].provider !== 'bigquery' && c[0].server === 'slow-srv-1')).toHaveLength(2))
       fixture.dispose()
       expect(fixture.api.cancelConnectionRequests).toHaveBeenCalled()
       releaseSlow()

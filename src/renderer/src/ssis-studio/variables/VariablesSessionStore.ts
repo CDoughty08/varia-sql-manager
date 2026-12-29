@@ -2,15 +2,19 @@ import type {
   SsisPackageVariablesSnapshot,
   SsisPackageVariableView,
   SsisScopeKind,
+  SsisVariableName,
   SsisVariableSaveItem
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import { rowsAfterSave, sentRows } from '../saved-rows'
 import { saveFailureText } from '../services/changed-files'
 
 export interface EditableVariableRow {
   readonly localKey: string
   readonly dtsId?: string
+  /** What the file calls the variable; absent for one that is not in it. */
+  readonly stored?: SsisVariableName
   readonly scopeId: string
   readonly scopeName: string
   readonly scopeKind: SsisScopeKind
@@ -30,10 +34,12 @@ export interface EditableVariableRow {
   readonly evaluationError: string | null
 }
 
-export function toEditableVariableRow(v: SsisPackageVariableView, index: number): EditableVariableRow {
+export function toEditableVariableRow(v: SsisPackageVariableView, index: number, all: readonly SsisPackageVariableView[]): EditableVariableRow {
   return {
-    localKey: v.id || `var-${index}-${v.scopeId}-${v.name}`,
+    // Two variables of a file can share an id; an edit of one must not reach the other.
+    localKey: v.id && all.findIndex(other => other.id === v.id) === index ? v.id : `var-${index}-${v.scopeId}-${v.name}`,
     dtsId: v.dtsId || undefined,
+    stored: { scopeId: v.scopeId, namespace: v.namespace, name: v.name },
     scopeId: v.scopeId,
     scopeName: v.scopeName,
     scopeKind: v.scopeKind,
@@ -52,6 +58,31 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number)
     evaluatedPreview: v.evaluatedPreview,
     evaluationError: v.evaluationError
   }
+}
+
+const variableKey = (row: SsisVariableName) => `${row.scopeId}\0${row.namespace.trim() || 'User'}\0${row.name.trim()}`.toLowerCase()
+
+/** A value or expression changed while it was saved keeps the preview made for it. */
+const settledVariable = (row: EditableVariableRow, { sent, now }: { readonly sent: EditableVariableRow; readonly now: EditableVariableRow }): EditableVariableRow =>
+  now.value !== sent.value || now.expression !== sent.expression ? { ...row, evaluatedPreview: now.evaluatedPreview, evaluationError: now.evaluationError } : row
+
+/** Why the names of some rows cannot be saved, by `localKey`: empty, or also the name of another row of the scope; SSIS compares names without case. */
+export function variableNameProblems(rows: readonly EditableVariableRow[]): ReadonlyMap<string, string> {
+  const counts = new Map<string, number>()
+  for (const row of rows) counts.set(variableKey(row), (counts.get(variableKey(row)) ?? 0) + 1)
+  const problems = new Map<string, string>()
+  for (const row of rows) {
+    if (row.name.trim() === '') problems.set(row.localKey, 'Enter a name for the variable.')
+    else if (counts.get(variableKey(row))! > 1) problems.set(row.localKey, `There is more than one variable ${row.namespace}::${row.name.trim()} in the scope ${row.scopeName}. Rename or remove all but one.`)
+  }
+  return problems
+}
+
+/** The row a refused save asks about. Of variables with one name that is the one added last: renaming one the package already uses breaks what refers to it. */
+function refusedVariable(rows: readonly EditableVariableRow[], problems: ReadonlyMap<string, string>): EditableVariableRow | undefined {
+  const first = rows.find(row => problems.has(row.localKey))
+  if (!first || first.name.trim() === '') return first
+  return rows.filter(row => !row.dtsId && variableKey(row) === variableKey(first)).at(-1) ?? first
 }
 
 export interface VariablesTarget {
@@ -84,12 +115,20 @@ export interface VariablesPackageSession {
   scopeFilter: string
   showSystem: boolean
   filter: string
+  /** The variable to bring into view once the rows are there; a new object for each request, so the same one can be asked for again. */
+  reveal?: { readonly qualifiedName: string }
   loaded: boolean
   loading: boolean
   saving: boolean
+  /** The save that runs: the next one waits for its answer. */
+  saveRun: Promise<boolean> | null
   dirty: boolean
   dirtyRevision: number
   error: string
+  /** Counts the saves refused for a name, so that the grid can put the cursor there. */
+  refusals: number
+  /** The `localKey` of the row whose name the last refused save asked for. */
+  refusedRow: string
   counter: number
   loadSeq: number
   dirtyDisposer: Disposable | null
@@ -164,9 +203,12 @@ export class VariablesSessionStore implements Disposable {
       loaded: false,
       loading: true,
       saving: false,
+      saveRun: null,
       dirty: false,
       dirtyRevision: 0,
       error: '',
+      refusals: 0,
+      refusedRow: '',
       counter: 1,
       loadSeq: 0,
       dirtyDisposer: null,
@@ -213,6 +255,8 @@ export class VariablesSessionStore implements Disposable {
 
   private markDirty(session: VariablesPackageSession): void {
     session.dirty = true
+    // What the last save or read said may no longer hold.
+    session.error = ''
     session.dirtyRevision += 1
     this.syncDirty(session)
     this.notify(session.packageId)
@@ -349,12 +393,44 @@ export class VariablesSessionStore implements Disposable {
   ): Promise<boolean> {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return true
+    if (session.saveRun) {
+      // What was typed since it began goes into a save of its own, which needs the ids and the file version that one gives.
+      if (!await session.saveRun) return false
+      return session.dirty ? this.save(packageId, options) : true
+    }
+    const run = this.write(session, options)
+    session.saveRun = run
+    try {
+      return await run
+    } finally {
+      session.saveRun = null
+    }
+  }
+
+  private async write(
+    session: VariablesPackageSession,
+    options?: { readonly saveVariables?: VariablesStoreHost['saveVariables'] }
+  ): Promise<boolean> {
+    const { packageId } = session
+    const nameProblems = variableNameProblems(session.rows), refused = refusedVariable(session.rows, nameProblems)
+    if (refused) {
+      session.error = nameProblems.get(refused.localKey)!
+      session.refusedRow = refused.localKey
+      // A filter would hide the name that is asked for, or its row as soon as the name is right.
+      session.filter = ''
+      session.scopeFilter = 'all'
+      session.refusals += 1
+      this.notify(packageId)
+      return false
+    }
     session.saving = true
     session.error = ''
     this.notify(packageId)
     try {
-      const items: SsisVariableSaveItem[] = session.rows.map(r => ({
+      const sent = sentRows(session)
+      const items: SsisVariableSaveItem[] = sent.rows.map(r => ({
         ...(r.dtsId ? { dtsId: r.dtsId } : {}),
+        ...(r.stored && variableKey(r.stored) !== variableKey(r) ? { previous: r.stored } : {}),
         scopeId: r.scopeId,
         namespace: r.namespace.trim() || 'User',
         name: r.name.trim(),
@@ -376,10 +452,11 @@ export class VariablesSessionStore implements Disposable {
       })
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
-      session.rows = saved.variables.map(toEditableVariableRow)
+      const newer = sent.newer()
+      session.rows = rowsAfterSave(saved.variables.map(toEditableVariableRow), sent.rows, sent.now(), variableKey, settledVariable)
       session.loaded = true
-      session.dirty = false
-      session.dirtyRevision = 0
+      session.dirty = newer
+      if (!newer) session.dirtyRevision = 0
       this.syncDirty(session)
       this.notify(packageId)
       return true
@@ -406,19 +483,26 @@ export class VariablesSessionStore implements Disposable {
     else this.notify(packageId)
   }
 
-  addVariable(packageId: string): void {
+  /**
+   * Adds a variable to the scope the list shows and returns its row's `localKey`. The text filter goes, or the row would
+   * vanish as its name is typed; so does a scope filter that shows no scope.
+   */
+  addVariable(packageId: string): string | undefined {
     const session = this.sessions.get(packageId)
-    if (!session || session.disposed) return
+    if (!session || session.disposed) return undefined
     const scopes = session.snapshot?.scopes ?? []
-    const defaultScope = scopes.find(s => session.scopeFilter !== 'all' && !session.scopeFilter.startsWith('kind:') && s.id === session.scopeFilter)
-      ?? scopes[0]
-    if (!defaultScope) return
+    const shownScope = scopes.find(s => session.scopeFilter === 'all' || session.scopeFilter === s.id || session.scopeFilter === `kind:${s.kind}`)
+    const defaultScope = shownScope ?? scopes[0]
+    if (!defaultScope) return undefined
+    if (!shownScope) session.scopeFilter = 'all'
+    session.filter = ''
     const idx = session.counter++
     const used = new Set(session.rows.map(r => r.name.toLowerCase()))
     let name = `Variable_${idx}`
     while (used.has(name.toLowerCase())) name = `Variable_${session.counter++}`
+    const localKey = `new-var-${Date.now()}-${idx}`
     session.rows = [...session.rows, {
-      localKey: `new-var-${Date.now()}-${idx}`,
+      localKey,
       scopeId: defaultScope.id,
       scopeName: defaultScope.name,
       scopeKind: defaultScope.kind,
@@ -438,6 +522,7 @@ export class VariablesSessionStore implements Disposable {
       evaluationError: null
     }]
     this.markDirty(session)
+    return localKey
   }
 
   removeVariable(packageId: string, localKey: string): void {
@@ -445,6 +530,30 @@ export class VariablesSessionStore implements Disposable {
     if (!session || session.disposed) return
     session.rows = session.rows.filter(r => r.localKey !== localKey)
     this.markDirty(session)
+  }
+
+  /** Asks the pane, bound to this package, to show one variable. */
+  revealVariable(packageId: string, qualifiedName: string): void {
+    if (this.bound?.packageId !== packageId) return
+    this.ensure(this.bound.projectId, packageId, this.bound.packageName).reveal = { qualifiedName }
+    this.notify(packageId)
+  }
+
+  /** The row to show, once the rows are there: the package's own variable first. Clears the filters when they hide it. */
+  takeReveal(packageId: string, shown: readonly EditableVariableRow[]): EditableVariableRow | undefined {
+    const session = this.sessions.get(packageId)
+    if (!session?.reveal || !session.loaded || session.loading) return undefined
+    const name = session.reveal.qualifiedName.toLowerCase()
+    const named = session.rows.filter(row => `${row.namespace}::${row.name}`.toLowerCase() === name)
+    const row = named.find(item => item.scopeKind === 'package') ?? named[0]
+    if (row && !shown.includes(row) && (session.filter || session.scopeFilter !== 'all')) {
+      session.filter = ''
+      session.scopeFilter = 'all'
+      this.notify(packageId)
+      return undefined
+    }
+    session.reveal = undefined
+    return row
   }
 
   setScopeFilter(packageId: string, scopeFilter: string): void {

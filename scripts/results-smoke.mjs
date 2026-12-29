@@ -12,7 +12,7 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonSidesCut, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonControls, comparisonSidesCut, comparisonTools, comparisonToolsFold, comparisonToolsNeed, setComparisonToolsWidth, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
@@ -532,18 +532,20 @@ try {
   await grid().focus()
   await page.keyboard.press('Tab')
   await expect(splitter).toBeFocused()
-  // In forced colors (Windows High Contrast) a splitter is drawn, and its focus shows.
+  // In forced colors (Windows High Contrast) a splitter shows a line, and its focus fills it with the selection's color.
   await page.mouse.move(1, 1)
   await page.emulateMedia({ forcedColors: 'active' })
-  const splitterStyle = () => splitter.evaluate(element => { const style = getComputedStyle(element); return { background: style.backgroundColor, outline: style.outlineStyle } })
-  // The grid's own background is forced to the system's Canvas.
-  const canvas = await grid().evaluate(element => getComputedStyle(element).backgroundColor)
-  const focusedSplitter = await splitterStyle()
-  expect(focusedSplitter.background).not.toBe(canvas)
-  expect(focusedSplitter.outline).toBe('solid')
+  const splitterStyle = () => splitter.evaluate(element => { const { backgroundColor, backgroundImage } = getComputedStyle(element); return { fill: backgroundColor, line: backgroundImage !== 'none' } })
+  const highlight = await page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement('i'))
+    probe.style.cssText = 'background: Highlight; forced-color-adjust: none'
+    const { backgroundColor } = getComputedStyle(probe)
+    probe.remove()
+    return backgroundColor
+  })
+  expect(await splitterStyle()).toEqual({ fill: highlight, line: false })
   await grid().focus()
-  expect(await splitterStyle()).not.toEqual(focusedSplitter)
-  expect((await splitterStyle()).background).not.toBe(canvas)
+  expect(await splitterStyle()).toEqual({ fill: 'rgba(0, 0, 0, 0)', line: true })
   await page.emulateMedia({ forcedColors: null })
   await page.keyboard.press('Tab')
   await expect(splitter).toBeFocused()
@@ -3365,13 +3367,16 @@ try {
   await expect(searchMode('Both')).toHaveAttribute('aria-pressed', 'true')
   const bothBox = resultsToolbar(page).getByRole('textbox', { name: 'Search cells and columns', exact: true })
   await bothBox.fill('c')
-  await expect(searchCount).toHaveText(/^1 of \d+$/)
+  // The active cell is in "clipped", the second matching header: the search starts there.
+  await expect(searchCount).toHaveText(/^2 of \d+$/)
   await expect(marked(gridPart.searchColumn)).toHaveCount(2)
   await expect(marked(gridPart.searchMatch)).not.toHaveCount(0)
   await expect(marked(gridPart.searchDimmedHeader)).toHaveCount(4)
   await expect(marked(gridPart.searchColumn).filter({ hasText: /^bytes\b/ })).toHaveCount(0)
   await expect(marked(gridPart.searchDimmedHeader).filter({ hasText: /^bytes\b/ })).toHaveCount(0)
-  // Step past the two matching headers onto the first matching cell.
+  // Back to the first matching header, then past both onto the first matching cell.
+  await bothBox.press('Shift+Enter')
+  await expect(searchCount).toHaveText(/^1 of \d+$/)
   await bothBox.press('Enter')
   await expect(searchCount).toHaveText(/^2 of \d+$/)
   await bothBox.press('Enter')
@@ -3608,6 +3613,60 @@ try {
   await cell(0, 2, diff).click()
   await expect(cell(0, 2, diff)).toHaveAttribute('aria-label', 'Price, changed from 1.50 to 1.75')
   await expect(outputAnnouncer(page)).toContainText('1 row, 1 column selected')
+  // Changes only and back, each answer held: no control of the toolbar moves while the rows are compared again, or after.
+  const controlPlaces = await comparisonControls(diffTools)
+  for (const checked of ['true', 'false']) {
+    await writeFile(join(control, 'hold', 'results.diff'), '')
+    await moreResultsTools(page).click()
+    const changesOnly = resultsToolsMenu(page).getByRole('menuitemcheckbox', { name: 'Changes Only', exact: true })
+    await changesOnly.click()
+    await moreResultsTools(page).click()
+    await expect(changesOnly).toHaveAttribute('aria-checked', checked)
+    await page.keyboard.press('Escape')
+    await expect(resultsToolsMenu(page)).toHaveCount(0)
+    expect(await comparisonControls(diffTools)).toEqual(controlPlaces)
+    await rm(join(control, 'hold', 'results.diff'))
+    await expect(diff.getByRole('rowheader')).toHaveCount(checked === 'true' ? 4 : 5)
+    expect(await comparisonControls(diffTools)).toEqual(controlPlaces)
+  }
+  // Nor does pressing Exact text or a kind, whose words turn bold.
+  for (const name of ['Exact text', /^1 removed/]) {
+    const pressed = diffTools.getByRole('button', { name, exact: true })
+    if (!await pressed.isVisible()) continue
+    for (const state of ['true', 'false']) {
+      await pressed.click()
+      await expect(pressed).toHaveAttribute('aria-pressed', state)
+      await expect.poll(() => comparisonControls(diffTools)).toEqual(controlPlaces)
+    }
+  }
+  await expect(diff.getByRole('rowheader')).toHaveCount(5)
+  // Just too narrow for the chips' words (past what Match gives up first), and just wide enough: a kind, a move to the next
+  // difference, and Changes only and back after it change the position beside the arrows, and neither fold the words nor bring
+  // them back. Pressed without the pointer, which would scroll a toolbar wider than its pane.
+  await setComparisonToolsWidth(page, 2400)
+  await expect.poll(() => comparisonToolsNeed(diffTools)).toBeGreaterThan(0)
+  const toolsNeed = await comparisonToolsNeed(diffTools), diffPosition = diffTools.getByRole('group', { name: 'Differences', exact: true })
+  const pressTool = name => diffTools.getByRole('button', { name, exact: true }).dispatchEvent('click')
+  for (const [width, fold] of [[toolsNeed - 30, 'chips'], [toolsNeed + 2, '']]) {
+    await setComparisonToolsWidth(page, width)
+    await expect.poll(() => comparisonToolsFold(diffTools)).toBe(fold)
+    const places = await comparisonControls(diffTools)
+    for (const rows of [1, 5]) {
+      await pressTool('1 changed')
+      await expect(diff.getByRole('rowheader')).toHaveCount(rows)
+      await expect.poll(() => comparisonControls(diffTools)).toEqual(places)
+    }
+    await pressTool('Next difference')
+    await expect(diffPosition).toContainText(/Change \d of 3/)
+    await expect.poll(() => comparisonControls(diffTools)).toEqual(places)
+    for (const [rows, count] of [['Changes only', 4], ['All rows', 5]]) {
+      await pressTool(rows)
+      await expect(diff.getByRole('rowheader')).toHaveCount(count)
+      await expect.poll(() => comparisonControls(diffTools)).toEqual(places)
+    }
+  }
+  await setComparisonToolsWidth(page, undefined)
+  await cell(0, 2, diff).click()
   // Exact text and Layout are the first controls ComparisonToolbar folds into ⋯ on a narrow pane (Linux 1024x768 has wider fonts).
   const oneRowButton = diffTools.getByRole('button', { name: 'One row', exact: true })
   const exactButton = diffTools.getByRole('button', { name: 'Exact text', exact: true })
@@ -4130,10 +4189,19 @@ try {
   await showOutput(page).press('Enter')
   await expect(outputTab(/^Results/)).toBeFocused()
   await expect(showOutput(page)).toHaveCount(0)
-  await queryBarButton(page, 'Cancel').click()
+  // While the server takes its time to stop, the button and the status line say the press was taken, in the same place.
+  await writeFile(join(control, 'hold', 'query.cancel'), '')
+  const cancelBox = await queryBarButton(page, 'Cancel').boundingBox()
+  await queryBarButton(page, 'Cancel').press('Enter')
+  const canceling = queryBarButton(page, 'Canceling…')
+  await expect(canceling).toHaveAttribute('aria-disabled', 'true')
+  await expect(canceling).toBeFocused()
+  expect(await canceling.boundingBox()).toEqual(cancelBox)
+  await expect(status()).toContainText(/^Canceling… · /)
+  await rm(join(control, 'hold', 'query.cancel'))
   await expect(status()).toContainText(/^Canceled · /)
   await outputTab(/^Results/).click()
-  await expect(strip()).toContainText('This result is incomplete')
+  await expect(strip()).toContainText('Canceled. These are the rows read before that.')
   // A grid holds only its rows: the strip (a status, here with no Retry) is outside the table structure.
   await expect(grid().locator('[role="status"], button')).toHaveCount(0)
   const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
