@@ -142,10 +142,10 @@ export function spySection(tops: readonly number[], view: ScrollView, chosen?: n
   if (!tops.length) return -1
   let reached = 0
   for (let index = 0; index < tops.length; index++) if (tops[index] <= view.scrollTop + frameLimits.spyOffset) reached = index
-  const visible = (index: number) => tops[index] >= view.scrollTop - 1 && tops[index] < view.scrollTop + view.clientHeight
-  if (keepChosen && chosen !== undefined && chosen >= reached && chosen < tops.length && visible(chosen)) return chosen
+  if (keepChosen && chosen !== undefined && chosen >= reached && chosen < tops.length && tops[chosen] >= view.scrollTop - 1 && tops[chosen] < view.scrollTop + view.clientHeight) return chosen
   const atEnd = view.scrollTop + view.clientHeight >= view.scrollHeight - 1
   if (!atEnd || reached === tops.length - 1) return reached
+  const visible = (index: number) => tops[index] < view.scrollTop + view.clientHeight
   return chosen !== undefined && chosen >= reached && chosen < tops.length && visible(chosen) ? chosen : tops.length - 1
 }
 

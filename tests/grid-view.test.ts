@@ -50,7 +50,7 @@ function source(rows: number, columns: number) {
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; columnSelection?: boolean; growColumns?: boolean; onWide?: ConstructorParameters<typeof GridView>[0]['onWide']; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; visible?: boolean; rowSize?: boolean; transposed?: boolean; fillColumn?: number; pickedRows?: boolean; columnSelection?: boolean; growColumns?: boolean; unplaced?: readonly number[]; onWide?: ConstructorParameters<typeof GridView>[0]['onWide']; cellDecorator?: ConstructorParameters<typeof GridView>[0]['cellDecorator']; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -62,7 +62,7 @@ function mount(o: { rows: number; columns: number; state?: GridViewState; widths
   const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn(), onFilter = vi.fn()
   const view = new GridView({
-    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, columnSelection: o.columnSelection, growColumns: o.growColumns, onWide: o.onWide, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
+    root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1', visible: o.visible, rowSize: o.rowSize, transposed: o.transposed, pickedRows: o.pickedRows, columnSelection: o.columnSelection, growColumns: o.growColumns, unplaced: o.unplaced, onWide: o.onWide, cellDecorator: o.cellDecorator, ...o.fillColumn === undefined ? {} : { fillColumn: o.fillColumn }, ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
     onSelection, onFirstCell, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }, onOpenValue, onSort, onFilter
   })
   /** The reads answered and the frame after them painted. */
@@ -1144,6 +1144,66 @@ describe('natural-height outer-scroll virtualization', () => {
       cell.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }))
       expect(cell.title).toBe(expected)
     }
+    view.dispose()
+    root.remove()
+  })
+})
+
+describe('unplaced rows during live tracking', () => {
+  it('withholds selection highlight and active descendant on initial mount and swap until placed or explicitly selected', async () => {
+    // Pre-populate a cached tile BEFORE creating GridView so its constructor's synchronous runFrame paints rows immediately (no 1-frame flash).
+    const made = source(5, 3)
+    await made.handle.getWindow(0, 128, { colStart: 0, colEnd: 3 })
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    root.append(scroller)
+    document.body.append(root)
+    for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
+    const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, widths: Float64Array.from([100, 100, 100]), selection: cells([1, 0]) }
+    const onSelection = vi.fn()
+    const view = new GridView({
+      root, scroller, handle: made.handle, descriptor: descriptor(made.handle), state, entry: 'e1',
+      resultNumber: 1, resultCount: 1, platform: 'win32', unplaced: [1],
+      onSelection, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
+    })
+    const frame = async () => { await new Promise(done => setImmediate(done)); view.invalidate(); await new Promise(done => requestAnimationFrame(() => done(undefined))); await new Promise(done => setImmediate(done)) }
+    const cellAt = (row: number, col: number) => root.querySelector<HTMLElement>(`[role="row"][aria-rowindex="${row + 2}"] > [role="gridcell"][aria-colindex="${col + 2}"]`)
+    const highlighted = () => ({
+      selected: root.querySelectorAll('.is-sel').length,
+      active: root.querySelectorAll('.is-act').length,
+      rowHeaders: root.querySelectorAll('.rg-rn.sel').length,
+      ariaSelected: root.querySelectorAll('[aria-selected="true"]').length,
+      activeDescendant: root.getAttribute('aria-activedescendant')
+    })
+
+    // Immediately after construction (frame 0, synchronously over cached rows): rows painted, zero highlight on the unplaced row.
+    expect(cellAt(1, 0)?.textContent).toBe('1:0')
+    expect(highlighted()).toEqual({ selected: 0, active: 0, rowHeaders: 0, ariaSelected: 0, activeDescendant: null })
+
+    // Swapping while row 1 stays unplaced keeps the highlight suppressed.
+    const next = source(5, 3)
+    view.swap(next.handle, descriptor(next.handle), row => row, { unplaced: [1] })
+    await frame()
+    expect(highlighted()).toEqual({ selected: 0, active: 0, rowHeaders: 0, ariaSelected: 0, activeDescendant: null })
+
+    // Once placed at row 2 (unplaced cleared), row 2 is highlighted and becomes aria-activedescendant.
+    const placed = source(5, 3)
+    view.swap(placed.handle, descriptor(placed.handle), row => row === 1 ? 2 : row, { unplaced: [] })
+    await frame()
+    expect(cellAt(2, 0)?.classList.contains('is-act')).toBe(true)
+    expect(cellAt(2, 0)?.classList.contains('is-sel')).toBe(true)
+    expect(cellAt(2, 0)?.getAttribute('aria-selected')).toBe('true')
+    expect(root.getAttribute('aria-activedescendant')).toBe(cellAt(2, 0)?.id)
+
+    // Selecting the same cell when unplaced (no-op boundary navigation like ArrowLeft at col 0) clears unplaced, notifies onSelection and repaints.
+    view.setUnplaced([2])
+    await frame()
+    expect(highlighted()).toEqual({ selected: 0, active: 0, rowHeaders: 0, ariaSelected: 0, activeDescendant: null })
+    onSelection.mockClear()
+    view.key(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))
+    await frame()
+    expect(onSelection).toHaveBeenCalledTimes(1)
+    expect(cellAt(2, 0)?.classList.contains('is-act')).toBe(true)
+    expect(cellAt(2, 0)?.classList.contains('is-sel')).toBe(true)
     view.dispose()
     root.remove()
   })

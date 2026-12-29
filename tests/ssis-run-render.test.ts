@@ -2387,6 +2387,43 @@ it('keeps a failed run\'s Show errors button in place after clicking it, filters
   expect(scrolled).toHaveLength(1)
 })
 
+it('does not leave Show errors focus intent stuck when no messages grid is mounted', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  // Failed run with firstError pinned in summary, but empty local messages (no grid mounted yet).
+  const emptyFailed = run(106, 4)
+  Object.assign(emptyFailed.value.model, {
+    counts: [{ type: 120, count: 1 }],
+    messages: [],
+    firstError: { id: 1061, time: '2026-05-01T10:00:02Z', type: 120, source: 'Load facts', message: 'Boom' }
+  })
+  api.executionSsis.mockResolvedValue(emptyFailed as never)
+  const id = operations.openRunTab('source', 106)
+  await mount([id])
+  await settle()
+
+  const showErrors = [...host.querySelectorAll<HTMLButtonElement>('.ssis-callout button')].find(btn => btn.textContent === 'Show errors')!
+  showErrors.focus()
+  await act(async () => showErrors.click())
+  await settle()
+  // Switch to Details and back to Messages when a grid is present: focus must stay on the Messages tab, not be stolen.
+  const tabs = () => [...host.querySelectorAll<HTMLButtonElement>('.ssis-run-tabs [role="tab"]')]
+  await act(async () => { tabs()[2]!.focus(); tabs()[2]!.click() })
+  await settle()
+  const withMsg = run(106, 4)
+  Object.assign(withMsg.value.model, {
+    counts: [{ type: 120, count: 1 }],
+    messages: [{ id: 1061, time: '2026-05-01T10:00:02Z', type: 120, source: 'Load facts', message: 'Boom' }]
+  })
+  api.executionSsis.mockResolvedValue(withMsg as never)
+  await act(async () => operations.refreshPlace(id))
+  await settle()
+  await act(async () => { tabs()[0]!.focus(); tabs()[0]!.click() })
+  await settle()
+  expect(document.activeElement).toBe(tabs()[0])
+})
+
 it('navigates RunPage tabs with ArrowLeft, ArrowRight, Home and End using roving tabIndex', async () => {
   const { operations, api, host, mount } = setup()
   document.body.append(host)
@@ -2436,6 +2473,18 @@ it('centers initial read failures in CatalogProblem on RunPage and PackagePage w
   await mount([pkgId])
   await settle()
   expect(host.querySelector('.ssis-page > .ssis-catalog-problem')?.textContent).toContain('Package Daily.dtsx was deleted.')
+
+  // Disconnected initial state renders a neutral centered CatalogProblem (plug icon, no error icon or Copy details).
+  const { operations: offOps, connections: offConns, host: offHost, mount: offMount } = setup()
+  const offRun = offOps.openRunTab('source', 107)
+  await act(async () => offConns.remove('source'))
+  await offMount([offRun])
+  await settle()
+  const problem = offHost.querySelector('.ssis-page > .ssis-catalog-problem')!
+  expect(problem.querySelector('.inline-error')?.hasAttribute('data-state')).toBe(true)
+  expect(problem.querySelector('[data-icon="plug"]')).not.toBeNull()
+  expect(problem.querySelector('[data-icon="error"]')).toBeNull()
+  expect([...problem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual([])
 })
 
 it('avoids a second nested scrollbar on the RunPage Details tab and narrows Compare task bars in small windows', () => {

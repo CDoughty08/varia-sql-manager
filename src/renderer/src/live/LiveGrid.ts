@@ -45,6 +45,8 @@ export interface LiveGridView extends Disposable {
 export interface LiveGridHooks {
   onViewport(viewport: GridViewport): void
   onSelection(selection: GridSelection | undefined): void
+  /** Rows whose restored key is pinned (not yet placed in this revision), passed into GridView before its first paint. */
+  readonly unplaced?: readonly number[]
 }
 export interface LiveGridSnapshot {
   /** The table the grid shows: undefined until the view's first sample of it. */
@@ -530,8 +532,8 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   private build(first: LiveTable): void {
     this.table = first
     this.restore(first)
-    this.view = this.o.createView(first, { onViewport: viewport => this.viewportChanged(viewport), onSelection: selection => this.selectionChanged(selection) })
-    if (this.pinned.size > 0) this.view.setUnplaced?.([...this.pinned.keys()])
+    const unplaced = this.pinned.size > 0 ? [...this.pinned.keys()] : undefined
+    this.view = this.o.createView(first, { onViewport: viewport => this.viewportChanged(viewport), onSelection: selection => this.selectionChanged(selection), ...unplaced ? { unplaced } : {} })
     // A grid built over kept state shows its selection at once, without telling: the owner hears of it here.
     this.selection = this.view.currentSelection()
     this.changed()

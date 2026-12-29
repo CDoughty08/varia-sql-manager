@@ -473,5 +473,22 @@ describe('Execute Package missing values', () => {
     expect(problem.textContent).toContain(message)
     expect(container.textContent!.split(message)).toHaveLength(2)
     expect([...problem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Close', 'Copy details'])
+
+    // Disconnected before initial load completes: neutral centered status without error icon or Copy details.
+    const offFixture = workbenchFixture()
+    cleanups.push(() => offFixture.dispose())
+    offFixture.api.push(readyBackend())
+    offFixture.api.describeSsis.mockReturnValue(new Promise(() => {}))
+    offFixture.connect(connectionInfo('c1'))
+    const offId = offFixture.ssisExecute.open({ connectionId: 'c1', folder: model.folder, project: model.project, package: model.name })
+    const offContainer = document.body.appendChild(document.createElement('div')), offRoot = createRoot(offContainer)
+    act(() => { offRoot.render(createElement(WorkbenchProvider, { workbench: offFixture as unknown as Workbench, children: createElement(SsisExecutePackageView, { documentId: offId }) })) })
+    cleanups.push(() => act(() => { offRoot.unmount() }))
+    act(() => { offFixture.connections.remove('c1') })
+    const offProblem = offContainer.querySelector('.ssis-catalog-problem')!
+    expect(offProblem.querySelector('.inline-error')?.hasAttribute('data-state')).toBe(true)
+    expect(offProblem.querySelector('[data-icon="plug"]')).not.toBeNull()
+    expect(offProblem.querySelector('[data-icon="error"]')).toBeNull()
+    expect([...offProblem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Close'])
   })
 })

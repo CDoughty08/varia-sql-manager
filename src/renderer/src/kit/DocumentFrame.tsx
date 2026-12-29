@@ -10,7 +10,7 @@ import { useCommandsEnabled, useCommandsToggled, useKeybindingsRevision } from '
 import { observeResize } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
+import { frameLimits, pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
 import { useHeldFocus } from './held-focus'
 import ScriptDrawer, { type ScriptDrawerProps } from './ScriptDrawer'
 import { PillTooltips } from './StatusPill'
@@ -426,7 +426,14 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
   return <div className="document-body" onKeyDownCapture={event => {
     if (event.defaultPrevented || event.key !== 'Tab') return
     const target = event.target as HTMLElement | null
-    if (chosen.current !== undefined && (target?.closest('.document-nav') || target?.closest<HTMLElement>('section[data-section]')?.dataset.section === chosen.current)) return
+    if (chosen.current !== undefined) {
+      if (target?.closest<HTMLElement>('section[data-section]')?.dataset.section === chosen.current) return
+      if (target?.closest('.document-nav')) {
+        const column = content.current
+        const sectionEl = column?.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, chosen.current))}`)
+        if (column && sectionEl && sectionEl.offsetTop > column.scrollTop + frameLimits.spyOffset) return
+      }
+    }
     scrollInput()
   }}>
     {sections.length > 1 && <SectionNav id={id} sections={sections} current={frame.section} onChoose={choose} />}

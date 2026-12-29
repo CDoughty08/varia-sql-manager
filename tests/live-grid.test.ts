@@ -260,7 +260,7 @@ function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: L
   const api = { copyResults: vi.fn(async (request: unknown) => { copies.push(request); return { ok: true as const, value: { rows: 1, bytes: 1, truncatedCells: 0, partial: false, capped: 0 } } }), saveResults: vi.fn(async () => ({ ok: true as const, value: null })) }
   const grid = new LiveGrid({
     live, probe: 'debug.synthetic.grid', spec, api, newId: () => 'job', timers: timers.timers, ...own.index !== undefined ? { table: own.index } : {}, ...own.state ? { state: own.state } : {}, ...own.pickedRows ? { pickedRows: true, columnSelection: own.columnSelection === true } : {},
-    createView: (first, hooks) => { view.created = first; view.hooks = hooks; view.rows = first.handle.getSnapshot().rowsAvailable; if (own.state?.selection) view.selection = own.state.selection; return fake }
+    createView: (first, hooks) => { view.created = first; view.hooks = hooks; view.rows = first.handle.getSnapshot().rowsAvailable; if (hooks.unplaced) view.unplaced.push([...hooks.unplaced]); if (own.state?.selection) view.selection = own.state.selection; return fake }
   })
   const emit = (next: LiveTable) => { current = next; for (const listener of [...ticks]) listener({ subscriptionId: 's', tick: {} as LiveTick }) }
   /** The user scrolled or selected: the grid reports a frame. */

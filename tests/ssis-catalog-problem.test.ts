@@ -111,6 +111,18 @@ describe('Catalog Properties that cannot be read', () => {
     expect(problem).not.toBeNull()
     expect(problem.textContent).toContain(message)
     expect([...problem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Close', 'Copy details'])
+
+    // Disconnected initial load renders a neutral centered status (plug icon, no error icon or Copy details).
+    const offFixture = connected()
+    offFixture.api.describeSsis.mockReturnValue(new Promise(() => {}))
+    const offId = offFixture.ssisProperties.open({ id: 8, connectionId: 'c1', ref: { type: 'object', object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'Loads', name: 'Daily.dtsx' } }, kind: 'ssisPackage', label: 'Daily.dtsx', lost: false })
+    const offContainer = mount(offFixture, createElement(SsisProperties, { documentId: offId }))
+    act(() => { offFixture.connections.remove('c1') })
+    const offProblem = offContainer.querySelector('.ssis-catalog-problem')!
+    expect(offProblem.querySelector('.inline-error')?.hasAttribute('data-state')).toBe(true)
+    expect(offProblem.querySelector('[data-icon="plug"]')).not.toBeNull()
+    expect(offProblem.querySelector('[data-icon="error"]')).toBeNull()
+    expect([...offProblem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Close'])
   })
 })
 

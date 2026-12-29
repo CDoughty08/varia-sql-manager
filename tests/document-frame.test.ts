@@ -91,6 +91,8 @@ describe('document frame state', () => {
     expect(spySection(tops, view(900))).toBe(3)
     expect(spySection(tops, view(900), 2)).toBe(2)
     expect(spySection([0, 400, 900, 1150], { scrollTop: 800, clientHeight: 300, scrollHeight: 1100 }, 2)).toBe(2)
+    // Scrolled slightly past the chosen section's heading at the bottom of the scroll: chosen === reached still holds.
+    expect(spySection([0, 300, 580, 820], { scrollTop: 600, clientHeight: 400, scrollHeight: 1000 }, 2)).toBe(2)
     // A chosen section above the one the scroll reached, or one that is gone, does not hold.
     expect(spySection([0, 400, 900, 1000], { scrollTop: 900, clientHeight: 300, scrollHeight: 1200 }, 0)).toBe(3)
     expect(spySection(tops, view(900), 7)).toBe(3)

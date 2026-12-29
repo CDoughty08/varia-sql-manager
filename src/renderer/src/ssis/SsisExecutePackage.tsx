@@ -762,8 +762,8 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     ? <CatalogProblem message={state.error.message} code={state.error.code} details={state.error.details} context={errorContext}
         role={state.error.code === 'CANCELLED' ? 'status' : 'alert'} actions={errorActions} />
     : state.disconnected
-      ? <CatalogProblem role="status" message={`${state.serverLabel} is not connected. Reconnect to execute this package.`} actions={[closeAction]} />
-      : <CatalogProblem role="status" message="Refresh to load package parameters." actions={[retryAction]} />
+      ? <CatalogProblem role="status" icon="plug" copy={false} message={`${state.serverLabel} is not connected. Reconnect to execute this package.`} actions={[closeAction]} />
+      : <CatalogProblem role="status" icon="info" copy={false} message="Refresh to load package parameters." actions={[retryAction]} />
   const body = <div ref={page} className="ssis-exec-body" tabIndex={-1} aria-label="Package settings" data-ssis-execute={documentId} onScroll={onPageScroll}>
     {!model ? (state.loading && !state.error ? <Skeleton rows={8} label={`Loading ${state.package}`} /> : unreadProblem) : <>
       <div className="ssis-exec-quickbar" role="group" aria-label="Execution options">

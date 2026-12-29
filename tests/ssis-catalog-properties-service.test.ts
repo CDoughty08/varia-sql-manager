@@ -9,7 +9,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
 import { expectStopped } from './fixtures/stopped'
-import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 const properties = [
   { name: 'ENCRYPTION_ALGORITHM', value: 'AES_256' }, { name: 'MAX_PROJECT_VERSIONS', value: '10' }, { name: 'OPERATION_CLEANUP_ENABLED', value: 'TRUE' },
@@ -77,6 +77,12 @@ describe('Catalog Properties document', () => {
     expect(documents.get(secondId)?.name).toBe('Catalog Properties - Analytics Prod')
     const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(CatalogProperties, { documentId: secondId }) }))
     expect(html).toContain('<h1 class="document-title" id="ssis-catalog-' + secondId + '-title" title="SSISDB">SSISDB</h1>')
+
+    // Renaming a live connection's display name updates both state.serverLabel and the tab title in place.
+    fixture.connections.replace('c2', { ...connectionInfo('c2'), displayName: 'Analytics Primary' }, connectionOptions)
+    await settled()
+    expect(ssisCatalogProperties.get(secondId)?.serverLabel).toBe('Analytics Primary')
+    expect(documents.get(secondId)?.name).toBe('Catalog Properties - Analytics Primary')
   })
 
   it('has its facts line and says what it reads in the header while the catalog is read, with no line above the page', async () => {

@@ -339,10 +339,20 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     this.publish({ documents: rest })
   }
 
+  private syncLabel(state: CatalogPropertiesState, connection: LiveConnection | undefined): void {
+    if (!connection) return
+    const nextLabel = connection.displayName || connection.server
+    if (nextLabel === state.serverLabel) return
+    this.patch(state.id, { server: connection.server, serverLabel: nextLabel })
+    this.options.documents.update(state.id, { name: catalogPropertiesTabName(displayText(nextLabel)) })
+  }
+
   /** A disconnect keeps the model and draft; once its own connection is back, a document without changes reads again. */
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
-      const disconnected = !this.live(state.connectionId) || !this.targetBindings.matchesConnection(state.id, state.connectionId) || this.options.documents.get(state.id)?.connectionId !== state.connectionId
+      const connection = this.live(state.connectionId)
+      const disconnected = !connection || !this.targetBindings.matchesConnection(state.id, state.connectionId) || this.options.documents.get(state.id)?.connectionId !== state.connectionId
+      if (!disconnected) this.syncLabel(state, connection)
       if (state.disconnected === disconnected) continue
       this.patch(state.id, { disconnected })
       // As Database Properties: a request in flight is cancelled; a lost Apply's outcome is unknown, and a lost read leaves the last one.
@@ -363,7 +373,9 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
         continue
       }
       if (connectionId === state.connectionId) {
-        const live = !!this.live(connectionId)
+        const connection = this.live(connectionId)
+        const live = !!connection
+        if (live) this.syncLabel(state, connection)
         if (state.disconnected && live) {
           this.patch(state.id, { disconnected: false })
           if (!this.changed(state.id)) this.refresh(state.id)

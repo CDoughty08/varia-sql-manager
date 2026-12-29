@@ -476,7 +476,7 @@ function ReadProblem({ error, gone, connected, server, context, onRetry, onBack,
 }) {
   if (!connected) {
     const message = executionText.disconnected(server)
-    return centered ? <CatalogProblem role="status" message={message} actions={[]} /> : <p className="ssis-properties-note" role="status">{message}</p>
+    return centered ? <CatalogProblem role="status" icon="plug" copy={false} message={message} actions={[]} /> : <p className="ssis-properties-note" role="status">{message}</p>
   }
   if (!error) return null
   const actions: ErrorAction[] = gone ? (onBack ? [{ label: 'Back', run: onBack }] : onClose ? [{ label: 'Close', run: onClose }] : []) : error.retryable ? [{ label: 'Retry', run: onRetry }] : []
@@ -1104,10 +1104,15 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
     grid.focus({ preventScroll: true })
     return true
   }, [])
+  const currentView = place.view ?? 'messages'
+  const emptyLocalMessages = !liveMessages && localMessages?.length === 0
   useEffect(() => {
-    if (focusMessages.current && (place.view ?? 'messages') === 'messages') focusMessagesGrid()
+    if (!focusMessages.current) return
+    if (currentView !== 'messages') { focusMessages.current = false; return }
+    if (focusMessagesGrid()) return
+    if (emptyLocalMessages) focusMessages.current = false
   })
-  useEffect(() => { focusMessages.current = false }, [place.key])
+  useEffect(() => { focusMessages.current = false }, [place.key, currentView])
   if (!effectiveModel) {
     const body = <div className="ssis-page" data-ssis-page="execution">
       {connected && (!read || read.loading) && !next?.error ? <Skeleton rows={8} label={`Reading execution ${place.executionId}`} /> : <ReadProblem {...problemProps} centered />}
@@ -1208,11 +1213,12 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
   const message = liveMessages ? liveMessage : (selected === undefined ? undefined : localMessages?.[selected])
   const canFilter = (types: readonly number[] | undefined, source: string | undefined) => connected || (!isLive && canFilterRunLocally(read, types, source))
   const showErrors = () => {
-    focusMessages.current = true
     if (alreadyErrors) {
+      focusMessages.current = false
       focusMessagesGrid()
       return
     }
+    focusMessages.current = true
     operations.setRunView(documentId, undefined)
     set({ types: [120], source: null })
   }

@@ -199,6 +199,8 @@ export interface GridViewOptions {
   readonly whitespace?: WhitespaceMode
   /** A bar behind each row number shows the row's bytes (queryResults.grid.rowSize); off by default. */
   readonly rowSize?: boolean
+  /** Rows whose tracked key has not been placed yet on initial mount: withhold their selection highlight until placed or changed. */
+  readonly unplaced?: readonly number[]
   /** Per-cell storage caps active for this result's query run (used in truncation tooltips). */
   readonly cellCaps?: CellCapLimits
   onSelection(selection: GridSelection | undefined): void
@@ -490,6 +492,7 @@ export class GridView {
 
   constructor(o: GridViewOptions) {
     this.o = o
+    if (o.unplaced?.length) this.unplaced = new Set(o.unplaced)
     this.visible = o.visible ?? true
     GridView.alive.set(o.entry, (GridView.alive.get(o.entry) ?? 0) + 1)
     this.root = o.root
@@ -1308,19 +1311,20 @@ export class GridView {
   /** Takes a selection as drawn; the state and the owner get it in the result's rows and columns. */
   private select(selection: GridSelection): void {
     this.o.state.cleared = undefined
-    if (this.unplaced.size > 0) this.unplaced = new Set()
+    const hadUnplaced = this.unplaced.size > 0
+    if (hadUnplaced) this.unplaced = new Set()
     if (!this.rotated) {
       if (this.columnView.isDefault) {
-        if (selection === this.o.state.selection) return
+        if (selection === this.o.state.selection && !hadUnplaced) return
         this.o.state.drawnSelection = undefined
         this.o.state.selection = selection
       } else {
-        if (selection === this.o.state.drawnSelection) return
+        if (selection === this.o.state.drawnSelection && !hadUnplaced) return
         this.o.state.drawnSelection = selection
         this.o.state.selection = mapSelectionToDescriptor(selection, this.columnView)
       }
     } else {
-      if (selection === this.selection()) return
+      if (selection === this.selection() && !hadUnplaced) return
       this.o.state.drawnSelection = undefined
       this.turnedTo = selection
       this.o.state.selection = this.turnedFrom = rotateSelection(selection)

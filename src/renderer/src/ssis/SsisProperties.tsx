@@ -61,7 +61,7 @@ export default function SsisProperties({ documentId }: { readonly documentId: st
         context={`Reading ${spec.title} on ${state.serverLabel}`} role={state.error.code === 'CANCELLED' ? 'status' : 'alert'}
         actions={state.gone ? [close] : state.error.retryable && !state.disconnected ? [{ label: 'Retry', run: retry, disabled: state.loading }] : []} />
     : state.disconnected && !state.gone
-      ? <CatalogProblem role="status" message={`${state.serverLabel} is not connected. Connect to it again to refresh these properties.`} actions={[close]} />
+      ? <CatalogProblem role="status" icon="plug" copy={false} message={`${state.serverLabel} is not connected. Connect to it again to refresh these properties.`} actions={[close]} />
       : undefined
   return <DocumentFrame id={ssisFrameId(documentId)} title={displayText(title)} subtitle={spec.title} crumbs={ssisCrumbs(state)} state={stateView} verbs={verbs} facts={ssisFacts(state.model)}
     banner={state.model ? notice : undefined} attributes={{ 'data-ssis-document': documentId }}
