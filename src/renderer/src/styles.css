@@ -312,7 +312,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
    and drag fill all 4 px. What fills a pane from edge to edge draws its focus ring inside that pixel, so the ring closes on
    every side. */
 .varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash { --dv-sash-color: transparent; }
-.varia-dock .rg:focus-visible::after, .varia-dock :is(.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle, .plan-operator-tree):focus-visible { outline-offset: -3px; }
+.varia-dock .rg:focus-visible::after, .varia-dock .plan-outline-list:has(> .plan-operator-tree:focus-visible)::after, .varia-dock :is(.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle):focus-visible { outline-offset: -3px; }
 /* Dropping on a tab always inserts between tabs, so show the same 2 px edge line as the end of the strip
    instead of a half-tab fill. Beside a divider it starts where the tab's ring does. */
 .editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection { background-color: transparent; border: 0; }
@@ -3154,6 +3154,9 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .plan-outline-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); padding: var(--varia-space-3); text-align: center; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-outline-empty p { margin: 0; }
 .plan-operator-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+/* The rows paint over an outline of the tree itself, so its frame draws the ring above them. */
+.plan-operator-tree:focus-visible { outline: none; }
+.plan-outline-list:has(> .plan-operator-tree:focus-visible)::after { content: ""; position: absolute; inset: 0; outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; pointer-events: none; }
 .plan-operator-item { position: absolute; left: 0; right: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 8px; cursor: pointer; box-sizing: border-box; }
 .plan-operator-item > span.plan-operator-row { display: flex; align-items: center; gap: 6px; overflow: hidden; }
 .plan-operator-name { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
