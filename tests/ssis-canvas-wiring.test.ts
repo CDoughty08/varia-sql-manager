@@ -28,6 +28,7 @@ import { minimapVisibilityStore } from '../src/renderer/src/ssis-studio/canvas/m
 import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import { CANVAS_TOP_INSET } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import { withComponentRefId } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
 import type { SsisServiceHost } from '../src/renderer/src/ssis-studio/services/types'
 import { liveSourceKeyForDataFlow, liveSourceKeyForPackage, SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
@@ -273,6 +274,44 @@ describe('a run of the package designer', () => {
     runId: 'run-1', viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows', state: 'released', iterationIndex: 1, columns: [], rows: [], totalRowsSeen: 0, rowsSampled: 0, truncatedCells: 0, optimizedOutCount: 0,
     columnsTruncated: false, rowsCapped: false, bytesCapped: false, omittedRows: 0, paused: false, endOfRowset: false, lastSeq: 0
   }
+
+  it('says its Data Viewers are closed when their panel is opened again during it, until the next run', async () => {
+    const waiting = 'Waiting for rows on path "Rows"', closed = 'Closed for this run. Run the package again to see rows on path "Rows".'
+    let deliver: (event: unknown) => void = () => {}
+    const real = new SsisStudioService({ platform: 'win32', ssisStudio: { onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {}, onExecutionEvent: (listener: typeof deliver) => { deliver = listener; return () => {} } } } as never)
+    cleanups.push(() => real.dispose())
+    const started = (runId: string) => act(async () => { deliver({ type: 'started', runId, packageId, packageName: 'Nightly', scope: 'package', targetBand: '16.0', ssisHostPid: 1, skippedExecutableIds: [] }); real.flushPendingExecutionEvents() })
+    const meta = (runId: string) => act(async () => { deliver({ ...viewer, type: 'viewerMeta', runId, packageId, columns: [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }] }); real.flushPendingExecutionEvents() })
+    const { host } = await mountDesigner('Control Flow', nightly, 2, {
+      studio: {
+        getSnapshot: () => real.getSnapshot(), subscribe: (listener: () => void) => real.subscribe(listener), detachActiveDataViewers: (id: string) => real.detachActiveDataViewers(id),
+        scrubDataViewers: (id: string) => real.scrubDataViewers(id), dataViewersClosed: (id: string) => real.dataViewersClosed(id)
+      }
+    })
+    const toggle = () => act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Toggle Live Data Viewers"]')!.click() })
+    const panel = () => host.querySelector('.ssis-dv-panel')
+    const chip = () => panel()!.querySelector('[data-testid="ssis-dv-status"]')!.getAttribute('title')
+    const off = (name: string) => [...panel()!.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent) === name)!.disabled
+    act(() => { real.toggleAttachedDataViewer(packageId, { viewerId: 'dv', taskId: flowId, pathId: 'p', pathName: 'Rows' }) })
+    await started('run-1')
+    await toggle()
+    expect(panel()!.textContent).toContain(waiting)
+    await toggle()
+    expect(panel()).toBeNull()
+    // Rows that come after that do not open it again.
+    await meta('run-1')
+    expect(panel()).toBeNull()
+    await toggle()
+    expect(panel()!.textContent).toContain(closed)
+    expect(panel()!.textContent).not.toContain('Waiting')
+    // A pause would hold the run with nothing here to show or end it.
+    expect([chip(), off('Pause'), off('Next Buffer'), off('Detach')]).toEqual(['Closed', true, true, false])
+    await started('run-2')
+    expect(panel()!.textContent).toContain(waiting)
+    expect([chip(), off('Pause')]).toEqual(['Ready', false])
+    await meta('run-2')
+    expect(panel()!.textContent).toContain('0 shown / 0 seen')
+  })
 
   it('shows the first task it reaches when it opens the output, and only then', async () => {
     const startLocalExecution = vi.fn(async () => ({ supported: true, runId: 'run-1' }))

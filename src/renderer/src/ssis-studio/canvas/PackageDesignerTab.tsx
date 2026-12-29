@@ -100,7 +100,7 @@ import SsisComponentIcon from '../SsisComponentIcon'
 import { focusContent } from '../document-focus'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import ConnectionManagersTray from '../ConnectionManagersTray'
-import DataViewerPanel from '../DataViewerPanel'
+import DataViewerPanel, { type SsisLiveDataViewerState } from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
 import ToolbarOverflow, { overflowItem, overflowText } from '../ToolbarOverflow'
 import DesignerSaveState from './DesignerSaveState'
@@ -210,6 +210,7 @@ export interface PackageDesignerTabProps {
 }
 
 const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
+const noLiveViewers: Readonly<Record<string, SsisLiveDataViewerState>> = {}
 
 const DATA_VIEWER_BOUNDS: SplitSizeBounds = {
   defaultSize: 310,
@@ -2163,32 +2164,11 @@ export default function PackageDesignerTab({
 
   const execStatus = execState?.status ?? 'idle'
   const attachedViewers = useMemo(() => attachedViewersSlice ?? [], [attachedViewersSlice])
-  const closedViewerTombstonesRef = useRef<Set<string>>(new Set())
-  const liveViewers = useMemo(() => {
-    const raw = liveViewersSlice
-    if (!raw) return {}
-    const tombstones = closedViewerTombstonesRef.current
-    if (tombstones.size === 0) return raw
-    let filtered: Record<string, (typeof raw)[string]> | undefined
-    for (const [vid, viewer] of Object.entries(raw)) {
-      if (tombstones.has(`${viewer.runId}:${vid}`)) {
-        if (!filtered) {
-          filtered = {}
-          for (const [k, v] of Object.entries(raw)) {
-            if (k === vid) break
-            filtered[k] = v
-          }
-        }
-      } else if (filtered) {
-        filtered[vid] = viewer
-      }
-    }
-    return filtered ?? raw
-  }, [liveViewersSlice])
+  const liveViewers = liveViewersSlice ?? noLiveViewers
   const liveViewerCount = Object.keys(liveViewers).length
   const totalViewerCount = Math.max(attachedViewers.length, liveViewerCount)
 
-  // Automatically surface the Data Viewer panel as soon as live viewer batches stream in (ignoring tombstoned closed viewers).
+  // Automatically surface the Data Viewer panel as soon as live viewer batches stream in.
   const prevLiveViewerCountRef = useRef(0)
   useEffect(() => {
     if (liveViewerCount > 0 && prevLiveViewerCountRef.current === 0) {
@@ -2198,19 +2178,11 @@ export default function PackageDesignerTab({
   }, [liveViewerCount])
 
   const handleCloseDataViewers = useCallback(() => {
-    for (const [vid, viewer] of Object.entries(liveViewersSlice ?? {})) {
-      closedViewerTombstonesRef.current.add(`${viewer.runId}:${vid}`)
-    }
-    if (execState?.runId) {
-      for (const spec of attachedViewers) {
-        closedViewerTombstonesRef.current.add(`${execState.runId}:${spec.viewerId}`)
-      }
-    }
     prevLiveViewerCountRef.current = 0
     setDataViewerOpen(false)
     ssisStudio.detachActiveDataViewers(packageId)
     ssisStudio.scrubDataViewers(packageId)
-  }, [ssisStudio, packageId, liveViewersSlice, execState?.runId, attachedViewers])
+  }, [ssisStudio, packageId])
   const linterDiagnostics = diagState?.linterDiagnostics ?? []
   const validationDiagnostics = diagState?.validationDiagnostics ?? []
   const problemSummary = useMemo(() => {
@@ -4151,6 +4123,7 @@ export default function PackageDesignerTab({
       runId={execState?.runId}
       executionActive={execStatus === 'starting' || execStatus === 'paused' || execStatus === 'running'}
       runStatus={execStatus}
+      viewersClosed={ssisStudio.dataViewersClosed?.(packageId)}
       attachedSpecs={attachedViewers}
       liveViewers={liveViewers}
       onControl={async (runId, viewerId, action) => {
