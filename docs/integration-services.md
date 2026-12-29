@@ -236,6 +236,10 @@ and a login that may not open or read it are said in the page, with Back, not th
 (`SsisExecutionLiveChecks`, `VARIA_TEST_SQL_SCRATCH=1`) run against the fake catalog; the reference part below lists its
 reads and the event chips.
 
+The header of an execution, package runs, comparison, Properties or Execute Package page tells a failed read from a failed run.
+A page whose first read fails, for example on a time-out, says **Not loaded** in the warning color; **Failed** is only a run's
+own status. A page that already has content keeps it when a refresh fails, and its header says since when it is stale.
+
 ## Project references
 
 Project Properties' References section changes which environments a project references, in the document itself rather than

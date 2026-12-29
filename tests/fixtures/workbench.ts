@@ -341,6 +341,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   // Settings apply to documents as createWorkbench applies them; `settings` exists before the first document does.
   const doc = documentFixture({ ...settingsDocumentOptions(() => settings.getSnapshot().values), target: id => targets.targetForConnection(id), server: id => connections.get(id)?.server,
     provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
+    database: id => connections.get(id)?.database,
     providerChanged: document => { notifications.notify(providerSwitchToast(document)) } })
   /** What query.session.state answers for each tab's session: its @@TRANCOUNT, or 'unchecked'; a tab without one has no session. */
   const sessionStates = new Map<string, number | 'unchecked'>()

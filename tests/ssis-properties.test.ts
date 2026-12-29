@@ -9,10 +9,12 @@ import { ssisDefaultVerb, ssisDocumentSpecs, ssisVerbs, ssisVerbSpecs } from '..
 import type { SsisDescribeRequest, SsisDescribeResult, SsisEnvironmentModel, SsisFolderModel, SsisPackageModel, SsisProjectModel } from '../src/shared/ssis/schema'
 import { isCustomKind, isTextDocument, kindInfo } from '../src/renderer/src/documents'
 
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { noneLabel, parameterSource, parameterValue, referenceFolder, sensitiveMask, ssisCrumbs, ssisFacts, ssisHeaderState, ssisSectionViews, ssisTime, SsisList, truncatedNote, validationLabel, type SsisListProps } from '../src/renderer/src/ssis/properties-view'
 import { idleReferences, type SsisPropertiesState } from '../src/renderer/src/ssis/SsisPropertiesService'
 import { referencesTable } from '../src/renderer/src/ssis/SsisReferences'
-import { SsisNotice } from '../src/renderer/src/ssis/SsisProperties'
+import SsisProperties, { SsisNotice } from '../src/renderer/src/ssis/SsisProperties'
 import { ssisFocuser, type SsisFocusHost } from '../src/renderer/src/ssis/focus'
 import { initialFrameState, toggleSection } from '../src/renderer/src/kit/document-frame'
 import { deferred } from './fixtures/documents'
@@ -223,6 +225,20 @@ describe('SSIS properties documents', () => {
     expect(ssisHeaderState(state(id))).toMatchObject({ tone: 'critical', label: 'Not found' })
     expect(ssisHeaderState({ ...state(id), error: { code: 'CATALOG_MISSING', message: 'x', retryable: false } })).toMatchObject({ label: 'Catalog missing' })
   })
+  it('renders a warning Not loaded pill in SsisProperties when the initial read fails', async () => {
+    const fixture = ssis()
+    const timedOut = 'The SQL backend did not answer within 50 seconds'
+    fixture.api.describeSsis.mockResolvedValueOnce({ ok: false, code: 'TIMEOUT', error: timedOut })
+    await fixture.run('ssis.packageProperties', 'ssisPackage')
+    await settled()
+    const id = fixture.documents.getSnapshot().activeId
+    const markup = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench: { ...fixture, platform: 'win32' } as unknown as Workbench,
+      children: createElement(SsisProperties, { documentId: id })
+    }))
+    expect(markup).toMatch(new RegExp(`<span class="status-pill" data-tone="warning" title="${timedOut}">.*?<span class="status-pill-label">Not loaded</span></span>`))
+    expect(markup).not.toContain('>Failed<')
+  })
   it('gives each document its own lists\' views, so a tab closed and opened again for the same node starts afresh', async () => {
     const { documents, ssisProperties, run } = ssis()
     await run('ssis.projectProperties', 'ssisProject')
@@ -432,7 +448,7 @@ describe('SSIS properties view', () => {
     expect(ssisHeaderState(viewState(folder, { loading: true }))).toEqual({ kind: 'pill', tone: 'running', label: 'Refreshing' })
     // A refresh that failed over a model (SSISDB locked) still says how old the model on screen is, as stale.
     expect(ssisHeaderState(viewState(folder, { error: { code: 'BLOCKED', message: 'Locked.', retryable: true } }))).toEqual({ kind: 'stale', since: 1000 })
-    expect(ssisHeaderState(viewState(undefined, { error: { code: 'TIMEOUT', message: 'Slow.', retryable: true } }))).toMatchObject({ tone: 'critical', label: 'Failed' })
+    expect(ssisHeaderState(viewState(undefined, { error: { code: 'TIMEOUT', message: 'Slow.', retryable: true } }))).toEqual({ kind: 'pill', tone: 'warning', label: 'Not loaded', title: 'Slow.' })
     expect(ssisHeaderState(viewState(folder))).toEqual({ kind: 'updated', at: 1000 })
     expect(ssisFacts(project).map(fact => [fact.label, fact.value])).toEqual([['Folder', 'Finance'], ['Last deployed', '2026-10-21 14:05:06 +02:00'], ['Validation', 'Not validated']])
     expect(ssisFacts(environment).map(fact => fact.value)).toEqual(['Finance', '2'])

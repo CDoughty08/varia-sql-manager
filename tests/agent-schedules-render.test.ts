@@ -7,8 +7,9 @@ import { createRoot } from 'react-dom/client'
 import JobSchedules from '../src/renderer/src/agent/JobSchedules'
 import SharedScheduleNotice, { noticeNames } from '../src/renderer/src/agent/SharedScheduleNotice'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
-import { scheduleJobNames, schedulesText } from '../src/renderer/src/agent/SchedulesService'
+import { focusSchedules, scheduleJobNames, schedulesText } from '../src/renderer/src/agent/SchedulesService'
 import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import { keepToastsClear } from '../src/renderer/src/kit/toast-clearance'
 import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -741,5 +742,201 @@ describe('The Schedules grid', () => {
 
     const normalUnselectedDisabled = resolveRowStyles(unselectedDisabled, { forcedColors: false })
     expect(normalUnselectedDisabled.get('color')).toBe('var(--varia-descriptionForeground)')
+  })
+
+  it('docks Delete inline confirmation at the bottom of the detail pane, focuses Cancel, restores focus on Cancel/Escape, and styles confirming Delete with danger tokens', async () => {
+    const places: (() => void)[] = [], drawn = () => { act(() => { places.splice(0).forEach(place => place()) }) }
+    let currentModel: AgentSchedulesModel = {
+      ...model, sysadmin: true, links: [],
+      schedules: [{ ...record(1, 'Quarter end', 'sa'), enabled: true, jobCount: 1 }, { ...record(2, 'Nightly', 'sa'), enabled: true, jobCount: 0 }]
+    }
+    const fixture = workbenchFixture({ placeFocus: place => { places.push(place) } })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentSchedules: currentModel, elapsedMs: 1 } as ActionDescribeResult }))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    fixture.api.executeObjectAction.mockImplementation(async params => {
+      if (params.action === 'agentSchedule' && params.agentSchedule.op === 'delete') {
+        const goneId = params.agentSchedule.schedule?.id
+        currentModel = { ...currentModel, schedules: currentModel.schedules.filter(item => item.id !== goneId) }
+      }
+      return { ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }
+    })
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+
+    // Select Quarter end and click Delete in the toolbar.
+    const rowButton = [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-row')].find(btn => btn.textContent?.includes('Quarter end'))!
+    await act(async () => { rowButton.click() })
+    await settle()
+    const toolbarDelete = [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-tools button')].find(btn => btn.textContent?.includes('Delete'))!
+    expect(toolbarDelete.disabled).toBe(false)
+
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+    cleanups.push(() => scrollSpy.mockRestore())
+    // The notice of an earlier save or delete is still up in the corner where the question opens.
+    const toasts = document.body.appendChild(document.createElement('section'))
+    const toastUp = () => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    for (const [name, at] of Object.entries<() => number>({ offsetLeft: () => 1048, offsetTop: () => 820 - toastUp(), offsetWidth: () => 380, offsetHeight: () => 44 })) Object.defineProperty(toasts, name, { get: at })
+    const boxSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) { return this.classList.contains('agent-schedules-confirm') ? new DOMRect(968, 805, 472, 71) : new DOMRect() })
+    const clear = keepToastsClear(toasts)
+    cleanups.push(() => { clear(); boxSpy.mockRestore(); toasts.remove() })
+
+    await act(async () => { toolbarDelete.click() })
+    expect(toolbarDelete.disabled).toBe(true)
+    expect(toastUp(), 'the notice rises above the question').toBe(864 - 797)
+
+    const detail = host.querySelector<HTMLElement>('.agent-schedules-detail')!
+    const detailBody = detail.querySelector<HTMLElement>('.agent-schedules-detail-body')!
+    const confirm = detail.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Delete schedule"]')!
+    expect(confirm).not.toBeNull()
+    // Docked outside the scrolling detail body, directly after it in the detail pane.
+    expect(confirm.parentElement).toBe(detail)
+    expect(detailBody.contains(confirm)).toBe(false)
+    expect(confirm.previousElementSibling).toBe(detailBody)
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' })
+
+    // Accessible description names the schedule and in-use warning.
+    const describedBy = confirm.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    const desc = host.querySelector(`#${CSS.escape(describedBy!)}`)
+    expect(desc?.textContent).toContain(schedulesText.deleteConfirm('Quarter end'))
+    expect(desc?.textContent).toContain(schedulesText.inUse(1))
+
+    // Cancel takes focus by default, and Delete carries the danger class.
+    const confirmDeleteBtn = [...confirm.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Delete')!
+    const confirmCancelBtn = [...confirm.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Cancel')!
+    expect(document.activeElement).toBe(confirmCancelBtn)
+    expect(confirmDeleteBtn.classList.contains('danger')).toBe(true)
+    expect(confirmDeleteBtn.disabled).toBe(false)
+
+    // CSS cascade gives .agent-schedules-confirm docked footer styles and its Delete button danger color/weight (resting and hover).
+    const rules = stylesheetRules()
+    const resolveElement = (el: HTMLElement, { hover = false } = {}) => {
+      const winners = new Map<string, { value: string; rank: [number, number, number]; order: number }>()
+      rules.forEach((rule, order) => {
+        if (rule.at.length) return
+        for (const part of selectorParts(rule.selector)) {
+          if (part.includes('::')) continue
+          const hasHover = /:hover\b/.test(part)
+          if (hasHover && !hover) continue
+          const candidate = hasHover ? part.replace(/:hover\b/g, '') : part
+          let matched = false
+          try { matched = el.matches(candidate) } catch { matched = false }
+          if (!matched) continue
+          const rank = specificity(part)
+          for (const { property, value } of rule.declarations) {
+            const current = winners.get(property)
+            if (!current || compare(rank, current.rank) > 0 || (compare(rank, current.rank) === 0 && order >= current.order)) winners.set(property, { value, rank, order })
+          }
+        }
+      })
+      return new Map([...winners].map(([name, { value }]) => [name, value]))
+    }
+    const confirmStyles = resolveElement(confirm)
+    expect(confirmStyles.get('flex')).toBe('none')
+    // In a narrow document the toolbar wraps: focus returning to a Delete cut off at the side would scroll the page sideways.
+    expect(resolveElement(toolbarDelete.closest<HTMLElement>('[role="toolbar"]')!).get('flex-wrap')).toBe('wrap')
+    expect(confirmStyles.get('border-top')).toBe('1px solid var(--varia-panel-border)')
+    expect(confirmStyles.get('background')).toBe('var(--varia-editor-background)')
+    const dangerRest = resolveElement(confirmDeleteBtn)
+    expect(dangerRest.get('color')).toBe('var(--varia-errorForeground)')
+    expect(dangerRest.get('border-color')).toBe('currentColor')
+    expect(dangerRest.get('font-weight')).toBe('600')
+    const dangerHover = resolveElement(confirmDeleteBtn, { hover: true })
+    expect(dangerHover.get('color')).toBe('var(--varia-errorForeground)')
+    expect(dangerHover.get('font-weight')).toBe('600')
+    expect(rules.filter(rule => rule.selector === '.agent-schedules-split[data-stacked="true"] .agent-schedules-confirm').flatMap(rule => rule.declarations))
+      .toEqual(expect.arrayContaining([{ property: 'position', value: 'sticky' }, { property: 'bottom', value: '0' }]))
+
+    // Clicking Cancel closes the prompt and returns focus to the toolbar Delete button.
+    await act(async () => { confirmCancelBtn.click() })
+    expect(detail.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(toastUp(), 'and comes back down with it').toBe(0)
+    expect(toolbarDelete.disabled).toBe(false)
+    expect(document.activeElement).toBe(toolbarDelete)
+
+    // Reopening focuses Cancel; modified Escape is ignored while plain Escape closes the prompt and returns focus to toolbar Delete.
+    await act(async () => { toolbarDelete.click() })
+    const confirmAgain = detail.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Delete schedule"]')!
+    const deleteAgain = [...confirmAgain.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Delete')!
+    const cancelAgain = [...confirmAgain.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Cancel')!
+    expect(document.activeElement).toBe(cancelAgain)
+    await act(async () => { deleteAgain.focus() })
+    expect(document.activeElement).toBe(deleteAgain)
+    const ctrlEsc = new KeyboardEvent('keydown', { key: 'Escape', ctrlKey: true, bubbles: true, cancelable: true })
+    await act(async () => { deleteAgain.dispatchEvent(ctrlEsc) })
+    expect(ctrlEsc.defaultPrevented).toBe(false)
+    expect(detail.querySelector('[role="alertdialog"]')).not.toBeNull()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { deleteAgain.dispatchEvent(esc) })
+    expect(esc.defaultPrevented).toBe(true)
+    expect(detail.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.activeElement).toBe(toolbarDelete)
+
+    // Calling askDelete while already open (e.g. from the Command Palette), a queued default focusSchedules(id) frame,
+    // or tab reactivation (schedules.focus(id)) all focus Cancel rather than stealing focus to the filter box.
+    await act(async () => { toolbarDelete.click() })
+    const nameInput = detail.querySelector<HTMLInputElement>('[data-schedule-name]')!
+    await act(async () => { nameInput.focus() })
+    expect(document.activeElement).toBe(nameInput)
+    await act(async () => { fixture.schedules.askDelete(id) })
+    drawn()
+    const cancelNow = detail.querySelector<HTMLButtonElement>('[data-schedule-delete-cancel]')!
+    expect(document.activeElement).toBe(cancelNow)
+    await act(async () => { focusSchedules(id) })
+    expect(document.activeElement).toBe(cancelNow)
+    await act(async () => { fixture.schedules.focus(id) })
+    drawn()
+    expect(document.activeElement).toBe(cancelNow)
+
+    // An IN_USE refusal closes the prompt, keeps the schedule selected, and restores focus to its selected row (never body).
+    fixture.api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'IN_USE', message: 'In use.', retryable: false } } })
+    const refuseDelete = [...detail.querySelectorAll<HTMLButtonElement>('.agent-schedules-confirm button')].find(btn => btn.textContent === 'Delete')!
+    await act(async () => { refuseDelete.click() })
+    await settle()
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('.agent-schedules-row[aria-current]'))
+
+    // While a modal dialog holds focus, opening confirmDelete does not steal focus from the modal.
+    const modal = document.createElement('div')
+    modal.setAttribute('aria-modal', 'true')
+    const modalButton = document.createElement('button')
+    modal.append(modalButton)
+    document.body.append(modal)
+    cleanups.push(() => modal.remove())
+    modalButton.focus()
+    await act(async () => { fixture.schedules.askDelete(id) })
+    expect(detail.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(document.activeElement).toBe(modalButton)
+    modal.remove()
+    await act(async () => { fixture.schedules.cancelDelete(id) })
+
+    // Confirming Delete removes the schedule and leaves focus inside the document, never dropped to body.
+    await act(async () => { toolbarDelete.click() })
+    const confirmingDelete = [...detail.querySelectorAll<HTMLButtonElement>('.agent-schedules-confirm button')].find(btn => btn.textContent === 'Delete')!
+    await act(async () => { confirmingDelete.click() })
+    await settle()
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('input[type="search"]'))
+
+    // Losing the connection while the delete prompt is open dismisses it, disables toolbar Delete, and keeps focus on the selected row.
+    const nightlyRow = [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-row')].find(btn => btn.textContent?.includes('Nightly'))!
+    await act(async () => { nightlyRow.click() })
+    await settle()
+    await act(async () => { toolbarDelete.click() })
+    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('[data-schedule-delete-cancel]'))
+    await act(async () => { fixture.connections.markLostBefore(2) })
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(toolbarDelete.disabled).toBe(true)
+    expect(document.activeElement).toBe(host.querySelector('.agent-schedules-row[aria-current]'))
   })
 })
