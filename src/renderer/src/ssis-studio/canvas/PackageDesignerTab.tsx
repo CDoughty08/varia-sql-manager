@@ -3764,6 +3764,7 @@ export default function PackageDesignerTab({
 
     {/* PR 5B + PR 7G Calm Pro Local Execution Bar (Run Package, Run Selected, Validate Package, Pause at Start, Stop, Problems, Output dock) */}
     <RunBar
+      active={active}
       status={isStartingNewRun ? 'starting' : execStatus}
       startedAtMs={isStartingNewRun ? (startingAtMs ?? undefined) : execState?.startedAtMs}
       elapsedMs={isStartingNewRun ? undefined : execState?.elapsedMs}
@@ -3810,6 +3811,7 @@ export default function PackageDesignerTab({
         targetKind={execState.targetKind}
         message={execState.pauseMessage}
         busy={execActionBusy}
+        visible={active}
         onResume={runId => { void handleResumeExecution(runId) }}
         onStop={runId => { void handleStopExecution(runId) }}
       /> : undefined}
