@@ -59,7 +59,7 @@ export class SsisDirtyAndPanelsController {
       }
       // What is unsaved next can include a value from Properties that the link of this editor held back.
       const editorOf = ssisEditorPackageId(entry.doc)
-      if (saved && editorOf) await this.host.packageLinks.whenFree(editorOf)
+      if (saved && editorOf) while (this.host.packageLinks.runs(editorOf)) await this.host.packageLinks.whenFree(editorOf)
       return saved
     },
     documentRevision: id => this.host.dirtyMap.get(id)?.doc.revision,
@@ -71,7 +71,7 @@ export class SsisDirtyAndPanelsController {
     },
     prepareClose: id => { this.host.dirtyMap.get(id)?.onPrepare?.() },
     leaveDocument: async id => { await this.host.dirtyMap.get(id)?.onLeave?.() },
-    whenLinked: () => this.host.packageLinks.whenFree()
+    whenLinked: () => this.host.packageLinks.whenNoneLeft()
   }
 
   constructor(

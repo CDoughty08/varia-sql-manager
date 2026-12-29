@@ -317,7 +317,10 @@ export default function SsisEditorModal({
     const links = ssisStudio?.packageLinks
     if (!links?.isLocked(packageId)) return false
     setPendingAction('linking')
-    void links.whenFree(packageId).then(() => setPendingAction(action => action === 'linking' ? null : action))
+    void (async () => {
+      while (links.isLocked(packageId)) await links.whenFree(packageId)
+      setPendingAction(action => action === 'linking' ? null : action)
+    })()
     return true
   }
 
@@ -465,7 +468,7 @@ export default function SsisEditorModal({
     if (waitsForExpression() || showInvalidField()) return false
     commitFocusedField()
     if (showInvalidField()) return false
-    if (!linkingRef.current && ssisStudio?.packageLinks?.isLocked(packageId)) {
+    while (!linkingRef.current && ssisStudio?.packageLinks?.isLocked(packageId)) {
       waitedRef.current = true
       await ssisStudio.packageLinks.whenFree(packageId)
       if (!mountedRef.current) return true

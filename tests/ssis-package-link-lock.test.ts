@@ -99,6 +99,23 @@ describe('the lock on a package while a shared script is linked in it', () => {
     expect(order.slice(0, 3)).toEqual(['saving pkg', 'rest of the editor', 'change'])
     expect(order.slice(3)).toEqual(expect.arrayContaining(['save', 'close', 'next link']))
   })
+
+  it.each([false, true])('runs no work on the package during a later link, asked for before that work: %s', async linkFirst => {
+    const { links, order } = lock(), first = held(), second = held(), runs = [links.run('pkg', () => first.ended)]
+    const next = () => { runs.push(links.run('pkg', () => second.ended.then(() => { order.push('second') }))) }
+    const work = (packageId: string | undefined) => links.after(packageId, async () => { order.push(links.isLocked('pkg') ? 'during a link' : 'free') })
+    if (linkFirst) next()
+    const waiting = [work('pkg'), work(undefined)]
+    if (!linkFirst) next()
+    first.end()
+    await vi.waitFor(() => expect(links.isLocked('pkg') && order.filter(entry => entry === 'saving pkg').length === 2).toBe(true))
+    await turn()
+    expect(order).toEqual(linkFirst ? ['saving pkg', 'saving pkg'] : ['saving pkg', 'free', 'free', 'saving pkg'])
+    second.end()
+    await Promise.all([...runs, ...waiting])
+    expect(order.filter(entry => entry === 'free')).toHaveLength(2)
+    expect(order).not.toContain('during a link')
+  })
 })
 
 describe('a close while a shared script is linked', () => {
@@ -133,6 +150,40 @@ describe('a close while a shared script is linked', () => {
       await Promise.all([run, closing])
       expect(closed, packageId).toHaveBeenCalledWith(true)
     }
+  })
+
+  it.each<[string, (dirty: SsisDirtyAndPanelsController) => Promise<unknown>]>([
+    ['of a package', dirty => dirty.confirmPackageDirty('A')],
+    ['of Varia', dirty => dirty.dirtyCloseGuard.whenLinked!()]
+  ])('%s waits for every link asked for, before the close or while it waits', async (_what, close) => {
+    const { links, dirty } = studio(), ends = [held(), held(), held()], closed = vi.fn()
+    const runs = ends.slice(0, 2).map(end => links.run('A', () => end.ended)), closing = close(dirty).then(closed)
+    runs.push(links.run('A', () => ends[2]!.ended))
+    for (const [n, end] of ends.entries()) {
+      await vi.waitFor(() => expect(links.isLocked('A')).toBe(true))
+      expect(closed).not.toHaveBeenCalled()
+      if (n === 1) end.fail(new Error('No link.'))
+      else end.end()
+      await runs[n]!.catch(() => {})
+    }
+    await closing
+    expect(closed).toHaveBeenCalledWith(true)
+  })
+
+  it('ends the save of an editor only once no later link holds a value from Properties back', async () => {
+    const { links, dirty } = studio(), ends = [held(), held()], saved = vi.fn()
+    let runs: Promise<void>[] = []
+    dirty.registerDirtyDocument({ id: 'ssis-editor:A:1', name: 'Script', revision: 1, packageId: 'A' } as never, async () => { runs = ends.map(end => links.run('A', () => end.ended)); return true })
+    const saving = dirty.dirtyCloseGuard.saveDocument('ssis-editor:A:1').then(saved)
+    await vi.waitFor(() => expect(links.isLocked('A')).toBe(true))
+    ends[0]!.end()
+    await runs[0]
+    await vi.waitFor(() => expect(links.isLocked('A')).toBe(true))
+    await turn()
+    expect(saved).not.toHaveBeenCalled()
+    ends[1]!.end()
+    await Promise.all([...runs, saving])
+    expect(saved).toHaveBeenCalledWith(true)
   })
 
   it.each(['before it', 'while it asks about transactions', 'while its last work runs'])('of Varia waits for a link begun %s, and does not lose what that leaves unsaved', async when => {

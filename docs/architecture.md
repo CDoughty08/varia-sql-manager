@@ -1193,7 +1193,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     that reads or writes its file runs through `after`, or through `track` when the link itself needs it. Work given to
     `after` never asks about unsaved editors, as their save may start a link that waits for it. A close that asks about
     several documents calls `leaveDocument` after each Don't Save, which stops what that editor is linking or applying.
-    It then waits for the links in the packages it is about, and closing Varia for all of them (`whenLinked`). A refused
+    It then waits for the links in the packages it is about, and closing Varia for all of them (`whenLinked`), in both
+    cases also for a link that still waits for its turn (`whenNoneLeft`). Anything else that waits with `whenFree` asks
+    `runs` or `isLocked` again before it goes on, as the next link may have begun. A refused
     change that is made after the link waits with `whenEditable`, so that a waiting save or close comes after it.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors

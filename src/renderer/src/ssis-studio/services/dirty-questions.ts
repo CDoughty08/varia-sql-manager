@@ -23,7 +23,7 @@ export async function confirmDirtyBySelector(
         discardedRevisions.delete(id)
       }
       // The editor that linked applies the rest of its changes after the link, which may be new ones to ask about.
-    } while (settled && await host.packageLinks.whenFree(linkedIn))
+    } while (settled && await host.packageLinks.whenNoneLeft(linkedIn))
   } finally {
     if (!settled && !host.isDisposed()) guard.cancelClose?.(canceledId, [...discardedRevisions.keys()])
   }

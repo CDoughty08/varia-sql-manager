@@ -29,6 +29,7 @@ import { ProjectParamsSessionStore } from '../src/renderer/src/ssis-studio/param
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
 import { gridExpressionScope } from '../src/renderer/src/ssis-studio/variables/variable-previews'
 import { VariablesSessionStore, type EditableVariableRow } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
+import { packageLinks } from './fixtures/package-links'
 
 vi.mock('../src/renderer/src/PaneMenuButton', () => ({ default: () => null }))
 
@@ -988,6 +989,27 @@ describe('Unsaved variables in an expression', () => {
     store.updateRow('pkg-1', lost, { name: 'StagingRowCount' })
     await store.reload('pkg-1')
     expect(ghost.current()).toBeUndefined()
+  })
+
+  it.each([false, true])('gives an expression to its variable only once no link runs in the package, the next one asked for first: %s', async linkFirst => {
+    const links = packageLinks(), ends: (() => void)[] = [], link = () => links.run('pkg-1', () => new Promise<void>(resolve => { ends.push(resolve) }))
+    const store = new VariablesSessionStore({
+      loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {},
+      isLinking: id => links.runs(id), whenUnlocked: id => links.whenFree(id)
+    })
+    cleanups.push(() => store.dispose())
+    await store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+    const followed = store.followRow('pkg-1', store.get('pkg-1')!.rows[0]!.localKey), runs = [link()], during: boolean[] = []
+    if (linkFirst) runs.push(link())
+    const applying = store.editFollowed({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx' }, followed, () => { during.push(links.isLocked('pkg-1')); return { expression: '7*8' } })
+    if (!linkFirst) runs.push(link())
+    for (const n of [0, 1]) {
+      await vi.waitFor(() => expect(ends).toHaveLength(n + 1))
+      ends[n]!()
+      await runs[n]
+    }
+    expect((await applying).applied).toBe(true)
+    expect(during).toEqual([false])
   })
 
   it('never gives the expression for one of two variables with one id to the other', async () => {

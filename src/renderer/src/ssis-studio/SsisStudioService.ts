@@ -629,7 +629,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   // Delegations: WinForms, Remote Hosts & Plugins
   /** Stays open for as long as the user likes, so a link does not wait for its end: what it saved is read again after the link. */
   async openWinFormsEditor(input: SsisOpenWinFormsInput) {
-    if (this.packageLinks.isLocked(input.packageId)) await this.packageLinks.whenFree(input.packageId)
+    while (this.packageLinks.runs(input.packageId)) await this.packageLinks.whenFree(input.packageId)
     return this.remotePluginsCtrl.openWinFormsEditor(input)
   }
   bringWinFormsToFront() { return this.remotePluginsCtrl.bringWinFormsToFront() }

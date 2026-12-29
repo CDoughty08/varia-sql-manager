@@ -1004,6 +1004,30 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(JSON.stringify(engine.items)).toContain('Applied later')
     })
 
+    it('makes another editor wait for the next link as well, in what it says and in a save that a close asks for', async () => {
+      const guard = asking('save'), { editor, press, engine } = await openEditor(false, undefined, '', { guard })
+      const notice = () => editor()?.querySelector('.ssis-ed-confirm')?.textContent ?? ''
+      const ends: (() => void)[] = [], runs: Promise<void>[] = []
+      const ask = () => { runs.push(guard.links.run(packageId, () => new Promise(resolve => { ends.push(resolve) }))) }
+      const settle = () => act(async () => { for (let n = 0; n < 5; n++) await new Promise(resolve => setImmediate(resolve)) })
+      const end = async (n: number) => { await vi.waitFor(() => expect(ends).toHaveLength(n + 1)); await act(async () => { ends[n]!(); await runs[n] }) }
+      await typeDescription(editor()!, 'Applied later')
+      ask()
+      ask()
+      await settle()
+      await press('Properties Grid')
+      let closing!: Promise<boolean>
+      await act(async () => { closing = guard.dirty.confirmPackageDirty(packageId) })
+      await end(0)
+      await vi.waitFor(() => expect(ends).toHaveLength(2))
+      await settle()
+      expect(notice()).toContain('A shared script is still being linked in this package.')
+      expect(JSON.stringify(engine.items)).not.toContain('Applied later')
+      await end(1)
+      await vi.waitFor(() => expect(JSON.stringify(engine.items)).toContain('Applied later'))
+      await act(async () => { await closing })
+    })
+
     it.each(['Apply', 'Apply & Edit Script…'])('has the busy sign on %s and on nothing else while it is linked, and Cancel still works', async how => {
       let link!: () => void
       const { editor, choose, footer, linkSharedScript } = await openEditor(false, undefined, '', { linking: new Promise(resolve => { link = resolve }) })

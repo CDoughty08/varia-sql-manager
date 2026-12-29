@@ -294,6 +294,20 @@ describe('checking open packages when the window gets focus', () => {
     await vi.waitFor(() => expect(h.studio.getSnapshot().packageReloadSeqByPackage.pkg).toBe(1))
   })
 
+  it('opens a native editor only once no shared script is linked in the package, nor the next one', async () => {
+    const h = studioOver(), ends: (() => void)[] = []
+    const during: boolean[] = [], opens = h.api.ssisStudio as Record<string, unknown>
+    opens.openWinFormsEditor = async () => { during.push(h.studio.packageLinks.isLocked('pkg')); return { ok: true, value: { supported: true, changed: false, cancelled: true } } }
+    const runs = [0, 1].map(() => h.studio.packageLinks.run('pkg', () => new Promise<void>(resolve => { ends.push(resolve) })))
+    await vi.waitFor(() => expect(ends).toHaveLength(1))
+    const native = h.studio.openWinFormsEditor({ packageId: 'pkg', targetId: '{T}', targetKind: 'task' } as never)
+    ends[0]!()
+    await vi.waitFor(() => expect(ends).toHaveLength(2))
+    ends[1]!()
+    await Promise.all([...runs, native])
+    expect(during).toEqual([false])
+  })
+
   it('asks about a changed package once per change, and Yes reloads it', async () => {
     const h = studioOver()
     h.open()

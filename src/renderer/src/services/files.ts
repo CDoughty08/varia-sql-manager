@@ -39,7 +39,7 @@ export interface SsisDirtyCloseGuard {
   prepareClose?(id: string): void
   /** Called once Don't Save is answered for a dirty SSIS document, while later questions can still stop the close. What its editor was applying stops there; ends when that has. */
   leaveDocument?(id: string): Promise<void>
-  /** Waits for the shared scripts that are still being linked, as a close would cut their requests off. Tells whether there were any: they can leave new changes to ask about. */
+  /** Waits for the shared scripts that are still being linked or wait for that, as a close would cut their requests off. Tells whether there were any: they can leave new changes to ask about. */
   whenLinked?(): Promise<boolean>
 }
 export interface FileServiceOptions {

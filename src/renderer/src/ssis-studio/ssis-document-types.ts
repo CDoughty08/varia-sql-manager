@@ -410,6 +410,7 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       loadVariables: (projectId, packageId) => ssisStudio.getPackageVariables(projectId, packageId),
       saveVariables: input => ssisStudio.savePackageVariables(input),
       refuseEdit: packageId => ssisStudio.packageLinks.refuse(packageId),
+      isLinking: packageId => ssisStudio.packageLinks.runs(packageId),
       whenUnlocked: packageId => ssisStudio.packageLinks.whenFree(packageId),
       isPackageOpen,
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),

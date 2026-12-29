@@ -15,6 +15,8 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
   private readonly links = new Map<string, Promise<void>>()
   /** The packages whose link has just ended, until the rest of its editor's changes and then what `whenEditable` held back are made. */
   private readonly ending = new Map<string, Promise<void>>()
+  /** Every link that was asked for and has not ended, also one that still waits for its turn, by package. */
+  private readonly asked = new Map<Promise<unknown>, string>()
   /** The work on package files that has not ended, by package; one without a package may write any. */
   private readonly work = new Map<Promise<unknown>, string | undefined>()
 
@@ -31,6 +33,13 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
    * Every request of a link ends, if only by its deadline, and the lock with it.
    */
   async run<T>(packageId: string, link: () => Promise<T>): Promise<T> {
+    const run = this.inTurn(packageId, link)
+    this.asked.set(run, packageId)
+    try { return await run }
+    finally { this.asked.delete(run) }
+  }
+
+  private async inTurn<T>(packageId: string, link: () => Promise<T>): Promise<T> {
     for (;;) {
       if (this.runs(packageId)) await this.whenFree(packageId)
       const work = [...this.work].filter(([, target]) => target === undefined || target === packageId).map(([run]) => run)
@@ -57,7 +66,10 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
     return true
   }
 
-  /** Waits for the end of the links in the package, in the packages that `of` picks, or in any package. Tells whether there was one. */
+  /**
+   * Waits for the end of the links in the package, in the packages that `of` picks, or in any package. Tells whether there was one.
+   * The next link may have begun when the caller goes on, so what must not run during one asks `runs` again.
+   */
   async whenFree(of: string | ((packageId: string) => boolean) = () => true): Promise<boolean> {
     let waited = false
     for (;;) {
@@ -65,6 +77,17 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
       if (!link) return waited
       waited = true
       await link
+    }
+  }
+
+  /** For a close, which would cut a link off: waits as `whenFree` does, and also for the links that still wait for their turn. */
+  async whenNoneLeft(of: string | ((packageId: string) => boolean) = () => true): Promise<boolean> {
+    let waited = false
+    for (;;) {
+      const link = [...this.asked].find(([, packageId]) => typeof of === 'string' ? packageId === of : of(packageId))?.[0]
+      if (link) await link.catch(() => {})
+      else if (!await this.whenFree(of)) return waited
+      waited = true
     }
   }
 
@@ -84,12 +107,12 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
 
   /** Runs work on the package file, or on any, once no link is under way there. No link begins before it ends, so it must not wait for one. */
   async after<T>(packageId: string | undefined, work: () => Promise<T>): Promise<T> {
-    if (this.runs(packageId)) await this.whenFree(packageId)
+    while (this.runs(packageId)) await this.whenFree(packageId)
     return this.track(packageId, work)
   }
 
   /** Whether a link runs, or has only just ended, in the package or in any. */
-  private runs(packageId: string | undefined): boolean {
+  runs(packageId: string | undefined): boolean {
     return packageId === undefined ? this.links.size + this.ending.size > 0 : this.links.has(packageId) || this.ending.has(packageId)
   }
 

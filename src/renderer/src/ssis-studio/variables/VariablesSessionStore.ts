@@ -117,7 +117,9 @@ export interface VariablesStoreHost {
   confirmDirtyDocument?(docId: string): Promise<boolean>
   /** Whether the package is locked by a link of a shared script, which the user is then told. */
   refuseEdit?(packageId: string): boolean
-  /** Waits for the end of such a link. */
+  /** The same without telling the user, also while the rest of the link's editor is still applied. */
+  isLinking?(packageId: string): boolean
+  /** Waits for the end of such a link. Another one may have begun by then. */
   whenUnlocked?(packageId: string): Promise<boolean>
   /** Whether the package still has a tab. */
   isPackageOpen?(packageId: string): boolean
@@ -564,7 +566,10 @@ export class VariablesSessionStore implements Disposable {
     // A read that ends later would replace the edit. This one can itself give way to another, or to the pane moving on.
     for (;;) {
       if (session.loaded && !session.loading) {
-        if (this.host.whenUnlocked && await this.host.whenUnlocked(packageId)) session = this.ensure(projectId, packageId, packageName)
+        while (this.host.isLinking?.(packageId)) {
+          await this.host.whenUnlocked?.(packageId)
+          session = this.ensure(projectId, packageId, packageName)
+        }
         if (session.loaded && !session.loading) break
       }
       await this.load(projectId, packageId, packageName, { force: true, ...(loadVariables ? { loadVariables } : {}) })
