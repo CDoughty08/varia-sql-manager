@@ -10,8 +10,10 @@ import { gesturesFor } from '../core/gestures'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
+import { useFocusNext } from '../kit/held-focus'
 import Tile, { failureTone } from '../kit/Tile'
 import { formatSpanShort } from '../live/chart-format'
+import { freshEnterOnly } from './CatalogPanel'
 import { ssisTime } from './properties-view'
 import { deltaText, packageRunsTitle, runHistory, shareText, trendMinimum, trendRuns, type RunBar, type RunHistory as RunHistoryModel } from './run-page'
 
@@ -30,7 +32,7 @@ export function RunHistoryTiles({ history }: { readonly history: RunHistoryModel
   return <div className="ssis-history-tiles">
     <Tile caption="Success rate" value={rate === undefined ? undefined : shareText(rate)} context={`${succeeded.toLocaleString('en-US')} of ${finished.toLocaleString('en-US')} finished`} />
     <Tile caption="Failed" value={failed.toLocaleString('en-US')} context={lastFailed ? `last ${day(lastFailed.started)}` : 'none'} {...failureTone(failed)} />
-    <Tile caption="Median" value={median === undefined ? undefined : durationText(median)} context="usual duration of the succeeded runs" />
+    <Tile caption="Median" value={median === undefined ? undefined : durationText(median)} context="usual duration of the succeeded runs" brief="of the succeeded runs" />
     <Tile caption="P90" value={p90 === undefined ? undefined : durationText(p90)} context="9 in 10 succeeded runs within" />
     <Tile caption="Trend" value={trend === undefined ? undefined : deltaText(trend)} context={trend === undefined ? `needs ${trendRuns + trendMinimum} succeeded runs` : `last ${trendRuns} against the ${trendRuns} before`}
       {...trend !== undefined && trend > trendWarning ? { tone: 'warning' as const } : {}} />
@@ -263,6 +265,7 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, un
   const canCompare = Boolean(onCompare && runs.length >= 2)
   const history = useMemo(() => runHistory(runs, undefined, now), [runs, now])
   const [compareMode, setCompareMode] = useState(false)
+  const pick = useRef<HTMLButtonElement>(null), focusNext = useFocusNext()
   const [compareSelection, setCompareSelection] = useState<readonly number[]>([])
 
   useEffect(() => {
@@ -310,8 +313,9 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, un
       <span className="ssis-history-sub">{packageRunsTitle(count, packageName)}</span>
       <Legend history={history} />
       {countControl}
-      {canCompare && <div className="ssis-history-compare-controls" role="toolbar" aria-label="Compare runs">
+      {canCompare && <div className="ssis-history-compare-controls" role="toolbar" aria-label="Compare runs" {...freshEnterOnly}>
         <button
+          ref={pick}
           type="button"
           className={`ssis-tool ssis-history-compare-pick${compareMode ? ' is-pressed' : ''}`}
           aria-pressed={compareMode}
@@ -342,7 +346,11 @@ export function PackageRunHistory({ runs, now, packageName, selected, onOpen, un
           tabIndex={hasCompareSelection ? 0 : -1}
           aria-hidden={!hasCompareSelection}
           title="Clear comparison selection"
-          onClick={() => { setCompareSelection([]); setCompareMode(false) }}
+          onClick={event => {
+            if (event.currentTarget === event.currentTarget.ownerDocument.activeElement) focusNext(() => pick.current)
+            setCompareSelection([])
+            setCompareMode(false)
+          }}
         >
           Clear
         </button>
