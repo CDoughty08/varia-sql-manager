@@ -200,6 +200,7 @@ export default function DataFlowView({
   packageGraph,
   dataFlowTasks,
   activeTaskId,
+  followedTaskId = null,
   onSelectTask,
   active = true,
   packageDirty = false,
@@ -465,6 +466,8 @@ export default function DataFlowView({
   /** Set by a read of the package file until its diagram, which follows `from`, is on the canvas. */
   const pendingFitIfLostRef = useRef<{ readonly from: DataFlowScene } | null>(null)
   const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly pathId?: string } | null>(null)
+  /** The selection a read of the package brought back while Properties showed something else, which stays there. */
+  const keptSelectionRef = useRef<Pick<DataFlowTaskSession, 'selectedComponents' | 'selectedPaths'> | null>(null)
   const pendingInitCameraRef = useRef<CanvasCamera | null>(null)
   const lastHandledFocusSeqRef = useRef(0)
   const cameraRef = useRef<CanvasCamera>({ x: 0, y: 0, scale: 1 })
@@ -724,6 +727,12 @@ export default function DataFlowView({
 
   const activateSession = useCallback((tid: string, sess: DataFlowTaskSession) => {
     pendingFitIfLostRef.current = null
+    const shown = ssisDocuments.properties.target
+    const elsewhere = shown !== null && !(shown.kind === 'executable' ? shown.packageId === packageGraph.packageId && shown.executableId === tid
+      : (shown.kind === 'dfComponent' || shown.kind === 'dfPath') && shown.packageId === packageGraph.packageId && shown.taskId === tid)
+    keptSelectionRef.current = elsewhere ? { selectedComponents: sess.selectedComponents, selectedPaths: sess.selectedPaths } : null
+    // An item chosen there earlier is no longer the last choice.
+    if (elsewhere) pendingRevealRef.current = null
     currentSessionTaskIdRef.current = tid
     historyRef.current = sess.history
     setTaskMeta(sess.taskMeta)
@@ -766,7 +775,7 @@ export default function DataFlowView({
     }
     setRevisionTick(t => t + 1)
     syncDirtyRegistrations()
-  }, [syncDirtyRegistrations, notifyCameraListeners])
+  }, [syncDirtyRegistrations, notifyCameraListeners, packageGraph.packageId, ssisDocuments])
 
   /** `shown` is what the canvas showed of the same task before a reload, which keeps its place and what is still there of its selection. */
   const applyLoadedGraph = useCallback((saved: SsisDataFlowGraphDto) => {
@@ -3042,8 +3051,8 @@ export default function DataFlowView({
     readonly comps: ReadonlySet<string>
     readonly paths: ReadonlySet<string>
   }>({
-    active: false,
-    taskId: null,
+    active: followedTaskId !== null,
+    taskId: followedTaskId,
     comps: selectedComponents,
     paths: selectedPaths
   })
@@ -3057,21 +3066,25 @@ export default function DataFlowView({
       paths: selectedPaths
     }
     if (!active || !resolvedTaskId) return
+    const entered = !prev.active || prev.taskId !== resolvedTaskId
+    if (entered) keptSelectionRef.current = null
+    const kept = keptSelectionRef.current
     const liveModel = currentSessionTaskIdRef.current === resolvedTaskId ? (historyRef.current?.current ?? model) : null
+    // Until the Data Flow just entered is read, the selection is still that of the one before, so it stands for its task.
+    const unread = entered && !liveModel
     const nextTarget = resolveDataFlowPropertySelection({
       packageId: packageGraph.packageId,
       ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
       taskId: resolvedTaskId,
       taskName: resolvedTaskName,
       model: liveModel,
-      selectedComponents,
-      selectedPaths
+      selectedComponents: unread ? new Set() : selectedComponents,
+      selectedPaths: unread ? new Set() : selectedPaths
     })
     if (!nextTarget) return
-    const selectionChanged = !prev.active
-      || prev.taskId !== resolvedTaskId
-      || prev.comps !== selectedComponents
-      || prev.paths !== selectedPaths
+    const selectionChanged = entered
+      || (prev.comps !== selectedComponents || prev.paths !== selectedPaths)
+        && !(kept?.selectedComponents === selectedComponents && kept.selectedPaths === selectedPaths)
     if (selectionChanged || samePropertyTarget(ssisDocuments.properties.target, nextTarget)) {
       ssisDocuments.properties.select(nextTarget)
     }

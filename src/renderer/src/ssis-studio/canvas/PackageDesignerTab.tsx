@@ -3176,10 +3176,19 @@ export default function PackageDesignerTab({
 
   const designerSurfaceReady = !loading && !loadError && Boolean(model && graphMeta)
   useEffect(() => {
-    if (!designerSurfaceReady || !revealOnceShownRef.current) return
-    getActiveCanvasHandle()?.revealItem(revealOnceShownRef.current)
+    const id = revealOnceShownRef.current
+    if (!designerSurfaceReady || !id) return
     revealOnceShownRef.current = null
-  }, [designerSurfaceReady, getActiveCanvasHandle])
+    // Something else, such as the project, can have been chosen after it.
+    const shown = ssisDocuments?.properties.target
+    if (shown?.kind === 'executable' ? shown.executableId === id : shown?.kind === 'constraint' && shown.constraintId === id) getActiveCanvasHandle()?.revealItem(id)
+  }, [designerSurfaceReady, getActiveCanvasHandle, ssisDocuments])
+  /** The Data Flow on view, also while the page of a failed read stands in its place. */
+  const followedDataFlowRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!active || subTab !== 'dataFlow') followedDataFlowRef.current = null
+    else if (designerSurfaceReady) followedDataFlowRef.current = activeDataFlowId ?? dataFlowTasks[0]?.id ?? null
+  }, [active, subTab, designerSurfaceReady, activeDataFlowId, dataFlowTasks])
   const bodyWidth = useDesignerWidth(designerBodyRef, designerSurfaceReady)
   useLayoutEffect(() => {
     if (!designerSurfaceReady) return
@@ -3780,6 +3789,7 @@ export default function PackageDesignerTab({
             packageGraph: fullGraphDto,
             dataFlowTasks,
             activeTaskId: activeDataFlowId,
+            followedTaskId: followedDataFlowRef.current,
             onSelectTask: setActiveDataFlowId,
             active: active && subTab === 'dataFlow',
             packageDirty: isLogicalDirty,

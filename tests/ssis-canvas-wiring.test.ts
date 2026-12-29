@@ -1282,23 +1282,86 @@ describe('a package that is read again after it changed on disk', () => {
     expect(properties.target).toMatchObject(designer === 'Data Flow' ? { kind: 'dfComponent', componentId: 'b' } : { kind: 'executable', executableId: 'b' })
   })
 
-  it('leaves the canvas where it was after Retry when the package was chosen in Properties after a task', async () => {
+  const theProject: SsisPropertyTarget = { kind: 'project', projectId: 'project', projectName: 'Nightly' }
+  // Only the package stands for the empty canvas of the Control Flow; the others leave the selection as it is.
+  it.each([
+    ['package', 'task', 'Control Flow', thePackage, []], ['project', 'task', 'Control Flow', theProject, ['b']],
+    ['package', 'component', 'Data Flow', thePackage, ['b']], ['project', 'component', 'Data Flow', theProject, ['b']]
+  ] as const)('leaves the canvas where it was after Retry when the %s was chosen in Properties after a %s', async (_later, _earlier, designer, later, selected) => {
     const file = { broken: false }
-    const { host, properties, changeStudio, press } = await mountDesigner('Control Flow', nightly, 2, { studio: { loadPackageGraph: async () => {
-      if (file.broken) throw new Error('The package is not valid XML.')
-      return { ...nightly, layout: { ...nightly.layout, controlFlow: { nodes: { 'Package\\Child': saved(60, 80), 'Package\\Prepare': saved(1_400, 900) }, annotations: [] } } }
-    } } })
+    const read = async <T>(value: T): Promise<T> => { if (file.broken) throw new Error('The package is not valid XML.'); return value }
+    const { engine, host, properties, changeStudio, press } = await mountDesigner(designer, nightly, 2, { studio: {
+      loadPackageGraph: () => read({ ...nightly, layout: { ...nightly.layout, controlFlow: { nodes: { 'Package\\Child': saved(60, 80), 'Package\\Prepare': saved(1_400, 900) }, annotations: [] } } }),
+      loadDataFlow: () => read({ ...flow, taskLayout: { nodes: { [`${flowRef}\\a`]: saved(60, 80), [`${flowRef}\\b`]: saved(1_400, 900) }, annotations: [], viewport: { x: 0, y: 0, zoom: 1 } } })
+    } })
+    await act(async () => { if (engine.options.dataFlow) engine.options.dataFlow.onSelectComponents(new Set(['a'])); else engine.options.onSelectNodes(new Set(['a'])) })
     file.broken = true
     await act(async () => { changeStudio(reload) })
-    act(() => properties.pick({ kind: 'executable', packageId, executableId: 'b', executableName: 'Prepare' }))
-    act(() => properties.pick(thePackage))
+    act(() => properties.pick(designer === 'Data Flow' ? { kind: 'dfComponent', packageId, taskId: flowId, componentId: 'b', componentName: 'b' } : { kind: 'executable', packageId, executableId: 'b', executableName: 'Prepare' }))
+    act(() => properties.pick(later))
     file.broken = false
     for (const { cameras } of engines) cameras.length = 0
     await press('Retry')
     await vi.waitFor(async () => { await act(async () => {}); expect(host.textContent).not.toContain('The package is not valid XML.') })
     const shown = engines.findLast(item => item.items.some(({ id }) => id === 'b'))!
-    expect([[...shown.selected], shown.cameras.filter(({ x, y }) => x < -320 || y < -240)]).toEqual([[], []])
+    expect([[...shown.selected], shown.cameras.filter(({ x, y }) => x < -320 || y < -240)]).toEqual([selected, []])
+    expect(properties.target).toEqual(later)
+  })
+
+  it('leaves the package chosen in Properties there when its Data Flow is read again, until something is selected', async () => {
+    const { engine, properties, changeStudio } = await mountDesigner('Data Flow', nightly, 2, { studio: { loadDataFlow: async () => ({ ...flow }) } })
+    const select = (id: string) => act(async () => { engine.options.dataFlow!.onSelectComponents(new Set([id])) })
+    await select('a')
+    act(() => properties.pick(thePackage))
+    await act(async () => { changeStudio(reload) })
+    expect([...engine.selected]).toEqual(['a'])
     expect(properties.target).toEqual(thePackage)
+    await select('b')
+    expect(properties.target).toMatchObject({ kind: 'dfComponent', componentId: 'b' })
+  })
+
+  it.each([['without', false], ['with', true]])('leaves the package chosen in Properties there when Retry brings the open Data Flow back, %s a session store', async (_name, stored) => {
+    const graph = { ...nightly, executables: [...nightly.executables, loadTask] } as unknown as SsisPackageGraphDto, file = { broken: false }
+    const read = async <T>(value: T): Promise<T> => { if (file.broken) throw new Error('The package is not valid XML.'); return value }
+    const sessions = stored ? sessionStore() : undefined
+    const { host, properties, changeStudio, press } = await mountDesigner('Control Flow', graph, 3, { studio: { loadPackageGraph: () => read(graph), loadDataFlow: () => read(flow) }, ...(sessions ? { sessions } : {}) })
+    const open = (name: string) => act(async () => { [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => (tab.getAttribute('aria-label') ?? tab.textContent ?? '').startsWith(name))!.click() })
+    const flowEngine = (after = 0) => vi.waitFor(async () => { await act(async () => {}); return engines.slice(after).findLast(item => item.options.dataFlow && item.items.length === 2) ?? expect.fail('The Data Flow is not shown.') })
+    await open('Data Flow')
+    const before = await flowEngine()
+    await act(async () => { before.options.dataFlow!.onSelectComponents(new Set(['a'])) })
+    expect(properties.target).toMatchObject({ kind: 'dfComponent', componentId: 'a' })
+    file.broken = true
+    await act(async () => { sessions?.discardEdits(packageId); changeStudio(reload) })
+    expect(host.textContent).toContain('The package is not valid XML.')
+    act(() => properties.pick(thePackage))
+    file.broken = false
+    const mounted = engines.length
+    await press('Retry')
+    const shown = await flowEngine(mounted)
+    if (stored) expect([...shown.selected]).toEqual(['a'])
+    expect(properties.target).toEqual(thePackage)
+    // Entering the Data Flow is a choice of its own.
+    await open('Control Flow')
+    await open('Data Flow')
+    expect(properties.target).toMatchObject(stored ? { kind: 'dfComponent', componentId: 'a' } : { kind: 'executable', executableId: flowId })
+  })
+
+  it('shows another Data Flow in Properties from the moment it opens, and not over what is chosen while it is read', async () => {
+    const otherId = '{55555555-5555-4555-8555-555555555555}', other = { ...task(otherId, 'Clean', 'DataFlow'), hasDataFlow: true }
+    let finish = () => {}
+    const loadDataFlow = ({ taskId }: { taskId: string }) => taskId === flowId ? Promise.resolve(flow)
+      : new Promise(resolve => { finish = () => resolve({ ...flow, taskId: otherId, taskRefId: other.refId, taskName: 'Clean' }) })
+    const { engine, properties, changeView } = await mountDesigner('Data Flow', nightly, 2, { studio: { loadDataFlow }, view: { dataFlowTasks: [loadTask, other] } })
+    await act(async () => { engine.options.dataFlow!.onSelectComponents(new Set(['a'])) })
+    await act(async () => { changeView({ activeTaskId: otherId }) })
+    expect(properties.target).toMatchObject({ kind: 'executable', executableId: otherId })
+    act(() => properties.pick(thePackage))
+    await act(async () => { finish() })
+    expect(properties.target).toEqual(thePackage)
+    // Back in the one read before, its selection counts again.
+    await act(async () => { changeView({ activeTaskId: flowId }) })
+    expect(properties.target).toMatchObject({ kind: 'dfComponent', componentId: 'a' })
   })
 
   it('keeps the tasks still in it selected and drops the others', async () => {
