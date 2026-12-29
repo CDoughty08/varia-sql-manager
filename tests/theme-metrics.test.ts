@@ -169,7 +169,7 @@ describe('metric tokens', () => {
     const loops = timed.filter(({ value }) => /\binfinite\b/.test(value))
     // Transitions run once and use fast, base or move, which reduced motion sets to 0, in every rule but the ones that turn
     // motion off; loops use their own periods.
-    expect(timed.filter(({ value, selector }) => !reduced(selector) && value !== 'none' && !loops.some(loop => loop.value === value) && !/var\(--varia-motion-(?:fast|base|move)\)/.test(value)).map(({ where }) => where)).toEqual([])
+    expect(timed.filter(({ value, selector }) => !reduced(selector) && !/^none(?: !important)?$/.test(value) && !loops.some(loop => loop.value === value) && !/var\(--varia-motion-(?:fast|base|move)\)/.test(value)).map(({ where }) => where)).toEqual([])
     expect(loops.filter(({ value }) => !/var\(--varia-motion-(?:spin|pulse)\)/.test(value)).map(({ where }) => where)).toEqual([])
     const stopped = (selector: string) => rules.some((rule: CssRule) => reduced(rule.selector) && parts(rule.selector).map(unreduced).includes(selector)
       && rule.declarations.some(({ property, value }) => property === 'animation' && value === 'none'))

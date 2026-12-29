@@ -27,12 +27,12 @@ import { resolveBuiltin } from '../src/shared/theme/resolve'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const canvas = vi.hoisted(() => ({ colors: undefined as unknown }))
+const canvas = vi.hoisted(() => ({ colors: undefined as unknown, forcedColors: undefined as boolean | undefined }))
 vi.mock('../src/renderer/src/deadlocks/DeadlockCanvas', async load => ({
   ...await load<typeof import('../src/renderer/src/deadlocks/DeadlockCanvas')>(),
   DeadlockCanvas: class {
-    constructor({ colors }: { readonly colors: DeadlockCanvasColors }) { canvas.colors = colors }
-    setColors(colors: DeadlockCanvasColors) { canvas.colors = colors }
+    constructor({ colors, forcedColors }: { readonly colors: DeadlockCanvasColors; readonly forcedColors?: boolean }) { canvas.colors = colors; canvas.forcedColors = forcedColors }
+    setColors(colors: DeadlockCanvasColors, forcedColors = false) { canvas.colors = colors; canvas.forcedColors = forcedColors }
     setData() {}
     select() {}
     dispose() {}
@@ -92,10 +92,13 @@ const viewer = (processes: DeadlockGraph['processes']) => createElement(Deadlock
 it('draws the deadlock graph in the system colors while forced colors are on', () => {
   draw(viewer([process]))
   expect(canvas.colors).toEqual(deadlockCanvasColors(dark.colors))
+  expect(canvas.forcedColors).toBe(false)
   force(true)
   expect(canvas.colors).toEqual(deadlockSystemColors(system))
+  expect(canvas.forcedColors).toBe(true)
   force(false)
   expect(canvas.colors).toEqual(deadlockCanvasColors(dark.colors))
+  expect(canvas.forcedColors).toBe(false)
 })
 
 it('draws a deadlock chosen after an empty one in the system colors too', () => {
@@ -104,6 +107,7 @@ it('draws a deadlock chosen after an empty one in the system colors too', () => 
   expect(host.textContent).toContain('Empty deadlock graph')
   render(viewer([process]))
   expect(canvas.colors).toEqual(deadlockSystemColors(system))
+  expect(canvas.forcedColors).toBe(true)
 })
 
 it('keys the Query Store chart\'s plans by the dashes of its lines while forced colors are on', () => {

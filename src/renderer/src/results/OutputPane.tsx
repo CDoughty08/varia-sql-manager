@@ -251,6 +251,8 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
   const id = useId(), errorId = id + 'error'
   const summary = messagesSummary(tab.messages)
   const holding = !!tab.heldStrip && tab.status === 'running' && !summary.readable
+  // In high contrast an unusable toggle is gray, which a quick run must not flash (`data-run-starting`, styles.css).
+  const starting = useOutputStarting(tabId) && holding
   const open = !holding && tab.strip && (tab.stripChosen || fits)
   const chosen = useServiceSelector(output, () => output.get(tabId).stripHeight)
   const [dragged, setDragged] = useState<number>()
@@ -279,7 +281,7 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
     : height !== undefined ? { height, minHeight: g.messagesStripOpen, ...room ? { maxHeight: height } : {} }
     : room ? { maxHeight: room.auto, minHeight: g.messagesStripOpen } : undefined
   // `data-messages-strip`: the focus here (its toggle too) takes the query keys, not the results' (`resultsFocus`).
-  return <div ref={strip} className="messages-strip" data-messages-strip="" data-open={open || undefined} style={style}>
+  return <div ref={strip} className="messages-strip" data-messages-strip="" data-open={open || undefined} data-run-starting={starting ? '' : undefined} style={style}>
     {open && <SplitSash className="messages-strip-sash" side="bottom" label="Resize messages" value={height ?? drawn}
       bounds={{ defaultSize: g.messagesStripOpen, minSize: g.messagesStripOpen, maxSize: room?.most ?? height ?? drawn, minOtherSize: 0 }}
       disabled={!room || room.most <= g.messagesStripOpen} step={16} shiftStep={48} endToMax revertOnCancel

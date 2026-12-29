@@ -18,25 +18,31 @@ export class ZoomStore {
   }
 }
 
+const titled = (label: string, note: string | undefined) => note ? `${label}: ${note}` : label
+
 const ZoomButton = memo(function ZoomButton({
   store,
   disabled,
+  note,
   onReset
 }: {
   readonly store: ZoomStore
   readonly disabled: boolean
+  readonly note?: string
   readonly onReset: () => void
 }) {
   const scale = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-  return <button type="button" className="graph-zoom" aria-label="Reset zoom to 100%" title="Reset zoom to 100%" disabled={disabled} onClick={onReset}>
+  return <button type="button" className="graph-zoom" aria-label="Reset zoom to 100%" aria-description={note} title={titled('Reset zoom to 100%', note)} disabled={disabled} onClick={onReset}>
     {formatZoom(scale)}
   </button>
 })
 
 /** The zoom buttons of every diagram, in one order: out, the zoom itself (which resets it), in and fit. */
-export const ZoomControls = memo(function ZoomControls({ store, disabled, fitLabel = 'Fit to view', onZoom, onReset, onFit }: {
+export const ZoomControls = memo(function ZoomControls({ store, disabled, note, fitLabel = 'Fit to view', onZoom, onReset, onFit }: {
   readonly store: ZoomStore
   readonly disabled: boolean
+  /** Why the buttons are disabled, when their place does not say it. */
+  readonly note?: string
   /** What fitting shows, where a diagram has more than one thing to fit. */
   readonly fitLabel?: string
   readonly onZoom: (factor: number) => void
@@ -44,9 +50,9 @@ export const ZoomControls = memo(function ZoomControls({ store, disabled, fitLab
   readonly onFit: () => void
 }) {
   return <div className="zoom-controls" role="group" aria-label="Zoom">
-    <button type="button" className="icon-button" aria-label="Zoom out" title="Zoom out" disabled={disabled} onClick={() => onZoom(1 / 1.2)}><Icon name="zoom-out" /></button>
-    <ZoomButton store={store} disabled={disabled} onReset={onReset} />
-    <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={disabled} onClick={() => onZoom(1.2)}><Icon name="zoom-in" /></button>
-    <button type="button" className="icon-button" aria-label={fitLabel} title={fitLabel} disabled={disabled} onClick={onFit}><Icon name="screen-full" /></button>
+    <button type="button" className="icon-button" aria-label="Zoom out" aria-description={note} title={titled('Zoom out', note)} disabled={disabled} onClick={() => onZoom(1 / 1.2)}><Icon name="zoom-out" /></button>
+    <ZoomButton store={store} disabled={disabled} note={note} onReset={onReset} />
+    <button type="button" className="icon-button" aria-label="Zoom in" aria-description={note} title={titled('Zoom in', note)} disabled={disabled} onClick={() => onZoom(1.2)}><Icon name="zoom-in" /></button>
+    <button type="button" className="icon-button" aria-label={fitLabel} aria-description={note} title={titled(fitLabel, note)} disabled={disabled} onClick={onFit}><Icon name="screen-full" /></button>
   </div>
 })

@@ -27,7 +27,8 @@ import ResizableSplit from '../kit/ResizableSplit'
 import { segmentKey } from '../kit/Segmented'
 import TabLabel from '../kit/TabLabel'
 import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
-import JobStepsFlow, { useForcedColors } from './JobStepsFlow'
+import { useForcedColors } from '../live/LiveChart'
+import JobStepsFlow from './JobStepsFlow'
 import SsisPackagePicker from './SsisPackagePicker'
 
 /** Fixed-width badge text for balanced 3-column step cards; full type stays in `title` and `stepTypeShort` stays untouched for Flow/menus. */
