@@ -21,7 +21,7 @@ const themes: ThemeSummary[] = [
 function describeTemplate(platform: NodeJS.Platform): string {
   const calls: unknown[] = []
   const actions: ApplicationMenuActions = {
-    command: id => calls.push(['command', id]), isChecked: id => id === 'editor.toggleWordWrap', setTheme: patch => calls.push(['setTheme', patch]),
+    command: id => calls.push(['command', id]), zoom: role => calls.push(['zoom', role]), isChecked: id => id === 'editor.toggleWordWrap', setTheme: patch => calls.push(['setTheme', patch]),
     // An item that asks shows it, so the snapshot names the items that act elsewhere when the page lacks the keyboard.
     pageHasKeyFocus: () => { calls.push(['pageHasKeyFocus']); return true }, sendActionToFirstResponder: action => calls.push(['sendActionToFirstResponder', action]),
     createTheme: () => calls.push(['createTheme']), openThemesFolder: () => calls.push(['openThemesFolder']), reloadThemes: () => calls.push(['reloadThemes']),
@@ -49,7 +49,7 @@ describe('native application menu template', () => {
   it.each(platforms)('is pinned on %s', async platform => {
     await expect(describeTemplate(platform)).toMatchFileSnapshot(`fixtures/application-menu.${platform}.txt`)
   })
-  const actions: ApplicationMenuActions = { command: () => {}, isChecked: () => false, pageHasKeyFocus: () => true, sendActionToFirstResponder: () => {}, setTheme: () => {}, createTheme: () => {}, openThemesFolder: () => {}, reloadThemes: () => {}, openRecent: () => {}, clearRecent: () => {} }
+  const actions: ApplicationMenuActions = { command: () => {}, zoom: () => {}, isChecked: () => false, pageHasKeyFocus: () => true, sendActionToFirstResponder: () => {}, setTheme: () => {}, createTheme: () => {}, openThemesFolder: () => {}, reloadThemes: () => {}, openRecent: () => {}, clearRecent: () => {} }
   const items = (platform: NodeJS.Platform, menu: string, menuActions: ApplicationMenuActions = actions) => {
     const template = applicationMenuTemplate({ theme: { preference: { version: 1, mode: 'dark', darkTheme: 'varia-dark', lightTheme: 'varia-light' }, themes } }, menuActions, platform)
     return template.find(item => item.id === 'menu.' + menu)!.submenu as MenuItemConstructorOptions[]
@@ -66,7 +66,7 @@ describe('native application menu template', () => {
     expect(devTools).toMatchObject({ id: 'developer.toggleDevTools', label: 'Toggle Developer Tools', accelerator: platform === 'darwin' ? 'Cmd+Alt+I' : 'Ctrl+Shift+I' })
   })
   it.each(platforms)('keeps Electron\'s own Zoom In key beside the catalogue\'s on %s', platform => {
-    const zoomIn = items(platform, 'view').filter(item => item.role === 'zoomIn')
+    const zoomIn = items(platform, 'view').filter(item => item.label === 'Zoom In')
     const mod = platform === 'darwin' ? 'Cmd' : 'Ctrl'
     // Ctrl+Shift+= is the key Electron's Zoom In role had (Ctrl++); a hidden copy carries it, since an item has one key.
     expect(zoomIn.map(item => [item.accelerator, item.visible ?? true])).toEqual([[`${mod}+=`, true], [`${mod}+Shift+=`, false]])
@@ -114,7 +114,7 @@ describe('native application menu template', () => {
     })
     it.each(platforms)("registers a role command's added key as a hidden accelerator on %s", platform => {
       const mod = platform === 'darwin' ? 'Cmd' : 'Ctrl'
-      const zoomIn = withRules(platform, 'view').filter(item => item.role === 'zoomIn')
+      const zoomIn = withRules(platform, 'view').filter(item => item.label === 'Zoom In')
       // The user's key is the primary key now (user rules come first), and the catalogue's keys are hidden copies.
       expect(zoomIn.map(item => [item.accelerator, item.visible ?? true])).toEqual([[`${mod}+Shift+J`, true], [`${mod}+=`, false], [`${mod}+Shift+=`, false]])
     })

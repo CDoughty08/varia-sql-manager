@@ -698,7 +698,10 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
       const layout = instance.getLayoutInfo?.()
       const height = layout?.height ?? 0
       // Appending lines changes scrollHeight without a scroll by the reader.
-      if (event.scrollTopChanged !== false) atBottom.current = event.scrollTop + height >= event.scrollHeight - 6
+      if (event.scrollTopChanged !== false) {
+        atBottom.current = event.scrollTop + height >= event.scrollHeight - 6
+        if (!latestRef.current.firstError && !atBottom.current && shownError.current === -1) shownError.current = 0
+      }
       syncVisibleWidgets(!!event.scrollLeftChanged)
     })
     const onLayout = instance.onDidLayoutChange?.(() => {
@@ -792,6 +795,16 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
       }
     }
   }, [visible, ownerDoc, view, validFilter, hasMonaco, workbench])
+
+  // The full log jumps to the first error once, the first time it is shown for a finished run. Read while its run ended, it
+  // stays where the reader has it: at the end, or where they scrolled to. Before the effects below, which scroll.
+  const readWhileRunning = useRef<object | undefined>(undefined)
+  useLayoutEffect(() => {
+    const running = tab.status === 'running'
+    if (!firstError && visible && !running && readWhileRunning.current === view && shownError.current === -1) shownError.current = 0
+    readWhileRunning.current = visible && running ? view : undefined
+  }, [visible, view, firstError, tab.status])
+  const jumpsToError = (line: number) => firstError ? shownError.current !== line : tab.status !== 'running' && shownError.current === -1
 
   // Sync text and decorations. Dispose the old model even when its lightweight view state survives.
   useLayoutEffect(() => {
@@ -947,14 +960,14 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
       atBottom.current = tab.status === 'running'
       shownError.current = -1
     }
-    if (firstError && doc.firstErrorLine !== undefined) {
-      if (shownError.current !== doc.firstErrorLine) {
-        shownError.current = doc.firstErrorLine
-        // At the very top: the line is the error's heading, and the strip is only a few lines tall for the text under it.
-        const top = instance.getTopForLineNumber?.(doc.firstErrorLine)
-        if (top !== undefined) instance.setScrollTop?.(top)
-      }
-    } else if (atBottom.current && doc.lineCount > 0) {
+    const errorLine = doc.firstErrorLine
+    if (errorLine !== undefined && jumpsToError(errorLine)) {
+      shownError.current = errorLine
+      atBottom.current = false
+      // At the very top: the line is the error's heading, and the strip is only a few lines tall for the text under it.
+      const top = instance.getTopForLineNumber?.(errorLine)
+      if (top !== undefined) instance.setScrollTop?.(top)
+    } else if (!(firstError && errorLine !== undefined) && atBottom.current && doc.lineCount > 0) {
       const scrollHeight = instance.getScrollHeight?.()
       const layoutHeight = instance.getLayoutInfo?.()?.height ?? 0
       if (scrollHeight !== undefined && scrollHeight > layoutHeight) instance.setScrollTop?.(scrollHeight - layoutHeight)
@@ -975,15 +988,13 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     if (hasMonaco || !visible) return
     const element = logElementRef.current
     if (!element) return
-    const error = firstError ? filtered.findIndex(item => isRunError(item.entry)) : -1
-    if (error >= 0) {
-      if (shownError.current === error) return
+    const error = firstError || tab.status !== 'running' ? filtered.findIndex(item => isRunError(item.entry)) : -1
+    if (error >= 0 && jumpsToError(error)) {
       shownError.current = error
+      atBottom.current = false
       const line = element.children[error]
       if (line) element.scrollTop += line.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientTop
-      return
-    }
-    if (atBottom.current) element.scrollTop = element.scrollHeight
+    } else if (!(firstError && error >= 0) && atBottom.current) element.scrollTop = element.scrollHeight
   }, [hasMonaco, visible, filtered, tail.length, tab.summary?.job, multiJobs.length, firstError, runKey, validFilter, tab.status])
 
   const resolvedStatus = endedStatus(tab.status, tab.closedFrom)

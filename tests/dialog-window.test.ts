@@ -1007,16 +1007,17 @@ describe('preparePopoutDocument', () => {
 describe('a dialog window left open, zoomed, resized and reopened', () => {
   /** Opens child windows as main and the OS do: the requested CSS size times the zoom in screen DIPs, at least the kind's
    *  minimum, `grow` larger (display scaling), with the page's inner size following the zoom and its outer size not. */
-  function desktop(options: { grow?: number; refuse?: number; screen?: object } = {}) {
+  function desktop(options: { grow?: number; refuse?: number; screen?: object; platform?: 'win32' | 'linux' | 'darwin'; kind?: 'options' | 'connect'; thickFrame?: number } = {}) {
     const state = { zoom: 1 }
     let refuse = options.refuse ?? 0
+    const kind = options.kind ?? 'options', inset = options.thickFrame ?? 0
     const previousVaria = (window as unknown as { varia?: unknown }).varia
     ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => state.zoom }
     vi.useFakeTimers()
     cleanups.push(() => { ;(window as unknown as { varia?: unknown }).varia = previousVaria; vi.useRealTimers() })
     const anchor = { closed: false, screenX: 100, screenY: 50, outerWidth: 1440, outerHeight: 960, screen: { availWidth: 1920, availHeight: 1040, availTop: 0 }, focus: vi.fn() } as unknown as Window
     vi.spyOn(windows, 'active').mockReturnValue(anchor)
-    const requests: string[] = [], { minWidth, minHeight } = dialogWindowKinds.options
+    const requests: string[] = [], { minWidth, minHeight } = dialogWindowKinds[kind]
     let current: { child: ReturnType<typeof fakeChild>['child']; dip: { x: number; y: number; width: number; height: number } }
     vi.spyOn(window, 'open').mockImplementation((_url, _name, features) => {
       requests.push(features!)
@@ -1024,19 +1025,19 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
       const [x, y, width, height] = features!.match(/-?\d+/g)!.map(Number), fake = fakeChild(), grow = options.grow ?? 0
       const dip = { x, y, width: Math.max(minWidth, Math.round(width * state.zoom)) + grow, height: Math.max(minHeight, Math.round(height * state.zoom)) + grow }
       Object.defineProperties(fake.child, {
-        screenX: { get: () => dip.x }, screenY: { get: () => dip.y }, outerWidth: { get: () => dip.width }, outerHeight: { get: () => dip.height },
+        screenX: { get: () => dip.x - inset }, screenY: { get: () => dip.y }, outerWidth: { get: () => dip.width + inset * 2 }, outerHeight: { get: () => dip.height + inset },
         innerWidth: { get: () => Math.round(dip.width / state.zoom) }, innerHeight: { get: () => Math.round(dip.height / state.zoom) }
       })
       if (options.screen) Object.assign(fake.child, { screen: options.screen })
       current = { child: fake.child, dip }
       return fake.child as unknown as Window
     })
-    const workbench = { platform: 'linux', attachWindow: () => ({ dispose: vi.fn() }), dialogWindows: true } as unknown as Workbench
-    /** Opens Options, runs `during` once it has settled, closes it, and returns the bounds it opened with in screen DIPs. */
+    const workbench = { platform: options.platform ?? 'linux', attachWindow: () => ({ dispose: vi.fn() }), dialogWindows: true } as unknown as Workbench
+    /** Opens the dialog, runs `during` once it has settled, closes it, and returns the bounds it opened with in screen DIPs. */
     const session = async (zoom: number, during?: (dip: typeof current.dip, raise: (request: number) => Promise<void>, child: typeof current.child) => unknown) => {
       state.zoom = zoom
       const host = document.createElement('div'), root = createRoot(host)
-      const render = (raise?: number) => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(DialogWindow, { kind: 'options', raise, onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) }) })) })
+      const render = (raise?: number) => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(DialogWindow, { kind, raise, onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) }) })) })
       await render()
       const opened = { ...current.dip }
       await act(async () => { vi.advanceTimersByTime(1100) })
@@ -1139,6 +1140,28 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     for (const zoom of [1, 1, 1, 1.2, 1.2, 1.2]) await session(zoom)
     expect(new Set(requests.map(features => features.replace(/^.*(?=width)/, '')))).toEqual(new Set(['width=960,height=700']))
     expect(saved()).toMatchObject({ width: 960, height: 700 })
+  })
+  it.each(['options', 'connect'] as const)('keeps %s stable across repeated openings on Windows at 100%% zoom with an 8 px resize border (UI-128)', async kind => {
+    const { session, requests } = desktop({ platform: 'win32', kind, thickFrame: 8 })
+    const opened = []
+    for (let round = 0; round < 6; round++) opened.push(await session(1))
+    expect(new Set(opened.map(box => `${box.x},${box.y},${box.width},${box.height}`)).size).toBe(1)
+    expect(new Set(requests).size).toBe(1)
+    // Moving the dialog saves the exact logical x without an 8 px leftward shift, and subsequent openings stay there.
+    await session(1, dip => { dip.x = 500; dip.y = 140 })
+    expect(await session(1)).toMatchObject({ x: 500, y: 140 })
+    expect(await session(1)).toMatchObject({ x: 500, y: 140 })
+  })
+  it.each(['options', 'connect'] as const)('keeps %s from growing across repeated openings on Windows with 125%%/150%% display-scale growth and thickFrame border (UI-129)', async kind => {
+    const { width, height } = dialogWindowKinds[kind]
+    const { session, requests } = desktop({ platform: 'win32', kind, grow: 4, thickFrame: 8 })
+    for (let round = 0; round < 6; round++) await session(1)
+    expect(new Set(requests)).toEqual(new Set([requests[0]]))
+    expect(requests[0]).toContain(`width=${width},height=${height}`)
+    // Moving without resizing keeps the requested size rather than persisting the display-scaled +4 px dimensions.
+    await session(1, dip => { dip.x = 460; dip.y = 120 })
+    expect(JSON.parse(localStorage.getItem(`varia.dialogWindow.${kind}`) ?? '{}')).toEqual({ x: 460, y: 120, width, height })
+    expect(await session(1)).toEqual({ x: 460, y: 120, width: width + 4, height: height + 4 })
   })
   it('leaves the remembered bounds alone when a zoom does not let them fit, until the user moves or resizes the window', async () => {
     const { session } = desktop()

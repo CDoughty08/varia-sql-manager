@@ -48,7 +48,7 @@ export default function ClientStatisticsPane({ tabId }: { tabId: string }) {
       : selected.status === 'running' ? <p role="status">Collecting statistics. The sample appears when execution ends.</p> : <>
         <p role="status">Run {selected.sequence}: {statusWords[selected.status]}. {selected.status !== 'completed' && 'Partial sample; counters may omit unfinished statements. '}{selected.sample?.unavailable}</p>
         {/* The results grid, unsorted: the rows are an ordered report, and Copy with Headers takes it as a table. */}
-        {table && <LocalGrid table={table} state={service.gridState(selected)} label="Client statistics comparison" preset="page" sortable={false} suggestedName={`Client statistics run ${selected.sequence}`} />}
+        {table && <LocalGrid table={table} state={service.gridState(selected)} label="Client statistics comparison" preset="page" sortable={false} fillColumn={table.columns.length - 1} suggestedName={`Client statistics run ${selected.sequence}`} />}
       </>}
     {/* Over the report, not under it: the table keeps its rows and the line its place, however short the pane. */}
     <StateChipPopover open={notes} onOpenChange={setNotes} tone="info" triggerClassName="client-statistics-notes" popoverClassName="client-statistics-notes-popover"
