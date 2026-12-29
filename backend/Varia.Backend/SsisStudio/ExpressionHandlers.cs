@@ -571,7 +571,16 @@ internal static class SsisStudioExpressionHelpers
                 }
                 else
                 {
-                    evaluatedPreview = v.Value;
+                    var valueError = SsisDesignValidation.ValidateDesignValue(v.Value, dt);
+                    if (valueError is not null)
+                    {
+                        evaluatedPreview = null;
+                        evalError = valueError;
+                    }
+                    else
+                    {
+                        evaluatedPreview = v.Value;
+                    }
                 }
 
                 varDtos.Add(new SsisStudioVariableDto(
@@ -734,7 +743,7 @@ internal sealed class GetProjectParamsHandler(SsisStudioWorkspaceState state) : 
         {
             foreach (var p in paramsDoc.Parameters)
             {
-                if (p.Sensitive && !string.IsNullOrEmpty(p.Value) && p.RawEncryptedValueElement is null
+                if (p.Sensitive && !string.IsNullOrEmpty(p.Value) && !p.IsCiphertext
                     && !state.HasSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", p.Name))
                 {
                     state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", p.Name, p.Value);
@@ -746,6 +755,16 @@ internal sealed class GetProjectParamsHandler(SsisStudioWorkspaceState state) : 
             state, args.SolutionSessionId, args.ProjectKey, project, paramsDoc, needsPassword, locked);
         return Task.FromResult<object>(result);
     }
+}
+
+/// <summary>A save refused for one row, which the error's details name so that the editor can mark it. Never holds the value.</summary>
+internal static class RowRefusal
+{
+    public static RequestException Name(int row, string label, string problem) => Refuse(row, ErrorDetailsLimits.NameField, label, problem);
+    public static RequestException Value(int row, string label, string problem) => Refuse(row, ErrorDetailsLimits.ValueField, label, problem);
+
+    private static RequestException Refuse(int row, string field, string label, string problem) =>
+        new("INVALID_PARAMS", $"Row {row} ('{label}'): {problem}", new(null, null, null, null, Row: row, Field: field));
 }
 
 internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
@@ -765,13 +784,18 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
             throw new RequestException("INVALID_PARAMS", $"Parameters count must be between 0 and {SsisStudioLimits.MaxParamsPerProject}.");
 
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in args.Parameters)
+        for (var i = 0; i < args.Parameters.Count; i++)
         {
+            var item = args.Parameters[i];
+            var rowNum = i + 1;
             SsisStudioLimits.RequireBounded(item.Name, "parameter.name", SsisStudioLimits.MaxNameChars);
             if (!SsisDataType.IsValidProjectParamTypeCode(item.DataType))
-                throw new RequestException("INVALID_PARAMS", $"Unsupported project parameter dataType code {item.DataType}.");
-            if (!seenNames.Add(item.Name.Trim()))
-                throw new RequestException("INVALID_PARAMS", $"Duplicate project parameter name '{item.Name}'.");
+                throw new RequestException("INVALID_PARAMS", $"Row {rowNum}: Unsupported project parameter dataType code {item.DataType}.");
+            var trimmedName = item.Name.Trim();
+            if (SsisDesignValidation.ValidateName(trimmedName, "Parameter name") is { } nameError)
+                throw RowRefusal.Name(rowNum, $"$Project::{trimmedName}", nameError);
+            if (!seenNames.Add(trimmedName))
+                throw RowRefusal.Name(rowNum, $"$Project::{trimmedName}", $"Duplicate project parameter name '{trimmedName}'.");
             if (item.Description is not null && item.Description.Length > ExpressionHandlerLimits.MaxDescriptionChars)
                 throw new RequestException("INVALID_PARAMS", "Parameter description exceeds maximum length.");
             if (item.Value is not null && item.Value.Length > ExpressionHandlerLimits.MaxDesignValueChars)
@@ -780,6 +804,10 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
             // SECURITY INVARIANT: Sensitive parameter edits MUST arrive via write-only ssisStudio.setSecret, never saveProjectParams.
             if (item.Sensitive && !string.IsNullOrEmpty(item.Value))
                 throw new RequestException("INVALID_PARAMS", "Sensitive parameter values must be updated via ssisStudio.setSecret.");
+
+            if (!item.Sensitive
+                && SsisDesignValidation.ValidateDesignValue(item.Value, SsisDataType.FromProjectParamTypeCode(item.DataType)) is { } valueError)
+                throw RowRefusal.Value(rowNum, $"$Project::{trimmedName}", valueError);
         }
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
@@ -849,6 +877,17 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
             var anothers = existingDoc.Parameters.Any(p => !ReferenceEquals(p, prev) && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
                 || (!name.Equals(former, StringComparison.OrdinalIgnoreCase) && formerNames.Contains(name));
             return (anothers ? null : SlotOf(name)) ?? (former is null ? null : SlotOf(former));
+        }
+
+        // A kept or newly set secret has to fit the type too. Checked before anything is changed.
+        foreach (var (index, item) in args.Parameters.Index())
+        {
+            if (!item.Sensitive || item.ClearSecret) continue;
+            var prev = stored[index];
+            var secret = SecretOf(item, prev) ?? (prev is { IsCiphertext: false } ? prev.Value : null);
+            if (!string.IsNullOrEmpty(secret)
+                && SsisDesignValidation.ValidateDesignValue(secret, SsisDataType.FromProjectParamTypeCode(item.DataType)) is { } secretError)
+                throw RowRefusal.Value(index + 1, $"$Project::{item.Name.Trim()}", secretError);
         }
 
         var writtenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -974,11 +1013,13 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
         {
             if (!string.IsNullOrWhiteSpace(name)) state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", name);
         }
-        foreach (var param in updatedDoc.Parameters.Where(p => p.Sensitive && !string.IsNullOrEmpty(p.Value) && p.RawEncryptedValueElement is null))
+        foreach (var param in updatedDoc.Parameters.Where(p => p.Sensitive && !string.IsNullOrEmpty(p.Value) && !p.IsCiphertext))
         {
             state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", param.Name, param.Value!);
         }
 
+        // The answer says what a reload would: a value neither written nor kept above, such as ciphertext, is gone.
+        if (stripSensitive) updatedDoc.StripSensitive();
         var result = SsisStudioExpressionHelpers.BuildRedactedParamsResult(
             state, args.SolutionSessionId, args.ProjectKey, project, updatedDoc, nextNeedsPassword, locked: false);
         return result;
@@ -1036,6 +1077,8 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
 {
     public string MethodName => "ssisStudio.savePackageVariables";
 
+    private static bool IsDrivenByExpression(SsisStudioVariableWriteDto item) => item.EvaluateAsExpression && !string.IsNullOrWhiteSpace(item.Expression);
+
     public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -1052,8 +1095,10 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
             throw new RequestException("INVALID_PARAMS", $"Variables count exceeds limit ({ExpressionHandlerLimits.MaxVariablesPerPackage}).");
 
         var seenScopedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in args.Variables)
+        for (var i = 0; i < args.Variables.Count; i++)
         {
+            var item = args.Variables[i];
+            var rowNum = i + 1;
             SsisStudioLimits.RequireBounded(item.ScopeId, "variable.scopeId", SsisStudioLimits.MaxPathChars);
             SsisStudioLimits.RequireBounded(item.Namespace, "variable.namespace", SsisStudioLimits.MaxNameChars);
             SsisStudioLimits.RequireBounded(item.Name, "variable.name", SsisStudioLimits.MaxNameChars);
@@ -1064,9 +1109,13 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                 SsisStudioLimits.RequireBounded(previous.Name, "variable.previous.name", SsisStudioLimits.MaxNameChars, allowEmpty: true);
             }
             if (!SsisDataType.IsValidDtsxVariableTypeCode(item.DataType))
-                throw new RequestException("INVALID_PARAMS", $"Unsupported variable dataType code {item.DataType}.");
-            if (item.Namespace.Equals("System", StringComparison.OrdinalIgnoreCase))
+                throw new RequestException("INVALID_PARAMS", $"Row {rowNum}: Unsupported variable dataType code {item.DataType}.");
+            var trimmedNs = item.Namespace.Trim();
+            var trimmedName = item.Name.Trim();
+            if (trimmedNs.Equals("System", StringComparison.OrdinalIgnoreCase))
                 throw new RequestException("INVALID_PARAMS", "System:: variables are read-only and cannot be modified.");
+            if (SsisDesignValidation.ValidateName(trimmedName, "Variable name") is { } nameError)
+                throw RowRefusal.Name(rowNum, $"{trimmedNs}::{trimmedName}", nameError);
             if (item.Expression is not null && item.Expression.Length > ExpressionHandlerLimits.MaxExpressionChars)
                 throw new RequestException("INVALID_PARAMS", $"Expression exceeds maximum length of {ExpressionHandlerLimits.MaxExpressionChars} characters.");
             if (item.Value is not null && item.Value.Length > ExpressionHandlerLimits.MaxDesignValueChars)
@@ -1074,9 +1123,13 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
             if (item.Sensitive && !string.IsNullOrEmpty(item.Value))
                 throw new RequestException("INVALID_PARAMS", "Sensitive variable values must be updated via ssisStudio.setSecret.");
 
-            var dedupKey = $"{item.ScopeId}\0{item.Namespace}\0{item.Name.Trim()}";
+            if (!item.Sensitive && !IsDrivenByExpression(item)
+                && SsisDesignValidation.ValidateDesignValue(item.Value, SsisDataType.FromDtsxVariableTypeCode(item.DataType)) is { } valueError)
+                throw RowRefusal.Value(rowNum, $"{trimmedNs}::{trimmedName}", valueError);
+
+            var dedupKey = $"{item.ScopeId}\0{trimmedNs}\0{trimmedName}";
             if (!seenScopedNames.Add(dedupKey))
-                throw new RequestException("INVALID_PARAMS", $"Duplicate variable '{item.Namespace}::{item.Name}' in scope '{item.ScopeId}'.");
+                throw RowRefusal.Name(rowNum, $"{trimmedNs}::{trimmedName}", $"Duplicate variable '{trimmedNs}::{trimmedName}' in scope '{item.ScopeId}'.");
         }
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
@@ -1128,7 +1181,6 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                 existing.Add(new(scope.Id, v));
                 if (v.Sensitive) oldSensitiveSlots.Add((scope.Id, v.ObjectName));
             }
-            scope.Variables.Clear();
         }
 
         static string NamespaceOf(string? value) => string.IsNullOrWhiteSpace(value) ? "User" : value.Trim();
@@ -1139,6 +1191,45 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
             v => v.Previous is { } previous ? KeyOf(previous.ScopeId, previous.Namespace, previous.Name) : null, v => KeyOf(v.ScopeId, v.Namespace, v.Name.Trim()));
 
         var projectKey = args.ProjectKey ?? package.DtsId;
+        // The pane cannot change a namespace, so one the file already has is kept whatever it holds.
+        var fileNamespaces = scopes.SelectMany(scope => scope.Variables).Select(v => v.Namespace.Trim()).ToHashSet(StringComparer.Ordinal);
+        // Validate scopes, namespaces and resolved sensitive variable values BEFORE clearing scopes or mutating session secrets.
+        for (var i = 0; i < args.Variables.Count; i++)
+        {
+            var item = args.Variables[i];
+            if (!scopesById.TryGetValue(item.ScopeId, out var targetScope))
+                throw new RequestException("INVALID_PARAMS", $"Scope '{item.ScopeId}' does not exist in package '{package.ObjectName}'.");
+            var trimmedName = item.Name.Trim();
+            var ns = NamespaceOf(item.Namespace);
+            if (!fileNamespaces.Contains(ns) && SsisDesignValidation.ValidateNamespace(ns) is { } namespaceError)
+                throw RowRefusal.Name(i + 1, $"{ns}::{trimmedName}", namespaceError);
+            if (!item.Sensitive || item.ClearSecret || IsDrivenByExpression(item))
+                continue;
+
+            var prevScopeId = stored[i]?.ScopeId;
+            var prev = stored[i]?.Variable;
+            string? resolvedSecret = null;
+            if (!string.IsNullOrEmpty(projectKey)
+                && state.TryGetSecret(args.SolutionSessionId, projectKey, "variable", targetScope.Id, trimmedName, out var staged))
+                resolvedSecret = staged;
+            else if (!string.IsNullOrEmpty(projectKey) && prev is not null && prevScopeId is not null
+                && state.TryGetSecret(args.SolutionSessionId, projectKey, "variable", prevScopeId, prev.ObjectName, out var movedStaged))
+                resolvedSecret = movedStaged;
+            else if (prev is not null && !prev.IsCiphertext)
+                resolvedSecret = prev.Value;
+
+            if (!string.IsNullOrEmpty(resolvedSecret))
+            {
+                if (SsisDesignValidation.ValidateDesignValue(resolvedSecret, SsisDataType.FromDtsxVariableTypeCode(item.DataType)) is { } secretError)
+                    throw RowRefusal.Value(i + 1, $"{ns}::{trimmedName}", secretError);
+            }
+        }
+
+        foreach (var scope in scopes)
+        {
+            scope.Variables.Clear();
+        }
+
         var keptSensitiveSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var writtenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (index, item) in args.Variables.Index())
@@ -1171,7 +1262,7 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                 DataType = item.DataType,
                 ReadOnly = item.ReadOnly,
                 RaiseChangedEvent = item.RaiseChangedEvent,
-                EvaluateAsExpression = item.EvaluateAsExpression && !string.IsNullOrWhiteSpace(item.Expression),
+                EvaluateAsExpression = IsDrivenByExpression(item),
                 Expression = string.IsNullOrWhiteSpace(item.Expression) ? null : item.Expression,
                 Sensitive = item.Sensitive,
             };
@@ -1230,7 +1321,10 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
                     if (prev is not null && prevScopeId is not null)
                         state.RemoveSecret(args.SolutionSessionId, projectKey, "variable", prevScopeId, prev.ObjectName);
                 }
-                variable.Value = item.Value ?? string.Empty;
+                // An expression replaces the design value: one that does not fit the type gives way to the type's default.
+                variable.Value = IsDrivenByExpression(item) && SsisDesignValidation.ValidateDesignValue(item.Value, SsisDataType.FromDtsxVariableTypeCode(item.DataType)) is not null
+                    ? string.Empty
+                    : item.Value ?? string.Empty;
             }
 
             targetScope.Variables.Add(variable);
@@ -1270,6 +1364,8 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
 
         SsisStudioExpressionHelpers.WriteUtf8Atomic(resolvedPkg, xml);
 
+        // As for Project.params: only a secret set in this session outlives a save that leaves the values out of the file.
+        if (stripSensitiveVars) package.StripSensitive();
         var result = SsisStudioExpressionHelpers.BuildPackageVariablesResult(
             state, args.SolutionSessionId, args.ProjectKey, package, projectParams);
         return result with { FileSha256 = SsisFileRevisions.HashText(xml) };

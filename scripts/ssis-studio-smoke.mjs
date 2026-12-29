@@ -44,6 +44,7 @@ import {
   toolbarEdges,
   toolbarReach,
   toolbarAction,
+  toasts,
   toolboxRowFaults,
   widestGap
 } from './fixtures/ui.mjs'
@@ -979,6 +980,72 @@ try {
   await varsPane.evaluate(node => { node.style.width = '830px' })
   // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
   await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
+  // A wrong value, its refused save and the next key leave the grid as it is: no wider, and the field where it was.
+  const threshold = varsGrid.getByLabel('Value for RowThreshold', { exact: true })
+  const varsLayout = async () => ({ y: (await threshold.boundingBox()).y, overflow: await varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth) })
+  const varsBefore = await varsLayout(), varsRefusal = toasts(page).filter({ hasText: 'Cannot save package variables' })
+  await threshold.fill('abc')
+  await expect(varsGrid.getByText('Value is not a valid Int32 (DT_I4).', { exact: true })).toBeVisible()
+  expect(await varsLayout()).toEqual(varsBefore)
+  await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(varsRefusal).toBeVisible()
+  await expect(threshold).toBeFocused()
+  expect(await varsLayout()).toEqual(varsBefore)
+  await threshold.press('End')
+  await threshold.press('d')
+  await expect(varsRefusal).toHaveCount(0)
+  expect(await varsLayout()).toEqual(varsBefore)
+  // The message about a name lies over the grid while the name has the focus.
+  await varsGrid.getByLabel('Variable name BatchDate', { exact: true }).fill('a::b')
+  await expect(varsGrid.getByRole('alert')).toHaveText('Variable name cannot contain [ ] :: or control characters.')
+  expect(await varsLayout()).toEqual(varsBefore)
+  await varsGrid.getByLabel('Variable name a::b', { exact: true }).fill('BatchDate')
+  await expect(varsGrid.getByRole('alert')).toHaveCount(0)
+  // In a pane two rows high the message moves nothing either, stays whole and leaves its field in sight, in the first row and in the last.
+  for (let added = 0; added < 2; added++) await varsBar.getByRole('button', { name: 'Add Variable', exact: true }).click()
+  const varsNames = varsGrid.getByLabel(/^Variable name /)
+  await expect(varsNames).toHaveCount(4)
+  await varsGrid.evaluate(node => { Object.assign(node.parentElement.style, { flex: 'none', height: '91px' }) })
+  const varsScroll = () => varsGrid.evaluate(node => ({ top: node.parentElement.scrollTop, height: node.parentElement.scrollHeight }))
+  // How far the focused field is clear of the sticky header and of the lower edge.
+  const varsRoom = () => varsGrid.evaluate(node => {
+    const field = document.activeElement.getBoundingClientRect(), view = node.parentElement.getBoundingClientRect()
+    return Math.min(field.top - node.querySelector('thead th').getBoundingClientRect().bottom, view.top + node.parentElement.clientHeight - field.bottom)
+  })
+  for (const name of [varsNames.first(), varsNames.last()]) {
+    await name.focus()
+    const before = await varsScroll(), old = await name.inputValue()
+    await name.press('End')
+    await name.press(']')
+    await expect(varsGrid.getByRole('alert')).toBeInViewport({ ratio: 1 })
+    expect(await varsScroll()).toEqual(before)
+    expect(await varsRoom()).toBeGreaterThanOrEqual(-1)
+    await name.fill(old)
+    await expect(varsGrid.getByRole('alert')).toHaveCount(0)
+  }
+  // A refused drop-down that lies under the sticky header is brought out from there.
+  await varsGrid.getByLabel('Data type for BatchDate', { exact: true }).selectOption({ label: 'Boolean' })
+  await varsGrid.evaluate(node => { node.parentElement.scrollTop = 28 })
+  await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(varsGrid.getByLabel('Value for BatchDate', { exact: true })).toBeFocused()
+  await expect.poll(varsRoom).toBeGreaterThanOrEqual(-1)
+  await varsGrid.getByLabel('Data type for BatchDate', { exact: true }).selectOption({ label: 'String' })
+  await expect(varsRefusal).toHaveCount(0)
+  for (let left = 3; left >= 2; left--) {
+    await varsGrid.getByRole('button', { name: /^Delete variable / }).last().click()
+    await expect(varsNames).toHaveCount(left)
+  }
+  await varsGrid.evaluate(node => { node.parentElement.removeAttribute('style') })
+  // Refused behind another tab, the save has its field focused once the pane is in front, over the press on its tab.
+  await nativeLayout('ssisWindow.search')
+  await expect(threshold).toBeHidden()
+  await nativeLayout('file.saveAll')
+  await expect(varsRefusal).toBeVisible()
+  await ssisPaneTab(page, 'variables').click()
+  await expect(threshold).toBeFocused()
+  await threshold.fill('500')
+  await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(varsBar.getByRole('button', { name: 'Saved', exact: true })).toBeVisible()
   // Narrower than its columns need, the grid scrolls instead of cutting a date or the text of a button.
   await varsPane.evaluate(node => { node.style.width = '540px' })
   await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBeGreaterThan(200)
