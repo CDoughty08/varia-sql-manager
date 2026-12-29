@@ -1660,6 +1660,35 @@ it('keeps the part of a wide group worked in, with its focus, when the group tur
   expect(operations.actionPlace(id)?.kind).toBe('list')
 })
 
+it('keeps the list when Open beside, chosen in it for another run than the one previewed, makes the group narrow', async () => {
+  const { operations, documents, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const resize = monitorWidth(1400)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  await act(async () => operations.preview(id, 105))
+  await settle()
+  // A right-click chooses the row of 103 and leaves the preview of 105.
+  const table = { mode: 'snapshot', descriptor: { rowsAvailable: 2, truncated: true }, handle: { getWindow: async () => ({ count: 1, text: ['103', 'Create and start execution', 'Succeeded', 'Finance', 'Loads', 'Daily.dtsx', ''] }) } }
+  const grid = new SnapshotStore<LiveGridSnapshot>({ newRows: 0, following: true, lost: false, table, activeKey: '103', selection: { active: { row: 1 } } } as unknown as LiveGridSnapshot)
+  await act(async () => operations.attachGrid(id, grid as unknown as LiveGrid))
+  await act(async () => operations.choosePreview(id, 'context'))
+  await settle()
+  expect([operations.actionPlace(id)?.kind, operations.get(id)!.selected?.id, operations.get(id)!.preview?.executionId]).toEqual(['list', 103, 105])
+  await act(async () => { await operations.openSelectedTab(id, true) })
+  expect(operations.get(documents.active!.id)?.fixedExecutionId).toBe(103)
+  await resize(580)
+  await settle()
+  const monitor = host.querySelector<HTMLElement>('.ssis-monitor')!, list = host.querySelector('.ssis-monitor-list')!
+  expect([monitor.dataset.compact, monitor.dataset.picker, list.hasAttribute('inert')]).toEqual(['true', 'true', false])
+  expect(operations.actionPlace(id)?.kind).toBe('list')
+  expect(button(list, 'Return to execution #105')).toBeDefined()
+  await act(async () => button(list, 'Return to execution #105').click())
+  expect([monitor.dataset.picker, list.hasAttribute('inert')]).toEqual(['false', true])
+})
+
 it('moves no row of a narrow list as the way back to the preview comes and goes, and keeps the list while the tab is not drawn', async () => {
   const { operations, documents, api, host, mount } = setup()
   document.body.append(host)

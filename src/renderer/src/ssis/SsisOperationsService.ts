@@ -561,7 +561,10 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         && this.options.connections.getSnapshot().some(c => c.id === connectionId && c.generation === connection.generation)
     }
     if (!valid()) throw new Error('The selected execution changed. Select it again.')
-    return placeRunTab({ groups: this.options.groups, sourceId: beside, existingId: existing?.id, create, activate, valid, notify: this.options.notify })
+    const id = placeRunTab({ groups: this.options.groups, sourceId: beside, existingId: existing?.id, create, activate, valid, notify: this.options.notify })
+    // Opened from the list, which the user goes on choosing from: another run's preview must not take its place once the split makes the group narrow.
+    if (source?.kind === 'list') this.showList(beside, true)
+    return id
   }
 
   private createRunTab(connection: LiveConnection, executionId: number): string {

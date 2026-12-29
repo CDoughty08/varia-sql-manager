@@ -694,6 +694,17 @@ try {
   await size(1440, 900)
   await expect(preview).toContainText('Failed at Load facts')
   await expect(grid()).toBeVisible()
+  // Open beside from another row's menu keeps the list too: the run previewed stays a button away, not in the list's place.
+  await grid().locator(gridPart.row, { has: page.locator(gridPart.cell, { hasText: /^102$/ }) }).locator(gridPart.cell).nth(2).click({ button: 'right' })
+  await expect(operationsMenu).toBeVisible()
+  await operationsMenu.getByRole('menuitem', { name: 'Open beside', exact: true }).click()
+  await expect(documentFrame(page, 'Execution 102').getByRole('grid', { name: /^Messages/ })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Return to execution #103', exact: true })).toBeVisible()
+  await expect(grid()).toBeVisible()
+  await expect(preview).toHaveCount(0)
+  await page.getByRole('button', { name: 'Close Daily.dtsx #102 - server-a', exact: true }).click()
+  await expect(documentFrame(page, 'Execution 102')).toHaveCount(0)
+  await expect(preview).toContainText('Failed at Load facts')
   await preview.getByRole('button', { name: 'Close preview', exact: true }).click()
   await expect(preview).toHaveCount(0)
 
