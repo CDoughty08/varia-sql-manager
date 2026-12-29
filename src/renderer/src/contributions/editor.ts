@@ -1,6 +1,7 @@
 import { editorGroupLimits } from '../../../shared/editor-groups'
 import { documentProvider, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
 import type { CommandArgs, Disposable } from '../core/types'
+import { windows } from '../core/windows'
 import { queryHintActions } from '../editor/query-hint-actions'
 import type { Workbench } from '../core/workbench'
 import { triggerEditorAction } from '../editor/actions'
@@ -51,27 +52,35 @@ export function editorContribution({ commands, documents, editorOptions, editorG
     const { docs } = activeContext(args)
     return args?.tabId ?? docs.getSnapshot().activeId
   }
+  // The query editor stays drawn as its queries change, and keeps the keyboard. An SSIS document is hidden with whatever has it in there, so
+  // the next one takes it; a panel beside the documents keeps it.
+  const documentHasKeyboard = () => {
+    const at = windows.activeElement()
+    return !at || at === at.ownerDocument.body || !!at.closest('[data-ssis-doc-panel]')
+  }
   const step = (args: CommandArgs | undefined, delta: 1 | -1) => {
-    const { docs, groups } = activeContext(args)
+    const { ssis, docs, groups } = activeContext(args)
     const { documents: list, activeId } = docs.getSnapshot()
     if (list.length < 2) return
     const index = Math.max(0, list.findIndex(document => document.id === activeId))
     const next = list[(index + delta + list.length) % list.length].id, fromTab = groups.focusedDocument() !== undefined
-    const crossedWindow = groups.windowOf(activeId) !== groups.windowOf(next)
+    const crossedWindow = groups.windowOf(activeId) !== groups.windowOf(next), follow = ssis && documentHasKeyboard()
     docs.activate(next)
     if (fromTab) groups.focusTab(next)
+    else if (follow) groups.focusDocument(next)
     else if (crossedWindow) docs.focusActive?.()
   }
   // Go to Document N, as a browser's Ctrl+1 to Ctrl+9: the document at that place in tab order (each group's tabs in turn).
   const jump = (args: CommandArgs | undefined, index: number) => {
-    const { docs, groups } = activeContext(args)
+    const { ssis, docs, groups } = activeContext(args)
     const { documents: list, activeId } = docs.getSnapshot()
     const target = list[index]?.id
     if (target === undefined) return
     const fromTab = groups.focusedDocument() !== undefined
-    const crossedWindow = groups.windowOf(activeId) !== groups.windowOf(target)
+    const crossedWindow = groups.windowOf(activeId) !== groups.windowOf(target), follow = ssis && documentHasKeyboard()
     docs.activate(target)
     if (fromTab) groups.focusTab(target)
+    else if (follow) groups.focusDocument(target)
     else if (crossedWindow || target === activeId) docs.focusActive?.()
   }
   const move = (args: CommandArgs | undefined, delta: 1 | -1) => {

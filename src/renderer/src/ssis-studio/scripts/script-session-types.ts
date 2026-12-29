@@ -6,7 +6,7 @@ import type {
   SsisScriptEditorSession,
   SsisScriptTierABuildOutcome
 } from '../../../../shared/ssis-studio/script-lang'
-import type { SsisScriptScanContractView } from '../../../../shared/ssis-studio/scripts'
+import type { SsisScriptContract, SsisScriptScanContractView } from '../../../../shared/ssis-studio/scripts'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
 
@@ -122,6 +122,11 @@ export function defaultFileKeyFor(session: SsisScriptEditorSession, initialActiv
   return preferred ? scriptFileKey(preferred.projectId, preferred.relativePath) : ''
 }
 
+/** Whether the Binding Contract panel has anything to show; it opens by itself only then, because it takes half the code's width. */
+export function contractHasSlots(contract: SsisScriptContract | undefined): boolean {
+  return !!contract && [contract.inputs, contract.outputs, contract.inputColumns, contract.outputColumns].some(slots => slots.length > 0)
+}
+
 export function createDurableScriptSession(
   key: string,
   session: SsisScriptEditorSession,
@@ -152,7 +157,7 @@ export function createDurableScriptSession(
     diagEpoch: 0,
     buildOutcome: options?.initialBuildOutcome ?? null,
     contractScan: options?.initialContractScan ?? null,
-    inspectorOpen: Boolean(options?.inspectorOpen ?? (session.isLinked || options?.initialContractScan)),
+    inspectorOpen: Boolean(options?.inspectorOpen ?? contractHasSlots(options?.initialContractScan?.contract)),
     bottomTab: options?.initialBuildOutcome ? 'build' : 'problems',
     statusMessage: '',
     savingCount: 0,

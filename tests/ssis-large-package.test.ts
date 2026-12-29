@@ -240,6 +240,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       busy: false
     }
 
+    const properties = new SsisPropertiesStore()
     const emptyConnections: readonly never[] = []
     const ssisBase: Record<string, unknown> = {
       getSnapshot: () => ssisSnapshot,
@@ -286,7 +287,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
         location: () => 'grid'
       },
       ssisDocuments: {
-        properties: new SsisPropertiesStore(),
+        properties,
         columnLineage: new ColumnLineageStore()
       },
       ssisStudio: ssisProxy
@@ -311,6 +312,8 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     const alert = container.querySelector('[role="alert"]')
     expect(alert?.textContent).toContain('The SSIS Studio backend operation failed.')
     expect(alert?.textContent).toContain('Error code: BACKEND_ERROR')
+    // The Properties pane learns of it too, or it would wait for this designer for good.
+    expect(properties.loadFailure(pkgId)).toBe('The SSIS Studio backend operation failed.')
 
     const buttons = [...container.querySelectorAll('button')]
     const copyBtn = buttons.find(b => b.textContent?.includes('Copy Diagnostics'))
@@ -331,6 +334,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     })
     expect(loadPackageGraph).toHaveBeenCalledTimes(2)
     expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect([properties.loadFailure(pkgId), properties.hasLivePackage(pkgId)]).toEqual([undefined, true])
 
     await act(async () => { root.unmount() })
   })

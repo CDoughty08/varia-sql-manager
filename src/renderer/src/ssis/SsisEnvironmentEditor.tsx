@@ -20,9 +20,11 @@ import {
   type SsisParameter,
   type SsisProjectModel
 } from '../../../shared/ssis/schema.ts'
+import { ssisValueNote, ssisValueProblem, ssisValueRule } from '../../../shared/ssis/values.ts'
 import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { GrownGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
+import { fieldAria } from '../kit/PropertyField'
 import StateChipPopover from '../kit/StateChipPopover'
 import { stepWords } from '../kit/StepList'
 import type { GridViewState } from '../results/ResultsService'
@@ -38,6 +40,24 @@ const asEnvDataType = (value: string): SsisEnvironmentVariableDataType =>
 
 const asParamDataType = (value: string): SsisParameterDataType =>
   (ssisParameterDataTypes as readonly string[]).includes(value) ? value as SsisParameterDataType : 'String'
+
+/** What is wrong with a typed value, once there is one: an empty field is not refused before anything was typed. */
+const typedProblem = (dataType: string, value: string) => value ? ssisValueProblem(dataType, value) : undefined
+const valueAria = (id: string, dataType: string, value: string) => {
+  const error = typedProblem(dataType, value)
+  return fieldAria(id, error ? { error } : { note: ssisValueRule(dataType) })
+}
+const longestValueNote = ssisEnvironmentVariableDataTypes.map(type => ssisValueNote(type) ?? '').reduce((longest, note) => note.length > longest.length ? note : longest)
+/** Under a typed value's field, what it must be: a note that turns into the error, so typing moves nothing. `listed`: the field is
+ *  a list of its values. `reserve` keeps the longest note's room, where the type can still be changed: another type moves nothing either. */
+function ValueRule({ id, dataType, value, listed, reserve }: { readonly id: string; readonly dataType: string; readonly value: string; readonly listed: boolean; readonly reserve?: boolean }) {
+  const rule = listed ? undefined : ssisValueRule(dataType), note = ssisValueNote(dataType), wrong = !!typedProblem(dataType, value)
+  const line = rule && <p className={wrong ? 'property-field-error' : 'property-field-note'} id={`${id}-${wrong ? 'error' : 'note'}`} title={note === rule ? undefined : rule}>
+    <Icon name={wrong ? 'error' : 'info'} />{note === rule ? rule : <><span aria-hidden="true">{note}</span><span className="visually-hidden">{rule}</span></>}
+  </p>
+  if (!reserve) return line || null
+  return <div className="ssis-value-rule">{line}<p className="property-field-note property-field-reserve" data-reserve={longestValueNote} aria-hidden="true" /></div>
+}
 
 /** Per-step status list rendered after multi-step SSISDB writes (no outer transaction). */
 function StepResultsList({ steps }: { readonly steps: readonly ActionStep[] }) {
@@ -422,6 +442,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
 
   const sensitiveCloneItems = cloneVars.filter(item => item.sensitive)
   const missingSensitiveClone = sensitiveCloneItems.filter(item => item.include && !item.skipSensitive && item.value.length === 0)
+  const wrongSensitiveClone = sensitiveCloneItems.find(item => item.include && !item.skipSensitive && typedProblem(item.dataType, item.value))
   const skippedSensitiveClone = sensitiveCloneItems.filter(item => item.skipSensitive || !item.include)
   const estimatedCloneBytes = useMemo(
     () => preview.action?.verb === 'cloneEnvironment' ? estimateCloneEnvironmentBytes(preview.action) : 0,
@@ -431,8 +452,13 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
   const variables = (count: number, kind = '') => `${count} ${kind}variable${count === 1 ? '' : 's'}`
   const cloneStatus = overCloneCap ? `Select at most ${ssisLimits.cloneVariables} variables before cloning (currently ${includedCloneCount}).`
     : overClonePayloadLimit ? `Estimated request payload (${(estimatedCloneBytes / (1024 * 1024)).toFixed(2)} MiB) exceeds the 4 MiB request frame limit; deselect variables or shorten values before cloning.`
+    : wrongSensitiveClone ? `${displayText(wrongSensitiveClone.name)}: ${ssisValueRule(wrongSensitiveClone.dataType)}`
     : missingSensitiveClone.length > 0 ? `Enter values for ${variables(missingSensitiveClone.length, 'sensitive ')} or mark them Skip before cloning.`
     : `${variables(includedCloneCount)} will be copied${skippedSensitiveClone.length > 0 ? `; ${variables(skippedSensitiveClone.length, 'sensitive ')} will be skipped` : ''}.`
+
+  // A list of True and False holds no other text, whatever was typed before it.
+  const newProblem = newType === 'Boolean' && !newSensitive ? undefined : ssisValueProblem(newType, newValue)
+  const editProblem = !panelVar || (panelVar.type === 'Boolean' && !panelVar.sensitive) ? undefined : ssisValueProblem(panelVar.type, editValue)
 
   const submitAction = async (action: SsisAction | undefined, title: string) => {
     if (!action) return
@@ -459,7 +485,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     </div>
 
     {panel.kind === 'addVar' && <CatalogPanel documentId={documentId} label="Add environment variable" title="Add environment variable" opened={panel}
-      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Create variable ${newName.trim()}`)} submitLabel="Create variable" submitDisabled={!canWrite || newName.trim().length === 0}>
+      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Create variable ${newName.trim()}`)} submitLabel="Create variable" submitDisabled={!canWrite || newName.trim().length === 0 || !!newProblem}>
       <div className="ssis-references-field">
         <label htmlFor={`${documentId}-var-name`}>Name</label>
         <input id={`${documentId}-var-name`} className="property-input" type="text" maxLength={ssisLimits.name} spellCheck={false}
@@ -486,7 +512,8 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
           : <input id={`${documentId}-var-value`} className="property-input" type={newSensitive ? 'password' : 'text'}
               autoComplete="off" spellCheck={false} maxLength={ssisLimits.value}
               placeholder={newSensitive ? 'Enter sensitive value (write-only)' : ''}
-              value={newValue} onChange={event => setNewValue(event.target.value)} />}
+              {...valueAria(`${documentId}-var-value`, newType, newValue)} value={newValue} onChange={event => setNewValue(event.target.value)} />}
+        <ValueRule id={`${documentId}-var-value`} dataType={newType} value={newValue} listed={newType === 'Boolean' && !newSensitive} reserve />
       </div>
       <div className="ssis-references-field">
         <span className="ssis-references-label">Sensitive</span>
@@ -507,7 +534,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     </CatalogPanel>}
 
     {panel.kind === 'editValue' && panelVar && <CatalogPanel documentId={documentId} label="Edit variable value" title={<>Edit value: {displayText(panelVar.name)} ({panelVar.type})</>} opened={panel}
-      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Set value of ${panelVar.name}`)} submitLabel="Save value" submitDisabled={!canWrite || (panelVar.sensitive && editValue.length === 0)}>
+      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Set value of ${panelVar.name}`)} submitLabel="Save value" submitDisabled={!canWrite || (panelVar.sensitive && editValue.length === 0) || !!editProblem}>
       {panelVar.sensitive && <p className="ssis-properties-note">This variable is sensitive. SSISDB never returns its current value; entering a new value replaces it without echoing it into scripts or logs.</p>}
       <div className="ssis-references-field">
         <label htmlFor={`${documentId}-edit-val`}>New value</label>
@@ -519,7 +546,8 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
           : <input id={`${documentId}-edit-val`} className="property-input" type={panelVar.sensitive ? 'password' : 'text'}
               autoComplete="off" spellCheck={false} maxLength={ssisLimits.value}
               placeholder={panelVar.sensitive ? 'Enter replacement sensitive value' : ''}
-              value={editValue} onChange={event => setEditValue(event.target.value)} />}
+              {...valueAria(`${documentId}-edit-val`, panelVar.type, editValue)} value={editValue} onChange={event => setEditValue(event.target.value)} />}
+        <ValueRule id={`${documentId}-edit-val`} dataType={panelVar.type} value={editValue} listed={panelVar.type === 'Boolean' && !panelVar.sensitive} />
       </div>
     </CatalogPanel>}
 
@@ -563,7 +591,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
     </CatalogQuestion>}
 
     {panel.kind === 'cloneEnv' && <CatalogPanel documentId={documentId} label="Clone environment" title="Clone environment" opened={panel}
-      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Clone environment to ${cloneFolder.trim()}\\${cloneName.trim()}`)} submitLabel="Clone environment" submitDisabled={!canWrite || cloneFolder.trim().length === 0 || cloneName.trim().length === 0 || missingSensitiveClone.length > 0 || overCloneCap || overClonePayloadLimit}>
+      onClose={closePanel} onSubmit={() => void submitAction(preview.action, `Clone environment to ${cloneFolder.trim()}\\${cloneName.trim()}`)} submitLabel="Clone environment" submitDisabled={!canWrite || cloneFolder.trim().length === 0 || cloneName.trim().length === 0 || missingSensitiveClone.length > 0 || !!wrongSensitiveClone || overCloneCap || overClonePayloadLimit}>
       <p className="ssis-properties-note">Creates a new environment and copies variables step by step without an outer transaction; per-step outcomes are reported after execution.</p>
       {model.truncated && <p className="ssis-properties-note">
         This environment has more than {ssisLimits.rows.toLocaleString('en-US')} variables and was truncated on read; only the loaded variables can be cloned from this tab.
@@ -616,7 +644,7 @@ export default function SsisEnvironmentEditor({ documentId, model, label, table,
                   ? (item.skipSensitive || !item.include
                       ? <span className="ssis-properties-note">Skipped (not created in clone)</span>
                       : <input type="password" className="property-input ssis-exec-input" autoComplete="off" spellCheck={false}
-                          maxLength={ssisLimits.value} aria-label={`Sensitive value for ${item.name}`}
+                          maxLength={ssisLimits.value} aria-label={`Sensitive value for ${item.name}`} aria-invalid={!!typedProblem(item.dataType, item.value) || undefined} title={typedProblem(item.dataType, item.value)}
                           placeholder="Enter sensitive value" value={item.value}
                           onChange={event => {
                             const val = event.target.value
@@ -962,7 +990,9 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
   }
 
   const datalistId = `${documentId}-param-var-suggestions`
+  const literalTyped = bindingMode === 'literal' && !!editingParam && !(editingParam.dataType === 'Boolean' && !editingParam.sensitive)
   const canSave = canWrite && !!previewAction && !(bindingMode === 'literal' && editingParam?.sensitive && literalValue.length === 0)
+    && !(literalTyped && ssisValueProblem(editingParam.dataType, literalValue))
 
   return <div className="ssis-references ssis-param-bindings">
     <div className="ssis-references-bar" role="toolbar" aria-label="Parameter bindings" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
@@ -1010,7 +1040,8 @@ export function SsisParameterBindings({ documentId, model, label, table, empty, 
           : <input id={`${documentId}-bind-literal`} className="property-input" type={editingParam.sensitive ? 'password' : 'text'}
               autoComplete="off" spellCheck={false} maxLength={ssisLimits.value}
               placeholder={editingParam.sensitive ? 'Enter sensitive literal value (write-only)' : ''}
-              value={literalValue} onChange={event => setLiteralValue(event.target.value)} />}
+              {...valueAria(`${documentId}-bind-literal`, editingParam.dataType, literalValue)} value={literalValue} onChange={event => setLiteralValue(event.target.value)} />}
+        <ValueRule id={`${documentId}-bind-literal`} dataType={editingParam.dataType} value={literalValue} listed={!literalTyped} />
       </div>}
 
       {bindingMode === 'variable' && <div className="ssis-references-field">

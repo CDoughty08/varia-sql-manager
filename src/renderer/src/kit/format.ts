@@ -53,6 +53,8 @@ export interface LiveStatus {
   /** Who paused it: the person, or the view being hidden (which the live layer resumes by itself). */
   readonly pausedBy?: 'hidden' | 'user'
   readonly ended?: LiveEndReason
+  /** Paused by the person with filters its rows do not answer: they are read under them once it resumes. */
+  readonly filtersWait?: true
   /** Slowed because its server's live views read in turn: how many share it (the live layer's `LiveSnapshot.shared`). */
   readonly shared?: number
   /** Dormant because no live slot was free: it starts by itself when one frees. */
@@ -64,10 +66,10 @@ export interface LiveStatus {
  * "Stopped while hidden" (dormant: it starts again when shown), "Stopped · backend unavailable" once the backend was
  * lost, and for an ended view "Finished", "Disconnected", "Stopped · failed" or "Stopped".
  */
-export function liveLabel({ state, intervalMs, effectiveMs, pausedBy, ended, waiting }: LiveStatus): string {
+export function liveLabel({ state, intervalMs, effectiveMs, pausedBy, ended, waiting, filtersWait }: LiveStatus): string {
   switch (state) {
     case 'connecting': return 'Starting…'
-    case 'paused': return pausedBy === 'hidden' ? 'Paused while hidden' : 'Paused'
+    case 'paused': return pausedBy === 'hidden' ? 'Paused while hidden' : filtersWait ? 'Paused · filters apply on resume' : 'Paused'
     case 'dormant': return waiting ? 'Waiting for a live slot' : 'Stopped while hidden'
     case 'lost': return 'Stopped · backend unavailable'
     case 'ended': return ended === 'sourceEnded' ? 'Finished' : ended === 'disconnected' ? 'Disconnected' : ended === 'failed' ? 'Stopped · failed' : 'Stopped'
@@ -78,7 +80,9 @@ export function liveLabel({ state, intervalMs, effectiveMs, pausedBy, ended, wai
 
 /** The pill's tooltip, where its label needs a reason: a view slowed because its server's views read in turn, or one
  *  waiting for a live slot. */
-export function liveNote({ state, intervalMs, effectiveMs, shared, waiting }: LiveStatus): string | undefined {
+export function liveNote({ state, intervalMs, effectiveMs, shared, waiting, pausedBy, filtersWait }: LiveStatus): string | undefined {
+  // A narrow header may cut the label.
+  if (state === 'paused' && pausedBy !== 'hidden' && filtersWait) return 'The rows shown do not answer the filters. They are read again when you resume.'
   if (state === 'dormant' && waiting) return 'Every live slot is taken. This view starts by itself when another live view closes or stops.'
   if (state !== 'slowed' || !shared || effectiveMs === undefined) return undefined
   return `Asked every ${formatInterval(intervalMs)}; updating about every ${formatInterval(effectiveMs)}.

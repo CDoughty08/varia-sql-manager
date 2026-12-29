@@ -40,6 +40,7 @@ import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
 import type { LongRunService } from '../services/long-runs'
 import type { WorkspaceService } from '../services/workspace'
 import type { SsisProjectEnvPreview } from './env-matrix-merge'
+import { isSsisEditorDirtyDoc, type SsisEditorKind } from './services/changed-files'
 import { SsisConnectionsAndPackagesController } from './services/connections-and-packages'
 import { SsisDiagnosticsAndDiffController } from './services/diagnostics-and-diff'
 import { SsisDirtyAndPanelsController } from './services/dirty-and-panels'
@@ -51,7 +52,7 @@ import { SsisRemoteAndPluginsController } from './services/remote-and-plugins'
 import { SsisSearchAndLibrariesController } from './services/search-and-libraries'
 import {
   deactivatedSsisStudioPatch, emptySsisWorkspace, initialSsisStudioSnapshot,
-  type DirtyEntry, type SsisConnectionEditorState, type SsisOpenPackageRef, type SsisPackageDiagnosticsState,
+  type DirtyEntry, type RegisterDirtyDocumentOptions, type SsisConnectionEditorState, type SsisOpenPackageRef, type SsisPackageDiagnosticsState,
   type SsisPackageExecutionState, type SsisPackagePortabilityState, type SsisServiceHost,
   type SsisSolutionAppearanceTarget, type SsisSolutionClosedEvent, type SsisStudioConfirmApi,
   type SsisStudioContextState, type SsisStudioSnapshot
@@ -324,7 +325,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   private syncDirtyList(): void {
-    this.patch({ dirtyDocuments: [...this.dirtyMap.values()].map(entry => entry.doc) })
+    const editors: SsisDirtyDocument[] = []
+    const rest: SsisDirtyDocument[] = []
+    for (const { doc } of this.dirtyMap.values()) {
+      if (isSsisEditorDirtyDoc(doc.id)) editors.push(doc)
+      else rest.push(doc)
+    }
+    this.patch({ dirtyDocuments: editors.length === 0 ? rest : [...editors, ...rest] })
     this.syncContextStore(undefined, undefined, this.dirtyMap.size > 0)
   }
 
@@ -393,19 +400,22 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     else await this.runBusy(async () => { await this.deleteBlueprint(modal.input) })
   }
   requestToggleFolder(key: string): void { const prev = this.getSnapshot().folderToggleRequest; this.patch({ folderToggleRequest: { seq: (prev?.seq ?? 0) + 1, key } }) }
-  requestOpenPackageVariables(projectId: string | undefined, packageId: string, packageName: string): void {
+  requestOpenPackageVariables(projectId: string | undefined, packageId: string, packageName: string, variable?: string): void {
     const prev = this.getSnapshot().openVariablesRequest
     this.workspace?.switchTo('ssis')
-    this.patch({ openVariablesRequest: { seq: (prev?.seq ?? 0) + 1, ...(projectId ? { projectId } : {}), packageId, packageName } })
+    this.patch({ openVariablesRequest: { seq: (prev?.seq ?? 0) + 1, ...(projectId ? { projectId } : {}), packageId, packageName, ...(variable ? { variable } : {}) } })
   }
   async cancelRequest(requestId: string): Promise<void> { if (this.api.ssisStudio) await this.api.ssisStudio.cancel([requestId]).catch(() => {}) }
 
   // Delegations: Dirty & Panels
-  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable { return this.dirtyPanelsCtrl.registerDirtyDocument(doc, onSave) }
+  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>, options?: RegisterDirtyDocumentOptions): Disposable { return this.dirtyPanelsCtrl.registerDirtyDocument(doc, onSave, options) }
   markDocumentClean(id: string): void { this.dirtyPanelsCtrl.markDocumentClean(id) }
   confirmDirtyDocument(docId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmDirtyDocument(docId) }
+  confirmPackageEditorsDirty(packageId: string, kinds?: readonly SsisEditorKind[]): Promise<boolean> { return this.dirtyPanelsCtrl.confirmPackageEditorsDirty(packageId, kinds) }
+  confirmPackageDirty(packageId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmPackageDirty(packageId) }
   setActivePanel(panelId: string | null): void { this.dirtyPanelsCtrl.setActivePanel(panelId) }
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable { return this.dirtyPanelsCtrl.registerPanelCloseHandler(handler) }
+  registerPackageTabProvider(provider: (packageId: string) => boolean): Disposable { return this.dirtyPanelsCtrl.registerPackageTabProvider(provider) }
   registerActivePropertiesTargetProvider(provider: () => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null): Disposable { return this.dirtyPanelsCtrl.registerActivePropertiesTargetProvider(provider) }
   /** Fires when an open package is to be read from disk again, before its designer reloads. */
   onDidReloadPackage(listener: (packageId: string) => void): Disposable {
@@ -420,7 +430,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   saveAllDirty(): Promise<boolean> { return this.dirtyPanelsCtrl.saveAllDirty() }
   canCloseActive(): boolean { return this.dirtyPanelsCtrl.canCloseActive() }
   closeActiveTab(): Promise<boolean> { return this.dirtyPanelsCtrl.closeActiveTab() }
-  openPackage(pkg: SsisOpenPackageRef): void { this.dirtyPanelsCtrl.openPackage(pkg) }
+  openPackage(pkg: SsisOpenPackageRef, opened?: () => void): void { this.dirtyPanelsCtrl.openPackage(pkg, opened) }
   syncActivePackageFromDock(packageId: string | null): void { this.dirtyPanelsCtrl.syncActivePackageFromDock(packageId) }
   closePackage(packageId: string): void { this.dirtyPanelsCtrl.closePackage(packageId) }
   closePackageGuarded(packageId: string): Promise<boolean> { return this.dirtyPanelsCtrl.closePackageGuarded(packageId) }
@@ -546,6 +556,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
   closeSearchDock() { this.searchLibCtrl.closeSearchDock() }
   setSearchOptions(patch: { readonly mode?: 'search' | 'references'; readonly query?: string; readonly categories?: readonly SsisSearchCategory[]; readonly solutionId?: string | null; readonly projectId?: string | null; readonly caseSensitive?: boolean; readonly wholeWord?: boolean; readonly useRegex?: boolean; readonly symbolKind?: SsisSymbolKind }) { this.searchLibCtrl.setSearchOptions(patch) }
+  loadSkippedProjects() { return this.searchLibCtrl.loadSkippedProjects(id => this.lifecycleCtrl.readProject(id)) }
   clearSearchResults() { this.searchLibCtrl.clearSearchResults() }
   searchSolution(input: SsisSolutionSearchInput) { return this.searchLibCtrl.searchSolution(input) }
   findAllReferences(input: SsisFindReferencesInput) { return this.searchLibCtrl.findAllReferences(input) }

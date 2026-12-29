@@ -22,6 +22,7 @@ it('attaches Monaco diff editors only through ownDiffEditor', () => {
     const selfSizing = /\bautomaticLayout: true\b/.test(source) && !creators.at(-1)!.startsWith('renderer/src/ssis-studio/')
     if (!selfSizing && !/\.layout\?\.\(\{ width: host\.clientWidth, height: host\.clientHeight \}\)/.test(source)) drawn.push(file + ' keeps its first height')
     if ((source.match(/\bmarkWhenItFits\(/g)?.length ?? 0) < created) drawn.push(file + ' fills its overview when there is nothing to scroll')
+    if (/\bupdateOptions\(\{[^}]*\brenderSideBySide\b/.test(source) && !file.endsWith('own-diff-editor.ts')) drawn.push(file + ' leaves the old text unwrapped after an inline view')
     const importsOwner = /\bimport\s*\{[^}]*\bownDiffEditor\b[^}]*\}\s*from\s*['"][^'"]*\/own-diff-editor['"]/.test(source)
     if (!importsOwner || (source.match(/\bownDiffEditor\s*\(/g)?.length ?? 0) < created) {
       offenders.push(file + ' creates a diff editor without ownDiffEditor')

@@ -40,7 +40,7 @@ export interface RestoreRun {
   readonly existed: boolean
   readonly replace: boolean
   readonly planned: readonly PlannedStep[]
-  /** The confirm bar's lines (phase confirm). */
+  /** The question's lines (phase confirm). */
   readonly confirm?: readonly string[]
   readonly requestId?: string
   readonly startedAt?: number
@@ -74,6 +74,10 @@ export interface RestoreState {
   readonly script: ScriptContent
   readonly scriptRevision?: number
   readonly scriptNotice?: string
+  /** The script was asked for: what the choices still need is an error from now on, until another source is chosen. */
+  readonly scriptTried?: true
+  /** The Destination field was left empty. */
+  readonly destinationLeft?: true
   /** The Databases folder it was opened from, reconciled after a run. */
   readonly folderNodeId?: number
   readonly run?: RestoreRun
@@ -154,7 +158,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   private readonly filesRequested = new Map<string, string>()
   private readonly previews = new Map<string, string>()
   private readonly previewTimers = new Map<string, unknown>()
-  /** The request a confirm bar waits on, by document. */
+  /** The request a question waits on, by document. */
   private readonly pending = new Map<string, AnyRestoreRequest>()
   private readonly contextStore = new (class extends SnapshotStore<RestoreContextState> { set(value: RestoreContextState) { this.publish(value) } clear() { this.clearListeners() } })({ byDocument: {} })
   private readonly targetBindings: CustomDocumentTargets
@@ -320,7 +324,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   updateDraft(id: string, patch: Partial<RestoreDraft>): void {
     const state = this.get(id)
     if (!state?.draft || state.phase !== 'ready' || busyRun(state.run)) return
-    // A confirm bar asks about the choices it was shown for: a change withdraws it.
+    // A question asks about the choices it was shown for: a change withdraws it.
     if (state.run?.phase === 'confirm') this.dropConfirm(id)
     // Files restore from the database's own backups: From database and To database are one choice.
     if (state.mode === 'files' && state.draft.source === 'database' && patch.source === undefined) {
@@ -346,13 +350,18 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
       if (reread || rechosen || (patch.files && patch.files.asFilegroup !== state.draft.files!.asFilegroup)) draft = { ...draft, files: { ...draft.files!, set: undefined, chosen: [] } }
       if (patch.destination !== undefined && patch.destination !== state.draft.destination) draft = { ...draft, files: { ...draft.files!, logBackup: logBackupPossible(draft, state.facts) } }
     } else if (patch.destination !== undefined || reread || rechosen) draft = { ...draft, tailLog: tailLogPossible(draft, state.facts) && (patch.tailLog ?? true) }
-    this.patch(id, { draft, revision: (this.get(id)?.revision ?? state.revision) + 1, scriptNotice: undefined, runNotice: undefined })
+    this.patch(id, { draft, revision: (this.get(id)?.revision ?? state.revision) + 1, scriptNotice: undefined, runNotice: undefined, ...draft.source !== state.draft.source ? { scriptTried: undefined } : {} })
     if (reread) void this.loadSets(id)
     else {
       this.schedulePreview(id)
       if (state.mode === 'database') void this.loadFiles(id)
       else if (rechosen) void this.loadSetFiles(id)
     }
+  }
+  /** The focus left the Destination field: an empty one is said from now on. */
+  leaveDestination(id: string): void {
+    const state = this.get(id)
+    if (state?.draft && !state.destinationLeft && !state.draft.destination.trim()) this.patch(id, { destinationLeft: true })
   }
   openDialog(id: string, dialog: RestoreSubDialog | undefined): void {
     const state = this.get(id)
@@ -363,7 +372,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     const state = this.get(id)
     if (!state || state.frame === frame) return
     const opened = frame.scriptOpen && !state.frame.scriptOpen
-    this.patch(id, { frame })
+    this.patch(id, { frame, ...opened ? { scriptTried: true } : {} })
     if (opened) this.schedulePreview(id, 0)
   }
   /** Whether Refresh can read again: nothing runs in the document, and its server is connected. */
@@ -389,7 +398,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   /** Whether Restore can start: the backups are read, the choices form a restore, nothing runs in the document, and its server is connected. */
   canRun(id: string): boolean {
     const state = this.get(id), connectionId = this.connectionOf(id)
-    // While the confirm bar asks, its own Restore and Cancel are the only answers: the header's Restore would only ask again.
+    // While the question asks, its own Restore and Cancel are the only answers: the header's Restore would only ask again.
     if (!state?.draft || !connectionId || this.disposed || state.phase !== 'ready' || state.sets !== 'ready' || state.files === 'loading' || busyRun(state.run) || state.run?.phase === 'confirm' || !this.live(id)) return false
     return !('problem' in this.request(state, { connectionId, requestId: 'check' }))
   }
@@ -400,7 +409,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   isRunning(id: string): boolean { return this.get(id)?.run?.phase === 'running' }
 
   /**
-   * Restore (SSMS's OK): reads the server again, so the confirm bar and the backend's preflight see the databases as they are,
+   * Restore (SSMS's OK): reads the server again, so the question and the backend's preflight see the databases as they are,
    * and this window's queries in the destination when it closes connections; then asks in the document when a fact calls for
    * it (owner decision 4), else runs at once.
    */
@@ -436,7 +445,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     this.pending.set(id, request)
     this.patch(id, { run: { ...run, phase: 'confirm', confirm: lines } })
   }
-  /** The confirm bar's Restore. */
+  /** The question's Restore. */
   async confirmRun(id: string): Promise<void> {
     const state = this.get(id), request = this.pending.get(id)
     if (state?.run?.phase !== 'confirm' || !request) return
@@ -444,7 +453,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     if (!this.live(id)) { this.patch(id, { run: undefined, error: error('CONNECTION_LOST', restoreServiceMessages.disconnected) }); return }
     await this.execute(id, request, state.run)
   }
-  /** The confirm bar's Cancel, or Escape: nothing runs. */
+  /** The question's Cancel, or Escape: nothing runs. */
   cancelRun(id: string): void {
     if (this.get(id)?.run?.phase === 'confirm') this.dropConfirm(id)
   }
@@ -520,7 +529,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     const text = state.script.state === 'ready' && state.scriptRevision === state.revision ? state.script.text : await this.preview(id)
     const current = this.get(id)
     if (!current || this.disposed) return
-    if (text === undefined) { this.patch(id, { scriptNotice: current.script.state === 'failed' ? current.script.error.message : current.script.state === 'idle' ? current.script.message : 'No script was produced.' }); return }
+    if (text === undefined) { this.patch(id, { scriptTried: true, scriptNotice: current.script.state === 'failed' ? current.script.error.message : current.script.state === 'idle' ? current.script.message : 'No script was produced.' }); return }
     try {
       const notice = await deliverScript({ destination, text, database: 'master', connectionId, fileName: current.mode === 'files' ? `Restore Files ${current.draft?.destination || 'and Filegroups'}.sql` : `Restore ${current.draft?.destination || 'Database'}.sql` }, this.options)
       this.patch(id, { scriptNotice: notice })
@@ -625,6 +634,8 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     if (!same) this.contextStore.set({ byDocument })
   }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
+  /** Whether the document's server is there to restore on. */
+  isConnected(id: string): boolean { return this.live(id) }
   private live(id: string): boolean {
     const connectionId = this.connectionOf(id)
     return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
@@ -632,7 +643,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   private async call<T>(send: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> {
     try { return await send() } catch (failure) { return { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
   }
-  /** A server that disconnects: its reads and preview are cancelled and say so, and a confirm bar is withdrawn; Refresh reads again once it is back. */
+  /** A server that disconnects: its reads and preview are cancelled and say so, and a question is withdrawn; Refresh reads again once it is back. */
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
       if (this.live(state.id)) continue

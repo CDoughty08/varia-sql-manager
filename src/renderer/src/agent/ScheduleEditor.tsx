@@ -4,7 +4,7 @@
 // fields, and problems come from scheduleProblems.
 import { agentLimits, frequencyTypes, relativeDays, relativeIntervals, weekDays, type AgentPlatform } from '../../../shared/agent/catalog.ts'
 import {
-  defaultSchedule, endOfDay, formatDate, formatRun, freq, idleOffered, matchingPreset, nextRuns, noEndDate, noRunsReason, parseDate, sameTiming, secondsOf, schedulePresets, scheduleSentence, scheduleText, subday, timeOf, withFrequency,
+  dateOfDay, dayNumber, defaultSchedule, endOfDay, formatDate, formatRun, freq, idleOffered, matchingPreset, nextRuns, noEndDate, noRunsReason, parseDate, sameTiming, secondsOf, schedulePresets, scheduleSentence, scheduleText, subday, timeOf, withFrequency,
   type AgentMoment, type AgentScheduleFields, type ScheduleField, type ScheduleProblem
 } from '../../../shared/agent/schedule.ts'
 import Icon from '../Icon'
@@ -154,11 +154,22 @@ const roomType = <select className="property-input agent-schedule-type" disabled
 const frequencyRoom = [freq.weekly, freq.relative].map(type => <FrequencyRow key={type} fields={withFrequency(roomFields, type, 20000103)} set={() => {}} disabled room>{roomType}</FrequencyRow>)
 const dailyRoom = { ...roomFields, freqSubdayType: subday.hours, freqSubdayInterval: 1 }
 
+/** The fields with an end date whether or not they have one: "between X and Y" is the longer wording, so its room is kept for both. */
+const ending = (fields: AgentScheduleFields, base: AgentScheduleFields | undefined, today: number): AgentScheduleFields =>
+  fields.activeEndDate >= noEndDate ? { ...fields, activeEndDate: firstEndDate(fields, base, today) } : fields
+
 /** The longest sentence of each frequency: repeating in the day, weekly on all seven days and "the second weekend day" of a month. */
 const longestSentences = (fields: AgentScheduleFields, today: number) => recurringTypes.map(type => scheduleSentence({
   ...withFrequency(fields, type, today), freqSubdayType: subday.minutes, freqSubdayInterval: 15, activeStartTime: 0, activeEndTime: endOfDay,
   ...type === freq.weekly ? { freqInterval: 127 } : type === freq.relative ? { freqRelativeInterval: 2, freqInterval: 10 } : {}
 }))
+
+/** The end date a schedule gets when it stops having none: the one it was read with, unless that is over (the schedule
+ *  still runs on the end date itself), else a year on, so that saving it before choosing another does not end the schedule at once. */
+function firstEndDate(fields: AgentScheduleFields, base: AgentScheduleFields | undefined, today: number): number {
+  const from = Math.max(fields.activeStartDate, today)
+  return base && base.activeEndDate !== noEndDate && base.activeEndDate >= from ? base.activeEndDate : Math.min(dateOfDay(dayNumber(from) + 365), noEndDate - 1)
+}
 
 export default function ScheduleEditor({ idPrefix, fields, base, onChange, disabled, problems, now, freeSlot, aside, platform, anchor, onLeaveName }: ScheduleEditorProps) {
   const idle = idleOffered(platform) || fields.freqType === freq.idle
@@ -176,10 +187,11 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
   const runs = nextRuns(fields, now, 5, anchor && base && sameTiming(fields, base) && fields.enabled === base.enabled ? anchor : undefined)
   const reason = runs.length ? undefined : noRunsReason(fields, now)
   const occurs = frequencyTypes.find(type => type.code === fields.freqType)?.label
+  const kept = ending(fields, base, now.date)
   return <div className="agent-schedule-editor">
-    {/* Every preset's sentence and each frequency's longest lie hidden under it, so it is as tall as the one that wraps most at this width and choosing one moves none of the fields. */}
+    {/* Every preset's sentence and each frequency's longest lie hidden under it, so it is as tall as the one that wraps most at this width: neither choosing one nor No end date moves any of the fields. */}
     <p className="agent-schedule-sentence" aria-live="polite"><strong>{scheduleSentence(fields)}</strong>
-      {[...presets.map(preset => scheduleSentence(preset.apply(fields, now.date))), ...longestSentences(fields, now.date)].map((sentence, index) => <span key={index} data-reserve={sentence} aria-hidden="true" />)}</p>
+      {[...presets.map(preset => scheduleSentence(preset.apply(kept, now.date))), ...longestSentences(kept, now.date)].map((sentence, index) => <span key={index} data-reserve={sentence} aria-hidden="true" />)}</p>
     <div className="properties-fields">
       {/* Every schedule keeps the room for the error, so creating one and going between a new one and a saved one move no field. */}
       <PropertyField id={id('name')} label="Name" changed={changed('name')} {...name} {...onLeaveName ? { onLeave: onLeaveName } : {}} reserve={scheduleText.nameRequired}>
@@ -226,10 +238,11 @@ export default function ScheduleEditor({ idPrefix, fields, base, onChange, disab
               onCommit={date => set({ activeStartDate: date })} />
           <span className="agent-schedule-phrase">
             <span>to</span>
-            {fields.activeEndDate !== noEndDate && <DraftInput className="property-input" type="date" aria-label="End date" value={fields.activeEndDate} format={formatDate} parse={parseDate} disabled={disabled}
-              onCommit={date => set({ activeEndDate: date })} />}
-            <button type="button" disabled={disabled} onClick={() => set({ activeEndDate: fields.activeEndDate === noEndDate ? Math.max(fields.activeStartDate, now.date) : noEndDate })}>No end date</button>
+            <DraftInput className="property-input" type="date" aria-label="End date" value={fields.activeEndDate} format={date => date === noEndDate ? '' : formatDate(date)} parse={parseDate}
+              disabled={disabled || fields.activeEndDate === noEndDate} onCommit={date => set({ activeEndDate: date })} />
           </span>
+          <label className="agent-schedule-phrase"><input type="checkbox" checked={fields.activeEndDate === noEndDate} disabled={disabled}
+            onChange={event => set({ activeEndDate: event.target.checked ? noEndDate : firstEndDate(fields, base, now.date) })} />No end date</label>
         </span>
       </PropertyField>}
     </div>

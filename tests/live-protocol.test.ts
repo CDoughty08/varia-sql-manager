@@ -310,6 +310,54 @@ describe('live subscriptions through the results worker and ResultClient', () =>
     }
   })
 
+  it('narrows the operations a paused view holds, and leaves filters they do not answer for the resume', async () => {
+    const port = new LoopPort()
+    const { host } = await workbench(port)
+    const { client, close } = connect(host, port)
+    const probe = 'ssis.operations.list', connectionId = crypto.randomUUID()
+    const owner: LiveOwner = { key: 'tab:test', visible: () => true, connectionId: () => connectionId, subscribe: () => () => {} }
+    const service = new LiveService({ client, settings: { getSnapshot: () => ({ values: defaultSettings }), subscribe: () => () => {} }, page: { hidden: () => false, subscribe: () => () => {} } })
+    try {
+      await client.ready()
+      await expect.poll(() => client.backendGeneration).toBe(1)
+      const window = { windowHours: 24, limit: 1000 }
+      const handle = service.open({ connectionId, source: 'ssis.operations', probes: [{ probe }], args: { ...window, kinds: ['execution'] } }, owner)
+      const statuses = async () => { const { handle: rows, descriptor } = handle.table(probe)!; return new Set((await rows.getWindow(0, descriptor.rowsAvailable, { colStart: 2, colEnd: 3 })).text) }
+      const waits = () => !!handle.getSnapshot().probes[probe].argsWait
+      let everWaited = false
+      const watching = handle.subscribe(() => { everWaited ||= waits() })
+      const answered = () => { const { seq, appliedSeq } = handle.argsState!(probe); return appliedSeq >= seq }
+      await expect.poll(() => handle.table(probe)?.descriptor.rowsAvailable ?? 0).toBeGreaterThan(1)
+      handle.setUserPaused(true)
+      await expect.poll(() => handle.getSnapshot().status).toBe('paused')
+      handle.setArgs({ ...window, kinds: ['execution'], statuses: [4] })
+      await expect.poll(answered).toBe(true)
+      expect(await statuses()).toEqual(new Set(['Failed']))
+      expect(everWaited).toBe(false)
+      handle.setArgs({ ...window, kinds: ['validation'] })
+      await expect.poll(waits).toBe(true)
+      expect([handle.getSnapshot().status, answered()]).toEqual(['paused', false])
+      // A sort sends the rows held again, which still do not answer them.
+      const shown = handle.table(probe)
+      handle.setProbe(probe, { sort: [{ column: 'operationId', descending: false }] })
+      await expect.poll(() => handle.table(probe) !== shown).toBe(true)
+      expect([waits(), answered()]).toEqual([true, false])
+      // Filters the held rows answer apply again, though nothing was read since.
+      handle.setArgs({ ...window, kinds: ['execution'], statuses: [4] })
+      await expect.poll(() => [answered(), waits()]).toEqual([true, false])
+      expect(await statuses()).toEqual(new Set(['Failed']))
+      handle.setArgs({ ...window, kinds: ['validation'] })
+      await expect.poll(waits).toBe(true)
+      watching()
+      handle.setUserPaused(false)
+      await expect.poll(answered).toBe(true)
+      expect((await statuses()).has('Failed')).toBe(false)
+    } finally {
+      service.dispose()
+      close()
+    }
+  })
+
   it('runs a LiveService view end to end: hidden pauses it, showing resumes it, a restart loses it, and a Reconnect brings it back', async () => {
     const port = new LoopPort()
     const { supervisor, host } = await workbench(port)

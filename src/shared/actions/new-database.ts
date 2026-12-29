@@ -185,6 +185,7 @@ function growthProblem(file: NewDatabaseFile): string | undefined {
   return undefined
 }
 
+export const databaseNameNeeded = 'Enter a database name.'
 /**
  * Every problem with a design, in the order the document shows them. `facts` adds the server's rules: Linux has no FILESTREAM,
  * FILESTREAM must be enabled, ledger needs SQL Server 2022, Partial containment needs contained database authentication, an
@@ -193,7 +194,7 @@ function growthProblem(file: NewDatabaseFile): string | undefined {
 export function newDatabaseProblems(name: string, design: NewDatabaseDesign, facts?: NewDatabaseFacts): NewDatabaseProblem[] {
   const problems: NewDatabaseProblem[] = []
   const add = (problem: NewDatabaseProblem) => { problems.push(problem) }
-  if (name.trim() === '') add({ field: 'name', message: 'Enter a database name.' })
+  if (name.trim() === '') add({ field: 'name', message: databaseNameNeeded })
   else if (!sysname(name)) add({ field: 'name', message: 'A database name is at most 128 characters, without U+0000.' })
   else if (systemDatabaseNames.includes(fold(name))) add({ field: 'name', message: `${name} is a system database's name.` })
   if (design.owner !== undefined && !sysname(design.owner)) add({ field: 'owner', message: 'Owner must be a login name of 1 to 128 characters.' })
@@ -204,7 +205,8 @@ export function newDatabaseProblems(name: string, design: NewDatabaseDesign, fac
   if (groups.length > actionLimits.newDatabaseFilegroups) add({ field: 'filegroups', message: `A database has at most ${actionLimits.newDatabaseFilegroups} filegroups here.` })
   const groupNames = new Map<string, number>()
   groups.forEach((group, index) => {
-    if (!sysname(group.name)) add({ field: 'filegroups', filegroup: index, message: 'A filegroup name is 1 to 128 characters, without U+0000.' })
+    if (group.name === '') add({ field: 'filegroups', filegroup: index, message: 'Enter a name for the filegroup.' })
+    else if (!sysname(group.name)) add({ field: 'filegroups', filegroup: index, message: 'A filegroup name is 1 to 128 characters, without U+0000.' })
     else if (groupNames.has(fold(group.name))) add({ field: 'filegroups', filegroup: index, message: `Two filegroups are named ${group.name}.` })
     else groupNames.set(fold(group.name), index)
     if (group.type !== 'rows' && (group.readOnly || group.autogrowAllFiles)) add({ field: 'filegroups', filegroup: index, message: `Read-Only and Autogrow All Files apply to rows filegroups only (${group.name}).` })
@@ -226,7 +228,8 @@ export function newDatabaseProblems(name: string, design: NewDatabaseDesign, fac
   const fileNames = new Set<string>(), paths = new Set<string>()
   files.forEach((file, index) => {
     const at = { field: 'files' as const, file: index }
-    if (!sysname(file.name)) add({ ...at, column: 'name', message: `${label(file, index)}: a logical name is 1 to 128 characters, without U+0000.` })
+    if (file.name === '') add({ ...at, column: 'name', message: `${label(file, index)}: enter a logical name.` })
+    else if (!sysname(file.name)) add({ ...at, column: 'name', message: `${label(file, index)}: a logical name is 1 to 128 characters, without U+0000.` })
     else if (fileNames.has(fold(file.name))) add({ ...at, column: 'name', message: `Two files are named ${file.name}.` })
     else fileNames.add(fold(file.name))
     const group = file.filegroup === undefined ? undefined : groups[groupNames.get(fold(file.filegroup)) ?? -1]

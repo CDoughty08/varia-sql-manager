@@ -367,16 +367,19 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 throw new RequestException("NOT_CONNECTED", "Connect to a SQL Server first.");
             using var scope = new EntraConnectScope(token, expected?.StartsWith("entra:", StringComparison.Ordinal) == true ? expected : null);
             if (owner is not null) owner.Opening = true;
-            var abandoned = false;
+            bool abandoned = false, started = !token.IsCancellationRequested, opened = false;
             try
             {
                 await entra.OpenPooledAsync(connection, token, OpenConnection);
+                opened = true;
+                // Before the identity probe: a session whose probe is cancelled goes back to its pool and stays Varia's.
+                Record(connection);
                 if (expected?.StartsWith("sid:", StringComparison.Ordinal) == true)
                     ConnectionPrincipal.Match(expected, await ProbePrincipal(connection, token));
-                Record(connection);
             }
             catch (Exception error)
             {
+                if (started && !opened && token.IsCancellationRequested && owner is { Own: true, Pooled: true, Finding: false }) RecordLeftover(owner);
                 abandoned = ConnectionFailures.HasPendingAbandonedOpen(connection);
                 if (abandoned && owner is not null) owner.Abandoned = true;
                 // Retire untrusted sessions, but do not evict unrelated healthy pool members for cancellation or a lost socket.
@@ -509,6 +512,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// pooled connection is recorded only for freeing a database.</summary>
     private sealed record Owner(string ConnectionId, bool Pooled, string? PrincipalId)
     {
+        /// <summary>A pooled connection's settings as its pool is keyed by (an opened connection no longer gives its password).</summary>
+        internal string? PoolSettings { get; init; }
+        /// <summary>The session its last open was given was not one of Varia's own known ones before.</summary>
+        internal bool NewSession { get; set; }
+        /// <summary>Opened by <see cref="RecordLeftoverAsync"/>, whose time limit is no reason to look for another session.</summary>
+        internal bool Finding { get; set; }
         private readonly Lock cleanupGate = new();
         private int opening;
         private int abandoned;
@@ -556,7 +565,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 connection.ConnectionString = new SqlConnectionStringBuilder(connection.ConnectionString) { ConnectRetryCount = 0 }.ConnectionString;
             if (entraPools.TryGetValue(connectionId, out var authentication)) authentication.Configure(connection);
             var pooled = new SqlConnectionStringBuilder(connection.ConnectionString).Pooling;
-            var owner = new Owner(connectionId, pooled, principal) { Own = own };
+            var owner = new Owner(connectionId, pooled, principal) { Own = own, PoolSettings = pooled ? connection.ConnectionString : null };
             owners.AddOrUpdate(connection, owner);
             if (principal is not null)
                 connection.StateChange += (sender, change) =>
@@ -595,7 +604,11 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         OwnSessionLedger[] ledgers = owner.Own ? owner.Pooled ? [ownSessions, poolSessions] : [ownSessions] : owner.Pooled ? [poolSessions] : [];
         if (ledgers.Length == 0) return;
         var session = connection.ServerProcessId;
-        foreach (var ledger in ledgers) ledger.Opened(owner.ConnectionId, session, owner.Pooled);
+        foreach (var ledger in ledgers)
+        {
+            var added = ledger.Opened(owner.ConnectionId, session, owner.Pooled);
+            if (ledger == ownSessions) owner.NewSession = added;
+        }
         System.Data.StateChangeEventHandler? closed = null;
         closed = (_, change) =>
         {
@@ -606,6 +619,71 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         connection.StateChange += closed;
         // A connection that closed before the handler was in place said so to nobody.
         if (connection.State != System.Data.ConnectionState.Open) closed(connection, new(System.Data.ConnectionState.Open, connection.State));
+    }
+
+    /// <summary>The pools whose left-over session is being recorded, and whether another open was cancelled meanwhile.</summary>
+    private readonly Dictionary<(string ConnectionId, string Settings), bool> leftovers = [];
+    /// <summary>The most sessions taken from a pool at once to find the left-over one.</summary>
+    private const int LeftoverLimit = 8;
+    /// <summary>How long finding one may take in all: a profile's connect timeout may be 0, no limit, or an hour. The checks set it.</summary>
+    internal TimeSpan LeftoverBudget { get; set; } = TimeSpan.FromSeconds(30);
+    /// <summary>How often one has been looked for, for the checks: a search may be over before they look at <see cref="FindingLeftovers"/>.</summary>
+    internal int LeftoverSearches { get; private set; }
+    /// <summary>The pools whose left-over session is being looked for (the checks wait for none).</summary>
+    internal int FindingLeftovers { get { lock (leftovers) return leftovers.Count; } }
+
+    /// <summary>SqlClient does not stop a login that a pooled open waits for: a cancelled open leaves it to finish, and its session goes to
+    /// the pool without any connection having been given its id, so the Activity Monitor would list it as a stranger's. The pool answers
+    /// opens in turn, so one that nobody cancels is given that session: it is recorded and goes back to the pool. Where the login failed
+    /// the pool answers with that failure, and there is nothing to record; one that takes longer than <see cref="LeftoverBudget"/> is let be.</summary>
+    private void RecordLeftover(Owner owner)
+    {
+        var key = (owner.ConnectionId, owner.PoolSettings!);
+        lock (leftovers)
+        {
+            if (leftovers.ContainsKey(key)) { leftovers[key] = true; return; }
+            leftovers[key] = false;
+            LeftoverSearches++;
+        }
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                await RecordLeftoverAsync(owner);
+                lock (leftovers)
+                {
+                    if (!leftovers[key]) { leftovers.Remove(key); return; }
+                    leftovers[key] = false;
+                }
+            }
+        });
+    }
+    private async Task RecordLeftoverAsync(Owner owner)
+    {
+        // Sessions already known may be idle in the pool too: they are held until the unknown one comes.
+        var held = new List<SqlConnection>();
+        using var limit = new CancellationTokenSource(LeftoverBudget);
+        try
+        {
+            bool found;
+            do
+            {
+                // Refused once the connection id is disconnected.
+                var connection = Owned(new SqlConnection(owner.PoolSettings), owner.ConnectionId);
+                held.Add(connection);
+                if (owners.TryGetValue(connection, out var finding)) finding.Finding = true;
+                await Open(connection, limit.Token);
+                found = !owners.TryGetValue(connection, out var given) || given.NewSession;
+            }
+            while (!found && held.Count < LeftoverLimit);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { }
+        finally
+        {
+            foreach (var connection in held)
+                try { await connection.DisposeAsync(); }
+                catch (Exception error) when (error is not OutOfMemoryException) { }
+        }
     }
     bool IActivityHost.IsConnected(string connectionId) => connections.ContainsKey(connectionId);
     ServerProfile? IActivityHost.Profile(string connectionId) => ((ILiveHost)this).Profile(connectionId);
@@ -1684,12 +1762,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         return await ReadDatabasesAsync(connection, token);
     }
 
+    internal const string DatabasesSql = OwnSql.Marker + "SELECT name, CONVERT(bit, CASE WHEN database_id <= 4 THEN 1 ELSE 0 END), CONVERT(bit, CASE WHEN source_database_id IS NOT NULL THEN 1 ELSE 0 END) FROM sys.databases WHERE HAS_DBACCESS(name) = 1 ORDER BY name;";
     private static async Task<List<DatabaseInfo>> ReadDatabasesAsync(SqlConnection connection, CancellationToken token)
     {
         await using var command = connection.CreateCommand();
         // The caller's token carries the deadline; a CommandTimeout expiring with it could desynchronise the connection.
         command.CommandTimeout = 0;
-        command.CommandText = "SELECT name, CONVERT(bit, CASE WHEN database_id <= 4 THEN 1 ELSE 0 END), CONVERT(bit, CASE WHEN source_database_id IS NOT NULL THEN 1 ELSE 0 END) FROM sys.databases WHERE HAS_DBACCESS(name) = 1 ORDER BY name;";
+        command.CommandText = DatabasesSql;
         await using var reader = await command.ExecuteReaderAsync(token);
         var result = new List<DatabaseInfo>();
         while (await reader.ReadAsync(token)) result.Add(new(reader.GetString(0), reader.GetBoolean(1), reader.GetBoolean(2)));
@@ -1700,7 +1779,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>tables.columns' statement, run in the object's database through sp_executesql: the table's or view's id by
     /// schema and name (sys.all_objects, not OBJECT_ID, so no name is parsed), then its columns.</summary>
-    internal const string ColumnsSql = "DECLARE @id int = (SELECT o.object_id FROM sys.all_objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
+    internal const string ColumnsSql = OwnSql.Marker + "DECLARE @id int = (SELECT o.object_id FROM sys.all_objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
         + "WHERE s.name = @schema AND o.name = @name AND o.type IN ('U', 'V'));\n"
         + "SELECT CONVERT(bit, CASE WHEN @id IS NULL THEN 0 ELSE 1 END);\n"
         + "SELECT TOP (4097) c.name, TYPE_NAME(c.user_type_id) FROM sys.all_columns AS c WHERE c.object_id = @id"

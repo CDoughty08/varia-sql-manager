@@ -20,16 +20,19 @@ import {
   CONTAINER_HEADER_HEIGHT,
   CONTAINER_TITLE_LEFT,
   buildControlFlowScene,
+  constraintBadgeRoom,
   findContainerAtPoint,
   findSiblingExecutableNames,
+  shownNodesFor,
   type ControlFlowScene,
   type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
-import { CANVAS_TOP_INSET, computeRevealCamera, measureCanvasOverlays, unionRect, type CanvasCamera } from './canvas-overlays'
+import { CANVAS_TOP_INSET, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, type CanvasCamera } from './canvas-overlays'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import { useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
+import { useSsisPalette } from './canvas-colors'
 import type { SsisCanvasColors, SsisCanvasEngine } from './SsisCanvasEngine'
 import {
   SSIS_TOOLBOX_BLUEPRINT_MIME,
@@ -48,6 +51,8 @@ export interface ControlFlowCanvasHandle {
   panToNode(nodeId: string): boolean
   /** Pans just enough to show the given nodes clear of what floats over the canvas, once they are in the scene. */
   revealNodes(nodeIds: readonly string[]): void
+  /** The same for one task or constraint of the package, by id. One inside a collapsed container shows the container. */
+  revealItem(id: string): void
   /** Brings the first task a starting run reaches into view, once. */
   revealNextRunningTask(): void
   /** Takes that back when the run did not start or is over. */
@@ -122,34 +127,7 @@ const executableKindSet = new Set<string>(ssisExecutableKinds)
 
 export function useSsisCanvasColors(): SsisCanvasColors {
   const { theme } = useWorkbench()
-  const active = useServiceSnapshot(theme).active
-  const colors = active.colors
-  const isDark = active.type === 'dark'
-
-  return useMemo<SsisCanvasColors>(() => ({
-    isDark,
-    canvas: colors['editor.background'],
-    dots: colors['charts.canvasDots'],
-    card: colors['editorWidget.background'],
-    cardHeader: colors['sideBar.background'],
-    containerBg: colors['sideBar.background'],
-    overlay: colors['menu.background'],
-    text: colors.foreground,
-    textStrong: colors['settings.headerForeground'],
-    muted: colors.descriptionForeground,
-    border: colors['panel.border'],
-    borderStrong: colors['editorWidget.border'],
-    accent: colors.focusBorder,
-    accentSurface: colors['list.inactiveSelectionBackground'],
-    textAccent: colors['list.highlightForeground'],
-    selection: colors['list.activeSelectionBackground'],
-    success: colors.successForeground,
-    error: colors.errorForeground,
-    warning: colors.warningForeground,
-    blue: colors['charts.blue'],
-    purple: colors['charts.purple'],
-    teal: colors['charts.green']
-  }), [colors, isDark])
+  return useSsisPalette(useServiceSnapshot(theme).active)
 }
 
 export default function ControlFlowCanvasView({
@@ -193,10 +171,12 @@ export default function ControlFlowCanvasView({
 }: ControlFlowCanvasViewProps) {
   const { platform, gestures } = useWorkbench()
   const palette = useSsisCanvasColors()
+  // The system colors leave no hue to tell a constraint's outcome by.
+  const nameOutcomes = palette.faded !== undefined
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const pendingPanNodeIdRef = useRef<string | null>(null)
-  const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly from: ControlFlowScene } | null>(null)
+  const pendingRevealRef = useRef<{ readonly ids: readonly string[]; readonly constraintId?: string; readonly from: ControlFlowScene } | null>(null)
   const pendingZoomToFitRef = useRef(false)
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingViewportRef = useRef<{
@@ -236,8 +216,8 @@ export default function ControlFlowCanvasView({
   const [engineReadyTick, setEngineReadyTick] = useState(0)
 
   const scene: ControlFlowScene = useMemo(
-    () => buildControlFlowScene(executables, precedenceConstraints, layout, scopeKey),
-    [executables, precedenceConstraints, layout, scopeKey]
+    () => buildControlFlowScene(executables, precedenceConstraints, layout, scopeKey, undefined, nameOutcomes),
+    [executables, precedenceConstraints, layout, scopeKey, nameOutcomes]
   )
 
   const latestRef = useRef({
@@ -488,8 +468,9 @@ export default function ControlFlowCanvasView({
     const placed = pending.ids.flatMap(id => current.nodeById.get(id) ?? [])
     if (placed.length < pending.ids.length && current === pending.from) return
     pendingRevealRef.current = null
-    const bounds = unionRect(placed)
-    const next = bounds && computeRevealCamera(bounds, eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current))
+    const line = pending.constraintId ? current.constraintById.get(pending.constraintId) : undefined
+    const now = [eng.getCamera(), eng.getViewportSize(), measureCanvasOverlays(hostRef.current)] as const
+    const next = line ? computeRevealLineCamera(placed, line.samples, constraintBadgeRoom(line), ...now) : computeRevealItemsCamera(placed, ...now)
     if (next) eng.setCamera(next, true)
   }, [])
 
@@ -655,6 +636,11 @@ export default function ControlFlowCanvasView({
 
   useEffect(() => {
     if (!canvasHandleRef) return
+    const revealNodes = (nodeIds: readonly string[], constraintId?: string) => {
+      const current = latestRef.current.scene
+      pendingRevealRef.current = { ids: nodeIds, constraintId, from: current }
+      applyPendingReveal(current)
+    }
     canvasHandleRef.current = {
       zoomIn: () => engineRef.current?.zoom(1.2),
       zoomOut: () => engineRef.current?.zoom(1 / 1.2),
@@ -698,11 +684,8 @@ export default function ControlFlowCanvasView({
         }, true)
         return true
       },
-      revealNodes: nodeIds => {
-        const current = latestRef.current.scene
-        pendingRevealRef.current = { ids: nodeIds, from: current }
-        applyPendingReveal(current)
-      },
+      revealNodes: nodeIds => revealNodes(nodeIds),
+      revealItem: id => revealNodes(shownNodesFor(latestRef.current.scene, latestRef.current.executables, id), id),
       revealNextRunningTask: () => engineRef.current?.revealNextRunningTask(),
       cancelRunReveal: () => engineRef.current?.cancelRunReveal()
     }

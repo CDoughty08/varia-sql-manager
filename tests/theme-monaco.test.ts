@@ -109,7 +109,7 @@ describe('Monaco theme', () => {
     expect(keys.filter(key => !registered.includes(`registerColor('${key}'`))).toEqual([])
     // styles.css marks added and removed lines by these classes, and lets a tinted line drop the current line's highlight.
     const widget = monaco('editor', 'browser', 'widget', 'diffEditor', 'style.css'), styles = readFileSync('src/renderer/src/styles.css', 'utf8')
-    for (const name of ['line-insert', 'line-delete', 'gutter-insert', 'gutter-delete', 'insert-sign', 'delete-sign', 'side-by-side', 'diff-range-empty']) {
+    for (const name of ['line-insert', 'line-delete', 'gutter-insert', 'gutter-delete', 'insert-sign', 'delete-sign', 'side-by-side', 'char-insert', 'char-delete', 'diff-range-empty']) {
       expect(widget, name).toContain('.' + name)
       expect(styles, name).toContain('.' + name)
     }

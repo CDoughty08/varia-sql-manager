@@ -477,6 +477,14 @@ text and database come from a cache of 2,000 texts, read for the shown rows that
 4 statements per sample, most expensive first; until its text arrives a row says "Loading text…", which the
 filter box does not match. A text SQL Server no longer has, or one the login may not read, stays blank.
 
+Varia's own queries are left out unless **Varia's own** is on. The server's query statistics do not name the program, so
+the SQL Varia runs by itself (this monitor and the other live views, Object Explorer, search and IntelliSense, Query Store,
+deadlocks and the SSIS Catalog) starts with the comment `/* Varia SQL Manager */`, which the text statement looks for. A query
+is Varia's own when a text of it has the comment and no text read of it lacks it. They are left out before the list is cut to
+its rows, and the switch acts on the last sample at once. Some still show: a query until its text is read, the statements
+inside a system procedure that Varia calls, what an older version of Varia ran, and what you asked for, such as a script or
+an object action. SQL in your query tabs always shows.
+
 ### TempDB Files (`tempdbSpace`)
 
 Probe `activity.memory`; key `fileId`; at most 256 rows. Default order: Total (MB) descending.
@@ -543,6 +551,7 @@ Toggles: System sessions (`activityMonitor.showSystemSessions`, off by default),
 case-insensitively against Login, Database, Application, Agent Job, Host Name, Command, Wait Type, Status.
 Header funnels (or Alt+Down in a cell) list each value with its count, and (Blanks), with the results grid's action list, for Login, Database, Application, Host Name, Wait Type, Command, Status.
 Several values in one column match any of them; filters on several columns must all match.
+Recent Expensive Queries has Varia's own too (off by default).
 Resource Waits has Hide benign waits (on by default), which leaves out benign wait types and the Idle category.
 
 | Data File I/O view | Id | Shows |
@@ -682,7 +691,9 @@ Varia's: a client sets all three at login, so a pool session must also be one wh
 Object Actions connection to that server was given when it opened, and that it may still hold: an Object Actions
 session's until its connection closes, a pool session's while a connection holds it and for 10 minutes after the last
 closes, past the 4 to 8 minutes SqlClient keeps an idle pooled connection (SQL Server gives a freed id to the next
-client). A session that only claims them, under any other id, shows as itself. The ledger can be wrong for a while:
+client). SqlClient lets the login of a cancelled pooled open finish and keeps its session in the pool, so Varia takes that
+session once to record its id and gives it back (`SqlService.RecordLeftover`).
+A session that only claims them, under any other id, shows as itself. The ledger can be wrong for a while:
 SqlClient's idle connection resiliency, which the Object Explorer and Scripting pools keep, can give a held connection a
 new session id without opening it again, so that session shows as itself and its old id, which SQL Server may give to
 another client, still counts. That only labels; ending a session (`VariaSessions.Protected`, for Kill) refuses every
@@ -826,7 +837,8 @@ connection; a lock wait or another passing failure waits out the keep time.
 
 The Agent Job cell is a link: a click, or Enter on it, opens the job's document (focused if it is open) at its History, which
 shows the run live. Query Output's menu in the three session panes adds **Open Job** (`activity.openJob`) and **Stop Job**
-(`activity.stopJob`), and the palette has both; they act on the row as Details does. Stop Job is the job menu's guarded
+(`activity.stopJob`), and the palette has both; they act on the row as Details does, and are off
+for a session that runs no job. Stop Job is the job menu's guarded
 Stop, run without a confirm as Object Explorer's is (the `stopJob` object action with the job id the program name carries, so a job since replaced under the name is
 refused); its answer is a notification, as Kill's (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job's name, so a
 login msdb names no job to is told why instead. The Details flyout lists the job under Identity and Now, as a link, and Copy

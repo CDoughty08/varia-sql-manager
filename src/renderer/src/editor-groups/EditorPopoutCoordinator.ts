@@ -49,6 +49,7 @@ export interface PopoutCoordinatorHost {
   reconcile(defaultToMain?: boolean): void
   publish(overrideActiveId?: string): void
   focusLater(doc?: Document): void
+  focusShown(windowId: string | undefined): void
   withReconciling<T>(run: () => T): T
   totalGroupCount(): number
   isDisposed(): boolean
@@ -69,6 +70,9 @@ export class EditorPopoutCoordinator {
   private popouts: EditorPopoutRecord[] = []
   private readonly popoutListeners = new Set<(records: readonly EditorPopoutRecord[]) => void>()
   private closing = false
+  private asking = false
+  /** Popouts gone while they held edits, which dock back once those are applied. */
+  private readonly docking = new Set<string>()
   private frozenPopouts: FrozenPopoutSnapshot[] = []
 
   constructor(
@@ -119,6 +123,28 @@ export class EditorPopoutCoordinator {
 
   allPopoutable(ids: readonly string[]): boolean {
     return ids.length > 0 && ids.every(id => this.adapter.canPopOut(id))
+  }
+
+  /**
+   * Whether a move of `ids` between windows has to wait for the user's answer about edits it would drop. `retry` makes the
+   * move again once they are settled, since tabs, groups and windows may have changed meanwhile.
+   */
+  private waitsForEdits(ids: readonly string[], retry: () => void): boolean {
+    if (this.asking) return true
+    const question = this.adapter.confirmMoveToWindow?.(ids)
+    if (!question) return false
+    this.asking = true
+    question.finally(() => { this.asking = false }).then(
+      confirmed => { if (confirmed && !this.host.isDisposed() && !this.host.isUnloading()) retry() },
+      error => { this.workbench.commands.reportError(error instanceof Error ? error.message : 'The editor could not move.') }
+    )
+    return true
+  }
+
+  /** Closing a popout docks its tabs back, so it waits too. A close the app itself makes no longer asks here. */
+  private holdsClose(windowId: string): boolean {
+    if (this.closing || this.host.isDisposed() || this.host.isUnloading() || !this.popoutById(windowId)) return false
+    return this.waitsForEdits(this.ownedIdsOf(windowId), () => this.moveWindowToMain(windowId))
   }
 
   private globalPopoutCount(): number {
@@ -219,6 +245,7 @@ export class EditorPopoutCoordinator {
     const activeMoving = activeId && movingIds.includes(activeId) ? activeId : movingIds[0]
     const doc = this.adapter.get(activeMoving)
     if (!doc) return
+    if (this.waitsForEdits(movingIds, () => this.popOutIds(movingIds, activeId, at))) return
     const scale = pageZoomFactor()
     const windowId = crypto.randomUUID()
     const name = 'varia-editor-' + windowId
@@ -252,6 +279,7 @@ export class EditorPopoutCoordinator {
       opened,
       dipBounds,
       pendingInit: { documents: movingIds, active: activeMoving },
+      holdsClose: () => this.holdsClose(windowId),
       onClosed: () => this.popoutClosed(windowId)
     })
     this.adapter.onBeforeMoveToWindow?.(movingIds)
@@ -273,6 +301,10 @@ export class EditorPopoutCoordinator {
     const validIds = [...new Set(ids)].filter(docId => !!this.adapter.get(docId) && this.ownerOf(docId) !== targetPane.windowId)
     if (!validIds.length) return
     if (targetPane.windowId && !this.allPopoutable(validIds)) return
+    if (this.waitsForEdits(validIds, () => {
+      const pane = this.host.paneFor(targetPane.windowId)
+      if (pane) this.moveIdsToPane(validIds, activeId, pane, this.dropStillThere(pane, drop))
+    })) return
     const prevOwners = new Map<string, string | undefined>(validIds.map(docId => [docId, this.ownerOf(docId)]))
     const sourceWindowIds = new Set<string | undefined>(prevOwners.values())
     const active = activeId && validIds.includes(activeId) ? activeId : validIds[0]
@@ -292,6 +324,10 @@ export class EditorPopoutCoordinator {
     this.adapter.onPaneStateChanged?.()
     focusWindowOf(targetPane.root)
     this.host.focusLater(targetPane.root.ownerDocument)
+  }
+
+  private dropStillThere<T extends { readonly group?: DockviewGroupPanel }>(pane: PaneRuntime, drop: T | undefined): T | undefined {
+    return drop?.group && !pane.api.groups.includes(drop.group) ? undefined : drop
   }
 
   moveToMain(id: string, drop?: { readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }): void {
@@ -324,6 +360,7 @@ export class EditorPopoutCoordinator {
       this.moveIdsToPane([id], id, targetPane, { group: localGroup, position: drop?.position, index: drop?.index })
       return
     }
+    if (this.waitsForEdits([id], () => this.moveToWindow(id, targetWindowId, drop))) return
     this.adapter.onBeforeMoveToWindow?.([id])
     this.owners.set(id, targetWindowId)
     this.removeFromSourceWindow(sourceWindowId, id)
@@ -380,6 +417,19 @@ export class EditorPopoutCoordinator {
   ): void {
     const record = this.popoutById(windowId)
     if (!record || targetPane.windowId === windowId) return
+    if (this.waitsForEdits(this.ownedIdsOf(windowId), () => {
+      const target = this.host.paneFor(targetPane.windowId)
+      if (target) this.moveWindowToPane(windowId, target, this.dropStillThere(target, drop))
+    })) return
+    this.dockWindow(record, targetPane, drop)
+  }
+
+  private dockWindow(
+    record: EditorPopoutRecord,
+    targetPane: PaneRuntime,
+    drop?: { readonly group?: DockviewGroupPanel; readonly position?: Position; readonly edge?: boolean; readonly index?: number }
+  ): void {
+    const windowId = record.id
     const pane = this.host.paneFor(windowId)
     const ordered = this.ownedIdsOf(windowId)
     let activeInWindow: string | undefined
@@ -411,6 +461,8 @@ export class EditorPopoutCoordinator {
 
   moveAllToMain(): void {
     const ids = this.popouts.map(record => record.id)
+    // One round of questions for all of them.
+    if (this.waitsForEdits(ids.flatMap(id => this.ownedIdsOf(id)), () => this.moveAllToMain())) return
     for (const id of ids) this.moveWindowToMain(id)
   }
 
@@ -514,7 +566,19 @@ export class EditorPopoutCoordinator {
       this.closePopoutRecord(windowId, snapshot.documents)
       return
     }
-    this.moveWindowToMain(windowId)
+    if (this.docking.has(windowId)) return
+    const dock = () => {
+      const mainPane = this.host.paneFor(undefined)
+      if (mainPane) this.dockWindow(record, mainPane)
+    }
+    // Chromium does not hold the close of a window the user never pressed or typed in.
+    const applied = this.adapter.confirmMoveToWindow?.(this.ownedIdsOf(windowId), true)
+    if (!applied) { dock(); return }
+    this.docking.add(windowId)
+    void applied.catch(() => false).then(() => {
+      this.docking.delete(windowId)
+      if (!this.host.isUnloading() && !this.host.isDisposed() && this.popoutById(windowId)) dock()
+    })
   }
 
   pollPopouts(): void {
@@ -564,6 +628,8 @@ export class EditorPopoutCoordinator {
       dipBounds,
       pendingInit: { documents: win.documents, active: activeId, layout: win.json },
       suppressInitialFocus,
+      holdsClose: () => this.holdsClose(win.id),
+      onFirstFocus: () => this.host.focusShown(win.id),
       onClosed: () => this.popoutClosed(win.id)
     })
     for (const docId of win.documents) this.owners.set(docId, win.id)

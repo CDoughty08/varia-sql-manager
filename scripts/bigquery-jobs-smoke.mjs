@@ -13,7 +13,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputPosition, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
   placesDuring, queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, seeToast, statusBar, serverTypeChoice, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -563,6 +563,13 @@ try {
   }
   // Beside the Parameters button a bar over 860px has the label's room, a narrower one none: neither moves the button as a transaction starts.
   const parameterQuery = 'SELECT order_id, region FROM sales.orders WHERE region = @region'
+  // The docks lay out a frame after the window's resize event, and Object Explorer keeps its width: the bar has followed once the rest is as wide as before.
+  const resizeBar = async width => {
+    const beside = () => queryBar(page).evaluate(bar => Math.round(innerWidth - bar.getBoundingClientRect().width))
+    const before = await beside()
+    await resizeContent(app, page, width, 700)
+    await expect.poll(beside, { message: `query bar laid out in a ${width}px window` }).toBe(before)
+  }
   const wideStarts = async () => {
     await setQuery(parameterQuery)
     await expect(queryBar(page).getByRole('button', { name: /^Parameters \(1\)/ })).toBeVisible({ timeout: 20000 })
@@ -570,25 +577,25 @@ try {
     if (!await queryTransactionChip(page).count()) expect(await queryEstimateCutWidths(page, '≈ 10.00 MiB · < $0.01', [760, 1200])).toEqual([])
     const starts = []
     for (const width of [1120, 1240]) {
-      await resizeContent(app, page, width, 700)
+      await resizeBar(width)
       const bar = (await queryBar(page).boundingBox()).width
       expect(bar).toBeGreaterThan(700)
       expect(bar).toBeLessThan(900)
       starts.push(await queryBarButtonStarts(page))
     }
-    await resizeContent(app, page, 1024, 700)
+    await resizeBar(1024)
     return starts
   }
   const roomyStarts = await wideStarts()
   // The estimate has a room of its own: no button moves as one comes or goes (the Parameters button does).
-  await resizeContent(app, page, 1240, 700)
+  await resizeBar(1240)
   await setQuery(' ')
   await expect(queryBar(page).getByRole('status', { name: /^Estimate/ })).toHaveCount(0, { timeout: 20000 })
   const emptyStarts = await queryBarButtonStarts(page)
   await setQuery('SELECT order_id, region FROM sales.orders')
   await estimated()
   expect(await queryBarButtonStarts(page)).toEqual(emptyStarts)
-  await resizeContent(app, page, 1024, 700)
+  await resizeBar(1024)
   await setQuery('SELECT order_id, region FROM sales.orders')
   await estimated()
   // This bar is too narrow for the scope label, so the chip and the estimate come after the buttons: none moves as the transaction ends.
@@ -649,6 +656,13 @@ try {
   await jobCard.getByRole('button', { name: 'Hide job info' }).click()
   await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
+  // Beside the query the card is at its narrowest: its buttons take another row, and none leaves it.
+  await outputPosition(page).click()
+  await expect.poll(async () => (await jobCard.boundingBox())?.width ?? 0).toBeLessThan(480)
+  const pastCard = () => jobCard.evaluate(card => [...card.querySelectorAll('button')].filter(button => button.getBoundingClientRect().right > card.getBoundingClientRect().right).map(button => button.textContent || button.getAttribute('aria-label')))
+  await expect(jobCard.getByRole('button', { name: 'Inspect Properties' })).toHaveCount(1)
+  await expect.poll(pastCard).toEqual([])
+  await outputPosition(page).click()
   await resizeContent(app, page, ...initialSize)
   console.log('Output Execution plan passed: running a query renders BigQueryPlanViewer toolbar and inspector in OutputPane.')
 
