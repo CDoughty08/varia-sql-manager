@@ -12,8 +12,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   Monitor, Table Designer, Properties, XML/JSON values) leaves the tab strip anchored at the top with no vertical jump.
   Connected bars paint a `1 px` top hairline, soft leading wash and tinted connection-pill border from the connection's
   color (neutral when unset), and show the connection's friendly alias in the collapsed server box with full host
-  details in the dropdown options and tooltip. While the server disconnects, the disabled database list
-  keeps its choices so the two boxes resize together when the server label changes.
+  details in the dropdown options and tooltip. The disabled database list keeps its choices while the server
+  disconnects. Once the server shows **Disconnected**, the list drops the other databases.
 - **Execute, Cancel and Plan menu.** While idle, the primary button reads **Execute**, with **All** beside it as plain text.
   With text selected it reads **Run Selection**, and a filled label gives the lines (`Line N` / `Lines N–M`); a click inside
   the selection clears it and places the caret. The label is also filled for a previewed statement and for **Both dialects**.

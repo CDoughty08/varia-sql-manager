@@ -43,7 +43,7 @@ describe('query context lists', () => {
     const model = queryContextModel(input({ connections: [closing('a'), closing('b'), live('c')], databases: cached }))
     expect(model.live).toBe(false)
     expect(model.databaseDisabled).toBe(true)
-    // Native selects size to their longest option. Both pickers change together once disconnect succeeds.
+    // Keep the choices until the server reports that it has disconnected.
     expect(model.serverName).toBe(before.serverName)
     expect(model.databases).toEqual(before.databases)
     expect(model.servers.map(server => [server.id, server.disabled])).toEqual([['', false], ['a', true], ['c', false]])
