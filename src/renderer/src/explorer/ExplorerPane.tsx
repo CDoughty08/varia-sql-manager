@@ -1,5 +1,6 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
+import { nameEnds } from '../../../shared/server-name.ts'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled, useCommandsEnabled, useKeybindingLabel } from '../core/useCommand'
 import type { CommandArgs, CommandId } from '../core/types'
@@ -7,6 +8,7 @@ import type { IconId } from '../../../shared/icons'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
+import MiddleEllipsis from '../kit/MiddleEllipsis'
 import { StaleBadge } from '../kit/LivePill'
 import { explorerLiveWords, useExplorerLiveHealth } from './explorer-live'
 import { rowOwner } from './tree-model'
@@ -36,6 +38,14 @@ function ToolbarButton({ tool, enabled, tabbable, buttonRef, onFocus, onBlur }: 
 
 /** Focuses the tree in the window `near` is in: Object Explorer may be in a popout window (docs/popout-windows.md). */
 const focusTree = (near: Element | null | undefined) => (near?.ownerDocument ?? document).querySelector<HTMLElement>('[data-explorer-tree]')?.focus()
+
+/** Keeps keyboard focus on the tree when a primary click lands on non-interactive pane chrome (header, search row or footer). */
+const keepTreeFocus = (event: MouseEvent<HTMLDivElement>) => {
+  // The search box takes a press on its own edges, and a popover opened from the chrome is not part of it.
+  if (event.button !== 0 || (event.target as Element | null)?.closest('button, input, select, textarea, a, label, .search-field, [popover], [contenteditable="true"]')) return
+  event.preventDefault()
+  focusTree(event.currentTarget)
+}
 
 /**
  * SSMS's toolbar as an ARIA toolbar: one tab stop (the button used last, or the first enabled one), and the arrow keys,
@@ -129,7 +139,7 @@ function ExplorerSearch({ connectionId, inlineTools, tookFocus }: { readonly con
   useLayoutEffect(() => objectSearch.followExplorer(connectionId), [objectSearch, connectionId])
   // Search in Object Explorer asks for focus, perhaps before this pane was shown.
   useLayoutEffect(() => { if (objectSearch.takePaneFocus()) { input.current?.focus(); input.current?.select() } }, [objectSearch, paneFocus])
-  return <SearchPanel searchId={explorerSearchId} layout="pane" inputRef={input} onLeave={() => focusTree(input.current)} inlineTools={inlineTools} />
+  return <SearchPanel searchId={explorerSearchId} layout="pane" inputRef={input} onLeave={() => focusTree(input.current)} onChromeMouseDown={keepTreeFocus} inlineTools={inlineTools} />
 }
 
 /**
@@ -145,9 +155,14 @@ function ExplorerFooter({ servers, live, children }: { readonly servers: number;
     while (root && root.kind !== 'server' && root.parent !== 0) root = explorer.node(root.parent)
     if (root && root.kind !== 'server') root = undefined
     root ??= explorer.rootIds.length ? explorer.node(explorer.rootIds[0]) : undefined
-    return `${fresh?.label ?? ''}|${fresh?.updatedAt ?? ''}|${fresh?.staleSince ?? ''}|${root?.connectionId ?? ''}|${root?.label ?? ''}`
+    return `${fresh?.label ?? ''}|${fresh?.serverName?.name ?? ''}|${fresh?.serverName?.domain ?? ''}|${fresh?.updatedAt ?? ''}|${fresh?.staleSince ?? ''}|${root?.connectionId ?? ''}|${root?.label ?? ''}`
   })
   const fresh = explorer.listingFreshness(selected)
+  const own = fresh?.serverName && displayText(fresh.serverName.name)
+  const scope = !fresh ? undefined
+    : own !== undefined && (fresh.serverName?.domain || nameEnds(own).end)
+      ? <MiddleEllipsis {...nameEnds(own)} spoken />
+      : displayText(fresh.label)
   // The selected row's server, else the first: Object Explorer's live views there are slowed or waiting (docs/object-explorer.md).
   let root = selected === undefined ? undefined : explorer.node(rowOwner(selected))
   while (root && root.kind !== 'server' && root.parent !== 0) root = explorer.node(root.parent)
@@ -156,9 +171,9 @@ function ExplorerFooter({ servers, live, children }: { readonly servers: number;
   const health = useExplorerLiveHealth(liveData, root?.connectionId)
   const footer = useRef<HTMLDivElement>(null)
   const words = health ? explorerLiveWords(health, root?.label, (footer.current?.clientWidth ?? 400) < 300) : undefined
-  return <div className="explorer-footer" ref={footer}>
+  return <div className="explorer-footer" ref={footer} onMouseDown={keepTreeFocus}>
     {fresh && <span className="explorer-freshness" title={displayText(fresh.label)}>
-      <bdi className="explorer-freshness-scope">{displayText(fresh.label)}</bdi>
+      <bdi className="explorer-freshness-scope">{scope}</bdi>
       <span className="explorer-freshness-separator" aria-hidden="true">·</span>
       <StaleBadge updatedAt={fresh.updatedAt} {...(fresh.staleSince !== undefined ? { stale: { since: fresh.staleSince } } : {})} />
     </span>}
@@ -241,8 +256,8 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
     if (took && !empty && focusLost(paneDocument())) focusTree(header.current)
   }, [searchable, inMultiBar, empty])
   return <>
-    <div className="explorer-header pane-header" ref={header}><span className="pane-title">Object Explorer</span><ExplorerToolbar tools={headerTools} /><ExplorerMenuButton /></div>
-    {searchable ? <ExplorerSearch connectionId={selectedServer} inlineTools={inlineToolbar} tookFocus={tookFocus} /> : <div className="explorer-tools-bar">{inlineToolbar}</div>}
+    <div className="explorer-header pane-header" ref={header} onMouseDown={keepTreeFocus}><span className="pane-title">Object Explorer</span><ExplorerToolbar tools={headerTools} /><ExplorerMenuButton /></div>
+    {searchable ? <ExplorerSearch connectionId={selectedServer} inlineTools={inlineToolbar} tookFocus={tookFocus} /> : <div className="explorer-tools-bar" onMouseDown={keepTreeFocus}>{inlineToolbar}</div>}
     <div className="explorer-body" ref={background}>
       {serverCount ? <ExplorerErrorBoundary onReload={() => explorer.reset()} onReloaded={() => focusTree(header.current)}>
         <FaultProbe /><ExplorerTree activeConnectionId={activeConnectionId} activeQueryId={activeQueryId} /><PeekCard /></ExplorerErrorBoundary>
