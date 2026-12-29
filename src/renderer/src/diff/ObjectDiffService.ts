@@ -637,10 +637,26 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     })
   }
 
+  /** The server and database a tab takes from its left side. A disconnected side keeps its database, but no dead connection. */
+  private documentContextFor(target: DiffObjectTarget): { readonly connectionId: string | undefined; readonly targetId: string | undefined; readonly database: string } {
+    const live = this.resolveLiveConnection(target)
+    const { ref } = target
+    let database: string
+    if (target.provider === 'bigquery') {
+      // Only a dataset of the billing project can be a default dataset, and never an anonymous one.
+      const connection = live ?? this.o.connections.get(target.connectionId) ?? (target.targetId ? this.o.connections.get(target.targetId) : undefined)
+      database = connection && ref.project === connection.server && ref.dataset && !ref.dataset.startsWith('_') ? ref.dataset : ''
+    } else database = (ref.kind === 'database' ? ref.name : ref.database) ?? ''
+    return { connectionId: live?.id, targetId: live?.targetId ?? target.targetId, database }
+  }
+
   /** Opens an Object Diff tab for `left` and `right` and begins loading their DDL (respecting BigQuery billing guards). */
   openDiff(left: DiffObjectTarget, right: DiffObjectTarget): string {
     const title = tabTitleFor(left, right)
-    const document = this.o.documents.openCustom('objectDiff', title, left.connectionId, left.database)
+    const { connectionId, targetId, database } = this.documentContextFor(left)
+    const document = this.o.documents.openCustom('objectDiff', title, connectionId, database)
+    // A page of a disconnected server still names it, so New Query never moves to another one.
+    if (!connectionId && targetId) this.o.documents.update(document.id, { targetId })
     const initial: ObjectDiffView = {
       id: document.id,
       left: { target: left, status: 'loading', text: '' },
@@ -664,7 +680,7 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     await this.loadBoth(id, hasLoadedContent ? 'refresh' : 'initial')
   }
 
-  /** Swaps the left and right sides and updates the tab title. */
+  /** Swaps the left and right sides and updates the tab title and document context. */
   swapSides(id: string): void {
     const view = this.view(id)
     if (!view) return
@@ -681,7 +697,8 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
       version: view.version + 1
     })
     if (this.o.documents.get(id)) {
-      try { this.o.documents.update(id, { name: tabTitleFor(nextLeft.target, nextRight.target) }) } catch (error) { onUnexpectedError(error) }
+      const { connectionId, targetId, database } = this.documentContextFor(nextLeft.target)
+      try { this.o.documents.update(id, { name: tabTitleFor(nextLeft.target, nextRight.target), connectionId, targetId, database }) } catch (error) { onUnexpectedError(error) }
     }
   }
 

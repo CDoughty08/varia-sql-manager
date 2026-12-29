@@ -957,7 +957,8 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   open(connectionId?: string, text?: string, allServers = false, scope?: SearchScopeTarget, fuzzy = false, query?: Partial<Pick<SearchQueryState, 'scope' | 'types' | 'caseSensitive' | 'wholeWord' | 'regex' | 'fuzzy' | 'ignoreDeclaration'>>): string | undefined {
     const connection = connectionId ? this.o.connections.get(connectionId) : this.o.connections.getSnapshot().find(live)
     if (!live(connection)) throw new Error('Connect to a server to search its objects.')
-    const document = this.o.documents.openCustom('objectSearch', searchTitle, allServers ? undefined : connection.id, 'master')
+    // Server-level tab: no fixed database, so a new query opened from it follows the connection's default database or BigQuery dataset.
+    const document = this.o.documents.openCustom('objectSearch', searchTitle, allServers ? undefined : connection.id, '')
     if (!allServers) this.targetBindings.bind(document.id, connection.id)
     const scoped = allServers || scope === undefined ? {}
       : typeof scope === 'string' ? { database: scope }

@@ -103,7 +103,7 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
       tables.set(table, sample ? Math.min(sampleRows, rows) : rows)
       jobs.set(id, { query: config.query ?? '', table, dataset: config.defaultDataset, createdAt: Date.now() })
       if (holdNext) { running = id; holdNext = false }
-      inserted.push({ id, query: config.query ?? '', parameters: config.queryParameters ?? [] })
+      inserted.push({ id, query: config.query ?? '', parameters: config.queryParameters ?? [], ...config.defaultDataset ? { defaultDataset: config.defaultDataset } : {} })
       return [200, job(id)]
     }
     // Object Explorer lists open jobs. Cancellation can check for children, but these jobs are single statements.

@@ -115,45 +115,51 @@ try {
   // the UI thread, so the UI thread never blocks for long (generous bounds: CI machines are slow and shared).
   step = 'responsiveness'
   expect(await page.evaluate(() => ({ testMode: window.varia.testMode, results: typeof window.__variaResults }))).toEqual({ testMode: true, results: 'object' })
-  const synthesized = await app.evaluate(() => globalThis.__variaTest.synthesize('W1', 1000000))
-  expect(synthesized).toMatchObject({ generation: 1, state: 'complete', rowsRead: 1000000, columns: expect.arrayContaining([expect.objectContaining({ name: 'id', wire: 'text' })]) })
-  expect(synthesized.rowsAvailable).toBeGreaterThan(100000)
-  const responsiveness = await page.evaluate(async descriptor => {
-    const longTasks = []
-    const observer = new PerformanceObserver(list => { for (const entry of list.getEntries()) longTasks.push(Math.round(entry.duration)) })
-    observer.observe({ type: 'longtask' })
-    // Animation frames, and a timer heartbeat in case the hidden smoke window produces no frames.
-    let frames = 0, frameGap = 0, timerGap = 0, running = true
-    let lastFrame = performance.now(), lastTick = performance.now()
-    const frame = now => { frames++; frameGap = Math.max(frameGap, now - lastFrame); lastFrame = now; if (running) requestAnimationFrame(frame) }
-    requestAnimationFrame(frame)
-    const tick = () => { const now = performance.now(); timerGap = Math.max(timerGap, now - lastTick); lastTick = now; if (running) setTimeout(tick, 16) }
-    setTimeout(tick, 16)
-    const handle = window.__variaResults.open(descriptor)
-    const started = performance.now()
-    let rows = 0, first = []
-    for (let row = 0; row < descriptor.rowsAvailable; row += 4096) {
-      const window_ = await handle.getWindow(row, 4096)
-      if (row === 0) first = window_.text.slice(0, 8)
-      rows += window_.count
-    }
-    const elapsed = performance.now() - started
-    running = false
-    await new Promise(resolve => setTimeout(resolve, 50))
-    observer.disconnect()
-    await handle.close()
-    return { rows, elapsed: Math.round(elapsed), longTasks, frames, frameGap: Math.round(frameGap), timerGap: Math.round(timerGap), first, visibility: document.visibilityState }
-  }, synthesized)
-  console.log(`Read ${responsiveness.rows} rows in ${responsiveness.elapsed} ms (${Math.round(responsiveness.rows / responsiveness.elapsed * 1000)} rows/s); long tasks ${JSON.stringify(responsiveness.longTasks)}; ${responsiveness.frames} frames, largest frame gap ${responsiveness.frameGap} ms, largest timer gap ${responsiveness.timerGap} ms (${responsiveness.visibility} window).`)
-  expect(responsiveness.rows).toBe(synthesized.rowsAvailable)
-  expect(responsiveness.first).toEqual(['0', 'Customer 0000000000 GmbH', '2026-01-01 00:00:00.0000000', '0.00', '00000000-0000-4A1F-9C2E-00C04FC90000', expect.stringMatching(/^Note 0: /), '1', '0'])
-  // Linux measures no long task and gaps under 150 ms even on 2 CPUs; Windows runners are slower and shared, so they keep
-  // looser bounds.
+  // Linux usually measures no long task and gaps under 150 ms even on 2 CPUs; Windows runners are slower and shared, so
+  // they keep looser bounds. A read over a limit runs once more before it fails, as results-smoke's segments do: a shared
+  // runner can stall one task, while a UI thread that really blocks does so in both. Closing releases the result, so each
+  // read has its own.
   const linux = process.platform === 'linux'
-  expect(responsiveness.longTasks.filter(duration => duration > (linux ? 100 : 250))).toEqual([])
-  if (!linux) expect(responsiveness.longTasks.length).toBeLessThanOrEqual(2)
-  // A window that was never shown may get frames only once a second; then the timer heartbeat measures the UI thread.
-  expect(responsiveness.frames >= responsiveness.elapsed / 100 ? responsiveness.frameGap : responsiveness.timerGap).toBeLessThanOrEqual(linux ? 300 : 500)
+  for (let attempt = 1; ; attempt++) {
+    const synthesized = await app.evaluate(() => globalThis.__variaTest.synthesize('W1', 1000000))
+    expect(synthesized).toMatchObject({ generation: 1, state: 'complete', rowsRead: 1000000, columns: expect.arrayContaining([expect.objectContaining({ name: 'id', wire: 'text' })]) })
+    expect(synthesized.rowsAvailable).toBeGreaterThan(100000)
+    const responsiveness = await page.evaluate(async descriptor => {
+      const longTasks = []
+      const observer = new PerformanceObserver(list => { for (const entry of list.getEntries()) longTasks.push(Math.round(entry.duration)) })
+      observer.observe({ type: 'longtask' })
+      // Animation frames, and a timer heartbeat in case the hidden smoke window produces no frames.
+      let frames = 0, frameGap = 0, timerGap = 0, running = true
+      let lastFrame = performance.now(), lastTick = performance.now()
+      const frame = now => { frames++; frameGap = Math.max(frameGap, now - lastFrame); lastFrame = now; if (running) requestAnimationFrame(frame) }
+      requestAnimationFrame(frame)
+      const tick = () => { const now = performance.now(); timerGap = Math.max(timerGap, now - lastTick); lastTick = now; if (running) setTimeout(tick, 16) }
+      setTimeout(tick, 16)
+      const handle = window.__variaResults.open(descriptor)
+      const started = performance.now()
+      let rows = 0, first = []
+      for (let row = 0; row < descriptor.rowsAvailable; row += 4096) {
+        const window_ = await handle.getWindow(row, 4096)
+        if (row === 0) first = window_.text.slice(0, 8)
+        rows += window_.count
+      }
+      const elapsed = performance.now() - started
+      running = false
+      await new Promise(resolve => setTimeout(resolve, 50))
+      observer.disconnect()
+      await handle.close()
+      return { rows, elapsed: Math.round(elapsed), longTasks, frames, frameGap: Math.round(frameGap), timerGap: Math.round(timerGap), first, visibility: document.visibilityState }
+    }, synthesized)
+    console.log(`Read ${responsiveness.rows} rows in ${responsiveness.elapsed} ms (${Math.round(responsiveness.rows / responsiveness.elapsed * 1000)} rows/s); long tasks ${JSON.stringify(responsiveness.longTasks)}; ${responsiveness.frames} frames, largest frame gap ${responsiveness.frameGap} ms, largest timer gap ${responsiveness.timerGap} ms (${responsiveness.visibility} window).`)
+    expect(responsiveness.rows).toBe(synthesized.rowsAvailable)
+    expect(responsiveness.first).toEqual(['0', 'Customer 0000000000 GmbH', '2026-01-01 00:00:00.0000000', '0.00', '00000000-0000-4A1F-9C2E-00C04FC90000', expect.stringMatching(/^Note 0: /), '1', '0'])
+    // A window that was never shown may get frames only once a second; then the timer heartbeat measures the UI thread.
+    const gap = responsiveness.frames >= responsiveness.elapsed / 100 ? responsiveness.frameGap : responsiveness.timerGap
+    const within = responsiveness.longTasks.every(duration => duration <= (linux ? 100 : 250)) && (linux || responsiveness.longTasks.length <= 2) && gap <= (linux ? 300 : 500)
+    if (within) break
+    if (attempt === 2) throw new Error(`The UI thread was blocked in both reads: long tasks ${JSON.stringify(responsiveness.longTasks)}, largest gap ${gap} ms`)
+    console.log('Responsiveness: over a limit; reading once more.')
+  }
   console.log('Responsiveness passed: a million synthetic rows read through the results worker without blocking the UI.')
 
   // 7b. A live subscription through the real results worker and port to the backend's debug.synthetic source: each tick's

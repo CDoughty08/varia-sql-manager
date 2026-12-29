@@ -1747,10 +1747,21 @@ try {
     expect(await objectSearchSelected(page).evaluate(button => getComputedStyle(button.parentElement).outlineStyle)).toBe('solid')
     await page.emulateMedia({ forcedColors: null })
     // A reveal from the tab raises a popout that holds Object Explorer only while that window is hidden (raising it takes focus).
+    // The tree's thousands of rows are what this needs. Laid out before the window's style sheet loads, it once drew them all and froze every window.
+    expect(await explorerTree(page).evaluate(tree => tree.scrollHeight), 'the height of all rows').toBeGreaterThan(100_000)
+    await explorerTree(page).evaluate(tree => {
+      const count = () => { globalThis.mostMovedRows = Math.max(globalThis.mostMovedRows, tree.querySelectorAll('[role="treeitem"]').length) }
+      globalThis.mostMovedRows = 0
+      count()
+      globalThis.movedRows = new MutationObserver(count)
+      globalThis.movedRows.observe(tree, { childList: true, subtree: true })
+    })
     const opened = application.waitForEvent('window', { timeout: 30000 })
     await movePane(page, 'explorer', 'window')
     const popout = await opened
     await expect(explorerTree(popout)).toBeVisible()
+    await expect.poll(() => popout.evaluate(() => [...document.querySelectorAll('link[rel="stylesheet"]')].every(link => link.sheet))).toBe(true)
+    expect(await page.evaluate(() => { globalThis.movedRows.disconnect(); return globalThis.mostMovedRows }), 'rows drawn as the panel moved').toBeLessThanOrEqual(80)
     const popoutActive = () => popout.evaluate(text => {
       const id = document.querySelector('[data-explorer-tree]')?.getAttribute('aria-activedescendant')
       return (id && document.getElementById(id)?.querySelector(text)?.textContent) ?? ''
