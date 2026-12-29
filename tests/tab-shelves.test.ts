@@ -4,6 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DockviewGroupPanel } from 'dockview-react'
+import { domFocusAdapter, returnFocusTo } from '../src/renderer/src/core/focus'
 import { GestureService } from '../src/renderer/src/core/gestures'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -1272,5 +1273,568 @@ describe('editor group tab shelves', () => {
       act(() => { root.unmount() })
       host.remove()
     }
+  })
+
+  it('keeps single-row document tabs wide up to 252 px when widening the window, shared across shelves, and holds width while pointer stays over strip after close (UI-303)', () => {
+    const view = fixture(0, 4)
+    // At 1440 px (~1008 px strip) and 1920 px (~1448 px strip), 4 tabs stay 252 px instead of shrinking to 206 px.
+    view.resize(1008, 864)
+    expect(view.shelf(false).cellWidth).toBe(252)
+    expect(view.nodes.get('q1')!.style.width).toBe('252px')
+    view.resize(1448, 864)
+    expect(view.shelf(false).cellWidth).toBe(252)
+    expect(view.nodes.get('q1')!.style.width).toBe('252px')
+
+    // Six tabs in 1448 px share the free space (241 px each) rather than dropping to 7-column 206 px width.
+    const mixed = fixture(2, 6)
+    mixed.resize(1448, 864)
+    expect(mixed.shelf(true).cellWidth).toBe(241)
+    expect(mixed.shelf(false).cellWidth).toBe(241)
+    expect(mixed.nodes.get('p1')!.style.width).toBe('241px')
+    expect(mixed.nodes.get('q1')!.style.width).toBe('241px')
+
+    // Closing a tab while the pointer is inside the strip holds tab widths stable until the pointer leaves.
+    mixed.list.dispatchEvent(new PointerEvent('pointerenter', { bubbles: false }))
+    const removed = mixed.tabs.pop()!
+    mixed.group.panels.pop()
+    mixed.nodes.get(removed.id)!.remove()
+    mixed.documents.set([...mixed.tabs])
+    flushFrames()
+    expect(mixed.shelf(false).cellWidth).toBe(241)
+    expect(mixed.nodes.get('q1')!.style.width).toBe('241px')
+
+    // Leaving the strip releases the hold and widens the remaining 5 tabs to 252 px.
+    mixed.list.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }))
+    expect(mixed.shelf(false).cellWidth).toBe(252)
+    expect(mixed.nodes.get('p1')!.style.width).toBe('252px')
+    expect(mixed.nodes.get('q1')!.style.width).toBe('252px')
+  })
+
+  it('never makes tabs narrower as the strip widens while they fit in one row', () => {
+    for (let count = 1; count <= 6; count++) {
+      const view = fixture(0, count)
+      let last = 0
+      // Another column fits at each multiple of 196, so these are the widths on both sides of every step.
+      for (const width of Array.from({ length: 35 }, (_, step) => step * 49).flatMap(at => [at - 1, at]).filter(at => at >= count * 196)) {
+        view.resize(width, 864)
+        const { cellWidth } = view.shelf(false)
+        if (cellWidth < last || cellWidth > 252 || cellWidth * count > width) throw new Error(`${count} tabs: ${last} px, then ${cellWidth} px at ${width} px`)
+        last = cellWidth
+      }
+      expect(last).toBe(252)
+    }
+    // A strip narrower than one tab holds it whole.
+    const narrow = fixture(0, 1)
+    narrow.resize(150, 864)
+    expect(narrow.shelf(false).cellWidth).toBe(150)
+  })
+
+  describe('as tabs close and open', () => {
+    const strip = (width: number, count: number, rows = 1) => {
+      const view = fixture(0, count, { pinned: 1, unpinned: rows })
+      view.resize(width, 864)
+      const drawn = () => { flushFrames(); flushFrames(); return view.shelf(false).cellWidth }
+      const box = (id: string) => { const { left, top, width } = view.nodes.get(id)!.style; return [parseFloat(left), parseFloat(top), parseFloat(width)] as const }
+      return {
+        view, drawn, box,
+        ids: () => view.tabs.map(tab => tab.id),
+        /** The tabs in view with their Close, left to right in each row. */
+        shown: () => view.tabs.map(tab => tab.id).filter(id => { const [left, , wide] = box(id); return !view.nodes.get(id)!.hasAttribute('data-tab-overflow') && left + wide >= 24 && left + wide <= width + 1 }),
+        /** The tab whose Close, the last 24 px of it, is at this place. */
+        closeAt: (x: number, y: number) => view.tabs.map(tab => tab.id).find(id => { const [left, top, wide] = box(id); return !view.nodes.get(id)!.hasAttribute('data-tab-overflow') && top === y && x > left + wide - 24 && x < left + wide }),
+        pointer: (type: 'pointerenter' | 'pointerleave') => { view.list.dispatchEvent(new PointerEvent(type)); return drawn() },
+        /** Closes a tab as the workbench does: its panel goes at once and another tab becomes the active one, then a frame is drawn. */
+        close: (id = view.tabs.at(-1)!.id, next?: string) => {
+          const index = view.tabs.findIndex(tab => tab.id === id)
+          view.tabs.splice(index, 1)
+          view.group.panels.splice(index, 1)
+          view.nodes.get(id)!.remove()
+          view.nodes.delete(id)
+          view.documents.set([...view.tabs])
+          if (next) view.activate(next)
+          return drawn()
+        },
+        open: () => {
+          const id = `q${view.tabs.length + 1}`, node = document.createElement('div'), content = document.createElement('div')
+          node.className = 'dv-tab'
+          content.dataset.tabId = id
+          node.append(content)
+          view.list.append(node)
+          view.nodes.set(id, node)
+          view.group.panels.push({ id })
+          view.tabs.push({ id, name: id, dirty: false, savedVersionId: 1, database: '' })
+          view.documents.set([...view.tabs])
+          view.activate(id)
+          return drawn()
+        }
+      }
+    }
+    const strips = [[380, 380], [385, 385], [587, 293], [600, 200], [770, 256]] as const
+
+    it.each(strips)('fills a %i px strip with whole tabs while they overflow, in one row and stacked', (width, wide) => {
+      for (const rows of [1, 2, 3]) {
+        const { view, box, shown, drawn } = strip(width, 12, rows), columns = Math.floor(width / 196)
+        view.activate('q1')
+        expect(drawn()).toBe(wide)
+        expect(width - columns * wide).toBeLessThan(columns)
+        expect(shown().slice(0, columns).map(id => box(id)[0])).toEqual(Array.from({ length: columns }, (_, index) => index * wide))
+      }
+    })
+
+    it.each(strips)('brings the next Close under the pointer as tabs close from the left: a %i px strip', (width, wide) => {
+      for (const rows of [1, 2]) for (const slot of Array.from({ length: Math.floor(width / 196) }, (_, index) => index)) {
+        const { view, box, shown, pointer, close, closeAt, ids } = strip(width, 7, rows)
+        view.activate('q1')
+        pointer('pointerenter')
+        const first = shown()[slot]!, [left, top] = box(first), at = left + wide - 12
+        for (let current: string | undefined = first; current && ids().length > 1;) {
+          const index = ids().indexOf(current), others = shown().filter(id => ids().indexOf(id) < index).map(id => [id, box(id)[0]])
+          const next = rows === 1 ? ids()[index + 1] : undefined
+          expect(close(current, ids().filter(id => id !== current)[0])).toBe(wide)
+          if (rows === 1 && next) {
+            expect(box(next)[0]).toBe(left)
+            expect(closeAt(at, top)).toBe(next)
+            expect(others.map(([id]) => [id, box(id as string)[0]])).toEqual(others)
+          }
+          // Stacked, a tab is in the place while there are as many as places up to it.
+          if (rows > 1 && ids().length > slot) expect(closeAt(at, top)).toBeDefined()
+          if (rows === 1 && !next) break
+          current = closeAt(at, top)
+        }
+      }
+    })
+
+    it.each(strips)('brings the previous Close under the pointer as the last tab of a scrolled row closes: a %i px strip', (width, wide) => {
+      const { box, pointer, close, view, ids, drawn } = strip(width, 6), columns = Math.floor(width / 196)
+      view.activate('q6')
+      pointer('pointerenter')
+      const left = box('q6')[0]
+      while (ids().length > columns) {
+        expect(close(undefined, 'q1')).toBe(wide)
+        // Tabs are whole pixels wide, so a full row can be a pixel or two short of the strip.
+        expect(Math.abs(box(ids().at(-1)!)[0] - left)).toBeLessThan(columns)
+      }
+      // The active tab was left out of view until now, and the rest fits.
+      pointer('pointerleave')
+      expect(drawn()).toBe(Math.min(252, Math.floor(width / columns)))
+      expect(box('q1')[0]).toBe(0)
+    })
+
+    it.each([587, 600, 770])('keeps the scroll position while a tab to the right can take the place of the closed one: a %i px strip', width => {
+      const { view, box, shown, pointer, close, closeAt, ids } = strip(width, 7)
+      view.activate('q7')
+      pointer('pointerenter')
+      // The row is scrolled to its end, so what closes here leaves room after the last tab.
+      const first = shown()[0]!, [left, top, wide] = box(first)
+      for (let current = first; current !== 'q7';) {
+        const next = ids()[ids().indexOf(current) + 1]!
+        expect(close(current)).toBe(wide)
+        view.layout.refresh()
+        expect(box(next)[0]).toBe(left)
+        expect(closeAt(left + wide - 12, top)).toBe(next)
+        current = next
+      }
+      // Nothing is left to its right: the tabs before it come back in, a whole one at its place.
+      close('q7', 'q1')
+      expect(box(ids().at(-1)!)[0]).toBe(left)
+      pointer('pointerleave')
+      expect(box('q1')[0]).toBe(0)
+    })
+
+    it('moves nothing for a tab that closes out of view, nor to show the tab that becomes the active one, until the pointer leaves', () => {
+      const { view, box, pointer, close, drawn } = strip(587, 8)
+      view.activate('q6')
+      pointer('pointerenter')
+      const places = () => ['q5', 'q6'].map(id => box(id)[0])
+      const before = places()
+      expect(before).toEqual([1, 294])
+      close('q2')
+      expect(places()).toEqual(before)
+      close('q7', 'q1')
+      expect(places()).toEqual(before)
+      view.layout.refresh()
+      expect(places()).toEqual(before)
+      // Nor does the keyboard that leaves a tab for the editor.
+      view.nodes.get('q6')!.focus({ preventScroll: true })
+      expect(places()).toEqual(before)
+      view.nodes.get('q6')!.blur()
+      view.layout.refresh()
+      expect(places()).toEqual(before)
+      // Choosing a tab from the keyboard still brings it into view.
+      view.activate('q3')
+      expect(box('q3')[0]).toBe(0)
+      close('q4', 'q1')
+      expect(box('q3')[0]).toBe(0)
+      pointer('pointerleave')
+      expect(drawn()).toBe(293)
+      expect(box('q1')[0]).toBe(0)
+    })
+
+    it('stays where it was scrolled when the keyboard leaves a tab out of view for the first close', () => {
+      const { view, box, pointer, close, drawn } = strip(587, 8)
+      view.activate('q1')
+      view.nodes.get('q1')!.focus({ preventScroll: true })
+      pointer('pointerenter')
+      view.wheel(10, 0, { ctrlKey: false, deltaX: 100_000 })
+      const places = () => ['q6', 'q7', 'q8'].map(id => box(id)[0]), before = places()
+      expect(before.slice(1)).toEqual([1, 294])
+      // The close gives the keyboard to the editor first, and the tab goes once its session has ended.
+      view.nodes.get('q1')!.blur()
+      view.layout.refresh()
+      drawn()
+      expect(places()).toEqual(before)
+      close('q7')
+      expect([box('q6')[0], box('q8')[0]]).toEqual([before[0], before[1]])
+      // The keyboard on a tab out of view still brings it in.
+      view.nodes.get('q2')!.focus({ preventScroll: true })
+      expect(box('q2')[0]).toBe(0)
+    })
+
+    it('stays on the rows it was scrolled to when the keyboard leaves a tab above them', () => {
+      const { view, box, drawn } = strip(600, 12, 4)
+      view.size.height = 72
+      view.activate('q1')
+      view.nodes.get('q1')!.focus({ preventScroll: true })
+      drawn()
+      view.wheel(10, 1000, { ctrlKey: false })
+      const top = box('q12')[1]
+      expect(box('q1')[1]).toBeLessThan(0)
+      view.nodes.get('q1')!.blur()
+      view.layout.refresh()
+      expect(box('q12')[1]).toBe(top)
+    })
+
+    describe.each([['one row', 1], ['stacked rows', 4]] as const)('when the keyboard comes back to a tab out of view, in %s', (_name, rows) => {
+      const scrolledAway = () => {
+        const shelf = strip(600, 12, rows), { view, box } = shelf, axis = rows === 1 ? 0 : 1
+        if (rows > 1) view.size.height = 72
+        view.activate('q1')
+        view.nodes.get('q1')!.focus({ preventScroll: true })
+        shelf.drawn()
+        view.wheel(10, 0, { ctrlKey: false, deltaX: rows === 1 ? 100_000 : 0, deltaY: rows === 1 ? 0 : 1000 })
+        expect(box('q1')[axis]).toBeLessThan(0)
+        const outside = document.createElement('button')
+        document.body.append(outside)
+        return { ...shelf, outside, places: () => ['q1', 'q10', 'q11', 'q12'].map(id => box(id)[axis]) }
+      }
+      const press = (target: HTMLElement, key: string) => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+
+      // Menus and the quick input give focus back in the one way, dialogs in the other.
+      const ways = {
+        menu: (tab: HTMLElement) => domFocusAdapter({ getSnapshot: () => ({ documents: [], activeId: '' }), focusActive: () => {} } as unknown as Parameters<typeof domFocusAdapter>[0]).restore(tab),
+        dialog: (tab: HTMLElement) => returnFocusTo(tab)
+      }
+      it.each([['menu', false], ['menu', true], ['dialog', false], ['dialog', true]] as const)('stays where it was scrolled when a %s gives it back (layout refreshed meanwhile: %s)', (way, refreshed) => {
+        const { view, places, outside, drawn } = scrolledAway(), before = places()
+        outside.focus()
+        if (refreshed) view.layout.refresh()
+        press(outside, 'ArrowDown')
+        press(outside, 'Escape')
+        ways[way](view.nodes.get('q1')!)
+        drawn()
+        expect(places()).toEqual(before)
+      })
+
+      describe.each(['menu', 'dialog'] as const)('from a %s, while the OS has not focused the window', way => {
+        const late = (between: (outside: HTMLElement, q1: HTMLElement) => void) => {
+          const shelf = scrolledAway(), { view, places, outside, drawn } = shelf, before = places(), q1 = view.nodes.get('q1')!
+          outside.focus()
+          view.layout.refresh()
+          vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+          // Chromium makes it the active element at once and sends `focusin` when the window gets the focus.
+          const hold = (event: Event) => { event.stopImmediatePropagation() }
+          window.addEventListener('focusin', hold, true)
+          ways[way](q1)
+          window.removeEventListener('focusin', hold, true)
+          vi.mocked(document.hasFocus).mockRestore()
+          expect(document.activeElement).toBe(q1)
+          between(outside, q1)
+          if (document.activeElement === q1) q1.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+          else q1.focus({ preventScroll: true })
+          drawn()
+          return { before, after: places() }
+        }
+        it('stays where it was scrolled when the focus arrives', () => {
+          const { before, after } = late(() => {})
+          expect(after).toEqual(before)
+        })
+        it.each([
+          ['input came first', (outside: HTMLElement) => { press(outside, 'a') }],
+          ['the focus went elsewhere first', (outside: HTMLElement) => { outside.focus() }]
+        ] as const)('counts as any other focus when %s', (_what, between) => {
+          expect(late(between).after[0]).toBe(0)
+        })
+      })
+
+      describe('after the user was in another window', () => {
+        // Chromium sends the active element `focusout`, and `focusin` once the window has the focus again.
+        const send = (tab: HTMLElement, type: 'focusin' | 'focusout', relatedTarget?: HTMLElement) => { tab.dispatchEvent(new FocusEvent(type, { bubbles: true, relatedTarget })) }
+        it('stays where it was scrolled, so a click that comes back lands on what was under the pointer', () => {
+          const { view, places, drawn } = scrolledAway(), before = places(), q1 = view.nodes.get('q1')!
+          for (let time = 0; time < 2; time++) {
+            send(q1, 'focusout')
+            send(q1, 'focusin')
+            drawn()
+            expect(places()).toEqual(before)
+          }
+        })
+        it('shows the tab that the user then moves to from elsewhere', () => {
+          const { view, places, outside, drawn } = scrolledAway(), q1 = view.nodes.get('q1')!
+          send(q1, 'focusout')
+          send(q1, 'focusin', outside)
+          drawn()
+          expect(places()[0]).toBe(0)
+        })
+      })
+
+      it.each([false, true])('shows the tab the user moves it to with Tab (layout refreshed meanwhile: %s)', refreshed => {
+        const { view, places, outside, drawn } = scrolledAway()
+        press(view.nodes.get('q1')!, 'Tab')
+        outside.focus()
+        if (refreshed) view.layout.refresh()
+        press(outside, 'Tab')
+        view.nodes.get('q1')!.focus({ preventScroll: true })
+        drawn()
+        expect(places()[0]).toBe(0)
+      })
+    })
+
+    describe.each([['one row', 1], ['stacked rows', 4]] as const)('when a command moves the active tab with the pointer on the strip, in %s', (_name, rows) => {
+      /** Moves a tab as Dockview does: out, the tab beside it active for the moment, and in again. */
+      const move = (view: ReturnType<typeof strip>['view'], id: string, to: number) => {
+        const { panels } = view.group, active = view.group.activePanel.id, from = panels.findIndex(panel => panel.id === id), [panel] = panels.splice(from, 1)
+        view.activate(active === id ? panels[Math.max(0, from - 1)].id : active)
+        panels.splice(to, 0, panel)
+        view.activate(active)
+      }
+      const start = () => {
+        const shelf = strip(600, 12, rows), { view, box, pointer, drawn } = shelf, axis = rows === 1 ? 0 : 1
+        if (rows > 1) view.size.height = 72
+        view.activate('q12')
+        pointer('pointerenter')
+        return { ...shelf, at: (id: string) => box(id)[axis], away: (delta: number) => { view.wheel(10, 0, { ctrlKey: false, deltaX: rows === 1 ? delta : 0, deltaY: rows === 1 ? 0 : delta }); drawn() } }
+      }
+
+      it.each([false, true])('shows it in its new place, frame by frame and in one frame (%s)', atOnce => {
+        const { view, at, drawn } = start()
+        for (let to = 10; to >= 0; to--) {
+          move(view, 'q12', to)
+          if (!atOnce) drawn()
+          expect(at('q12')).toBeGreaterThanOrEqual(0)
+        }
+        drawn()
+        expect(at('q12')).toBe(0)
+      })
+
+      it('shows it also after a close held the strip, whose widths still wait for the pointer to leave', () => {
+        const { view, at, away, close, pointer, drawn, ids } = start()
+        close('q11')
+        away(-100_000)
+        // To the end already: one place to the left.
+        move(view, 'q12', ids().length - 2)
+        const wide = drawn()
+        expect(at('q12')).toBeGreaterThan(rows === 1 ? 300 : 0)
+        expect(wide).toBe(200)
+        expect(at('q12')).toBeLessThan(rows === 1 ? 600 : 72)
+        away(100_000)
+        const before = at('q10')
+        pointer('pointerleave')
+        expect(at('q10')).toBe(before)
+      })
+
+      it('shows the active tab when another one with the keyboard changes places too', () => {
+        const { view, at, away, drawn } = start()
+        view.nodes.get('q11')!.focus({ preventScroll: true })
+        away(100_000)
+        move(view, 'q12', 0)
+        drawn()
+        expect(at('q12')).toBe(0)
+      })
+    })
+
+    describe.each([['one row', 1], ['stacked rows', 4]] as const)('when another tab changes places, in %s', (_name, rows) => {
+      const axis = rows === 1 ? 0 : 1
+      const start = (active: string) => {
+        const shelf = strip(600, 12, rows), { view, box, pointer, drawn } = shelf
+        if (rows > 1) view.size.height = 72
+        view.activate(active)
+        pointer('pointerenter')
+        const put = (id: string, to: number, pinned?: boolean) => {
+          const at = view.tabs.findIndex(tab => tab.id === id), [tab] = view.tabs.splice(at, 1), [panel] = view.group.panels.splice(at, 1)
+          if (pinned !== undefined) Object.assign(tab, { pinned })
+          // Dockview takes the tab out before it puts it in again, and the strip can be laid out in between.
+          view.layout.refresh()
+          view.tabs.splice(to, 0, tab)
+          view.group.panels.splice(to, 0, panel)
+          view.documents.set([...view.tabs])
+          view.layout.refresh()
+          drawn()
+        }
+        const scroll = (delta: number) => { view.wheel(10, 0, { ctrlKey: false, deltaX: rows === 1 ? delta : 0, deltaY: rows === 1 ? 0 : delta }); drawn() }
+        return { ...shelf, put, scroll, at: (id: string) => box(id)[axis] }
+      }
+
+      it('leaves the strip where it was scrolled when another tab is pinned, unpinned or moved past the active one', () => {
+        const { put, scroll, at } = start('q1')
+        scroll(100_000)
+        const from = at('q1'), end = at('q12')
+        expect(from).toBeLessThan(0)
+        put('q7', 0, true)
+        expect(at('q1')).toBeLessThan(0)
+        expect(at('q12')).toBeLessThanOrEqual(end + 36)
+        put('q7', 0, false)
+        expect(at('q1')).toBeLessThan(0)
+        put('q9', 0)
+        expect(at('q1')).toBeLessThan(0)
+      })
+
+      it('keeps the active tab in view when another tab is moved before it', () => {
+        const { put, at } = start('q3')
+        put('q9', 0)
+        expect(at('q3')).toBeGreaterThanOrEqual(0)
+        expect(at('q3')).toBeLessThanOrEqual(rows === 1 ? 400 : 36)
+      })
+
+      it('shows the active tab when it is pinned or unpinned itself', () => {
+        const { put, scroll, at } = start('q1')
+        put('q12', 0, true)
+        scroll(100_000)
+        put('q1', 1, true)
+        expect(at('q1')).toBe(rows === 1 ? 200 : 0)
+        put('q1', 1, false)
+        expect(at('q1')).toBeGreaterThanOrEqual(0)
+        expect(at('q1')).toBeLessThan(rows === 1 ? 600 : 72)
+      })
+    })
+
+    it('keeps the active tab of a stack in view when unpinning another tab puts its row lower', () => {
+      const view = fixture(2, 30, { pinned: 1, unpinned: 9 })
+      view.resize(600, 250)
+      const top = () => parseFloat(view.nodes.get('q15')!.style.top), height = () => parseFloat(view.list.style.height)
+      view.activate('q15')
+      flushFrames()
+      view.wheel(10, -9999, { ctrlKey: false })
+      flushFrames()
+      expect(top() + 36).toBeLessThanOrEqual(height())
+      Object.assign(view.tabs[1], { pinned: false })
+      view.documents.set([...view.tabs])
+      flushFrames()
+      expect(top()).toBeGreaterThanOrEqual(0)
+      expect(top() + 36).toBeLessThanOrEqual(height())
+    })
+
+    it('leaves nothing held after a move, so the tabs take their natural width at once', () => {
+      const { view, pointer, drawn } = strip(799, 4)
+      view.activate('q4')
+      pointer('pointerenter')
+      const [panel] = view.group.panels.splice(3, 1)
+      view.activate('q3')
+      view.group.panels.splice(0, 0, panel)
+      view.activate('q4')
+      expect(drawn()).toBe(199)
+      // Three are left in the row, and a held row would keep the width of four.
+      Object.assign(view.tabs.find(tab => tab.id === 'q4')!, { pinned: true })
+      view.documents.set([...view.tabs])
+      expect(drawn()).toBe(252)
+    })
+
+    it.each([['another tab became the active one', true], ['the strip was only scrolled', false]])('shows a tab that had the keyboard before when a script or a screen reader focuses it again after %s', (_since, another) => {
+      const { view, box } = strip(600, 8), editor = document.createElement('button')
+      document.body.append(editor)
+      view.activate('q1')
+      view.nodes.get('q1')!.focus({ preventScroll: true })
+      if (!another) view.wheel(10, 0, { ctrlKey: false, deltaX: 100_000 })
+      editor.focus()
+      if (another) view.activate('q8')
+      expect(box('q1')[0]).toBe(-1000)
+      view.nodes.get('q1')!.focus({ preventScroll: true })
+      expect(box('q1')[0]).toBe(0)
+    })
+
+    it('holds from the press on a Close, before the tab is gone', () => {
+      const { view, box, pointer, close, drawn } = strip(587, 8)
+      view.activate('q8')
+      view.tabRename.set({ id: 'q8' })
+      pointer('pointerenter')
+      const button = document.createElement('button')
+      button.className = 'tab-close'
+      view.nodes.get('q7')!.append(button)
+      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      view.wheel(10, 0, { ctrlKey: false, deltaX: -100_000 })
+      const before = box('q2')[0]
+      // The press ends a rename before the tab is gone, which would bring the active tab into view.
+      view.tabRename.set({ id: '' })
+      drawn()
+      expect(box('q2')[0]).toBe(before)
+      close('q7')
+      expect(box('q2')[0]).toBe(before)
+    })
+
+    it('scrolls back with the wheel to tabs out of view on the left while the rest would fit', () => {
+      const { view, box, pointer, close, ids } = strip(600, 5)
+      view.activate('q5')
+      pointer('pointerenter')
+      close('q3')
+      close('q4')
+      expect(ids().map(id => box(id)[0])).toEqual([-400, -200, 0])
+      // There is nothing further to the right.
+      view.wheel(10, 0, { ctrlKey: false, deltaX: 100 })
+      expect(box('q5')[0]).toBe(0)
+      expect(view.wheel(10, 0, { ctrlKey: false, deltaX: -200 }).defaultPrevented).toBe(true)
+      expect(box('q1')[0]).toBe(-200)
+      view.wheel(10, 0, { ctrlKey: false, deltaX: -1000 })
+      expect(ids().map(id => box(id)[0])).toEqual([0, 200, 400])
+      expect(view.wheel(10, 0, { ctrlKey: false, deltaX: -100 }).defaultPrevented).toBe(false)
+    })
+
+    it('lets go of width and scroll position when the strip is resized', () => {
+      const { view, box, pointer, close, drawn } = strip(587, 4)
+      view.activate('q2')
+      pointer('pointerenter')
+      close('q2', 'q1')
+      close('q3', 'q1')
+      expect(drawn()).toBe(293)
+      view.resize(590, 864)
+      expect([drawn(), box('q1')[0], box('q4')[0]]).toEqual([252, 0, 252])
+    })
+
+    it('keeps the width the last opened tab left, not the wider one before it', () => {
+      const { pointer, close, open } = strip(1448, 4)
+      expect(pointer('pointerenter')).toBe(252)
+      expect([open(), open(), open()]).toEqual([252, 241, 206])
+      expect([close(), close()]).toEqual([206, 206])
+      expect(pointer('pointerleave')).toBe(252)
+    })
+
+    it('keeps every width as tabs close under the pointer, and widens the others for a new tab only when it no longer fits, in a strip of any width', () => {
+      for (let width = 147; width <= 1568; width += 49) for (const at of [width - 1, width]) for (const inside of [false, true]) {
+        const { pointer, close, open } = strip(at, 9), columns = Math.max(1, Math.floor(at / 196)), full = Math.floor(at / columns)
+        let last = pointer(inside ? 'pointerenter' : 'pointerleave')
+        const step = (what: string, count: number, now: number, ok: boolean) => {
+          if (!ok || count > columns && now !== full) throw new Error(`${what} ${count} at ${at} px, pointer ${inside ? 'inside' : 'outside'}: ${last} px, then ${now} px`)
+          last = now
+        }
+        const closeAll = () => { for (let count = 8; count; count--) { const now = close(); step('closing to', count, now, inside ? now === last : now === (count > columns ? full : Math.min(252, Math.floor(at / count)))) } }
+        closeAll()
+        for (let count = 2; count <= 9; count++) { const now = open(); step('opening', count, now, now <= last || count === columns + 1) }
+        // Again, after the ones just opened set the width.
+        closeAll()
+        layouts.splice(0).forEach(layout => layout.dispose())
+        observers.length = 0
+        document.body.replaceChildren()
+      }
+    })
+
+    it('keeps the width when the last tab but one leaves the strip the room of the count, and lets go when the window is resized', () => {
+      const { view, box, pointer, close, drawn } = strip(200, 2)
+      view.activate('q2')
+      expect(pointer('pointerenter')).toBe(200)
+      view.size.width = 240
+      expect(close('q2', 'q1')).toBe(200)
+      view.layout.refresh()
+      expect([drawn(), box('q1')[0]]).toEqual([200, 0])
+      view.resize(245, 864)
+      expect(drawn()).toBe(245)
+    })
   })
 })

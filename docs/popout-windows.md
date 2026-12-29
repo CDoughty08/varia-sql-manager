@@ -38,8 +38,8 @@ described under [Dialog windows](#dialog-windows), which follow the same rules w
 (`popouts/popout-document.ts`, kept in sync by MutationObservers, so the theme, density, forced colors and zoom follow),
 and renders a `PopoutFrame` into it through a portal. The panel's host element (the same element Dockview showed) moves
 into the popout's slot, so its React state, grid and live subscriptions survive the move. The copied `<link>`s load a
-moment later. Until they have, the window stays transparent (150 ms at most) and no element in it may be taller than the
-window: an unstyled windowed list is as tall as all its rows, and a focus or a frame by then would have it draw every one.
+moment later. The window stays transparent until they and the icon font have (150 ms at most for both), and until the
+`<link>`s have, no element in it may be taller than the window: an unstyled windowed list is as tall as all its rows, and a focus or a frame by then would have it draw every one.
 
 Each window is a full citizen (`core/windows.ts`, `workbench.attachWindow`):
 

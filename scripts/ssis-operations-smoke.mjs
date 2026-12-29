@@ -59,6 +59,14 @@ const chip = (group, name) => frame().getByRole('group', { name: group, exact: t
 /** What stands in place of the tiles, filters and rows once the view stopped. */
 const problem = () => emptyState(frame().locator('*'))
 const verb = name => frame().getByRole('group', { name: `${title} actions`, exact: true }).getByRole('button', { name, exact: true })
+/** Package and execution tools share the height of the standard Refresh action. */
+async function expectHeaderHeights(document, title) {
+  const actions = document.getByRole('group', { name: `${title} actions`, exact: true })
+  const refresh = await actions.getByRole('button', { name: 'Refresh', exact: true }).boundingBox()
+  const heights = await actions.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height))
+  expect(heights.length).toBeGreaterThan(1)
+  expect([...new Set(heights)]).toEqual([refresh.height])
+}
 const menuNamed = name => page.getByRole('menu', { name, exact: true })
 const clipboard = () => app.evaluate(({ clipboard }) => clipboard.readText())
 
@@ -188,6 +196,11 @@ try {
   await expect.poll(async () => (await rows()).some(row => row.id === '101')).toBe(true)
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status).toBe('Canceled')
   // A kind chip reads the window again: only the deployment. Chosen, it is checked, and no chip moves, nor its row's label.
+  const filterGroup = frame().getByRole('group', { name: 'Filters', exact: true })
+  const filterControls = [filterGroup.getByLabel('Folder', { exact: true }), filterGroup.getByLabel('Window', { exact: true }), filterGroup.getByRole('button', { name: 'Clear filters', exact: true })]
+  for (const control of filterControls) await expect(control).toBeVisible()
+  const filterHeights = await Promise.all(filterControls.map(control => control.evaluate(node => node.getBoundingClientRect().height)))
+  expect(new Set(filterHeights).size).toBe(1)
   const chipBoxes = () => frame().getByRole('group', { name: 'Filters', exact: true }).evaluate(filters => [...filters.querySelectorAll('button[aria-pressed], :has(+ [role="group"])')].map(item => { const { x, y, width, height } = item.getBoundingClientRect(); return [x, y, width, height] }))
   const chipsAt = await chipBoxes()
   await chip('Kind', 'Deployments').click()
@@ -276,6 +289,7 @@ try {
   await expect(crumbs()).toHaveText(['server-a', 'SSISDB', 'Finance', 'Loads', 'Daily.dtsx', 'Execution 103'])
   await expect(history()).toContainText('2 of 2')
   await expect(execution).toContainText('Failed at Load facts')
+  await expectHeaderHeights(execution, 'Execution 103')
   const messages = localGrid(page, 'Messages')
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 6 rows, 7 columns$/)
   // The package link's title, execution number and close button share a padded row.
@@ -470,6 +484,7 @@ try {
   const packageHistory = daily.getByRole('region', { name: 'Run history', exact: true })
   await expect(packageHistory.getByRole('group', { name: 'Success rate: 50%, 2 of 4 finished', exact: true })).toBeVisible()
   await expect(packageHistory.getByRole('group', { name: 'Failed: 2, last 2026-11-15, needs attention', exact: true })).toBeVisible()
+  await expectHeaderHeights(daily, 'Daily.dtsx')
   const runsShown = packageHistory.getByRole('radiogroup', { name: 'Runs', exact: true })
   await expect(runsShown.getByRole('radio', { name: '50', exact: true })).toHaveAttribute('aria-checked', 'true')
   await runsShown.getByRole('radio', { name: 'All 4', exact: true }).click()
@@ -479,13 +494,23 @@ try {
   // Two runs picked to compare are numbered over the plot, and picking them moves no bar.
   const barBoxes = () => packageBars.evaluateAll(bars => bars.map(bar => { const { x, y, width, height } = bar.getBoundingClientRect(); return [x, y, width, height] }))
   const barsAt = await barBoxes()
-  await packageHistory.getByRole('button', { name: 'Select 2 Runs', exact: true }).click()
+  const selectRuns = packageHistory.getByRole('button', { name: 'Select 2 Runs', exact: true })
+  await selectRuns.click()
   await packageBars.nth(2).click()
   await packageBars.nth(1).click()
   await expect(packageBars).toHaveText(['', '1', '2', ''])
   expect(await barBoxes()).toEqual(barsAt)
   expect(await packageBars.nth(1).evaluate(bar => bar.firstElementChild.getBoundingClientRect().bottom <= bar.parentElement.getBoundingClientRect().top + 1)).toBe(true)
   await packageHistory.getByRole('button', { name: 'Cancel Pick', exact: true }).click()
+  await expect(packageBars).toHaveText(['', '', '', ''])
+  // Clear disappears on Enter. The next keyboard action belongs to Select 2 Runs.
+  await selectRuns.click()
+  await packageBars.nth(2).click()
+  await packageBars.nth(1).click()
+  await expect(packageBars).toHaveText(['', '1', '2', ''])
+  await packageHistory.getByRole('button', { name: 'Clear', exact: true }).focus()
+  await page.keyboard.press('Enter')
+  await expect(selectRuns).toBeFocused()
   await expect(packageBars).toHaveText(['', '', '', ''])
   // A hovered bar keeps its outcome's colour (the buttons' hover background does not replace it).
   const resting = await packageBars.nth(1).evaluate(bar => getComputedStyle(bar).backgroundColor)
@@ -687,6 +712,11 @@ try {
   await expect(preview102).toBeVisible()
   await page.getByRole('button', { name: 'Choose another execution', exact: true }).click()
   await expect(grid()).toBeVisible()
+  // A half-width list keeps all five counts on one row, including Canceled.
+  const counts = frame().getByRole('group', { name: 'Operation counts', exact: true }).getByRole('button')
+  await expect(counts).toHaveCount(5)
+  expect(await counts.evaluateAll(tiles => new Set(tiles.map(tile => tile.getBoundingClientRect().top)).size)).toBe(1)
+  expect(await counts.evaluateAll(tiles => tiles.every(tile => tile.scrollWidth <= tile.clientWidth))).toBe(true)
   // The way back to 102 goes with the first press on 103, and no row moves: the second press of a slow double-click is on 103 too.
   const wayBack = page.getByRole('button', { name: 'Return to execution #102', exact: true }), owned = grid().locator(gridPart.cell, { hasText: /^103$/ })
   await expect(wayBack).toBeVisible()
@@ -869,6 +899,16 @@ try {
   await settings.evaluate(element => { element.scrollTop = element.scrollHeight })
   await expect(saved).toHaveCount(0)
   await form.getByRole('tab', { name: 'Advanced', exact: true }).click()
+  const overrides = form.getByRole('region', { name: 'Property overrides', exact: true })
+  const addOverride = overrides.getByRole('button', { name: 'Add override', exact: true })
+  const removeOverride = overrides.getByRole('button', { name: 'Remove', exact: true })
+  await addOverride.click()
+  await addOverride.click()
+  await removeOverride.first().press('Enter')
+  await expect(removeOverride).toHaveCount(1)
+  await expect(removeOverride).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(addOverride).toBeFocused()
   await form.getByRole('button', { name: '1 required', exact: true }).click()
   await page.getByRole('dialog', { name: 'Values needed', exact: true }).getByRole('button', { name: /^Ledger/ }).click()
   await expect(ledger).toBeFocused()

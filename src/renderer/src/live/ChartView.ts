@@ -573,13 +573,14 @@ export class ChartView implements Disposable {
   }
 
   /** The window over the ring as it is now. A live one ends at the newest sample, so history stays in view when collection
-   *  stops; its times then read as clock times. */
+   *  stops; its times then read as clock times. Before the first sample arrives it already uses relative labels so the axis
+   *  does not flip from clock times to "now" on the first sample. */
   private spanOf(ring: RingReader | undefined): Span {
     const span = Math.max(1, this.window.spanMs)
     const end = this.window.end === 'live' ? ring?.lastTime ?? this.env.now() : this.window.end
     const start = end - span
     const { first, count } = ring ? ring.range(start, end) : { first: 0, count: 0 }
-    return { start, span, first, count, relative: this.window.end === 'live' && this.current, elapsed: this.elapsed }
+    return { start, span, first, count, relative: this.window.end === 'live' && (this.current || !ring || ring.length === 0), elapsed: this.elapsed }
   }
 
   /** A keyboard crosshair whose sample a live window left moves to the window's oldest sample, so Home stays on it and

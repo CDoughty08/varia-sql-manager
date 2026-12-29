@@ -21,7 +21,8 @@ leaves the keyboard on the page. Nothing in it is saved: File › Save is not of
 and it is neither kept by AutoRecover nor restored with the workspace.
 
 Under the title, a fact line names the server, its version, the login and, on Managed Instance, the kind of server:
-only what the connection reported, nothing a probe has not produced.
+only what the connection reported, nothing a probe has not produced. The line stays, dimmed, when the server is disconnected or the
+backend is lost: its end then says so and has **Reconnect…**, so the page under it does not move.
 
 The header says what the monitor is doing ("Live · every 2 s", "Live · slowed to 4 s", "Paused", "Paused while hidden",
 "Stopped · backend unavailable") and how old the data is, then the refresh interval, the chart window (1, 5, 15 or 60
@@ -30,8 +31,9 @@ of the running probes' last statement times, each listed in its tooltip; a pause
 shown probes last cost, and a dash shows before the first sample), and **Pause**, **Refresh Now** and **Split View**,
 which show only their icons (named in their tooltips) in a document narrower than 1,040 px, so the title and its state
 keep their room in the one header row.
-Pause stops collecting: no SQL runs, the charts keep their history and show a gap, and Resume starts a
-new baseline. A monitor whose tab is not showing pauses by itself after the Live Data delay. A monitor keeps its
+Pause stops collecting: no SQL runs, the charts keep their history and show a gap, and the button, which then reads **Resume**, starts a
+new baseline. A rate has no value on that first sample, so its tile keeps its last figures, dimmed and named "last known", until the next
+one; they never outline the tile or announce a threshold. A monitor whose tab is not showing pauses by itself after the Live Data delay. A monitor keeps its
 interval, window, panes and charts while other tabs show; Tools › Options › Activity Monitor sets what a new one starts
 with, and the tiles' thresholds.
 
@@ -63,11 +65,11 @@ them is shown: no SQL runs for a pane nobody can read.
 
 | Pane | Now |
 | --- | --- |
-| Sessions | A live grid of sessions with view chips, Show chips, header funnels and a filter box (below). |
+| Sessions | A live grid of sessions with a choice of view, Show chips, header funnels and a filter box (below). |
 | Blocking | A live grid of the blocking chains, lead blockers first (below). |
 | Resource Waits | A live grid of the wait categories, or, with **By type** chosen beside **By category**, of the wait types, the most wait time first, with Hide benign waits (below). |
 | Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with a choice of view (below). |
-| Recent Expensive Queries | A live grid of the statements that ran since the previous sample, grouped by query hash, with rank chips (below). |
+| Recent Expensive Queries | A live grid of the statements that ran since the previous sample, grouped by query hash, with a choice of ranking (below). |
 | Active Expensive Queries | A live grid of the running requests, the most CPU first (below). |
 | TempDB & Memory | Live TempDB file space allocation, top TempDB sessions, top 30 memory clerks, and a manual one-shot buffer pool snapshot (below). |
 
@@ -82,9 +84,9 @@ system or departed). It is the results grid with live rows: the same header, who
 and funnels on the facet columns ask the backend, which sorts and filters each sample, and the same selection (including whole-column selection from headers or Ctrl+Space), keys,
 column sizing, Copy (Ctrl+C), Copy with Headers (Ctrl+Shift+C) and Query Output's context menu (Copy, Select All, Save
 Results As, Sort, Filter › Filter Column Values… and Clear Filters, Fit Column, View › Show Spaces and Tabs and Show All White Space). In Sessions, Blocking and Active Expensive Queries no row is selected until you pick one, and when the row you picked last leaves the list (filtered out, ended, or its session id reused by another client's session) the picked rows are cleared rather than the selection moving to another session; whole columns and Select All stay selected. A funnel (or Alt+Down) lists the column's values with their counts from the facets
-and (Blanks), with a search and the results grid action list (Tick all, Untick all, the matches, the selected values); OK filters by the ticked values. The toolbar holds the view chips,
+and (Blanks), with a search and the results grid action list (Tick all, Untick all, the matches, the selected values); OK filters by the ticked values. The toolbar holds the views,
 the Show chips (System, Varia's own), the filter box (sent when typing pauses, on Enter or on leaving it; Escape clears
-it) and Clear filters, which keeps the Show chips. All of them travel as the source's args and the
+it) and Clear filters, which keeps the Show chips; when nothing matches, the grid says so and offers it too. All of them travel as the source's args and the
 backend filters the sample, so the SQL never changes. A status line counts the sessions shown and says what is hidden or
 cut; when a sample fails the pane keeps its last rows, dimmed, and its status line says why.
 A chosen value the facets no longer list stays in its funnel, ticked, with a count of 0. A filter names at most 50 values: the ticked ones, or, when fewer are unticked, the unticked ones it leaves out (so values the funnel never listed still show). With no rows yet the pane says whether it waits for a sample, is paused or has stopped.
@@ -176,9 +178,9 @@ this catalogue's ids and the others take a prefix, so sorting Sessions never reo
 | `tempdbSessions` | `tdb` | `tdbSessionId` |
 | `memoryClerks` | `clerk` | `clerkType` |
 
-Filters travel as the source's args: one per table (the view chip, the Show chips, the filter box, column value filters, Hide
+Filters travel as the source's args: one per table (the view, the Show chips, the filter box, column value filters, Hide
 benign waits), each replacing that table's, and a table without one shows the defaults. Sessions' facets count the rows
-its view chip and toggles show, before the filter box and column value filters, so they never offer a value only hidden
+its view and toggles show, before the filter box and column value filters, so they never offer a value only hidden
 sessions have, and a column's own value filter never empties its list. Sessions arrives in Session ID order when no sort
 is set; the sessions statement ranks sessions only for its cap (sessions in a blocking wait, then sessions with a request).
 The two `focus.*` series follow the Details flyout's session (`focusSession`, 0 for none); the first sample after it

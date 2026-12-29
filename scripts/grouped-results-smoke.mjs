@@ -673,7 +673,8 @@ try {
   const narrowFind = narrowTools.getByRole('textbox', { name: 'Search column names', exact: true })
   await narrowFind.click()
   await narrowFind.fill('unmatched_column')
-  await expect(resultsSearchCount(popout)).toHaveText(/^0 of [\d,]+$/)
+  await expect(resultsSearchCount(popout)).toHaveText('No matches')
+  await expect(resultsSearchCount(popout)).toHaveAttribute('title', /^0 of [\d,]+ columns$/)
   await expect.poll(async () => {
     const fit = await resultsToolbarFit(popout)
     if (fit.fits) return true
