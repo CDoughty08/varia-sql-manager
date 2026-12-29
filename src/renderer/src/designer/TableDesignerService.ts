@@ -20,6 +20,7 @@ import { gesturesFor } from '../core/gestures'
 import type { ExplorerMenuNode } from '../menus/targets'
 import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
+import { liveConnectionOn, liveTargetConnection } from '../agent/kept-documents'
 import type { QueryDocument } from '../documents'
 
 /** A grid row: the column's name, the Data Type cell's text and the type it names (undefined while the text names none,
@@ -527,6 +528,19 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  rebindKeptTarget(id: string, connectionId: string, targetId: string): boolean {
+    const state = this.get(id)
+    if (this.disposed || !state?.restored || this.live(id)) return false
+    const connection = liveTargetConnection(this.options.connections, this.options.targetIdOf, connectionId, targetId)
+    if (!connection) return false
+    this.targetBindings.bindTarget(id, targetId)
+    this.rereadOn.delete(id)
+    if (state.server !== connection.server) {
+      this.patch(id, { server: connection.server, notice: keptDesignerText.restored(connection.server) })
+      this.caption(id)
+    }
+    return true
+  }
   /** Hot exit and AutoRecover: keeps a dirty editable table design as bounded JSON (no secrets). */
   keep(id: string): string | undefined {
     const state = this.get(id)
@@ -572,11 +586,13 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       }
     })
     const primaryKey = decoded.primaryKey.map(index => rows[index]?.key).filter((key): key is number => key !== undefined)
-    const document = this.options.documents.openKeptCustom('tableDesigner', designerCaption(decoded.server, decoded.database, decoded.schema, decoded.name), decoded.database, kept.targetId)
+    const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
+    const server = live ? live.server : decoded.server
+    const document = this.options.documents.openKeptCustom('tableDesigner', designerCaption(server, decoded.database, decoded.schema, decoded.name), decoded.database, kept.targetId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     const state: DesignerState = {
       id: document.id,
-      server: decoded.server,
+      server,
       database: decoded.database,
       phase: 'ready',
       ...decoded.model ? { model: decoded.model } : {},
@@ -590,7 +606,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       current: { row: 0, column: 'name' },
       revision: 1,
       dirty: true,
-      notice: keptDesignerText.restored(decoded.server),
+      notice: keptDesignerText.restored(server),
       propertiesVisible: decoded.propertiesVisible ?? false,
       identityExpanded: decoded.identityExpanded ?? true,
       order: decoded.order ?? 'categorized',
@@ -599,10 +615,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     }
     this.put(state)
     this.options.documents.setDirty(document.id, true)
-    const liveConnection = kept.targetId
-      ? this.options.connections.getSnapshot().find(connection => !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected') && this.options.targetIdOf?.(connection.id) === kept.targetId)
-      : undefined
-    if (liveConnection) this.options.documents.update(document.id, { connectionId: liveConnection.id })
+    if (live) this.options.documents.update(document.id, { connectionId: live.id })
     return document
   }
   attachesOnReconnect(id: string): boolean { return !!this.get(id)?.restored }
@@ -733,7 +746,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       ?? state.folderNodeId
   }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
-  private live(id: string): boolean {
+  live(id: string): boolean {
     const connectionId = this.connectionOf(id)
     return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
   }

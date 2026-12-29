@@ -7905,6 +7905,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-suspend-pick { padding: 2px var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-xs); }
 .agent-suspend-pick[aria-pressed="true"] { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
 .agent-suspend-pop-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--varia-space-1); margin-top: var(--varia-space-1); }
+.kept-connection-identity { margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
+.kept-connection-picker > select { min-width: 0; flex: 1; max-width: 100%; }
 .agent-suspend-inspect, .agent-suspend-restore, .agent-suspend-dismiss { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-suspend-list-block { display: flex; flex-direction: column; gap: 4px; }
 .agent-suspend-list-title { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }

@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, colorName, connectRailLimits, customSummary, listStep, nextConnectReconnecting, parseConnectionString, planConnectFollowUp, planConnectRequest, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from '../src/renderer/src/connect-form'
+import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, colorName, connectRailLimits, customSummary, keptServerNamed, listStep, nextConnectReconnecting, parseConnectionString, planConnectFollowUp, planConnectRequest, planKeptConnect, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from '../src/renderer/src/connect-form'
 import EnvironmentTag from '../src/renderer/src/EnvironmentTag'
 import { advancedDefaults, advancedToStore, connectionDefaults } from '../src/shared/connections'
 import { connectionPresets } from '../src/shared/theme/connection-colors'
@@ -260,8 +260,8 @@ describe('Connect dialog v2 form', () => {
     // Already open + plain Connect button: raises only, never clearing reconnecting or pendingExecute.
     expect(planConnectRequest(true, false, 2, { kind: 'open' }, blank)).toEqual({ action: 'raise' })
     // Reconnect from the backend's notice leaves the focus with the document, through a dialog opened for it or one already open.
-    expect(planConnectRequest(false, false, 1, { kind: 'reconnect', options: serverA, keepFocus: true }, blank)).toMatchObject({ action: 'open', keepFocus: true })
-    expect(planConnectRequest(true, false, 2, { kind: 'reconnect', options: serverA, keepFocus: true }, blank)).toMatchObject({ action: 'incoming', request: { keepFocus: true } })
+    expect(planConnectRequest(false, false, 1, { kind: 'reconnect', options: serverA, keepFocus: true, stayInDocument: true }, blank)).toMatchObject({ action: 'open', keepFocus: true, stayInDocument: true })
+    expect(planConnectRequest(true, false, 2, { kind: 'reconnect', options: serverA, keepFocus: true, stayInDocument: true }, blank)).toMatchObject({ action: 'incoming', request: { keepFocus: true, stayInDocument: true } })
     // Already open + F5 on another tab: emits an incoming request so App waits for ConnectDialog to accept it.
     expect(planConnectRequest(true, false, 2, { kind: 'execute', pendingExecute: 'tab-b', reconnecting: 'target-b', targetId: 'target-b', options: serverA, autoReconnect: 'off' }, blank)).toEqual({
       action: 'incoming',
@@ -284,6 +284,7 @@ describe('Connect dialog v2 form', () => {
     const elsewhere = { connectionId: 'other', targetId: 'target-b' }, resumed = { connectionId: 'new', targetId: 'target-a' }, waiting = { connectionId: 'lost', targetId: 'target-a' }
     expect(plan()).toEqual({ focusExplorer: true, document: 'query' })
     expect(plan({ reused: true })).toEqual({ focusExplorer: true })
+    expect(plan({ stayInDocument: true })).toEqual({ focusExplorer: true })
     // A dialog on another server only keeps the focus.
     expect(plan({ dialog: elsewhere })).toEqual({ focusExplorer: false, document: 'query' })
     expect(plan({ dialog: { connectionId: 'other' }, connection: { id: 'new' } })).toEqual({ focusExplorer: false, document: 'query' })
@@ -311,5 +312,32 @@ describe('Connect dialog v2 form', () => {
     const html = (environment: string) => renderToStaticMarkup(createElement(EnvironmentTag, { environment, place: 'list' }))
     for (const preset of ['Production', 'staging', 'Test', 'Development']) expect(html(preset), preset).not.toContain('data-custom')
     expect(html('UAT-EU')).toContain('<span class="environment-tag" data-place="list" data-tone="neutral" data-custom="">')
+  })
+})
+
+describe('Connect from a kept document', () => {
+  const blank = { server: '', database: 'master', authentication: 'windows' as const, trustServerCertificate: false }
+  const target = { id: 't1', options: { server: 'server-a', database: 'AppData', authentication: 'sql' as const, username: 'reader', trustServerCertificate: true }, details: { displayName: 'Prod', autoReconnect: 'off' as const }, inExplorer: true }
+  const stays = { kind: 'reconnect', engine: 'sqlserver', keepFocus: true, stayInDocument: true }
+
+  it('connects a target in Object Explorer again as itself', () => {
+    expect(planKeptConnect({ target, remembered: { id: 'c1', options: { ...target.options, database: 'Sales' } }, blank })).toEqual({ ...stays, reconnecting: 'c1', targetId: 't1', options: { ...target.options, database: 'Sales' }, autoReconnect: 'off' })
+    expect(planKeptConnect({ target, blank })).toMatchObject({ reconnecting: 't1', targetId: 't1' })
+  })
+  it('fills in a hidden target\'s settings without connecting as it', () => {
+    const plan = planKeptConnect({ target: { ...target, inExplorer: false }, blank })
+    expect(plan).toEqual({ ...stays, options: { ...target.options, displayName: 'Prod' }, autoReconnect: 'off' })
+  })
+  it('fills in only the server of a copy without a target, or nothing when it is not known', () => {
+    expect(planKeptConnect({ server: 'server-a', blank })).toEqual({ ...stays, options: { ...blank, server: 'server-a' } })
+    expect(planKeptConnect({ blank })).toEqual(stays)
+  })
+  it('finds the server by the name a saved connection has, never taking the name for a server', () => {
+    const profile = (server: string, displayName?: string) => ({ options: { ...blank, server, ...displayName ? { displayName } : {} } })
+    expect(keptServerNamed('prod', [profile('server-b'), profile('server-a', 'Prod'), profile('SERVER-A', 'Prod')])?.toLowerCase()).toBe('server-a')
+    expect(keptServerNamed('server-a', [profile('server-a', 'Prod')])).toBe('server-a')
+    expect(keptServerNamed('Prod', [profile('server-a', 'Prod'), profile('server-b', 'Prod')])).toBeUndefined()
+    expect(keptServerNamed('Prod', [profile('server-a')])).toBeUndefined()
+    expect(keptServerNamed('  ', [profile('server-a')])).toBeUndefined()
   })
 })

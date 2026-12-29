@@ -79,7 +79,7 @@ import { ShortcutStore, shortcutHandlers } from './shortcut-store'
 import { effectiveRules } from '../shared/commands/effective'
 import { toPlatform } from '../shared/commands/keybindings'
 import { RecoveryStore, recoveryDiscardSchema, recoveryTakeSchema, recoveryWriteSchema, retentionDays } from './recovery-store'
-import { writePageRecovery } from './recovery-write'
+import { sanitizeRecoveryWriteTarget, writePageRecovery } from './recovery-write'
 import { migrateProfile, profileFiles } from './profile-migration'
 import { prepareWorkbenchProfile, workbenchProfile } from './workbench-profile'
 import { JobRecordStore, noteJobConnection, profileDeleteJobs } from './job-records'
@@ -2427,7 +2427,8 @@ app.whenReady().then(async () => {
   // AutoRecover. Main adds the path from its own registration of the query's file; nothing is written while AutoRecover is
   // off (settings that cannot be read leave it on, as Options shows), or once the window is closing or replaced.
   handle('varia:recovery-write', async value => {
-    const request = recoveryWriteSchema.parse(value)
+    const parsed = recoveryWriteSchema.parse(value)
+    const request = sanitizeRecoveryWriteTarget(parsed, parsed.targetId ? connectionAuthentication.evidence(parsed.targetId) : undefined)
     await writePageRecovery(recovery, request, {
       pageGeneration: () => pageGeneration,
       pageFiles: () => pageFiles,
@@ -2439,11 +2440,13 @@ app.whenReady().then(async () => {
   handle('varia:recovery-list', () => recovery.list(pageGeneration))
   handle('varia:recovery-take', async (value): Promise<RecoveredDocument> => {
     const generation = pageGeneration, record = await recovery.take(recoveryTakeSchema.parse(value).id, generation)
+    if (record.targetId && record.target && isKeptCustomKind(record.kind) && generation === rendererGeneration && generation === pageGeneration) connectionAuthentication.recover(record.targetId, record.target)
     const file = record.path && !isKeptCustomKind(record.kind) && generation === rendererGeneration ? await files.register(record.path, record.kind, { baseSha256: record.fileSha256 }) : undefined
     // A BigQuery copy brings its job key back, with the jobs main still has records of under it, to re-attach to.
     const jobs = record.jobKey ? await jobRecords.load().then(() => restoredJobs(jobRecords.forKeys([record.jobKey!])), () => []) : []
     return { text: record.text, name: record.name, kind: record.kind, eol: record.eol, ...file ? { file } : {}, ...record.provider ? { provider: record.provider } : {},
       ...record.jobKey ? { jobKey: record.jobKey } : {}, ...jobs.length ? { jobs } : {}, ...record.targetId ? { targetId: record.targetId } : {},
+      ...record.target ? { target: record.target } : {},
       ...record.multiMode ? { multiMode: record.multiMode } : {}, ...record.multiTargets ? { multiTargets: record.multiTargets } : {},
       ...record.crossView ? { crossView: record.crossView } : {} }
   })

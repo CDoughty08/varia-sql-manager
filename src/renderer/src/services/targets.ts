@@ -1,3 +1,4 @@
+import { isKeptCustomKind } from '../../../shared/files/session'
 import { isQueryDocument, type BigQueryMode, type MultiDocumentTarget, type QueryDocument, type SessionNotice } from '../documents'
 import type { ConnectionService } from './connections'
 import { isBigQueryConnection, isLiveConnection } from './connection-availability'
@@ -5,7 +6,7 @@ import type { DocumentService } from './documents'
 import { stillBusy, unfinished, type FileService } from './files'
 import type { QueryService } from './queries'
 import type { ConnectionTargetService } from './connection-targets'
-import type { BackendConnectionHandle, ConnectionTarget } from '../../../shared/connection-targets'
+import { findMatchingLiveSqlServerTarget, isSqlServerTarget, type BackendConnectionHandle, type ConnectionTarget } from '../../../shared/connection-targets'
 
 export type TargetPatch = Partial<Pick<QueryDocument, 'connectionId' | 'database' | 'targetId' | 'attachWanted'>>
 const noTargets: readonly ConnectionTarget[] = Object.freeze([])
@@ -196,6 +197,30 @@ export class TargetService {
       } else if ((includeCustom || this.documents.attachesOnReconnect(document.id)) && this.documents.isCustom(document.id) && this.documents.canFollowTarget(document.id, targetId))
         this.documents.update(document.id, { connectionId })
     }
+    const liveTarget = this.registry?.get(targetId)
+    if (!liveTarget || liveTarget.lifecycle.state !== 'connected' || !isSqlServerTarget(liveTarget) || !liveTarget.expectedPrincipal) return
+    const allTargets = this.getSnapshot()
+    for (const document of this.documents.getSnapshot().documents) {
+      if (!isKeptCustomKind(document.kind) || !document.targetId || document.targetId === targetId) continue
+      if (document.connectionId && isLiveConnection(this.connections.get(document.connectionId))) continue
+      if (!this.documents.attachesOnReconnect(document.id)) continue
+      const remembered = this.registry?.get(document.targetId)
+      if (!remembered || !isSqlServerTarget(remembered) || !['disconnected', 'lost'].includes(remembered.lifecycle.state) || !remembered.expectedPrincipal) continue
+      if (findMatchingLiveSqlServerTarget(allTargets, remembered)?.id === targetId) this.rebindKeptDocument(document.id, connectionId)
+    }
+  }
+  /** Attaches a disconnected restored Agent document or Table Designer draft to a live SQL Server connection and its durable target. */
+  rebindKeptDocument(tabId: string, connectionId: string): boolean {
+    const document = this.documents.get(tabId)
+    if (!document || !isKeptCustomKind(document.kind) || !this.documents.attachesOnReconnect(tabId)) return false
+    if (document.connectionId && isLiveConnection(this.connections.get(document.connectionId))) return false
+    const connection = this.connections.get(connectionId)
+    if (!isLiveConnection(connection) || isBigQueryConnection(connection)) return false
+    const targetId = this.targetForConnection(connectionId)
+    if (!targetId) return false
+    if (!this.documents.rebindCustomTarget(tabId, connectionId, targetId)) return false
+    this.documents.update(tabId, { targetId, connectionId })
+    return true
   }
   /** Main authenticated an equivalent offline target. This never migrates a live session or infers identity from names. */
   coalesceTarget(fromTargetId: string, toTargetId: string, connectionId: string, includeCustom = false): void {
