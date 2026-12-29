@@ -86,7 +86,7 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
         {!entry && <option value="">No retained plans</option>}
         {history.entries.map(item => <option key={item.id} value={item.id}>{description(item)}</option>)}
       </select></label>
-      <button type="button" className="ui-button" data-control-variant="secondary" disabled={!entry} aria-label={entry?.pinned ? 'Unpin snapshot' : 'Pin snapshot'} aria-pressed={entry?.pinned ?? false} onClick={() => entry && retainedPlans.pin(entry.id, !entry.pinned)}>{entry?.pinned ? 'Unpin' : 'Pin'}</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={!entry} aria-label={entry?.pinned ? 'Unpin snapshot' : 'Pin snapshot'} onClick={() => entry && retainedPlans.pin(entry.id, !entry.pinned)}>{entry?.pinned ? 'Unpin' : 'Pin'}</button>
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={!entry || busy} aria-label="Open snapshot document" onClick={() => open()}>Open</button>
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={!entry || busy} aria-label="Save plan as…" onClick={() => open(true)}>Save as…</button>
       <button ref={compareButton} type="button" className="ui-button" data-control-variant="secondary" onClick={() => planHistory.beginComparison()}>Compare plans</button>

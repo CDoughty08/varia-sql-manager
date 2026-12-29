@@ -107,7 +107,7 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
   const link = useMemo(() => new ChartLink(), [handle])
   const stopped = activity.stoppedReason(documentId), paused = state?.paused
   const verbs = useMemo(() => [
-    { command: 'activity.togglePause' as const, args: { tabId: documentId }, label: paused ? 'Resume' : 'Pause', icon: (paused ? 'play' : 'debug-pause') as IconId, reserve: 'Resume', reason: stopped },
+    { command: 'activity.togglePause' as const, args: { tabId: documentId }, label: paused ? 'Resume' : 'Pause', icon: (paused ? 'play' : 'debug-pause') as IconId, reserve: 'Resume', labelSaysState: true, reason: stopped },
     { command: 'activity.refresh' as const, args: { tabId: documentId }, reason: stopped ?? (paused ? 'Resume sampling first.' : undefined) },
     { command: 'activity.toggleSplit' as const, args: { tabId: documentId } }
   ] as const, [documentId, stopped, paused])

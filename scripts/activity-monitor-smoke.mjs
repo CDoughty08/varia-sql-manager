@@ -285,7 +285,7 @@ try {
   step = 'pause'
   const pickerLeft = async () => (await box(monitor().getByLabel('Refresh interval', { exact: true }))).x, pickerBefore = await pickerLeft()
   await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
-  await expect(monitor().getByRole('button', { name: 'Resume', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(monitor().getByRole('button', { name: 'Resume', exact: true })).toBeVisible()
   await expect(livePill(monitor())).toHaveText('Paused')
   await expect.poll(async () => (await viewOf(id)).status).toBe('paused')
   // How old the figures are stays, and counts on.
@@ -884,6 +884,20 @@ try {
   await expect(bufferPoolGrid(monitor()).getByRole('gridcell', { name: 'SalesDb', exact: true })).toBeVisible()
   await expect(monitor().getByText(/400\.00 MB cached/)).toBeVisible()
   await firstTabs.getByRole('tab', { name: 'Sessions', exact: true }).click()
+  // So is what a filter that matches nothing says, with its button.
+  const sessionFilter = monitor().getByRole('searchbox', { name: 'Filter sessions', exact: true })
+  await sessionFilter.fill('matches nothing')
+  const noSessions = monitor().getByText('No sessions match the filters.', { exact: true })
+  await expect(noSessions).toBeVisible()
+  await paneSplitter.press('Home')
+  const clearEmpty = noSessions.locator('..').getByRole('button', { name: 'Clear filters', exact: true })
+  for (const part of [noSessions, clearEmpty]) await expect.poll(() => part.evaluate(element => {
+    const own = element.getBoundingClientRect(), rows = element.parentElement.parentElement.getBoundingClientRect()
+    return own.top >= rows.top && own.bottom <= rows.bottom
+  }), 'the empty Sessions list fits the smallest pane').toBe(true)
+  await paneSplitter.dblclick()
+  await clearEmpty.click()
+  await expect(sessionFilter).toHaveValue('')
   console.log(`TempDB, plan peek and buffer pool passed: View Cached Plan opened .sqlplan tab (large ~8.5 MiB plan opened in ${largePlanElapsedMs} ms), TempDB & Memory grids rendered, and Buffer Pool confirm/cancel/capture worked.`)
 
   step = 'panes'

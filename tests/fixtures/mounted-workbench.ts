@@ -21,9 +21,10 @@ export function themedWorkbench() {
 /** A component in the page (happy-dom) until the test ends. */
 export function mount<P extends object>(Component: ComponentType<P>, props: P, workbench: Workbench) {
   const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
-  onTestFinished(() => { act(() => root.unmount()); host.remove() })
+  const unmount = () => act(async () => { root.unmount(); host.remove() })
+  onTestFinished(unmount)
   return {
-    host,
+    host, unmount,
     render: (next: P = props) => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Component, next) })) })
   }
 }

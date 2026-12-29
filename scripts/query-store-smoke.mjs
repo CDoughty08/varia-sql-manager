@@ -191,9 +191,8 @@ try {
   // The filters a view adds take no room from the server's name, so the View list stays where it was just used,
   // and Tracked Queries places its search box and Find button at the top of its list where both stay fully in view.
   const viewList = controls.getByLabel('Query Store view', { exact: true })
-  const source = controls.getByTitle(`${server} / AppData`, { exact: true })
   const rankedPane = page.getByRole('region', { name: 'Ranked queries', exact: true })
-  for (const width of [1280, 1440, 1600]) {
+  for (const width of [1024, 1152, 1280, 1440, 1600]) {
     await resizeContent(app, page, width, 960)
     const offsets = []
     for (const [view, last] of [['overview', viewList], ['regressed', controls.getByLabel('Statistic', { exact: true })], ['tracked', rankedPane.getByRole('button', { name: 'Find', exact: true })]]) {
@@ -205,8 +204,7 @@ try {
         await expect(rankedPane.getByRole('searchbox', { name: 'Query ID or SQL text', exact: true })).toBeInViewport({ ratio: 1 })
         await expect(last).toBeInViewport({ ratio: 1 })
       }
-      // From the name's start: the arrows of a row that scrolls are not part of this.
-      offsets.push(await source.evaluate((badge, select) => Math.round(select.getBoundingClientRect().left - badge.getBoundingClientRect().left), await viewList.elementHandle()))
+      offsets.push(await viewList.evaluate(select => Math.round(select.getBoundingClientRect().left)))
     }
     expect(offsets, `View list at ${width} px`).toEqual(offsets.map(() => offsets[0]))
   }

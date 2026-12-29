@@ -145,26 +145,23 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const planWrap = useRef<HTMLDivElement>(null)
   const lastPlanHeight = useRef<number | undefined>(undefined)
   const wasScriptOpen = useRef(false)
-  const [lockedPlanHeight, setLockedPlanHeight] = useState<number>()
   const scriptOpen = Boolean(doc?.script.open)
-  const scriptSize = doc?.script.size
-  const scriptAutoSize = doc?.script.autoSize
   // Remember the plan viewer's height while the Script drawer is closed so opening Script keeps the plan's size and zoom.
-  // Release the lock if the container or window resizes while the drawer is open.
+  // Let it go if the container or window resizes while the drawer is open, or was resized while another tab was in front.
   useLayoutEffect(() => {
     const justOpened = scriptOpen && !wasScriptOpen.current
     wasScriptOpen.current = scriptOpen
+    const release = () => queryStore.keepPlanHeight(documentId, undefined)
     if (scriptOpen) {
-      if (justOpened && lastPlanHeight.current) setLockedPlanHeight(lastPlanHeight.current)
       const container = root.current
-      const openedHeight = container?.clientHeight ?? 0
-      const openedWidth = container?.clientWidth ?? 0
-      const release = () => setLockedPlanHeight(undefined)
-      const observer = container && typeof ResizeObserver === 'function'
-        ? new ResizeObserver(() => {
-          if (container.clientHeight !== openedHeight || container.clientWidth !== openedWidth) release()
-        })
-        : undefined
+      if (justOpened && lastPlanHeight.current) queryStore.keepPlanHeight(documentId, { height: lastPlanHeight.current, pageWidth: container?.clientWidth ?? 0, pageHeight: container?.clientHeight ?? 0 })
+      const check = () => {
+        const kept = queryStore.getSnapshot().documents[documentId]?.script.keptPlan
+        // A page not laid out yet has no size to compare.
+        if (kept && container?.clientHeight && (container.clientHeight !== kept.pageHeight || container.clientWidth !== kept.pageWidth)) release()
+      }
+      check()
+      const observer = container && typeof ResizeObserver === 'function' ? new ResizeObserver(check) : undefined
       if (container) observer?.observe(container)
       window.addEventListener('resize', release)
       return () => {
@@ -172,7 +169,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
         window.removeEventListener('resize', release)
       }
     }
-    setLockedPlanHeight(undefined)
+    release()
     const el = planWrap.current
     if (!el) return
     const record = () => { if (el.clientHeight > 0) lastPlanHeight.current = el.clientHeight }
@@ -180,11 +177,15 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(record) : undefined
     observer?.observe(el)
     return () => observer?.disconnect()
-  }, [scriptOpen, doc?.view, doc?.selectedQueryId])
-  // Release the height lock if the user resizes the list, chart, or Script drawer while the drawer is open.
+  }, [scriptOpen, doc?.view, doc?.selectedQueryId, documentId, queryStore])
+  // Let the height go when the user resizes the list or the chart (the service does for the drawer); coming back to the tab is no resize.
+  const givenSizes = [sections.list.own, sections.chart.own]
+  const lastSizes = useRef(givenSizes)
   useEffect(() => {
-    setLockedPlanHeight(undefined)
-  }, [sections.list.size, sections.chart.size, scriptSize, scriptAutoSize])
+    if (givenSizes.every((size, index) => size === lastSizes.current[index])) return
+    lastSizes.current = givenSizes
+    queryStore.keepPlanHeight(documentId, undefined)
+  }, givenSizes)
   const selectedPlan = useMemo(() => doc?.detail?.plans.find(p => p.planId === doc.selectedPlanId), [doc?.detail, doc?.selectedPlanId])
   const [confirmAction, setConfirmAction] = useState<PlanActionTarget | undefined>()
 
@@ -289,7 +290,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   return (
     <div ref={attach} className="qs-root document-frame" data-query-store={documentId} {...heldFocus}>
       {/* Single-row zero-shift toolbar */}
-      <ScrollStrip className="qs-toolbar" label="Query Store controls" end={<>
+      <ScrollStrip className="qs-toolbar" label="Query Store controls" arrows="between" end={<>
         <StateChipPopover
           open={statusPopoverOpen}
           onOpenChange={setStatusPopoverOpen}
@@ -761,7 +762,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                   />}
 
                   {/* Embedded native Pixi PlanViewer */}
-                  <div ref={planWrap} className="qs-plan-viewer-wrap" style={lockedPlanHeight ? { minHeight: lockedPlanHeight } : undefined}>
+                  <div ref={planWrap} className="qs-plan-viewer-wrap" style={doc.script.keptPlan ? { minHeight: doc.script.keptPlan.height } : undefined}>
                     {doc.planXmlError ? (
                       <div className="qs-empty-surface">
                         <InlineError message={doc.planXmlError.message} code={doc.planXmlError.code}
@@ -803,7 +804,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
         content={doc.script.content}
         notice={doc.script.notice}
         onToggle={() => queryStore.toggleScriptDrawer(documentId)}
-        onResize={size => { setLockedPlanHeight(undefined); queryStore.resizeScriptDrawer(documentId, size) }}
+        onResize={size => queryStore.resizeScriptDrawer(documentId, size)}
         onDeliver={dest => void queryStore.deliverActionScript(documentId, dest)}
       />
     </div>

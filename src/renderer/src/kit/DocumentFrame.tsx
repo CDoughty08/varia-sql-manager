@@ -39,6 +39,8 @@ export interface Verb {
   readonly short?: string
   /** The longest words the button may show: it keeps room for them, so a label that changes (Save's count) moves nothing beside it. */
   readonly reserve?: string
+  /** `label` names what the next press does (Resume while paused), so the button is not a pressed toggle as well: "Resume, pressed" reads as resumed. */
+  readonly labelSaysState?: boolean
   /** Why the verb cannot run now (what a Create still needs): added to its tooltip while it is unavailable. */
   readonly reason?: string
   /** For the header of a part of a document (Operations' preview), which the command does not see until the part has focus:
@@ -49,7 +51,7 @@ export interface Verb {
 }
 /**
  * A verb as the header draws it, with its state and its key worked out. `pressed` is set for a command with a `toggled`
- * condition (Split View), whose button then says whether it is on (`aria-pressed`).
+ * condition (Split View), whose button then says whether it is on (`aria-pressed`), unless its label says so.
  */
 export interface HeaderVerb { readonly key: string; readonly command?: CommandId; readonly label: string; readonly title: string; readonly icon?: IconId; readonly emphasis?: Verb['emphasis']; readonly short?: string; readonly reserve?: string; readonly disabled: boolean; readonly pressed?: boolean; readonly run: () => void }
 export interface FrameSection extends SectionInfo {
@@ -445,7 +447,7 @@ export function headerVerbs(verbs: readonly Verb[], { platform, settings, enable
     const disabled = verb.disabled ?? !enabled[index]
     return {
       key: `${verb.command}-${index}`, command: verb.command, label, title: verbTooltip(label, keyOf(verb.command), disabled ? verb.reason : undefined), icon: verb.icon ?? descriptor.icon, emphasis: verb.emphasis, ...(verb.short === undefined ? {} : { short: verb.short }), ...(verb.reserve === undefined ? {} : { reserve: verb.reserve }),
-      disabled, ...(descriptor.toggled === undefined ? {} : { pressed: verb.pressed ?? !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
+      disabled, ...(descriptor.toggled === undefined || verb.labelSaysState ? {} : { pressed: verb.pressed ?? !!toggled[index] }), run: verb.run ?? (() => execute(verb.command, verb.args))
     }
   })
 }

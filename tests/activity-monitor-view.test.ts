@@ -18,7 +18,7 @@ import { MetricRing } from '../src/renderer/src/live/ring'
 import { computed } from './fixtures/css-cascade'
 import { FakeCanvas, FakeChartEnvironment, fakeOwner } from './fixtures/fake-canvas'
 import { connectionInfo } from './fixtures/workbench'
-import { darkColors, mount, themedWorkbench } from './fixtures/mounted-workbench'
+import { darkColors, mount, styleOf, themedWorkbench } from './fixtures/mounted-workbench'
 
 it('chooses one Sessions view at a time, and offers Clear filters when no session matches', async () => {
   const { fixture, workbench } = themedWorkbench()
@@ -43,6 +43,8 @@ it('chooses one Sessions view at a time, and offers Clear filters when no sessio
   // UI-160: Empty filtered grid shows message + Clear filters button that resets the filter and focuses the filter box.
   const emptyBox = view.host.querySelector('.activity-pane-empty')!
   expect(emptyBox.textContent).toContain('No sessions match the filters.')
+  // The button beside the message, not under it: two rows would not fit a pane at its smallest.
+  expect([styleOf(emptyBox).get('display'), styleOf(emptyBox).get('padding-block')]).toEqual(['flex', 'var(--varia-space-1)'])
   const clearBtn = emptyBox.querySelector('button')!
   expect(clearBtn.textContent).toBe('Clear filters')
   await act(async () => { clearBtn.click() })
@@ -84,6 +86,9 @@ it('reads Resume with a play icon while paused, with room for it kept', async ()
   expect(toggleBtn().textContent).toBe('Resume')
   expect(toggleBtn().getAttribute('data-reserve')).toBe('Resume')
   expect(toggleBtn().querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('play')
+  // "Resume, pressed" would read as resumed. Split View keeps its words, so it says whether it is on.
+  expect(toggleBtn().hasAttribute('aria-pressed')).toBe(false)
+  expect(view.host.querySelector('[data-command="activity.toggleSplit"]')!.hasAttribute('aria-pressed')).toBe(true)
 })
 
 it('says in one line what the Buffer Pool page is for, and leaves the button to the toolbar', async () => {

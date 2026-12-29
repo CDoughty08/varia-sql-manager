@@ -29,6 +29,13 @@ it('asks at the button before clearing pinned plan snapshots, and keeps the focu
   const view = mount(RetainedPlans, { active: false }, workbench)
   await view.render()
 
+  // A button that reads Unpin while the snapshot is pinned is not a pressed toggle as well.
+  const pin = () => view.host.querySelector('[aria-label="Pin snapshot"], [aria-label="Unpin snapshot"]')!, before = pin().getAttribute('aria-label')
+  for (const name of [before === 'Pin snapshot' ? 'Unpin snapshot' : 'Pin snapshot', before]) {
+    await act(async () => { (pin() as HTMLButtonElement).click() })
+    expect([pin().getAttribute('aria-label'), pin().hasAttribute('aria-pressed')]).toEqual([name, false])
+  }
+
   const clearAllBtn = [...view.host.querySelectorAll('button')].find(b => b.textContent === 'Clear all snapshots')!
   expect(clearAllBtn.getAttribute('aria-haspopup')).toBe('dialog')
   await act(async () => { clearAllBtn.click() })

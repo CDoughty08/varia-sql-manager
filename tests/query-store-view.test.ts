@@ -50,40 +50,41 @@ it('gives the empty line after a script\'s last line end its room, and reports t
   expect(range()).toEqual([Math.round(frameLimits.scriptMinimum * 100), 28])
 })
 
+const planDocument = {
+  connectionId: 'c1',
+  serverLabel: 'sql01',
+  database: 'AppData',
+  disconnected: false,
+  view: 'tracked' as const,
+  window: '1h' as const,
+  metric: 'duration' as const,
+  statistic: 'avg' as const,
+  searchText: '',
+  loadingOverview: false,
+  loadingRanked: false,
+  loadingDetail: false,
+  loadingPlanXml: false,
+  executingAction: false,
+  rows: [{
+    queryId: 42, objectId: 100, objectName: 'dbo.GetOrders', sqlPreview: 'SELECT 1', executions: 10, metricValue: 5,
+    planCount: 1, hasForcedPlan: false, hasForceFailure: false, lastExecutionTime: ''
+  }],
+  rowsTruncated: false,
+  selectedQueryId: 42,
+  selectedPlanId: 7,
+  detail: {
+    queryId: 42, objectId: 100, objectName: 'dbo.GetOrders', sqlText: 'SELECT 1', sqlTruncated: false,
+    plans: [{ planId: 7, queryId: 42, isForcedPlan: false, forceFailureCount: 0, lastForceFailureReasonDesc: '', isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, lastExecutionTime: '', executions: 10, metricValue: 5, avgDurationMs: 5, avgCpuMs: 2, avgLogicalReads: 10 }],
+    intervals: []
+  },
+  script: { open: false, size: 0.28, autoSize: true, content: { state: 'idle' as const, message: '' } }
+}
+
 it('keeps the plan\'s height while the Script drawer opens, until either is resized', async () => {
   const { fixture, workbench } = themedWorkbench()
   fixture.connect(connectionInfo('c1'))
   const docId = 'qs-lock-test'
-  const baseDoc = {
-    documentId: docId,
-    connectionId: 'c1',
-    serverLabel: 'sql01',
-    database: 'AppData',
-    disconnected: false,
-    view: 'tracked' as const,
-    window: '1h' as const,
-    metric: 'duration' as const,
-    statistic: 'avg' as const,
-    searchText: '',
-    loadingOverview: false,
-    loadingRanked: false,
-    loadingDetail: false,
-    loadingPlanXml: false,
-    executingAction: false,
-    rows: [{
-      queryId: 42, objectId: 100, objectName: 'dbo.GetOrders', sqlPreview: 'SELECT 1', executions: 10, metricValue: 5,
-      planCount: 1, hasForcedPlan: false, hasForceFailure: false, lastExecutionTime: ''
-    }],
-    rowsTruncated: false,
-    selectedQueryId: 42,
-    selectedPlanId: 7,
-    detail: {
-      queryId: 42, objectId: 100, objectName: 'dbo.GetOrders', sqlText: 'SELECT 1', sqlTruncated: false,
-      plans: [{ planId: 7, queryId: 42, isForcedPlan: false, forceFailureCount: 0, lastForceFailureReasonDesc: '', isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, lastExecutionTime: '', executions: 10, metricValue: 5, avgDurationMs: 5, avgCpuMs: 2, avgLogicalReads: 10 }],
-      intervals: []
-    },
-    script: { open: false, size: 0.28, autoSize: true, content: { state: 'idle' as const, message: '' } }
-  }
+  const baseDoc = { ...planDocument, documentId: docId }
   fixture.queryStore.seedDocument(baseDoc)
   const view = mount(QueryStoreDocument, { documentId: docId }, workbench)
   await view.render()
@@ -120,6 +121,33 @@ it('keeps the plan\'s height while the Script drawer opens, until either is resi
   await act(async () => { window.dispatchEvent(new Event('resize')) })
   await view.render()
   expect(planWrap.style.minHeight).toBe('')
+})
+
+it('keeps the plan\'s height over a tab switch with the Script drawer open, unless the page was resized meanwhile', async () => {
+  const { fixture, workbench } = themedWorkbench()
+  fixture.connect(connectionInfo('c1'))
+  const docId = 'qs-tab-switch'
+  fixture.queryStore.seedDocument({ ...planDocument, documentId: docId })
+  // happy-dom lays nothing out: the page and the plan have these heights.
+  let page = 900
+  const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight') ?? Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')!
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get(this: HTMLElement) { return this.matches('.qs-root') ? page : this.matches('.qs-plan-viewer-wrap') ? 360 : 0 } })
+  onTestFinished(() => { Object.defineProperty(HTMLElement.prototype, 'clientHeight', real) })
+  const height = (view: { readonly host: HTMLElement }) => view.host.querySelector<HTMLElement>('.qs-plan-viewer-wrap')!.style.minHeight
+
+  const first = mount(QueryStoreDocument, { documentId: docId }, workbench)
+  await first.render()
+  await act(async () => { fixture.queryStore.toggleScriptDrawer(docId) })
+  expect(height(first)).toBe('360px')
+  await first.unmount()
+  const back = mount(QueryStoreDocument, { documentId: docId }, workbench)
+  await back.render()
+  expect(height(back)).toBe('360px')
+  await back.unmount()
+  page = 700
+  const resized = mount(QueryStoreDocument, { documentId: docId }, workbench)
+  await resized.render()
+  expect(height(resized)).toBe('')
 })
 
 it('puts the Tracked Queries search in its list\'s header', async () => {
