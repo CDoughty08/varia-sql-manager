@@ -11,8 +11,9 @@ import { connectLive, liveColumns, liveRow, liveRowsSql } from './fixtures/live-
 import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { dragStrip, enlargeOutput, pinStackedResults, sizeResultStack, stripSize, stripValues, sizeOutput } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
+import { focusRingSides } from './fixtures/focus-ring.mjs'
 import {
-  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonControls, comparisonSidesCut, comparisonTools, comparisonToolsFold, comparisonToolsNeed, setComparisonToolsWidth, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, activeDocumentName, closeDocumentButton, dockQueryPopoutBack, documentTab, documentTabId, editorGroupForDocument, editorGroups, focusQueryWindow, withHiddenWindow, moveQueryToWindow, newQueryInGroupButton, anyResultGrid, captionAt, captionButtonsCut, captionFits, tabThroughFilters, cellPreview, cellPreviewFindClear, cellPreviewFindCount, cellPreviewMatchShown, inactiveGridState, comparisonControls, comparisonSidesCut, comparisonTools, comparisonToolsFold, comparisonToolsNeed, setComparisonToolsWidth, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorBanner, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, runSummaryShown, searchTextFit, localGrid, localGridFrame, moreResultsTools, openOutputProgress, outputPosition, outputProgress, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesSash, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputSash, outputToolbar, outputView, outputViews, showOutput, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
   pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
@@ -4172,6 +4173,35 @@ try {
     await expect.poll(async () => (await active()).resolved).toBe(true)
     await expect(grid()).toBeFocused()
   }
+  // The focus ring closes on every side: beside Object Explorer, and in a group with a divider at its right or bottom edge.
+  const wholeRing = { left: 2, right: 2, top: 2, bottom: 2 }
+  const command = async title => {
+    await page.keyboard.press('F1')
+    await page.keyboard.type(title)
+    await expect(quickInputActive(page)).toContainText(title)
+    await page.keyboard.press('Enter')
+    await expect(quickInput(page)).toHaveCount(0)
+  }
+  const ringShown = async () => {
+    // Focus from the keyboard, with two editors on screen while the groups are split.
+    await page.keyboard.press('Shift')
+    await grid().focus()
+    await page.keyboard.press('ArrowDown')
+    await expect(grid()).toBeFocused()
+    await expect.poll(() => focusRingSides(page, grid())).toEqual(wholeRing)
+  }
+  await ringShown()
+  for (const split of ['Split Editor Right', 'Split Editor Down']) {
+    await queryTabs().nth(1).click()
+    await command(split)
+    await expect(editorGroups(page)).toHaveCount(2)
+    await queryTabs().first().click()
+    await ringShown()
+    await command('Join All Editor Groups')
+    await expect(editorGroups(page)).toHaveCount(1)
+  }
+  await queryTabs().first().click()
+  console.log('Results checks: the grid\'s focus ring closes on all four sides beside Object Explorer and at the dividers between editor groups.')
   console.log('Results checks: F6 goes to the results and back; Ctrl+R and tab switches keep scroll, selection and column widths.')
 
   // 11 (continued). A backend crash makes the shown results unavailable, without a page error.
@@ -4182,7 +4212,7 @@ try {
   await page.keyboard.press('F5')
   await expect.poll(() => errorMessagesText(page), { timeout: 30000 }).toContain('The SQL backend stopped')
   await queryTabs().first().click()
-  await expect(page.locator(gridPart.overlay)).toHaveText('These results are no longer available because the SQL backend restarted.', { timeout: 30000 })
+  await expect(page.locator(gridPart.overlay)).toHaveText('These results are no longer available because the SQL backend stopped.', { timeout: 30000 })
   // Nothing is left to save.
   await textbox().focus()
   await page.keyboard.press('F1')

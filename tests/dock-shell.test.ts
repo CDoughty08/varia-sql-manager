@@ -252,6 +252,20 @@ describe('DockShell shared outer dock', () => {
       expect(document.activeElement).toBe(list())
     })
 
+    it('puts a deleted layout back at the place it had', async () => {
+      const { saveLayouts } = await open('load', [...saved, { ...saved[0], id: crypto.randomUUID(), name: 'Third' }])
+      const names = () => [...list().options].slice(1).map(option => option.textContent)
+      const press = (label: string) => act(async () => { [...document.body.querySelectorAll<HTMLButtonElement>('.layout-dialog button')].find(button => button.textContent === label)!.click() })
+      choose(saved[1].id)
+      await press('Delete')
+      await flushMicrotasks()
+      expect(names()).toEqual(['First', 'Third'])
+      await press('Undo')
+      await flushMicrotasks()
+      expect(names()).toEqual(['First', 'Second', 'Third'])
+      expect((saveLayouts.mock.calls.at(-1) as unknown as [SsisLayoutState])[0].saved.map(layout => layout.name)).toEqual(['First', 'Second', 'Third'])
+    })
+
     it('starts at Import when there is nothing to load, and says how panels move', async () => {
       await open('load', [])
       expect(document.activeElement?.textContent).toBe('Import layout…')

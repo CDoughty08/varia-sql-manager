@@ -30,8 +30,8 @@ export const workerLimits: WorkerLimits = {
   cacheBytes: wire.worker.cacheBytes, cachePages: wire.worker.cachePages, windowRows: wire.worker.windowRows, windowCells: wire.worker.windowCells,
   windowCharacters: wire.worker.windowCharacters, documentCharacters: wire.cell.document, readCredit: wire.credit.workerDefault, readRows: 65_536
 }
-export const resultUnavailable = 'These results are no longer available because the SQL backend restarted.'
-export const liveLost = 'This live view ended because the SQL backend restarted.'
+export const resultUnavailable = 'These results are no longer available because the SQL backend stopped.'
+export const liveLost = 'This live view ended because the SQL backend stopped.'
 const liveEnded = 'This live view has ended.'
 const notRunning = 'The SQL backend is not running. Use Restart SQL Backend from the command palette.'
 const portClosed = 'The results connection is not open. Reload the workbench.'

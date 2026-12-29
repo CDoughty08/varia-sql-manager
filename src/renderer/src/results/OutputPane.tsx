@@ -10,7 +10,7 @@ import type { IconId } from '../../../shared/icons'
 import { useTicker } from '../core/useTicker'
 import { observeResize, watchCovered, windowOf } from '../core/windows'
 import { waitingQueryOf } from '../core/focus'
-import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { useBackendStatus, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useCanceling } from './use-canceling'
 import { useOutputStarting, useSaidBefore } from './use-running-look'
 import { useGridSetting } from './useGridSetting'
@@ -251,6 +251,8 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
   const id = useId(), errorId = id + 'error'
   const summary = messagesSummary(tab.messages)
   const holding = !!tab.heldStrip && tab.status === 'running' && !summary.readable
+  // In high contrast an unusable toggle is gray, which a quick run must not flash (`data-run-starting`, styles.css).
+  const starting = useOutputStarting(tabId) && holding
   const open = !holding && tab.strip && (tab.stripChosen || fits)
   const chosen = useServiceSelector(output, () => output.get(tabId).stripHeight)
   const [dragged, setDragged] = useState<number>()
@@ -279,7 +281,7 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
     : height !== undefined ? { height, minHeight: g.messagesStripOpen, ...room ? { maxHeight: height } : {} }
     : room ? { maxHeight: room.auto, minHeight: g.messagesStripOpen } : undefined
   // `data-messages-strip`: the focus here (its toggle too) takes the query keys, not the results' (`resultsFocus`).
-  return <div ref={strip} className="messages-strip" data-messages-strip="" data-open={open || undefined} style={style}>
+  return <div ref={strip} className="messages-strip" data-messages-strip="" data-open={open || undefined} data-run-starting={starting ? '' : undefined} style={style}>
     {open && <SplitSash className="messages-strip-sash" side="bottom" label="Resize messages" value={height ?? drawn}
       bounds={{ defaultSize: g.messagesStripOpen, minSize: g.messagesStripOpen, maxSize: room?.most ?? height ?? drawn, minOtherSize: 0 }}
       disabled={!room || room.most <= g.messagesStripOpen} step={16} shiftStep={48} endToMax revertOnCancel
@@ -554,11 +556,12 @@ function OutputPane(props: Props) {
   const views = useServiceSelector(output, () => output.get(tabId).available)
   const root = useRef<HTMLElement>(null)
   const target = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === tabId))
+  const backendStatus = useBackendStatus()
   const hint = useServiceSelector(connections, list => {
     const targets = target?.multiTargets?.filter(item => item.enabled && item.connectionId && connections.isLive(item.connectionId))
     const connected = target?.multiMode === 'cross' ? targets?.some(item => item.provider === 'bigquery') && targets.some(item => item.provider === 'sqlserver')
       : target?.multiMode ? targets?.length : target?.connectionId && connections.isLive(target.connectionId)
-    return connected ? 'Execute a query to view results and messages.' : list.some(item => item.id === target?.connectionId && item.lost) ? lostHint : 'Connect this query to a server to execute it.'
+    return connected ? 'Execute a query to view results and messages.' : list.some(item => item.id === target?.connectionId && item.lost) ? lostHint(backendStatus) : 'Connect this query to a server to execute it.'
   })
   useLayoutEffect(() => root.current ? output.register(tabId, root.current) : undefined, [output, tabId])
   useLayoutEffect(() => {

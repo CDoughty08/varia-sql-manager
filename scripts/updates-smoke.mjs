@@ -273,7 +273,12 @@ try {
   aboutWindow = await dialogWindow(application, 'About Varia')
   about = aboutDialog(aboutWindow)
   await expect(about).toContainText(`Version ${version} is ready`)
-  await expect(about.getByRole('button', { name: 'Restart to Update', exact: true })).toBeEnabled()
+  const restartAction = about.getByRole('button', { name: 'Restart to Update', exact: true })
+  await expect(restartAction).toBeEnabled()
+  const readyHeading = updateBox(aboutWindow).getByRole('heading', { name: `Version ${version} is ready`, exact: true })
+  expect(Math.abs((await restartAction.boundingBox()).x - (await readyHeading.boundingBox()).x)).toBeLessThan(1)
+  const border = button => button.evaluate(element => getComputedStyle(element).borderTop)
+  expect(await border(restartAction)).toBe(await border(about.getByRole('button', { name: 'Copy Version Details', exact: true })))
   // At rest everything fits without a scroll bar, with room kept for the progress bar.
   const readyBox = await updateBox(aboutWindow).evaluate(box => ({ height: box.offsetHeight, width: box.offsetWidth, scrolls: box.parentElement.scrollHeight - box.parentElement.clientHeight }))
   expect(readyBox.height).toBeGreaterThanOrEqual(128)

@@ -994,8 +994,8 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
         { connectionId: 'c2', label: 'stage-bq', prompt: { kind: 'threshold', bytes: 10 * GiB }, thresholdBytes: 5 * GiB }
       ]
     })
-    expect(text.title).toBe('Run across 2 BigQuery projects?')
-    expect(text.sentence).toContain('2 BigQuery projects')
+    expect(text.title).toBe('Run across 3 BigQuery projects?')
+    expect(text.sentence).toContain('2 flagged projects')
     expect(text.sentence).toContain('30.00 GiB')
     expect(text.rows).toHaveLength(2)
     expect(text.rows[0]!.exceedsCap).toBe(true)
@@ -1005,6 +1005,14 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(multiCostPromptText({ kind: 'multi', prices: true, totalBytes: 10 * GiB, run: { projects: 3, estimated: 2, bytes: 11 * GiB }, projects: [{ connectionId: 'c2', label: 'stage-bq', prompt: { kind: 'threshold', bytes: 10 * GiB }, thresholdBytes: 5 * GiB }] }).totalText)
       .toMatch(/^2 of 3 BigQuery projects estimated \(1 flagged\): 11\.00 GiB/)
     expect(text.optOut).toBe("Don't ask again for these 2 projects")
+  })
+
+  it('keeps the coverage of a partial estimate without repeating the only figure', () => {
+    const text = multiCostPromptText({ kind: 'multi', prices: false, totalBytes: 10 * GiB, run: { projects: 2, estimated: 1, bytes: 10 * GiB },
+      projects: [{ connectionId: 'c1', label: 'stage-bq', prompt: { kind: 'threshold', bytes: 10 * GiB }, thresholdBytes: 5 * GiB }] })
+    expect(text.totalText).toBe('1 of 2 BigQuery projects estimated (1 flagged)')
+    expect(text.rows[0]!.figure).toBe('10.00 GiB')
+    expect(text.note).not.toContain('on demand')
   })
 
   it('renders a single multi-project alert dialog, keeps Cancel focused, and queues cleanly alongside single-project prompts', async () => {
@@ -1046,7 +1054,8 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(dialog.textContent).toContain('PROD')
     expect(dialog.textContent).toContain('stage-analytics')
     expect(dialog.textContent).toContain('STAGING')
-    expect(dialog.textContent).toContain('25.00 GiB')
+    expect(dialog.textContent?.match(/25\.00 GiB/g)).toHaveLength(1)
+    expect(dialog.textContent).not.toContain('Run the query?')
 
     // Alert dialog keeps initial focus on Cancel.
     const cancelBtn = [...dialog.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Cancel')!

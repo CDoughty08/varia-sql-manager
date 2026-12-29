@@ -11,10 +11,11 @@ import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { densities, densityUse } from '../src/shared/theme/metrics'
 import { connectionAccent, connectionColorNames } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
-import { compare, computed, specificity } from './fixtures/css-cascade'
+import { compare, computed, selectorAlternatives, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { documentUri } from '../src/renderer/src/services/documents'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
+import type { BackendStatus } from '../src/shared/contracts'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
@@ -417,9 +418,13 @@ describe('query bar', () => {
     documents.create('a.sql', '', 'master', 'a')
     api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 } })
     const lost = render(createElement(QueryBar))
-    expect(lost).toContain(`title="${lostHint.replaceAll("'", '&#x27;')}"`)
+    const title = (backend: BackendStatus) => `title="${lostHint(backend).replaceAll("'", '&#x27;')}"`
+    expect(lost).toContain(title('restarting'))
     expect(lost).toContain('data-lost="true"')
     expect(lost).toContain('<option value="a" disabled="" selected="">a.example Disconnected</option>')
+    // Reconnect waits for the backend, so only a ready one makes it the thing to do.
+    api.push(readyBackend(2))
+    expect(render(createElement(QueryBar))).toContain(title('ready'))
     documents.create('b.sql', '', 'master')
     const disconnected = render(createElement(QueryBar))
     expect(disconnected).not.toContain('connection-swatch')
@@ -476,6 +481,10 @@ describe('query bar', () => {
     expect([value('.query-bar[data-bigquery] .query-scope-room', 'flex-shrink', wide), value('.bigquery-cost-chip', 'flex')]).toEqual(['1000000', '0 1 auto'])
     // The estimate's room is a width of its own (a flex basis would not count in the actions' width), so no state of it moves a button.
     expect([value('.bigquery-cost-group', 'width'), value('.bigquery-cost-group', 'min-width'), value('.bigquery-cost-group', 'max-width')]).toEqual(['18.5em', '0', undefined])
+    // Spare width follows the hint badge, keeping it next to the estimate and clear of Session.
+    expect([value('.bigquery-cost-pair', 'justify-content'), value('.bigquery-cost-pair', 'gap')]).toEqual([undefined, 'var(--varia-space-1)'])
+    expect([value('.bigquery-cost-pair', 'width'), value('.bigquery-cost-pair', 'display')]).toEqual([undefined, 'inline-flex'])
+    expect(value('.bigquery-cost-pair > .bigquery-hygiene-trigger', 'margin-inline-start')).toBeUndefined()
     expect(value('.bigquery-cost-chip[data-stale] .status-pill', 'color')).toBe('var(--varia-descriptionForeground)')
     // Never over an open transaction's chip, nor by whether it is there: the room keeps its 7em either way, or a start would
     // move the buttons between it and the estimate. Where the bar has no room for it, no BigQuery rule reaches.
@@ -528,7 +537,7 @@ describe('query bar', () => {
     expect(roomless('@container query-bar (max-width: 860px)', selector => !selector.startsWith(crowded))).toEqual([])
     expect(value('.bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label', 'display', ['@container query-bar (max-width: 1100px)'])).toBe('none')
     // A BigQuery estimate, which shortens for it, stands between them, so no button is after what changes its width.
-    const estimate = '.query-bar .bigquery-cost-chip, .query-bar .bigquery-cost-group'
+    const estimate = '.query-bar .bigquery-cost-group'
     expect(rules.filter(rule => /\.query-bar|\.query-scope|bigquery-cost/.test(rule.selector) && !rule.selector.startsWith(crowded)).flatMap(rule => rule.declarations.filter(item => item.property === 'order').map(item => [rule.at.join(' '), rule.selector, item.value])))
       .toEqual([['@container query-bar (max-width: 700px)', estimate, '1'], ['@container query-bar (max-width: 700px)', '.query-scope-room', '2']])
     expect(value('.query-bar .query-txn-chip > span:not(.codicon, .icon)', 'display', ['@container query-bar (max-width: 580px)'])).toBe('none')
@@ -599,7 +608,7 @@ describe('query bar', () => {
   })
   it('gives every list an opaque fill: Chromium draws an open list on its background, white for a transparent one', () => {
     // In Dark the options keep the list's light text, which on white is all but invisible.
-    const targetsSelect = (selector: string) => selector.split(',').some(part => /(^|[\s>+~])select(?![\w-])[^\s>+~]*$/.test(part.trim()))
+    const targetsSelect = (selector: string) => selectorAlternatives(selector).some(part => /(^|[\s>+~])select(?![\w-])[^\s>+~]*$/.test(part.trim()))
     const clear = stylesheetRules().filter(rule => targetsSelect(rule.selector) && rule.declarations.some(item => /^background(-color)?$/.test(item.property) && /^(transparent|none)\b|rgba\([^)]*,\s*0\)/.test(item.value)))
     expect(clear.map(rule => rule.selector)).toEqual([])
     expect(stylesheetRules().find(rule => rule.selector === '.ui-field' && rule.declarations.some(item => item.property === 'background'))?.declarations.find(item => item.property === 'background')?.value).toBe('var(--varia-input-background)')

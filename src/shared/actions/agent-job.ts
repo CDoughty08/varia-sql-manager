@@ -344,10 +344,10 @@ export const agentJobText = {
   netSendDeprecated: 'Net send is deprecated and does nothing on current Windows; it shows only for a job that still has it set.',
   deleteJob: 'Removes the job and its history after the run; no undo.',
   newBlank: 'Blank job',
-  newBlankHint: 'Name it, then save; steps and schedules come with their own sections.',
+  newBlankHint: 'Name it, then choose Create. Steps and schedules have their own sections.',
   newCopy: 'Copy an existing job…',
-  newCopyHint: 'Pick a job; a new job like it opens with Changes from source first. Nothing is created until Save.',
-  newHint: 'Nothing is created until Save, and everything stays editable.'
+  newCopyHint: 'Pick a job to open its copy on Changes from source. Nothing is created until Create.',
+  newHint: 'Nothing is created until Create, and everything stays editable.'
 } as const
 
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const

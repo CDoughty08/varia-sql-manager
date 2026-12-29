@@ -64,7 +64,7 @@ function WhenSection({ state, model, draft, editable, problems, changed, service
         data-changed={isChanged('name') || undefined} {...fieldAria(ids.name, { ...name, changed: isChanged('name') })} onChange={event => update({ name: event.target.value })} />
     </PropertyField>
     <PropertyField id={ids.enabled} label="Enabled" changed={isChanged('enabled')} description="A disabled alert does not respond to its event.">
-      <Switch id={ids.enabled} checked={draft.enabled} disabled={!editable} changed={isChanged('enabled')} onChange={checked => update({ enabled: checked })} />
+      <Switch id={ids.enabled} checked={draft.enabled} states={{ on: 'Enabled', off: 'Disabled' }} disabled={!editable} changed={isChanged('enabled')} onChange={checked => update({ enabled: checked })} />
     </PropertyField>
     <PropertyField id={ids.kind} label="Type" description={model.alert ? agentAlertText.kindFixed : 'What the alert watches.'}>
       <select id={ids.kind} className="property-input" value={draft.kind} disabled={!editable || !!model.alert} onChange={event => update({ kind: event.target.value as AgentAlertKind })}>

@@ -568,7 +568,7 @@ internal static partial class BigQueryChecks
             ("error-rate-limit", 403, "QUOTA", "rate limit"),
             ("error-too-many-requests", 429, "QUOTA", "rate limit"),
             ("error-unauthenticated", 401, "AUTH_EXPIRED", BigQueryErrors.SignInCommand),
-            ("error-not-found", 404, "NOT_FOUND", "Check the project id"),
+            ("error-not-found", 404, "NOT_FOUND", "Not found: Dataset varia-alpha:sales. Check the project id"),
             ("error-backend", 500, "BACKEND_ERROR", "internal error (HTTP 500)")
         ];
         foreach (var (fixture, status, expected, text) in api)
@@ -576,6 +576,13 @@ internal static partial class BigQueryChecks
             var (code, message) = await Fails(keyed, fake => fake.On("POST", BigQueryFake.Jobs, BigQueryFake.Fixture(fixture, status)));
             check(code == expected && message.Contains(text, StringComparison.Ordinal) && !message.Contains("ya29", StringComparison.Ordinal) && !message.Contains('\n'),
                 $"the probe's {fixture} answer is {expected} with a recovery: {code} {message}");
+        }
+        foreach (var ending in new[] { ".", "!", "?", "…" })
+        {
+            var refusal = new JsonObject { ["error"] = new JsonObject { ["code"] = 404, ["message"] = "Project not found" + ending } };
+            var punctuated = await Fails(keyed, fake => fake.On("POST", BigQueryFake.Jobs, new BigQueryFake.Reply(404, refusal.ToJsonString())));
+            check(punctuated.Code == "NOT_FOUND" && punctuated.Message == $"Project not found{ending} Check the project id and that the account can see project varia-alpha.",
+                $"a missing project's advice preserves existing punctuation: {punctuated}");
         }
         var perimeter = await Fails(keyed, fake => fake.On("POST", BigQueryFake.Jobs, BigQueryFake.Fixture("error-vpc-service-controls", 403)));
         check(perimeter.Code == "PERMISSION_DENIED" && perimeter.Message.StartsWith("VPC Service Controls blocked this request:", StringComparison.Ordinal)

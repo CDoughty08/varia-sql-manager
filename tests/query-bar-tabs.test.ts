@@ -699,7 +699,7 @@ describe('the running look', () => {
     expect(held()).toBe('')
     await pass(300)
     expect(held()).toBeUndefined()
-    const rules = stylesheetRules().filter(rule => rule.selector.includes('[data-run-starting]'))
+    const rules = stylesheetRules().filter(rule => !rule.at.length && rule.selector.includes('[data-run-starting]'))
     expect(rules).toHaveLength(1)
     for (const part of ['.query-bar[data-run-starting] .ui-button:disabled', '.query-bar[data-run-starting] .ui-field:disabled', '.cross-engine-chips[data-run-starting] button:disabled', '.results-toolbar[data-run-starting] .results-search[data-disabled]']) expect(rules[0].selector).toContain(part)
     expect(rules[0].declarations.find(({ property }) => property === 'transition')?.value).toContain('opacity var(--varia-motion-base) var(--varia-motion-ease) var(--varia-motion-delay)')

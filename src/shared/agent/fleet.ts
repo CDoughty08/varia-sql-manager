@@ -373,7 +373,7 @@ export type FleetJobActivityCommandId = 'agent.fleetJobActivity' | 'agent.refres
 export interface FleetJobActivityCommandEntry {
   readonly title: string
   readonly category: 'SQL Server Agent'
-  readonly icon: 'agent-activity' | 'refresh' | 'circle-slash' | 'warning'
+  readonly icon: 'agent-activity' | 'refresh' | 'debug-pause' | 'warning'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -417,7 +417,7 @@ export function fleetJobActivityCommandEntries(): { readonly [K in FleetJobActiv
     'agent.suspendJobs': {
       title: 'Suspend Jobs…',
       category: 'SQL Server Agent',
-      icon: 'circle-slash',
+      icon: 'debug-pause',
       keywords: ['agent', 'job', 'jobs', 'suspend', 'maintenance', 'snapshot', 'disable', 'restore'],
       precondition: inEitherMonitor,
       unavailableHint: 'Select jobs in Job Activity Monitor first.',

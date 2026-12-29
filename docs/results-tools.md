@@ -226,7 +226,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
   64 KB" when Varia keeps only the start), stored line-ending kind (`CRLF`, `LF`, `CR`, or `Mixed`), **Pretty / Raw**
   formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted, and the tooltip of **Pretty** says why while it is off), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap** (unavailable for values over 65,536 characters without an early line break, with the reason in its tooltip, which suggests **Pretty** where that breaks the value into lines), **Show White
   Space**, **Find** (`Ctrl+F` inside the editor; its box moves the text down and never covers the match it is on, and counts the matches
-  unless the panel is narrower than its default width), and **Copy Raw**. Like Column Profile, it docks on the right or left
+  unless the panel is narrower than its default width), and **Copy Raw**. In a narrow panel, the copy icon alone stands for **Copy Raw**.
+  Like Column Profile, it docks on the right or left
   (`queryResults.grid.cellPreviewPosition`) and keeps the same width on either side (`queryResults.grid.cellPreviewWidth`,
   220 to 900 px). When Column Profile and Cell Preview fit on the same side, they sit
   side by side with **Column Profile closest to the grid**.

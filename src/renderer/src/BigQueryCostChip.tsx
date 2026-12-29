@@ -109,7 +109,7 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
   const triggerAria = 'Cost hygiene: ' + [...hints.length ? [`${totalHints} ${totalHints === 1 ? 'hint' : 'hints'}`] : [], ...limited ? ['some tables not checked'] : []].join(', ')
 
   return (
-    <span className="bigquery-cost-group">
+    <span className="bigquery-cost-group"><span className="bigquery-cost-pair">
       {estimateNode}
       <StateChipPopover
         open={open}
@@ -190,6 +190,6 @@ export default function BigQueryCostChip({ tabId }: { tabId: string | undefined 
           <button type="button" className="ui-button" onClick={() => setOpen(false)}>Close</button>
         </div>
       </StateChipPopover>
-    </span>
+    </span></span>
   )
 }

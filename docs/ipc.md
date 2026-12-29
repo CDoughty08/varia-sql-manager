@@ -2727,7 +2727,7 @@ hears of a new generation, is not reported lost), and with no backend (generatio
 waiting ones included. An update for an ended or cancelling stream fails
 `NOT_FOUND`; a stream cancelled before it was sent ends `cancelled` with no ticks. Events are relayed undecoded; `liveAck` becomes
 `credit` only within the bytes outstanding. A new generation ends older streams and updates with `RESULT_UNAVAILABLE` ("This live
-view ended because the SQL backend restarted."), a replaced port with `PORT_CLOSED`; later answers for them are dropped. `forget` drops pages of
+view ended because the SQL backend stopped."), a replaced port with `PORT_CLOSED`; later answers for them are dropped. `forget` drops pages of
 backend-released results and ends their reads with `RESULT_RELEASED`, without sending `close`.
 
 **`ResultClient`** (`ResultClient.ts`) is the renderer's API: `open(descriptor)` returns a `ResultHandle` with
@@ -3004,9 +3004,9 @@ terminal for live probes. Display login text is never identity proof.
 | `BACKEND_LOST` (Cross-engine `query.executeMulti`) | "The SQL backend stopped while this cross-engine query was running. It was not re-run; SQL Server rolls back any open transaction when it detects the closed connection, while running BigQuery jobs carry on in BigQuery." |
 | `BACKEND_LOST` (`query.execute`) | "The SQL backend stopped while this script was running. It was not re-run. Statements that finished before the failure may have taken effect; SQL Server rolls back the session's open transaction when it detects the closed connection." |
 | `BACKEND_LOST` (reload) | "The workbench was reloaded." |
-| `CONNECTION_LOST` | "This connection was lost when the SQL backend restarted. Reconnect to continue; its sessions, temporary tables, and open transactions are gone." |
+| `CONNECTION_LOST` | "This connection was lost because the SQL backend stopped. Reconnect to continue; its sessions, temporary tables, and open transactions are gone." |
 | `BACKEND_UNAVAILABLE` | "The SQL backend is not running. Use Restart SQL Backend from the command palette."; while closing, "The application is closing."; for a failed start, the spawn or incompatible sentence below |
-| `RESULT_UNAVAILABLE` | "These results are no longer available because the SQL backend restarted." |
+| `RESULT_UNAVAILABLE` | "These results are no longer available because the SQL backend stopped." |
 | `SESSION_LOST` (main, `query.session.state` of an ended generation or with no backend) | "The SQL session ended with the SQL backend, so SQL Server rolled back its transaction." |
 | `TIMEOUT` (main) | "The SQL backend did not answer within {n} seconds. The request was canceled." |
 | `TIMEOUT` (backend) | "The operation exceeded its time limit of {n} seconds." ("…its time limit." for the backend's own limits) |
@@ -3037,7 +3037,7 @@ terminal for live probes. Display login text is never identity proof.
 | `NOT_READY` | `explorer.indexStore.clear` before main has configured the store: "The saved search indexes cannot be cleared yet: Varia is still waiting for the system key store or its settings. Nothing was deleted." While another process holds the store's lock (Varia waiting for it or running without saving): "The saved search indexes cannot be cleared now: another process is using them (another Varia, or a tool opened on their folder). Nothing was deleted." |
 | `SESSION_LIMIT` | "This query was not executed: 1,000 query tabs already hold SQL sessions, the most Varia SQL Manager keeps open. Close query tabs you no longer need, or disconnect idle ones (Query > Connection > Disconnect), then execute again." |
 | `SESSION_LOST` (commit) | "The SQL session was lost, so SQL Server rolled back its transaction. Nothing was committed." While the commit ran: "The SQL session was lost while committing, so it is not known whether its transaction was committed. Check the data before running the work again." After a commit that never answered (state read too): "The SQL session was lost after a commit that did not finish (it was canceled or timed out), so it is not known whether that commit took effect. Check the data before running the work again." |
-| Execute hint, lost connection | "This query's connection was lost when the SQL backend restarted. Reconnect to run queries." |
+| Execute hint, lost connection | "This query's connection was lost because the SQL backend stopped. Reconnect to run queries." Before the backend is ready the last sentence is "It is restarting. Reconnect once it is ready." ("is starting", "is not responding"), and once Varia has given up "Restart the SQL backend, then reconnect." Object Explorer's lost server rows give the same advice. |
 | Running placeholder | "Your query is running… {n} rows" |
 
 **Copy details** lists the generation, status, last loss and reason, exit code and signal, uptime, losses in the last

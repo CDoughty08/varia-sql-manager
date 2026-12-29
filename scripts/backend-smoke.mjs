@@ -2,7 +2,7 @@ import { electron, expect, within } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, documentFrame, documentTabs, editorTextbox, errorMessagesText, expectEditorShown, explorerLabel, explorerSearchBox, explorerTree, gridCell as gridCellOf, livePill, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, pressToClose, queryBarButton, queryStatus, quickInputRows, statusBar as statusBarOf, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, documentFrame, documentTabs, editorTextbox, errorMessagesText, expectEditorShown, explorerLabel, explorerSearchBox, explorerTree, gridCell as gridCellOf, livePill, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, part, pressToClose, queryBarButton, queryStatus, quickInputRows, statusBar as statusBarOf, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 // Backend restarts end to end: the real backend's readiness and reload, a fake backend (tests/fixtures/backend.mjs)
@@ -227,7 +227,7 @@ try {
     const after = await ready(before.state.generation + 1)
     expect(after.pid).not.toBe(before.pid)
     await expect(banner()).toContainText('1 connection was lost and 1 running query was stopped. Nothing was re-run.')
-    await expect(lostServerRows(page)).toContainText('Disconnected · Backend restarted')
+    await expect(lostServerRows(page)).toContainText('Disconnected · Backend stopped')
     await lostServerRows(page).getByRole('button', { name: /^Reconnect/ }).click()
     // Windows Authentication reconnects directly. This SQL login's password was used once.
     if (liveUser) {
@@ -289,6 +289,18 @@ try {
   await explorerSearchBox(page).focus()
   await expect(explorerSearchBox(page)).toBeFocused()
   const crashed = await hooks()
+  // The notice's box after each change of the page, by what the status bar's chip says: the last one of each state is kept.
+  await page.evaluate(selectors => {
+    const boxes = window.__smokeNotice = {}
+    const observer = new MutationObserver(() => {
+      const notice = document.querySelector(selectors.notice), chip = document.querySelector(selectors.chip)
+      if (!notice?.checkVisibility()) return
+      const { left, bottom, width, height } = notice.getBoundingClientRect()
+      boxes[chip.textContent] = [left, bottom, width, height].map(Math.round)
+    })
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true })
+    window.__smokeNoticeStop = () => observer.disconnect()
+  }, { notice: part.backendBanner, chip: part.backendStatus })
   await writeFile(join(control, 'crash-next'), '')
   await rm(join(control, 'hold', 'query.execute'))
   await expect.poll(() => errorMessagesText(page)).toContain(lostQuery)
@@ -299,9 +311,13 @@ try {
   expect(history.indexOf('restarting:1')).toBeLessThan(history.indexOf('starting:2'))
   expect(await app.evaluate(() => globalThis.__variaTest.states.find(state => state.status === 'restarting')?.lost)).toEqual({ generation: 1, reason: 'crash', connections: 1, queries: 1 })
   await expect(backendReady(page, 'fake')).toHaveText('Ready')
+  // The notice opens while the backend restarts, and neither moves nor grows under the pointer once it is ready.
+  await expect.poll(() => page.evaluate(() => Object.keys(window.__smokeNotice))).toEqual(expect.arrayContaining(['Restarting SQL backend…', 'Ready']))
+  const noticeBoxes = await page.evaluate(() => { window.__smokeNoticeStop(); return window.__smokeNotice })
+  for (const box of Object.values(noticeBoxes)) expect(box, JSON.stringify(noticeBoxes)).toEqual(noticeBoxes.Ready)
   // Object Explorer keeps the server's row, collapsed and dimmed, with Reconnect and Remove (in its menu too).
   const lostRow = lostServerRows(page)
-  await expect(lostRow).toHaveAttribute('aria-label', 'crash-server (Disconnected · Backend restarted)')
+  await expect(lostRow).toHaveAttribute('aria-label', 'crash-server (Disconnected · Backend stopped)')
   const retainedRootId = await lostRow.getAttribute('id')
   await expect(lostRow).not.toHaveAttribute('aria-expanded')
   // Its dot is a ring, in forced colors too; with no live server, Object Explorer's search box goes, as its command does.

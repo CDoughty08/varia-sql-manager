@@ -353,9 +353,8 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
   return <footer className="status-bar" aria-label="Status bar"
     data-state={activeWorkspace === 'ssis' ? (severity ?? 'ready') : sqlDataState}
     {...connectionEdge(effectiveAccent)}>
-    {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
+    {activeWorkspace === 'sql' ? statusEnvironmentTag : null}
     <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} idle={!activeConnected} tooltip={backendTooltip} onFocusLost={onNoticeFocusLost} />
-    {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
     {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments active={active} queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
     <ThemeNotice />
     <NotificationBell onFocusLost={onNoticeFocusLost} />

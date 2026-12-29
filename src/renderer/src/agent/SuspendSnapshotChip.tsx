@@ -156,7 +156,7 @@ export function SuspendSnapshotChip({ documentId, service }: SuspendSnapshotChip
         workbench.notifications.notify({ severity: 'warning', message: `${parts.join('; ')}.` })
       } else if (diff.toRestore.length === 0) {
         workbench.notifications.notify({ severity: 'info', message: `Snapshot "${targetSnapshot.label}" cleared (${formatRestoreDiffSummary(diff)}).` })
-      } else {
+      } else if (!service.showingBulk(documentId, result.bulk)) {
         workbench.notifications.notify({
           severity: 'info',
           message: `Restored ${result.restoredCount} ${plural(result.restoredCount, 'job')} from "${targetSnapshot.label}".`
