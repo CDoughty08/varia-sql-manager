@@ -878,8 +878,9 @@ whose read has the links) and when schedules run.
   `@enabled`, as msdb allows that role. `sysjobschedules` is closed to these logins, so a schedule's jobs are read when
   it is selected (`sp_help_jobs_in_schedule`, which shows SQLAgentUserRole only its own), and Unused counts every job,
   the unseen included.
-- **New schedule** and **Duplicate** edit a draft that Create adds. **Delete** asks inline and never forces, so msdb
-  refuses one a job uses (`IN_USE`, 14372), and says how many jobs.
+- **New schedule** and **Duplicate** edit a draft that Create adds. **Delete** asks at the bottom edge of the
+  details, with the focus on Cancel (Escape cancels too), and never forces, so msdb refuses one a job uses (`IN_USE`,
+  14372), and says how many jobs.
 
 Every change is the `agentSchedule` object action on the Agent node, one transaction each: `create` (`sp_add_schedule`,
 then guarded attaches), `update` (the guard, `sp_update_schedule` with what changed, guarded attaches and detaches),

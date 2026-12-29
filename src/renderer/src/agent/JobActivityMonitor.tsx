@@ -544,7 +544,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           {unavailable ? <EmptyState icon="agent-activity" title="Job Activity Monitor is not available" detail={unavailable} />
             : listError ? <InlineError role="status" message={listError.message} code={listError.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
             : <>
-              <LiveGridPane pickedRows live={handle} probe={agentJobsProbe} label="Jobs" toneLabel={toneLabel} filters={filters} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)}
+              <LiveGridPane pickedRows columnSelection={false} live={handle} probe={agentJobsProbe} label="Jobs" toneLabel={toneLabel} filters={filters} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)}
                 onFunnelOpener={open => { openFunnel.current = open; setFunnelReady(!!open) }} />
               {rows === 0 && <EmptyState className="agent-jobs-empty" icon="agent-activity"
                 title={filtersOn ? 'No jobs match the filters' : 'No jobs'}

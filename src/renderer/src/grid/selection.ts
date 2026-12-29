@@ -117,6 +117,17 @@ export function selectedColumns(selection: GridSelection | undefined, columns: n
   return covered
 }
 
+/** Whether a block picks rows for commands: cells or whole rows, not a whole column or everything. */
+export const picksRows = (block: SelectionBlock): boolean => block.kind === 'cells' || block.kind === 'rows'
+/**
+ * Whether the active row is one the user picked: the last block is cells or rows, and one such block holds the active row. A
+ * whole column or Select All has an active cell too, but on a row nobody chose.
+ */
+export function picksActiveRow(selection: GridSelection): boolean {
+  const last = selection.blocks.at(-1), { row } = selection.active
+  return !!last && picksRows(last) && selection.blocks.some(block => picksRows(block) && row >= Math.min(block.anchor.row, block.focus.row) && row <= Math.max(block.anchor.row, block.focus.row))
+}
+
 /** Whether `hit` is already selected by some block: the cell, or the whole row, column, or grid. */
 function covers(selection: GridSelection, hit: GridHit, rows: number, columns: number): boolean {
   return resolveBlocks(selection, rows, columns).some(range => {
@@ -141,11 +152,17 @@ export function pressButton(event: { readonly button: number; readonly ctrlKey: 
 /**
  * The selection after a press on `hit`, as in SSMS: a left press selects as `select` does (Shift extends, `add` adds a
  * block); a right press on something already selected keeps the selection (its menu acts on it), and elsewhere selects
- * like a plain left press.
+ * like a plain left press. With `oneRow` the menu's commands act on the active row, so a right press on a cell or a row's
+ * number makes that row the active one: within the picked cells and rows it moves the active cell, and on a row only a whole
+ * column or everything covers it picks what was pressed.
  */
-export function pressSelection(current: GridSelection | undefined, hit: GridHit, options: { readonly entry: string; readonly shift: boolean; readonly right: boolean; readonly add?: boolean; readonly rows: number; readonly columns: number }): GridSelection {
+export function pressSelection(current: GridSelection | undefined, hit: GridHit, options: { readonly entry: string; readonly shift: boolean; readonly right: boolean; readonly add?: boolean; readonly oneRow?: boolean; readonly rows: number; readonly columns: number }): GridSelection {
   const valid = validFor(current, options.entry)
-  if (options.right && valid && covers(valid, hit, options.rows, options.columns)) return valid
+  if (options.right && valid && covers(valid, hit, options.rows, options.columns)) {
+    if (!options.oneRow || !('row' in hit)) return valid
+    const picked = valid.blocks.filter(picksRows)
+    if (picksRows(valid.blocks.at(-1)!) && covers({ ...valid, blocks: picked }, hit, options.rows, options.columns)) return { ...valid, active: { row: hit.row, column: 'column' in hit ? hit.column : valid.active.column } }
+  }
   return select(current, hit, { entry: options.entry, extend: options.shift && !options.right, add: !!options.add && !options.right })
 }
 /** Dragging over `hit` moves the last block's far corner there, keeping what it selects (cells, rows, or columns). */
@@ -180,9 +197,11 @@ const sameCell = (a: Cell, b: Cell) => a.row === b.row && a.column === b.column
 /**
  * The selection after a grid key (keyboard.ts). Moves start from the active cell and collapse the selection to it;
  * extending moves the last block's far corner (from the active cell when everything is selected). Moves stop at the
- * edges of the rows available now. `pageRows` is the PageUp/PageDown step. Returns `selection` itself when nothing changes.
+ * edges of the rows available now. `pageRows` is the PageUp/PageDown step. With `oneRow` (pressSelection's) rows over a whole
+ * column or everything select everything, not a run of rows that would pick the active one. Returns `selection` itself when
+ * nothing changes.
  */
-export function navigate(selection: GridSelection, action: GridAction, o: { readonly rows: number; readonly columns: number; readonly pageRows: number }): GridSelection {
+export function navigate(selection: GridSelection, action: GridAction, o: { readonly rows: number; readonly columns: number; readonly pageRows: number; readonly oneRow?: boolean }): GridSelection {
   const { rows, columns } = o
   if (rows <= 0 || columns <= 0) return selection
   const { entry } = selection
@@ -197,6 +216,7 @@ export function navigate(selection: GridSelection, action: GridAction, o: { read
       const rowsOnly = action.type === 'selectRows'
       // Over the block's span, keeping its direction; a block that already spans every row (or column) spans them all.
       const allRows = block.kind === 'columns' || block.kind === 'all', allColumns = block.kind === 'rows' || block.kind === 'all'
+      if (o.oneRow && rowsOnly && allRows) return { entry, blocks: [...selection.blocks.slice(0, -1), { kind: 'all', anchor: active, focus: active }], active }
       const anchor = rowsOnly ? { row: allRows ? range.top : clamp(block.anchor.row, 0, rows - 1), column: active.column } : { row: active.row, column: allColumns ? range.left : clamp(block.anchor.column, 0, columns - 1) }
       const focus = rowsOnly ? { row: allRows ? range.bottom : clamp(block.focus.row, 0, rows - 1), column: active.column } : { row: active.row, column: allColumns ? range.right : clamp(block.focus.column, 0, columns - 1) }
       return { entry, blocks: [...selection.blocks.slice(0, -1), { kind: rowsOnly ? 'rows' : 'columns', anchor, focus }], active }

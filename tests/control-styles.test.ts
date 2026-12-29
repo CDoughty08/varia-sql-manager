@@ -751,7 +751,6 @@ describe('selectors', () => {
       .filter(({ at }) => !at.some(rule => /forced-colors: active|@keyframes/.test(rule))).flatMap(({ selector }) => selectorParts(selector)).filter(selector => !selector.startsWith('@') && !filed(lastPart(selector)))
     expect([...new Set(open)].sort()).toEqual([
       '*',
-      '.activity-pane-tools.one-row > :not(.scroll)',
       '.agent-job-history-head > :last-child',
       '.bq-plan-timeline[data-collapsed] .bq-plan-timeline-stats > :not(:last-child)',
       '.editor-overflow-widgets > div > *',
