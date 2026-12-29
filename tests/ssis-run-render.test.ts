@@ -2535,9 +2535,11 @@ it('avoids a second nested scrollbar on the RunPage Details tab and narrows Comp
 
   // In a narrow comparison the task name takes only what the other columns leave (measured in the operations smoke suite).
   expect(val('.ssis-compare-doc', 'container-type')).toBe('inline-size')
-  const narrow = ['@container (max-width: 1040px)']
+  const narrow = ['@container (max-width: 1120px)']
   expect(['min-width', 'max-width', 'width'].map(property => val('.ssis-cmp-task-name', property, narrow))).toEqual(['160px', '0', '100%'])
   expect(val('.ssis-cmp-task-bars', 'width', narrow)).toBe('90px')
   expect(val('.ssis-cmp-task-bars', 'box-sizing', narrow)).toBe('border-box')
-  expect(val('.ssis-cmp-status-change', 'flex-wrap', ['@container (max-width: 800px)'])).toBe('wrap')
+  const narrower = ['@container (max-width: 920px)']
+  expect(val('.ssis-cmp-status-change', 'flex-wrap', narrower)).toBe('wrap')
+  expect(val('.ssis-cmp-tasks-table th, .ssis-cmp-table .ssis-cmp-delta', 'white-space', narrower)).toBe('normal')
 })
