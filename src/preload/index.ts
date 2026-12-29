@@ -433,7 +433,6 @@ const api: VariaApi = {
     stopExecution: input => ipcRenderer.invoke('varia:ssis-studio-exec-stop', input),
     controlDataViewer: input => ipcRenderer.invoke('varia:ssis-studio-viewer-control', input),
     scrubDataViewers: input => ipcRenderer.invoke('varia:ssis-studio-viewer-scrub', input ?? {}),
-    clearViewerPackageTombstone: input => ipcRenderer.invoke('varia:ssis-studio-viewer-allow', input),
     exportDataViewer: input => ipcRenderer.invoke('varia:ssis-studio-viewer-export', input),
     buildIspac: input => ipcRenderer.invoke('varia:ssis-studio-build-ispac', input),
     listCatalog: input => ipcRenderer.invoke('varia:ssis-studio-list-catalog', input),

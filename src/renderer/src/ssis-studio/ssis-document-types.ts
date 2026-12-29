@@ -71,6 +71,7 @@ export interface SsisDocumentServiceDeps {
     | 'analyzePortability'
     | 'detachActiveDataViewers'
     | 'scrubDataViewers'
+    | 'dataViewersClosed'
     | 'closePackage'
     | 'closeSemanticDiff'
     | 'onDidDeactivate'

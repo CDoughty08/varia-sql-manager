@@ -57,10 +57,7 @@ export function boundedLog(entries: readonly SsisExecutionLogEntry[], limit: num
 
 const addBounded = (set: Set<string>, key: string, max: number): void => {
   set.add(key)
-  if (set.size > max) {
-    const oldest = set.values().next().value
-    if (oldest !== undefined) set.delete(oldest)
-  }
+  if (set.size > max) set.delete(set.values().next().value!)
 }
 
 /**
@@ -71,37 +68,25 @@ export class SsisExecutionEventReducer {
   readonly packageNodeMetaByPackage = new Map<string, ReadonlyMap<string, LiveNodeMeta>>()
   readonly livePerfRunsByPackage = new Map<string, LivePerfRunTracker>()
   readonly tombstonedViewers = new Set<string>()
-  readonly tombstonedViewerRunPackages = new Set<string>()
+  /** Runs whose Data Viewers were closed. They take no more viewer rows; their status, log and completion go on. */
+  readonly closedViewerRuns = new Set<string>()
+  /** Runs that are gone from Varia, such as those of a closed solution: none of their events count. */
   readonly tombstonedRunPackages = new Set<string>()
-  readonly stoppingRuns = new Set<string>()
 
   constructor(private readonly callbacks: ExecutionReducerCallbacks) {}
 
   rememberViewerTombstone(runId: string, viewerId?: string, packageId?: string): void {
     if (!runId) return
     if (viewerId) addBounded(this.tombstonedViewers, `${runId}\0${viewerId}`, 2000)
-    else if (packageId) addBounded(this.tombstonedViewerRunPackages, `${runId}\0${packageId}`, 500)
+    else if (packageId) addBounded(this.closedViewerRuns, `${runId}\0${packageId}`, 500)
   }
 
   rememberRunPackageTombstone(runId: string, packageId: string): void {
-    if (!runId || !packageId) return
     addBounded(this.tombstonedRunPackages, `${runId}\0${packageId}`, 500)
   }
 
-  rememberStoppingRun(runId: string): void {
-    if (!runId) return
-    addBounded(this.stoppingRuns, runId, 500)
-  }
-
-  clearViewerPackageTombstone(packageId: string, runId: string): void {
-    if (!packageId || !runId) return
-    this.tombstonedViewerRunPackages.delete(`${runId}\0${packageId}`)
-  }
-
   isViewerTombstoned(runId: string, viewerId: string, packageId: string): boolean {
-    return this.tombstonedViewers.has(`${runId}\0${viewerId}`)
-      || this.tombstonedViewerRunPackages.has(`${runId}\0${packageId}`)
-      || this.tombstonedRunPackages.has(`${runId}\0${packageId}`)
+    return this.tombstonedViewers.has(`${runId}\0${viewerId}`) || this.closedViewerRuns.has(`${runId}\0${packageId}`)
   }
 
   ensureLivePerfTracker(
@@ -216,7 +201,6 @@ export class SsisExecutionEventReducer {
     }
     const getExecMap = () => execMap ?? (execMap = { ...initialSnap.executionsByPackage })
     const getPerfMap = () => perfMap ?? (perfMap = { ...initialSnap.perfByPackage })
-    const peekLiveViewersMap = () => liveViewersMap ?? initialSnap.liveViewersByPackage
     const getLiveViewersMap = () => liveViewersMap ?? (liveViewersMap = { ...initialSnap.liveViewersByPackage })
 
     for (const event of events) {
@@ -226,7 +210,7 @@ export class SsisExecutionEventReducer {
         continue
       }
       if (event.type === 'viewerMeta' || event.type === 'viewerBatch' || event.type === 'viewerStatus' || event.type === 'viewerOmitted') {
-        this.reduceViewerEvent(event, peekLiveViewersMap, getLiveViewersMap)
+        this.reduceViewerEvent(event, getLiveViewersMap)
         continue
       }
 
@@ -397,14 +381,14 @@ export class SsisExecutionEventReducer {
 
   private reduceViewerEvent(
     event: Extract<SsisExecutionEvent, { readonly type: 'viewerMeta' | 'viewerBatch' | 'viewerStatus' | 'viewerOmitted' }>,
-    peekLiveViewersMap: () => Readonly<Record<string, Readonly<Record<string, SsisLiveDataViewerState>>>>,
     getLiveViewersMap: () => Record<string, Readonly<Record<string, SsisLiveDataViewerState>>>
   ): void {
     if (this.isViewerTombstoned(event.runId, event.viewerId, event.packageId)) return
-    const pkgViewers = peekLiveViewersMap()[event.packageId] ?? {}
+    const liveAll = getLiveViewersMap()
+    const pkgViewers = liveAll[event.packageId] ?? {}
     const prevViewer = pkgViewers[event.viewerId]
     if (event.type === 'viewerMeta') {
-      getLiveViewersMap()[event.packageId] = {
+      liveAll[event.packageId] = {
         ...pkgViewers,
         [event.viewerId]: {
           runId: event.runId,
@@ -430,24 +414,31 @@ export class SsisExecutionEventReducer {
         }
       }
     } else if (event.type === 'viewerBatch') {
-      if (!prevViewer || prevViewer.runId !== event.runId || prevViewer.columns.length === 0) return
-      const existingRows = prevViewer.rows
+      const existingRows = prevViewer && prevViewer.runId === event.runId ? prevViewer.rows : []
       const remaining = Math.max(0, ssisDataViewerLimits.maxRowsPerViewer - existingRows.length)
       const appended = remaining > 0
         ? (event.rows.length <= remaining ? [...existingRows, ...event.rows] : [...existingRows, ...event.rows.slice(0, remaining)])
         : existingRows
-      getLiveViewersMap()[event.packageId] = {
+      liveAll[event.packageId] = {
         ...pkgViewers,
         [event.viewerId]: {
-          ...prevViewer,
-          state: event.paused ? 'paused' : (prevViewer.state === 'detached' || prevViewer.state === 'released' ? prevViewer.state : 'streaming'),
+          runId: event.runId,
+          viewerId: event.viewerId,
+          taskId: prevViewer?.taskId ?? '',
+          pathId: prevViewer?.pathId ?? event.viewerId,
+          pathName: prevViewer?.pathName ?? event.viewerId,
+          state: event.paused ? 'paused' : (prevViewer?.state === 'detached' || prevViewer?.state === 'released' ? prevViewer.state : 'streaming'),
           iterationIndex: event.iterationIndex,
+          columns: prevViewer?.columns ?? [],
           rows: appended,
           totalRowsSeen: event.totalRowsSeen,
           rowsSampled: event.rowsSampled,
           truncatedCells: event.truncatedCells,
+          optimizedOutCount: prevViewer?.optimizedOutCount ?? 0,
+          columnsTruncated: prevViewer?.columnsTruncated ?? false,
           rowsCapped: event.rowsCapped || appended.length >= ssisDataViewerLimits.maxRowsPerViewer,
           bytesCapped: event.bytesCapped,
+          omittedRows: prevViewer && prevViewer.runId === event.runId ? prevViewer.omittedRows : 0,
           paused: event.paused,
           endOfRowset: event.endOfRowset,
           lastSeq: event.seq
@@ -455,10 +446,10 @@ export class SsisExecutionEventReducer {
       }
     } else if (event.type === 'viewerOmitted') {
       if (prevViewer && prevViewer.runId === event.runId) {
-        getLiveViewersMap()[event.packageId] = { ...pkgViewers, [event.viewerId]: { ...prevViewer, omittedRows: event.omittedRows } }
+        liveAll[event.packageId] = { ...pkgViewers, [event.viewerId]: { ...prevViewer, omittedRows: event.omittedRows } }
       }
     } else if (prevViewer && prevViewer.runId === event.runId) {
-      getLiveViewersMap()[event.packageId] = {
+      liveAll[event.packageId] = {
         ...pkgViewers,
         [event.viewerId]: {
           ...prevViewer,
@@ -493,9 +484,8 @@ export class SsisExecutionEventReducer {
 
   clearAll(): void {
     this.tombstonedViewers.clear()
-    this.tombstonedViewerRunPackages.clear()
+    this.closedViewerRuns.clear()
     this.tombstonedRunPackages.clear()
-    this.stoppingRuns.clear()
     this.livePerfRunsByPackage.clear()
     this.packageNodeMetaByPackage.clear()
   }

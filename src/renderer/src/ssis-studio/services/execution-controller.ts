@@ -201,7 +201,6 @@ export class SsisExecutionController {
         && (existing.status === 'succeeded' || existing.status === 'failed' || existing.status === 'cancelled')
       if (!alreadyTerminal) this.trackLocalLongRun(result.runId, result.packageName || packageName)
       if (!existing || existing.runId !== result.runId) {
-        this.reducer.clearViewerPackageTombstone(input.packageId, result.runId)
         const startedAtMs = Date.now()
         const effectiveName = result.packageName || packageName
         const tracker = this.reducer.ensureLivePerfTracker(input.packageId, result.runId, effectiveName, startedAtMs, 'starting')
@@ -241,9 +240,6 @@ export class SsisExecutionController {
   async stopLocalExecution(runId: string): Promise<SsisStopExecutionResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.stopExecution) return { runId, stopped: false, found: false }
-    if (Object.values(this.host.getSnapshot().executionsByPackage).some(e => e.runId === runId && isExecutionActive(e))) {
-      this.reducer.rememberStoppingRun(runId)
-    }
     return unwrap(await ssis.stopExecution({ runId }))
   }
 
@@ -334,13 +330,10 @@ export class SsisExecutionController {
     }
   }
 
-  clearViewerPackageTombstone(packageId: string): void {
-    const exec = this.host.getSnapshot().executionsByPackage[packageId]
-    if (!exec || !isExecutionActive(exec) || this.reducer.tombstonedRunPackages.has(`${exec.runId}\0${packageId}`) || this.reducer.stoppingRuns.has(exec.runId)) return
-    this.reducer.clearViewerPackageTombstone(packageId, exec.runId)
-    if (this.host.api.ssisStudio?.clearViewerPackageTombstone) {
-      void this.host.api.ssisStudio.clearViewerPackageTombstone({ packageId, runId: exec.runId }).catch(() => {})
-    }
+  /** Whether the Data Viewers of the package's latest run were closed: they show no more rows until the next run. */
+  dataViewersClosed(packageId: string): boolean {
+    const runId = this.host.getSnapshot().executionsByPackage[packageId]?.runId
+    return !!runId && this.reducer.closedViewerRuns.has(`${runId}\0${packageId}`)
   }
 
   async exportDataViewer(input: SsisDataViewerExportInput): Promise<SsisDataViewerExportResult | null> {

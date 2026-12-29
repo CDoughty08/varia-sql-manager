@@ -23,7 +23,6 @@ import {
 
 export interface WorkspaceApplyCleanupHooks {
   readonly tombstonedViewers: Set<string>
-  readonly tombstonedViewerRunPackages: Set<string>
   readonly rememberRunPackageTombstone: (runId: string, packageId: string) => void
   readonly lintGenByPackage: Map<string, number>
   readonly validateGenByPackage: Map<string, number>
@@ -78,7 +77,6 @@ export function reconcileWorkspaceApply(
 
   if (workspaceCleared) {
     hooks.tombstonedViewers.clear()
-    hooks.tombstonedViewerRunPackages.clear()
   }
 
   const openPackages = current.openPackages.filter(pkg => validPackageIds.has(pkg.id))

@@ -1800,8 +1800,7 @@ describe('P0-02, P0-13, P0-14, P0-15, P1-03, P1-05, P1-07, P1-10, P1-19, P1-23, 
     expect(dfSrc).toContain('taskSessionsRef')
     expect(dfSrc).toContain('unsavedNewTask')
 
-    // P0-13: PackageDesignerTab unmounts & tombstones closed Data Viewers
-    expect(pkgSrc).toContain('closedViewerTombstonesRef')
+    // P0-13: PackageDesignerTab detaches and scrubs closed Data Viewers
     expect(pkgSrc.match(/detachActiveDataViewers/g)?.length ?? 0).toBeGreaterThanOrEqual(2)
     expect(pkgSrc.match(/scrubDataViewers/g)?.length ?? 0).toBeGreaterThanOrEqual(2)
 

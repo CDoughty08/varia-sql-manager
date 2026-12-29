@@ -62,6 +62,8 @@ export interface DataViewerPanelProps {
   readonly executionActive: boolean
   /** The state of the run `runId`. */
   readonly runStatus?: SsisExecutionStatus
+  /** The viewers of the run `runId` were closed, so no more of its rows come. */
+  readonly viewersClosed?: boolean
   readonly attachedSpecs: readonly SsisDataViewerAttachSpec[]
   readonly liveViewers: Readonly<Record<string, SsisLiveDataViewerState>>
   readonly onControl: (runId: string, viewerId: string, action: SsisDataViewerAction) => Promise<void>
@@ -97,76 +99,6 @@ export function viewerStatusBadge(state: string, paused: boolean, ended?: SsisEx
   if (state === 'stepping') return { label: 'Stepping', tone: 'info', icon: 'arrow-right' }
   if (state === 'streaming') return { label: 'Streaming', tone: 'accent', icon: 'eye' }
   return { label: 'Ready', tone: 'neutral', icon: 'eye' }
-}
-
-/** Filters component-tombstoned live viewers out of the raw slice without allocating when nothing is hidden. */
-export function filterTombstonedLiveViewers<T extends { readonly runId: string }>(
-  raw: Readonly<Record<string, T>> | undefined,
-  tombstones: ReadonlySet<string>
-): Readonly<Record<string, T>> {
-  if (!raw) return {}
-  if (tombstones.size === 0) return raw
-  let filtered: Record<string, T> | undefined
-  for (const [vid, viewer] of Object.entries(raw)) {
-    if (tombstones.has(`${viewer.runId}:${vid}`)) {
-      if (!filtered) {
-        filtered = {}
-        for (const [k, v] of Object.entries(raw)) {
-          if (k === vid) break
-          filtered[k] = v
-        }
-      }
-    } else if (filtered) {
-      filtered[vid] = viewer
-    }
-  }
-  return filtered ?? raw
-}
-
-/** Drops component-level viewer tombstone entries belonging to prior runs once a new runId is active. */
-export function pruneStaleRunViewerTombstones(
-  closedTombstones: Set<string>,
-  scrubbedLiveKeys: Set<string>,
-  runId: string | undefined
-): void {
-  if (!runId) return
-  const prefix = `${runId}:`
-  for (const key of [...closedTombstones]) if (!key.startsWith(prefix)) closedTombstones.delete(key)
-  for (const key of [...scrubbedLiveKeys]) if (!key.startsWith(prefix)) scrubbedLiveKeys.delete(key)
-}
-
-/** Records live-scrubbed viewers (permanent for the run) and attached viewers (reversible on active reopen) on panel close. */
-export function recordClosedViewerTombstones(
-  closedTombstones: Set<string>,
-  scrubbedLiveKeys: Set<string>,
-  liveViewers: Readonly<Record<string, { readonly runId: string }>> | undefined,
-  runId: string | undefined,
-  attachedViewers: readonly Pick<SsisDataViewerAttachSpec, 'viewerId'>[]
-): void {
-  for (const [vid, viewer] of Object.entries(liveViewers ?? {})) {
-    const key = `${viewer.runId}:${vid}`
-    closedTombstones.add(key)
-    scrubbedLiveKeys.add(key)
-  }
-  if (runId) {
-    for (const spec of attachedViewers) closedTombstones.add(`${runId}:${spec.viewerId}`)
-  }
-}
-
-/** Re-allows non-scrubbed viewers for the current active run when the user reopens the Data Viewers panel. */
-export function clearReopenedViewerTombstones(
-  closedTombstones: Set<string>,
-  scrubbedLiveKeys: ReadonlySet<string>,
-  execStatus: SsisExecutionStatus,
-  runId: string | undefined
-): boolean {
-  const isActive = execStatus === 'starting' || execStatus === 'paused' || execStatus === 'running'
-  if (!isActive || !runId) return false
-  const prefix = `${runId}:`
-  for (const key of [...closedTombstones]) {
-    if (key.startsWith(prefix) && !scrubbedLiveKeys.has(key)) closedTombstones.delete(key)
-  }
-  return true
 }
 
 /** Every word the badge can show: it keeps the width of the longest, so a run neither moves nor folds the buttons beside it. */
@@ -240,6 +172,7 @@ export default function DataViewerPanel({
   runId,
   executionActive,
   runStatus,
+  viewersClosed = false,
   attachedSpecs,
   liveViewers,
   onControl,
@@ -690,7 +623,9 @@ export default function DataViewerPanel({
         findMatchIndex={findMatchIndex}
         findCaseSensitive={findCaseSensitive}
         emptyMessage={executionActive
-          ? `Waiting for rows on path "${activeEntry.pathName}"…`
+          ? viewersClosed && !activeLive
+            ? `Closed for this run. Run the package again to see rows on path "${activeEntry.pathName}".`
+            : `Waiting for rows on path "${activeEntry.pathName}"…`
           : `Data Viewer attached to "${activeEntry.pathName}". Run the package locally to stream live rows here.`}
         stripText={stripText}
         onFindMatchCountChange={setFindMatchCount}

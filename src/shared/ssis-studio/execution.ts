@@ -196,11 +196,6 @@ export interface SsisDataViewerScrubInput {
   readonly packageId?: string
 }
 
-export interface SsisDataViewerAllowInput {
-  readonly packageId: string
-  readonly runId?: string
-}
-
 export interface SsisDataViewerExportInput {
   readonly runId: string
   readonly viewerId: string
@@ -487,11 +482,6 @@ export const ssisDataViewerScrubSchema = z.object({
   runId: z.string().min(1).max(ssisExecutionLimits.maxRunIdChars).optional(),
   viewerId: z.string().min(1).max(ssisDataViewerLimits.maxViewerIdChars).optional(),
   packageId: z.string().min(1).max(256).optional()
-}).strict()
-
-export const ssisDataViewerAllowSchema = z.object({
-  packageId: z.string().min(1).max(256),
-  runId: z.string().min(1).max(ssisExecutionLimits.maxRunIdChars).optional()
 }).strict()
 
 export const ssisExecutionSpanSchema = z.object({

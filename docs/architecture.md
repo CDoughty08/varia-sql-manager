@@ -1302,7 +1302,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     or dropped one are counted into `viewerOmitted` and named under the grid) with dual-side `sensitive: true` wire zeroing (`RequestContext`/
     `ProtocolHost.SendEvent` and Main's `SsisHostConnection.sensitiveEventIds`), capped at 512 columns / 50,000 rows /
     32 MiB, exported through dedicated Main IPC (`varia:ssis-studio-viewer-export` using `src/shared/results/text-writer.ts`),
-    and scrubbed on close, run start, solution close, and `resetRendererState`.
+    and scrubbed on close, run start, solution close, and `resetRendererState`. A scrub of a package's viewers closes them for the
+    whole run in main and in the renderer (`closedViewerRuns`, the one place that says so there); it never hides the run's
+    status, log, Timeline or completion. Only a run whose solution closed is ignored entirely (`tombstonedRunPackages`).
     A viewer that a failure or Stop cuts short ends with a `released` status and its final counts, never `detached`, which is only the
     user's Detach; main compares those counts with the rows it delivered, and does so once more for every viewer as a run ends.
   - **Solution Search, Multi-Server Env Matrix & Offline Linter / On-Demand Validate.** `SsisSolutionSearchEngine` maintains
