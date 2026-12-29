@@ -172,9 +172,9 @@ export function mergeComponentEdit(live: SsisDataFlowComponentDto, change: SsisE
   return merge(now(change.base), now(change.opened), now(change.updated), live) as SsisDataFlowComponentDto
 }
 
-export const taskScriptProject = (task: SsisExecutableDto): string => parseScriptTaskConfigResult(task.objectDataXml).config.projectName
+const taskScriptProject = (task: SsisExecutableDto): string => parseScriptTaskConfigResult(task.objectDataXml).config.projectName
 const componentProperty = (component: SsisDataFlowComponentDto, name: string) => component.properties?.find(property => property.name.toLowerCase() === name.toLowerCase())
-export const componentScriptProject = (component: SsisDataFlowComponentDto): string => componentProperty(component, 'VSTAProjectName')?.value?.trim() ?? ''
+const componentScriptProject = (component: SsisDataFlowComponentDto): string => componentProperty(component, 'VSTAProjectName')?.value?.trim() ?? ''
 
 /** Linking a shared script writes one thing into the item: a script project, if it had none, around the variables the item already has. */
 export function takeLinkedTaskProject(live: SsisExecutableDto, linked: SsisExecutableDto): SsisExecutableDto {
