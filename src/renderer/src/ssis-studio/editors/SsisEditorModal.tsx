@@ -30,6 +30,7 @@ import {
   SsisEditorExpressionContext,
   type SsisEditorApplyHandler,
   type SsisEditorApplyRegistrar,
+  type SsisEditorLeaving,
   type SsisExpressionOpener
 } from './editor-apply-context'
 import {
@@ -201,6 +202,7 @@ export default function SsisEditorModal({
 
   const applyHandlerRef = useRef<SsisEditorApplyHandler | null>(null)
   const onAttemptRef = useRef<(() => void) | undefined>(undefined)
+  const leavingRef = useRef<SsisEditorLeaving | undefined>(undefined)
   const openedRef = useRef<unknown>(undefined)
   const appliedRef = useRef(false)
   const expressionRef = useRef<{ readonly control: SsisExpressionEditorControl; changed: boolean } | null>(null)
@@ -215,9 +217,10 @@ export default function SsisEditorModal({
     dispose(): void
   } | null>(null)
 
-  const registerApply = useCallback<SsisEditorApplyRegistrar>((handler, opened, onAttempt) => {
+  const registerApply = useCallback<SsisEditorApplyRegistrar>((handler, opened, onAttempt, leaving) => {
     applyHandlerRef.current = handler
     onAttemptRef.current = onAttempt
+    leavingRef.current = leaving
     openedRef.current = opened
     return () => {
       if (applyHandlerRef.current === handler) applyHandlerRef.current = null
@@ -491,8 +494,12 @@ export default function SsisEditorModal({
       revision: dirtyRevision
     }, () => applyFromCloseGuardRef.current(), {
       onCancel: () => raiseEditorWindowRef.current(),
-      onStay: () => { if (committedFieldRef.current) returnToFieldRef.current() },
-      onPrepare: () => prepareForQuestionRef.current()
+      onStay: () => {
+        leavingRef.current?.stay()
+        if (committedFieldRef.current) returnToFieldRef.current()
+      },
+      onPrepare: () => prepareForQuestionRef.current(),
+      onLeave: async () => { await leavingRef.current?.leave() }
     })
     dirtyDisposerRef.current = {
       id: editorDocId,

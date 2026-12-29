@@ -120,8 +120,11 @@ export default function ScriptComponentEditor({
   const [sharedLibraries, setSharedLibraries] = useState<readonly SsisScriptSharedLibraryRef[]>([])
   const [selectedSharedPath, setSelectedSharedPath] = useState('')
   const [linkingBusy, setLinkingBusy] = useState(false)
-  const [actionBusy, setActionBusy] = useState(false)
+  const [action, setAction] = useState<'apply' | 'edit' | null>(null)
+  const actionBusy = action !== null
   const runs = useScriptEditorRuns()
+  /** Whether what runs may go on to link and apply: the editor is open, and a close has not let its changes go. */
+  const goesOn = () => aliveRef.current && !runs.left()
   const [actionError, setActionError] = useState('')
   const [actionNotice, setActionNotice] = useState('')
 
@@ -137,6 +140,8 @@ export default function ScriptComponentEditor({
   const targetId = component.id || component.refId
   // Linking saves the package first, a new name included.
   const linkedIdRef = useRef<string>(undefined)
+  // A link that was already being written when a close let the changes go. What is unsaved must stay as it was answered for, so it shows only if the editor stays.
+  const linkedLeavingRef = useRef(false)
   const compSharedScripts = useMemo(
     () => sharedScripts.filter(s => s.kind === 'scriptComponent'),
     [sharedScripts]
@@ -200,8 +205,9 @@ export default function ScriptComponentEditor({
     linkedPath: isLinked ? inspected?.sourcePath : undefined,
     isVisualBasic,
     onLink: onLinkSharedScript && (async sharedSourcePath => {
-      const linked = await onLinkSharedScript(sharedSourcePath, () => aliveRef.current)
+      const linked = await onLinkSharedScript(sharedSourcePath, goesOn)
       linkedIdRef.current = linked.id
+      linkedLeavingRef.current = runs.left()
       return linked
     }),
     onPendingChange: onLinkPendingChange
@@ -539,9 +545,9 @@ export default function ScriptComponentEditor({
   /** Saves the references and links the chosen script. False when what was typed meanwhile keeps the editor from applying. */
   const prepareApply = async (): Promise<boolean> => {
     await persistExternalizedRefsIfNeeded()
-    if (!aliveRef.current || refuseRef.current() || !mayApply()) return false
+    if (!goesOn() || refuseRef.current() || !mayApply()) return false
     if (chosenScriptRef.current.pending) await chosenScriptRef.current.link()
-    return aliveRef.current
+    return goesOn()
   }
 
   /** What an earlier attempt failed on may be settled by now, also when this one is refused for something else. */
@@ -553,25 +559,32 @@ export default function ScriptComponentEditor({
     if (!mayApply() || refuseRef.current()) return false
     return await runs.run(async () => {
       const linksFirst = chosenScript.pending
-      setActionBusy(true)
+      setAction('apply')
       try {
         if (!await prepareApply()) return 'failed'
         const applied = onApply(latestRef.current.build()) !== false
         if (!applied && linksFirst) void refreshInspection()
         return applied ? 'applied' : 'failed'
       } catch (err) {
-        if (aliveRef.current) {
+        if (goesOn()) {
           setActionError(err instanceof Error ? err.message : 'Could not save Script Component changes.')
         }
         return 'failed'
       } finally {
-        if (aliveRef.current) setActionBusy(false)
+        if (aliveRef.current) setAction(null)
       }
     }) === 'applied'
   }
   const applyRef = useRef(handleApplyOnly)
   applyRef.current = handleApplyOnly
-  useRegisterSsisEditorApply(() => runs.settle(() => applyRef.current()), buildUpdatedComponent, startAttempt)
+  useRegisterSsisEditorApply(() => runs.settle(() => applyRef.current()), buildUpdatedComponent, startAttempt, {
+    leave: runs.leave,
+    stay: () => {
+      if (!linkedLeavingRef.current) return
+      linkedLeavingRef.current = false
+      void refreshInspection()
+    }
+  })
 
   const handleApplyAndEdit = async () => {
     if (runs.busy() || isVisualBasic || !onApplyAndEditScript) return
@@ -580,7 +593,7 @@ export default function ScriptComponentEditor({
     await runs.run(async () => {
       const linksFirst = chosenScript.pending
       let outcome: ScriptEditorOutcome = 'failed'
-      setActionBusy(true)
+      setAction('edit')
       try {
         if (await prepareApply()) {
           const latest = latestRef.current
@@ -593,12 +606,12 @@ export default function ScriptComponentEditor({
           })
         }
       } catch (err) {
-        if (aliveRef.current) setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
+        if (goesOn()) setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
       }
       // The editor can stay open after the script was linked.
-      if (aliveRef.current && linksFirst && outcome !== 'applied') await refreshInspection()
+      if (goesOn() && linksFirst && outcome !== 'applied') await refreshInspection()
       // Drawn at once, as a save that waited goes on with it.
-      if (aliveRef.current) flushSync(() => setActionBusy(false))
+      if (aliveRef.current) flushSync(() => setAction(null))
       return outcome
     })
   }
@@ -611,12 +624,12 @@ export default function ScriptComponentEditor({
       setActionNotice('')
       try {
         await chosenScript.link()
-        if (!aliveRef.current) return 'failed'
+        if (!goesOn()) return 'failed'
         setActionNotice(`Linked to ${sourcePath}.`)
         await refreshInspection()
         return 'open'
       } catch (err) {
-        if (!aliveRef.current) return 'failed'
+        if (!goesOn()) return 'failed'
         setActionError(err instanceof Error ? err.message : 'Could not link shared script.')
         return 'failed'
       } finally {
@@ -746,7 +759,7 @@ export default function ScriptComponentEditor({
               : 'Apply changes and open Script Component code in Monaco + Roslyn'}
             onClick={() => { void handleApplyAndEdit() }}
           >
-            <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
+            <Icon name={action === 'edit' ? 'loading' : 'ssis-script'} />
             <span>Edit Script…</span>
           </button>
         </div>
@@ -1273,7 +1286,7 @@ export default function ScriptComponentEditor({
       </button>}
       <div className="ssis-ed-spacer" />
       <button type="button" className="ui-button" data-control-variant="secondary" disabled={linkingBusy || actionBusy} onClick={() => { void handleApplyOnly() }}>
-        <Icon name="check" />
+        <Icon name={action === 'apply' ? 'loading' : 'check'} />
         <span>Apply</span>
       </button>
       <button
@@ -1285,10 +1298,10 @@ export default function ScriptComponentEditor({
           : 'Apply changes, ensure externalized C# project, and open Script Editor'}
         onClick={() => { void handleApplyAndEdit() }}
       >
-        <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
-        <span>{actionBusy ? 'Opening…' : 'Apply & Edit Script…'}</span>
+        <Icon name={action === 'edit' ? 'loading' : 'ssis-script'} />
+        <span>{action === 'edit' ? 'Opening…' : 'Apply & Edit Script…'}</span>
       </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" data-while-linking disabled={actionBusy} onClick={onCancel}>
+      <button type="button" className="ui-button" data-control-variant="secondary" data-while-linking onClick={onCancel}>
         Cancel
       </button>
     </div>

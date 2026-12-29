@@ -310,6 +310,8 @@ export interface RegisterDirtyDocumentOptions {
   readonly onStay?: () => void
   /** Called before the user is asked about this dirty document, to commit a field still being typed in. */
   readonly onPrepare?: () => void
+  /** Called once Don't Save is answered for this dirty document, before the close is certain: stops what is being applied, and ends when that has. */
+  readonly onLeave?: () => Promise<void>
 }
 
 export interface DirtyEntry {
@@ -318,6 +320,7 @@ export interface DirtyEntry {
   readonly onCancel?: () => void
   readonly onStay?: () => void
   readonly onPrepare?: () => void
+  readonly onLeave?: () => Promise<void>
 }
 
 export interface SsisServiceHost {

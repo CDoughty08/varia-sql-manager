@@ -1191,7 +1191,8 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **A shared-script link locks its package.** `PackageLinkLock` (`ssisStudio.packageLinks`) is the one owner of that state,
     from the link's first save until the canvas has the result. A new way to change a package asks `refuse` first, and work
     that reads or writes its file runs through `after`, or through `track` when the link itself needs it. Work given to
-    `after` never asks about unsaved editors, as their save may start a link that waits for it.
+    `after` never asks about unsaved editors, as their save may start a link that waits for it. A close that asks about
+    several documents calls `leaveDocument` after each Don't Save, which stops what that editor is linking or applying.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
     `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the

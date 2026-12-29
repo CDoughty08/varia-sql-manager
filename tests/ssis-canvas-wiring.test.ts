@@ -13,6 +13,8 @@ import type { SsisExecutableDto, SsisNodeGeometryDto, SsisPackageGraphDto, SsisP
 import type { SsisPropertyTarget } from '../src/shared/ssis-studio/properties'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { DocumentService } from '../src/renderer/src/services/documents'
+import { FileService } from '../src/renderer/src/services/files'
 import type { MenuTarget } from '../src/renderer/src/menus/targets'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
 import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
@@ -198,7 +200,8 @@ const asking = (...answers: ('save' | 'discard' | 'cancel')[]) => {
   const notices: string[] = [], links = packageLinks(notice => notices.push(notice))
   const host = {
     packageLinks: links, dirtyMap, isDisposed: () => false, getSnapshot: () => ({ dirtyDocuments }), patch: (change: object) => publish(change),
-    syncDirtyList: () => { dirtyDocuments = [...dirtyMap.values()].map(entry => entry.doc); publish({ dirtyDocuments }) },
+    // Open editors are asked about first, as in the studio.
+    syncDirtyList: () => { const docs = [...dirtyMap.values()].map(entry => entry.doc), editor = (doc: { readonly id: string }) => doc.id.startsWith('ssis-editor:'); dirtyDocuments = [...docs.filter(editor), ...docs.filter(doc => !editor(doc))]; publish({ dirtyDocuments }) },
     api: { confirmClose: async (name: string) => { asked.push(name); return { ok: true, value: answers.shift() ?? 'cancel' } } }
   } as unknown as SsisServiceHost
   const dirty = new SsisDirtyAndPanelsController(host, () => {}, () => {})
@@ -881,6 +884,84 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(editor()).toBeNull()
       await openOther()
       expect(editor()).not.toBeNull()
+    })
+
+    const describeOther = (properties: SsisPropertiesStore, text: string) => act(() => {
+      if (controlFlow) properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: 'b', executableName: 'b' }, 'exec:description', text)
+      else properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 'b', componentName: 'b' }, 'dfComp:description', text)
+    })
+    const typeDescription = (editor: HTMLElement, text: string) => act(async () => {
+      const field = editor.querySelector<HTMLInputElement>(`input[aria-label="Script ${controlFlow ? 'Task' : 'Component'} Description"]`)!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    it.each([
+      ['the solution', 'Apply', false], ['the solution', 'Apply', true], ['the solution', 'Link', true], ['the solution', 'Apply & Edit Script…', true], ['Varia', 'Apply', false], ['Varia', 'Apply', true]
+    ])('is not linked, and nothing is applied, when closing %s lets it go while the package is saved for it by %s (another change: %s)', async (closed, how, described) => {
+      let save!: () => void
+      const guard = asking('discard', 'discard', 'discard'), { engine, properties, editor, choose, footer, press, linkSharedScript, applied, openScript } = await openEditor(false, undefined, '', { guard, saving: new Promise(resolve => { save = resolve }) })
+      describeOther(properties, 'Unsaved')
+      await choose('shared-scripts/Clean')
+      if (described) await typeDescription(editor()!, 'Let go')
+      if (how === 'Link') await press(controlFlow ? 'Link Shared Script' : 'Link')
+      else await footer(how)
+      await vi.waitFor(() => expect(guard.links.isLocked(packageId)).toBe(true))
+      let closing!: Promise<unknown>
+      const closeWindow = vi.fn()
+      if (closed === 'Varia') {
+        const documents = new DocumentService((() => ({})) as never, {} as never, { emit: vi.fn(), on: () => ({ dispose: () => {} }) } as never)
+        const files = new FileService(documents, { isRunning: () => false, mayHaveTransaction: async () => false, confirmSessions: async () => new Map() } as never, { confirmClose: async () => ({ ok: true, value: 'discard' }), closeWindow, closeWindowCancelled: vi.fn() } as never)
+        cleanups.push(() => { files.dispose(); documents.dispose() })
+        await act(async () => { closing = files.closeWindow(async () => {}, undefined, guard.dirty.dirtyCloseGuard).then(() => closeWindow.mock.calls.length === 1) })
+      } else await act(async () => { closing = guard.dirty.confirmDirty(undefined, { commitDiscard: false }) })
+      await act(async () => { save(); expect(await closing).toBe(true) })
+      expect(linkSharedScript).not.toHaveBeenCalled()
+      expect(openScript).not.toHaveBeenCalled()
+      expect(applied()).toBeUndefined()
+      expect(JSON.stringify(engine.items)).not.toContain('Let go')
+    })
+
+    it.each([['before', false], ['after', true]])('stays chosen, or shows as linked, when the close is canceled after it was let go %s the link was being written', async (_when, written) => {
+      let go!: () => void
+      const held = new Promise<void>(resolve => { go = resolve }), guard = asking('discard', 'cancel')
+      const { properties, editor, choose, footer, linkSharedScript, applied } = await openEditor(false, undefined, '', { guard, ...(written ? { linking: held } : { saving: held }) })
+      describeOther(properties, 'Unsaved')
+      await typeDescription(editor()!, 'Kept')
+      await choose('shared-scripts/Clean')
+      await footer('Apply')
+      if (written) await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      else await vi.waitFor(() => expect(guard.links.isLocked(packageId)).toBe(true))
+      // Something that is asked about after the editor.
+      guard.studio.registerDirtyDocument({ id: 'ssis-params:other', name: 'Project.params', revision: 1 }, async () => true)
+      let closing!: Promise<boolean>
+      await act(async () => { closing = guard.dirty.confirmDirty(undefined, { commitDiscard: false }) })
+      await act(async () => { go(); expect(await closing).toBe(false) })
+      expect(editor()!.querySelector<HTMLInputElement>('input[aria-label$=" Description"]')!.value).toBe('Kept')
+      expect(editor()!.querySelector('.ssis-ed-footer')!.textContent).toContain('Apply & Edit Script…')
+      expect(guard.ids().some(id => id.startsWith('ssis-editor:'))).toBe(true)
+      if (written) await vi.waitFor(() => expect(editor()!.textContent).not.toContain('Not linked yet.'))
+      else expect(editor()!.textContent).toContain('Not linked yet.')
+      await footer('Apply')
+      await vi.waitFor(() => expect(editor()).toBeNull())
+      expect(linkSharedScript).toHaveBeenCalledTimes(1)
+      expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
+    })
+
+    it.each(['Apply', 'Apply & Edit Script…'])('has the busy sign on %s and on nothing else while it is linked, and Cancel still works', async how => {
+      let link!: () => void
+      const { editor, choose, footer, linkSharedScript } = await openEditor(false, undefined, '', { linking: new Promise(resolve => { link = resolve }) })
+      await choose('shared-scripts/Clean')
+      await footer(how)
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      const busy = [...editor()!.querySelectorAll('button')].filter(button => button.querySelector('.codicon-loading')).map(button => button.textContent)
+      expect(busy).toEqual(how === 'Apply' ? ['Apply'] : ['Edit Script…', 'Opening…'])
+      expect(editor()!.textContent!.includes('Opening…')).toBe(how !== 'Apply')
+      expect(editor()!.textContent).toContain('Linking the script…')
+      expect(editor()!.textContent).not.toContain('Not linked yet.')
+      await footer('Cancel')
+      expect([...document.querySelectorAll('button')].some(button => button.textContent === 'Discard & Close')).toBe(true)
+      await act(async () => { link() })
     })
 
     it('is linked in its own item when its editor is closed while it is linked', async () => {

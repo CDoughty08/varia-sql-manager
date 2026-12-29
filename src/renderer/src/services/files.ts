@@ -37,6 +37,8 @@ export interface SsisDirtyCloseGuard {
   cancelClose?(id: string | undefined, answered?: readonly string[]): void
   /** Called before asking about a dirty SSIS document: its editor commits a field still being typed in, so that is not taken for a later edit. */
   prepareClose?(id: string): void
+  /** Called once Don't Save is answered for a dirty SSIS document, while later questions can still stop the close. What its editor was applying stops there; ends when that has. */
+  leaveDocument?(id: string): Promise<void>
 }
 export interface FileServiceOptions {
   /** Tools › Options › Environment › Documents › Reload modified files unless there are unsaved changes. */
@@ -535,6 +537,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
               throw new Error(`${doc.name} changed while saving. Review the latest changes before closing it.`)
             continue
           }
+          await ssisDirty.leaveDocument?.(doc.id)
+          if (this.disposed) return
           const currentRevision = ssisDirty.documentRevision(doc.id)
           if (currentRevision !== undefined && currentRevision !== doc.revision)
             throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing it.`)

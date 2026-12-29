@@ -8,6 +8,10 @@ export interface ScriptEditorRuns {
   readonly run: (action: () => Promise<ScriptEditorOutcome>) => Promise<ScriptEditorOutcome>
   /** Whether the changes are applied, by the action that runs already or by `apply` after one that leaves the editor open. */
   readonly settle: (apply: () => Promise<boolean>) => Promise<boolean>
+  /** Ends the action that runs, as the user let the changes go: it links and applies nothing from now on. */
+  readonly leave: () => Promise<void>
+  /** Whether the action that runs, or ran last, was left. */
+  readonly left: () => boolean
 }
 
 /**
@@ -16,10 +20,11 @@ export interface ScriptEditorRuns {
  */
 export function useScriptEditorRuns(): ScriptEditorRuns {
   const [runs] = useState((): ScriptEditorRuns => {
-    let running: Promise<ScriptEditorOutcome> | null = null
+    let running: Promise<ScriptEditorOutcome> | null = null, left = false
     return {
       busy: () => running !== null,
       run: action => running = (async () => {
+        left = false
         try { return await action() }
         finally { running = null }
       })(),
@@ -29,7 +34,13 @@ export function useScriptEditorRuns(): ScriptEditorRuns {
           if (outcome !== 'open') return outcome === 'applied'
         }
         return apply()
-      }
+      },
+      leave: async () => {
+        if (!running) return
+        left = true
+        await running.catch(() => {})
+      },
+      left: () => left
     }
   })
   return runs

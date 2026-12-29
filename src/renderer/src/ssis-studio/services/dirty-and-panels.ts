@@ -65,7 +65,8 @@ export class SsisDirtyAndPanelsController {
       // A package has no window of its own to bring forward: the editor asked about last stands in for it.
       if (id !== undefined) [id, ...[...answered].reverse()].map(other => dirtyMap.get(other)?.onCancel).find(raise => raise)?.()
     },
-    prepareClose: id => { this.host.dirtyMap.get(id)?.onPrepare?.() }
+    prepareClose: id => { this.host.dirtyMap.get(id)?.onPrepare?.() },
+    leaveDocument: async id => { await this.host.dirtyMap.get(id)?.onLeave?.() }
   }
 
   constructor(
@@ -217,6 +218,8 @@ export class SsisDirtyAndPanelsController {
         }
         if (!liveEntry) skippedIds.add(doc.id)
       } else {
+        await this.dirtyCloseGuard.leaveDocument?.(doc.id)
+        if (this.host.isDisposed()) return false
         const current = this.host.dirtyMap.get(doc.id)
         if (current && current.doc.revision !== doc.revision) {
           throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing.`)
