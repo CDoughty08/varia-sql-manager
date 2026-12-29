@@ -116,7 +116,7 @@ export default function ProblemsPanel({
     })
   }, [combined, severityFilter, sourceFilter, search])
 
-  const counted = (value: string, name: string, count: number) => ({ value, label: `${name} (${count})`, widest: `${name} (999)` })
+  const counted = (value: string, name: string, count: number) => ({ value, label: `${name} ${count}`, widest: `${name} 999` })
   const severities = [
     counted('all', 'All', counts.total),
     counted('error', 'Errors', counts.errors),
@@ -149,7 +149,7 @@ export default function ProblemsPanel({
         linter.json
       </span>}
 
-      <SearchField className="ssis-exec-search-box" label="Filter problems" placeholder="Filter problems…" value={search} onChange={setSearch} />
+      <SearchField className="ssis-exec-search-box" label="Filter problems" placeholder="Filter problems" value={search} onChange={setSearch} />
 
       <button
         type="button"

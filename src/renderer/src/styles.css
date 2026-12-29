@@ -5110,6 +5110,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   .property-field-control > :is(input, select, textarea):focus-visible, .property-field-control > .property-input-action > .property-input:focus-visible { outline-color: Highlight; }
 }
 .property-input { width: min(100%, 360px); min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); }
+/* Chromium insets select text by 4px. Leave 4px more in an Agent editor, or 3px where inspector and job fields use a 2px inline border. */
+:where(.agent-step-edit, .agent-schedule-editor) select.property-input { padding-inline-start: var(--varia-space-1); }
 textarea.property-input { height: auto; padding-block: var(--varia-space-1); resize: vertical; }
 .property-input[data-changed] { font-weight: 600; }
 /* A value that cannot be changed here reads as text, not as a box to type in; the focus ring stays, since its text can be selected and copied: the
@@ -6494,7 +6496,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .inspector-pane-flow .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
 .inspector-pane-flow .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .inspector-pane-flow .property-field-control > .property-input, .inspector-pane-flow .property-field-control > select { width: min(100%, 240px); }
-.inspector-pane-flow .property-field-control > select, .inspector-pane-flow select.property-input { height: var(--varia-control); min-width: 0; padding: 0; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.inspector-pane-flow .property-field-control > select, .inspector-pane-flow select.property-input { height: var(--varia-control); min-width: 0; padding: 0; padding-inline-start: 3px; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .inspector-pane-flow .property-field-control > select:not(:focus-visible), .inspector-pane-flow select.property-input:not(:focus-visible) { outline: 1px solid var(--varia-input-border); outline-offset: -1px; }
 .inspector-pane-flow .property-field-control > select:focus-visible, .inspector-pane-flow select.property-input:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .inspector-pane-flow .property-field-control > .switch-field { min-height: var(--varia-control); }
@@ -7644,7 +7646,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .inspector-pane-flow .agent-job-notifications .property-field-control > select,
 .inspector-pane-flow .agent-copy .property-field-control > .property-input,
 .inspector-pane-flow .agent-copy .property-field-control > select { width: min(100%, 420px); }
-.inspector-pane-flow .agent-job-notify > select { width: 100%; height: var(--varia-control); min-width: 0; padding: 0; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.inspector-pane-flow .agent-job-notify > select { width: 100%; height: var(--varia-control); min-width: 0; padding: 0; padding-inline-start: 3px; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .inspector-pane-flow .agent-job-notify > select:not(:focus-visible) { outline: 1px solid var(--varia-input-border); outline-offset: -1px; }
 .inspector-pane-flow .agent-job-notify > select:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .inspector-pane-flow .agent-job-notify > .property-input { width: 100%; min-width: 0; }
@@ -7765,7 +7767,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 .agent-job-schedules-main .property-field-control > .property-input,
 .agent-job-schedules-main .property-field-control > select { width: min(100%, 420px); }
-.agent-job-schedules-main .property-field-control > select, .agent-job-schedules-main select.property-input { height: var(--varia-control); min-width: 0; padding: 0; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.agent-job-schedules-main .property-field-control > select, .agent-job-schedules-main select.property-input { height: var(--varia-control); min-width: 0; padding: 0; padding-inline-start: 3px; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-job-schedules-main .property-field-control > select:not(:focus-visible), .agent-job-schedules-main select.property-input:not(:focus-visible) { outline: 1px solid var(--varia-input-border); outline-offset: -1px; }
 .agent-job-schedules-main .property-field-control > select:focus-visible, .agent-job-schedules-main select.property-input:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 .agent-job-schedules-main .property-field-control > .switch-field { min-height: var(--varia-control); }

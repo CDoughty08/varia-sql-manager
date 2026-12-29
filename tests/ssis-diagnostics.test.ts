@@ -529,14 +529,25 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     act(() => { (rows[0] as HTMLButtonElement).click() })
     expect(onJump).toHaveBeenCalledWith(sampleValidate[0])
 
+    // Narrow toolbars replace the segments with lists. Both use the same counts, with room for three digits.
+    for (const [label, options, widest] of [
+      ['Problem severity', ['All 3', 'Errors 1', 'Warnings 1', 'Info 1'], 'Warnings 999'],
+      ['Problem source', ['All Sources', 'Linter 2', 'Validate 1'], 'Validate 999']
+    ] as const) {
+      const list = el.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
+      expect([...list.options].map(option => option.textContent)).toEqual(options)
+      expect([...el.querySelectorAll(`[role="radiogroup"][aria-label="${label}"] [role="radio"]`)].map(button => button.textContent)).toEqual(options)
+      expect(list.style.width).toContain(`${widest.length}ch`)
+    }
+
     // Filter by Linter source only -> hides validation error, keeps 2 linter rows.
-    const linterTab = [...el.querySelectorAll('[role="radio"]')].find(t => t.textContent?.includes('Linter (2)'))
+    const linterTab = [...el.querySelectorAll('[role="radio"]')].find(t => t.textContent === 'Linter 2')
     expect(linterTab).toBeTruthy()
     act(() => { (linterTab as HTMLButtonElement).click() })
     expect(el.querySelectorAll('[role="listitem"]').length).toBe(2)
 
     // Filter by Warnings severity -> keeps SSIS001 only.
-    const warningsTab = [...el.querySelectorAll('[role="radio"]')].find(t => t.textContent?.includes('Warnings (1)'))
+    const warningsTab = [...el.querySelectorAll('[role="radio"]')].find(t => t.textContent === 'Warnings 1')
     expect(warningsTab).toBeTruthy()
     act(() => { (warningsTab as HTMLButtonElement).click() })
     const filteredRows = [...el.querySelectorAll('[role="listitem"]')]

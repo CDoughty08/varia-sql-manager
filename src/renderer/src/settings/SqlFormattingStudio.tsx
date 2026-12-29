@@ -1545,7 +1545,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
       {/* ── Filter Toolbar ── */}
       <div className="sql-fmt-toolbar" role="toolbar" aria-label="Formatting rules filter toolbar">
         <Segmented id={tierId} label="Rule tier" value={tier} onChange={value => setTier(value as typeof tier)}
-          segments={[{ value: 'essentials', label: 'Essentials (12)' }, { value: 'all', label: `Show All (${FORMAT_RULES.length})` }]} />
+          segments={[{ value: 'essentials', label: 'Essentials 12' }, { value: 'all', label: `Show All ${FORMAT_RULES.length}` }]} />
 
         <div className="sql-fmt-filter-right">
           <select
@@ -1582,17 +1582,18 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
             ref={modifiedChipRef}
             type="button"
             className="chip"
+            data-plain=""
             aria-pressed={modifiedOnly}
             title="Show only rules overriding this profile's extends base"
             onClick={() => setModifiedOnly(v => !v)}
           >
-            Mod ({overrideDiff.overriddenOptionKeys.length})
+            {modifiedOnly && <Icon name="check" />}<span>Mod {overrideDiff.overriddenOptionKeys.length}</span>
           </button>
 
           <SearchField
             className="sql-fmt-search"
             label="Search formatting rules"
-            placeholder="Filter rules…"
+            placeholder="Filter rules"
             value={ruleSearch}
             onChange={setRuleSearch}
             onKeyDown={event => {

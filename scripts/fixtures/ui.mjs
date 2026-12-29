@@ -863,7 +863,7 @@ export function queryHintOptions(window) {
     button: name => dialog.getByRole('button', { name, exact: true }),
     preset: dialog.getByRole('combobox', { name: 'Visibility preset', exact: true }),
     preview: dialog.getByRole('table', { name: 'Preset preview', exact: true }),
-    modified: dialog.getByRole('button', { name: /^Modified \(/ }),
+    modified: dialog.getByRole('group', { name: 'Filter options', exact: true }).getByRole('button', { name: /^Modified \d+$/ }),
     search: dialog.getByRole('searchbox', { name: 'Search Options', exact: true }),
     conflict: dialog.getByRole('alert').filter({ hasText: 'Settings changed elsewhere' })
   }

@@ -11,6 +11,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import Switch from '../kit/Switch'
 import Segmented from '../kit/Segmented'
+import { Chip } from '../kit/Chip'
 import RadioCards from '../kit/RadioCards'
 import DialogFooter from '../kit/DialogFooter'
 import ResizableSplit from '../kit/ResizableSplit'
@@ -957,12 +958,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       onWidthChange={next => { setRailWidth(next); saveOptionsRailWidth(next) }}
       onWidthReset={() => { setRailWidth(optionsRailLimits.defaultWidth); saveOptionsRailWidth(optionsRailLimits.defaultWidth) }}
       rail={<>
-        <div className="options-nav-top">
+        <div className="options-nav-top" role="group" aria-label="Filter options">
           <SearchField inputRef={search} data-options-search label="Search Options" placeholder={platform === 'darwin' ? 'Search Options (⌘E)' : 'Search Options (Ctrl+E)'}
             maxLength={256} value={query} autoFocus={!confirmClose} onChange={changeQuery} />
           <div className="options-nav-filters">
-            <button ref={modifiedPill} type="button" className="chip options-modified-pill" aria-pressed={modifiedOnly} onClick={toggleModified}>
-              Modified ({totalUnsaved})
+            <button ref={modifiedPill} type="button" className="chip options-modified-pill" data-plain="" aria-pressed={modifiedOnly} onClick={toggleModified}>
+              {modifiedOnly && <Icon name="check" />}<span>Modified {totalUnsaved}</span>
             </button>
           </div>
         </div>
@@ -1033,8 +1034,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 {form.page.id === 'textEditor.monacoAdvanced' && <div className="options-monaco-header">
                   <div className="options-monaco-toolbar">
                     <div className="chip-group dense options-monaco-sections" role="group" aria-label="Monaco Advanced sections">
-                      <button type="button" className="chip" aria-pressed={section === 'all'} onClick={() => setSection('all')}>All ({shownRows.length})</button>
-                      {form.groups.map(group => group.label && <button key={group.label} type="button" className="chip" aria-pressed={section === group.label} onClick={() => setSection(group.label!)}>{group.label} ({group.rows.length})</button>)}
+                      <Chip label="All" count={shownRows.length} pressed={section === 'all'} onToggle={() => setSection('all')} />
+                      {form.groups.map(({ label, rows }) => label && <Chip key={label} label={label} count={rows.length} pressed={section === label} onToggle={() => setSection(label)} />)}
                     </div>
                     <button type="button" className="chip options-monaco-preview-toggle" aria-expanded={showMonacoPreview} aria-controls={showMonacoPreview ? 'monaco-advanced-preview' : undefined} onClick={() => setShowMonacoPreview(current => !current)}>Live Preview</button>
                   </div>

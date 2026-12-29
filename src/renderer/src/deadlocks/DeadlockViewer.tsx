@@ -253,7 +253,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
       <aside className="deadlock-inspector" aria-label="Deadlock inspector">
         <div className="deadlock-inspector-tabs" role="tablist" aria-label="Inspector sections">
           <button type="button" role="tab" className="page-tab" aria-selected={inspectorTab === 'details'} onClick={() => setInspectorTab('details')}><TabLabel text="Inspector" /></button>
-          <button type="button" role="tab" className="page-tab" aria-selected={inspectorTab === 'matrix'} onClick={() => setInspectorTab('matrix')}><TabLabel text={`Lock Matrix (${graph.edges.length})`} /></button>
+          <button type="button" role="tab" className="page-tab" aria-selected={inspectorTab === 'matrix'} onClick={() => setInspectorTab('matrix')}><TabLabel text={`Lock Matrix ${graph.edges.length}`} /></button>
         </div>
 
         <div className="deadlock-inspector-body">

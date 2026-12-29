@@ -277,7 +277,6 @@ describe('a choice of one', () => {
       'designer/TableDesigner.tsx', // icons only
       'help/Samples.tsx', // a guide's sample
       'help/SsisGuideVisuals.tsx', // a guide's sample
-      'history/QueryHistoryPanel.tsx', // five statuses
       'ssis-studio/RemoteHostsModal.tsx', // cards with a description
       'ssis-studio/canvas/ControlFlowCanvasView.tsx', // icons only
       'ssis-studio/canvas/DataFlowView.tsx', // icons only

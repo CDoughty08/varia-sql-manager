@@ -4,6 +4,8 @@
 
 ### Changes to everyday use
 
+- **Filters and search** use shorter prompts. Options and SSIS Studio show counts beside filter labels. Query History and Monaco Advanced mark selected filters with a check.
+- **SQL Server Agent** lines up text in drop-down lists with the text boxes beside them in job properties and schedules.
 - **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
 
 ### Fixes

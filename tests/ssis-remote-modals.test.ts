@@ -416,6 +416,8 @@ describe('RemoteHostsModal fixes (P2-01 & P2-19)', () => {
       onClose
     }))
 
+    expect([...host.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Paired Hosts 0', 'Pair New Host'])
+
     // 1. Clicking Refresh when onRefresh rejects displays error banner cleanly
     const refreshBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Refresh'))!
     await act(async () => {

@@ -558,7 +558,7 @@ export default function DataViewerPanel({
         <SearchField
           inputRef={findInputRef}
           label="Find in Data Viewer rows"
-          placeholder="Find in buffered rows…"
+          placeholder="Find in buffered rows"
           value={findQuery}
           onChange={setFindQuery}
           onKeyDown={event => {

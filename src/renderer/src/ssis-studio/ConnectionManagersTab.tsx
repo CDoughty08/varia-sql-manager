@@ -158,9 +158,9 @@ export default function ConnectionManagersTab({
       </button>
 
       <Segmented id={scopeId} label="Filter by scope" scroll value={scopeFilter} onChange={next => setScopeFilter(next as typeof scopeFilter)} segments={[
-        { value: 'all', label: `All (${connections.length})` },
-        ...isStandalone ? [] : [{ value: 'project', label: `Project (${projectCount})` }],
-        { value: 'package', label: `Package (${packageCount})` }
+        { value: 'all', label: `All ${connections.length}` },
+        ...isStandalone ? [] : [{ value: 'project', label: `Project ${projectCount}` }],
+        { value: 'package', label: `Package ${packageCount}` }
       ]} />
 
       <select
@@ -173,7 +173,7 @@ export default function ConnectionManagersTab({
         {ssisConnectionKinds.map(k => <option key={k} value={k}>{connectionKindLabel(k)}</option>)}
       </select>
 
-      <SearchField className="ssis-cm-search" label="Filter connection managers" placeholder="Filter by name, server, expression…" value={query} onChange={setQuery} />
+      <SearchField className="ssis-cm-search" label="Filter connection managers" placeholder="Filter by name, server, expression" value={query} onChange={setQuery} />
 
       <div className="ssis-cm-toolbar-spacer" />
       <span className="ssis-cm-security-note">

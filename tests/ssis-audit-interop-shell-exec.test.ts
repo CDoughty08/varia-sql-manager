@@ -1002,8 +1002,9 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       onClear: vi.fn()
     }))
     // Tab badges reflect buffered entries (1 error, 1 warning), not stale counters (99, 77)
-    expect(host.textContent).toContain('Errors (1)')
-    expect(host.textContent).toContain('Warnings (1)')
+    const tabLabels = [...host.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)
+    expect(tabLabels).toContain('Errors 1')
+    expect(tabLabels).toContain('Warnings 1')
 
     // ExecutionTimelineDock renders ALL warnings and resets collapsedKeys on run switch
     const snap1: SsisPerfSnapshot = {

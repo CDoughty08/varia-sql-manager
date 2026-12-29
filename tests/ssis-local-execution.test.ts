@@ -439,12 +439,12 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
     }))
 
     expect(dockHost.textContent).toContain('142,800 rows')
-    const errorTab = Array.from(dockHost.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.includes('Errors (1)')) as HTMLButtonElement
+    const errorTab = Array.from(dockHost.querySelectorAll('button[role="tab"]')).find(b => b.textContent === 'Errors 1') as HTMLButtonElement
     act(() => { errorTab.click() })
     expect(dockHost.textContent).toContain('Access denied.')
     expect(dockHost.textContent).not.toContain('Started task.')
 
-    const rowsTab = Array.from(dockHost.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.includes('Row Counts (1)')) as HTMLButtonElement
+    const rowsTab = Array.from(dockHost.querySelectorAll('button[role="tab"]')).find(b => b.textContent === 'Row Counts 1') as HTMLButtonElement
     act(() => { rowsTab.click() })
     expect(dockHost.textContent).toContain('142,800 rows')
     expect(dockHost.textContent).not.toContain('Access denied.')
@@ -1466,7 +1466,7 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
       setNativeValue.call(searchInput, '')
       searchInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    const errorsTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.includes('Errors (1)')) as HTMLButtonElement
+    const errorsTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent === 'Errors 1') as HTMLButtonElement
     act(() => { errorsTab.click() })
     expect(host.querySelectorAll('.ssis-exec-log-row.is-flat-entry').length).toBe(1)
     expect(host.textContent).toContain('UnauthorizedAccessException')
@@ -1692,11 +1692,14 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     const render = (props: object) => mountUi(createElement(ExecutionOutputLog, { status: 'running', packageName: 'DailyWarehouseLoad', entries: [], errorCount: 0, warningCount: 0, droppedCount: 0, onClear: vi.fn(), ...props }))
     const reserved = (host: HTMLElement) => [...host.querySelectorAll('.ssis-exec-filter-btn [data-reserve]')].map(item => item.getAttribute('data-reserve'))
     const empty = render({}), full = render({ entries: sampleEntries(), errorCount: 1, warningCount: 1, trimmedCount: 1_234 })
-    expect(reserved(empty)).toContain('Errors (2000)')
+    const labels = ['All 5', 'Errors 1', 'Warnings 1', 'Info 2', 'Row Counts 1']
+    expect([...full.querySelectorAll('.ssis-exec-filter-btn')].map(button => button.textContent)).toEqual(labels)
+    expect([...full.querySelectorAll('select[aria-label="Output event filters"] option')].map(option => option.textContent)).toEqual(labels)
+    expect(reserved(empty)).toContain('Errors 2000')
     expect(reserved(full)).toEqual(reserved(empty))
     expect(empty.textContent).not.toContain('left out')
     const list = (host: HTMLElement) => host.querySelector<HTMLElement>('.ssis-bar-choice-list[aria-label="Output event filters"]')!.style.width
-    expect(list(empty)).toContain(`${'Row Counts (2000)'.length}ch`)
+    expect(list(empty)).toContain(`${'Row Counts 2000'.length}ch`)
     expect(list(full)).toBe(list(empty))
     // A note of the panel's own, without the time, level and source of a message.
     const notes = [...full.querySelectorAll('.ssis-exec-log-note')]
