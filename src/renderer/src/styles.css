@@ -5050,8 +5050,10 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-flow-sec .field-note { margin: 0; }
 .agent-flow-name { display: flex; align-items: center; gap: var(--varia-space-2); margin: 0; font-weight: 600; }
 .agent-flow-no { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; border: 1px solid var(--varia-panel-border); border-radius: 50%; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: normal; }
-.agent-flow-facts { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: var(--varia-space-1) var(--varia-space-3); margin: 0; font-size: var(--varia-size-sm); }
+.agent-flow-facts { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: var(--varia-space-1) var(--varia-space-3); margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-flow-fact { display: contents; }
+/* Keep each mark centered on the first line when a target or its Loop tag wraps. */
+.agent-flow-facts dd > span:has(> [data-icon]) { height: 1lh; vertical-align: top; }
 .agent-flow-facts dt { color: var(--varia-descriptionForeground); }
 .agent-flow-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .agent-flow-check { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: var(--varia-space-0) var(--varia-space-2); align-items: start; padding: var(--varia-space-2) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
@@ -7892,6 +7894,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-row > span:first-child { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-job-steps-fill .varia-split-main .agent-step-inline,
 .agent-job-steps-fill .varia-split-main .segmented { flex-wrap: wrap; max-width: 100%; }
+/* Each row gets the space inside a single control's border and padding. */
+.agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented { flex-basis: max-content; row-gap: var(--varia-space-0); }
+.agent-job-steps-fill .varia-split-main .agent-step-type-pick > select.property-input { max-width: 100%; }
+.agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { min-height: calc(var(--varia-control) - 4px); }
 .agent-job-steps-fill .varia-split-main .agent-step-command { flex: 1 0 185px; min-height: max-content; }
 .agent-job-steps-fill .varia-split-main .agent-step-command-head { flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-2); }
 .agent-job-steps-fill .varia-split-main .agent-step-editor { flex: 1; height: auto; min-height: 110px; resize: none; }
