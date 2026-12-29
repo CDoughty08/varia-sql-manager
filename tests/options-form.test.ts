@@ -97,7 +97,7 @@ describe('Options search', () => {
       ['customize a hint', 'textEditor.queryHints.appearance'], ['label defaults', 'textEditor.queryHints.appearance'], ['hint to customize', 'textEditor.queryHints.appearance']]) expect(searchPages(text, 'win32')!.pages, text).toContain(page)
     expect(searchPages('live preview', 'win32')!.pages).toEqual(['textEditor.editorTabAndStatusBar', 'textEditor.monacoAdvanced', 'textEditor.sqlFormatting'])
     // Found by its name or its description alone, a page with no settings still has something to open.
-    for (const text of ['remote execution host', 'mTLS']) expect(searchAllOptions(text, 'win32')!.pages.find(item => item.page.id === 'integrationServices.remoteHost'), text).toMatchObject({ settings: [], opensPage: true })
+    for (const text of ['remote execution host', 'SSIS installed on this Windows', 'mTLS']) expect(searchAllOptions(text, 'win32')!.pages.find(item => item.page.id === 'integrationServices.remoteHost'), text).toMatchObject({ settings: [], opensPage: true })
     // Off Windows that page has only a note, which its name still finds.
     expect(searchPages('pairing', 'darwin')!.pages).toEqual([])
     expect(searchPages('remote execution host', 'darwin')!.pages).toContain('integrationServices.remoteHost')
@@ -138,8 +138,9 @@ describe('Options pages', () => {
     expect(greyed(draft)).toEqual(versionRows)
     expect(greyed(set(draft, 'objectExplorer.scripting.matchSourceSettings', 'false'))).toEqual([])
     const interval = fixture({ key: 'environment.fixtureInterval', enabledBy: 'objectExplorer.scripting.matchSourceSettings' })
-    expect(rowDisabled(interval, draft)).toBe(false)
-    expect(rowDisabled(interval, set(draft, 'objectExplorer.scripting.matchSourceSettings', 'false'))).toBe(true)
+    const withInterval = { ...draft, [interval.key]: interval.default } as OptionsDraft
+    expect(rowDisabled(interval, withInterval)).toBe(false)
+    expect(rowDisabled(interval, set(withInterval, 'objectExplorer.scripting.matchSourceSettings', 'false'))).toBe(true)
   })
   it('renders a provider page\'s note first, then its own settings; hides hidden settings and other platforms\'', () => {
     const defs = [fixture({ key: 'environment.everywhere' }), fixture({ key: 'environment.mac', platforms: ['darwin'] }), fixture({ key: 'environment.hidden', hidden: true })]
@@ -368,5 +369,9 @@ describe('Options v2 search, reset, rail clamping and Apply/theme commit', () =>
         'environment.network.updates': 'automatic'
       }).disabled, `${key} all overridden`).toBe(true)
     }
+
+    // A value that cannot be saved keeps its field open, whatever the controlling choice.
+    expect(row('textEditor.monacoAdvanced', 'textEditor.monaco.wordWrapColumn', { 'textEditor.monaco.wordWrapMode': 'on', 'textEditor.monaco.wordWrapColumn': 10 }).disabled).toBe(false)
+    expect(row('environment.network', 'environment.network.proxyServer', { 'environment.network.proxyServer': 'http://u@x' }).disabled).toBe(false)
   })
 })

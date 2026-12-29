@@ -434,6 +434,15 @@ const StudioRuleRow = memo(function StudioRuleRow({
   )
 })
 
+const maxNameLength = formatProfileLimits.maxProfileNameLength
+/** How much of a profile's name is used. A screen reader hears it with the field, and again only once the name is full. */
+function NameLength({ id, length }: { readonly id: string; readonly length: number }) {
+  return <>
+    <span className="sql-fmt-char-count" id={id}>{length}/{maxNameLength}</span>
+    <span className="visually-hidden" role="status">{length >= maxNameLength ? `A name has at most ${maxNameLength} characters.` : ''}</span>
+  </>
+}
+
 export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: SqlFormattingStudioProps) {
   const workbench = useOptionalWorkbench()
   // Subscribe to DocumentService snapshot so switching tabs while Options is open updates activeDoc, dialect, folder config, and Apply target (SF9).
@@ -1227,14 +1236,15 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                   <input
                     type="text"
                     className="ui-field sql-fmt-inline-input"
-                    maxLength={64}
+                    maxLength={maxNameLength}
                     value={newProfileName}
                     placeholder="New profile name…"
                     aria-label="New profile name"
+                    aria-describedby="sql-fmt-new-name-length"
                     onChange={event => setNewProfileName(event.target.value)}
                     onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleCreateProfile(dismiss) } }}
                   />
-                  <span className="sql-fmt-char-count" aria-live="polite">{newProfileName.length}/64</span>
+                  <NameLength id="sql-fmt-new-name-length" length={newProfileName.length} />
                   <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleCreateProfile(dismiss)}>
                     Create
                   </button>
@@ -1270,14 +1280,15 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                     ref={renameInputRef}
                     type="text"
                     className="ui-field sql-fmt-inline-input"
-                    maxLength={64}
+                    maxLength={maxNameLength}
                     value={renameText}
                     placeholder="Rename profile…"
                     aria-label="Rename profile"
+                    aria-describedby="sql-fmt-rename-length"
                     onChange={event => setRenameText(event.target.value)}
                     onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleRenameProfile(dismiss) } }}
                   />
-                  <span className="sql-fmt-char-count" aria-live="polite">{renameText.length}/64</span>
+                  <NameLength id="sql-fmt-rename-length" length={renameText.length} />
                   <button type="button" className="ui-button primary" data-control-size="dense" onClick={() => void handleRenameProfile(dismiss)}>
                     Save Name
                   </button>

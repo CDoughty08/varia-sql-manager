@@ -31,6 +31,11 @@ export function sqlSyntaxCssVars(theme?: ResolvedTheme): Record<string, string> 
   }
 }
 
+/** A SQL preview's line height in px, as the query editor's: `lineHeight` in Monaco's bounds, or with 0 its automatic ratio. */
+export function previewLineHeight(fontSize: number, lineHeight: number, platform: string): number {
+  return lineHeight > 0 ? Math.min(48, Math.max(8, Math.round(lineHeight))) : Math.max(8, Math.round(fontSize * (platform === 'darwin' ? 1.5 : 1.35)))
+}
+
 export const optionsRailLimits = { minWidth: 180, maxWidth: 340, defaultWidth: 224 } as const
 const railStorageKey = 'varia.options.railWidth'
 const railStorage = (): Storage | undefined => { try { return globalThis.localStorage } catch { return undefined } }
@@ -118,8 +123,15 @@ export function treeRows(expanded: ReadonlySet<string>, shown?: ReadonlySet<stri
 }
 
 const textOf = (value: boolean | number | string) => String(value)
-/** Greyed: a `disabledWhen` setting is True, or an `enabledBy` rule is not satisfied, in the draft. */
-export function rowDisabled(def: SettingDef, draft: OptionsDraft): boolean {
+/**
+ * Greyed: a `disabledWhen` setting is True, or an `enabledBy` rule is not satisfied, in the draft. A value that cannot be
+ * saved keeps its field open, since it stops OK and could not be corrected in a greyed one; so does the field of
+ * `correcting`, whose value has just become valid under the user's typing.
+ */
+export function rowDisabled(def: SettingDef, draft: OptionsDraft, correcting?: SettingKey): boolean {
+  return switchedOff(def, draft) && def.key !== correcting && valueProblem(def, draft[def.key as SettingKey]) === undefined
+}
+function switchedOff(def: SettingDef, draft: OptionsDraft): boolean {
   if (def.disabledWhen !== undefined && draft[def.disabledWhen as SettingKey] === true) return true
   const rule = def.enabledBy
   if (rule === undefined) return false
@@ -131,10 +143,10 @@ export function rowDisabled(def: SettingDef, draft: OptionsDraft): boolean {
     return (override === 'default' ? base : override) === rule.value
   })
 }
-export function settingRow(def: SettingDef, draft: OptionsDraft): SettingRow {
+export function settingRow(def: SettingDef, draft: OptionsDraft, correcting?: SettingKey): SettingRow {
   const key = def.key as SettingKey, value = draft[key]
   return {
-    key, def, value: textOf(value), changed: value !== def.default, disabled: rowDisabled(def, draft),
+    key, def, value: textOf(value), changed: value !== def.default, disabled: rowDisabled(def, draft, correcting),
     ...def.type === 'boolean' ? { choices: booleanChoices } : def.type === 'enum' ? { choices: def.values } : {}
   }
 }
@@ -147,12 +159,12 @@ const onOptionsPage = (def: SettingDef, pageId: string) => def.page === pageId |
  * else in catalogue order. Rows keep catalogue order inside a group; hidden settings, other platforms' and sections left
  * with no rows are left out.
  */
-export function pageForm(pageId: string, draft: OptionsDraft, platform: Platform, defs: readonly SettingDef[] = settingDefs): PageForm {
+export function pageForm(pageId: string, draft: OptionsDraft, platform: Platform, defs: readonly SettingDef[] = settingDefs, correcting?: SettingKey): PageForm {
   const page = pageById(pageId) ?? pageById('environment.general')!, groups: { label?: string; description?: string; rows: SettingRow[] }[] = []
   for (const section of page.sections ?? []) groups.push({ label: section.label, ...section.description ? { description: section.description } : {}, rows: [] })
   for (const def of visibleSettings(platform, defs).filter(item => onOptionsPage(item, page.id))) {
     const group = groups.find(item => item.label === def.group) ?? groups[groups.push({ ...def.group ? { label: def.group } : {}, rows: [] }) - 1]
-    group.rows.push(settingRow(def, draft))
+    group.rows.push(settingRow(def, draft, correcting))
   }
   return { page, ...page.provider ? { provider: page.provider } : {}, groups: groups.filter(group => group.rows.length) }
 }

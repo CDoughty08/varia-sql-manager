@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type FocusEvent } from 'react'
+import { useState, type CSSProperties, type FocusEvent, type PointerEvent } from 'react'
 import { settingDef, type SettingKey } from '../../../shared/settings/catalog'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import {
@@ -25,10 +25,10 @@ interface Props {
   readonly errors?: ReadonlyMap<string, string>
   readonly onChange: (key: SettingKey, text: string) => void
   readonly onReset: (key: SettingKey) => void
-  readonly onFocusKey: (key: string) => void
+  readonly onFocusKey: (key: SettingKey) => void
   /** A typed value's field lost the focus: the dialog checks it, as it does its own rows. */
   readonly onBlurKey?: (key: SettingKey) => void
-  readonly onHoverKey: (key: string | undefined) => void
+  readonly onHoverKey: (key: SettingKey) => void
 }
 
 interface PreviewTabDef {
@@ -284,8 +284,7 @@ export default function EditorTabOptionsPreview({
     'data-studio-row': key,
     // The custom color's row is inside the color mode's: a field speaks for the row nearest to it.
     onFocus: (event: FocusEvent<HTMLElement>) => { if (event.target.closest('[data-studio-row]') === event.currentTarget) onFocusKey(key) },
-    onPointerEnter: () => onHoverKey(key),
-    onPointerLeave: () => onHoverKey(undefined)
+    onPointerOver: (event: PointerEvent<HTMLElement>) => { if ((event.target as Element).closest('[data-studio-row]') === event.currentTarget) onHoverKey(key) }
   })
 
   return <section className="tab-studio" aria-label="Editor Tab Emphasis Studio">

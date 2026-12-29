@@ -204,7 +204,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setError(res.error)
       } else {
         hydrateFromStatus(res.value)
-        setNotice('Saved remote-host.policy.json cleanly.')
+        setNotice('Policy saved.')
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -231,7 +231,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setError(res.error)
       } else if (res.value) {
         hydrateFromStatus(res.value)
-        setNotice('Configured Varia.SsisRemoteHost.exe cleanly.')
+        setNotice('The remote host executable is set.')
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -268,8 +268,8 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       } else {
         hydrateFromStatus(res.value)
         setNotice(nextEnabled
-          ? `Registered Varia.SsisRemoteHost (${mode === 'windowsService' ? 'Windows Service' : 'User-Session Auto-Start'}).`
-          : 'Disabled Varia.SsisRemoteHost auto-start.')
+          ? `Remote Execution Host is on: ${mode === 'windowsService' ? 'it runs as a Windows service' : 'it starts when you sign in to Windows'}.`
+          : 'Remote Execution Host is off and no longer starts by itself.')
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -298,7 +298,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setError(res.error)
       } else {
         setPairingCode(res.value)
-        setNotice('Single-use pairing code armed for 10 minutes (auto-burns after 1 pairing or 5 failed attempts).')
+        setNotice('The pairing code works for 10 minutes and one computer. Five failed attempts end it sooner.')
         await loadStatus({ preserveDrafts: true })
       }
     } catch (err) {
@@ -330,7 +330,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setError(res.error)
       } else {
         setStatus(res.value)
-        setNotice(`Revoked client certificate ${thumbprint.slice(0, 12).toUpperCase()} immediately.`)
+        setNotice(`Revoked client certificate ${thumbprint.slice(0, 12).toUpperCase()}.`)
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -364,10 +364,10 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       setAllowedRoots(prev => [...prev, trimmed])
     }
     setNewRoot('')
-    // Add Root is disabled again without a path, so the field for the next one has the focus.
+    // Add Folder is disabled again without a path, so the field for the next one has the focus.
     rootInput.current?.focus()
   }
-  /** The button goes with its row: the next root's has the focus, else the one before, else the field. */
+  /** The button goes with its row: the next folder's has the focus, else the one before, else the field. */
   const removeAllowedRoot = (root: string, button: HTMLElement) => {
     const buttons = [...button.closest('ul')?.querySelectorAll('button') ?? []], at = buttons.indexOf(button as HTMLButtonElement)
     ;(buttons[at + 1] ?? buttons[at - 1] ?? rootInput.current)?.focus()
@@ -417,9 +417,9 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         <div className="options-form-row">
           <div className="options-row-meta">
             <div className="options-row-title">
-              <label className="options-label" htmlFor="ssis-rhost-enable">Enable Remote Execution Host on this Windows machine</label>
+              <label className="options-label" htmlFor="ssis-rhost-enable">Enable Remote Execution Host</label>
               <span className={`ssis-rhost-pill ${status.installed ? (enabled ? 'is-ok' : 'is-neutral') : 'is-warn'}`}>
-                {!status.installed ? 'Binary Not Configured' : enabled ? 'Enabled' : 'Disabled'}
+                {!status.installed ? 'Not Set Up' : enabled ? 'Enabled' : 'Disabled'}
               </span>
             </div>
           </div>
@@ -634,13 +634,13 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
           />
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy || !newRoot.trim()} onClick={addAllowedRoot}>
             <Icon name="add" />
-            <span>Add Root</span>
+            <span>Add Folder</span>
           </button>
         </div>
         {allowedRoots.length > 0 && <ul className="ssis-rhost-root-list">
           {allowedRoots.map(root => <li key={root}>
             <code>{root}</code>
-            <button type="button" className="ui-button icon-button" disabled={busy} aria-label={`Remove allowed root ${root}`} onClick={event => removeAllowedRoot(root, event.currentTarget)}>
+            <button type="button" className="ui-button icon-button" disabled={busy} aria-label={`Remove allowed folder ${root}`} onClick={event => removeAllowedRoot(root, event.currentTarget)}>
               <Icon name="close" />
             </button>
           </li>)}
@@ -659,7 +659,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       </div>
     </section>
 
-    <section className="options-group ssis-rhost-card" role="group" aria-label="Out-of-Band Client Pairing">
+    <section className="options-group ssis-rhost-card" role="group" aria-label="Pairing Code and Host Fingerprint">
       <div className="options-section-head">
         <h4 className="options-category">Live Pairing Code &amp; Host Fingerprint</h4>
         <p className="options-section-description">
@@ -669,7 +669,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
 
       <div className="ssis-rhost-pairing-box">
         {activeFingerprint && <div className="ssis-rhost-fp-row">
-          <span className="ssis-rhost-fp-label">Host TLS SHA-256</span>
+          <span className="ssis-rhost-fp-label">Host fingerprint (SHA-256)</span>
           <code className="ssis-rhost-fp-value">{formatSha256Fingerprint(activeFingerprint)}</code>
           <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void copyText(activeFingerprint, 'fp')}>
             <Icon name={copiedKey === 'fp' ? 'check' : 'copy'} />
@@ -679,7 +679,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
 
         {pairingCode ? <div className="ssis-rhost-uri-card">
           <div className="ssis-rhost-uri-meta">
-            <span className="ssis-rhost-pill is-ok">Pairing Armed</span>
+            <span className="ssis-rhost-pill is-ok">Pairing On</span>
             <span>Expires {formatIsoShort(pairingCode.expiresAtUtc)} · Single-use</span>
           </div>
           <code className="ssis-rhost-uri-code" data-testid="ssis-rhost-pairing-uri">{pairingCode.pairingUri}</code>
@@ -698,7 +698,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
             <Icon name="key" />
             <span>Generate Pairing Code</span>
           </button>
-          {!status.installed && <span className="ssis-rhost-hint">Configure Varia.SsisRemoteHost.exe path above to generate pairing codes.</span>}
+          {!status.installed && <span className="ssis-rhost-hint">Choose the remote host executable above to generate pairing codes.</span>}
         </div>}
       </div>
     </section>

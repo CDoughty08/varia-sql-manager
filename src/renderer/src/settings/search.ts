@@ -69,13 +69,13 @@ const pageContents: Readonly<Record<string, readonly PageContent[]>> = {
     { label: 'Layout and visibility' }
   ],
   'integrationServices.remoteHost': [
-    { label: 'Host Status & Activation', words: ['Host Status & Activation (Opt-In)', 'Enable Remote Execution Host on this Windows machine', 'Remote host executable', 'Varia.SsisRemoteHost.exe path'] },
+    { label: 'Host Status & Activation', words: ['Host Status & Activation (Opt-In)', 'Enable Remote Execution Host', 'Remote host executable', 'Varia.SsisRemoteHost.exe path'] },
     { label: 'Host run mode', words: ['User-Session Auto-Start', 'Personal Dev Box', 'Windows Service (Unattended)', 'Shared Runner', 'Service account', 'Service Log On As account (DOMAIN\\user or gMSA)', 'gMSA'] },
     { label: 'Network & Execution Limits', words: ['Network Binding & Policy Containment', 'Bind address', 'Port', 'TLS 1.3 Port', 'Max concurrent runs', 'Max run duration', 'Allow connections from other computers on the network', 'Allow LAN interface binding (non-loopback)', 'Save Policy', 'Refresh Status'] },
     { label: 'Allow remote editor dialogs', words: ['Allow remote editor dialogs (user session or Remote Desktop only)', 'Allow Remote WinForms streaming', 'WinForms'] },
     { label: 'Allow Execute Process tasks' },
-    { label: 'Allowed file folders', words: ['Allowed file roots', 'AllowedRoots', 'Add Root'] },
-    { label: 'Live Pairing Code & Host Fingerprint', words: ['Client Pairing & Host Fingerprint', 'Out-of-Band Client Pairing', 'Generate Pairing Code', 'Host TLS SHA-256'] },
+    { label: 'Allowed file folders', words: ['Allowed file roots', 'AllowedRoots', 'Add Folder'] },
+    { label: 'Live Pairing Code & Host Fingerprint', words: ['Client Pairing & Host Fingerprint', 'Out-of-Band Client Pairing', 'Generate Pairing Code', 'Host fingerprint (SHA-256)', 'mTLS', 'TLS 1.3'] },
     { label: 'Paired Clients', words: ['Client pairing', 'Revoke client'] }
   ]
 }

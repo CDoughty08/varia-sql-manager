@@ -1194,7 +1194,7 @@ Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS C
 
 ### SQL Server Integration Services › Remote Execution Host
 
-Opt-in Windows TLS 1.3 + mTLS host (Varia.SsisRemoteHost) that lets paired macOS, Linux, and remote Windows Varia clients execute, validate, and inspect packages with this machine's native SSIS runtime.
+Lets Varia on other computers that you pair (Windows, macOS or Linux) run, validate and inspect packages with the SSIS installed on this Windows computer. It is off until you enable it.
 
 _No settings yet._
 

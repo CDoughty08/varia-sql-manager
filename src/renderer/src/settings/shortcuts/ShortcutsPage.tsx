@@ -48,8 +48,9 @@ interface Props {
   readonly onOpenPage?: (page: string) => void
   /** Says in the dialog's footer what an action here did. */
   readonly onStatus?: (text: string) => void
-  /** Switches to the Mouse view and scrolls this clashing gesture row into view. */
-  readonly revealGesture?: { readonly id: string; readonly seq: number }
+  /** Switches to the Mouse view, scrolls this clashing gesture's row into view and focuses it, then says so: a request holds once. */
+  readonly revealGesture?: string
+  readonly onGestureRevealed?: () => void
   /** Floating save/conflict alert anchored inside the Shortcuts page so it never shifts the table or depends on rail width. */
   readonly overlayAlert?: ReactNode
 }
@@ -85,7 +86,7 @@ type SheetState =
  * Record Keys; the table lists every command with its shortcuts, and the inspector below edits the selected one.
  * Every change is staged in `draft` until OK.
  */
-export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked, onOpenPage, onStatus, revealGesture, overlayAlert }: Props) {
+export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked, onOpenPage, onStatus, revealGesture, onGestureRevealed, overlayAlert }: Props) {
   const [view, setView] = useState<ShortcutsView>('all')
   const [query, setQuery] = useState('')
   const [recording, setRecording] = useState(false)
@@ -99,10 +100,9 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   const [busy, setBusy] = useState(false)
   const [pinned, setPinned] = useState<{ readonly command: CommandId; readonly query: string }>()
   const pageRef = useRef<HTMLDivElement>(null)
-  const lastRevealSeq = useRef(0)
 
   useEffect(() => {
-    if (!revealGesture || revealGesture.seq === lastRevealSeq.current) return
+    if (!revealGesture) return
     if (view !== 'mouse') {
       setView('mouse')
       setRecording(false)
@@ -110,15 +110,17 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
       setQuery('')
       return
     }
-    const row = pageRef.current?.querySelector<HTMLElement>(`tr[data-gesture="${CSS.escape(revealGesture.id)}"]`)
+    const row = pageRef.current?.querySelector<HTMLElement>(`tr[data-gesture="${CSS.escape(revealGesture)}"]`)
     if (!row && query) {
       setQuery('')
       return
     }
-    lastRevealSeq.current = revealGesture.seq
-    row?.scrollIntoView?.({ block: 'center' })
-    row?.querySelector<HTMLElement>('select')?.focus({ preventScroll: true })
-  }, [revealGesture, view, query])
+    onGestureRevealed?.()
+    // The control, not its row: in a low window a row is taller than the room above the message.
+    const control = row?.querySelector<HTMLElement>('select') ?? row
+    control?.scrollIntoView?.({ block: 'center' })
+    control?.focus({ preventScroll: true })
+  }, [revealGesture, onGestureRevealed, view, query])
 
   const effective = useMemo(() => effectiveRules(platform, draft), [platform, draft])
   const rows = useMemo(() => commandRows(draft, platform, effective), [draft, platform, effective])

@@ -350,8 +350,11 @@ describe('ObjectDialog problems and lost servers', () => {
 
   it('opens General, marks aria-invalid, focuses and selects the password on PASSWORD_POLICY from another page (UI-143)', async () => {
     const { host, dialogs } = await mountDialog()
-    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 50, page: 'securables', phase: 'executing' }) })
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 50 }) })
     const pwdInput = () => host.querySelector<HTMLInputElement>('#new-login-password')
+    pwdInput()!.value = 'refused'
+    pwdInput()!.setSelectionRange(7, 7)
+    await act(async () => { dialogs.openDialog({ ...loginDialog, id: 50, page: 'securables', phase: 'executing' }) })
     await act(async () => {
       dialogs.openDialog({
         ...loginDialog,
@@ -367,5 +370,6 @@ describe('ObjectDialog problems and lost servers', () => {
     expect(input.closest('.object-dialog-page')?.hasAttribute('hidden')).toBe(false)
     expect(input.getAttribute('aria-invalid')).toBe('true')
     expect(document.activeElement).toBe(input)
+    expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(['refused', 0, 7])
   })
 })
