@@ -888,10 +888,30 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   if (stagedShortcuts) pendingParts.push(`${stagedShortcuts} ${stagedShortcuts === 1 ? 'shortcut' : 'shortcuts'}`)
   const pendingSummary = pendingParts.length ? `${pendingParts.join(', ')} pending` : ''
 
+  const dismissOverlayError = () => {
+    setError('')
+    const target = (revealGesture && formElement?.querySelector<HTMLElement>(`tr[data-gesture="${CSS.escape(revealGesture.id)}"] select`))
+      ?? formElement?.querySelector<HTMLElement>('.shortcuts-page select, .shortcuts-page input, .shortcuts-page button')
+      ?? okButton.current
+    target?.focus()
+  }
+  const shortcutsOverlayAlert = !showDescription && (conflicts.length > 0 || error)
+    ? <div className="options-overlay-alert" data-tone={error && !conflicts.length ? 'error' : undefined}>
+      {error && <div className="options-overlay-error">
+        <p className={conflicts.length > 0 ? 'connect-error options-error' : 'options-error'} role="alert">{error}</p>
+        <button type="button" className="icon-button options-overlay-dismiss" aria-label="Dismiss error" onClick={dismissOverlayError}><Icon name="close" /></button>
+      </div>}
+      {conflicts.length > 0 && <OptionsConflict keys={conflicts} onResolve={keep => {
+        okButton.current?.focus()
+        setEdit(current => resolveOptionsConflict(current, conflicts, keep))
+        setConflicts([]); setError(''); setNotice('')
+      }} />}
+    </div>
+    : undefined
+
   return <DialogWindow kind="options" onClose={requestClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-busy={saving || undefined} aria-labelledby="options-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); void commit(false) }} onKeyDown={keyDown}>
     <DialogHeading id="options-title" title="Options" closeLabel="Close options" disabled={saving} onClose={requestClose} />
-    <div className="options-body-wrap" style={{ '--options-rail': `${railWidth}px` } as CSSProperties}>
     <ResizableSplit
       className="options-body"
       railClassName="options-nav"
@@ -975,7 +995,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           {form.page.id === 'objectExplorer.commands' && indexStorageText && <p className="options-note" data-tone="warning" role="note"><Icon name="warning" /><span>{indexStorageText}</span></p>}
           {form.page.layout === 'shortcuts'
             ? <ShortcutsPage draft={shortcutDraft} stored={shortcutEdit.base.file} platform={platform} files={shortcuts} capture={capture} linked={linked} onOpenPage={openFromPage}
-              salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onStatus={setNotice} revealGesture={revealGesture} onChange={next => { setShortcutDraft(next); setError(''); setNotice(''); setConfirmClose(false) }} />
+              salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onStatus={setNotice} revealGesture={revealGesture} overlayAlert={shortcutsOverlayAlert} onChange={next => { setShortcutDraft(next); setError(''); setNotice(''); setConfirmClose(false) }} />
             : <div className="options-form" onPointerLeave={clearHover}>
                 {form.provider === 'theme' && (themeState
                   ? <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />
@@ -1010,15 +1030,6 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
         </>}
       </div>
     </ResizableSplit>
-    {!showDescription && (conflicts.length > 0 || error) && <div className="options-overlay-alert">
-      {error && <p className="connect-error options-error" role="alert">{error}</p>}
-      {conflicts.length > 0 && <OptionsConflict keys={conflicts} onResolve={keep => {
-        okButton.current?.focus()
-        setEdit(current => resolveOptionsConflict(current, conflicts, keep))
-        setConflicts([]); setError(''); setNotice('')
-      }} />}
-    </div>}
-    </div>
     {showDescription && (conflicts.length > 0 || error
       ? <div className="options-description options-description-status">
         {error && <p className="connect-error options-error" role="alert">{error}</p>}

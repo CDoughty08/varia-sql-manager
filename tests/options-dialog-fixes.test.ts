@@ -855,14 +855,27 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
         addServersSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
       await act(async () => { footerButton('Apply')!.click() })
-      expect(host.querySelector('.options-overlay-alert .options-error')?.textContent).toContain('Shortcuts were not saved:')
+      const overlay = host.querySelector<HTMLElement>('.shortcuts-page .options-overlay-alert')
+      expect(overlay).not.toBeNull()
+      expect(overlay!.getAttribute('data-tone')).toBe('error')
+      expect(overlay!.querySelector('.options-error')?.textContent).toContain('Shortcuts were not saved:')
+      expect(host.querySelector('.shortcuts-page')?.getAttribute('data-has-alert')).toBe('true')
       expect(host.querySelectorAll('.options-dialog > .options-error')).toHaveLength(0)
       expect(scrolled.some(el => el.getAttribute('data-gesture') === 'explorer.dropServerName' || el.getAttribute('data-gesture') === 'explorer.dropServersAdd')).toBe(true)
+      // Dismissing the overlay clears the alert and returns focus to the clashing gesture control.
+      const dismiss = overlay!.querySelector<HTMLButtonElement>('button[aria-label="Dismiss error"]')!
+      expect(dismiss).not.toBeNull()
+      await act(async () => { dismiss.click() })
+      expect(host.querySelector('.options-overlay-alert')).toBeNull()
+      expect(host.querySelector('.shortcuts-page')?.getAttribute('data-has-alert')).toBeNull()
+      expect(document.activeElement).toBe(insertSelect)
     } finally {
       Element.prototype.scrollIntoView = origScroll
     }
     const rules = stylesheetRules()
-    expect(rules.some(r => r.selector === '.options-overlay-alert' && r.declarations.some(d => d.property === 'position' && d.value === 'absolute'))).toBe(true)
+    expect(rules.some(r => r.selector === '.options-overlay-alert' && r.declarations.some(d => d.property === 'position' && d.value === 'absolute') && r.declarations.some(d => d.property === 'left' && d.value === 'var(--varia-space-4)'))).toBe(true)
+    expect(rules.some(r => r.selector === '.options-overlay-alert[data-tone="error"]' && r.declarations.some(d => d.property === 'background' && d.value === 'var(--varia-banner-errorBackground)') && r.declarations.some(d => d.property === 'color' && d.value === 'var(--varia-banner-errorForeground)'))).toBe(true)
+    expect(rules.some(r => r.selector === '.shortcuts-page[data-has-alert] .shortcuts-mouse-wrap, .shortcuts-page[data-has-alert] .shortcuts-table' && r.declarations.some(d => d.property === 'padding-bottom'))).toBe(true)
   })
 
   it('uses editorFontFamily, platform lineHeight, and theme syntax fontStyle in the live SQL previews (UI-293)', async () => {

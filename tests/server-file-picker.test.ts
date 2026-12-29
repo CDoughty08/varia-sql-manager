@@ -10,6 +10,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import ServerFilePicker from '../src/renderer/src/server-files/ServerFilePicker'
 import { ServerFilePickerService, type ServerFilePickerSnapshot } from '../src/renderer/src/server-files/ServerFilePickerService'
 import { ConnectionService } from '../src/renderer/src/services/connections'
+import { stylesheetRules } from './fixtures/css-rules'
 import { deferred } from './fixtures/documents'
 import { connectionInfo, connectionOptions } from './fixtures/workbench'
 
@@ -93,4 +94,9 @@ it('shows errors in place of the info banner without inserting a bar above the l
   expect(serverFiles.current?.error).toBeUndefined()
   expect(banners()).toHaveLength(1)
   expect(banners()[0].classList.contains('is-error')).toBe(false)
+
+  // Only the text span (not the leading Icon span) gets ellipsis clipping.
+  const rules = stylesheetRules()
+  expect(rules.some(r => r.selector === '.server-files-banner > span:not([data-icon])' && r.declarations.some(d => d.property === 'text-overflow' && d.value === 'ellipsis'))).toBe(true)
+  expect(rules.some(r => r.selector === '.server-files-banner > span')).toBe(false)
 })
