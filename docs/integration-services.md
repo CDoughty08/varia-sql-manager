@@ -232,11 +232,13 @@ from the page's read and polls nothing.
 
 `ssis.execution` reads a run on the SSIS read pool, bounded (the newest 5,000 messages of the chosen events and task, each cut at
 4,000 characters, said when it happens). A purged execution (the catalog's retention cleanup), a server without the catalog,
-and a login that may not open or read it are said in the page, with Back, not thrown. When a page's first read fails (for
-example, on a timeout), the header shows **Not loaded** instead of **Failed**, keeping **Failed** for runs that actually failed;
-a failed refresh over an already-loaded page keeps its content as stale. Its live checks
+and a login that may not open or read it are said in the page, with Back, not thrown. Its live checks
 (`SsisExecutionLiveChecks`, `VARIA_TEST_SQL_SCRATCH=1`) run against the fake catalog; the reference part below lists its
 reads and the event chips.
+
+The header of an execution, package runs, comparison, Properties or Execute Package page tells a failed read from a failed run.
+A page whose first read fails, for example on a time-out, says **Not loaded** in the warning color; **Failed** is only a run's
+own status. A page that already has content keeps it when a refresh fails, and its header says since when it is stale.
 
 ## Project references
 
