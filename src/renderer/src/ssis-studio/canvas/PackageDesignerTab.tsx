@@ -145,10 +145,10 @@ export type { PackageSubTab }
 const controlFlowEditorKinds: readonly SsisEditorKind[] = ['exec', 'pc']
 /** What waits for the open editor's changes to be applied or dropped. */
 type PackageEditorRequest =
-  | { readonly kind: 'executable'; readonly id: string; readonly options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean } }
+  | { readonly kind: 'executable'; readonly task: () => SsisExecutableDto | undefined; readonly options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean } }
   | { readonly kind: 'constraint'; readonly id: string }
-  | { readonly kind: 'promote'; readonly exec: SsisExecutableDto }
-  | { readonly kind: 'editScript' | 'detach'; readonly id: string }
+  | { readonly kind: 'promote'; readonly exec: SsisExecutableDto; readonly task: () => SsisExecutableDto | undefined }
+  | { readonly kind: 'editScript' | 'detach'; readonly task: () => SsisExecutableDto | undefined }
 
 export interface SsisPackageNavigationRequest {
   readonly seq: number
@@ -1654,6 +1654,16 @@ export default function PackageDesignerTab({
   const editedTask = (opened: SsisExecutableDto) =>
     (historyRef.current && editedTaskRef.current && findExecutableAnywhere(historyRef.current.current, editedTaskRef.current.id)?.executable) ?? opened
 
+  /** Finds the task again after the open editor was applied: linking a script reads the package again, which can give a task without a DTSID another id. */
+  const followTask = useCallback((exec: SsisExecutableDto) => {
+    const edited = editedTaskRef.current?.id === exec.id ? editedTaskRef.current : null
+    return (): SsisExecutableDto | undefined => {
+      const now = historyRef.current?.current
+      if (!now) return undefined
+      return (edited ? findExecutableAnywhere(now, edited.id)?.executable : undefined) ?? findSavedExecutable(now, exec) ?? findExecutableAnywhere(now, exec.id)?.executable
+    }
+  }, [])
+
   const openExecutableEditor = useCallback((nodeId?: string, options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean }) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
@@ -1667,7 +1677,7 @@ export default function PackageDesignerTab({
       return
     }
 
-    if (!leaveEditor({ kind: 'executable', id: exec.id, options }, options?.forceGeneric ? undefined : `exec:${exec.id || exec.refId}`)) return
+    if (!leaveEditor({ kind: 'executable', task: followTask(exec), options }, options?.forceGeneric ? undefined : `exec:${exec.id || exec.refId}`)) return
     const edited = { id: exec.id }
     editedTaskRef.current = edited
     let base = exec
@@ -1704,7 +1714,7 @@ export default function PackageDesignerTab({
         return found
       }
     }))
-  }, [selectedNodes, activeScope, commitScopeMutation, leaveEditor])
+  }, [selectedNodes, activeScope, commitScopeMutation, followTask, leaveEditor])
 
   // Open pending ScriptTask / executable editor triggered from ScriptEditorTab's "Task Settings…" navigation.
   useEffect(() => {
@@ -1854,19 +1864,19 @@ export default function PackageDesignerTab({
 
   // Promoting takes the editor's place, with the task as it is once the editor's changes are applied or dropped.
   const promoteScript = useCallback((exec: SsisExecutableDto) => {
-    if (!leaveEditor({ kind: 'promote', exec })) return
+    if (!leaveEditor({ kind: 'promote', exec, task: followTask(exec) })) return
     setEditorTarget(null)
     setPromoteScriptExec(findExecutableById(activeScope?.state.executables ?? [], exec.id) ?? exec)
-  }, [activeScope, leaveEditor])
+  }, [activeScope, followTask, leaveEditor])
 
   // Opening the script may write the package and read it again, so an editor open on the task before that would undo it.
   const editScriptOf = useCallback((targetNodeId?: string) => {
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     const exec = id && activeScope ? findExecutableById(activeScope.state.executables, id) : undefined
-    if (exec?.kind !== 'ScriptTask' || !leaveEditor({ kind: 'editScript', id: exec.id })) return
+    if (exec?.kind !== 'ScriptTask' || !leaveEditor({ kind: 'editScript', task: followTask(exec) })) return
     setEditorTarget(null)
     void handleEditScriptTask(exec.id)
-  }, [activeScope, selectedNodes, leaveEditor, handleEditScriptTask])
+  }, [activeScope, selectedNodes, followTask, leaveEditor, handleEditScriptTask])
 
   const handleOpenPromoteScriptTask = useCallback((targetNodeId?: string) => {
     if (!activeScope) return
@@ -1919,11 +1929,13 @@ export default function PackageDesignerTab({
   }, [selectedConstraints, activeScope, commitScopeMutation, leaveEditor])
 
   runEditorRequestRef.current = request => {
-    if (request.kind === 'executable') openExecutableEditor(request.id, request.options)
-    else if (request.kind === 'constraint') openConstraintEditor(request.id)
-    else if (request.kind === 'promote') promoteScript(request.exec)
-    else if (request.kind === 'editScript') editScriptOf(request.id)
-    else void handleDetachScriptNode(request.id, { saveFirst: true })
+    if (request.kind === 'constraint') return openConstraintEditor(request.id)
+    const task = request.task()
+    if (request.kind === 'promote') promoteScript(task ?? request.exec)
+    else if (!task) return
+    else if (request.kind === 'executable') openExecutableEditor(task.id, request.options)
+    else if (request.kind === 'editScript') editScriptOf(task.id)
+    else void handleDetachScriptNode(task.id, { saveFirst: true })
   }
 
   const handleControlFlowViewportChanged = useCallback((camera: CanvasCamera, scopeKey?: string) => {
@@ -2880,7 +2892,7 @@ export default function PackageDesignerTab({
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id) return
     const exec = findExecutableById(activeScope.state.executables, id)
-    if (!exec || !leaveEditor({ kind: 'detach', id })) return
+    if (!exec || !leaveEditor({ kind: 'detach', task: followTask(exec) })) return
     setEditorTarget(null)
     if (options?.saveFirst && (!await ensureAllPackageChangesSaved() || !mountedRef.current)) return
     setBindingDrawer(prev => (prev && (prev.targetId === exec.id || prev.targetId === exec.dtsId) ? { ...prev, detaching: true } : prev))

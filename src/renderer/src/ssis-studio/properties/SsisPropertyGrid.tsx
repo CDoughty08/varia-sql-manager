@@ -48,17 +48,17 @@ export default function SsisPropertyGrid({
   const [newCustomValue, setNewCustomValue] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
   // The last value that is not taken, until the next one is or the property gets another value elsewhere, such as in the task's editor.
-  const [refused, setRefused] = useState<{ readonly id: string; readonly text: string; readonly kept?: string } | null>(null)
+  const [refused, setRefused] = useState<{ readonly id: string; readonly text: string; readonly kept?: string; /** The value that is there cannot stay. */ readonly asked?: boolean } | null>(null)
   const refusedDescriptor = refused ? descriptors.find(item => item.id === refused.id) : undefined
   const problem = refused && refused.kept === refusedDescriptor?.value ? refused : null
-  const setProblem = (next: { readonly id: string; readonly text: string } | null) => setRefused(next && { ...next, kept: descriptors.find(item => item.id === next.id)?.value })
+  const setProblem = (next: { readonly id: string; readonly text: string; readonly asked?: boolean } | null) => setRefused(next && { ...next, kept: descriptors.find(item => item.id === next.id)?.value })
   const problemId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
   const [shownRequest, setShownRequest] = useState(asked)
   if (asked !== shownRequest) {
     setShownRequest(asked)
     if (asked) {
-      setProblem(asked)
+      setProblem({ ...asked, asked: true })
       setQuery('')
       setFilterMode('all')
       setCollapsedCategories(new Set())
@@ -278,6 +278,7 @@ export default function SsisPropertyGrid({
             gridReadOnly={readOnly}
             exprActive={exprActive}
             problemId={problem?.id === descriptor.id ? problemId : undefined}
+            valueRefused={problem?.id === descriptor.id && problem.asked}
             onCheck={check}
             onChange={onChange}
           />
@@ -458,6 +459,8 @@ interface PropertyValueEditorProps {
   readonly exprActive: boolean
   /** The message about this property's last value, when that is not taken. */
   readonly problemId?: string
+  /** The message is about the value the property has, not about one that was typed and given up. */
+  readonly valueRefused?: boolean
   readonly onCheck: (descriptorId: string, nextValue: string | undefined) => boolean
   /** Whether the value was taken. */
   readonly onChange: (descriptorId: string, nextValue: string | undefined) => boolean
@@ -469,6 +472,7 @@ function PropertyValueEditor({
   gridReadOnly,
   exprActive,
   problemId,
+  valueRefused,
   onCheck,
   onChange
 }: PropertyValueEditorProps) {
@@ -641,7 +645,7 @@ function PropertyValueEditor({
   // A tooltip over text being typed would cover it.
   const text = { title: edited ? undefined : committedText || undefined, spellCheck: false }
   const shown = multiline ? unixLines(draft) : draft
-  const invalid = { 'aria-invalid': edited && problemId ? true : undefined, 'aria-describedby': problemId }
+  const invalid = { 'aria-invalid': problemId && (edited || valueRefused) ? true : undefined, 'aria-describedby': problemId }
 
   // One line high until it has the focus, then it lies over the rows below, so nothing moves.
   if (multiline) return <>

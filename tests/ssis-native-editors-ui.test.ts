@@ -309,6 +309,24 @@ describe('An expression that is missing', () => {
   } as const
   const loop = makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true })
 
+  it('is marked in the property grid of a For Loop too, until something is typed', () => {
+    const onApply = vi.fn()
+    const target = { kind: 'executable', forceGeneric: true, executable: loop, onApply } as Parameters<typeof SsisEditorModal>[0]['target']
+    const { host } = mount(createElement(SsisEditorModal, { target, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const field = () => host.querySelector<HTMLInputElement>('[data-descriptor-id="forLoop:evalExpression"] .ssis-props-val :is(input, textarea)')!
+    expect(field().getAttribute('aria-invalid')).toBeNull()
+    act(() => [...host.querySelectorAll('button')].find(item => item.textContent === 'Apply Changes')!.click())
+    expect(onApply).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(field())
+    expect(field().getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(field().getAttribute('aria-describedby')!)?.textContent).toBe('EvalExpression: Enter the condition that keeps the loop running.')
+    act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field()), 'value')!.set!.call(field(), '@[User::Rows] > 0')
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(field().getAttribute('aria-invalid')).toBeNull()
+  })
+
   it.each([
     ['a constraint', { kind: 'constraint', constraint }, 'textarea[aria-label="Precedence Constraint Expression"]', 'Enter the expression that decides whether the constraint is met.', 'ExpressionOrConstraint'],
     ['a For Loop', { kind: 'executable', executable: loop }, 'input[aria-label="EvalExpression"]', 'Enter the condition that keeps the loop running.', '']

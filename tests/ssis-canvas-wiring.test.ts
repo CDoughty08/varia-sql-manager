@@ -14,6 +14,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { MenuTarget } from '../src/renderer/src/menus/targets'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
 import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
+import SsisPropertiesPane from '../src/renderer/src/ssis-studio/properties/SsisPropertiesPane'
 import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
 import type { SsisCanvasOptions } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
@@ -108,7 +109,7 @@ const schemaPlan = {
 }
 const connections = [['Child.dtsx', 'file'], ['Mail', 'smtp']].map(([name, kind]) => ({ id: name, dtsId: `{${name}}`, name, kind, scope: 'package', packageId, propertyExpressions: [] }))
 
-async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly sessions?: PackageDesignerSessionStore; readonly view?: object; readonly variables?: object; readonly bind?: (publish: (change: object) => void) => void } = {}) {
+async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nightly, items = 2, more: { readonly snapshot?: object; readonly studio?: object; readonly sessions?: PackageDesignerSessionStore; readonly view?: object; readonly variables?: object; /** Also mounts the Properties pane, beside the designer. */ readonly pane?: boolean; readonly bind?: (publish: (change: object) => void) => void } = {}) {
   let width = 1000
   const height = 700, resized = new Set<() => void>()
   vi.stubGlobal('ResizeObserver', class {
@@ -130,21 +131,21 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
     workspace: { kind: 'standalone', name: 'Nightly.dtsx', displayLocation: 'Nightly.dtsx', trusted: true, projects: [], hostState: { supported: false, state: { status: 'unsupported', reason: 'windows-only' } } },
     packageReloadSeqByPackage: {}, extensions: null, extensionsTargetKey: null, extensionsLoading: false, extensionsError: '', winFormsSession: null, executionsByPackage: {}, attachedViewersByPackage: {},
     liveViewersByPackage: {}, diagnosticsByPackage: {}, executionTargets: { selectedTargetId: 'auto', targets: [] }, perfByPackage: {}, heatMapEnabledByPackage: {}, portabilityByPackage: {}, sharedScripts: [],
-    blueprints: [], connectionsByProject: { [packageId]: connections }, testResults: {}, testingConnectionIds: [], busy: false, ...more.snapshot
+    blueprints: [], connectionsByProject: { [packageId]: connections }, testResults: {}, testingConnectionIds: [], busy: false, vault: { available: true }, ...more.snapshot
   }
   const studioListeners = new Set<() => void>()
   more.bind?.(change => { snapshot = { ...snapshot, ...change }; for (const listener of [...studioListeners]) listener() })
   const subscribe = () => () => {}, constant = (value: unknown) => ({ getSnapshot: () => value, subscribe })
   const studio: Record<string, unknown> = {
     getSnapshot: () => snapshot, subscribe: (listener: () => void) => { studioListeners.add(listener); return () => { studioListeners.delete(listener) } },
-    loadPackageGraph: async () => graph, loadDataFlow: async () => flow, registerActiveDocumentSaveHandler: () => () => {}, registerDirtyDocument: () => ({ dispose() {} }), ...more.studio
+    loadPackageGraph: async () => graph, loadDataFlow: async () => flow, registerActiveDocumentSaveHandler: () => () => {}, activeProjectId: () => undefined, registerDirtyDocument: () => ({ dispose() {} }), ...more.studio
   }
   const properties = new SsisPropertiesStore(), columnLineage = new ColumnLineageStore()
   const menus = new Map<Element, (element: Element, from: Element) => MenuTarget | null>()
   const workbench = {
     platform: 'win32', commands: { execute: vi.fn() }, notifications: { notify: vi.fn(), dismissByKey: vi.fn(), dropActions: vi.fn() }, theme: constant({ active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }),
     connections: constant([]), settings: constant({ values: {} }), gestures: { ...constant({}), onGesture: subscribe, matches: () => false }, menuTargets: { register: (element: Element, provider: (element: Element, from: Element) => MenuTarget | null) => { menus.set(element, provider) } },
-    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisDocuments: { properties, columnLineage, packages: more.sessions, variables: { get: () => more.variables } },
+    ssisPanes: { ...constant({}), location: () => 'grid' }, ssisEditorGroups: constant({ groups: [] }), panes: { location: () => 'grid' }, menus: { menuFor: constant(null) }, ssisDocuments: { ...constant({ documents: [] }), properties, columnLineage, packages: more.sessions, variables: { get: () => more.variables } },
     ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) })
   } as unknown as Workbench
   const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
@@ -153,7 +154,10 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   cleanups.push(unmount)
   let view: object = { packageGraph: graph, dataFlowTasks: [loadTask], activeTaskId: flowId, onSelectTask: vi.fn(), getAuthoritativeSidecar: () => graph.layout, onSidecarLayoutUpdated: vi.fn(), ...more.view }
   const render = () => act(() => root.render(createElement(WorkbenchProvider, {
-    workbench, children: designer === 'Control Flow' ? createElement(PackageDesignerTab, { packageId, packageName: 'Nightly.dtsx', ...more.view }) : createElement(DataFlowView, view as Parameters<typeof DataFlowView>[0])
+    workbench, children: [
+      designer === 'Control Flow' ? createElement(PackageDesignerTab, { key: 'designer', packageId, packageName: 'Nightly.dtsx', ...more.view }) : createElement(DataFlowView, { key: 'designer', ...view as Parameters<typeof DataFlowView>[0] }),
+      more.pane && createElement(SsisPropertiesPane, { key: 'pane', onRequestClose: () => {} })
+    ]
   })))
   render()
   await act(async () => {})
@@ -517,8 +521,8 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     const shared = ['Audit', 'Clean'].map(name => ({ name, kind, sourcePath: `shared-scripts/${name}`, tier: 'tierA', usageSummary: 'Not used', usages: [] }))
     const project = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_linked" VSTAMajorVersion="17" VSTAMinorVersion="0" Language="CSharp" EntryPoint="Run" /></DTS:ObjectData>'
     /** A task or component without a script project, which only linking gives it. */
-    async function openEditor(linkFails = false, answer: Promise<unknown> = Promise.resolve(), linkedBefore = '', { guard, linking, saving, afterRead, sessions, dtsId = 'a' }: { readonly guard?: ReturnType<typeof asking>; readonly linking?: Promise<void>; readonly afterRead?: () => Promise<void>; readonly sessions?: PackageDesignerSessionStore; readonly saving?: Promise<void>; readonly dtsId?: string } = {}) {
-      const disk = { linked: linkedBefore, name: controlFlow ? 'Child' : 'a', dtsId, described: {}, others: [] as readonly string[] }
+    async function openEditor(linkFails = false, answer: Promise<unknown> = Promise.resolve(), linkedBefore = '', { guard, linking, saving, afterRead, sessions, dtsId = 'a', secondDtsId }: { readonly secondDtsId?: string; readonly guard?: ReturnType<typeof asking>; readonly linking?: Promise<void>; readonly afterRead?: () => Promise<void>; readonly sessions?: PackageDesignerSessionStore; readonly saving?: Promise<void>; readonly dtsId?: string } = {}) {
+      const disk = { linked: linkedBefore, name: controlFlow ? 'Child' : 'a', dtsId, described: {}, others: [] as readonly string[], second: controlFlow ? 'Prepare' : 'b', secondDtsId }
       // The version in the file last, after those that only Varia has written over since another program's change.
       let versions = ['1'.padStart(64, '0')], count = 1
       const next = () => (++count).toString(16).padStart(64, '0'), write = () => { versions = [...versions, next()] }, version = () => ({ fileSha256: versions.at(-1)! })
@@ -531,6 +535,11 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       const refId = () => controlFlow ? `Package\\${disk.name}` : `${flowRef}\\${disk.name}`, savedId = () => controlFlow || disk.name === 'a' ? 'a' : refId()
       const scriptTask = () => ({ ...task(disk.dtsId || refId(), disk.name, 'ScriptTask'), dtsId: disk.dtsId, ...(disk.linked ? { objectDataXml: project } : {}) })
       const scriptComponent = () => ({ ...component('a', 'ScriptComponent'), id: savedId(), refId: refId(), name: disk.name, properties: disk.linked ? [{ name: 'VSTAProjectName', value: 'SC_linked', dataType: 'System.String' }] : [] })
+      const second = () => {
+        if (!controlFlow) return { ...flow.components[1]!, ...disk.described, id: disk.second === 'b' ? 'b' : `${flowRef}\\${disk.second}`, refId: `${flowRef}\\${disk.second}`, name: disk.second }
+        const given = disk.secondDtsId === undefined ? {} : { id: disk.secondDtsId || `Package\\${disk.second}`, dtsId: disk.secondDtsId }
+        return { ...nightly.executables[1]!, ...disk.described, objectName: disk.second, refId: `Package\\${disk.second}`, ...given }
+      }
       const linkSharedScript = vi.fn(async ({ sharedSourcePath }: { sharedSourcePath: string }) => {
         await linking
         if (linkFails) throw new Error('The shared script is gone.')
@@ -546,13 +555,13 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
         kind, targetId: 'a', displayName: 'a', vstaProjectName: '', language: 'CSharp', entryPoint: 'Main', sourcePath: disk.linked, externalized: !!disk.linked, hasBinary: false, isLinked: !!disk.linked, tier: 'tierA',
         readOnlyVariables: [], readWriteVariables: [], packages: [], sharedLibraries: [], initialized: true
       } }) } })
-      const graph = () => controlFlow ? { ...nightly, executables: [scriptTask(), { ...nightly.executables[1]!, ...disk.described }, ...disk.others.map(name => task(name, name, 'SendMail'))], ...version() } : nightly
+      const graph = () => controlFlow ? { ...nightly, executables: [scriptTask(), second(), ...disk.others.map(name => task(name, name, 'SendMail'))], ...version() } : nightly
       const designerView = await mountDesigner(designer, graph() as SsisPackageGraphDto, 2, { snapshot: { sharedScripts: shared }, ...(sessions ? { sessions } : {}), ...(guard ? { bind: guard.bind } : {}), studio: {
         loadPackageGraph: async () => { const read = graph(); if (disk.linked) await afterRead?.(); return read },
-        loadDataFlow: async ({ taskId }: { taskId: string }) => { const read = { ...flow, taskId, ...version(), components: taskId === flowId ? [scriptComponent(), { ...flow.components[1]!, ...disk.described }, ...disk.others.map(name => component(name, 'Sort'))] : [flow.components[1]!] }; if (disk.linked) await afterRead?.(); return read },
+        loadDataFlow: async ({ taskId }: { taskId: string }) => { const read = { ...flow, taskId, ...version(), components: taskId === flowId ? [scriptComponent(), second(), ...disk.others.map(name => component(name, 'Sort'))] : [flow.components[1]!] }; if (disk.linked) await afterRead?.(); return read },
         linkSharedScript, ensureScriptExternalized, openScript, registerDirtyDocument, packageChangedOutside,
-        savePackageGraph: async ({ executables, baseSha256 }: { executables: readonly { readonly objectName: string; readonly description?: string }[]; baseSha256?: string }) => { await saving; disk.name = executables[0]!.objectName; disk.dtsId ||= '{given}'; save(baseSha256, executables[1]!); return { ...graph(), ...version() } },
-        saveDataFlow: async ({ components, baseSha256 }: { components: readonly { readonly name: string; readonly description?: string }[]; baseSha256?: string }) => { await saving; disk.name = components[0]!.name; save(baseSha256, components[1]!); return { dataFlow: { ...flow, ...version(), components: [scriptComponent(), { ...flow.components[1]!, ...disk.described }] } } },
+        savePackageGraph: async ({ executables, baseSha256 }: { executables: readonly { readonly objectName: string; readonly description?: string }[]; baseSha256?: string }) => { await saving; disk.name = executables[0]!.objectName; disk.dtsId ||= '{given}'; disk.second = executables[1]!.objectName; if (disk.secondDtsId === '') disk.secondDtsId = '{second}'; save(baseSha256, executables[1]!); return { ...graph(), ...version() } },
+        saveDataFlow: async ({ components, baseSha256 }: { components: readonly { readonly name: string; readonly description?: string }[]; baseSha256?: string }) => { await saving; disk.name = components[0]!.name; disk.second = components[1]!.name; save(baseSha256, components[1]!); return { dataFlow: { ...flow, ...version(), components: [scriptComponent(), second()] } } },
         ...guard?.studio
       } })
       const { engine } = designerView
@@ -755,6 +764,32 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(linkSharedScript).toHaveBeenCalledTimes(1)
       expect(applied()).toBeUndefined()
       expect(guard.ids()).toHaveLength(1)
+    })
+
+    it.each([
+      ['another item with a new name that is not saved', false], ['its own item with a new name that is not saved', true]
+    ])('is linked by the save before %s is asked for, which then opens', async (_name, own) => {
+      let link!: () => void
+      const guard = asking('save'), view = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }), ...(controlFlow ? { dtsId: '', secondDtsId: '' } : {}) })
+      const { host, engine, properties, editor, choose, linkSharedScript, changeOutside } = view
+      const canvas = () => getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
+      const id = engine.items[own ? 0 : 1]!.id
+      act(() => {
+        if (controlFlow) properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: id, executableName: id }, 'exec:objectName', 'Sorted')
+        else properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: id, componentName: id }, 'dfComp:name', 'Sorted')
+      })
+      await choose('shared-scripts/Clean')
+      if (own) await act(async () => { canvas().promoteScriptToShared!(id) })
+      else await act(async () => { canvas().editSelected!(id) })
+      expect(guard.asked).toHaveLength(1)
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      // Only then does the Control Flow read the package again, where a task has the DTSID that the save gave it.
+      if (controlFlow) changeOutside()
+      await act(async () => { link() })
+      await vi.waitFor(() => expect(engine.items[own ? 0 : 1]!.id).not.toBe(id))
+      if (own) return vi.waitFor(() => expect([...document.querySelectorAll('input')].map(input => input.value)).toContain('Sorted'))
+      await vi.waitFor(() => expect(editor()?.textContent).toContain(controlFlow ? 'Execute SQL' : 'Aggregate'))
+      expect([...editor()!.querySelectorAll('input')].map(input => input.value)).toContain('Sorted')
     })
 
     it('is linked and renamed by one save, which keeps what the canvas changed meanwhile, and Undo leaves it linked', async () => {
@@ -1851,6 +1886,97 @@ describe('a package that is read again after it changed on disk', () => {
     const loadPackageGraph = vi.fn(async () => nightly), loadDataFlow = vi.fn(async () => flow), sessions = sessionStore()
     await mountDesigner(designer, nightly, 2, { snapshot: reload, studio: { loadPackageGraph, loadDataFlow }, sessions, view: { sessionStore: sessions } })
     expect([loadPackageGraph.mock.calls.length, loadDataFlow.mock.calls.length]).toEqual([1 - flows, flows])
+  })
+})
+
+describe('a Data Flow component that a save gives another id', () => {
+  const ref = (name: string) => `${flowRef}\\${name}`
+  const thePackage: SsisPropertyTarget = { kind: 'package', packageId, packageName: 'Nightly' }
+  /** Like the backend: the id is the RefId a component was saved with. The save waits for `answer`. */
+  const open = async (durable: boolean) => {
+    let answer!: () => void, properties: SsisPropertiesStore | undefined
+    const answered = new Promise<void>(resolve => { answer = resolve })
+    const dataFlow = (names: readonly string[], descriptions: readonly (string | undefined)[] = []) => ({
+      ...flow, taskLayout: { nodes: {}, annotations: [] }, components: names.map((name, index) => ({ ...component(name, 'Sort'), id: ref(name), refId: ref(name), ...(descriptions[index] ? { description: descriptions[index] } : {}) }))
+    })
+    const saveDataFlow = vi.fn(async ({ components }: { components: readonly { readonly name: string; readonly description?: string }[] }) => {
+      await answered
+      return { dataFlow: dataFlow(components.map(item => item.name), components.map(item => item.description)) }
+    })
+    const sessions = sessionStore({ saveDataFlow, componentIdsMoved: (id: string, { taskId, rekey }: { taskId: string; rekey: (id: string) => string }) => properties!.followComponentIds(id, taskId, rekey) })
+    const view = await mountDesigner('Data Flow', nightly, 2, { pane: true, studio: { loadDataFlow: async () => dataFlow(['a', 'b']), saveDataFlow }, ...(durable ? { sessions } : {}) })
+    properties = view.properties
+    const canvas = getSsisCanvasController(view.host.querySelector('[data-ssis-controller-id]')!.getAttribute('data-ssis-controller-id')!)!
+    const field = (label: string) => view.host.querySelector<HTMLInputElement>(`.ssis-properties-pane .ssis-props-val :is(input, textarea)[aria-label="${label}"]`)!
+    const type = (label: string, text: string) => act(async () => {
+      const input = field(label)
+      input.focus()
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, text)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const enter = async (label: string, text: string) => { await type(label, text); await act(async () => { field(label).blur(); field(label).focus() }) }
+    await act(async () => { view.engine.options.dataFlow!.onSelectComponents(new Set([ref('a')])) })
+    const save = async () => {
+      await act(async () => { canvas.save!() })
+      expect(saveDataFlow).toHaveBeenCalledTimes(1)
+    }
+    return { ...view, canvas, field, type, enter, save, answer: () => act(async () => { answer() }) }
+  }
+  const hud = (host: HTMLElement) => host.querySelector('.ssis-canvas-hud-top')?.textContent
+
+  it.each([['its own', false, false], ['its own', false, true], ['the durable', true, false], ['the durable', true, true]])('stays selected, with what is being typed in Properties, with %s session (session store: %s, changed during the save: %s)', async (_name, durable, edited) => {
+    const { host, properties, field, enter, type, save, answer } = await open(durable)
+    await enter('Name', 'R1')
+    await save()
+    if (edited) await enter('Description', 'while saving')
+    await type('Description', 'half typed')
+    const input = field('Description')
+    await answer()
+    expect(properties.target).toMatchObject({ kind: 'dfComponent', componentId: ref('R1') })
+    expect(field('Description')).toBe(input)
+    expect(input.value).toBe('half typed')
+    expect(document.activeElement).toBe(input)
+    expect(hud(host)).toContain('R1')
+    // What is typed goes to the component, and the next one shown does not get it.
+    await act(async () => { input.blur() })
+    expect(properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.describe(properties.target!)!.find(item => item.label === 'Description')!.value).toBe('half typed')
+  })
+
+  it.each([['its own', false], ['the durable', true]])('stays pinned, and leaves the package chosen in Properties there, with %s session', async (_name, durable) => {
+    const { host, properties, enter, save, answer } = await open(durable)
+    await enter('Name', 'R1')
+    await save()
+    act(() => { properties.pick(thePackage) })
+    await answer()
+    expect(properties.target).toEqual(thePackage)
+    expect(hud(host)).toContain('R1')
+
+    const pinned = await open(durable)
+    await pinned.enter('Name', 'R1')
+    act(() => { pinned.properties.setPinned(true) })
+    await pinned.save()
+    await act(async () => { pinned.engine.options.dataFlow!.onSelectComponents(new Set([ref('b')])) })
+    await pinned.answer()
+    expect([pinned.properties.pinned, pinned.properties.target]).toMatchObject([true, { componentId: ref('R1') }])
+    expect(pinned.field('Name').value).toBe('R1')
+    expect(hud(pinned.host)).toContain('b')
+  })
+
+  it.each([['its own', false], ['the durable', true]])('keeps the name being typed on the canvas, with %s session', async (_name, durable) => {
+    const { host, canvas, engine, enter, save, answer } = await open(durable)
+    await enter('Name', 'R1')
+    await save()
+    await act(async () => { canvas.renameSelected!() })
+    const input = host.querySelector<HTMLInputElement>('.canvas-inline-rename-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'R2')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await answer()
+    expect(host.querySelector('.canvas-inline-rename-input')).toBe(input)
+    expect(input.value).toBe('R2')
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(engine.items.map(item => (item as unknown as { component: SsisDataFlowComponentDto }).component.name)).toEqual(['R2', 'b'])
   })
 })
 

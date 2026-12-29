@@ -63,6 +63,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   const store = ssisDocuments.properties
 
   const target = useServiceSelector(store, s => s.target)
+  const targetSeq = useServiceSelector(store, s => s.targetSeq)
   const pinned = useServiceSelector(store, s => s.pinned)
   const sourcesRev = useServiceSelector(store, s => s.sourcesRev)
   const draftsRev = useServiceSelector(store, s => s.draftsRev)
@@ -654,7 +655,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         detail="Select another item in Solution Explorer or on the package canvas."
       /> : <SsisPropertyGrid
         descriptors={descriptors}
-        targetKey={targetKey}
+        targetKey={String(targetSeq)}
         ariaLabel={`${targetLabel} properties`}
         readOnly={gridReadOnly}
         onChange={handleChange}

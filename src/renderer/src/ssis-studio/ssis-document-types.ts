@@ -364,6 +364,17 @@ export function pruneSsisStoresForWorkspace(
 
 export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackageOpen: (packageId: string) => boolean) {
   const { ssisStudio, monaco, scriptApi, getModelOptions } = deps
+  const properties = new SsisPropertiesStore({
+    isPackageOpen,
+    ...(ssisStudio.saveProjectProperties ? { saveProjectProperties: input => ssisStudio.saveProjectProperties!(input) } : {}),
+    ...(ssisStudio.savePackageProperties ? { savePackageProperties: input => ssisStudio.savePackageProperties!(input) } : {}),
+    ...(ssisStudio.saveConnection ? { saveConnection: (input, pendingPwd) => ssisStudio.saveConnection!(input, pendingPwd) } : {}),
+    registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
+    markDocumentClean: id => ssisStudio.markDocumentClean(id),
+    confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId),
+    ...(deps.notify ? { notify: deps.notify } : {}),
+    ...(deps.dismissNotice ? { dismissNotice: deps.dismissNotice } : {})
+  })
   return {
     packages: new PackageDesignerSessionStore({
       savePackageGraph: input => ssisStudio.savePackageGraph(input),
@@ -371,6 +382,7 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       saveDataFlow: input => ssisStudio.saveDataFlow(input),
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
+      componentIdsMoved: (pkgId, { taskId, rekey }) => properties.followComponentIds(pkgId, taskId, rekey),
       ...(ssisStudio.lintPackage ? { lintPackage: pkgId => ssisStudio.lintPackage!(pkgId) } : {}),
       ...(ssisStudio.analyzePortability ? { analyzePortability: (pkgId, targetId) => ssisStudio.analyzePortability!(pkgId, targetId) } : {}),
       ...(ssisStudio.detachActiveDataViewers ? { detachActiveDataViewers: pkgId => ssisStudio.detachActiveDataViewers!(pkgId) } : {}),
@@ -401,17 +413,7 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId)
     }),
-    properties: new SsisPropertiesStore({
-      isPackageOpen,
-      ...(ssisStudio.saveProjectProperties ? { saveProjectProperties: input => ssisStudio.saveProjectProperties!(input) } : {}),
-      ...(ssisStudio.savePackageProperties ? { savePackageProperties: input => ssisStudio.savePackageProperties!(input) } : {}),
-      ...(ssisStudio.saveConnection ? { saveConnection: (input, pendingPwd) => ssisStudio.saveConnection!(input, pendingPwd) } : {}),
-      registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
-      markDocumentClean: id => ssisStudio.markDocumentClean(id),
-      confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId),
-      ...(deps.notify ? { notify: deps.notify } : {}),
-      ...(deps.dismissNotice ? { dismissNotice: deps.dismissNotice } : {})
-    }),
+    properties,
     columnLineage: new ColumnLineageStore()
   }
 }

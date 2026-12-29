@@ -8,6 +8,8 @@ import type { MinimapCameraSource } from './Minimap'
 
 export interface CanvasInlineRenameTarget {
   readonly id: string
+  /** The id it had when the rename began, if a save gave it another since: what is typed stays. */
+  readonly startedAs?: string | undefined
   readonly initialName: string
   readonly ariaLabel: string
   readonly worldRect: Rect
@@ -95,7 +97,7 @@ export default function CanvasInlineRename({
   const settledRef = useRef(false)
   const deferredByMenuRef = useRef(false)
 
-  const targetId = target?.id ?? null
+  const targetId = target ? target.startedAs ?? target.id : null
   const [prevTargetId, setPrevTargetId] = useState<string | null>(targetId)
   const [draft, setDraft] = useState(target?.initialName ?? '')
 

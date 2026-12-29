@@ -1,10 +1,11 @@
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto } from '../../../../shared/ssis-studio/graph'
 import type { Disposable } from '../../core/types'
-import { toComponentEdits, toPathEdits } from './DataFlowGraph'
+import { rekeyedIds, toComponentEdits, toPathEdits } from './DataFlowGraph'
 import {
   createPackageDesignerSession,
   dataFlowPlace,
   emptyCanvasLayout,
+  type DataFlowIdsMoved,
   type DataFlowTaskSession,
   type PackageDesignerSession,
   type PackageDesignerStoreHost,
@@ -28,7 +29,7 @@ export type {
  */
 export class PackageDesignerSessionStore implements Disposable {
   private readonly sessions = new Map<string, PackageDesignerSession>()
-  private readonly listeners = new Map<string, Set<() => void>>()
+  private readonly listeners = new Map<string, Set<(moved?: DataFlowIdsMoved) => void>>()
   private disposed = false
 
   constructor(private readonly host: PackageDesignerStoreHost) {}
@@ -57,7 +58,7 @@ export class PackageDesignerSessionStore implements Disposable {
     return created
   }
 
-  subscribe(packageId: string, listener: () => void): () => void {
+  subscribe(packageId: string, listener: (moved?: DataFlowIdsMoved) => void): () => void {
     let set = this.listeners.get(packageId)
     if (!set) {
       set = new Set()
@@ -70,10 +71,10 @@ export class PackageDesignerSessionStore implements Disposable {
     }
   }
 
-  notify(packageId: string): void {
+  notify(packageId: string, moved?: DataFlowIdsMoved): void {
     const set = this.listeners.get(packageId)
     if (!set) return
-    for (const listener of [...set]) listener()
+    for (const listener of [...set]) listener(moved)
   }
 
   getAuthoritativeSidecar(packageId: string): SsisLayoutSidecarDto {
@@ -455,7 +456,11 @@ export class PackageDesignerSessionStore implements Disposable {
         this.mergeDataFlowSidecarLayout(packageId, layoutKey, updated.dataFlow.taskLayout, updated.dataFlow.layout.seededFromDesignTime)
         liveHist.markLogicalSaved(savedLogicalRev)
         liveHist.markLayoutSaved(savedLayoutRev)
-        liveHist.adoptSavedIds(cur.components, updated.dataFlow.components)
+        const rekey = liveHist.adoptSavedIds(cur.components, updated.dataFlow.components), moved = rekey && { taskId: targetTaskId, rekey }
+        if (moved) {
+          liveSess.selectedComponents = rekeyedIds(liveSess.selectedComponents, moved.rekey)
+          this.host.componentIdsMoved?.(packageId, moved)
+        }
         if (liveHist.logicalRevision === savedLogicalRev) {
           liveHist.replaceCanonicalModelInPlace({
             components: updated.dataFlow.components,
@@ -468,7 +473,7 @@ export class PackageDesignerSessionStore implements Disposable {
         liveSess.diagnostics = liveHist.current.diagnostics ?? []
         this.syncDataFlowDirty(packageId)
         session.dfSaving = false
-        this.notify(packageId)
+        this.notify(packageId, moved)
         return true
       } catch (error) {
         if (!this.disposed && !session.disposed) {

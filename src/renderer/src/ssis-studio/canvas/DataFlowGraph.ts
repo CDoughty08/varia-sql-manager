@@ -1930,6 +1930,12 @@ export function rekeyDataFlowModelForTaskRename(
 }
 
 type ComponentIdMove = readonly [from: string, to: string]
+/** The id that a component has after a save, for the one it had before. */
+export type ComponentIdRekey = (id: string) => string
+
+/** The same set when none of its components got another id. */
+export const rekeyedIds = (ids: ReadonlySet<string>, rekey: ComponentIdRekey): ReadonlySet<string> =>
+  [...ids].some(id => rekey(id) !== id) ? new Set([...ids].map(rekey)) : ids
 
 /**
  * The new id of every component that gets one, by its id in lower case. The id is how a save finds the component in the package,
@@ -2235,21 +2241,22 @@ export class DataFlowHistory {
     this.updateSnapshots((comp, identity) => identity === target ? update(comp) : comp)
   }
 
-  /** After a save of `sent`, which the package now has as `saved`. */
-  adoptSavedIds(sent: readonly SsisDataFlowComponentDto[], saved: readonly SsisDataFlowComponentDto[]): void {
+  /** After a save of `sent`, which the package now has as `saved`. Returns the new ids if there are any, for what else names components by id. */
+  adoptSavedIds(sent: readonly SsisDataFlowComponentDto[], saved: readonly SsisDataFlowComponentDto[]): ComponentIdRekey | undefined {
     this.inPackage = new Set(this.identify(sent, this.identitiesIn(this.current)).values())
-    this.followIds(sent, saved)
+    return this.followIds(sent, saved)
   }
 
   /**
    * A rename leaves the id of a component, and the save makes the new RefId its id. Every snapshot follows, or the save after an
    * undo would not find the component in the package and would write a new one, without what the designer does not have.
    */
-  private followIds(sent: readonly SsisDataFlowComponentDto[], saved: readonly SsisDataFlowComponentDto[]): void {
+  private followIds(sent: readonly SsisDataFlowComponentDto[], saved: readonly SsisDataFlowComponentDto[]): ComponentIdRekey | undefined {
     const moves = sent.map((comp): ComponentIdMove => [comp.id, findSavedComponent(saved, comp)?.id ?? comp.id]).filter(([from, to]) => from !== to)
-    if (moves.length === 0) return
-    const next = componentIdMoves(moves)
-    this.rekeyEntries(id => next.get(id.toLowerCase()) ?? id, model => rekeyDataFlowComponentIds(model, moves))
+    if (moves.length === 0) return undefined
+    const next = componentIdMoves(moves), rekey: ComponentIdRekey = id => next.get(id.toLowerCase()) ?? id
+    this.rekeyEntries(rekey, model => rekeyDataFlowComponentIds(model, moves))
+    return rekey
   }
 
   /** The component that has `id` now, to find it again with `componentOf`. One that is not there is a component that nothing has yet. */
