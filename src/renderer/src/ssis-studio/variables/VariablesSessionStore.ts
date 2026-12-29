@@ -34,7 +34,12 @@ export interface EditableVariableRow {
   readonly evaluatedPreview: string | null
   readonly evaluationError: string | null
   readonly refusal?: SsisRowRefusal
+  /** What the preview was calculated from: absent for the one the package came with, null when it has to be calculated. */
+  readonly previewBasis?: string | null
 }
+
+/** Whether the variable gets its value from an expression. */
+export const isExpressionRow = (row: Pick<EditableVariableRow, 'evaluateAsExpression' | 'expression'>): boolean => row.evaluateAsExpression && row.expression.trim().length > 0
 
 export function toEditableVariableRow(v: SsisPackageVariableView, index: number, all: readonly SsisPackageVariableView[]): EditableVariableRow {
   return {
@@ -62,9 +67,21 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number,
   }
 }
 
-/** A value or expression changed while it was saved keeps the preview made for it. */
-const settledVariable = (row: EditableVariableRow, { sent, now }: { readonly sent: EditableVariableRow; readonly now: EditableVariableRow }): EditableVariableRow =>
-  now.value !== sent.value || now.expression !== sent.expression ? { ...row, evaluatedPreview: now.evaluatedPreview, evaluationError: now.evaluationError } : row
+/**
+ * The previews of the answer are of what was saved. Where the user went on meanwhile (`newer`), a value or expression that was
+ * changed keeps the preview made for it. What that was calculated from counts only for the version before, so it is made again.
+ */
+const settledVariable = (newer: boolean) => ({ previewBasis: _, ...row }: EditableVariableRow, { saved, sent, now }: Record<'saved' | 'sent' | 'now', EditableVariableRow>): EditableVariableRow => {
+  const { evaluatedPreview, evaluationError } = newer ? now : saved
+  if (!newer) return { ...row, evaluatedPreview, evaluationError }
+  const changed = now.value !== sent.value || now.expression !== sent.expression || evaluatedPreview !== sent.evaluatedPreview || evaluationError !== sent.evaluationError
+  return changed ? { ...row, evaluatedPreview, evaluationError, previewBasis: null } : row
+}
+
+/** Whether `now` is still the row that was sent. A preview calculated meanwhile is no edit. */
+const unedited = (sent: EditableVariableRow, now: EditableVariableRow): boolean =>
+  sent.localKey === now.localKey && Object.entries({ ...now, evaluatedPreview: sent.evaluatedPreview, evaluationError: sent.evaluationError, previewBasis: sent.previewBasis })
+    .every(([field, value]) => value === sent[field as keyof EditableVariableRow])
 
 export interface VariablesTarget {
   readonly projectId?: string
@@ -83,6 +100,12 @@ export interface VariablesStoreHost {
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
   markDocumentClean(id: string): void
   confirmDirtyDocument?(docId: string): Promise<boolean>
+  /** Whether the package is locked by a link of a shared script, which the user is then told. */
+  refuseEdit?(packageId: string): boolean
+  /** The same without telling the user, also while the rest of the link's editor is still applied. */
+  isLinking?(packageId: string): boolean
+  /** Waits for the end of such a link. Another one may have begun by then. */
+  whenUnlocked?(packageId: string): Promise<boolean>
   /** Whether the package still has a tab. */
   isPackageOpen?(packageId: string): boolean
 }
@@ -110,6 +133,8 @@ export interface VariablesPackageSession {
   showRefusal?: RowValidationIssue
   counter: number
   loadSeq: number
+  /** The read that gave the rows their keys; a save keeps them, the next read gives others. */
+  keysOf: number
   dirtyDisposer: Disposable | null
   disposed: boolean
 }
@@ -129,6 +154,7 @@ export class VariablesSessionStore implements Disposable {
   /** The package the pane moves to once the unsaved edits that hold it back are saved or discarded. */
   private held: VariablesTarget | null = null
   private bindSeq = 0
+  private reads = 0
   private disposed = false
 
   constructor(private readonly host: VariablesStoreHost) {}
@@ -188,6 +214,7 @@ export class VariablesSessionStore implements Disposable {
       error: '',
       counter: 1,
       loadSeq: 0,
+      keysOf: 0,
       dirtyDisposer: null,
       disposed: false
     }
@@ -324,13 +351,23 @@ export class VariablesSessionStore implements Disposable {
   /** The package the pane moves away from is read again on return: another editor may save it meanwhile. Its filters stay. */
   private leaveBound(target: VariablesTarget | null): void {
     const session = this.bound && this.bound.packageId !== target?.packageId ? this.sessions.get(this.bound.packageId) : undefined
-    if (!session || session.dirty || session.saving) return
+    if (session) this.release(session)
+  }
+
+  private release(session: VariablesPackageSession): void {
+    if (session.disposed || session.dirty || session.saving) return
     session.loadSeq += 1
     session.loaded = false
     session.loading = true
     session.error = ''
     session.snapshot = null
     session.rows = []
+  }
+
+  /** An edit through an editor that outlived the pane's stay can leave a package loaded that the pane does not show. */
+  private releaseUnshown(packageId: string): void {
+    const session = this.sessions.get(packageId)
+    if (session && this.bound && this.bound.packageId !== packageId) this.release(session)
   }
 
   /** Guards closing the outer `Variables` pane via `confirmDirtyDocument`; discards draft if user chooses Discard. */
@@ -367,6 +404,7 @@ export class VariablesSessionStore implements Disposable {
       if (this.disposed || session.disposed || seq !== session.loadSeq) return
       session.snapshot = loaded
       session.rows = loaded.variables.map(toEditableVariableRow)
+      session.keysOf = ++this.reads
       session.loaded = true
       session.dirty = false
       session.dirtyRevision = 0
@@ -414,7 +452,7 @@ export class VariablesSessionStore implements Disposable {
       this.refuseSave(session, formatRefusal('package variables', refused, issues.length), refused)
       return false
     }
-    const sent = sentRows(session)
+    const sent = sentRows(session), { keysOf } = session
     session.saving = true
     session.error = ''
     this.notify(packageId)
@@ -444,7 +482,8 @@ export class VariablesSessionStore implements Disposable {
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
       const newer = sent.newer()
-      session.rows = rowsAfterSave(saved.variables.map(toEditableVariableRow), sent.rows, sent.now(), ssisVariableKey, settledVariable)
+      session.rows = rowsAfterSave(saved.variables.map(toEditableVariableRow), sent.rows, sent.now(), ssisVariableKey, settledVariable(newer))
+      session.keysOf = keysOf
       session.loaded = true
       session.dirty = newer
       if (!newer) session.dirtyRevision = 0
@@ -456,9 +495,9 @@ export class VariablesSessionStore implements Disposable {
         const refused = refusedRow(sent.rows, 'variable', err)
         if (refused) {
           // A row edited while the save ran is no longer the one refused.
-          const unchanged = session.rows.includes(refused.row), issue = refusedIssue(refused, ssisVariableLabel(refused.row))
-          session.rows = session.rows.map(row => row === refused.row ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
-          this.refuseSave(session, formatRefusal('package variables', issue), unchanged ? issue : undefined)
+          const now = session.rows.find(row => unedited(refused.row, row)), issue = refusedIssue(refused, ssisVariableLabel(refused.row))
+          session.rows = session.rows.map(row => row === now ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
+          this.refuseSave(session, formatRefusal('package variables', issue), now ? issue : undefined)
         } else {
           session.error = saveFailureText(err, 'Could not save package variables.')
           this.notify(packageId)
@@ -470,16 +509,101 @@ export class VariablesSessionStore implements Disposable {
         session.saving = false
         this.notify(packageId)
         this.followHeld(packageId)
+        this.releaseUnshown(packageId)
       }
     }
   }
 
-  updateRow(packageId: string, localKey: string, patch: Partial<EditableVariableRow>, markAsDirty = true): void {
+  updateRow(packageId: string, localKey: string, patch: Partial<EditableVariableRow>): void {
+    if (!this.host.refuseEdit?.(packageId)) this.edit(packageId, localKey, patch)
+  }
+
+  private edit(packageId: string, localKey: string, patch: Partial<EditableVariableRow>): void {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed || !session.rows.some(row => row.localKey === localKey)) return
+    session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, refusal: refusalAfterEdit(row.refusal, patch), ...patch } : row)
+    this.markDirty(session)
+  }
+
+  /**
+   * Keeps hold of the variable of one row while an editor is open for it: through a new name, and through a read, which gives the rows
+   * other keys. A variable that only took over its name is another one, and so is one that only shares its id.
+   */
+  followRow(packageId: string, localKey: string): { readonly current: () => EditableVariableRow | undefined; readonly dispose: () => void } {
+    let last: { readonly row: EditableVariableRow; readonly keysOf: number; readonly sharedId: boolean } | undefined
+    const sameStored = (item: EditableVariableRow, known: EditableVariableRow) => Boolean(item.stored && known.stored && ssisVariableKey(item.stored) === ssisVariableKey(known.stored))
+    const find = (rows: readonly EditableVariableRow[], keysOf: number) => {
+      // Until the next read the key is certain. After it, another variable can have the key.
+      if (!last || last.keysOf === keysOf) return rows.find(item => item.localKey === (last?.row.localKey ?? localKey))
+      const { row: known, sharedId } = last
+      const sameId = known.dtsId ? rows.filter(item => item.dtsId === known.dtsId) : []
+      return (sharedId || sameId.length > 1 ? sameId.find(item => sameStored(item, known)) : sameId[0])
+        // A file need not give its variables ids; then it is what the file calls it.
+        ?? rows.find(item => !(item.dtsId && known.dtsId) && sameStored(item, known))
+    }
+    const current = () => {
+      const session = this.sessions.get(packageId)
+      const row = session && find(session.rows, session.keysOf)
+      // The file tells whether the id is shared: the other variable may already be deleted from the grid.
+      if (row) last = { row, keysOf: session.keysOf, sharedId: Boolean(row.dtsId) && (session.snapshot?.variables.filter(item => item.dtsId === row.dtsId).length ?? 0) > 1 }
+      return row
+    }
+    current()
+    return { current, dispose: this.subscribe(packageId, current) }
+  }
+
+  /**
+   * Edits the row an editor was opened for. The pane may have moved to another package or been closed since, which let go of the rows:
+   * then they are read again, and the pane goes back to the package as if the edit had kept it there, unless it has unsaved edits of
+   * another one. `failure` is why they could not be read; without one, the variable is gone.
+   */
+  async editFollowed(
+    target: VariablesTarget,
+    followed: { readonly current: () => EditableVariableRow | undefined },
+    edit: (row: EditableVariableRow) => Partial<EditableVariableRow>,
+    loadVariables?: VariablesStoreHost['loadVariables']
+  ): Promise<{ readonly applied: boolean; readonly failure?: string }> {
+    const { projectId, packageId, packageName } = target
+    const known = this.sessions.has(packageId)
+    let session = this.ensure(projectId, packageId, packageName)
+    // A read that ends later would replace the edit. This one can itself give way to another, or to the pane moving on.
+    for (;;) {
+      if (session.loaded && !session.loading) {
+        while (this.host.isLinking?.(packageId)) {
+          await this.host.whenUnlocked?.(packageId)
+          session = this.ensure(projectId, packageId, packageName)
+        }
+        if (session.loaded && !session.loading) break
+      }
+      await this.load(projectId, packageId, packageName, { force: true, ...(loadVariables ? { loadVariables } : {}) })
+      if (this.disposed) return { applied: false }
+      session = this.ensure(projectId, packageId, packageName)
+      if (session.loaded || session.loading) continue
+      const failure = session.error
+      if (known) this.releaseUnshown(packageId)
+      else this.discardPackage(packageId)
+      return { applied: false, failure }
+    }
+    const row = followed.current()
+    if (!row) {
+      this.releaseUnshown(packageId)
+      return { applied: false }
+    }
+    this.edit(packageId, row.localKey, edit(row))
+    const back = this.bound
+    if (back?.packageId !== packageId && !(back && this.isDirty(back.packageId))) {
+      this.followActivePackage(target)
+      this.held = back
+    }
+    return { applied: true }
+  }
+
+  /** The rows as they are but for their previews, which are no edit. */
+  showPreviews(packageId: string, rows: readonly EditableVariableRow[]): void {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed) return
-    session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, refusal: refusalAfterEdit(row.refusal, patch), ...patch } : row)
-    if (markAsDirty) this.markDirty(session)
-    else this.notify(packageId)
+    session.rows = rows
+    this.notify(packageId)
   }
 
   /**
@@ -488,7 +612,7 @@ export class VariablesSessionStore implements Disposable {
    */
   addVariable(packageId: string): string | undefined {
     const session = this.sessions.get(packageId)
-    if (!session || session.disposed) return undefined
+    if (!session || session.disposed || this.host.refuseEdit?.(packageId)) return undefined
     const scopes = session.snapshot?.scopes ?? []
     const shownScope = scopes.find(s => session.scopeFilter === 'all' || session.scopeFilter === s.id || session.scopeFilter === `kind:${s.kind}`)
     const defaultScope = shownScope ?? scopes[0]
@@ -526,7 +650,7 @@ export class VariablesSessionStore implements Disposable {
 
   removeVariable(packageId: string, localKey: string): void {
     const session = this.sessions.get(packageId)
-    if (!session || session.disposed) return
+    if (!session || session.disposed || this.host.refuseEdit?.(packageId)) return
     session.rows = session.rows.filter(r => r.localKey !== localKey)
     this.markDirty(session)
   }
@@ -601,9 +725,13 @@ export class VariablesSessionStore implements Disposable {
     session.loaded = false
     this.syncDirty(session)
     await this.load(session.projectId, packageId, session.packageName, { force: true })
+    this.releaseUnshown(packageId)
   }
 
-  /** Discards unsaved variable edits for `packageId` without clearing `boundTarget` (e.g. pane Discard or Reload+Discard). */
+  /**
+   * Discards unsaved variable edits for `packageId` without clearing `boundTarget` (e.g. pane Discard or Reload+Discard).
+   * Its subscribers stay: an open Expression Editor follows the package across a closed and reopened pane.
+   */
   discardPackage(packageId: string): void {
     const session = this.sessions.get(packageId)
     if (!session) return
@@ -613,7 +741,6 @@ export class VariablesSessionStore implements Disposable {
     session.dirtyDisposer = null
     this.host.markDocumentClean(`ssis-vars:${packageId}`)
     this.sessions.delete(packageId)
-    this.listeners.delete(packageId)
     this.followHeld(packageId)
   }
 

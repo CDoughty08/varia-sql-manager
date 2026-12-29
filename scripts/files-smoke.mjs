@@ -96,6 +96,8 @@ try {
   await expect(tabs()).toHaveCount(2)
   await expect(activeTab()).toHaveAttribute('aria-label', 'launched.sql')
   await expect(page.locator('.monaco-editor .view-lines')).toContainText('SELECT 42')
+  // It has the keyboard, though it opened before the layout was in place.
+  await expect(textbox()).toBeFocused()
   await closeActiveFile('launched.sql')
   await expect(tabs()).toHaveCount(1)
   console.log('Files checks: a file named on the command line opens once the workbench is ready.')

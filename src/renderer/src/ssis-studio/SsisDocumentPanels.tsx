@@ -25,6 +25,7 @@ import {
   solutionForPackage,
   solutionForProject
 } from './services/workspace-collection'
+import { ssisEditorsWithChanges } from './services/changed-files'
 import { isExecutionActive, type SsisSolutionAppearanceTarget, type SsisStudioSnapshot } from './services/types'
 import { focusContent, handOnFocus } from './document-focus'
 import SolutionOverviewTab from './SolutionOverviewTab'
@@ -698,6 +699,22 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
       }
     },
     canPopOut: id => ssisDocuments.canPopOut(id),
+    // The designer mounts again in the other window, and an editor open from it does not come along.
+    confirmMoveToWindow: (ids, gone) => {
+      const packageIds = ids.flatMap(id => {
+        const doc = ssisDocuments.get(id)
+        return doc?.kind === 'package' && doc.packageId ? [doc.packageId] : []
+      }).filter(id => ssisEditorsWithChanges(ssisStudio.getSnapshot().dirtyDocuments, id).length > 0)
+      if (packageIds.length === 0) return undefined
+      return (async () => {
+        for (const id of packageIds) {
+          if (gone) {
+            for (const doc of ssisEditorsWithChanges(ssisStudio.getSnapshot().dirtyDocuments, id)) await ssisStudio.dirtyCloseGuard.saveDocument(doc.id)
+          } else if (!await ssisStudio.confirmPackageEditorsDirty(id)) return false
+        }
+        return true
+      })()
+    },
     keepsActiveDocument: (target, event) => {
       const page = target.ownerDocument
       // While the HTML menubar or a dropdown in this document owns focus, the true pre-menu focus is `menus.restoreElement()`.

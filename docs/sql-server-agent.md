@@ -117,10 +117,10 @@ keep their place.
 - **Reload to edit** shows in the header after a save whose result could not be read back (**Refresh to see changes** in
   Schedules, whose other schedules can still be edited). It stays after the notification is dismissed.
 - **Kept from last session** shows until the server connects and the document is read again; its popover says what the
-  document waits for.
+  document waits for and has the ways to connect it ([Hot exit](hot-exit.md#sql-server-agent-documents)).
 - **Disconnected** takes the place of the object's own state while the server is not connected, in the header and in a job's
-  Vitals, and of the live state in Job Activity Monitor, the overview, the Log File Viewer and a run's page. Its popover, like
-  Kept from last session's then, has **Reconnect…**. What was last read and unsaved changes stay; the lists of Job Activity
+  Vitals, and of the live state in Job Activity Monitor, the overview, the Log File Viewer and a run's page. Its popover
+  has **Reconnect…**. What was last read and unsaved changes stay; the lists of Job Activity
   Monitor and the Log File Viewer are read again once the server is back. The focus of a chip that goes then moves into the
   document.
 - **Commands in the header** follow their own document, also while a tab in another group or window is the active one
@@ -878,8 +878,9 @@ whose read has the links) and when schedules run.
   `@enabled`, as msdb allows that role. `sysjobschedules` is closed to these logins, so a schedule's jobs are read when
   it is selected (`sp_help_jobs_in_schedule`, which shows SQLAgentUserRole only its own), and Unused counts every job,
   the unseen included.
-- **New schedule** and **Duplicate** edit a draft that Create adds. **Delete** asks inline and never forces, so msdb
-  refuses one a job uses (`IN_USE`, 14372), and says how many jobs.
+- **New schedule** and **Duplicate** edit a draft that Create adds. **Delete** asks at the bottom edge of the
+  details, with the focus on Cancel (Escape cancels too), and never forces, so msdb refuses one a job uses (`IN_USE`,
+  14372), and says how many jobs.
 
 Every change is the `agentSchedule` object action on the Agent node, one transaction each: `create` (`sp_add_schedule`,
 then guarded attaches), `update` (the guard, `sp_update_schedule` with what changed, guarded attaches and detaches),

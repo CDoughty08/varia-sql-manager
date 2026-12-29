@@ -4,7 +4,7 @@ import type { LiveTableSpec } from '../src/shared/live/catalog'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 import { GridData } from '../src/renderer/src/grid/data'
 import { gridLabel, toneColumnOf, type GridViewport } from '../src/renderer/src/grid/GridView'
-import type { GridSelection } from '../src/renderer/src/grid/selection'
+import { picksActiveRow, type GridSelection } from '../src/renderer/src/grid/selection'
 import { pickedSelection, remapSelection, remapTop, sameSelection, survivingRow, type RowMap } from '../src/renderer/src/grid/swap'
 import { tileColumnOf, tileRowOf } from '../src/renderer/src/grid/tiles'
 import { keyOfRow, LiveGrid, liveGridText, prepareMs, readSpans, selectedRows, trackedRowMap, wantedRows, type LiveGridHooks, type LiveGridState, type LiveGridView } from '../src/renderer/src/live/LiveGrid'
@@ -76,6 +76,24 @@ describe('grid swap', () => {
     const all: GridSelection = { entry: 'a', active: cell(0), blocks: [{ kind: 'all', anchor: cell(0), focus: cell(2, 3) }] }
     expect(pickedSelection(all, map({}), 3, 3, 4)!.blocks[0].kind).toBe('all')
     expect(pickedSelection(all, map({ 1: 4 }), 3, 6, 4)!.blocks.map(block => [block.kind, block.anchor.row, block.focus.row])).toEqual([['rows', 0, 0], ['rows', 2, 2], ['rows', 4, 4]])
+  })
+  it('with one row to act on, clears the picks when the active row leaves and keeps whole columns and Select All whole', () => {
+    const pick = (of: GridSelection, to: Record<number, number>, rows: number) => pickedSelection(of, map(to), 3, rows, 4, true)
+    const block = (kind: 'cells' | 'columns' | 'all', row: number, to = row) => ({ kind, anchor: cell(row), focus: cell(to) })
+    const sel = (active: number, ...blocks: ReturnType<typeof block>[]): GridSelection => ({ entry: 'a', active: cell(active), blocks })
+    expect(pick(sel(2, block('cells', 0, 2)), { 2: -1 }, 2)).toBeUndefined()
+    expect(pick(sel(2, block('cells', 0), block('cells', 2)), { 2: -1 }, 2)).toBeUndefined()
+    // A picked row that is not the active one leaves alone.
+    expect(pick(sel(2, block('cells', 0, 2)), { 0: -1, 1: 0, 2: 1 }, 2)).toEqual(sel(1, block('cells', 0, 1)))
+    for (const kind of ['columns', 'all'] as const) {
+      expect(pick(sel(0, block(kind, 0)), { 0: 2 }, 6)).toEqual(sel(2, block(kind, 2)))
+      expect(pick(sel(0, block(kind, 0)), { 0: -1, 1: 0, 2: 1 }, 2)).toEqual(sel(0, block(kind, 0)))
+    }
+    // Mixed: the column stays without the lost pick; a pick before the column stays, and is still not what commands act on.
+    expect(pick(sel(2, block('columns', 0), block('cells', 2)), { 2: -1 }, 2)).toEqual(sel(1, block('columns', 1)))
+    const under = pick(sel(0, block('cells', 1), block('columns', 0)), { 0: -1, 1: 0, 2: 1 }, 2)!
+    expect(under).toEqual(sel(0, block('cells', 0), block('columns', 0)))
+    expect(picksActiveRow(under)).toBe(false)
   })
   it('keeps the first row shown first at the same pixel offset, and a view at the top at the top', () => {
     expect(remapTop(20 * 10 + 7, map({ 10: 30 }))).toBe(20 * 30 + 7)
@@ -195,7 +213,7 @@ function table(o: { ids?: string[]; spec?: LiveTableSpec; mode?: 'snapshot' | 'a
   const release = () => { state = 'released'; for (const listener of [...listeners]) listener() }
   return { probe: 'debug.synthetic.grid', index: 0, mode: o.mode ?? 'snapshot', descriptor, handle, reads, lose, release, listeners, ...o.tracked ? { tracked: o.tracked } : {}, ...o.departed ? { departed: o.departed } : {}, ...o.rolledFrom !== undefined ? { rolledFrom: o.rolledFrom } : {}, ...o.restarted ? { restarted: true } : {} }
 }
-function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: LiveGridState; options?: LiveProbeOptions; selection?: GridSelection; pickedRows?: boolean } = {}) {
+function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: LiveGridState; options?: LiveProbeOptions; selection?: GridSelection; pickedRows?: boolean; columnSelection?: boolean } = {}) {
   let current: LiveTable | undefined
   const timers = manualTimers()
   const ticks = new Set<(tick: AppliedTick) => void>()
@@ -222,7 +240,7 @@ function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: L
     swap: (handle, _descriptor, mapRow, o) => {
       view.swaps.push({ handle, mapRow, ...o?.muted ? { muted: o.muted } : {}, ...o?.top !== undefined ? { top: o.top } : {} })
       const rows = handle.getSnapshot().rowsAvailable, before = view.selection
-      view.selection = own.pickedRows ? pickedSelection(view.selection, mapRow, view.rows, rows, 2) : remapSelection(view.selection, mapRow, rows, 2)
+      view.selection = own.pickedRows ? pickedSelection(view.selection, mapRow, view.rows, rows, 2, own.columnSelection === true) : remapSelection(view.selection, mapRow, rows, 2)
       view.rows = rows
       if (view.selection && !sameSelection(before, view.selection)) view.hooks!.onSelection(view.selection)
       if (view.viewport) view.viewport = { ...view.viewport, rows, firstRow: Math.max(0, Math.min(rows - 1, mapRow(view.viewport.firstRow))) }
@@ -238,7 +256,7 @@ function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: L
   const copies: unknown[] = []
   const api = { copyResults: vi.fn(async (request: unknown) => { copies.push(request); return { ok: true as const, value: { rows: 1, bytes: 1, truncatedCells: 0, partial: false, capped: 0 } } }), saveResults: vi.fn(async () => ({ ok: true as const, value: null })) }
   const grid = new LiveGrid({
-    live, probe: 'debug.synthetic.grid', spec, api, newId: () => 'job', timers: timers.timers, ...own.index !== undefined ? { table: own.index } : {}, ...own.state ? { state: own.state } : {}, ...own.pickedRows ? { pickedRows: true } : {},
+    live, probe: 'debug.synthetic.grid', spec, api, newId: () => 'job', timers: timers.timers, ...own.index !== undefined ? { table: own.index } : {}, ...own.state ? { state: own.state } : {}, ...own.pickedRows ? { pickedRows: true, columnSelection: own.columnSelection === true } : {},
     createView: (first, hooks) => { view.created = first; view.hooks = hooks; view.rows = first.handle.getSnapshot().rowsAvailable; if (own.state?.selection) view.selection = own.state.selection; return fake }
   })
   const emit = (next: LiveTable) => { current = next; for (const listener of [...ticks]) listener({ subscriptionId: 's', tick: {} as LiveTick }) }
@@ -366,6 +384,14 @@ describe('LiveGrid', () => {
     await settle()
     expect(left.view.created).toBeDefined()
     expect(left.grid.getSnapshot().selection).toBeUndefined()
+  })
+
+  it.each([[false, [['rows', 1, 3]]], [true, [['all', 1, 1]]]] as const)('resumes Select All with columnSelection %s: narrowed to its rows for bulk commands, else whole', async (columnSelection, blocks) => {
+    const state: LiveGridState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, selection: { entry: 'a', active: cell(0), blocks: [{ kind: 'all', anchor: cell(0), focus: cell(0) }] }, keysIn: 'before', rowKeys: new Map([[0, '10'], [1, '11'], [2, '12']]), rowCount: 3, allKeys: true }
+    const { grid, emit } = harness(keySpec, { state, pickedRows: true, columnSelection })
+    emit(table({ ids: ['9', '10', '11', '12'] }))
+    await settle()
+    expect(grid.getSnapshot().selection?.blocks.map(block => [block.kind, block.anchor.row, block.focus.row])).toEqual(blocks)
   })
 
   const pickThree: GridSelection = { entry: 'a', active: cell(2), blocks: [{ kind: 'rows', anchor: cell(0), focus: cell(2) }] }

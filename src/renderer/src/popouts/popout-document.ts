@@ -16,6 +16,19 @@ const styleSelector = 'style:not([data-monaco-style]), link[rel="stylesheet"]'
 
 /** Maximum wait before revealing a popout if a cloned `<link rel="stylesheet">` never fires `load`/`error`. */
 export const popoutStylesFallbackMs = 150
+/**
+ * Holds a popout's elements to its height until the cloned `<link>`s have loaded. A windowed list without its style sheet is
+ * as tall as all its rows, so a focus or a frame that laid it out by then made it draw every one of them, which froze
+ * every window (the page has one thread for all of them). styles.css sets `--popout-styled`, so the hold ends in the style
+ * pass that applies it: a frame before the link's `load` would otherwise clamp a restored scroll position.
+ */
+export const unstyledBounds = '@container not style(--popout-styled: 1) { * { max-height: 100vh !important; } }'
+
+/** Current page zoom factor (e.g. 1.0 at 100%, 1.2 at +1 level). */
+export function pageZoomFactor(): number {
+  const raw = typeof window !== 'undefined' && typeof window.varia?.zoomFactor === 'function' ? window.varia.zoomFactor() : 1
+  return Number.isFinite(raw) && raw > 0 ? raw : 1
+}
 
 const isStyleElement = (node: Node): node is Element =>
   node.nodeType === 1 && (node as Element).matches(styleSelector)
@@ -54,16 +67,11 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
   let revealTimer: ReturnType<typeof setTimeout> | undefined
   let holdingReveal = false
   let disposed = false
+  let bounds: HTMLStyleElement | undefined
   const linkListeners = new Map<HTMLLinkElement, () => void>()
   const reveal = () => {
     holdingReveal = false
     if (revealTimer !== undefined) { clearTimeout(revealTimer); revealTimer = undefined }
-    for (const [link, listener] of linkListeners) {
-      link.removeEventListener('load', listener)
-      link.removeEventListener('error', listener)
-    }
-    linkListeners.clear()
-    pendingLinks.clear()
     if (!child.closed && doc.documentElement.style.opacity === '0') doc.documentElement.style.opacity = ''
   }
   const onLinkSettled = (link: HTMLLinkElement) => {
@@ -74,12 +82,20 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
       link.removeEventListener('error', listener)
       linkListeners.delete(link)
     }
-    if (pendingLinks.size === 0) reveal()
+    if (pendingLinks.size > 0) return
+    bounds?.remove()
+    bounds = undefined
+    reveal()
   }
   // Sheets in the main document's order; a dev-server sheet replaced by hot reload is replaced here too.
   const syncStyles = (initial = false) => {
     const sources = [...main.head.querySelectorAll(styleSelector)]
-    for (const [source, clone] of clones) if (!source.isConnected) { clone.remove(); clones.delete(source) }
+    for (const [source, clone] of clones) if (!source.isConnected) {
+      clone.remove()
+      clones.delete(source)
+      // One taken out while it loads never says that it has.
+      if (pendingLinks.has(clone as HTMLLinkElement)) onLinkSettled(clone as HTMLLinkElement)
+    }
     const addedLinks: HTMLLinkElement[] = []
     const wanted = sources.map(source => {
       let clone = clones.get(source)
@@ -113,6 +129,10 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
       }
       if (pendingLinks.size > 0 && !disposed) {
         holdingReveal = true
+        // It outlasts the reveal's fallback: a sheet slower than that still leaves the content unstyled.
+        bounds = doc.createElement('style')
+        bounds.textContent = unstyledBounds
+        head.append(bounds)
         // Use opacity: 0 rather than visibility: hidden so controls inside OS dialogs remain focusable on initial mount.
         doc.documentElement.style.opacity = '0'
         revealTimer = setTimeout(reveal, popoutStylesFallbackMs)
@@ -139,6 +159,7 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
     setTitle: value => { if (!child.closed) doc.title = value },
     dispose: () => {
       disposed = true
+      for (const link of [...pendingLinks]) onLinkSettled(link)
       reveal()
       styles.disconnect()
       attributes.disconnect()

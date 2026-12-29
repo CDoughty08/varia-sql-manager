@@ -289,7 +289,7 @@ export default function AlertDocument({ documentId }: { documentId: string }) {
   </>
   return <FieldHints resetKey="alert"><ObjectInspectorFrame id={`agent-alert-${state.id}`} surface="full" title={name} subtitle={model?.alert || saved ? 'Alert Properties' : 'New Alert'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Alerts' }]}
-    state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'alert', live)} {...saved ? { room: stateRoom } : {}}>{model && <History model={model} />}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
+    state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'alert', live)} keptTarget={{ documentId, server: state.server, noun: 'alert', isLive: () => alertDocuments.live(documentId) }} {...saved ? { room: stateRoom } : {}}>{model && <History model={model} />}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab="alert" onSelectTab={() => {}}
     attributes={{ 'data-agent-alert': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void alertDocuments.deliver(state.id, destination) }}
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}

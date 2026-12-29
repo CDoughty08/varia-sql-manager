@@ -1,11 +1,12 @@
 import type { AdvancedConnectionOptions, ConnectionOptions, ProviderConnectionOptions } from '../../shared/contracts'
-import type { ConnectionDetails } from '../../shared/connection-targets'
+import type { ConnectionDetails, ConnectionTarget, ConnectionTargetOptions } from '../../shared/connection-targets'
 import { showsIdentity } from '../../shared/auth'
-import { advancedDefaults } from '../../shared/connections'
+import { advancedDefaults, type ConnectionProfile } from '../../shared/connections'
 import { environmentTag } from '../../shared/environments'
 import { connectionPresets } from '../../shared/theme/connection-colors'
 import type { ProviderId } from '../../shared/providers'
 import { bigQueryDefaults } from './bigquery-connect-form'
+import { optionsWith } from './services/connections'
 
 /** Initial SQL and target database handed over by an SSIS Studio -> SQL Workbench bridge request. */
 export interface PendingBridgeSql {
@@ -30,6 +31,7 @@ export interface ConnectIncomingRequest {
   readonly pendingMonitor?: boolean
   readonly pendingBridgeSql?: PendingBridgeSql
   readonly keepFocus?: boolean
+  readonly stayInDocument?: boolean
 }
 export interface ConnectRequestTrigger {
   readonly kind: 'open' | 'reconnect' | 'execute' | 'monitor' | 'bridge'
@@ -42,14 +44,47 @@ export interface ConnectRequestTrigger {
   readonly pendingBridgeSql?: PendingBridgeSql
   /** Once connected, the active document takes the focus rather than Object Explorer. */
   readonly keepFocus?: boolean
+  /** Once connected, stay on the current document instead of opening a new empty query tab. */
+  readonly stayInDocument?: boolean
   /** The engine a request without server details is for (F5 on a query tab, Activity Monitor): a closed dialog opens a
    *  new connection of that type, not the type History used last. An open dialog keeps its form. */
   readonly engine?: ProviderId
 }
 export type ConnectRequestPlan =
-  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingExecuteKind?: 'batch' | 'statement'; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql; readonly keepFocus?: boolean }
+  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingExecuteKind?: 'batch' | 'statement'; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql; readonly keepFocus?: boolean; readonly stayInDocument?: boolean }
   | { readonly action: 'raise'; readonly ignoredKind?: ConnectIncomingRequest['kind'] }
   | { readonly action: 'incoming'; readonly request: ConnectIncomingRequest }
+
+/**
+ * The server a kept document's copy without a target was on, from what it calls it: that may be the name its connection was given, so
+ * Connect fills in the one server the saved connections know by it, as its address or its name, and nothing when they know none or several.
+ */
+export function keptServerNamed(name: string, profiles: readonly Pick<ConnectionProfile, 'options'>[]): string | undefined {
+  const wanted = name.trim().toLowerCase(), servers = new Map<string, string>()
+  if (wanted) for (const { options } of profiles)
+    if ([options.server, options.displayName].some(value => value?.trim().toLowerCase() === wanted)) servers.set(options.server.trim().toLowerCase(), options.server)
+  return servers.size === 1 ? [...servers.values()][0] : undefined
+}
+
+/**
+ * Connect, asked for from a kept Agent document or table design: with its target's settings, or for a copy without one with `server` if
+ * known. A target in Object Explorer is connected again as itself. A hidden one is not: a new target takes the draft over
+ * only once its account proved the same.
+ */
+export function planKeptConnect({ target, remembered, server, blank }: {
+  readonly target?: Pick<ConnectionTarget, 'id' | 'details' | 'inExplorer'> & { readonly options: Exclude<ConnectionTargetOptions, { readonly provider: 'bigquery' }> }
+  readonly remembered?: { readonly id: string; readonly options: ProviderConnectionOptions }
+  readonly server?: string
+  readonly blank: ConnectionOptions
+}): ConnectRequestTrigger {
+  const request = { kind: 'reconnect', engine: 'sqlserver', keepFocus: true, stayInDocument: true } as const
+  if (!target) return server ? { ...request, options: { ...blank, server } } : request
+  return {
+    ...request,
+    ...target.inExplorer ? { reconnecting: remembered?.id ?? target.id, targetId: target.id } : {},
+    options: remembered?.options ?? optionsWith(target.options, target.details), autoReconnect: target.details.autoReconnect
+  }
+}
 
 /** Status notice shown when an incoming request arrives while Connect is busy or awaiting confirmation. */
 export function busyRequestNotice(kind: ConnectIncomingRequest['kind']): string {
@@ -88,7 +123,8 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
       ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {}),
-      ...(trigger.keepFocus ? { keepFocus: true } : {})
+      ...(trigger.keepFocus ? { keepFocus: true } : {}),
+      ...(trigger.stayInDocument ? { stayInDocument: true } : {})
     }
   }
   if (trigger.kind === 'open') return { action: 'raise' }
@@ -106,7 +142,8 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       ...(trigger.pendingExecuteKind ? { pendingExecuteKind: trigger.pendingExecuteKind } : {}),
       pendingMonitor: trigger.kind === 'monitor',
       ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {}),
-      ...(trigger.keepFocus ? { keepFocus: true } : {})
+      ...(trigger.keepFocus ? { keepFocus: true } : {}),
+      ...(trigger.stayInDocument ? { stayInDocument: true } : {})
     }
   }
 }
@@ -116,17 +153,18 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
  * SSIS Studio always opens. A connection an object dialog waited for lets that dialog go on, so it takes no query and opens none; a
  * reused one only shows its root. An open object dialog, whichever server it is on, keeps the focus.
  */
-export function planConnectFollowUp({ workspace, bridge, reused, connection, dialog }: {
+export function planConnectFollowUp({ workspace, bridge, reused, stayInDocument = false, connection, dialog }: {
   readonly workspace: 'sql' | 'ssis'
   readonly bridge: boolean
   readonly reused: boolean
+  readonly stayInDocument?: boolean
   readonly connection: { readonly id: string; readonly targetId?: string }
   readonly dialog?: { readonly connectionId: string; readonly targetId?: string }
 }): { readonly focusExplorer: boolean; readonly document?: 'bridge' | 'query' } {
   // Connecting from SSIS Studio (Deploy, Import) keeps the focus there, and neither spawns a hidden query tab nor focuses the inert Object Explorer.
   if (workspace === 'ssis' && !bridge) return { focusExplorer: false }
   const resumed = !!dialog && (dialog.connectionId === connection.id || (dialog.targetId !== undefined && dialog.targetId === connection.targetId))
-  return { focusExplorer: !dialog, ...bridge ? { document: 'bridge' } : reused || resumed ? {} : { document: 'query' } }
+  return { focusExplorer: !dialog, ...bridge ? { document: 'bridge' } : reused || resumed || stayInDocument ? {} : { document: 'query' } }
 }
 
 /** Limits for Connect's resizable saved-connections rail; shared between CSS/layout and tests. */

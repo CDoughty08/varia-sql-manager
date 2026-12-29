@@ -16,7 +16,10 @@ import SsisEditorModal from '../src/renderer/src/ssis-studio/editors/SsisEditorM
 import ExecuteSqlEditor from '../src/renderer/src/ssis-studio/editors/ExecuteSqlEditor'
 import { ForEachLoopEditor } from '../src/renderer/src/ssis-studio/editors/LoopEditors'
 import GenericPropertyGrid from '../src/renderer/src/ssis-studio/editors/GenericPropertyGrid'
+import ConditionalSplitEditor from '../src/renderer/src/ssis-studio/editors/ConditionalSplitEditor'
+import { packageVariableOptions } from '../src/renderer/src/ssis-studio/editors/variable-options'
 import DerivedColumnEditor from '../src/renderer/src/ssis-studio/editors/DerivedColumnEditor'
+import ScriptComponentEditor from '../src/renderer/src/ssis-studio/editors/ScriptComponentEditor'
 import OleDbEditor from '../src/renderer/src/ssis-studio/editors/OleDbEditor'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -231,6 +234,319 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Search properties"]')!
     act(() => { setInputValue(filterInput, 'Transaction') })
     expect(host.textContent).not.toContain('Unsaved')
+  })
+})
+
+describe('A name the package does not take', () => {
+  const nameProblem = (name: string) => name === 'Taken' ? 'An item named "Taken" already exists in this scope.' : null
+  const button = (host: HTMLElement, text: string) => [...host.querySelectorAll('button')].find(item => item.textContent?.includes(text))!
+  const alert = (host: HTMLElement) => host.querySelector('[role="alert"]')?.textContent
+  const executable = (over: Partial<SsisExecutableDto> = {}) => ({ kind: 'executable', executable: makeExec(over) }) as const
+  const component = (kind: SsisDataFlowComponentDto['kind'], role: SsisDataFlowComponentDto['role'] = 'Transform') => ({ kind: 'component', component: makeComponent({ kind, role }), upstreamColumns: [] }) as const
+
+  it.each([
+    ['Execute SQL Task', executable(), 'Parameter Mapping'],
+    ['Script Task', executable({ kind: 'ScriptTask', creationName: 'Microsoft.ScriptTask' }), 'Expressions'],
+    ['For Loop', executable({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true }), ''],
+    ['Foreach Loop', executable({ kind: 'ForEachLoop', creationName: 'STOCK:FOREACHLOOP', isContainer: true }), 'Variable Mappings'],
+    ['Derived Column', component('DerivedColumn'), ''],
+    ['Conditional Split', component('ConditionalSplit'), ''],
+    ['Lookup', component('Lookup'), 'Columns'],
+    ['Script Component', component('ScriptComponent'), 'Connections'],
+    ['OLE DB Source', component('OleDbSource', 'Source'), 'Columns'],
+    ['OLE DB Destination', component('OleDbDestination', 'Destination'), 'Mappings'],
+    ['Flat File Source', component('FlatFileSource', 'Source'), ''],
+    ['Flat File Destination', component('FlatFileDestination', 'Destination'), '']
+  ] as const)('keeps the editor of the %s open and says why at the name', (_name, item, otherTab) => {
+    const onApply = vi.fn(), onClose = vi.fn()
+    const { host } = mount(createElement(SsisEditorModal, { target: { ...item, nameProblem, onApply }, packageId: 'pkg-1', connections: [], onClose }))
+    const field = () => host.querySelector<HTMLInputElement>('.ssis-ed-name-field input')!
+    act(() => setInputValue(field(), 'Taken'))
+    expect(alert(host)).toBe('An item named "Taken" already exists in this scope.')
+    if (otherTab) {
+      act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent?.includes(otherTab))!.click())
+      expect(field()).toBeNull()
+    }
+    const shown = vi.fn()
+    HTMLElement.prototype.scrollIntoView = function () { shown(this) }
+    act(() => (button(host, 'Apply Changes') ?? button(host, 'Apply')).click())
+    expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0])
+    expect(document.activeElement).toBe(field())
+    // In a low editor the message can be below what is in view, also when it was there before.
+    expect(shown).toHaveBeenLastCalledWith(host.querySelector('[role="alert"]'))
+    Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+    expect(field().getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(field().getAttribute('aria-describedby')!)?.textContent).toBe(alert(host))
+    act(() => setInputValue(field(), 'Free'))
+    expect(alert(host)).toBeUndefined()
+  })
+
+  it.each([['task', executable({ kind: 'ExecuteProcess' }), 'objectName'], ['component', component('Sort'), 'name']] as const)('keeps the property grid of a %s open when Apply is what ends the typing', (_name, item, key) => {
+    const onApply = vi.fn()
+    const { host } = mount(createElement(SsisEditorModal, { target: { ...item, nameProblem, onApply }, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, before = field.value
+    const type = (value: string) => act(() => { field.focus(); setInputValue(field, value) })
+    const pressApply = () => {
+      const apply = button(host, 'Apply Changes')
+      act(() => { apply.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+      act(() => { field.blur() })
+      act(() => { apply.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
+    }
+    type('Taken')
+    pressApply()
+    expect(onApply).not.toHaveBeenCalled()
+    expect(alert(host)).toBe('Name: An item named "Taken" already exists in this scope.')
+    expect(field.value).toBe(before)
+    type('Free')
+    pressApply()
+    expect(onApply.mock.calls.map(([updated]) => updated[key])).toEqual(['Free'])
+  })
+})
+
+describe('An expression that is missing', () => {
+  const constraint = {
+    id: 'c1', refId: 'Package.PrecedenceConstraints[Constraint]', dtsId: 'c1', objectName: 'Constraint', fromRefId: 'Package\\A', toRefId: 'Package\\B', value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false
+  } as const
+  const loop = makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true })
+
+  it('is marked in the property grid of a For Loop too, until something is typed', () => {
+    const onApply = vi.fn()
+    const target = { kind: 'executable', forceGeneric: true, executable: loop, onApply } as Parameters<typeof SsisEditorModal>[0]['target']
+    const { host } = mount(createElement(SsisEditorModal, { target, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const field = () => host.querySelector<HTMLInputElement>('[data-descriptor-id="forLoop:evalExpression"] .ssis-props-val :is(input, textarea)')!
+    expect(field().getAttribute('aria-invalid')).toBeNull()
+    act(() => [...host.querySelectorAll('button')].find(item => item.textContent === 'Apply Changes')!.click())
+    expect(onApply).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(field())
+    expect(field().getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(field().getAttribute('aria-describedby')!)?.textContent).toBe('EvalExpression: Enter the condition that keeps the loop running.')
+    act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field()), 'value')!.set!.call(field(), '@[User::Rows] > 0')
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(field().getAttribute('aria-invalid')).toBeNull()
+  })
+
+  it.each([
+    ['a constraint', { kind: 'constraint', constraint }, 'textarea[aria-label="Precedence Constraint Expression"]', 'Enter the expression that decides whether the constraint is met.', 'ExpressionOrConstraint'],
+    ['a For Loop', { kind: 'executable', executable: loop }, 'input[aria-label="EvalExpression"]', 'Enter the condition that keeps the loop running.', '']
+  ] as const)('is asked for when %s is applied, not before', (_name, item, selector, message, operation) => {
+    const onApply = vi.fn(), onClose = vi.fn()
+    const { host } = mount(createElement(SsisEditorModal, { target: { ...item, onApply } as Parameters<typeof SsisEditorModal>[0]['target'], packageId: 'pkg-1', connections: [], onClose }))
+    const field = host.querySelector<HTMLTextAreaElement | HTMLInputElement>(selector)!
+    const alert = () => host.querySelector('[role="alert"]')?.textContent
+    const apply = () => act(() => [...host.querySelectorAll('button')].find(item => item.textContent === 'Apply Changes')!.click())
+    const type = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(field.placeholder).toMatch(/^e\.g\. /)
+    if (operation) act(() => setInputValue(host.querySelector<HTMLSelectElement>('select[aria-label="Evaluation Operation"]')!, operation))
+    type('  ')
+    expect(alert()).toBeUndefined()
+    apply()
+    expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0])
+    expect(alert()).toBe(message)
+    expect(document.activeElement).toBe(field)
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    expect(document.getElementById(field.getAttribute('aria-describedby')!)?.textContent).toBe(message)
+    type('@[User::Rows] > 0')
+    expect(alert()).toBeUndefined()
+    apply()
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
+
+  it('is not missing from a For Loop whose condition a property expression sets', () => {
+    const onApply = vi.fn()
+    const set = { ...loop, propertyExpressions: [{ name: 'evalexpression', expression: '"@[User::Rows] < 10"' }] }
+    const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable: set, onApply }, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="EvalExpression"]')!
+    expect([field.getAttribute('aria-required'), field.closest('label')!.textContent]).toEqual(['false', 'EvalExpression (continue condition, set by a property expression)'])
+    act(() => [...host.querySelectorAll('button')].find(item => item.textContent === 'Apply Changes')!.click())
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onApply.mock.calls[0]![0].propertyExpressions).toEqual(set.propertyExpressions)
+  })
+
+  it('does not matter to a constraint that evaluates only its value', () => {
+    const onApply = vi.fn()
+    const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'constraint', constraint, onApply }, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    act(() => [...host.querySelectorAll('button')].find(item => item.textContent === 'Apply Changes')!.click())
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('A shared script that cannot be linked', () => {
+  it.each([
+    ['there is none', 'CSharp', [], 'There is no shared script to link.'],
+    ['the task is Visual Basic', 'VisualBasic', [{ name: 'Audit', kind: 'scriptTask', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: '', usages: [] }], 'Only a C# script can be linked, and this one is Visual Basic.']
+  ])('keeps the Script Task editor open and says that %s', async (_name, language, sharedScripts, message) => {
+    const onApply = vi.fn(), onClose = vi.fn()
+    const executable = makeExec({ kind: 'ScriptTask', creationName: 'Microsoft.ScriptTask', objectDataXml: `<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_1" Language="${language}" EntryPoint="Main" /></DTS:ObjectData>` })
+    const { host } = mount(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable, onApply }, packageId: 'pkg-1', connections: [], sharedScripts: sharedScripts as unknown as Parameters<typeof SsisEditorModal>[0]['sharedScripts'], onLinkSharedTaskScript: vi.fn(), onClose
+    }))
+    const card = (name: string) => [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.textContent?.includes(name))!
+    const apply = () => act(async () => [...host.querySelectorAll<HTMLElement>('.ssis-ed-footer button')].find(item => item.textContent === 'Apply')!.click())
+    act(() => card('Link Shared Script').click())
+    act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent?.includes('Expressions'))!.click())
+    await apply()
+    expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 0])
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(message)
+    expect(document.activeElement).toBe(card('Link Shared Script'))
+    act(() => card('Package-Local Script').click())
+    await apply()
+    // Nothing else was changed.
+    expect([onApply.mock.calls.length, onClose.mock.calls.length]).toEqual([0, 1])
+  })
+})
+
+describe('A For Loop in the property grid', () => {
+  it('is not applied without a condition, and shows where to enter it', () => {
+    const onApply = vi.fn()
+    const { host } = mount(createElement(GenericPropertyGrid, { mode: 'executable', executable: makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true }), packageId: 'pkg-1', onApply, onCancel: vi.fn() }))
+    const apply = () => act(() => [...host.querySelectorAll('button')].find(item => item.textContent?.includes('Apply Changes'))!.click())
+    const field = () => host.querySelector<HTMLInputElement>('input[aria-label="EvalExpression"]')
+    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Search properties"]')!, 'Description'))
+    expect(field()).toBeNull()
+    for (let press = 0; press < 2; press++) {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      apply()
+      expect(onApply).not.toHaveBeenCalled()
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe('EvalExpression: Enter the condition that keeps the loop running.')
+      expect(document.activeElement).toBe(field())
+    }
+    act(() => { setInputValue(field()!, '@i < 10'); field()!.blur() })
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    apply()
+    expect((onApply.mock.calls[0]![0] as SsisExecutableDto).attributes?.['DTS:EvalExpression']).toBe('@i < 10')
+  })
+
+  it('is applied when a property expression sets its condition', async () => {
+    let expression = '"@[User::Rows] < 10"'
+    cleanups.push(registerExpressionEditorHook(async () => ({ accepted: true, expression })))
+    const onApply = vi.fn()
+    const { host } = mount(createElement(GenericPropertyGrid, { mode: 'executable', executable: makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true }), packageId: 'pkg-1', onApply, onCancel: vi.fn() }))
+    const apply = () => act(() => [...host.querySelectorAll('button')].find(item => item.textContent?.includes('Apply Changes'))!.click())
+    const enter = (next: string) => act(async () => { expression = next; host.querySelector<HTMLElement>('[data-descriptor-id="forLoop:evalExpression"] button[aria-label*="xpression"]')!.click() })
+    apply()
+    expect(host.querySelector('[role="alert"]')).not.toBeNull()
+    await enter(expression)
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    apply()
+    expect((onApply.mock.calls[0]![0] as SsisExecutableDto).propertyExpressions).toEqual([{ name: 'EvalExpression', expression }])
+    await enter('')
+    apply()
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Rows added to a mapping or a column list', () => {
+  const availableVariables = [
+    { name: 'User::BatchDate', dataType: 'String', readOnly: false },
+    { name: 'User::Fixed', dataType: 'String', readOnly: true },
+    { name: '$Project::BatchName', dataType: 'String', readOnly: true }
+  ]
+  const press = (host: HTMLElement, text: string) => act(() => { [...host.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent)?.includes(text))!.click() })
+  const suggested = (input: HTMLInputElement) => [...document.getElementById(input.getAttribute('list')!)!.querySelectorAll('option')].map(option => option.value)
+  const note = (input: HTMLInputElement) => document.getElementById(input.getAttribute('aria-describedby') ?? '')?.textContent
+  const foreach = { creationName: 'STOCK:FOREACHLOOP', kind: 'ForEachLoop', isContainer: true } as const
+
+  it.each([
+    ['a parameter', {}, 'Parameter Mapping', 'Add Parameter', 'Parameter variable name', ['User::BatchDate', 'User::Fixed', '$Project::BatchName']],
+    ['a result', {}, 'Result Set', 'Add Result Mapping', 'Result target variable', ['User::BatchDate']],
+    ['a Foreach value', foreach, 'Variable Mappings', 'Add Mapping', 'Mapped variable', ['User::BatchDate']]
+  ] as const)('starts %s without a variable, offers those of the package and marks one it does not have', (_name, over, tab, add, label, offered) => {
+    const onApply = vi.fn()
+    const target = { kind: 'executable', executable: makeExec(over), onApply } as const
+    const { host, rerender } = mount(createElement(SsisEditorModal, { target, packageId: 'pkg-1', connections: [], availableVariables, onClose: vi.fn() }))
+    press(host, tab)
+    press(host, add)
+    press(host, add)
+    const inputs = [...host.querySelectorAll<HTMLInputElement>(`input[aria-label="${label}"]`)]
+    expect(inputs.map(input => input.value)).toEqual(['', ''])
+    expect(suggested(inputs[0]!)).toEqual(offered)
+    expect(note(inputs[0]!)).toBeUndefined()
+
+    const type = (value: string) => {
+      act(() => { inputs[0]!.focus(); setInputValue(inputs[0]!, value) })
+      expect(note(inputs[0]!)).toBeUndefined()
+      act(() => { inputs[0]!.blur() })
+    }
+    type('User::Param1')
+    expect(note(inputs[0]!)).toBe('The package has no variable named User::Param1.')
+    type('')
+    expect(note(inputs[0]!)).toBe('Choose a variable, or remove this row.')
+    for (const known of ['user::batchdate', 'BatchDate', '$Project::BatchName']) { type(known); expect(note(inputs[0]!)).toBeUndefined() }
+    type('User::Later')
+    // Nothing is marked while the variables of the package are not known.
+    rerender(createElement(SsisEditorModal, { target, packageId: 'pkg-1', connections: [], onClose: vi.fn() }))
+    expect(note(inputs[0]!)).toBeUndefined()
+    // The second row is still empty: another tab does not hide it, and each try leads to it.
+    const other = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(item => item.getAttribute('aria-selected') === 'false')!
+    const second = () => [...host.querySelectorAll<HTMLInputElement>(`input[aria-label="${label}"]`)][1]!
+    for (let attempt = 0; attempt < 2; attempt++) {
+      act(() => other.click())
+      press(host, 'Apply Changes')
+      expect(onApply).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(second())
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe('Choose a variable, or remove this row.')
+      expect(note(second())).toBe('Choose a variable, or remove this row.')
+    }
+    // The message lies over the row below, so it gives way when the focus goes there. The field stays marked.
+    act(() => inputs[0]!.isConnected ? inputs[0]!.focus() : host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!.focus())
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect([second().getAttribute('aria-invalid'), note(second())]).toEqual(['true', 'Choose a variable, or remove this row.'])
+    expect(second().parentElement!.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('error')
+    act(() => second().focus())
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('Choose a variable, or remove this row.')
+    act(() => setInputValue(second(), 'BatchDate'))
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    press(host, 'Apply Changes')
+    const applied = onApply.mock.calls[0]![0] as SsisExecutableDto
+    expect(applied.objectDataXml ?? applied.forEachXml).toContain('User::Later')
+    expect(applied.objectDataXml ?? applied.forEachXml).not.toMatch(/User::(Param1|ResultSet|CurrentItem)/)
+  })
+
+  it('marks a mapping of the package that has no variable at once, and does not take the focus for it', () => {
+    const objectDataXml = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" SQLTask:SqlStatementSource="SELECT ?"><SQLTask:ParameterBinding SQLTask:ParameterName="0" SQLTask:DtsVariableName="" SQLTask:ParameterDirection="Input" SQLTask:DataType="3" SQLTask:ParameterSize="-1" /></SQLTask:SqlTaskData></DTS:ObjectData>'
+    const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable: makeExec({ objectDataXml }), onApply: vi.fn() }, packageId: 'pkg-1', connections: [], availableVariables, onClose: vi.fn() }))
+    press(host, 'Parameter Mapping')
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Parameter variable name"]')!
+    expect(note(input)).toBe('Choose a variable, or remove this row.')
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(document.activeElement).not.toBe(input)
+  })
+
+  it('knows the variables of the Variables pane before they are saved', () => {
+    const snapshot = { variables: [{ namespace: 'User', name: 'Old', dataTypeName: 'Int32', readOnly: false }], systemVariables: [{ name: 'PackageName', dataTypeName: 'String' }], packageParameters: [], projectParameters: [] } as unknown as Parameters<typeof packageVariableOptions>[0]
+    const rows = [{ namespace: 'User', name: 'New', dataType: 3, readOnly: false }, { namespace: 'User', name: ' ', dataType: 3, readOnly: false }] as unknown as Parameters<typeof packageVariableOptions>[1]
+    expect(packageVariableOptions(snapshot).map(option => option.name)).toEqual(['User::Old', 'System::PackageName'])
+    expect(packageVariableOptions(snapshot, rows)).toEqual([{ name: 'User::New', dataType: 'Int32', readOnly: false }, { name: 'System::PackageName', dataType: 'String', readOnly: true }])
+  })
+
+  it('gives a new connection of a Script Component a name that is not in use', () => {
+    const { host } = mount(createElement(ScriptComponentEditor, { component: makeComponent({ kind: 'ScriptComponent' }), upstreamColumns: [], packageId: 'pkg-1', connections: [], onApply: vi.fn(), onCancel: vi.fn() }))
+    act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent?.includes('Connections'))!.click())
+    const names = () => [...host.querySelectorAll<HTMLInputElement>('input[aria-label="Script connection name"]')].map(input => input.value)
+    for (let count = 0; count < 3; count += 1) press(host, 'Add Connection')
+    const added = names()
+    expect(new Set(added).size).toBe(3)
+    press(host, 'Remove connection')
+    press(host, 'Add Connection')
+    expect(names().slice(0, 2)).toEqual(added.slice(1))
+    expect(new Set(names()).size).toBe(3)
+  })
+
+  it('gives a new column or case a name that is not in use', () => {
+    const derived = mount(createElement(DerivedColumnEditor, { component: makeComponent(), upstreamColumns: [], packageId: 'pkg-1', onApply: vi.fn(), onCancel: vi.fn() })).host
+    const split = mount(createElement(ConditionalSplitEditor, { component: makeComponent({ kind: 'ConditionalSplit' }), upstreamColumns: [], packageId: 'pkg-1', onApply: vi.fn(), onCancel: vi.fn() })).host
+    for (const [host, add, remove, prefix] of [[derived, 'Add Derived Column', 'Remove derived column', 'DerivedColumn'], [split, 'Add Branch', 'Delete Case 1', 'Case ']] as const) {
+      for (let count = 0; count < 3; count += 1) press(host, add)
+      press(host, remove)
+      press(host, add)
+      const names = [...host.querySelectorAll<HTMLInputElement>('tbody input')].map(input => input.value).filter(value => value.startsWith(prefix))
+      expect(names).toEqual([2, 3, 4].map(number => `${prefix}${number}`))
+    }
   })
 })
 

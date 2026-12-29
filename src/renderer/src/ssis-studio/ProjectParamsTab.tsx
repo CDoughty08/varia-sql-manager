@@ -16,6 +16,7 @@ import {
   validateProjectParamRows,
   validateSsisDesignValue
 } from '../../../shared/ssis-studio/variable-validation'
+import GridNameField from './GridNameField'
 import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import {
@@ -424,16 +425,7 @@ export default function ProjectParamsTab({
               <td className="ssis-cell-mono">
                 <div className="ssis-param-name-cell">
                   <span className="ssis-ns-prefix">$Project::</span>
-                  <input
-                    type="text"
-                    className="ui-field ssis-grid-input"
-                    data-row-field="name"
-                    aria-label={`Parameter name ${row.name}`}
-                    aria-invalid={nameError ? true : undefined}
-                    title={nameError ?? undefined}
-                    value={row.name}
-                    onChange={event => updateRow(row.localKey, { name: event.target.value })}
-                  />
+                  <GridNameField label={`Parameter name ${row.name}`} value={row.name} problem={nameError} onChange={name => updateRow(row.localKey, { name })} />
                 </div>
               </td>
               <td>

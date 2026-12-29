@@ -995,6 +995,12 @@ try {
   await threshold.press('d')
   await expect(varsRefusal).toHaveCount(0)
   expect(await varsLayout()).toEqual(varsBefore)
+  // The message about a name lies over the grid while the name has the focus.
+  await varsGrid.getByLabel('Variable name BatchDate', { exact: true }).fill('a::b')
+  await expect(varsGrid.getByRole('alert')).toHaveText('Variable name cannot contain [ ] :: or control characters.')
+  expect(await varsLayout()).toEqual(varsBefore)
+  await varsGrid.getByLabel('Variable name a::b', { exact: true }).fill('BatchDate')
+  await expect(varsGrid.getByRole('alert')).toHaveCount(0)
   // Refused behind another tab, the save has its field focused once the pane is in front, over the press on its tab.
   await nativeLayout('ssisWindow.search')
   await expect(threshold).toBeHidden()

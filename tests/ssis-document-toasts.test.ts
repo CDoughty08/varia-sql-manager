@@ -48,7 +48,7 @@ async function mount(element: ReactNode, pane?: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
   const press = async (label: string) => { act(() => button(label).click()); await settle() }
-  return { host, button, type, press, unmount, banners: () => host.querySelectorAll('.ssis-inline-banner, [role="alert"]').length }
+  return { host, button, type, press, unmount, banners: () => [...host.querySelectorAll('.ssis-inline-banner, [role="alert"]')].filter(item => !item.closest('.ssis-grid-name-field')).length }
 }
 
 const variable = (id: string, name: string, scopeId: string, scopeName: string) => ({
@@ -98,7 +98,8 @@ describe('a grid document of SSIS Studio', () => {
     const message = 'There is more than one variable User::BatchDate in the scope LoadSales. Rename or remove all but one.'
     expect(toasts()).toEqual([{ severity: 'error', message }])
     expect(document.activeElement).toBe(host.querySelector('input[aria-invalid="true"]'))
-    expect(host.querySelector<HTMLInputElement>('input[aria-invalid="true"]')!.title).toBe(message)
+    // Beside the field while it has the focus, its tooltip otherwise.
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(message)
     expect(banners()).toBe(0)
 
     type('Variable name batchdate', 'BatchEnd')
@@ -209,7 +210,7 @@ describe('a grid document of SSIS Studio', () => {
     type('Parameter name BatchName', '')
     expect(document.activeElement).toBe(document.body)
     const scrolled: Element[] = []
-    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { if (this.matches('input')) scrolled.push(this) })
     cleanups.push(() => vi.restoreAllMocks())
     const field = host.querySelector('input[aria-invalid="true"]')
     await act(async () => { expect(await saveByKey()).toBe(false) })

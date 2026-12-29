@@ -1,6 +1,7 @@
 import type { ApiResult, DocumentKind, OpenFileKind, OpenedFiles, OpenSqlFile, OpenSsisLaunchFile, SqlFile, VariaApi } from '../../../shared/contracts'
 import { lineEndingLabel } from '../../../shared/files/encoding'
 import { parseCrossEngineSql } from '../../../shared/multi-query'
+import type { ProviderId } from '../../../shared/providers'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { documentInfo, type QueryDocument } from '../documents'
@@ -18,6 +19,7 @@ export interface SsisDirtyDocument {
   readonly name: string
   readonly revision: number
   readonly projectId?: string
+  readonly packageId?: string
   /** The connection manager the edits are for, by its listed id. One inside a package belongs to that package's file. */
   readonly connection?: { readonly id: string; readonly packageId?: string }
 }
@@ -28,6 +30,17 @@ export interface SsisDirtyCloseGuard {
   saveDocument(id: string): Promise<boolean>
   /** Current edit revision of a dirty SSIS document, or undefined if it is no longer dirty/open. */
   documentRevision(id: string): number | undefined
+  /**
+   * Called when a close stops: `id` is the document whose question was canceled, if one was, and `answered` are those the
+   * user had already let go with Don't Save. An open editor among them comes forward, and the others get their focus back.
+   */
+  cancelClose?(id: string | undefined, answered?: readonly string[]): void
+  /** Called before asking about a dirty SSIS document: its editor commits a field still being typed in, so that is not taken for a later edit. */
+  prepareClose?(id: string): void
+  /** Called once Don't Save is answered for a dirty SSIS document, while later questions can still stop the close. What its editor was applying stops there; ends when that has. */
+  leaveDocument?(id: string): Promise<void>
+  /** Waits for the shared scripts that are still being linked or wait for that, as a close would cut their requests off. Tells whether there were any: they can leave new changes to ask about. */
+  whenLinked?(): Promise<boolean>
 }
 export interface FileServiceOptions {
   /** Tools › Options › Environment › Documents › Reload modified files unless there are unsaved changes. */
@@ -105,10 +118,10 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     catch (error) { this.reportError(error instanceof Error ? error.message : 'The file operation failed.') }
   }
   /** A new query holding `sql` on the active query's connection, or on `connectionId` (`null` for disconnected) and `database`. */
-  newFile(connectionId?: string | null, database?: string, sql = ''): boolean {
+  newFile(connectionId?: string | null, database?: string, sql = '', provider?: ProviderId): boolean {
     if (!this.canRun()) return false
     this.clearError()
-    this.documents.newQuery(sql, undefined, connectionId, database)
+    this.documents.newQuery(sql, undefined, connectionId, database, false, provider)
     return true
   }
   private async releaseUnclaimed(files: readonly SqlFile[]): Promise<void> {
@@ -118,55 +131,71 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
   /**
    * Opens files main read into tabs, on `target`'s connection and database (the query active when the open began): a
    * file already open activates its tab, and ids no tab claims are released. What could not be opened is reported, and
-   * mixed line endings get a notice.
+   * mixed line endings get a notice. Tells `onOpened`, also when something else could not be opened, whether a document
+   * was opened or activated and no SSIS file took the user to SSIS Studio.
    */
-  private async openFiles({ files, errors, ssisFiles }: OpenedFiles, target: QueryDocument | undefined): Promise<void> {
+  private async openFiles({ files, errors, ssisFiles }: OpenedFiles, target: QueryDocument | undefined, onOpened: (opened: boolean) => void): Promise<void> {
     const mixed: string[] = []
+    let opened = false, openedSsis = false
     try {
-      if (this.disposed) return
-      for (const file of files) {
-        // Main gives a file one id, however its path was spelled or linked.
-        const existing = this.documents.getSnapshot().documents.find(document => document.file?.id === file.id)
-        if (existing) { this.documents.activate(existing.id); continue }
-        if (file.kind === 'sqlplan' || file.kind === 'xdl') this.documents.openText({ name: file.name, text: file.content, kind: file.kind, file: registeredFile(file), eol: file.eol })
-        else if (parseCrossEngineSql(file.content).ok) {
-          // Canonical -- #Dialect file: auto-activate Cross-Engine Split without inheriting the active single-server tab's target/connection.
-          this.documents.openMultiQuery({
-            mode: 'cross', targets: [], name: file.name, sql: file.content, crossView: 'split', unsaved: false, file: registeredFile(file), eol: file.eol
-          })
-        } else this.documents.create(file.name, file.content, target?.database || this.documents.defaultDatabase(target?.connectionId), target?.connectionId, false, registeredFile(file), file.eol)
-        if (file.mixedEol) mixed.push(`Line endings in ${file.name} were mixed; it will be saved with ${lineEndingLabel(file.eol)} line endings.`)
+      try {
+        if (this.disposed) return
+        for (const file of files) {
+          // Main gives a file one id, however its path was spelled or linked.
+          const existing = this.documents.getSnapshot().documents.find(document => document.file?.id === file.id)
+          if (existing) { this.documents.activate(existing.id); opened = true; continue }
+          if (file.kind === 'sqlplan' || file.kind === 'xdl') this.documents.openText({ name: file.name, text: file.content, kind: file.kind, file: registeredFile(file), eol: file.eol })
+          else if (parseCrossEngineSql(file.content).ok) {
+            // Canonical -- #Dialect file: auto-activate Cross-Engine Split without inheriting the active single-server tab's target/connection.
+            this.documents.openMultiQuery({
+              mode: 'cross', targets: [], name: file.name, sql: file.content, crossView: 'split', unsaved: false, file: registeredFile(file), eol: file.eol
+            })
+          } else {
+            const provider = this.documents.inheritedProvider(target)
+            this.documents.create(file.name, file.content, this.documents.inheritedDatabase(target, target?.connectionId, provider), target?.connectionId, false, registeredFile(file), file.eol, provider)
+          }
+          opened = true
+          if (file.mixedEol) mixed.push(`Line endings in ${file.name} were mixed; it will be saved with ${lineEndingLabel(file.eol)} line endings.`)
+        }
+      } finally { await this.releaseUnclaimed(files) }
+      const allErrors = [...errors]
+      if (!this.disposed && ssisFiles?.length) {
+        if (this.options.onSsisLaunchFiles) {
+          try { await this.options.onSsisLaunchFiles(ssisFiles); openedSsis = true }
+          catch (error) { allErrors.push(error instanceof Error ? error.message : 'Could not open SSIS file.') }
+        } else {
+          allErrors.push('SSIS Studio is unavailable in this session.')
+        }
       }
-    } finally { await this.releaseUnclaimed(files) }
-    const allErrors = [...errors]
-    if (!this.disposed && ssisFiles?.length) {
-      if (this.options.onSsisLaunchFiles) {
-        try { await this.options.onSsisLaunchFiles(ssisFiles) }
-        catch (error) { allErrors.push(error instanceof Error ? error.message : 'Could not open SSIS file.') }
-      } else {
-        allErrors.push('SSIS Studio is unavailable in this session.')
-      }
+      if (allErrors.length) throw new Error([...allErrors, ...mixed].join(' '))
+      // Visual Studio asks; this is a notice, and the text opens with one kind of line ending, which Save writes.
+      if (mixed.length) this.reportError(mixed.join(' '), 'warning')
+    } finally {
+      onOpened(!this.disposed && opened && !openedSsis)
     }
-    if (allErrors.length) throw new Error([...allErrors, ...mixed].join(' '))
-    // Visual Studio asks; this is a notice, and the text opens with one kind of line ending, which Save writes.
-    if (mixed.length) this.reportError(mixed.join(' '), 'warning')
   }
-  async open(preferredKind?: OpenFileKind): Promise<void> {
+  async open(preferredKind?: OpenFileKind): Promise<boolean> {
     const target = this.documents.active
-    await this.perform(async () => { await this.openFiles(unwrap(await this.api.openSqlFiles(preferredKind)), target) })
+    let opened = false
+    await this.perform(async () => { await this.openFiles(unwrap(await this.api.openSqlFiles(preferredKind)), target, value => { opened = value }) })
+    return opened
   }
   /** File › Recent Files: one entry, by the id main gave its path. */
-  async openRecent(id: string): Promise<void> {
+  async openRecent(id: string): Promise<boolean> {
     const target = this.documents.active, openRecentFile = this.api.openRecentFile
-    if (!openRecentFile) return
-    await this.perform(async () => { await this.openFiles(unwrap(await openRecentFile(id)), target) })
+    if (!openRecentFile) return false
+    let opened = false
+    await this.perform(async () => { await this.openFiles(unwrap(await openRecentFile(id)), target, value => { opened = value }) })
+    return opened
   }
   /**
    * Files main opened by itself (the command line, a second instance, macOS, a drop, the macOS menu's Recent Files).
    * They arrive whenever main has read them, so behind another file task they wait their turn.
    */
-  async adopt(opened: OpenedFiles): Promise<void> {
-    await this.later(target => this.openFiles(opened, target))
+  async adopt(opened: OpenedFiles): Promise<boolean> {
+    let adopted = false
+    await this.later(async target => { await this.openFiles(opened, target, value => { adopted = value }) })
+    return adopted
   }
   /**
    * Runs `action` as a file task once no other one runs (an open or save dialog, a close prompt), with the query active
@@ -471,6 +500,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     return this.closing
   }
   private async closeDocuments(beforeClose: () => Promise<void>, refusal: () => string | undefined, ssisDirty?: SsisDirtyCloseGuard): Promise<void> {
+    const approvedSsis = new Map<string, number>()
+    let canceledSsis: string | undefined
     await this.perform(async () => {
       const refuse = () => { const reason = refusal(); if (reason) throw new Error(reason) }
       refuse()
@@ -487,23 +518,37 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         else approved.delete(id)
       }
       // Confirm any unsaved SSIS Studio documents before ending SQL sessions or closing the window.
-      const approvedSsis = new Map<string, number>()
-      if (ssisDirty) {
-        for (const doc of ssisDirty.dirtyDocuments()) {
+      // Re-reads dirtyDocuments() each step so applying an open task/component editor (which can dirty or bump
+      // its package/data-flow entry) prompts for that updated package before quitting.
+      const skippedSsis = new Set<string>()
+      if (ssisDirty) do {
+        for (;;) {
+          const next = ssisDirty.dirtyDocuments().find(entry => !approvedSsis.has(entry.id) && !skippedSsis.has(entry.id))
+          if (!next) break
+          ssisDirty.prepareClose?.(next.id)
+          const doc = ssisDirty.dirtyDocuments().find(entry => entry.id === next.id) ?? next
           const decision = unwrap(await this.api.confirmClose(doc.name))
-          if (this.disposed || decision === 'cancel') return
+          if (this.disposed) return
+          if (decision === 'cancel') {
+            canceledSsis = doc.id
+            return
+          }
           if (decision === 'save') {
             if (!await ssisDirty.saveDocument(doc.id)) return
             if (ssisDirty.documentRevision(doc.id) !== undefined)
               throw new Error(`${doc.name} changed while saving. Review the latest changes before closing it.`)
             continue
           }
+          await ssisDirty.leaveDocument?.(doc.id)
+          if (this.disposed) return
           const currentRevision = ssisDirty.documentRevision(doc.id)
           if (currentRevision !== undefined && currentRevision !== doc.revision)
             throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing it.`)
           if (currentRevision !== undefined) approvedSsis.set(doc.id, currentRevision)
+          else skippedSsis.add(doc.id)
         }
-      }
+      } while (await ssisDirty.whenLinked?.() && !this.disposed)
+      if (this.disposed) return
       // A kept single-server BigQuery tab's job keeps running and re-attaches at the next start (docs/bigquery.md, Quitting Varia leaves
       // jobs running): it is not asked about, and its session is not ended. Multi-target tabs are excluded so Quit always prompts to cancel them.
       const keptQueries = [...kept ?? []].flatMap(id => { const document = this.documents.get(id); return document && !document.kind && !document.multiMode && document.provider === 'bigquery' ? [document] : [] })
@@ -513,7 +558,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       if (this.disposed) return
       const plan = await this.queries.confirmSessions('exit', [...approved.keys()].filter(id => !keptHolding.has(id)))
       if (!plan || this.disposed) return
-      const unchanged = () => {
+      /** Throws when something changed that the user was not asked about. False once this service is gone. */
+      const unchanged = async (): Promise<boolean> => {
+        // An editor in a window of its own can link a script while the close waits for something else.
+        await ssisDirty?.whenLinked?.()
+        if (this.disposed) return false
         refuse()
         const current = this.documents.getSnapshot().documents
         for (const document of current) this.requireClosable(document.id)
@@ -524,11 +573,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
           if (currentSsis.length !== approvedSsis.size || currentSsis.some(doc => approvedSsis.get(doc.id) !== doc.revision))
             throw new Error('An SSIS Studio document changed while closing the window. Review the latest changes before closing it.')
         }
+        return true
       }
-      unchanged()
+      if (!await unchanged()) return
       await beforeClose()
-      if (this.disposed) return
-      unchanged()
+      if (!await unchanged()) return
       // Each transaction ends in its own session as the user chose; a commit that fails is reported and the window stays.
       // A BigQuery commit refused at quit keeps the window (abortOnRefusedCommit false), since a closing app could show no
       // note; a commit or session end whose note matters stops the quit so it can be read, and quitting again proceeds.
@@ -555,7 +604,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         throw new Error(`Varia SQL Manager stayed open so you can read this; close it again to quit. ${stopping.map(([id, note]) => sessionCloseNoteText(this.documents.get(id)?.name ?? 'A query', note)).join(' ')}`)
       }
       // The editors stay editable while commits wait on SQL Server: an edit made meanwhile was never confirmed.
-      unchanged()
+      if (!await unchanged()) return
       if (kept && keepSession) {
         // Written last, with each tab's text as it is now; a tab whose prompt was skipped must still be kept.
         const now = this.options.hotExit?.(true, cache)
@@ -563,9 +612,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         if (!now || [...kept].some(id => this.documents.get(id) && !now.kept.has(id))) throw new Error('A query changed while closing the window. Review the latest changes before closing it.')
         const result = await keepSession(now.session)
         if (!result.ok) throw new Error(`The open queries could not be kept for the next start: ${result.error} Try saving or closing some queries before closing the window again.`)
-        if (this.disposed) return
         // What was kept is the text as it was when written; an edit made while writing it would be lost.
-        unchanged()
+        if (!await unchanged()) return
         if (!now.checkpointCurrent())
           throw new Error('A connection target changed while closing the window. Review the latest changes before closing it.')
       }
@@ -573,6 +621,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       this.exiting = true
       try { await this.api.closeWindow() } catch (error) { this.exiting = false; throw error }
     })
+    if (!this.exiting && !this.disposed) ssisDirty?.cancelClose?.(canceledSsis, [...approvedSsis.keys()])
   }
   dispose(): void {
     this.disposed = true

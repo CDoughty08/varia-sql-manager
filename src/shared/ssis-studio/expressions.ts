@@ -12,7 +12,9 @@ export const ssisExpressionLimits = {
   maxParentScopes: 128,
   maxOverrides: 128,
   maxOverrideKeyChars: 260,
-  maxOverrideValueChars: 4_096,
+  maxOverrideValueChars: 65_536,
+  /** All values together, so that they fit in one request. */
+  maxOverrideChars: 1_000_000,
   maxDesignValueChars: 65_536
 } as const
 
@@ -158,6 +160,10 @@ export interface SsisExpressionOverrideInput {
   readonly value?: string
   readonly dataType?: string
   readonly isNull?: boolean
+  /** The variable is evaluated from this, with `value` as its design value, as a saved one is. */
+  readonly expression?: string
+  /** The variable is masked, as a saved sensitive one is; it has no value here. */
+  readonly sensitive?: true
 }
 
 export interface SsisEvaluateExpressionInput {
@@ -168,6 +174,8 @@ export interface SsisEvaluateExpressionInput {
   readonly parentScopeIds?: readonly string[]
   readonly expression: string
   readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+  /** Variables of the saved package, as `User::Name`, that the open one no longer has where the expression stands. */
+  readonly removedVariables?: readonly string[]
   /** Accepts `@[User::X] = ...`, which only some expressions may do. */
   readonly allowAssignment?: boolean
   readonly requestId?: string
@@ -266,6 +274,7 @@ export interface SsisStudioExpressionMainMethods {
       readonly scopeId?: string
       readonly parentScopeIds?: readonly string[]
       readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+      readonly removedVariables?: readonly string[]
       readonly allowAssignment?: boolean
     }
     result: SsisEvaluateExpressionResult
@@ -363,8 +372,13 @@ export const ssisSavePackageVariablesSchema = z.object({
 export const ssisExpressionOverrideSchema = z.object({
   value: z.string().max(ssisExpressionLimits.maxOverrideValueChars).optional(),
   dataType: z.string().max(64).optional(),
-  isNull: z.boolean().optional()
-}).strict()
+  isNull: z.boolean().optional(),
+  expression: z.string().min(1).max(ssisExpressionLimits.maxExpressionChars).optional(),
+  sensitive: z.literal(true).optional()
+}).strict().refine(
+  item => !item.sensitive || (item.value === undefined && item.expression === undefined),
+  'A sensitive variable is evaluated without a value.'
+)
 
 export const ssisEvaluateExpressionSchema = z.object({
   projectId: opaqueId.optional(),
@@ -373,6 +387,7 @@ export const ssisEvaluateExpressionSchema = z.object({
   parentScopeIds: z.array(z.string().min(1).max(ssisStudioLimits.maxPathChars)).max(ssisExpressionLimits.maxParentScopes).optional(),
   expression: z.string().max(ssisExpressionLimits.maxExpressionChars),
   overrides: boundedRecord(z.record(z.string().min(1).max(ssisExpressionLimits.maxOverrideKeyChars), ssisExpressionOverrideSchema), ssisExpressionLimits.maxOverrides, 'Too many overrides.').optional(),
+  removedVariables: z.array(z.string().min(1).max(ssisExpressionLimits.maxOverrideKeyChars)).max(ssisExpressionLimits.maxVariablesPerPackage).optional(),
   allowAssignment: z.boolean().optional(),
   requestId: opaqueId.optional()
 }).strict()

@@ -22,7 +22,7 @@ public static class SsisDesignValidation
             return $"{label} is required.";
         if (trimmed.Length > MaxNameChars)
             return $"{label} exceeds maximum length of {MaxNameChars} characters.";
-        return BreaksReference(trimmed) ? $"{label} cannot contain '[', ']', '::' or control characters." : null;
+        return BreaksReference(trimmed) ? $"{label} cannot contain [ ] :: or control characters." : null;
     }
 
     /// <summary>A namespace is followed by <c>::</c>, so it cannot end with a colon either.</summary>

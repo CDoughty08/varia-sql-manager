@@ -47,6 +47,7 @@ import type {
   SsisSymbolKind
 } from '../../../../shared/ssis-studio/search'
 import type { ApiResult } from '../../../../shared/contracts'
+import { isPackageDesignerDirtyDoc } from './changed-files'
 import { unwrap, type SsisServiceHost, type SsisStudioSnapshot } from './types'
 import { activeWorkspacesFromSnapshot, allProjectsOf, blueprintsForSolution, librariesAvailable, sharedScriptsForSolution, solutionKeyOf, unloadedProjectsInScope } from './workspace-collection'
 
@@ -526,10 +527,9 @@ export class SsisSearchAndLibrariesController {
   }
 
   hasDirtyPackageEdits(packageId: string): boolean {
-    if (this.host.dirtyMap.has(`pkg:${packageId}`) || this.host.dirtyMap.has(`ssis-vars:${packageId}`)) return true
-    const dfPrefix = `df:${packageId}:`
+    if (this.host.dirtyMap.has(`ssis-vars:${packageId}`)) return true
     for (const key of this.host.dirtyMap.keys()) {
-      if (key.startsWith(dfPrefix)) return true
+      if (isPackageDesignerDirtyDoc(key, packageId)) return true
     }
     return false
   }
@@ -541,15 +541,7 @@ export class SsisSearchAndLibrariesController {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.reapplyBlueprint) throw new Error('Blueprint re-apply is unavailable in this session.')
     const result = unwrap(await ssis.reapplyBlueprint(input))
-    if (result.applied && !this.host.isDisposed()) {
-      const cur = this.host.getSnapshot()
-      this.host.patch({
-        packageReloadSeqByPackage: {
-          ...cur.packageReloadSeqByPackage,
-          [input.packageId]: (cur.packageReloadSeqByPackage[input.packageId] ?? 0) + 1
-        }
-      })
-    }
+    if (result.applied && !this.host.isDisposed()) this.host.raisePackageReload([input.packageId])
     const owner = this.host.solutionForPackage(input.packageId)
     void this.refreshBlueprints(owner?.solutionId)
     void this.refreshSharedScripts(owner?.solutionId)

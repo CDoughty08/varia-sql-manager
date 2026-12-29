@@ -39,7 +39,7 @@ import type { DisconnectCoordinator } from '../services/disconnect'
 import { DisconnectPromptService } from '../disconnect/DisconnectPromptService'
 import { FileService } from '../services/files'
 import { RecentFilesService } from '../services/recent-files'
-import { RecoveryService } from '../services/recovery'
+import { RecoveryService, recoveryTargetBindings } from '../services/recovery'
 import { UnsavedReviewService } from '../services/unsaved-review'
 import { keptSession, reloadSession, restoreSession } from '../services/session'
 import { restoreSsisSession } from '../ssis-studio/services/session-restore'
@@ -592,6 +592,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const documents = new DocumentService((text, uri, language) => monaco.editor.createModel(text, language, monaco.Uri.parse(uri)), api, events, callback => { frame(callback) },
     { ...settingsDocumentOptions(() => settings.getSnapshot().values), newLineEnding: platformLineEnding(platform), server: id => connections.get(id)?.server, target: id => targets.targetForConnection(id),
       provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
+      database: id => connections.get(id)?.database,
       isLive: id => connections.isLive(id),
       setLanguage: (model, language) => switchModelLanguage(monaco, model, language),
       providerChanged: document => notifications.notify(providerSwitchToast(document)),
@@ -806,6 +807,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const recovery = new RecoveryService({
     api, documents, files, settings, warn: message => commands.reportWarning(message),
     server: id => { const connection = connections.get(id); return connection ? connection.displayName || connection.server : undefined },
+    ...recoveryTargetBindings(connectionTargets),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs)
   })
   // A tab holding BigQuery jobs it does not follow re-attaches once its connection is live (docs/bigquery.md, Re-attaching to jobs).
@@ -1868,7 +1870,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     commands.onWillExecute(({ id, source }) => {
       if (source === 'palette' && !hintPaletteCommands.has(id)) queryHints.blur()
     }),
-    bindMainChannel(api, { commands, files, onMenuCommand: id => activateMainForCommand(id) }, () => shellFaulted),
+    bindMainChannel(api, { commands, files, documents, onMenuCommand: id => activateMainForCommand(id) }, () => shellFaulted),
     menuState.start(),
     keybindings.attach(window),
     menus.attach(window),

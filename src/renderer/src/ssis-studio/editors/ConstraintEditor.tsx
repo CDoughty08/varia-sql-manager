@@ -6,7 +6,6 @@ import {
   parseConstraintConfig,
   type ConstraintEditorConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import { constraintScopeId } from '../../../../shared/ssis-studio/expression-scope'
 import {
   ssisConstraintEvalOps,
@@ -16,6 +15,8 @@ import {
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
+import FieldProblem, { useRequiredExpression } from './FieldProblem'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConstraintEditorProps {
   readonly constraint: SsisPrecedenceConstraintDto
@@ -45,13 +46,15 @@ export default function ConstraintEditor({
   onCancel,
   onDirtyChange
 }: ConstraintEditorProps) {
+  const openExpression = useExpressionOpener()
   const [config, setConfig] = useState<ConstraintEditorConfig>(() => parseConstraintConfig(constraint))
 
   const expressionEnabled = config.evalOp !== 'Constraint'
   const valueEnabled = config.evalOp !== 'Expression'
+  const required = useRequiredExpression<HTMLTextAreaElement>(config.expression, expressionEnabled, 'Enter the expression that decides whether the constraint is met.')
 
   const handleOpenFx = async () => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: constraintScopeId(constraint.refId),
@@ -69,9 +72,13 @@ export default function ConstraintEditor({
     }
   }
 
-  const handleSave = () => {
-    onApply(applyConstraintConfig(constraint, config))
+  const buildUpdated = () => applyConstraintConfig(constraint, config)
+  const handleSave = (): boolean => {
+    if (required.refuse()) return false
+    onApply(buildUpdated())
+    return true
   }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
@@ -121,7 +128,7 @@ export default function ConstraintEditor({
           </label>
         </div>
 
-        <div className="ssis-ed-field">
+        <div className="ssis-ed-field ssis-ed-checked-field">
           <span className="ssis-ed-label-row">
             <span className="ssis-ed-label">Expression</span>
             <button
@@ -136,14 +143,19 @@ export default function ConstraintEditor({
             </button>
           </span>
           <textarea
+            ref={required.fieldRef}
             className="ui-field ssis-ed-mono ssis-ed-expr-area"
             aria-label="Precedence Constraint Expression"
+            aria-required={expressionEnabled}
+            aria-invalid={required.problem ? true : undefined}
+            aria-describedby={required.problem ? required.errorId : undefined}
             disabled={!expressionEnabled}
-            placeholder="@[User::RowCount] > 0"
+            placeholder="e.g. @[User::RowCount] > 0"
             spellCheck={false}
             value={config.expression}
             onChange={event => setConfig(prev => ({ ...prev, expression: event.target.value }))}
           />
+          {required.problem && <FieldProblem id={required.errorId} text={required.problem} refused={required.refused} />}
         </div>
 
         <div className="ssis-ed-card">

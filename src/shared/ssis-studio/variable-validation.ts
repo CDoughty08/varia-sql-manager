@@ -46,7 +46,7 @@ export function validateSsisName(value: string, label: string): string | null {
   const trimmed = value.trim()
   if (trimmed.length === 0) return `${label} is required.`
   if (trimmed.length > MAX_SSIS_NAME_CHARS) return `${label} exceeds maximum length of ${MAX_SSIS_NAME_CHARS} characters.`
-  return BREAKS_REFERENCE.test(trimmed) ? `${label} cannot contain '[', ']', '::' or control characters.` : null
+  return BREAKS_REFERENCE.test(trimmed) ? `${label} cannot contain [ ] :: or control characters.` : null
 }
 
 export function normalizeSsisBoolOption(raw: string | null | undefined): 'True' | 'False' | null {

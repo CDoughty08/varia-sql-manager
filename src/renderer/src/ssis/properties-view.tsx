@@ -67,7 +67,7 @@ export function ssisFacts(model: SsisPropertiesModel | undefined): Fact[] {
 
 export type HeaderState = { readonly kind: 'pill'; readonly tone: StatusTone; readonly label: string; readonly title?: string } | { readonly kind: 'updated'; readonly at: number } | { readonly kind: 'stale'; readonly since: number }
 /**
- * The header's state: loading, refreshing, gone, failed, disconnected, or how old the shown model is. A refresh that
+ * The header's state: loading, refreshing, gone, not loaded, disconnected, or how old the shown model is. A refresh that
  * failed over a model (SSISDB locked, a timeout) still says how old that model is, as stale, since it is what shows;
  * the failure itself is the notice above the sections.
  */
@@ -76,7 +76,7 @@ export function ssisHeaderState(state: SsisPropertiesState): HeaderState | undef
   if (state.gone) return { kind: 'pill', tone: 'critical', label: state.error?.code === 'CATALOG_MISSING' ? 'Catalog missing' : 'Not found', title: state.error?.message }
   if (state.disconnected) return { kind: 'pill', tone: 'warning', label: 'Disconnected', title: `${state.serverLabel} is not connected.` }
   if (state.error && state.model && state.loadedAt !== undefined) return { kind: 'stale', since: state.loadedAt }
-  if (state.error) return { kind: 'pill', tone: 'critical', label: 'Failed', title: state.error.message }
+  if (state.error) return { kind: 'pill', tone: 'warning', label: 'Not loaded', title: state.error.message }
   return state.loadedAt === undefined ? undefined : { kind: 'updated', at: state.loadedAt }
 }
 

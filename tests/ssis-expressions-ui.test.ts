@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react'
+import { act, createElement, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { openExpressionEditor, registerExpressionEditorHook, type SsisExpressionEditorRequest } from '../src/shared/ssis-studio/expression-hook'
+import { openExpressionEditor, registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionRequestScope, type SsisExpressionVariableRef } from '../src/shared/ssis-studio/expression-hook'
 import {
   ssisEvaluateExpressionSchema,
+  ssisExpressionLimits,
   ssisSavePackageVariablesSchema,
   ssisSaveProjectParamsSchema,
   tokenizeSsisExpressionForHighlight,
@@ -15,7 +16,8 @@ import {
   type SsisProjectParamsSnapshot,
   type SsisVariableSaveItem
 } from '../src/shared/ssis-studio/expressions'
-import { expressionVariableRefs, nearestScopeId, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
+import { expressionOverrides } from '../src/shared/ssis-studio/expression-overrides'
+import { expressionVariableRefs, nearestScopeId, removedVariables, scopeItemsAround, scopePosition, type SsisExpressionScope } from '../src/shared/ssis-studio/expression-scope'
 import { validateSsisName } from '../src/shared/ssis-studio/variable-validation'
 import { ProjectParamsSessionStore } from '../src/renderer/src/ssis-studio/params/ProjectParamsSessionStore'
 import type { SsisEventHandlerDto, SsisExecutableDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
@@ -26,7 +28,11 @@ import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioSer
 import ExpressionEditorModal from '../src/renderer/src/ssis-studio/ExpressionEditorModal'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
-import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
+import { gridExpressionScope } from '../src/renderer/src/ssis-studio/variables/variable-previews'
+import { VariablesSessionStore, type EditableVariableRow } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
+import { packageLinks } from './fixtures/package-links'
+
+vi.mock('../src/renderer/src/PaneMenuButton', () => ({ default: () => null }))
 
 const cleanups: (() => void)[] = []
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -445,7 +451,706 @@ describe('VariablesDock', () => {
   })
 })
 
+describe('Unsaved variables in an expression', () => {
+  const evaluated = (resultValue: string): SsisEvaluateExpressionResult => ({ valid: true, resultType: 'DT_WSTR(8)', resultValue, isNull: false, tokens: [], diagnostics: [], referencedVariables: [] })
+
+  it('evaluates with the values the grid shows, in the editor and after Apply', async () => {
+    const evaluateExpression = vi.fn(async (input: SsisEvaluateExpressionInput) => evaluated(`${input.overrides?.['@[User::StagingRowCount]']?.value ?? 'saved'} rows`))
+    const expression = '(DT_WSTR, 10) @[User::StagingRowCount] + " rows"'
+    const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: true, expression }))
+    cleanups.push(registerExpressionEditorHook(exprHook))
+    const host = mount(createElement(VariablesDock, {
+      projectId: 'proj-1', packageId: 'pkg-1', packageName: 'DailyWarehouseLoad.dtsx',
+      loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot, evaluateExpression
+    }))
+    await act(async () => { await Promise.resolve() })
+    const openArchivePath = () => act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::ArchivePath"]')!.click()
+      await Promise.resolve(); await Promise.resolve()
+    })
+    await openArchivePath()
+    expect(exprHook.mock.lastCall![0].variables!.filter(variable => variable.unsaved)).toEqual([])
+    expect(evaluateExpression.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']).toBeUndefined()
+
+    act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for StagingRowCount"]')!, '999') })
+    await openArchivePath()
+    expect(exprHook.mock.lastCall![0].variables!.find(variable => variable.name === 'StagingRowCount')).toEqual({ scope: 'User', name: 'StagingRowCount', dataType: 'DT_I4', valuePreview: '999', unsaved: true })
+    expect(evaluateExpression.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']).toEqual({ value: '999', isNull: false, dataType: 'DT_I4' })
+    expect(host.querySelector('tr[data-var-name="User::ArchivePath"] .ssis-eval-preview-text')!.textContent).toBe('999 rows')
+
+    vi.useFakeTimers()
+    const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput) => evaluated('999 rows'))
+    mount(createElement(ExpressionEditorModal, { request: { ...exprHook.mock.lastCall![0], initialExpression: expression }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+    await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
+    expect(evaluate.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']?.value).toBe('999')
+  })
+
+  describe('that other expressions name', () => {
+    const [count, path] = varsSnapshot.variables, scopeId = 'Package\\Seq'
+    const expression = (id: string, name: string, text: string, evaluatedPreview: string) => ({ ...path!, id, dtsId: `{${id}}`, name, expression: text, evaluatedPreview })
+    const snapshot = { ...varsSnapshot, variables: [
+      count!, expression('v4', 'Outer', '@[User::Inner] + "!"', 'old!'), expression('v5', 'Inner', '"old"', 'old'), expression('v6', 'Alone', '"alone"', 'alone'), expression('v7', 'Ring', '@[User::Ring]', 'ring')
+    ] } as SsisPackageVariablesSnapshot
+
+    /** The grid with an unsaved expression in Inner, which the backend can only know as an override. */
+    async function openGrid() {
+      vi.useFakeTimers()
+      const evaluateExpression = vi.fn(async (input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => {
+        const count = input.overrides?.['@[User::StagingRowCount]']?.value ?? 'saved', inner = input.overrides?.['@[User::Inner]']?.expression
+        return input.expression.includes('Inner') ? evaluated(inner?.includes('StagingRowCount') ? `inner ${count}!` : 'saved!') : input.expression.includes('StagingRowCount') ? evaluated(`inner ${count}`) : evaluated('other')
+      })
+      const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: false, expression: '' }))
+      exprHook.mockResolvedValueOnce({ accepted: true, expression: '"inner " + @StagingRowCount' })
+      cleanups.push(registerExpressionEditorHook(exprHook))
+      let savedPreviews: Readonly<Record<string, string>> = {}
+      const saveVariables = async ({ variables }: { readonly variables: readonly SsisVariableSaveItem[] }): Promise<SsisPackageVariablesSnapshot> => ({ ...snapshot, variables: snapshot.variables.map(saved => {
+        const { value, expression } = variables.find(variable => variable.name === saved.name)!
+        return { ...saved, value: value ?? null, expression: expression ?? '', evaluatedPreview: savedPreviews[saved.name] ?? saved.evaluatedPreview }
+      }) } as SsisPackageVariablesSnapshot)
+      const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', loadVariables: async () => snapshot, saveVariables, evaluateExpression }))
+      const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      await settle()
+      expect(evaluateExpression).not.toHaveBeenCalled()
+      const openEditor = async (name: string) => {
+        await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="Edit expression for User::${name}"]`)!.click(); await vi.advanceTimersByTimeAsync(0) })
+        return exprHook.mock.lastCall![0].variables!
+      }
+      await openEditor('Inner')
+      await settle()
+      evaluateExpression.mockClear()
+      return {
+        evaluateExpression, exprHook, settle, openEditor,
+        savesPreviews: (previews: Readonly<Record<string, string>>) => { savedPreviews = previews },
+        save: () => act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('Sav'))!.click(); await vi.advanceTimersByTimeAsync(0) }),
+        type: (value: string) => act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Value for StagingRowCount"]')!, value) }),
+        preview: (name: string) => host.querySelector(`tr[data-var-name="User::${name}"] .ssis-eval-preview-text`)?.textContent
+      }
+    }
+
+    it('are calculated again after each edit', async () => {
+      const { evaluateExpression, type, preview, settle } = await openGrid()
+      expect([preview('Inner'), preview('Outer'), preview('Alone')]).toEqual(['inner saved', 'inner saved!', 'alone'])
+      type('7')
+      await settle()
+      expect([preview('Inner'), preview('Outer'), preview('Alone')]).toEqual(['inner 7', 'inner 7!', 'alone'])
+      expect(evaluateExpression).toHaveBeenCalledTimes(2)
+      const outer = evaluateExpression.mock.calls.find(([input]) => input.expression.includes('Inner'))![0]
+      expect(outer).toMatchObject({ scopeId, overrides: { '@[User::StagingRowCount]': { value: '7' } } })
+      expect(outer.overrides!['@[User::Inner]']).toEqual({ value: '', isNull: false, dataType: 'DT_WSTR', expression: '"inner " + @StagingRowCount' })
+      type('8')
+      await settle()
+      expect([preview('Inner'), preview('Outer')]).toEqual(['inner 8', 'inner 8!'])
+      expect(evaluateExpression).toHaveBeenCalledTimes(4)
+      await settle()
+      expect(evaluateExpression).toHaveBeenCalledTimes(4)
+    })
+
+    it('do not hold up the editor, which lists them as they are calculated', async () => {
+      const { type, openEditor, evaluateExpression, exprHook, settle } = await openGrid()
+      const answers: (() => void)[] = []
+      evaluateExpression.mockImplementation(input => new Promise(resolve => { answers.push(() => resolve(evaluated(input.expression.includes('Inner') ? 'inner 9!' : 'inner 9'))) }))
+      type('9')
+      const variables = await openEditor('Alone')
+      expect(answers).toHaveLength(1)
+      // Not the value of before the edit.
+      expect(variables.find(variable => variable.name === 'Inner')).toMatchObject({ valuePreview: '', unsaved: true, expression: '"inner " + @StagingRowCount' })
+      expect(variables.find(variable => variable.name === 'Alone')).toMatchObject({ valuePreview: 'alone' })
+      const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput) => evaluated('alone'))
+      mount(createElement(ExpressionEditorModal, { request: { ...exprHook.mock.lastCall![0], initialExpression: '@[User::Inner]' }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+      await settle()
+      const listed = (name: string) => [...document.querySelectorAll('.ssis-expr-ref-item')].find(item => item.querySelector('code')!.textContent === `@[User::${name}]`)!.querySelector('.ssis-expr-ref-meta')!.textContent
+      expect([listed('Inner'), listed('Outer'), listed('Alone')]).toEqual([path!.ssisType, path!.ssisType, 'alone'])
+      for (let next = 0; next < answers.length; next++) await act(async () => { answers[next]!(); await vi.advanceTimersByTimeAsync(300) })
+      expect([listed('Inner'), listed('Outer'), listed('Alone')]).toEqual(['inner 9', 'inner 9!', 'alone'])
+      expect(evaluate).toHaveBeenCalledTimes(1)
+    })
+
+    /** The previews an open editor lists for the variables it opened without one. */
+    const previewsOf = (scope: SsisExpressionRequestScope | undefined) => Object.fromEntries(scope?.variables?.flatMap(({ name, valuePreview }) => ['Inner', 'Outer'].includes(name) ? [[name, valuePreview]] : []) ?? [])
+    const follow = (exprHook: Awaited<ReturnType<typeof openGrid>>['exprHook']) => {
+      const shown = vi.fn((_scope: SsisExpressionRequestScope) => {})
+      cleanups.push(exprHook.mock.lastCall![0].followScope!(shown))
+      return shown
+    }
+
+    it.each([['1', { Inner: 'saved 1', Outer: 'saved 1!' }], ['2', { Inner: '', Outer: '' }]])('that an open editor still waits for come from a save only if it has the values of when it opened: %s', async (value, expected) => {
+      const { type, openEditor, evaluateExpression, exprHook, settle, save, preview, savesPreviews } = await openGrid()
+      const held: (() => void)[] = []
+      evaluateExpression.mockImplementation(() => new Promise(resolve => { held.push(() => resolve(evaluated('late'))) }))
+      type('1')
+      await openEditor('Alone')
+      const shown = follow(exprHook)
+      type('2')
+      await settle()
+      expect(shown).not.toHaveBeenCalled()
+      type(value)
+      savesPreviews({ Inner: `saved ${value}`, Outer: `saved ${value}!` })
+      await save()
+      expect(preview('Inner')).toBe(`saved ${value}`)
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(expected)
+      evaluateExpression.mockImplementation(async () => evaluated('later'))
+      held.forEach(answer => answer())
+      type('3')
+      await settle()
+      expect(preview('Inner')).toBe('later')
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(expected)
+    })
+
+    it('stay listed in an open editor when the grid is edited again and saved', async () => {
+      const { type, openEditor, exprHook, settle, save, preview, savesPreviews } = await openGrid()
+      type('1')
+      await openEditor('Alone')
+      const shown = follow(exprHook)
+      await settle()
+      const opened = { Inner: 'inner 1', Outer: 'inner 1!' }
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(opened)
+      type('2')
+      await settle()
+      expect(preview('Inner')).toBe('inner 2')
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(opened)
+      savesPreviews({ Inner: 'saved 2' })
+      await save()
+      expect(preview('Inner')).toBe('saved 2')
+      expect(previewsOf(shown.mock.lastCall![0])).toEqual(opened)
+    })
+
+    it('are evaluated in an open editor with the values it opened with, also after others are saved', async () => {
+      const { type, openEditor, exprHook, settle, save } = await openGrid()
+      await save()
+      await openEditor('Alone')
+      const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput) => evaluated('alone'))
+      mount(createElement(ExpressionEditorModal, { request: { ...exprHook.mock.lastCall![0], initialExpression: '@[User::StagingRowCount]' }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+      await settle()
+      expect(evaluate.mock.lastCall![0].overrides).toBeUndefined()
+      type('4')
+      await settle()
+      expect(evaluate).toHaveBeenCalledTimes(1)
+      await save()
+      await settle()
+      expect(evaluate).toHaveBeenCalledTimes(2)
+      expect(evaluate.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']).toEqual({ value: count!.value, isNull: false, dataType: 'DT_I4' })
+    })
+
+    it.each(['Total', ' Total '])('come from a save to an open editor also for a variable renamed to "%s"', async name => {
+      let current = snapshot
+      const store = new VariablesSessionStore({ loadVariables: async () => snapshot, saveVariables: async () => current, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+      await store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+      const update = (old: string, changes: Partial<EditableVariableRow>) => store.updateRow('pkg-1', store.get('pkg-1')!.rows.find(row => row.name === old)!.localKey, changes)
+      update('Inner', { name, expression: '"new"' })
+      update('Outer', { expression: '@[User::Total] + "!"' })
+      const shown = vi.fn((_scope: SsisExpressionRequestScope) => {})
+      cleanups.push(gridExpressionScope(store, 'pkg-1', scopeId).followScope!(shown))
+      const saved: Readonly<Record<string, object>> = { Inner: { name: 'Total', expression: '"new"', evaluatedPreview: 'new' }, Outer: { expression: '@[User::Total] + "!"', evaluatedPreview: 'new!' } }
+      current = { ...snapshot, variables: snapshot.variables.map(variable => ({ ...variable, ...saved[variable.name] })) }
+      await store.save('pkg-1')
+      const listed = (of: string) => shown.mock.lastCall![0].variables!.find(variable => variable.name === of)?.valuePreview
+      expect([listed('Total'), listed('Outer')]).toEqual(['new', 'new!'])
+    })
+
+    it('are still followed by an open editor after the pane was closed and shown again', async () => {
+      let current = snapshot
+      const host = { loadVariables: async () => ({ ...current }), saveVariables: async () => current, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} }
+      const store = new VariablesSessionStore(host)
+      const load = () => store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+      const setCount = (value: string) => store.updateRow('pkg-1', store.get('pkg-1')!.rows.find(row => row.name === 'StagingRowCount')!.localKey, { value })
+      await load()
+      const shown = vi.fn((_scope: SsisExpressionRequestScope) => {})
+      const stop = gridExpressionScope(store, 'pkg-1', scopeId).followScope!(shown)
+      const listed = () => shown.mock.lastCall![0].variables!.find(variable => variable.name === 'StagingRowCount')
+      store.discardPackage('pkg-1')
+      await load()
+      expect(listed()).toMatchObject({ valuePreview: count!.value })
+      expect(listed()!.unsaved).toBeFalsy()
+      setCount('6')
+      current = { ...snapshot, variables: snapshot.variables.map(variable => variable.name === 'StagingRowCount' ? { ...variable, value: '6', evaluatedPreview: '6' } : variable) }
+      await store.save('pkg-1')
+      expect(listed()).toMatchObject({ valuePreview: count!.value, unsaved: true })
+      stop()
+      const calls = shown.mock.calls.length
+      await store.reload('pkg-1')
+      expect(shown).toHaveBeenCalledTimes(calls)
+    })
+
+    it('are shown together when there are many, without another round for each', async () => {
+      vi.useFakeTimers()
+      const many = { ...varsSnapshot, variables: [count!, ...Array.from({ length: 200 }, (_, index) => expression(`c${index}`, `Chain${index}`, index ? `@[User::Chain${index - 1}] + "x"` : '@[User::StagingRowCount]', 'old'))] } as SsisPackageVariablesSnapshot
+      const store = new VariablesSessionStore({ loadVariables: async () => many, saveVariables: async () => many, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+      const evaluateExpression = vi.fn(async (_input: SsisEvaluateExpressionInput) => { await new Promise(resolve => setTimeout(resolve, 10)); return evaluated('new') })
+      mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', sessionStore: store, loadVariables: async () => many, saveVariables: async () => many, evaluateExpression }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      act(() => store.updateRow('pkg-1', store.get('pkg-1')!.rows[0]!.localKey, { value: '5' }))
+      const changed = vi.fn()
+      cleanups.push(store.subscribe('pkg-1', changed))
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      expect(evaluateExpression).toHaveBeenCalledTimes(200)
+      expect(store.get('pkg-1')!.rows.slice(1).every(row => row.evaluatedPreview === 'new')).toBe(true)
+      // Two seconds of answers.
+      expect(changed.mock.calls.length).toBeGreaterThan(3)
+      expect(changed.mock.calls.length).toBeLessThan(15)
+    })
+
+    it('begin with the variable that was just given its expression', async () => {
+      const { type, openEditor, evaluateExpression, exprHook, settle } = await openGrid()
+      exprHook.mockResolvedValueOnce({ accepted: true, expression: '"mine"' })
+      type('3')
+      evaluateExpression.mockImplementationOnce(() => new Promise(resolve => { setTimeout(() => resolve(evaluated('late')), 50) }))
+      await openEditor('Alone')
+      await settle()
+      expect(evaluateExpression.mock.calls.map(([input]) => input.expression)[1]).toBe('"mine"')
+    })
+
+    it('are taken from the latest edit, also when it comes while they are calculated', async () => {
+      const answers: (() => void)[] = []
+      const { evaluateExpression, type, preview, settle } = await openGrid()
+      evaluateExpression.mockImplementation(input => new Promise(resolve => { answers.push(() => resolve(evaluated(`${input.overrides?.['@[User::StagingRowCount]']?.value}`))) }))
+      type('1')
+      await settle()
+      expect(answers).toHaveLength(1)
+      type('2')
+      await settle()
+      for (let next = 0; next < answers.length; next++) await act(async () => { answers[next]!(); await vi.advanceTimersByTimeAsync(0) })
+      expect([preview('Inner'), preview('Outer')]).toEqual(['2', '2'])
+    })
+
+    it('are sent with their expression, whatever it gives or whether it can be evaluated', async () => {
+      const { type, openEditor, evaluateExpression, settle } = await openGrid()
+      const failed = { code: 'EXPR_TYPE_MISMATCH', severity: 'error' as const, message: 'No.', start: 0, length: 1 }
+      for (const [value, result] of [['7', { resultValue: null, isNull: true }], ['8', { valid: false, diagnostics: [failed] }]] as const) {
+        evaluateExpression.mockImplementation(async () => ({ ...evaluated('done'), ...result }))
+        type(value)
+        await settle()
+        const inner = (await openEditor('Alone')).find(variable => variable.name === 'Inner')!
+        expect(inner.valuePreview).toBe(value === '7' ? 'NULL' : '')
+        expect(expressionOverrides({ expression: '@Inner', variables: [inner], savedPackage: true }).overrides).toEqual({ '@[User::Inner]': { value: '', isNull: false, dataType: 'DT_WSTR', expression: '"inner " + @StagingRowCount' } })
+      }
+    })
+
+    it('are tried once for each edit when they cannot be calculated', async () => {
+      const { type, evaluateExpression, settle } = await openGrid()
+      evaluateExpression.mockRejectedValue(new Error('No backend.'))
+      type('7')
+      await settle()
+      await settle()
+      expect(evaluateExpression).toHaveBeenCalledTimes(2)
+    })
+
+    it('are not calculated from the saved value when the new one is too long to send', async () => {
+      const { type, evaluateExpression, settle } = await openGrid()
+      type('x'.repeat(ssisExpressionLimits.maxOverrideValueChars + 1))
+      await settle()
+      expect(evaluateExpression.mock.calls.filter(([input]) => input.expression.includes('StagingRowCount'))).toEqual([])
+      expect(document.body.innerHTML).toContain('This expression uses more unsaved values than a preview can take.')
+    })
+  })
+
+  it.each(['renamed', 'deleted'])('does not evaluate with the saved value of a %s variable, in the grid or the editor', async change => {
+    vi.useFakeTimers()
+    const snapshot = { ...varsSnapshot, variables: varsSnapshot.variables.map(variable => variable.name === 'ArchivePath' ? { ...variable, expression: '(DT_WSTR, 10) @[User::StagingRowCount] + " rows"' } : variable) }
+    const missing = "Variable or parameter '@[User::StagingRowCount]' was not found."
+    const evaluateExpression = vi.fn(async (input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => input.removedVariables?.includes('User::StagingRowCount')
+      ? { ...evaluated(''), valid: false, resultValue: null, diagnostics: [{ code: 'EXPR_UNRESOLVED_REF', severity: 'error', message: missing, start: 0, length: 24 }] }
+      : evaluated('500 rows'))
+    const exprHook = vi.fn(async (_req: SsisExpressionEditorRequest) => ({ accepted: false, expression: '' }))
+    cleanups.push(registerExpressionEditorHook(exprHook))
+    const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', loadVariables: async () => snapshot, saveVariables: async () => snapshot, evaluateExpression }))
+    const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    await settle()
+    const row = () => host.querySelector('tr[data-var-name="User::ArchivePath"]')!
+    const rename = (from: string, to: string) => act(() => setInputValue(host.querySelector<HTMLInputElement>(`input[aria-label="Variable name ${from}"]`)!, to))
+    const editor = async () => {
+      await act(async () => { row().querySelector<HTMLButtonElement>('button[aria-label^="Edit expression"]')!.click(); await vi.advanceTimersByTimeAsync(0) })
+      return exprHook.mock.lastCall![0]
+    }
+    expect((await editor()).removedVariables).toEqual([])
+    if (change === 'renamed') rename('StagingRowCount', 'RowLimit')
+    else act(() => host.querySelector<HTMLButtonElement>('tr[data-var-name="User::StagingRowCount"] .ssis-col-actions button:last-of-type')!.click())
+    await settle()
+    expect(row().textContent).toContain(missing)
+    const request = await editor()
+    expect(request.removedVariables).toEqual(['User::StagingRowCount'])
+    const modal = mount(createElement(ExpressionEditorModal, { request, evaluate: evaluateExpression, onApply: vi.fn(), onCancel: vi.fn() }))
+    await settle()
+    expect(modal.ownerDocument.querySelector('.ssis-expr-modal')!.textContent).toContain(missing)
+    if (change === 'deleted') return
+    rename('RowLimit', 'StagingRowCount')
+    await settle()
+    expect(row().textContent).not.toContain(missing)
+    expect(evaluateExpression.mock.lastCall![0]).not.toHaveProperty('removedVariables')
+  })
+
+  it('names the saved variables that are out of reach, by an edit of their name, scope or the row itself', () => {
+    const [count, path] = varsSnapshot.variables
+    const removed = (variables: Parameters<typeof removedVariables>[2], scopeId = 'Package\\Seq') => removedVariables(varsSnapshot, { scopeId }, variables)
+    expect(removed([...varsSnapshot.variables])).toEqual([])
+    expect(removed([{ ...count!, value: '7', ssisType: 'DT_I8' }, path!])).toEqual([])
+    expect(removed([{ ...count!, name: 'RowLimit' }, path!])).toEqual(['User::StagingRowCount'])
+    expect(removed([{ ...count!, name: 'stagingrowcount' }, path!])).toEqual([])
+    expect(removed([])).toEqual(['User::StagingRowCount', 'User::ArchivePath'])
+    // Moved into a container, the container still sees it and the package does not.
+    const moved = [{ ...count!, scopeId: 'Package\\Seq' }, path!]
+    expect([removed(moved), removed(moved, 'Package')]).toEqual([[], ['User::StagingRowCount']])
+  })
+
+  it('goes by the names as they are saved, and by the variable of the package while another one has its name', () => {
+    const [count, path] = varsSnapshot.variables
+    const stored = ({ scopeId, namespace, name }: typeof count & object) => ({ scopeId, namespace, name })
+    const rows = [{ ...count!, stored: stored(count!) }, { ...path!, stored: stored(path!) }]
+    const added = { ...count!, name: 'Limit', value: '5', evaluatedPreview: '5' }
+    const refs = (variables: Parameters<typeof removedVariables>[2]) => expressionVariableRefs(varsSnapshot, { scopeId: 'Package\\Seq' }, variables)
+      .filter(({ scope }) => scope === 'User').map(({ name, valuePreview, unsaved }) => [name, valuePreview, unsaved ?? false])
+    const removed = (variables: Parameters<typeof removedVariables>[2]) => removedVariables(varsSnapshot, { scopeId: 'Package\\Seq' }, variables)
+    const saved = refs(rows)
+    // A new one on the way to its name, wherever it stands in the grid.
+    for (const variables of [[...rows, { ...added, name: 'stagingrowcount' }], [{ ...added, name: ' StagingRowCount ' }, ...rows]]) expect(refs(variables)).toEqual(saved)
+    expect(removed([...rows, { ...added, name: 'StagingRowCount' }])).toEqual([])
+    // The name of one that was renamed goes to the new one.
+    const renamed = [{ ...rows[0]!, name: ' Former ' }, rows[1]!, { ...added, name: 'StagingRowCount' }]
+    expect(refs(renamed)).toEqual([['Former', '142800', true], saved[1], ['StagingRowCount', '5', true]])
+    expect(removed(renamed)).toEqual([])
+    // Without a name it is out of reach, and so is the one it had.
+    const nameless = [{ ...rows[0]!, name: ' ' }, rows[1]!]
+    expect(refs(nameless)).toEqual([saved[1]])
+    expect(removed(nameless)).toEqual(['User::StagingRowCount'])
+  })
+
+  it('takes the expression for a variable that was added, saved and read again while its editor was open', async () => {
+    let current = varsSnapshot
+    const saveVariables = async ({ variables }: { readonly variables: readonly SsisVariableSaveItem[] }) => current = { ...varsSnapshot, variables: [
+      ...varsSnapshot.variables, { ...varsSnapshot.variables[0]!, id: 'v9', dtsId: '{V9}', name: variables.at(-1)!.name, value: '', evaluatedPreview: '' }
+    ] }
+    const store = new VariablesSessionStore({ loadVariables: async () => current, saveVariables, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+    const notify = vi.fn(), { WorkbenchProvider } = await import('../src/renderer/src/core/WorkbenchContext')
+    const host = mount(createElement(WorkbenchProvider, { workbench: { notifications: { notify, dismissByKey: () => {} } } as never, children: createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx', sessionStore: store, loadVariables: async () => current, saveVariables }) }))
+    await act(async () => {})
+    let accept: (result: { accepted: boolean; expression: string }) => void = () => {}
+    cleanups.push(registerExpressionEditorHook(() => new Promise(resolve => { accept = resolve })))
+    const open = () => act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::Added"]')!.click() })
+    let key = ''
+    act(() => { key = store.addVariable('pkg-1')!; store.updateRow('pkg-1', key, { name: 'Added' }) })
+    await open()
+    await act(async () => { await store.save('pkg-1') })
+    const added = () => store.get('pkg-1')!.rows.find(row => row.name === 'Added')
+    expect(added()!.localKey).toBe(key)
+    await act(async () => { await store.reload('pkg-1') })
+    expect(added()!.localKey).toBe('v9')
+    await act(async () => { accept({ accepted: true, expression: '"mine"' }) })
+    expect(added()).toMatchObject({ expression: '"mine"', evaluateAsExpression: true })
+
+    // Renamed as well, while another variable took the name it had.
+    await open()
+    act(() => {
+      store.updateRow('pkg-1', 'v9', { name: 'Renamed' })
+      store.updateRow('pkg-1', store.addVariable('pkg-1')!, { name: 'Added' })
+    })
+    current = { ...varsSnapshot, variables: [...varsSnapshot.variables, ...[['v9', 'Renamed'], ['v10', 'Added']].map(([id, name]) => ({ ...varsSnapshot.variables[0]!, id: id!, dtsId: `{${id}}`.toUpperCase(), name: name!, value: '', expression: '', evaluateAsExpression: false }))] }
+    await act(async () => { await store.reload('pkg-1') })
+    await act(async () => { accept({ accepted: true, expression: '"renamed"' }) })
+    expect([store.get('pkg-1')!.rows.find(row => row.name === 'Renamed')!.expression, added()!.expression]).toEqual(['"renamed"', ''])
+    expect(notify).not.toHaveBeenCalled()
+
+    // One that is gone takes nothing, the pane has nothing to save for it, and the user is told.
+    await open()
+    await act(async () => { current = varsSnapshot; await store.reload('pkg-1') })
+    await act(async () => { accept({ accepted: true, expression: '"late"' }) })
+    expect([added(), store.isDirty('pkg-1')]).toEqual([undefined, false])
+    expect(notify.mock.calls).toEqual([[{ severity: 'warning', message: 'The expression was not applied: User::Added is no longer in the Package Variables grid.' }]])
+  })
+
+  describe('with an Expression Editor that outlives the pane on its package', () => {
+    async function openedEditor() {
+      const other = { ...varsSnapshot, packageId: 'pkg-2', packageName: 'Other.dtsx' }
+      const loadVariables = vi.fn(async (_projectId: string | undefined, packageId: string): Promise<SsisPackageVariablesSnapshot> => packageId === 'pkg-1' ? varsSnapshot : other)
+      const saveVariables = async ({ packageId }: { readonly packageId: string }) => packageId === 'pkg-1' ? varsSnapshot : other
+      const store = new VariablesSessionStore({ loadVariables, saveVariables, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+      cleanups.push(() => store.dispose())
+      const notify = vi.fn(), requestOpenPackageVariables = vi.fn(), { WorkbenchProvider } = await import('../src/renderer/src/core/WorkbenchContext')
+      const pane = { location: 'bottom' }, studio = { open: true }
+      const workbench = { notifications: { notify, dismissByKey: () => {} }, ssisStudio: { requestOpenPackageVariables, getSnapshot: () => ({}), solutionForPackage: () => studio.open ? {} : undefined }, ssisPanes: { location: () => pane.location } } as never
+      const target = (packageId: string) => ({ projectId: 'proj-1', packageId, packageName: packageId === 'pkg-1' ? 'Nightly.dtsx' : 'Other.dtsx' })
+      const Pane = () => {
+        const bound = useSyncExternalStore(listener => store.subscribeTarget(listener), () => store.boundTarget)
+        return bound ? createElement(VariablesDock, { key: bound.packageId, ...bound, sessionStore: store, loadVariables, saveVariables }) : null
+      }
+      store.followActivePackage(target('pkg-1'))
+      const host = mount(createElement(WorkbenchProvider, { workbench, children: createElement(Pane) }))
+      await act(async () => {})
+      let accept: (result: { accepted: boolean; expression: string }) => void = () => {}
+      cleanups.push(registerExpressionEditorHook(() => new Promise(resolve => { accept = resolve })))
+      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::StagingRowCount"]')!.click() })
+      return {
+        host, store, loadVariables, notify, pane, studio, requestOpenPackageVariables,
+        follow: (packageId: string) => act(async () => { store.followActivePackage(target(packageId)) }),
+        apply: () => act(async () => { accept({ accepted: true, expression: '7*8' }) }),
+        count: () => store.get('pkg-1')?.rows.find(row => row.name === 'StagingRowCount')
+      }
+    }
+
+    it('takes the expression after the pane moved to another package, and shows the package until it is saved', async () => {
+      const { host, store, follow, apply, count, notify } = await openedEditor()
+      await follow('pkg-2')
+      expect([store.boundTarget?.packageId, count()]).toEqual(['pkg-2', undefined])
+      await apply()
+      expect(count()).toMatchObject({ expression: '7*8', evaluateAsExpression: true })
+      expect([store.isDirty('pkg-1'), store.boundTarget?.packageId]).toEqual([true, 'pkg-1'])
+      expect(host.querySelector('section')!.getAttribute('aria-label')).toContain('Nightly.dtsx')
+      expect(notify).not.toHaveBeenCalled()
+      await act(async () => { await store.save('pkg-1') })
+      expect(store.boundTarget?.packageId).toBe('pkg-2')
+    })
+
+    it('leaves the unsaved edits of the other package in view and says where the expression went', async () => {
+      const { store, follow, apply, count, notify, requestOpenPackageVariables } = await openedEditor()
+      await follow('pkg-2')
+      act(() => { store.addVariable('pkg-2') })
+      await apply()
+      expect(count()?.expression).toBe('7*8')
+      expect([store.boundTarget?.packageId, store.isDirty('pkg-2')]).toEqual(['pkg-2', true])
+      expect(notify.mock.calls.map(([toast]) => toast.message)).toEqual(['The expression was applied to User::StagingRowCount in Nightly.dtsx. The variables of this package are not saved yet.'])
+      notify.mock.calls[0]![0].actions[0].run()
+      expect(requestOpenPackageVariables).toHaveBeenCalledWith('proj-1', 'pkg-1', 'Nightly.dtsx')
+      // Saved out of view, it is read again on return like any package the pane is not on.
+      await act(async () => { await store.save('pkg-1') })
+      expect(store.get('pkg-1')).toMatchObject({ dirty: false, loaded: false, rows: [] })
+    })
+
+    it('takes the expression after the pane was closed', async () => {
+      const { store, pane, apply, count, notify } = await openedEditor()
+      act(() => { store.discardPackage('pkg-1') })
+      pane.location = 'closed'
+      await apply()
+      expect(count()?.expression).toBe('7*8')
+      expect(notify.mock.calls.map(([toast]) => toast.actions[0].label)).toEqual(['Show Variables'])
+    })
+
+    it('applies to the rows of the last read when the pane comes back or moves on meanwhile', async () => {
+      const { store, loadVariables, follow, apply, count } = await openedEditor()
+      await follow('pkg-2')
+      const reads: (() => void)[] = []
+      loadVariables.mockImplementation(async (_projectId, packageId) => {
+        if (packageId === 'pkg-1') await new Promise<void>(resolve => { reads.push(resolve) })
+        return varsSnapshot
+      })
+      await apply()
+      await follow('pkg-1')
+      await follow('pkg-2')
+      for (let next = 0; next < reads.length; next++) await act(async () => { reads[next]!() })
+      expect(count()?.expression).toBe('7*8')
+      expect(store.isDirty('pkg-1')).toBe(true)
+    })
+
+    it('says that the package is gone after its solution was closed', async () => {
+      const { store, studio, loadVariables, follow, apply, notify } = await openedEditor()
+      await follow('pkg-2')
+      studio.open = false
+      loadVariables.mockRejectedValue(new Error('Project handle is not registered in the active workspace.'))
+      await apply()
+      expect(notify.mock.calls.map(([toast]) => toast.message)).toEqual(['The expression was not applied: Nightly.dtsx was closed, unloaded or deleted in SSIS Studio.'])
+      expect(store.isDirty('pkg-1')).toBe(false)
+    })
+
+    it.each(['cannot be read', 'no longer has the variable'])('says why when the package %s', async reason => {
+      const { store, loadVariables, follow, apply, notify } = await openedEditor()
+      await follow('pkg-2')
+      if (reason === 'cannot be read') loadVariables.mockRejectedValue(new Error('The package file was not found.'))
+      else loadVariables.mockResolvedValue({ ...varsSnapshot, variables: [] })
+      await apply()
+      expect(notify.mock.calls.map(([toast]) => toast.message)).toEqual([`The expression was not applied: ${reason === 'cannot be read' ? 'The package file was not found.' : 'User::StagingRowCount is no longer in the Package Variables grid.'}`])
+      expect([store.boundTarget?.packageId, store.isDirty('pkg-1'), store.get('pkg-1')?.loaded]).toEqual(['pkg-2', false, false])
+    })
+  })
+
+  it('takes the expression for a new variable that was renamed, saved and read again while its editor was open', async () => {
+    let current = varsSnapshot
+    const saveVariables = async ({ variables }: { readonly variables: readonly SsisVariableSaveItem[] }) => current = { ...varsSnapshot, variables: [
+      ...varsSnapshot.variables, { ...varsSnapshot.variables[0]!, id: 'v9', dtsId: '{V9}', name: variables.at(-1)!.name, value: '', evaluatedPreview: '' }
+    ] }
+    const store = new VariablesSessionStore({ loadVariables: async () => current, saveVariables, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+    cleanups.push(() => store.dispose())
+    await store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+    const key = store.addVariable('pkg-1')!, followed = store.followRow('pkg-1', key)
+    store.updateRow('pkg-1', key, { name: 'BBB' })
+    await store.save('pkg-1')
+    await store.reload('pkg-1')
+    expect(followed.current()).toMatchObject({ localKey: 'v9', name: 'BBB' })
+
+    // An unsaved name goes with the read; a variable without an id is known by its name in the file.
+    store.updateRow('pkg-1', 'v9', { name: 'CCC' })
+    await store.reload('pkg-1')
+    expect(followed.current()?.name).toBe('BBB')
+    followed.dispose()
+    current = { ...current, variables: current.variables.map(({ dtsId: _, ...variable }) => ({ ...variable, id: `Package::${variable.name}`, dtsId: '' })) }
+    await store.reload('pkg-1')
+    const nameless = store.followRow('pkg-1', 'Package::BBB')
+    current = { ...current, variables: current.variables.map(variable => ({ ...variable, id: `${variable.name}-again` })) }
+    await store.reload('pkg-1')
+    expect(nameless.current()?.localKey).toBe('BBB-again')
+
+    // Never saved, so it is gone after the read, whatever has its name then.
+    const lost = store.addVariable('pkg-1')!, ghost = store.followRow('pkg-1', lost)
+    store.updateRow('pkg-1', lost, { name: 'StagingRowCount' })
+    await store.reload('pkg-1')
+    expect(ghost.current()).toBeUndefined()
+  })
+
+  it.each([false, true])('gives an expression to its variable only once no link runs in the package, the next one asked for first: %s', async linkFirst => {
+    const links = packageLinks(), ends: (() => void)[] = [], link = () => links.run('pkg-1', () => new Promise<void>(resolve => { ends.push(resolve) }))
+    const store = new VariablesSessionStore({
+      loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {},
+      isLinking: id => links.runs(id), whenUnlocked: id => links.whenFree(id)
+    })
+    cleanups.push(() => store.dispose())
+    await store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+    const followed = store.followRow('pkg-1', store.get('pkg-1')!.rows[0]!.localKey), runs = [link()], during: boolean[] = []
+    if (linkFirst) runs.push(link())
+    const applying = store.editFollowed({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx' }, followed, () => { during.push(links.isLocked('pkg-1')); return { expression: '7*8' } })
+    if (!linkFirst) runs.push(link())
+    for (const n of [0, 1]) {
+      await vi.waitFor(() => expect(ends).toHaveLength(n + 1))
+      ends[n]!()
+      await runs[n]
+    }
+    expect((await applying).applied).toBe(true)
+    expect(during).toEqual([false])
+  })
+
+  it('never gives the expression for one of two variables with one id to the other', async () => {
+    const variable = (name: string, id = '{1}') => ({ ...varsSnapshot.variables[0]!, id, dtsId: id, name })
+    const both = [variable('First'), variable('Copy')]
+    const opened = async (name: string) => {
+      const file = { variables: both }
+      const read = async () => ({ ...varsSnapshot, variables: file.variables })
+      // A save writes no id twice.
+      const saveVariables = async ({ variables }: { readonly variables: readonly SsisVariableSaveItem[] }) => {
+        file.variables = variables.map((item, index) => variable(item.name, variables.findIndex(other => other.dtsId === item.dtsId) === index ? item.dtsId : `{${index + 1}}`))
+        return read()
+      }
+      const store = new VariablesSessionStore({ loadVariables: read, saveVariables, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+      cleanups.push(() => store.dispose())
+      await store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+      const key = (of: string) => store.get('pkg-1')!.rows.find(row => row.name === of)!.localKey
+      const followed = store.followRow('pkg-1', key(name))
+      const apply = async () => {
+        const { applied } = await store.editFollowed({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx' }, followed, () => ({ expression: '7*8' }))
+        const changed = store.get('pkg-1')!.rows.filter(row => row.expression === '7*8').map(row => row.name)
+        expect(applied).toBe(changed.length > 0)
+        return changed
+      }
+      return { store, file, key, apply }
+    }
+    for (const [name, other] of [['First', 'Copy'], ['Copy', 'First']] as const) {
+      const removed = await opened(name)
+      removed.store.removeVariable('pkg-1', removed.key(name))
+      expect(await removed.apply()).toEqual([])
+      await removed.store.save('pkg-1')
+      expect(await removed.apply()).toEqual([])
+      await removed.store.reload('pkg-1')
+      expect(await removed.apply()).toEqual([])
+
+      // Deleted outside, where the other one takes over its key.
+      const gone = await opened(name)
+      gone.file.variables = [variable(other)]
+      await gone.store.reload('pkg-1')
+      expect(await gone.apply()).toEqual([])
+
+      for (const variables of [[variable('Front', '{0}'), ...both], [...both].reverse(), [variable(name)]]) {
+        const moved = await opened(name)
+        moved.file.variables = variables
+        await moved.store.reload('pkg-1')
+        expect(await moved.apply()).toEqual([name])
+      }
+
+      const renamed = await opened(name)
+      renamed.store.updateRow('pkg-1', renamed.key(name), { name: 'Renamed' })
+      await renamed.store.save('pkg-1')
+      await renamed.store.reload('pkg-1')
+      expect(await renamed.apply()).toEqual(['Renamed'])
+    }
+  })
+
+  it('marks what the saved package has otherwise, and leaves its expressions to the backend', () => {
+    const [count, path] = varsSnapshot.variables
+    const unsaved = (variables: Parameters<typeof expressionVariableRefs>[2]) => expressionVariableRefs(varsSnapshot, { scopeId: 'Package\\Seq' }, variables).filter(variable => variable.unsaved).map(variable => variable.name)
+    expect(unsaved([...varsSnapshot.variables])).toEqual([])
+    expect(unsaved([{ ...count!, ssisType: 'DT_I8' }, path!])).toEqual(['StagingRowCount'])
+    expect(unsaved([{ ...count!, name: 'Renamed' }, path!])).toEqual(['Renamed'])
+    expect(unsaved([{ ...count!, scopeId: 'Package\\Seq' }, path!])).toEqual([])
+    expect(unsaved([count!, { ...path!, evaluatedPreview: 'other' }])).toEqual([])
+    expect(unsaved([count!, { ...path!, expression: '"new"' }])).toEqual(['ArchivePath'])
+    // Its design value counts when the expression fails.
+    expect(unsaved([count!, { ...path!, value: 'other' }])).toEqual(['ArchivePath'])
+    expect(unsaved([count!, { ...path!, evaluateAsExpression: false, expression: '' }])).toEqual(['ArchivePath'])
+    expect(unsaved([{ ...count!, sensitive: true, value: null }, path!])).toEqual(['StagingRowCount'])
+  })
+
+  it('masks an unsaved sensitive variable that took the name of a deleted one', () => {
+    const [count, path] = varsSnapshot.variables
+    const secret = { ...count!, name: 'Secret', ssisType: 'DT_WSTR(4000)', sensitive: true, value: null, evaluatedPreview: null }
+    const saved = { ...varsSnapshot, variables: [secret, count!, path!] }
+    const evaluate = (variables: Parameters<typeof expressionVariableRefs>[2], typed = {}) =>
+      expressionOverrides({ expression: '@[User::StagingRowCount]', variables: expressionVariableRefs(saved, { scopeId: 'Package\\Seq' }, variables), savedPackage: true, typed }).overrides
+    expect(evaluate(saved.variables)).toEqual({})
+    const renamed = [{ ...secret, name: count!.name }, path!]
+    const overrides = evaluate(renamed)
+    expect(overrides).toEqual({ '@[User::StagingRowCount]': { isNull: false, dataType: 'DT_WSTR', sensitive: true } })
+    expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', overrides }).success).toBe(true)
+    expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', overrides: { X: { value: 'secret', sensitive: true } } }).success).toBe(false)
+    // A test value still counts.
+    expect(evaluate(renamed, { '@[User::StagingRowCount]': { value: 'test' } })).toEqual({ '@[User::StagingRowCount]': { value: 'test' } })
+  })
+
+  it('lets a test value win however the variable is spelled, and stays within the limits of a request', () => {
+    const variable = (name: string, valuePreview = '1') => ({ scope: 'User', name, dataType: 'DT_I4', valuePreview, unsaved: true as const })
+    for (const token of ['@[user::x]', '@X', '@[X]']) {
+      expect(expressionOverrides({ expression: token, variables: [variable('X')], savedPackage: true, typed: { [token]: { value: '7' } } }).overrides).toEqual({ [token]: { value: '7' } })
+    }
+    const { overrides: many, problem } = expressionOverrides({ expression: '@[User::Last]', variables: [...Array.from({ length: 200 }, (_, index) => variable(`V${index}`)), variable('Last'), variable('Long', 'x'.repeat(5_000))], savedPackage: true })
+    expect(Object.keys(many)).toHaveLength(128)
+    expect(many['@[User::Last]']).toBeDefined()
+    expect(problem).toBeUndefined()
+  })
+
+  it('sends a value as long as a variable can have, and says so when those the expression uses do not all fit', () => {
+    const variable = (name: string, valuePreview = '1') => ({ scope: 'User', name, dataType: 'DT_WSTR', valuePreview, unsaved: true as const })
+    const long = 'x'.repeat(ssisExpressionLimits.maxDesignValueChars)
+    const sent = (expression: string, variables: readonly SsisExpressionVariableRef[], typed = {}) => expressionOverrides({ expression, variables, savedPackage: true, typed })
+    expect(sent('@Long', [variable('Long', long)]).overrides['@[User::Long]']!.value).toHaveLength(long.length)
+    const tooMany = Array.from({ length: 129 }, (_, index) => variable(`V${index}`))
+    const tooLong = Array.from({ length: 20 }, (_, index) => variable(`L${index}`, long))
+    const plus = (variables: readonly { readonly name: string }[]) => variables.map(item => `@${item.name}`).join('+')
+    for (const variables of [tooMany, tooLong, [variable('Longer', `${long}x`)]]) {
+      expect(sent(plus(variables), variables)).toEqual({ overrides: {}, problem: expect.stringContaining('more unsaved values') })
+      // What the expression does not use is left out without a word: @V1280 is not @V128, nor @L190 @L19.
+      expect(sent(`@${variables.at(-1)!.name}0`, variables).problem).toBeUndefined()
+      // A test value takes the place of the variable's own.
+      expect(sent(`@${variables.at(-1)!.name}`, variables, { [`@[User::${variables.at(-1)!.name}]`]: { value: '' } }).problem).toBeUndefined()
+    }
+    const object = { ...variable('Any'), dataType: 'DT_UNKNOWN' }
+    expect([object, { ...object, scope: 'Column' }].map(item => Object.values(sent('@Any + [Any]', [item]).overrides)[0]!.dataType)).toEqual(['Object', 'DT_UNKNOWN'])
+    const own = (expression: string) => ({ ...variable('Own'), expression, designValue: '5' })
+    expect(sent('@Own', [own('1 + 1')]).overrides).toEqual({ '@[User::Own]': { value: '5', isNull: false, dataType: 'DT_WSTR', expression: '1 + 1' } })
+    expect(sent('@Own', [own('1'.repeat(ssisExpressionLimits.maxExpressionChars + 1))]).problem).toBeDefined()
+    expect(sent('@Own', [own('@[User::V128]'), ...tooMany]).overrides['@[User::V128]']).toBeDefined()
+    const saved = { scope: 'User', name: 'Path', dataType: 'DT_WSTR', valuePreview: '', expression: '@[User::Folder] + "x"' }
+    const folder = { ...saved, name: 'Folder', expression: '@[User::V128]' }
+    expect(sent('@[User::Path]', [...tooMany, saved, folder]).overrides['@[User::V128]']).toBeDefined()
+    expect(sent('@[User::Path]', [variable('V128', `${long}x`), saved, folder]).problem).toBeDefined()
+  })
+})
+
 describe('ExpressionEditorModal', () => {
+  it('does not evaluate with a saved value where the unsaved one cannot be sent', async () => {
+    vi.useFakeTimers()
+    const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
+      valid: true, resultType: 'DT_WSTR', resultValue: 'old', isNull: false, tokens: [], diagnostics: [], referencedVariables: []
+    }))
+    const variables = [{ scope: 'User', name: 'Long', dataType: 'DT_WSTR', valuePreview: 'x'.repeat(ssisExpressionLimits.maxOverrideValueChars + 1), unsaved: true as const }]
+    mount(createElement(ExpressionEditorModal, { request: { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '@[User::Long]', variables }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
+    await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
+    expect(evaluate).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Evaluation Unavailable')
+    expect(document.body.textContent).toContain('This expression uses more unsaved values than a preview can take.')
+  })
+
   it('evaluates an assignment as one only where the caller accepts it', async () => {
     vi.useFakeTimers()
     const evaluate = vi.fn(async (_input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> => ({
@@ -792,6 +1497,7 @@ describe('what the Expression Editor lists', () => {
     expect(at(left, 'Package\\DF')).toEqual(['Package\\Seq\\DF', ['Package'], ['StagingRowCount']])
     expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', parentScopeIds: ['Package'] }).success).toBe(true)
     expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', parentScopeIds: Array(129).fill('Package') }).success).toBe(false)
+    expect([['User::X'], [''], ['x'.repeat(261)], Array(1_025).fill('User::X')].map(removedVariables => ssisEvaluateExpressionSchema.safeParse({ expression: '1', removedVariables }).success)).toEqual([true, false, false, false])
   })
 
   it('reads a package, or the parameters of a project, without counting as an editor of it', async () => {
@@ -1078,6 +1784,24 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(store.get('k')!.showRefusal).toBeUndefined()
   })
 
+  it('marks a refused row whose preview was calculated while the save ran, until it gets another expression', async () => {
+    const loaded: SsisPackageVariablesSnapshot = { ...varsSnapshot, variables: varsSnapshot.variables.slice(0, 1) }
+    let refuse!: () => void
+    const store = variablesStore(async () => loaded, () => new Promise((_, reject) => { refuse = () => reject(refusal(1, 'value')) }))
+    await store.load('p', 'k', 'LoadSales.dtsx')
+    const key = store.get('k')!.rows[0]!.localKey, saved = store.save('k')
+    store.showPreviews('k', store.get('k')!.rows.map(row => ({ ...row, evaluatedPreview: '7', previewBasis: '0' })))
+    refuse()
+    expect(await saved).toBe(false)
+    expect(store.get('k')!.rows[0]).toMatchObject({ evaluatedPreview: '7', refusal: { field: 'value' } })
+    expect(store.get('k')!.showRefusal).toMatchObject({ localKey: key, field: 'value' })
+
+    const followed = store.followRow('k', key)
+    expect(await store.editFollowed({ projectId: 'p', packageId: 'k', packageName: 'LoadSales.dtsx' }, followed, () => ({ expression: '1', evaluateAsExpression: true }))).toEqual({ applied: true })
+    followed.dispose()
+    expect(store.get('k')!.rows[0]!.refusal).toBeUndefined()
+  })
+
   it('marks the data type of a project parameter whose secret the backend refused, until the type or the secret changes', async () => {
     const loaded: SsisProjectParamsSnapshot = { projectKey: 'p', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false, parameters: [
       { id: '{P1}', name: 'ApiToken', dataType: 18, dataTypeName: 'String', sensitive: true, required: false, hasValue: true, value: null, description: '' }
@@ -1263,7 +1987,15 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
 
     const badNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Variable name Row]Bad::x"]')!
     expect(badNameInput.getAttribute('aria-invalid')).toBe('true')
-    expect(badNameInput.title).toContain("'::'")
+    expect(badNameInput.title).toContain('cannot contain [ ] :: or control characters')
+
+    // In the name, the message stands at the field, as in the task editors.
+    act(() => { badNameInput.focus() })
+    const told = document.getElementById(badNameInput.getAttribute('aria-describedby')!)!
+    expect([told.textContent, told.getAttribute('role'), badNameInput.title]).toEqual(['Variable name cannot contain [ ] :: or control characters.', 'alert', ''])
+    act(() => { badNameInput.blur() })
+    expect(told.isConnected).toBe(false)
+    expect(badNameInput.title).toContain('cannot contain [ ] ::')
 
     // Fix RowThreshold -> green preview returns and aria-invalid clears, while remaining errors still refuse Save
     act(() => { setInputValue(thresholdVal, '100') })
@@ -1339,7 +2071,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
 
     const badNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Parameter name Row]Bad::x"]')!
     expect(badNameInput.getAttribute('aria-invalid')).toBe('true')
-    expect(badNameInput.title).toContain("'::'")
+    expect(badNameInput.title).toContain('cannot contain [ ] :: or control characters')
 
     // Trying to stage a non-integer secret for sensitive Int32 parameter refuses without echoing the secret
     const setSecretBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set Secret')!

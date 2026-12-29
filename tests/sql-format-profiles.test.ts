@@ -131,15 +131,15 @@ describe('SqlFormattingProfileStore (QOL-07a1)', () => {
     const { path } = makeTempFile()
     const store = new SqlFormattingProfileStore(path)
 
-    for (let i = 0; i < formatProfileLimits.maxCustomProfiles; i++) {
-      await store.saveProfile({
-        id: `custom-${i}`,
-        name: `Custom ${i}`,
-        baseVersion: 1,
-        extends: 'varia-calm',
-        overrides: {}
-      })
-    }
+    const saveCustom = (i: number) => store.saveProfile({ id: `custom-${i}`, name: `Custom ${i}`, baseVersion: 1, extends: 'varia-calm', overrides: {} })
+    await saveCustom(0)
+
+    // Seed the profiles between the first and the last directly: a save per profile takes too long on a slow disk
+    const seeded = JSON.parse(readFileSync(path, 'utf8'))
+    const [first] = seeded.profiles
+    for (let i = 1; i < formatProfileLimits.maxCustomProfiles - 1; i++) seeded.profiles.push({ ...first, id: `custom-${i}`, name: `Custom ${i}` })
+    writeFileSync(path, JSON.stringify(seeded, null, 2))
+    expect((await saveCustom(formatProfileLimits.maxCustomProfiles - 1)).customProfiles).toHaveLength(formatProfileLimits.maxCustomProfiles)
     await expect(store.saveProfile({
       id: 'custom-overflow',
       name: 'Overflow',

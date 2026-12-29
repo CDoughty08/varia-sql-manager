@@ -51,7 +51,8 @@ import type {
   SsisSaveProjectPropertiesInput,
   SsisSaveProjectPropertiesResult
 } from '../../../../shared/ssis-studio/properties'
-import { PackageChangeGuard, SsisSaveDeclinedError } from './changed-files'
+import { isPackageDirtyDoc, PackageChangeGuard, SsisSaveDeclinedError } from './changed-files'
+import { isMissingFrom, isOutsideDataFlows, refreshAfterRename } from './shared-script-usages'
 import { unwrap, type SsisConnectionEditorState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot, connectionViewFor } from './workspace-collection'
 
@@ -70,10 +71,13 @@ export class SsisConnectionsAndPackagesController {
     this.changes = new PackageChangeGuard(host, projectId => { void this.refreshConnections(projectId) })
   }
 
+  packageChangedOutside(packageId: string, held: string | undefined): Promise<boolean> { return this.changes.changedOutside(packageId, held) }
   checkExternalChanges(...args: Parameters<PackageChangeGuard['check']>): Promise<void> { return this.changes.check(...args) }
 
   /** Runs a native editor of a package, whose save main makes. */
   nativeEditor: PackageChangeGuard['native'] = (packageId, run) => this.changes.native(packageId, run)
+
+  savingPackage: PackageChangeGuard['saving'] = (packageId, save) => this.changes.saving(packageId, save)
 
   async refreshProject(projectId: string): Promise<void> {
     const ssis = this.host.api.ssisStudio
@@ -134,7 +138,12 @@ export class SsisConnectionsAndPackagesController {
     if (!ssis?.renamePackage) return
     const wasOpen = this.host.getSnapshot().openPackages.some(p => p.id === input.packageId)
     await this.host.runBusy(async () => {
-      const res = unwrap(await ssis.renamePackage!(input))
+      // The file's new name makes it another package here: the tab and every editor of the old one close.
+      if (!await this.host.confirmDirty(undefined, { commitDiscard: false, packageIds: new Set([input.packageId]) })) return
+      const res = unwrap(await this.host.packageLinks.after(input.packageId, () => ssis.renamePackage!(input)))
+      if (res.packageId !== input.packageId) {
+        for (const { doc } of [...this.host.dirtyMap.values()]) if (isPackageDirtyDoc(doc, input.packageId)) this.host.discardDirtyDocument(doc.id)
+      }
       this.host.applyWorkspace(res.workspace)
       this.host.patch({
         packageNameModal: null,
@@ -443,6 +452,7 @@ export class SsisConnectionsAndPackagesController {
     if (!this.host.isDisposed()) {
       this.host.indexPackageExecutablesMeta(input.packageId, { executables: input.executables })
       this.host.markValidationStale(input.packageId)
+      refreshAfterRename(this.host, input.packageId, isOutsideDataFlows(input))
     }
     return saved
   }
@@ -465,7 +475,10 @@ export class SsisConnectionsAndPackagesController {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.saveDataFlow) throw new Error('SSIS Studio Data Flow IPC is unavailable.')
     const saved = await this.changes.save(input, next => ssis.saveDataFlow!(next))
-    if (!this.host.isDisposed()) this.host.markValidationStale(input.packageId)
+    if (!this.host.isDisposed()) {
+      this.host.markValidationStale(input.packageId)
+      refreshAfterRename(this.host, input.packageId, isMissingFrom(saved.dataFlow))
+    }
     return saved
   }
 
@@ -540,17 +553,17 @@ export class SsisConnectionsAndPackagesController {
       const dirtyMemberDocs = [...this.host.dirtyMap.values()].map(e => e.doc).filter(doc =>
         doc.id === `ssis-params:${input.projectId}`
         || doc.id.startsWith(`ssis-props:conn:${input.projectId}:`)
-        || [...pkgIds].some(id => doc.id === `pkg:${id}` || doc.id === `ssis-vars:${id}` || doc.id === `ssis-props:package:${id}` || doc.id.startsWith(`df:${id}:`))
+        || [...pkgIds].some(id => isPackageDirtyDoc(doc, id))
       )
       if (dirtyMemberDocs.length > 0) {
         const ok = await this.host.confirmDirtyDocs(dirtyMemberDocs, { commitDiscard: true })
         if (!ok || this.host.isDisposed()) throw new Error('Save or discard unsaved member packages before cascading ProtectionLevel.')
       }
     }
-    const saved = unwrap(await ssis.saveProjectProperties(input))
+    const saved = unwrap(await this.host.packageLinks.after(undefined, () => ssis.saveProjectProperties!(input)))
     if (!this.host.isDisposed() && (saved.cascadedPackages > 0 || saved.cascadedConnections > 0)) {
       void this.refreshConnections(input.projectId)
-      if (saved.cascadedPackages > 0) this.bumpPackageReloads(input.projectId)
+      if (saved.cascadedPackages > 0) this.host.raisePackageReload(this.host.projectById(input.projectId)?.packages.map(pkg => pkg.id) ?? [])
     }
     return saved
   }
@@ -576,18 +589,5 @@ export class SsisConnectionsAndPackagesController {
       throw new Error(`${open?.name ?? 'This package'} is open in a designer. Edit its properties there and save the package with Ctrl+S.`)
     }
     return this.changes.save(input, next => ssis.savePackageProperties!(next))
-  }
-
-  /** Asks open designers of a project's packages to reload after a cascade rewrote their files. */
-  private bumpPackageReloads(projectId: string): void {
-    const snap = this.host.getSnapshot()
-    const project = this.host.projectById(projectId)
-    if (!project) return
-    const ids = new Set(project.packages.map(p => p.id))
-    const open = snap.openPackages.filter(p => ids.has(p.id))
-    if (open.length === 0) return
-    const next = { ...snap.packageReloadSeqByPackage }
-    for (const pkg of open) next[pkg.id] = (next[pkg.id] ?? 0) + 1
-    this.host.patch({ packageReloadSeqByPackage: next })
   }
 }
