@@ -720,6 +720,24 @@ describe('shared control styles', () => {
     expect(allRules.find(({ selector, at }) => selector === '.plan-outline-meta .plan-outline-summary' && at.length)?.declarations).toContainEqual({ property: 'flex-basis', value: '100%' })
   })
 
+  it('draws a chevron on native Connect suggestion buttons without narrowing their hit areas', () => {
+    const selector = '.connect-dialog input.ui-field[list]::-webkit-calendar-picker-indicator'
+    expect(value(selector, 'appearance')).toBe('none')
+    expect(value(selector, 'background')).toBe('currentColor')
+    expect(value(selector, 'mask')).toMatch(/linear-gradient\(45deg[^)]*\) right 9px center \/ 5px 6px/)
+    expect(value(selector, 'mask')).toMatch(/linear-gradient\(-45deg[^)]*\) right 4px center \/ 5px 6px/)
+    expect(value(selector, 'width')).toBe('20px')
+    expect(value(selector, 'min-height')).toBe('calc(var(--ui-control-height) - var(--varia-space-0))')
+    expect(value(selector, 'cursor')).toBe('pointer')
+    // A clip path shrinks hit testing to the painted strokes. A mask leaves the entire button clickable.
+    expect(value(selector, 'clip-path')).toBeUndefined()
+    expect(value(selector, 'pointer-events')).not.toBe('none')
+    const forced = rules.find(rule => rule.selector === selector && rule.at.includes('@media (forced-colors: active)'))
+    expect(forced?.declarations).toEqual(expect.arrayContaining([
+      { property: 'forced-color-adjust', value: 'none' }, { property: 'background', value: 'CanvasText' }
+    ]))
+  })
+
   it('tells a chosen color from the focused one: a check mark or a neutral ring, never the accent', () => {
     expect(value('.connect-swatch-btn > .codicon', 'color')).toBe('var(--varia-editorWidget-background)')
     expect(['display', 'align-items', 'justify-content'].map(property => value('.connect-swatch-btn', property))).toEqual(['inline-flex', 'center', 'center'])
