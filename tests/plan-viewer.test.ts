@@ -1337,3 +1337,52 @@ it('says it is ready when its graph is not in view, as with its SQL shown or its
     await away.close()
   } finally { preparation.dispose() }
 })
+
+it('disables graph-only toolbar controls and skips GPU preparation in forced colors, then restores them when forced colors turn off', async () => {
+  const listeners = new Set<() => void>()
+  let forced = true
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    get matches() { return query === '(forced-colors: active)' && forced },
+    addEventListener: (_: string, listener: () => void) => { listeners.add(listener) },
+    removeEventListener: (_: string, listener: () => void) => { listeners.delete(listener) }
+  }))
+  vi.stubGlobal('Worker', LayoutWorker)
+  const preparation = new PlanPreparationCache(), wb = { ...workbench, planPreparation: preparation } as unknown as Workbench
+  const rootNode = { ...model.statements[0].nodes[0], id: 'parent', nodeId: '0', physicalOp: 'Top' }
+  const childNode = { ...model.statements[0].nodes[0], id: 'child', parentId: 'parent', nodeId: '1', physicalOp: 'Scan' }
+  const prepared = { notices: [], statements: [{ ...model.statements[0], text: 'SELECT 1', sourceKey: 'document', nodes: [rootNode, childNode] }] }
+  const localHost = document.body.appendChild(document.createElement('div')), localRoot = createRoot(localHost)
+  const handle = createRef<PlanViewerHandle>(), ready = vi.fn()
+  const btn = (label: string) => localHost.querySelector<HTMLButtonElement>(`.plan-tools button[aria-label="${label}"]`)!
+  try {
+    mocks.canvas.mockClear()
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(PlanViewer, { identity: 'hc-plan', scope: 'hc-plan', sources: [], prepared, controllerRef: handle, onReady: ready }) })))
+    await act(async () => mocks.observe?.(true, true))
+    await act(async () => handle.current!.selectOperator('parent'))
+    expect(mocks.canvas).not.toHaveBeenCalled()
+    expect(handle.current!.drawsGraph()).toBe(false)
+    expect(ready).toHaveBeenCalled()
+    for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom out', 'Reset zoom to 100%', 'Zoom in']) {
+      expect(btn(label).disabled, label).toBe(true)
+    }
+    // Each says why, to a screen reader too; Row flow then goes on with what its widths mean.
+    const why = 'the graph is not drawn in high contrast'
+    for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom out', 'Reset zoom to 100%', 'Zoom in']) {
+      expect([btn(label).title, btn(label).getAttribute('aria-description')?.startsWith(why)], label).toEqual([`${label}: ${why}`, true])
+    }
+    expect(btn('Row flow').getAttribute('aria-description')).toContain('Edge width')
+    // Non-graph controls remain usable in high contrast.
+    for (const label of ['Outline', 'Properties', 'Statement SQL']) {
+      expect(btn(label).disabled, label).toBe(false)
+    }
+    // Turning forced colors off mounts the canvas and re-enables graph controls.
+    forced = false
+    await act(async () => { for (const listener of [...listeners]) listener() })
+    await vi.waitFor(() => expect(mocks.canvas).toHaveBeenCalled())
+    expect(handle.current!.drawsGraph()).toBe(true)
+    for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Fit statement', 'Fit batch', 'Zoom out', 'Reset zoom to 100%', 'Zoom in']) {
+      expect(btn(label).disabled, `${label} after forced-colors off`).toBe(false)
+      expect(`${btn(label).title} ${btn(label).getAttribute('aria-description')}`, label).not.toContain('high contrast')
+    }
+  } finally { await act(async () => localRoot.unmount()); preparation.dispose(); localHost.remove() }
+})

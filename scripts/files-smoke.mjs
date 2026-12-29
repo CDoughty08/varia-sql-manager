@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path'
 import electronPath from 'electron'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
 import { codePageName, legacyCodePage } from '../src/main/text-encoding.ts'
-import { activeDocument, backendReady, banner as bannerOf, caretStatus, closeDocumentButton, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputPane, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeDocument, attachFileNameShown as pathNameShown, backendReady, banner as bannerOf, caretStatus, closeDocumentButton, connectDialogWindow, documentTabs, encodingStatus, inputModeStatus, lineEndingStatus, outputPane, outputStatus, part, queryBarButton, queryFact, queryFacts, queryStatus, readOnlyMark, readOnlyStatus, documentTab, selectOpenDocument, statusBar, submitConnect, toolbarButton, unsavedMark, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'files-profile-'))
@@ -490,7 +490,9 @@ try {
   })
   await page.waitForTimeout(500)
   await expect(tabs()).toHaveCount(count)
-  const dropped = join(folder, 'dropped.sql')
+  const deepFolder = join(folder, 'SQL Server Management Studio', 'Projects', 'Sales reports')
+  await mkdir(deepFolder, { recursive: true })
+  const dropped = join(deepFolder, 'dropped.sql')
   await writeFile(dropped, 'SELECT 5 AS dropped')
   const cdp = await application.context().newCDPSession(page)
   const box = await page.locator('.monaco-editor[role=code]').boundingBox()
@@ -524,6 +526,7 @@ try {
   const checkedRows = () => js(`[...document.querySelectorAll(${JSON.stringify(part.recoveryGrid + ' tbody input')})].filter(box => box.checked).length`)
   /** How many of the kept copies hold `text`. */
   const keptWith = async text => (await Promise.all((await readdir(recoveryFolder)).map(name => readFile(join(recoveryFolder, name), 'utf8')))).filter(content => content.includes(text)).length
+  await typeAtEnd(' -- recover by filename')
   await toolbarButton(page, 'New query').click()
   await textbox().focus()
   await page.keyboard.insertText('SELECT 15 AS recovered')
@@ -578,6 +581,9 @@ try {
   await expect(recoverDialog()).toBeVisible({ timeout: 30000 })
   await expect(recoverDialog().locator('tbody tr')).toHaveCount(kept)
   await expect(recoverDialog().locator('tbody tr').filter({ hasText: recovered })).toHaveCount(1)
+  const originalFile = recoverDialog().getByRole('cell').filter({ hasText: dropped })
+  await expect(originalFile).toHaveAttribute('title', dropped)
+  expect(await pathNameShown(originalFile)).toBe(true)
   await recoverDialog().screenshot({ path: resolve('artifacts', 'files-recover-dialog.png') })
   await recoverDialog().getByRole('button', { name: 'Discard Selected', exact: true }).click()
   await expect(recoverDialog().getByRole('alert')).toContainText(`Discard ${kept === 1 ? '1 document' : `${kept} documents`}? This cannot be undone.`)

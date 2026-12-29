@@ -221,14 +221,15 @@ describe('Query Hints in Tools › Options', () => {
     expect(label().querySelector('.visually-hidden')?.textContent).toBe(' · Visibility')
     await enter(field(key)!, 'off')
     expect(summary()).toBe('Off (provider override)')
-    await click(button('Modified (1)'))
+    const modified = () => host.querySelector<HTMLButtonElement>('.options-modified-pill')!
+    await click(modified())
     const checkFull = () => {
       expect(label().querySelector('.visually-hidden')).toBeNull()
       expect(label().textContent).toBe('Output type · Visibility')
       expect(summary()).toBe(title + ' · Off (provider override)')
     }
     checkFull()
-    await click(button('Modified (1)'))
+    await click(modified())
     await search(key)
     checkFull()
   })

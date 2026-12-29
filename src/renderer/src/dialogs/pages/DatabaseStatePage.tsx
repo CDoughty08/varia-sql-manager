@@ -9,7 +9,7 @@ import StatusPill from '../../kit/StatusPill'
 import Summary from '../../kit/Summary'
 import type { TakeOfflineDraft } from '../definitions'
 import type { PageProps } from '../ObjectDialog'
-import type { OpenObjectDialog } from '../ObjectDialogService'
+import { staleSessions, unknownRun, type OpenObjectDialog } from '../ObjectDialogService'
 import { runStatusChips, type RunStatusChip } from './RunStatus'
 
 /** The row's Message after Stop on Take Offline, whose describe from before OK no longer says who is connected. */
@@ -19,12 +19,14 @@ export const count = (value: number, one: string, many: string) => `${value.toLo
 const ownTabReads = 16
 
 /** The row's Status chip: SSMS's Ready and Not ready before OK, then the run's outcome. */
-export function databaseStateStatus(open: Pick<OpenObjectDialog, 'phase' | 'model'>, blocked: boolean): RunStatusChip {
+export function databaseStateStatus(open: Pick<OpenObjectDialog, 'phase' | 'model' | 'error' | 'unknownOutcome'>, blocked: boolean): RunStatusChip {
+  if (unknownRun(open)) return runStatusChips.Unknown
   switch (open.phase) {
     case 'loading': return open.model ? { tone: 'running', label: 'Checking' } : runStatusChips.Loading
     case 'executing': return runStatusChips['In progress']
     case 'succeeded': return runStatusChips.Success
-    case 'failed': case 'loadFailed': case 'disconnected': return runStatusChips.Error
+    case 'failed': case 'loadFailed': return runStatusChips.Error
+    case 'disconnected': return runStatusChips.Disconnected
     case 'stopped': return runStatusChips.Stopped
     default: return blocked ? { tone: 'warning', label: 'Not ready' } : { tone: 'neutral', label: 'Ready' }
   }
@@ -45,18 +47,18 @@ export function sessionsMessage(model: Pick<DatabaseStateModel, 'sessions' | 'wi
  */
 export function useOwnTransactions(open: OpenObjectDialog): readonly string[] {
   const { documents, queries } = useWorkbench()
-  const [names, setNames] = useState<readonly string[]>([])
-  const database = open.target.name, model = open.model
+  const [read, setRead] = useState<{ model: OpenObjectDialog['model']; names: readonly string[] }>()
+  const database = open.target.name, model = staleSessions(open) ? undefined : open.model
   useEffect(() => {
     if (!model || (open.dialog !== 'takeOffline' && open.dialog !== 'detachDatabase')) return
     let current = true
     const tabs = documents.getSnapshot().documents.filter(tab => tab.connectionId === open.connectionId && tab.database === database).slice(0, ownTabReads)
     void Promise.all(tabs.map(async tab => {
       try { const state = await queries.transactionState(tab.id); return state.transactions > 0 || state.unchecked ? [tab.name] : [] } catch { return [] }
-    })).then(found => { if (current) setNames(found.flat()) })
+    })).then(found => { if (current) setRead({ model, names: found.flat() }) })
     return () => { current = false }
   }, [model, open.connectionId, open.dialog, database, documents, queries])
-  return names
+  return read && read.model === model ? read.names : []
 }
 
 /** A session's login, program or host: clipped to its column, in full on hover. */
@@ -115,7 +117,8 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
     return () => clearTimeout(timer)
   }, [open.phase])
   const failed = open.steps?.find(step => step.status === 'failed')
-  const message = open.phase === 'executing'
+  const stale = staleSessions(open)
+  const message = unknownRun(open) ? '' : open.phase === 'executing'
     ? offline
       ? draft?.dropConnections ? 'Closing connections and taking the database offline…' : waiting ? 'Waiting for connections to close. Stop to give up.' : 'Taking the database offline…'
       : 'Bringing the database online…'
@@ -123,9 +126,9 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
     : open.phase === 'failed' ? failed?.message ?? open.error?.message ?? ''
     // The count read before OK is out of date once a run was stopped: a session held the database, or the outcome is unknown.
     : open.phase === 'stopped' ? offline ? stoppedMessage : 'Stopped.'
-    : model && offline ? sessionsMessage(model) : ''
-  // Once the database is offline its sessions are gone, and what dropping them rolls back is done.
-  const listsSessions = offline && model !== undefined && open.phase !== 'succeeded'
+    : model && offline && !stale ? sessionsMessage(model) : ''
+  // The old sessions are gone after success and cannot be verified after a disconnect.
+  const listsSessions = offline && model !== undefined && open.phase !== 'succeeded' && !stale
   const name = model ? displayText(model.name) : open.label
   return <div className="object-dialog-state">
     <div className="object-dialog-caption" id="database-state-grid">Databases</div>

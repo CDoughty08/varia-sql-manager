@@ -32,9 +32,11 @@ export function explorerLiveHealth(views: readonly { readonly ownerKey: string; 
     }
     if (snapshot.status !== 'live') continue
     for (const probe of probes) {
-      if (probe.state === 'paused' || probe.state === 'unavailable' || probe.effectiveIntervalMs <= probe.intervalMs) continue
-      if (!slowed || probe.effectiveIntervalMs / probe.intervalMs > slowed.effectiveMs / slowed.intervalMs) {
-        slowed = { state: 'slowed', intervalMs: probe.intervalMs, effectiveMs: probe.effectiveIntervalMs, ...snapshot.shared ? { shared: snapshot.shared } : {} }
+      // The last accepted interval can still be the one we requested while SQL Workbench was hidden.
+      const intervalMs = probe.requestedIntervalMs ?? probe.intervalMs
+      if (probe.state === 'paused' || probe.state === 'unavailable' || probe.effectiveIntervalMs <= intervalMs) continue
+      if (!slowed || probe.effectiveIntervalMs / intervalMs > slowed.effectiveMs / slowed.intervalMs) {
+        slowed = { state: 'slowed', intervalMs, effectiveMs: probe.effectiveIntervalMs, ...snapshot.shared ? { shared: snapshot.shared } : {} }
       }
     }
   }

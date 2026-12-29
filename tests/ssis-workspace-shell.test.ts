@@ -17,6 +17,7 @@ import { WindowRegistry } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { documentOwner, LiveService, type LiveOwner, type LiveSpec, type PageVisibility } from '../src/renderer/src/live/LiveService'
+import { explorerLiveHealth } from '../src/renderer/src/explorer/explorer-live'
 import type { LivePatch, LiveStream, ResultHandle } from '../src/renderer/src/results/ResultClient'
 import { ResultVisibilityService } from '../src/renderer/src/results/ResultVisibilityService'
 import type { ResultKey } from '../src/renderer/src/results/worker-protocol'
@@ -229,6 +230,35 @@ describe('KeybindingService workspace scoping', () => {
 })
 
 describe('LiveService hidden workspace throttling', () => {
+  it('keeps the Explorer footer steady until SQL resumes, but reports the same interval when the server slows down', async () => {
+    const settings = new FakeSettings(), workspace = new WorkspaceService({ settings })
+    const fake = fakeLiveClient()
+    const live = new LiveService({ client: fake.client, settings, workspaceHidden: workspace.sqlHidden, page: { hidden: () => false, subscribe: () => () => {} } })
+    const probe = 'explorer.agent', connectionId = 'c1', ownerKey = 'explorer:status'
+    const view = live.open({ connectionId, source: 'explorer', probes: [{ probe, intervalMs: 10_000 }] }, { key: ownerKey, visible: () => true, subscribe: () => () => {} })
+    const health = () => explorerLiveHealth([{ ownerKey, connectionId, snapshot: view.getSnapshot() }])
+    try {
+      const stream = fake.streams[0]
+      openFakeStream(stream)
+      workspace.switchTo('ssis')
+      await settle()
+      expect(health()).toBeUndefined()
+      workspace.switchTo('sql')
+      // Before live.update answers, lateness still follows the background cadence.
+      expect(view.getSnapshot().probes[probe].effectiveIntervalMs).toBe(limits.live.hiddenIntervalMs)
+      expect(health()).toBeUndefined()
+      await settle()
+      expect(view.getSnapshot().probes[probe].effectiveIntervalMs).toBe(10_000)
+      expect(health()).toBeUndefined()
+      stream.onEvent({ type: 'live.tick', seq: 1, sampledAt: Date.now(), samples: [{ probe, costMs: 1, effectiveIntervalMs: limits.live.hiddenIntervalMs }] }, 64)
+      await settle()
+      expect(health()).toEqual({ state: 'slowed', intervalMs: 10_000, effectiveMs: limits.live.hiddenIntervalMs })
+    } finally {
+      live.dispose()
+      workspace.dispose()
+    }
+  })
+
   it('immediately throttles docked SQL live views to hiddenIntervalMs (30 s) when switching to SSIS Studio and keeps popped-out live windows active', async () => {
     const settings = new FakeSettings({ 'liveData.pauseWhenHidden': false })
     const workspace = new WorkspaceService({ settings })

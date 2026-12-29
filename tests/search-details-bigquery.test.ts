@@ -79,6 +79,17 @@ describe('Search Objects details pane for BigQuery', () => {
     expect(html).toContain('1,234,567')
     expect(html).toContain('env: dev, team: sales')
     expect(html).not.toContain('Full name')
+    const workbench = {
+      searchDetails: service,
+      explorer: { objectNode: () => ({ id: 1, connectionId, kind: table.object.kind, label: table.label, ref: { type: 'object', object: table.object } }) },
+      commands: { isEnabled: () => true }
+    } as unknown as Workbench
+    const pane = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SearchDetails, { searchId: 'tab' })
+    }))
+    const action = pane.match(/<button[^>]*>Show CREATE Statement<\/button>/)?.[0]
+    expect(action).toContain('class="ui-button"')
+    expect(action).toContain('data-control-variant="secondary"')
   })
 
   it('shows a view\'s text and a routine\'s body from the free facts', async () => {

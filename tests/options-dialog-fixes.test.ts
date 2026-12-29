@@ -421,7 +421,9 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const gap = host.querySelector<HTMLInputElement>(`input[data-setting="${key}"]`)!
     await act(async () => { setInputValue(gap, '23') })
     for (const page of ['general', 'appearance']) expect(treeItem('textEditor.queryHints.' + page).hasAttribute('data-modified'), page).toBe(true)
-    await act(async () => { footerButton('Modified (1)')!.click() })
+    const modified = host.querySelector<HTMLButtonElement>('.options-modified-pill')!
+    expect(modified.textContent?.match(/\d+/g)).toEqual(['1'])
+    await act(async () => { modified.click() })
     expect(host.querySelectorAll(`input[data-setting="${key}"]`)).toHaveLength(1)
     expect(host.querySelector('[data-page="textEditor.queryHints.general"]')).toBeNull()
   })
@@ -522,7 +524,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const key = (key: string) => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
     const at = () => [cards().findIndex(card => card.getAttribute('aria-checked') === 'true'), cards().findIndex(card => card.tabIndex === 0), cards().indexOf(document.activeElement as HTMLButtonElement)]
     expect(cards().filter(card => card.tabIndex === 0)).toHaveLength(1)
-    cards()[0].focus()
+    await act(async () => { cards()[0].focus() })
     await key('ArrowRight')
     expect(at()).toEqual([1, 1, 1])
     await key('ArrowUp')

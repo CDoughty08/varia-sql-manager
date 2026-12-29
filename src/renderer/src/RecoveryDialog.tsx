@@ -4,6 +4,7 @@ import Icon from './Icon'
 import { savedAgo } from './services/recovery'
 import { trapFocus } from './trap-focus'
 import DialogFooter from './kit/DialogFooter'
+import PathText from './kit/PathText'
 
 /**
  * Recover Unsaved Documents: what AutoRecover kept of documents an earlier run or workbench did not save, all selected.
@@ -68,7 +69,7 @@ export default function RecoveryDialog() {
           return <tr key={entry.id}>
             <td><input type="checkbox" aria-label={`Recover ${entry.name}`} checked={!unselected.has(entry.id)} disabled={busy} onChange={event => toggle(entry.id, event.target.checked)} /></td>
             <td className="recovery-name" title={entry.name}>{entry.name}</td>
-            <td title={entry.path ?? ''}>{entry.path ?? 'Not saved to a file'}</td>
+            <td title={entry.path}>{entry.path ? <PathText path={entry.path} /> : 'Not saved to a file'}</td>
             <td title={place}>{place}</td>
             <td title={Number.isNaN(saved.getTime()) ? '' : saved.toLocaleString()}>{savedAgo(entry.savedAt)}</td>
           </tr>

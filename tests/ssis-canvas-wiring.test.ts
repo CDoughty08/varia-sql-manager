@@ -2041,6 +2041,17 @@ describe('what the designers pass on', () => {
     expect(columnLineage.binding).toMatchObject({ unread: 'failed', components: [] })
   })
 
+  it('shows a divider after the surface tabs only with the Undo group', async () => {
+    const { host } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, loadTask] }, 3)
+    const tabs = () => host.querySelector<HTMLElement>('[role="tablist"][aria-label="Package design surfaces"]')!
+    for (const surface of ['Data Flow', 'Event Handlers', 'Control Flow']) {
+      await act(async () => { [...tabs().querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent!.includes(surface))!.click() })
+      const divider = tabs().nextElementSibling
+      expect(divider?.classList.contains('ssis-bar-sep'), surface).toBe(surface !== 'Data Flow')
+      if (surface !== 'Data Flow') expect(divider?.nextElementSibling?.getAttribute('aria-label')).toBe('Undo')
+    }
+  })
+
   it('gives the keyboard to the surface that opens, when it was in the one that closes', async () => {
     const { host } = await mountDesigner('Control Flow', { ...nightly, executables: [...nightly.executables, loadTask] }, 3)
     const canvas = (name: string) => host.querySelector<HTMLElement>(`[aria-label="SSIS ${name} Canvas"]`)!

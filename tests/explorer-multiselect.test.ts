@@ -505,6 +505,7 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       workbench.explorer.settle()
     })
     expect(header()).toEqual(['Reconnect All', 'Connect Object Explorer', 'Refresh', 'Collapse All'])
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Reconnect All"]')!.title).toContain('Servers you disconnected yourself stay disconnected.')
   })
 
   it('says a disconnected server\'s domain before its state, so hosts of one name in two domains are told apart', async () => {

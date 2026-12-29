@@ -70,11 +70,12 @@ describe('cost rules', () => {
   })
   it("words both prompts with the figure, its price and the job's cap", () => {
     const threshold = costPromptText({ prompt: { kind: 'threshold', bytes: 1.41 * 2 ** 40 }, connection: 'acme-analytics', thresholdBytes: 10 * GiB, prices: true })
-    expect(threshold.sentence).toBe('This query will process 1.41 TiB (about $8.81 on demand), more than the 10.00 GiB threshold. Run it?')
+    expect(threshold.sentence).toBe('This query will process 1.41 TiB (about $8.81 on demand), more than the 10.00 GiB threshold.')
     expect(threshold.note).toContain('No maximum bytes billed is set')
     expect(threshold.optOut).toBe("Don't ask again for acme-analytics")
     const incomplete = costPromptText({ prompt: { kind: 'incomplete', bytes: 0, reason: 'zeroBytes' }, connection: 'x', thresholdBytes: GiB, cap: 500 * GiB, prices: false })
     expect(incomplete.sentence).toContain('may be low')
+    expect(incomplete.sentence).not.toContain('Run it?')
     expect(incomplete.sentence).toContain('external tables')
     expect(incomplete.sentence).not.toContain('$')
     expect(incomplete.note).toContain('500.00 GiB')
