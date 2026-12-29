@@ -1,6 +1,6 @@
 // Calm Pro native For Loop & ForEach Loop Container Editors (PR 3C-1).
 // Wired to PR 2B's live ExpressionEditorModal via expression-hook.ts and canonical lossless XML codecs.
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import {
   applyForLoopConfig,
   defaultForEachCreationName,
@@ -16,14 +16,20 @@ import {
   type ForLoopConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
+import { hasPropertyExpression } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
 import TabLabel from '../../kit/TabLabel'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import FieldProblem, { missingLoopCondition, useRequiredExpression } from './FieldProblem'
+import type { SsisScriptVariableOption } from './SsisEditorModal'
+import VariableNameField, { useMappedVariables, VariableNameList } from './VariableNameField'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface LoopEditorProps {
   readonly executable: SsisExecutableDto
   readonly projectId?: string
   readonly packageId: string
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisExecutableDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -33,16 +39,20 @@ export function ForLoopEditor({
   executable,
   projectId,
   packageId,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
 }: LoopEditorProps) {
   const openExpression = useExpressionOpener()
-  const [objectName, setObjectName] = useState(executable.objectName)
-  const [description, setDescription] = useState(executable.description ?? '')
-  const [disabled, setDisabled] = useState(executable.disabled)
-  const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
-  const [loop, setLoop] = useState<ForLoopConfig>(() => parseForLoopConfig(executable.attributes))
+  const [objectName, setObjectName] = useItemState(() => executable.objectName)
+  const nameCheck = useObjectNameCheck(objectName, nameProblem)
+  const [description, setDescription] = useItemState(() => executable.description ?? '')
+  const [disabled, setDisabled] = useItemState(() => executable.disabled)
+  const [delayValidation, setDelayValidation] = useItemState(() => executable.delayValidation)
+  const [loop, setLoop] = useItemState<ForLoopConfig>(() => parseForLoopConfig(executable.attributes))
+  const conditionSetElsewhere = hasPropertyExpression(executable, 'EvalExpression')
+  const condition = useRequiredExpression<HTMLInputElement>(loop.evalExpression, !conditionSetElsewhere, missingLoopCondition)
 
   const openLoopFx = async (field: keyof ForLoopConfig, label: string) => {
     const res = await openExpression({
@@ -71,24 +81,18 @@ export function ForLoopEditor({
       attributes: nextAttributes
     }
   }
-  const handleSave = () => { onApply(buildUpdated()) }
-  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse() || condition.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
       <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Container Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="For Loop Container Name"
-              maxLength={260}
-              value={objectName}
-              onChange={event => setObjectName(event.target.value)}
-            />
-          </label>
+          <ObjectNameField label="Container Name" ariaLabel="For Loop Container Name" value={objectName} check={nameCheck} onChange={setObjectName} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Description</span>
             <input
@@ -127,27 +131,32 @@ export function ForLoopEditor({
               type="text"
               className="ui-field ssis-ed-mono"
               aria-label="InitExpression"
-              placeholder="@[User::Counter] = 0"
+              placeholder="e.g. @[User::Counter] = 0"
               value={loop.initExpression}
               onChange={event => setLoop(prev => ({ ...prev, initExpression: event.target.value }))}
             />
           </label>
 
-          <label className="ssis-ed-field">
+          <label className="ssis-ed-field ssis-ed-checked-field">
             <span className="ssis-ed-label-row">
-              <span className="ssis-ed-label">EvalExpression (continue condition, required)</span>
+              <span className="ssis-ed-label">EvalExpression (continue condition, {conditionSetElsewhere ? 'set by a property expression' : 'required'})</span>
               <button type="button" className={`ssis-ed-fx-btn${loop.evalExpression ? ' has-expr' : ''}`} aria-label="Edit EvalExpression" title="Edit EvalExpression" onClick={() => { void openLoopFx('evalExpression', 'EvalExpression') }}>
                 <Icon name="ssis-expression" />
               </button>
             </span>
             <input
+              ref={condition.fieldRef}
               type="text"
               className="ui-field ssis-ed-mono"
               aria-label="EvalExpression"
-              placeholder="@[User::Counter] < 10"
+              aria-required={!conditionSetElsewhere}
+              aria-invalid={condition.problem ? true : undefined}
+              aria-describedby={condition.problem ? condition.errorId : undefined}
+              placeholder="e.g. @[User::Counter] < 10"
               value={loop.evalExpression}
               onChange={event => setLoop(prev => ({ ...prev, evalExpression: event.target.value }))}
             />
+            {condition.problem && <FieldProblem id={condition.errorId} text={condition.problem} refused={condition.refused} />}
           </label>
 
           <label className="ssis-ed-field">
@@ -161,7 +170,7 @@ export function ForLoopEditor({
               type="text"
               className="ui-field ssis-ed-mono"
               aria-label="AssignExpression"
-              placeholder="@[User::Counter] = @[User::Counter] + 1"
+              placeholder="e.g. @[User::Counter] = @[User::Counter] + 1"
               value={loop.assignExpression}
               onChange={event => setLoop(prev => ({ ...prev, assignExpression: event.target.value }))}
             />
@@ -185,22 +194,27 @@ export function ForEachLoopEditor({
   executable,
   projectId,
   packageId,
+  availableVariables,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
-}: LoopEditorProps) {
+}: LoopEditorProps & { readonly availableVariables?: readonly SsisScriptVariableOption[] }) {
+  const variableListId = useId()
   const [tab, setTab] = useState<'collection' | 'mappings' | 'expressions'>('collection')
   const openExpression = useExpressionOpener()
-  const [objectName, setObjectName] = useState(executable.objectName)
-  const [description, setDescription] = useState(executable.description ?? '')
-  const [disabled, setDisabled] = useState(executable.disabled)
-  const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
-  const [parseResult] = useState(() => parseForEachLoopConfigResult(executable.forEachXml))
-  const [config, setConfig] = useState<ForEachLoopConfig>(() => parseResult.config)
-  const [indexDrafts, setIndexDrafts] = useState<Readonly<Record<string, string>>>(() =>
+  const [objectName, setObjectName] = useItemState(() => executable.objectName)
+  const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('collection'))
+  const mappedVariables = useMappedVariables(() => setTab('mappings'))
+  const [description, setDescription] = useItemState(() => executable.description ?? '')
+  const [disabled, setDisabled] = useItemState(() => executable.disabled)
+  const [delayValidation, setDelayValidation] = useItemState(() => executable.delayValidation)
+  const [parseResult] = useItemState(() => parseForEachLoopConfigResult(executable.forEachXml))
+  const [config, setConfig] = useItemState<ForEachLoopConfig>(() => parseResult.config)
+  const [indexDrafts, setIndexDrafts] = useItemState<Readonly<Record<string, string>>>(() =>
     Object.fromEntries(parseResult.config.variableMappings.map(m => [m.id, String(m.valueIndex)]))
   )
-  const [propertyExpressions, setPropertyExpressions] = useState<readonly SsisPropertyExpressionDto[]>(executable.propertyExpressions)
+  const [propertyExpressions, setPropertyExpressions] = useItemState<readonly SsisPropertyExpressionDto[]>(() => executable.propertyExpressions)
   const xmlReadOnly = !parseResult.ok
 
   const enumExprs = config.enumeratorPropertyExpressions ?? []
@@ -275,9 +289,10 @@ export function ForEachLoopEditor({
     const nextIdx = config.variableMappings.length
     const row: ForEachVariableMapping = {
       id: `fem-${crypto.randomUUID()}`,
-      variableName: 'User::CurrentItem',
+      variableName: '',
       valueIndex: nextIdx
     }
+    mappedVariables.add(row.id)
     setConfig(prev => ({ ...prev, variableMappings: [...prev.variableMappings, row] }))
     setIndexDrafts(prev => ({ ...prev, [row.id]: String(nextIdx) }))
   }
@@ -317,12 +332,17 @@ export function ForEachLoopEditor({
       forEachXml
     }
   }
-  const handleSave = () => { onApply(buildUpdated()) }
-  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse() || (!xmlReadOnly && mappedVariables.refuse(config.variableMappings))) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   const totalExpressionsCount = enumExprs.length + propertyExpressions.length
 
   return <div className="ssis-ed-shell">
+    <VariableNameList id={variableListId} options={availableVariables} writable />
     <div className="ssis-ed-tabs" role="tablist" aria-label="Foreach Loop Container sections">
       <button type="button" role="tab" aria-selected={tab === 'collection'} className="page-tab" onClick={() => setTab('collection')}>
         <Icon name="ssis-container" />
@@ -347,17 +367,7 @@ export function ForEachLoopEditor({
       </div>}
       {tab === 'collection' && <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Container Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Foreach Loop Container Name"
-              maxLength={260}
-              value={objectName}
-              onChange={event => setObjectName(event.target.value)}
-            />
-          </label>
+          <ObjectNameField label="Container Name" ariaLabel="Foreach Loop Container Name" value={objectName} check={nameCheck} onChange={setObjectName} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Enumerator</span>
             <select
@@ -584,13 +594,14 @@ export function ForEachLoopEditor({
                 <td colSpan={4} className="ssis-ed-empty-cell">No variable mappings configured.</td>
               </tr> : config.variableMappings.map(row => <tr key={row.id}>
                 <td>
-                  <input
-                    type="text"
-                    className="ui-field ssis-ed-mono"
-                    aria-label="Mapped variable"
+                  <VariableNameField
+                    {...mappedVariables.fieldOf(row.id)}
+                    label="Mapped variable"
+                    listId={variableListId}
+                    options={availableVariables}
                     disabled={xmlReadOnly}
                     value={row.variableName}
-                    onChange={event => updateMapping(row.id, { variableName: event.target.value })}
+                    onChange={variableName => updateMapping(row.id, { variableName })}
                   />
                 </td>
                 <td className="ssis-ed-arrow-cell" aria-hidden="true">

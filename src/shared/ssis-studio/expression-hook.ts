@@ -5,6 +5,13 @@ export interface SsisExpressionVariableRef {
   readonly name: string
   readonly dataType: string
   readonly valuePreview?: string
+  /** The saved package does not have it like this, so the backend gets its value, or its expression and `designValue`. */
+  readonly unsaved?: true
+  /** An unsaved one whose value stays masked: the backend gets no value for it, only that it is sensitive. */
+  readonly sensitive?: true
+  /** The expression the backend evaluates it with, itself with the unsaved values. `valuePreview` is what it gave last. */
+  readonly expression?: string
+  readonly designValue?: string
 }
 
 export interface SsisExpressionEditorRequest {
@@ -19,7 +26,16 @@ export interface SsisExpressionEditorRequest {
   readonly allowAssignment?: boolean
   /** What the caller knows better than the saved package: the columns of a Data Flow or, with any other scope among them, the whole list. */
   readonly variables?: readonly SsisExpressionVariableRef[]
+  /** Those of the saved package that are not among them any more, as `User::Name`. */
+  readonly removedVariables?: readonly string[]
+  /**
+   * Reports the same variables again: with the previews they came without, as these are calculated, and with what is unsaved of
+   * them once the package has been saved with other values.
+   */
+  readonly followScope?: (show: (scope: SsisExpressionRequestScope) => void) => () => void
 }
+
+export type SsisExpressionRequestScope = Pick<SsisExpressionEditorRequest, 'variables' | 'removedVariables'>
 
 export interface SsisExpressionEditorResult {
   readonly accepted: boolean

@@ -230,6 +230,11 @@ function findExpression(
   return undefined
 }
 
+/** Whether a property expression sets the property, whatever its own value is. */
+export function hasPropertyExpression(owner: { readonly propertyExpressions?: readonly { readonly name: string; readonly expression: string }[] }, name: string): boolean {
+  return Boolean(findExpression(owner.propertyExpressions, name)?.trim())
+}
+
 function upsertPropertyExpression<T extends { readonly name: string; readonly expression: string }>(
   list: readonly T[] | undefined,
   expressionName: string,

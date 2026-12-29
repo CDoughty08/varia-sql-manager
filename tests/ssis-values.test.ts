@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { ssisParameterDataTypes } from '../src/shared/ssis/catalog'
+import { ssisProjectParamTypes, ssisVariableTypes } from '../src/shared/ssis-studio/expressions'
+import { validateSsisDesignValue } from '../src/shared/ssis-studio/variable-validation'
 import { ssisValueHint, ssisValueNote, ssisValueProblem, ssisValueRule } from '../src/shared/ssis/values'
 
-// SsisActionChecks.cs holds ConvertVariant to the same cases.
-const { types } = JSON.parse(readFileSync('tests/fixtures/ssis-values.json', 'utf8')) as { types: Record<string, Record<'accept' | 'refuse' | 'backendOnly', string[]>> }
+type Cases = Record<string, Record<'accept' | 'refuse' | 'backendOnly', string[]>>
+// SsisActionChecks.cs holds ConvertVariant to the same cases, and SsisExpressionChecks.cs holds SsisValue to the design ones.
+const { types, design } = JSON.parse(readFileSync('tests/fixtures/ssis-values.json', 'utf8')) as { types: Cases, design: Cases }
 
 describe('SSIS typed values', () => {
   it('has cases for every parameter data type', () => {
@@ -27,5 +30,21 @@ describe('SSIS typed values', () => {
   it('names what the value must be', () => {
     expect(ssisValueProblem('Int32', 'abc')).toBe('Enter a whole number from -2,147,483,648 to 2,147,483,647.')
     expect(ssisValueProblem('toString', 'abc')).toBeUndefined()
+  })
+})
+
+describe('design values of variables and project parameters', () => {
+  // A variable's type list leaves out the types only a package from elsewhere has.
+  const variableTypes = [...ssisVariableTypes, { code: 72, name: 'Guid' }, { code: 6, name: 'Decimal' }]
+  it('has cases for every data type', () => {
+    expect(Object.keys(design).sort()).toEqual([...new Set([...variableTypes, ...ssisProjectParamTypes].map(type => type.name))].sort())
+  })
+  it.each([
+    ...variableTypes.map(type => ['variable', type.name, type.code] as const),
+    ...ssisProjectParamTypes.map(type => ['projectParam', type.name, type.code] as const)
+  ])('takes and refuses the shared cases for a %s of type %s (%i)', (surface, name, code) => {
+    const { accept, refuse, backendOnly } = design[name]
+    expect([...accept, ...backendOnly].filter(value => validateSsisDesignValue(value, surface, code) !== null)).toEqual([])
+    expect(refuse.filter(value => !validateSsisDesignValue(value, surface, code)?.includes(name))).toEqual([])
   })
 })

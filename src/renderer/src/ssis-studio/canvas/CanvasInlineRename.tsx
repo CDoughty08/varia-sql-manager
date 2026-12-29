@@ -8,6 +8,8 @@ import type { MinimapCameraSource } from './Minimap'
 
 export interface CanvasInlineRenameTarget {
   readonly id: string
+  /** The id it had when the rename began, if a save gave it another since: what is typed stays. */
+  readonly startedAs?: string | undefined
   readonly initialName: string
   readonly ariaLabel: string
   readonly worldRect: Rect
@@ -17,7 +19,8 @@ export interface CanvasInlineRenameTarget {
 export interface CanvasInlineRenameProps {
   readonly target: CanvasInlineRenameTarget | null
   readonly cameraSource: MinimapCameraSource
-  readonly onCommit: (nodeId: string, nextName: string) => void
+  /** False when the name cannot be changed now: the field then stays with what was typed. */
+  readonly onCommit: (nodeId: string, nextName: string) => boolean | void
   readonly onCancel: () => void
   readonly restoreFocus: () => void
 }
@@ -95,7 +98,7 @@ export default function CanvasInlineRename({
   const settledRef = useRef(false)
   const deferredByMenuRef = useRef(false)
 
-  const targetId = target?.id ?? null
+  const targetId = target ? target.startedAs ?? target.id : null
   const [prevTargetId, setPrevTargetId] = useState<string | null>(targetId)
   const [draft, setDraft] = useState(target?.initialName ?? '')
 
@@ -132,7 +135,7 @@ export default function CanvasInlineRename({
       deferredByMenuRef.current = false
       const trimmed = cur.draft.trim()
       if (!cur.validationError && trimmed !== cur.target.initialName) {
-        cur.onCommit(cur.target.id, trimmed)
+        if (cur.onCommit(cur.target.id, trimmed) === false) settledRef.current = false
       } else {
         cur.onCancel()
       }
@@ -233,8 +236,11 @@ export default function CanvasInlineRename({
           settledRef.current = true
           deferredByMenuRef.current = false
           const trimmed = draft.trim()
-          if (trimmed !== target.initialName) onCommit(target.id, trimmed)
-          else onCancel()
+          if (trimmed === target.initialName) onCancel()
+          else if (onCommit(target.id, trimmed) === false) {
+            settledRef.current = false
+            return
+          }
           restoreFocus()
         } else if (event.key === 'Escape') {
           event.preventDefault()
@@ -260,7 +266,7 @@ export default function CanvasInlineRename({
         deferredByMenuRef.current = false
         const trimmed = draft.trim()
         if (!validationError && trimmed !== target.initialName) {
-          onCommit(target.id, trimmed)
+          if (onCommit(target.id, trimmed) === false) settledRef.current = false
         } else {
           onCancel()
         }

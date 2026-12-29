@@ -1,0 +1,115 @@
+{
+  "comment": "What each card of a Data Flow shows and each path carries. DataFlowLineageEngine (SsisLineageChecks.cs) and its twin column-flow.ts (tests/ssis-column-flow.test.ts) both give this. A card line is lineage id | name | type | origin | error or data | original name, if renamed.",
+  "flows": [
+    {
+      "name": "pass-through, an error path, a rename in place and components without columns of their own",
+      "components": [
+        {"name": "Source", "classId": "Microsoft.OLEDBSource", "inputs": [], "outputs": [{"name": "Err", "error": true, "columns": [{"name": "ErrorCode", "lineageId": "Package\\Load\\Source.Outputs[Err].Columns[ErrorCode]", "dataType": "i4"}, {"name": "ErrorColumn", "lineageId": "Package\\Load\\Source.Outputs[Err].Columns[ErrorColumn]", "dataType": "i4"}]}, {"name": "Out", "columns": [{"name": "Id", "lineageId": "Package\\Load\\Source.Outputs[Out].Columns[Id]", "dataType": "i4"}, {"name": "Amount", "lineageId": "Package\\Load\\Source.Outputs[Out].Columns[Amount]", "dataType": "numeric", "precision": 18, "scale": 2}, {"name": "Name", "lineageId": "Package\\Load\\Source.Outputs[Out].Columns[Name]", "dataType": "wstr", "length": 50}]}]},
+        {"name": "Rename", "classId": "Microsoft.DerivedColumn", "inputs": [{"name": "In", "columns": [{"name": "Total", "lineageId": "Package\\Load\\Source.Outputs[Out].Columns[Amount]", "usageType": "readWrite", "dataType": "numeric", "precision": 20, "scale": 4}]}], "outputs": [{"name": "Out", "through": "In", "columns": []}, {"name": "Err", "error": true, "through": "In", "columns": [{"name": "ErrorCode", "lineageId": "Package\\Load\\Rename.Outputs[Err].Columns[ErrorCode]", "dataType": "i4"}, {"name": "ErrorColumn", "lineageId": "Package\\Load\\Rename.Outputs[Err].Columns[ErrorColumn]", "dataType": "i4"}]}]},
+        {"name": "Tax", "classId": "Microsoft.DerivedColumn", "inputs": [{"name": "In", "columns": [{"name": "Id", "lineageId": "Package\\Load\\Source.Outputs[Out].Columns[Id]", "usageType": "readOnly"}]}], "outputs": [{"name": "Out", "through": "In", "columns": [{"name": "Tax", "lineageId": "Package\\Load\\Tax.Outputs[Out].Columns[Tax]", "dataType": "r8"}]}]},
+        {"name": "Multicast", "classId": "Microsoft.Multicast", "inputs": [{"name": "In", "columns": []}], "outputs": [{"name": "One", "through": "In", "columns": []}, {"name": "Two", "through": "In", "columns": []}]},
+        {"name": "Row Count", "classId": "Microsoft.RowCount", "inputs": [{"name": "In", "columns": []}], "outputs": [{"name": "Out", "through": "In", "columns": []}]},
+        {"name": "Sort", "classId": "Microsoft.Sort", "inputs": [{"name": "In", "columns": []}], "outputs": [{"name": "Out", "columns": []}]},
+        {"name": "Union", "classId": "Microsoft.UnionAll", "inputs": [{"name": "In1", "columns": []}, {"name": "In2", "columns": []}], "outputs": [{"name": "Out", "columns": []}]},
+        {"name": "Target", "classId": "Microsoft.OLEDBDestination", "inputs": [{"name": "In", "columns": [{"name": "Id", "lineageId": "Package\\Load\\Source.Outputs[Out].Columns[Id]"}, {"name": "Total", "lineageId": "Package\\Load\\Source.Outputs[Out].Columns[Amount]"}, {"name": "Tax", "lineageId": "Package\\Load\\Tax.Outputs[Out].Columns[Tax]"}]}], "outputs": []}
+      ],
+      "paths": [
+        ["Source", "Out", "Rename", "In"],
+        ["Rename", "Out", "Tax", "In"],
+        ["Tax", "Out", "Multicast", "In"],
+        ["Multicast", "One", "Target", "In"],
+        ["Source", "Err", "Row Count", "In"],
+        ["Row Count", "Out", "Union", "In1"],
+        ["Multicast", "Two", "Union", "In2"],
+        ["Rename", "Err", "Sort", "In"]
+      ],
+      "cards": {
+        "Source": [
+          "Package\\Load\\Source.Outputs[Out].Columns[Id] | Id | i4 | Source | data",
+          "Package\\Load\\Source.Outputs[Out].Columns[Amount] | Amount | numeric(18,2) | Source | data",
+          "Package\\Load\\Source.Outputs[Out].Columns[Name] | Name | wstr(50) | Source | data",
+          "Package\\Load\\Source.Outputs[Err].Columns[ErrorCode] | ErrorCode | i4 | Source | error",
+          "Package\\Load\\Source.Outputs[Err].Columns[ErrorColumn] | ErrorColumn | i4 | Source | error"
+        ],
+        "Rename": [
+          "Package\\Load\\Rename.Outputs[Err].Columns[ErrorCode] | ErrorCode | i4 | Rename | error",
+          "Package\\Load\\Rename.Outputs[Err].Columns[ErrorColumn] | ErrorColumn | i4 | Rename | error",
+          "Package\\Load\\Source.Outputs[Out].Columns[Amount] | Total | numeric(20,4) | Source | data | Amount"
+        ],
+        "Tax": [
+          "Package\\Load\\Tax.Outputs[Out].Columns[Tax] | Tax | r8 | Tax | data",
+          "Package\\Load\\Source.Outputs[Out].Columns[Id] | Id | i4 | Source | data"
+        ],
+        "Multicast": [
+          "Package\\Load\\Source.Outputs[Out].Columns[Id] | Id | i4 | Source | data",
+          "Package\\Load\\Source.Outputs[Out].Columns[Amount] | Total | numeric(20,4) | Source | data | Amount",
+          "Package\\Load\\Source.Outputs[Out].Columns[Name] | Name | wstr(50) | Source | data",
+          "Package\\Load\\Tax.Outputs[Out].Columns[Tax] | Tax | r8 | Tax | data"
+        ],
+        "Row Count": [
+          "Package\\Load\\Source.Outputs[Err].Columns[ErrorCode] | ErrorCode | i4 | Source | error",
+          "Package\\Load\\Source.Outputs[Err].Columns[ErrorColumn] | ErrorColumn | i4 | Source | error"
+        ],
+        "Sort": [
+          "Package\\Load\\Source.Outputs[Out].Columns[Id] | Id | i4 | Source | data",
+          "Package\\Load\\Source.Outputs[Out].Columns[Amount] | Total | numeric(20,4) | Source | data | Amount",
+          "Package\\Load\\Source.Outputs[Out].Columns[Name] | Name | wstr(50) | Source | data",
+          "Package\\Load\\Rename.Outputs[Err].Columns[ErrorCode] | ErrorCode | i4 | Rename | error",
+          "Package\\Load\\Rename.Outputs[Err].Columns[ErrorColumn] | ErrorColumn | i4 | Rename | error"
+        ],
+        "Union": [
+          "Package\\Load\\Source.Outputs[Err].Columns[ErrorCode] | ErrorCode | i4 | Source | error",
+          "Package\\Load\\Source.Outputs[Err].Columns[ErrorColumn] | ErrorColumn | i4 | Source | error",
+          "Package\\Load\\Source.Outputs[Out].Columns[Id] | Id | i4 | Source | data",
+          "Package\\Load\\Source.Outputs[Out].Columns[Amount] | Total | numeric(20,4) | Source | data | Amount",
+          "Package\\Load\\Source.Outputs[Out].Columns[Name] | Name | wstr(50) | Source | data",
+          "Package\\Load\\Tax.Outputs[Out].Columns[Tax] | Tax | r8 | Tax | data"
+        ],
+        "Target": [
+          "Package\\Load\\Source.Outputs[Out].Columns[Id] | Id | i4 | Source | data",
+          "Package\\Load\\Source.Outputs[Out].Columns[Amount] | Total | numeric(18,2) | Source | data | Amount",
+          "Package\\Load\\Tax.Outputs[Out].Columns[Tax] | Tax | r8 | Tax | data"
+        ]
+      },
+      "carried": [
+        ["Package\\Load\\Source.Outputs[Out].Columns[Id]", "Package\\Load\\Source.Outputs[Out].Columns[Amount]", "Package\\Load\\Source.Outputs[Out].Columns[Name]"],
+        ["Package\\Load\\Source.Outputs[Out].Columns[Id]", "Package\\Load\\Source.Outputs[Out].Columns[Amount]", "Package\\Load\\Source.Outputs[Out].Columns[Name]"],
+        ["Package\\Load\\Source.Outputs[Out].Columns[Id]", "Package\\Load\\Source.Outputs[Out].Columns[Amount]", "Package\\Load\\Source.Outputs[Out].Columns[Name]", "Package\\Load\\Tax.Outputs[Out].Columns[Tax]"],
+        ["Package\\Load\\Source.Outputs[Out].Columns[Id]", "Package\\Load\\Source.Outputs[Out].Columns[Amount]", "Package\\Load\\Source.Outputs[Out].Columns[Name]", "Package\\Load\\Tax.Outputs[Out].Columns[Tax]"],
+        ["Package\\Load\\Source.Outputs[Err].Columns[ErrorCode]", "Package\\Load\\Source.Outputs[Err].Columns[ErrorColumn]"],
+        ["Package\\Load\\Source.Outputs[Err].Columns[ErrorCode]", "Package\\Load\\Source.Outputs[Err].Columns[ErrorColumn]"],
+        ["Package\\Load\\Source.Outputs[Out].Columns[Id]", "Package\\Load\\Source.Outputs[Out].Columns[Amount]", "Package\\Load\\Source.Outputs[Out].Columns[Name]", "Package\\Load\\Tax.Outputs[Out].Columns[Tax]"],
+        ["Package\\Load\\Source.Outputs[Out].Columns[Id]", "Package\\Load\\Source.Outputs[Out].Columns[Amount]", "Package\\Load\\Source.Outputs[Out].Columns[Name]", "Package\\Load\\Rename.Outputs[Err].Columns[ErrorCode]", "Package\\Load\\Rename.Outputs[Err].Columns[ErrorColumn]"]
+      ]
+    },
+    {
+      "name": "a circle of components that pass columns through",
+      "components": [
+        {"name": "First", "classId": "Microsoft.Multicast", "inputs": [{"name": "In", "columns": []}], "outputs": [{"name": "Out", "through": "In", "columns": []}]},
+        {"name": "Adds", "classId": "Microsoft.DerivedColumn", "inputs": [{"name": "In", "columns": []}], "outputs": [{"name": "Out", "through": "In", "columns": [{"name": "Tax", "lineageId": "Package\\Load\\Adds.Outputs[Out].Columns[Tax]", "dataType": "r8"}]}]},
+        {"name": "Last", "classId": "Microsoft.RowCount", "inputs": [{"name": "In", "columns": []}], "outputs": [{"name": "Out", "through": "In", "columns": []}]}
+      ],
+      "paths": [
+        ["First", "Out", "Adds", "In"],
+        ["Adds", "Out", "Last", "In"],
+        ["Last", "Out", "First", "In"]
+      ],
+      "cards": {
+        "First": [
+          "Package\\Load\\Adds.Outputs[Out].Columns[Tax] | Tax | r8 | Adds | data"
+        ],
+        "Adds": [
+          "Package\\Load\\Adds.Outputs[Out].Columns[Tax] | Tax | r8 | Adds | data"
+        ],
+        "Last": [
+          "Package\\Load\\Adds.Outputs[Out].Columns[Tax] | Tax | r8 | Adds | data"
+        ]
+      },
+      "carried": [
+        ["Package\\Load\\Adds.Outputs[Out].Columns[Tax]"],
+        ["Package\\Load\\Adds.Outputs[Out].Columns[Tax]"],
+        ["Package\\Load\\Adds.Outputs[Out].Columns[Tax]"]
+      ]
+    }
+  ]
+}

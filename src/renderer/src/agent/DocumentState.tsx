@@ -1,11 +1,28 @@
-import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { keptAgentText } from '../../../shared/agent/kept'
 import type { IconId } from '../../../shared/icons'
+import type { CommandArgs, ExternalStore } from '../core/types'
 import { useCommandEnabled } from '../core/useCommand'
-import { useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
+import { useOptionalWorkbench, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
+import type { LiveConnection } from '../services/connections'
+import type { DocumentSnapshot } from '../services/documents'
+import { keptCandidates, keptConnectionLabels, noCandidates } from './kept-documents'
+
+const noConnections: readonly LiveConnection[] = Object.freeze([])
+export const emptyConnections: ExternalStore<readonly LiveConnection[]> = { getSnapshot: () => noConnections, subscribe: () => () => {} }
+const noDocuments: DocumentSnapshot = Object.freeze({ documents: Object.freeze([]), activeId: '', busy: false })
+export const emptyDocuments: ExternalStore<DocumentSnapshot> = { getSnapshot: () => noDocuments, subscribe: () => () => {} }
+
+/** Context a restored Agent document gives `DocumentState` so the chip's popover can attach to a live connection or open Connect. */
+export interface KeptDocumentTarget {
+  readonly documentId: string
+  readonly server: string
+  readonly noun: string
+  readonly isLive: () => boolean
+}
 
 interface Props {
   readonly progress?: string
@@ -15,6 +32,8 @@ interface Props {
   readonly unreadLabel?: string
   /** The unsaved changes are last session's, on the object as read then: what they wait for. */
   readonly kept?: string
+  /** The restored document's identity, so the chip's popover can offer Use this connection or Connect when disconnected. */
+  readonly keptTarget?: KeptDocumentTarget
   /** False while the document's server is not connected (useDocumentLive): the header says so, with Reconnect. A document that gives it has the
    *  room of that chip all along. */
   readonly live?: boolean
@@ -49,6 +68,78 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
   !state.restored ? undefined : live ? keptAgentText.notReread(noun) : keptAgentText.restored(noun, state.server)
 
 /**
+ * Shared popover body for disconnected restored Agent documents and Table Designer drafts: offers `Use this connection`
+ * when live SQL Server connections are open to its server (with a picker for several, showing logins), or, where a copy holds only a
+ * name, to one called the same, which the text then says and the picker leaves for the user to choose,
+ * and beside it the way to the server the document was on: `Reconnect…` while that is still in Object Explorer, else `Connect`,
+ * with that server filled in. Never rebinds silently by server name alone.
+ */
+export function KeptRebindPopoverContent({
+  documentId,
+  server,
+  isLive,
+  disconnectedText,
+  connectedText,
+  attachText,
+  dismiss,
+  warningIcon = false
+}: {
+  readonly documentId: string
+  readonly server: string
+  readonly isLive: () => boolean
+  readonly disconnectedText: string
+  readonly connectedText: string
+  readonly attachText: (count: number, known: boolean) => string
+  readonly dismiss: () => void
+  readonly warningIcon?: boolean
+}) {
+  const workbench = useOptionalWorkbench()
+  const connections = useServiceSnapshot(workbench?.connections ?? emptyConnections)
+  useServiceSnapshot(workbench?.documents ?? emptyDocuments)
+  const selectId = useId()
+  const live = isLive()
+  const { connections: candidates, known } = live ? noCandidates : keptCandidates(workbench, connections, server, documentId)
+  const labels = keptConnectionLabels(candidates)
+  const [chosenId, setChosenId] = useState('')
+  const targetId = workbench?.documents?.get(documentId)?.targetId
+  const remembered = targetId ? connections.find(connection => connection.targetId === targetId && connection.inExplorer !== false) : undefined
+  const selectedConnection = candidates.find(item => item.id === chosenId) ?? (known || candidates.length === 1 ? candidates[0] : undefined)
+  const summary = live ? connectedText : candidates.length > 0 ? attachText(candidates.length, known) : disconnectedText
+  return <>
+    {warningIcon
+      ? <div className="agent-suspend-pop-head"><Icon name="warning" className="state-chip-popover-icon" /><p className="agent-suspend-pop-summary">{summary}</p></div>
+      : <p className="table-designer-chip-detail">{summary}</p>}
+    {!live && candidates.length === 1 && <p className="kept-connection-identity">{labels[0]}</p>}
+    {!live && candidates.length > 1 && <label className="fleet-config-row kept-connection-picker" htmlFor={selectId}>
+      <span>Connection</span>
+      <select id={selectId} aria-label="Connection" value={selectedConnection?.id ?? ''} onChange={event => setChosenId(event.target.value)}>
+        {!selectedConnection && <option value="" disabled>Choose a connection</option>}
+        {candidates.map((connection, index) => <option key={connection.id} value={connection.id}>{labels[index]}</option>)}
+      </select>
+    </label>}
+    {!live && (workbench?.targets || workbench?.events) && <div className="agent-suspend-pop-actions">
+      {candidates.length > 0 && workbench?.targets && <button type="button" className="primary" disabled={!selectedConnection} title={selectedConnection && `Attach to ${labels[candidates.indexOf(selectedConnection)]}`}
+        onClick={() => { if (!selectedConnection) return; dismiss(); workbench.targets.rebindKeptDocument(documentId, selectedConnection.id) }}>Use this connection</button>}
+      {remembered ? <ReconnectKept connectionId={remembered.id} server={server} primary={!candidates.length} dismiss={dismiss} />
+        : workbench?.events && <button type="button" className={candidates.length ? undefined : 'primary'}
+        onClick={() => { dismiss(); workbench.events.emit({ type: 'kept.connectRequested', tabId: documentId, server }) }}>Connect</button>}
+    </div>}
+  </>
+}
+
+/** Connects a kept document's own server again, whichever document is active, with the account its connection remembers. */
+function ReconnectKept({ connectionId, server, primary, dismiss }: { readonly connectionId: string; readonly server: string; readonly primary: boolean; readonly dismiss: () => void }) {
+  const { commands } = useWorkbench()
+  const args = useMemo((): CommandArgs => ({
+    keepFocus: true,
+    target: { kind: 'explorer', node: { id: 0, kind: 'server', connectionId, ref: { type: 'object', object: { kind: 'server' } }, label: server, lost: true } }
+  }), [connectionId, server])
+  const enabled = useCommandEnabled('connection.reconnect', args)
+  return <button type="button" className={primary ? 'primary' : undefined} disabled={!enabled}
+    onClick={() => { dismiss(); void commands.execute('connection.reconnect', args, 'toolbar') }}><Icon name="plug" />Reconnect…</button>
+}
+
+/**
  * A document's state in its header: the object's own, or that it waits for its server or a Reload, and beside it what
  * the document is doing. The progress is drawn in the room the header has left over, or as its spinner alone in the gap before
  * the controls, so a read or a save moves neither the title nor anything below, and an idle header gives nothing up for it.
@@ -57,9 +148,9 @@ export const keptNotice = (state: { readonly restored?: true; readonly server: s
  * Only a header too tight for the whole title gives up that room while it is empty, and its title then makes way for the chip's icon.
  * Read-only follows the state. A document without one of its own says it before that room, which is empty or grows with the progress there.
  */
-export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, live, readOnly, room, children, awaited = !children }: Props) {
+export default function DocumentState({ progress, unread, unreadLabel = 'Reload to edit', kept, keptTarget, live, readOnly, room, children, awaited = !children }: Props) {
   const doing = <span className="document-progress">{progress && <StatusPill tone="running" label={progress} title={progress} />}</span>
-  const notice = kept ? live !== false ? <NoticeChip {...keptChip} text={kept} /> : <ReconnectChip {...keptChip} text={kept} />
+  const notice = kept ? keptTarget ? <KeptChip target={keptTarget} /> : <NoticeChip {...keptChip} text={kept} />
     : live === false ? <DisconnectedChip text={disconnectedText} />
     : unread ? <StatusPill tone="warning" label={unreadLabel} title={`${unreadLabel}: this could not be read again after the last save, so it may not show what the server has now.`} />
     : undefined
@@ -78,6 +169,25 @@ export default function DocumentState({ progress, unread, unreadLabel = 'Reload 
 }
 const disconnectedLabel = 'Disconnected'
 const keptChip = { label: 'Kept from last session', about: 'Unsaved changes from last session' }
+
+function KeptChip({ target }: { readonly target: KeptDocumentTarget }) {
+  const [open, setOpen] = useState(false)
+  const workbench = useOptionalWorkbench()
+  const connections = useServiceSnapshot(workbench?.connections ?? emptyConnections)
+  useServiceSnapshot(workbench?.documents ?? emptyDocuments)
+  const live = target.isLive()
+  const { connections: candidates, known } = live ? noCandidates : keptCandidates(workbench, connections, target.server, target.documentId)
+  const disconnectedText = keptAgentText.restored(target.noun, target.server)
+  const connectedText = keptAgentText.notReread(target.noun)
+  const attachText = (count: number, sure: boolean) => sure ? keptAgentText.restoredAttach(target.noun, target.server, count) : keptAgentText.restoredNamed(target.noun, target.server, count)
+  const triggerTitle = live ? connectedText : candidates.length > 0 ? attachText(candidates.length, known) : disconnectedText
+  return <StateChipPopover open={open} onOpenChange={setOpen} tone="warning" placement="below" triggerClassName="document-kept-chip" triggerTitle={triggerTitle}
+    popoverAriaLabel={keptChip.about} autoFocusOnKeyboard onFocusLost={() => workbench?.documents.focusAfterRead(target.documentId)}
+    triggerContent={<><Icon name="warning" /><span>{keptChip.label}</span></>}>
+    {dismiss => <KeptRebindPopoverContent documentId={target.documentId} server={target.server} isLive={target.isLive}
+      disconnectedText={disconnectedText} connectedText={connectedText} attachText={attachText} dismiss={dismiss} warningIcon />}
+  </StateChipPopover>
+}
 
 interface NoticeAction {
   readonly label: string
@@ -103,14 +213,9 @@ export function NoticeChip({ label, about, text, icon = 'warning', action, onFoc
   </StateChipPopover>
 }
 
-/** The mark every Agent document shows in place of its live state while its server is not connected. */
+/** The mark every Agent document shows in place of its live state while its server is not connected: Reconnect connects it again. */
 export function DisconnectedChip({ label = disconnectedLabel, text }: { readonly label?: string; readonly text: string }) {
-  return <ReconnectChip label={label} about="Server disconnected" text={text} />
-}
-
-/** A NoticeChip about the document's server being gone: Reconnect connects it again. */
-export function ReconnectChip(props: { readonly label: string; readonly about: string; readonly text: string }) {
   const { commands } = useWorkbench()
   const enabled = useCommandEnabled('connection.reconnect')
-  return <NoticeChip {...props} action={{ label: 'Reconnect…', icon: 'plug', disabled: !enabled, run: () => void commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }} />
+  return <NoticeChip label={label} about="Server disconnected" text={text} action={{ label: 'Reconnect…', icon: 'plug', disabled: !enabled, run: () => void commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }} />
 }

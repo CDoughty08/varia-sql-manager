@@ -456,6 +456,26 @@ describe('The Integration Services document', () => {
     expect(api.cancelSsis).toHaveBeenCalledWith([requests()[0].requestId])
     expect(ssisPlaces.get(key)).toBeUndefined()
   })
+  it('re-reads a run whose pending read was stopped before a model arrived, keeping its grid state', async () => {
+    const { api, ssisPlaces } = document()
+    const pending = deferred<ApiResult<SsisExecutionResult>>()
+    api.executionSsis.mockReturnValueOnce(pending.promise)
+    ssisPlaces.showRun('stub-key', 'c1', 7, undefined, undefined, 1)
+    const grids = ssisPlaces.run('stub-key')!.grids
+    grids.messages.topRow = 14
+    ssisPlaces.stopReads(['stub-key'])
+    const stub = ssisPlaces.run('stub-key')
+    expect([stub?.loading, stub?.gone, stub?.model, stub?.error]).toEqual([false, false, undefined, undefined])
+    const before = api.executionSsis.mock.calls.length
+    ssisPlaces.showRun('stub-key', 'c1', 7, undefined, undefined, 1)
+    await settled()
+    expect(api.executionSsis.mock.calls.length).toBe(before + 1)
+    expect(ssisPlaces.run('stub-key')?.model?.overview.id).toBe(7)
+    expect(ssisPlaces.run('stub-key')?.grids).toBe(grids)
+    expect(ssisPlaces.run('stub-key')?.grids.messages.topRow).toBe(14)
+    pending.resolve(answer({ model: model(7), elapsedMs: 1 }))
+    await settled()
+  })
   it('binds Back and Forward to Alt+Left and Alt+Right (Cmd+[ and Cmd+] on macOS) outside text, and to the mouse\'s buttons', () => {
     const back = commandDescriptor('ssis.goBack').keybindings![0]
     expect(back).toMatchObject({ win: 'alt+left', linux: 'alt+left', mac: 'mod+[' })
