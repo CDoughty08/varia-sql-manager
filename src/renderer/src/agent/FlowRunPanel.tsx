@@ -112,10 +112,11 @@ export function LastRunPanel({ state, model, run, selected: at, service, pick }:
       : run.passes.length > 0 && <table className="agent-table agent-flow-passes" aria-label="Steps of the run, in the order they ran">
         <thead><tr><th scope="col">#</th><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col">Duration</th></tr></thead>
         <tbody>{run.passes.map((pass, index) => {
-          const last = pass.rows[pass.rows.length - 1]!
-          return <tr key={last.instance} aria-selected={last.instance === state.runPass}>
+          // A retry's row is chosen too, through History: its pass is the one that holds it.
+          const last = pass.rows[pass.rows.length - 1]!, picked = pass.rows.some(row => row.instance === state.runPass)
+          return <tr key={last.instance} aria-selected={picked}>
             <td>{index + 1}</td>
-            <td><button type="button" className="link-button" aria-pressed={last.instance === state.runPass} onClick={() => pick(last.instance, pass.at)}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
+            <td><button type="button" className="link-button" aria-pressed={picked} onClick={() => pick(last.instance, pass.at)}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
             <td><span className={toneClass[pass.tone]}>{passWords(pass)}</span></td>
             <td className="mono">{pass.seconds !== undefined ? durationText(pass.seconds) : ''}</td>
           </tr>

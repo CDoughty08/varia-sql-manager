@@ -619,7 +619,7 @@ graph from History's own `agent.history` view, which runs while an overlay shows
 - The graph and the list of passes stand on one step, which only the person changes (`step-selection.ts`): by picking a
   step in the graph, the list, List or the editor, or through a command that names one, such as a link to a step. With
   nothing picked, opening Run or another run chooses its failed step once. A run that starts, moves on, ends or is
-  followed never moves the selection, nor does switching views or a reload that renumbers the steps. Each run's list
+  followed, or that turns Live run on or off, never moves the selection, nor does switching views or a reload that renumbers the steps. Each run's list
   chooses the selected step's last pass; a step without a row in the run chooses none, and the panel says that it did
   not run. The step's keys, menu and buttons act on the step the graph shows selected. A pass of a step the job no
   longer has can be picked too, and then no step in the graph is selected until the step is back or another is picked.

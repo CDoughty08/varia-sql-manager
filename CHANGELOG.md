@@ -63,7 +63,7 @@
 - **Stop, Start and Restart SQL Server Agent asked their question again when they were done:** The dialog now says that the service is stopped or running.
 - **The Script buttons were disabled until you opened the Script bar:** They now work while it is closed, and when there is nothing to script their tooltip says why.
 - **"Saving the job…" was cut to a few letters:** The progress in the header of a properties page now shows its whole text, or only the spinner when there is no room.
-- **Flow's Run showed one step in the graph and another in the list:** Both now show the same step, whichever one you click. When that step did not run, the message says so. The selected step no longer changes when a run starts, moves on or ends, and Show in Flow opens on the step you chose in History.
+- **Flow's Run showed one step in the graph and another in the list:** Both now show the same step, whichever one you click. When that step did not run, the message says so. Show in Flow opens on the step you chose in History.
 - **The header of Flow's list of steps scrolled apart from its top edge:** It now stays at the top of the panel, with one line under it.
 - **Flow checks were hard to read in a narrow panel:** Their text has the full width with the fix button below it, and errors, warnings and passed checks have their own icon colors.
 - **The selected step in Job Diff lost its color under the pointer:** It now keeps it.

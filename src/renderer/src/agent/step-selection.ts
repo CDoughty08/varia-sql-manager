@@ -28,6 +28,8 @@ export const pickPass = (instance: number, key: string | undefined): Change => k
 export const openRun = (selection: StepSelection): Change => selection.stepPicked && !selection.goneStep ? {} : { stepPicked: undefined, runDefault: true }
 /** The person leaves Run or Flow: the selected step stays. */
 export const leaveRun: Change = { goneStep: undefined, runDefault: undefined }
+/** The job starts or ends by itself, which turns Live run on or off: a default not chosen by then never is, and all else stays. */
+export const liveTurned: Pick<Change, 'runDefault'> = { runDefault: undefined }
 
 const runSteps = (steps: readonly AgentStepDraft[]): FlowRunStep[] => steps.map(step => ({ ...step.from !== undefined ? { from: step.from } : {}, name: step.name }))
 /** The step (its key) a row of a run is a pass of, if the job still has it. */
@@ -62,10 +64,19 @@ export function settled(selection: StepSelection, steps: readonly AgentStepDraft
   return { step, stepPicked, goneStep, runPass, runDefault }
 }
 
-/** The selected step's key among `steps`, whose keys a read renumbered: the step of the same name. After the changes were `discarded` that is the
- *  name it was saved under, as the draft may have given its name to another step. */
+/** The selected step's key among `steps` after a read or a rebase. A read numbers the keys afresh, so a key alone proves nothing: the step is looked
+ *  up by the draft's name, then by the name it was saved under (that one only, once the changes were `discarded`: the draft may have given its name
+ *  to another step), and of steps with one name the one that kept the key is it. Last, a step renamed by another session is found by its id, if its
+ *  name is new to the job. */
 export function stepAfterRead(selected: AgentStepDraft | undefined, saved: readonly { readonly id: number; readonly name: string }[] | undefined,
-  steps: readonly { readonly key: string; readonly name: string }[], discarded = false): string | undefined {
-  const name = (discarded && selected?.from !== undefined ? saved?.find(step => step.id === selected.from)?.name : selected?.name)?.trim().toUpperCase()
-  return name === undefined ? undefined : steps.find(step => step.name.trim().toUpperCase() === name)?.key
+  steps: readonly { readonly key: string; readonly name: string; readonly from?: number }[], discarded = false): string | undefined {
+  if (!selected) return undefined
+  const was = selected.from === undefined ? undefined : saved?.find(step => step.id === selected.from)
+  for (const name of [...discarded && was ? [] : [selected.name], ...was ? [was.name] : []]) {
+    const named = steps.filter(step => fold(step.name) === fold(name)), found = named.find(step => step.key === selected.key) ?? named[0]
+    if (found) return found.key
+  }
+  const renamed = was && steps.find(step => step.from === was.id)
+  return renamed && !saved!.some(step => fold(step.name) === fold(renamed.name)) ? renamed.key : undefined
 }
+const fold = (name: string) => name.trim().toUpperCase()

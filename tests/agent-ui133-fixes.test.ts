@@ -7,7 +7,7 @@ import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import type { AgentOperatorsModel } from '../src/shared/actions/agent-operator'
 import { agentHistoryProbe } from '../src/shared/agent/history'
-import { stepText } from '../src/shared/agent/steps'
+import { stepText, type AgentStepDraft } from '../src/shared/agent/steps'
 import { liveProbes } from '../src/shared/live/catalog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -16,6 +16,7 @@ import { agentDialogText } from '../src/renderer/src/dialogs/agent-dialogs'
 import type { OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
 import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
+import { stepAfterRead } from '../src/renderer/src/agent/step-selection'
 import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import type { FakeLiveHandle } from './fixtures/live-handle'
@@ -438,6 +439,12 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
   /** The rows of a run still going, whose key is its first row's. */
   const liveSteps = (instance: number, count: number) => stepRowsOf(instance + count, ([[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Succeeded']] as const).slice(0, count))
     .slice(0, count).map(row => { row[11] = `${jobId}:${instance}`; return row })
+  /** A sample of the job's own live state, which turns Live run on (running at `step`) and off (0). */
+  const watch = ({ fixture, id }: Pick<FlowRunMount, 'fixture' | 'id'>, seq: number, step: number) => act(async () => {
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-job:' + id && !item.disposed)!
+    handle.deliver({ type: 'live.tick', seq, sampledAt: seq, samples: [{ probe: 'agent.jobs.watched', costMs: 1, effectiveIntervalMs: 2000, metrics: [step ? 1 : 4, step, step ? 2 : 0, 0, 1, 0] }] } as never)
+    await settled()
+  })
   const show = ({ jobs, id }: FlowRunMount, section: string) => act(async () => { jobs.setFrame(id, { ...jobs.get(id)!.frame, section }); await settled() })
   // The last part is the step then selected, where that is the event's to say.
   const events: readonly (readonly [string, (flow: FlowRunMount) => Promise<void>, { readonly picked?: string; readonly byDefault?: string } | undefined])[] = [
@@ -450,11 +457,42 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
       await sendTick(6, [[0, newerRows], [1, []]])
       await sendTick(7, [[0, newerRows], [1, newerSteps]])
     }, undefined],
+    ['a run turns Live run on and off', async flow => {
+      const { jobs, id, sendTick } = flow, going = [live(21), runRow(14)], step = jobs.flowStep(id)?.key
+      await watch(flow, 1, 1)
+      expect([jobs.flowOverlayOf(id), flow.graph()]).toEqual(['live', step])
+      await sendTick(3, [[0, going], [1, liveSteps(21, 1)]])
+      await watch(flow, 2, 2)
+      expect(flow.graph()).toBe(step)
+      await watch(flow, 3, 0)
+      expect(jobs.flowOverlayOf(id)).toBe('last')
+      await sendTick(4, [[0, newerRows], [1, []]])
+      await sendTick(5, [[0, newerRows], [1, newerSteps]])
+    }, undefined],
     ['the run is read again', async ({ sendTick, runRows, stepRows }) => { await sendTick(3, [[0, runRows], [1, stepRows.map(row => [...row])]]) }, undefined],
     ['another run is picked', async ({ jobs, id, sendTick }) => {
       await act(async () => { jobs.history.selectRun(id, { job: jobId, instance: 24 }); await settled() })
       await sendTick(3, [[0, newerRows], [1, newerSteps]])
     }, { byDefault: 'Extract' }],
+    ['another run is picked in History, opened from List', async flow => {
+      const { jobs, id, sendTick } = flow, step = jobs.selectedStep(id)?.key
+      await act(async () => { jobs.setStepsView(id, 'list'); await settled() })
+      await show(flow, 'history')
+      await act(async () => { jobs.history.selectRun(id, { job: jobId, instance: 24 }); await settled() })
+      await sendTick(3, [[0, newerRows], [1, newerSteps]])
+      await show(flow, 'steps')
+      expect(jobs.selectedStep(id)?.key).toBe(step)
+      await act(async () => { jobs.setStepsView(id, 'flow'); await settled() })
+    }, { byDefault: 'Extract' }],
+    ['another session renames it', async ({ jobs, id, fixture }) => {
+      const model = sampleJobModel(), name = jobs.flowStep(id)!.name
+      fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: { ...model, steps: model.steps.map(step => step.name === name ? { ...step, name: 'Renamed' } : step) }, elapsedMs: 1 } as ActionDescribeResult }))
+      await act(async () => { jobs.reload(id); await settled() })
+      // The matrix below tells steps by name.
+      const key = jobs.flowStep(id)!.key
+      expect(jobs.flowStep(id)!.name).toBe('Renamed')
+      await act(async () => { jobs.updateStep(id, key, { name }); await settled() })
+    }, undefined],
     ['List shows and Flow comes back', async ({ jobs, id }) => { for (const view of ['list', 'flow'] as const) await act(async () => { jobs.setStepsView(id, view); await settled() }) }, undefined],
     ['Steps shows and Run comes back', async ({ jobs, id }) => { for (const overlay of ['targets', 'last'] as const) await act(async () => { jobs.setFlowOverlay(id, overlay); await settled() }) }, undefined],
     ['a run is followed under History', async flow => {
@@ -530,6 +568,57 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     expect(graph()).toBe('s1')
     await act(async () => { jobs.moveStepBy(id, 's1', 1); await settled() })
     expect(graph()).toBe('s1')
+  })
+  it('UI-304: forgets a default not chosen yet when the job starts', async () => {
+    const { fixture, id } = await mountJob(sampleJobModel()), jobs = fixture.jobDocuments
+    await act(async () => { jobs.setFrame(id, { ...jobs.get(id)!.frame, section: 'steps' }); jobs.setStepsView(id, 'flow'); await settled() })
+    const { sendTick } = await openRun(fixture, id)
+    await watch({ fixture, id }, 1, 1)
+    await watch({ fixture, id }, 2, 0)
+    const rows = [runRow(24)]
+    await sendTick(1, [[0, rows], [1, []]])
+    await sendTick(2, [[0, rows], [1, stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Failed']])]])
+    expect([jobs.flowOverlayOf(id), jobs.flowStep(id)?.key]).toEqual(['last', 's1'])
+  })
+  it('UI-304: stands on no step while a run turns Live run on and off after a pass of a removed step was picked', async () => {
+    const flow = await openFlowRun(), { jobs, id, host, graph, sendTick, fixture } = flow
+    await act(async () => { jobs.deleteStepOf(id, 's2'); await settled() })
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.agent-flow-passes button')][1]!.click(); await settled() })
+    const none = async (overlay: string) => {
+      expect([jobs.flowOverlayOf(id), graph(), jobs.flowStep(id)]).toEqual([overlay, undefined, undefined])
+      await act(async () => { await fixture.commands.execute('agentJob.deleteStep', { tabId: id }, 'keybinding'); await settled() })
+      expect(jobs.get(id)?.draft?.steps.steps).toHaveLength(2)
+    }
+    await none('last')
+    await watch(flow, 1, 1)
+    await none('live')
+    await watch(flow, 2, 0)
+    await sendTick(3, [[0, newerRows], [1, newerSteps]])
+    await none('last')
+  })
+  it('UI-304: marks the pass a retry belongs to when Show in Flow names the retry', async () => {
+    const flow = await openFlowRun(), { jobs, id, sendTick, graph, list } = flow
+    const rows = [runRow(24), runRow(14)], retried = stepRowsOf(24, [[1, 'Extract', 'Retry'], [1, 'Extract', 'Succeeded'], [2, 'Transform', 'Failed']])
+    await sendTick(3, [[0, rows], [1, []]])
+    await sendTick(4, [[0, rows], [1, retried]])
+    await act(async () => { jobs.history.selectStep(id, 21); jobs.showRunInFlow(id, { job: jobId, instance: 24 }); await settled() })
+    expect([jobs.get(id)?.runPass, graph(), list()]).toEqual([21, 's1', '1 · Extract'])
+  })
+  it('UI-304: finds the selected step after a read by its name and key, then by its id', () => {
+    const step = (key: string, name: string, from?: number) => ({ key, name, ...from !== undefined ? { from } : {} }) as AgentStepDraft
+    const saved = [{ id: 1, name: 'Extract' }, { id: 2, name: 'Transform' }, { id: 3, name: 'Load' }]
+    const cases: readonly (readonly [string, AgentStepDraft, readonly AgentStepDraft[], boolean, string | undefined])[] = [
+      ['one of two new steps with one name', step('n2', 'Same'), [step('n1', 'Same'), step('n2', 'Same')], false, 'n2'],
+      ['one of two unnamed steps', step('n2', ''), [step('n1', ''), step('n2', '')], false, 'n2'],
+      ['renumbered', step('s2', 'Transform', 2), [step('s1', 'Check', 1), step('s2', 'Extract', 2), step('s3', 'Transform', 3)], false, 's3'],
+      ['renamed and saved', step('s3', 'Load2', 3), [step('s1', 'Extract', 1), step('s2', 'Load2', 2)], false, 's2'],
+      ['names swapped, moved and saved', step('s2', 'Extract', 2), [step('s1', 'Extract', 1), step('s2', 'Transform', 2)], false, 's1'],
+      ['renamed, the server\'s steps taken', step('s3', 'Load2', 3), [step('s1', 'Extract', 1), step('s3', 'Load', 3)], false, 's3'],
+      ['names swapped, discarded', step('s2', 'Extract', 2), [step('s2', 'Extract', 2), step('s3', 'Transform', 3)], true, 's3'],
+      ['renamed by another session', step('s3', 'Load', 3), [step('s1', 'Extract', 1), step('s3', 'Upload', 3)], false, 's3'],
+      ['deleted, another step at its number', step('s2', 'Transform', 2), [step('s1', 'Extract', 1), step('s2', 'Load', 2)], false, undefined]
+    ]
+    expect(cases.map(([name, selected, steps, discarded]) => [name, stepAfterRead(selected, saved, steps, discarded)])).toEqual(cases.map(item => [item[0], item[4]]))
   })
   it('UI-304: gives a job without a run no default that its first run would bring', async () => {
     const { fixture, id } = await mountJob(sampleJobModel()), jobs = fixture.jobDocuments
