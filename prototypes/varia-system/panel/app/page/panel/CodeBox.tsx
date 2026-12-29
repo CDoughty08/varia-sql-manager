@@ -33,8 +33,11 @@ export default function CodeBox({ value, language, label, lines, describedBy, ma
     if (change.current) made.setPosition(made.getModel()!.getFullModelRange().getEndPosition())
     // The editor takes over the caret from the text that it keeps for screen readers, whenever the browser reports a change of
     // the selection. It draws that text only with the next frame, and the report can come late, behind newer keys. The caret
-    // would then jump back to where it was drawn last. So what is not drawn yet is drawn before the editor hears the report.
-    const report = () => { if (made.hasTextFocus()) made.render() }
+    // would then jump back to where it was drawn last. So a newer caret is drawn before the editor hears the report. If there
+    // is none, a screen reader moved it, and drawing would undo that.
+    let newer = false
+    made.onDidChangeCursorSelection(() => { if (!newer) { newer = true; requestAnimationFrame(() => { newer = false }) } })
+    const report = () => { if (newer && made.hasTextFocus()) made.render() }
     window.addEventListener('selectionchange', report, true)
     editor.current = made
     return () => { window.removeEventListener('selectionchange', report, true); made.getModel()?.dispose(); made.dispose() }
