@@ -1,5 +1,6 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { resizeOutputBy } from './fixtures/results-pane.mjs'
+import { focusRingSides } from './fixtures/focus-ring.mjs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -243,6 +244,14 @@ try {
   await menu('window.togglePanelTabs')
   await expect(paneTab(page, 'explorer')).toBeVisible()
   await expect.poll(() => application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('window.togglePanelTabs').checked)).toBe(true)
+  // Either tab's focus ring closes on every side: one of them is at the divider between the two panels.
+  for (const name of ['Object Explorer', 'Query editor']) {
+    const tab = page.getByRole('tab', { name, exact: true })
+    await page.keyboard.press('Shift')
+    await tab.focus()
+    await expect.poll(() => focusRingSides(page, tab), { message: `the ring of the ${name} tab` }).toEqual({ left: 1, right: 1, top: 1, bottom: 1 })
+  }
+  await editorTextbox(page).focus()
   const explorerWidth = async () => (await pane('explorer').boundingBox())?.width
   // A tab let go on its own header, or the editor's outside the window, which it cannot leave, moves nothing and resizes nothing.
   const paneWidths = async () => [await explorerWidth(), (await pane('editor').boundingBox()).width]

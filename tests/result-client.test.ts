@@ -168,7 +168,7 @@ describe('ResultClient', () => {
     flush()
     expect(handle.getSnapshot().state).toBe('lost')
     expect(changes).toHaveBeenCalledTimes(1)
-    await expect(handle.getWindow(0, 5)).rejects.toMatchObject({ code: 'RESULT_UNAVAILABLE', message: 'These results are no longer available because the SQL backend restarted.' })
+    await expect(handle.getWindow(0, 5)).rejects.toMatchObject({ code: 'RESULT_UNAVAILABLE', message: 'These results are no longer available because the SQL backend stopped.' })
     expect(client.open(descriptor({ resultId: 4 })).getSnapshot().state).toBe('lost')
   })
 
@@ -1582,7 +1582,7 @@ describe('ResultClient live streams', () => {
     await restarted.event(tick(1, 10))
     const gone = restarted.client.open(table(10))
     restarted.worker().toWorker({ t: 'backend', generation: 2, status: 'starting' })
-    expect(await restarted.stream.done).toEqual({ ok: false, code: 'RESULT_UNAVAILABLE', error: 'This live view ended because the SQL backend restarted.' })
+    expect(await restarted.stream.done).toEqual({ ok: false, code: 'RESULT_UNAVAILABLE', error: 'This live view ended because the SQL backend stopped.' })
     expect(gone.getSnapshot().state).toBe('lost')
     const lost = await started()
     await lost.event(tick(1, 10))

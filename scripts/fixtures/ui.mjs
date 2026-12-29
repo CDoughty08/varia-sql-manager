@@ -38,6 +38,7 @@ export const part = {
   titleBarBrand: '.title-bar-brand',
   /** The Tier 2 floating popovers for SQL backend notices and theme notices. */
   backendBanner: '.backend-banner',
+  backendStatus: '.backend-status',
   themeNotice: '.theme-notice',
   workbench: '.workbench',
   /** A workbench panel's content (Object Explorer, the Query editor), `data-pane` its id, and the Dockview

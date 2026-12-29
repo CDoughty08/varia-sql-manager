@@ -104,10 +104,10 @@ html, body { overflow: clip; }
 .title-bar-brand { display: grid; place-items: center; width: 26px; color: var(--varia-titleBar-iconForeground); }
 .title-bar-menus { display: flex; align-items: center; height: 100%; -webkit-app-region: no-drag; }
 .title-bar-menus button { height: 28px; padding: 0 9px; border: 0; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); outline: 1px solid transparent; outline-offset: -1px; }
-.title-bar-menus button:hover:not(:disabled), .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { background: var(--varia-menubar-selectionBackground); color: var(--varia-menubar-selectionForeground); outline: 1px solid var(--varia-menubar-selectionBorder); outline-offset: -1px; }
-.title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { transition: none; }
+.title-bar-menus button:hover:not(:disabled), .title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible, .title-bar-menus button[data-menubar-focused] { background: var(--varia-menubar-selectionBackground); color: var(--varia-menubar-selectionForeground); outline: 1px solid var(--varia-menubar-selectionBorder); outline-offset: -1px; }
+.title-bar-menus button.active, .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible, .title-bar-menus button[data-menubar-focused] { transition: none; }
 /* A resting pointer highlights its button only while no other one is open or keyboard-focused. */
-.title-bar-menus:has(button[aria-expanded="true"], button:focus-visible) button:hover:not(.active, [aria-expanded="true"], :focus-visible) { background: transparent; color: var(--varia-button-secondaryForeground); outline: none; }
+.title-bar-menus:has(button[aria-expanded="true"], button:focus-visible, button[data-menubar-focused]) button:hover:not(.active, [aria-expanded="true"], :focus-visible, [data-menubar-focused]) { background: transparent; color: var(--varia-button-secondaryForeground); outline: none; }
 /* macOS only, where the native menu bar leaves the header room for the document's name. */
 .title-bar-caption { max-width: 320px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 12px; font-size: var(--varia-size-xs); color: var(--varia-titleBar-activeForeground); pointer-events: none; }
 .title-bar-left { min-width: 0; }
@@ -134,7 +134,7 @@ html, body { overflow: clip; }
 /* Forced colours keep the search box apart from the title bar by its outline. */
 @media (forced-colors: active) { .command-centre { border-color: CanvasText; } }
 :root[data-window-focus="inactive"] .title-bar { background: var(--varia-titleBar-inactiveBackground); }
-:root[data-window-focus="inactive"] .title-bar-caption, :root[data-window-focus="inactive"] .title-bar-menus button:not(:hover, :focus-visible, .active) { color: var(--varia-titleBar-inactiveForeground); }
+:root[data-window-focus="inactive"] .title-bar-caption, :root[data-window-focus="inactive"] .title-bar-menus button:not(:hover, :focus-visible, [data-menubar-focused], .active) { color: var(--varia-titleBar-inactiveForeground); }
 /* Access keys are underlined only while the keyboard drives the menus, as in Windows. */
 .menu-mnemonic { text-decoration: none; }
 [data-mnemonics="visible"] .menu-mnemonic { text-decoration: underline; text-decoration-skip-ink: none; }
@@ -142,6 +142,7 @@ html, body { overflow: clip; }
 .menu-layer { position: fixed; inset: 0; pointer-events: none; z-index: 30000; }
 /* Items share the menu's columns (subgrid), so shortcuts start at one x, as in SSMS. */
 .menu { position: fixed; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto 20px; align-content: start; pointer-events: auto; min-width: 200px; max-width: min(480px, 100vw - 8px); padding: 4px 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font: var(--varia-size-sm) var(--varia-font-ui); -webkit-app-region: no-drag; user-select: none; outline: none; animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
+.menu[data-switched] { animation: none; }
 .menu-item { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; height: 24px; white-space: nowrap; cursor: default; outline: 1px solid transparent; outline-offset: -1px; }
 .menu-item[data-active] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); outline-color: var(--varia-menu-selectionBorder); }
 .menu-item[aria-disabled="true"] { color: var(--varia-disabledForeground); }
@@ -158,7 +159,7 @@ html, body { overflow: clip; }
   .menu { border-color: CanvasText; }
   /* Forced colors draw the transparent outlines that leave room for a theme's selection border as CanvasText boxes. */
   .menu-item, .title-bar-menus button { outline: none; }
-  .menu-item[data-active], .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .menu-item[data-active], .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible, .title-bar-menus button[data-menubar-focused] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .menu-item[aria-disabled="true"] { color: GrayText; }
   /* A focused disabled item keeps GrayText legible on Canvas, with an outline for the focus. */
   .menu-item[data-active][aria-disabled="true"] { background: Canvas; color: GrayText; outline: 1px solid Highlight; outline-offset: -1px; }
@@ -310,9 +311,20 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
   --dv-floating-border: 1px solid var(--varia-widget-border);
   --dv-floating-box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow);
 }
-/* Dockview draws the dock tab focus ring in the tab divider color, which is invisible on the tab. */
-.varia-dock .dv-tab:focus-visible::after, .varia-dock .dv-tab:has(:focus-visible)::after { outline-color: var(--varia-focusBorder) !important; }
-/* The 4 px sashes between groups paint over a tab's outer 2 px, so a tab's menu outline is drawn inside them. */
+/* The 4 px grab area is clear at rest: Dockview's separator, the first pixel of the pane after it, is the divider's line. Hover
+   and drag fill all 4 px. What fills a pane from edge to edge draws its focus ring inside that pixel, so the ring closes on
+   every side. */
+.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash { --dv-sash-color: transparent; }
+.varia-dock .rg:focus-visible::after, .varia-dock .plan-outline-list:has(> .plan-operator-tree:focus-visible)::after, .varia-dock :is(.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle):focus-visible { outline-offset: -3px; }
+/* Dropping on a tab always inserts between tabs, so show the same 2 px edge line as the end of the strip
+   instead of a half-tab fill. Beside a divider it starts where the tab's ring does. */
+.editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection { background-color: transparent; border: 0; }
+.editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection.dv-drop-target-left { margin-left: var(--tab-ring-left, 0px); border-left: 2px solid var(--varia-focusBorder); }
+.editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection.dv-drop-target-right { border-right: 2px solid var(--varia-focusBorder); }
+/* Dockview draws the dock tab focus ring in the tab divider color, which is invisible on the tab, and on the tab's outer pixel,
+   which a divider's line covers. */
+.varia-dock .dv-tab:focus-visible::after, .varia-dock .dv-tab:has(:focus-visible)::after { outline-color: var(--varia-focusBorder) !important; outline-offset: -2px; }
+/* So is a tab's menu outline: inside the line of a divider beside it. */
 .varia-dock .dv-tab[data-menu-target] { outline-offset: -3px; }
 .dock-workbench { --dv-paneview-header-height: 28px; --dv-tabs-and-actions-container-height: 28px; --dv-tab-font-size: var(--varia-size-xs); }
 .dock-pane { width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -370,7 +382,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .docking-guide-cell svg { width: 100%; height: 100%; }
 /* The dragged tab hangs below the pointer, over the compass's lower cells: they show through it. Dockview sets its opacity inline. */
 .docking-guides:not([hidden]):has(> .docking-compass:not([hidden])) ~ .dv-tab-ghost-drag { opacity: .4 !important; }
-/* A docked panel keeps its size, so only the preview shows where it lands. Dockview sets its highlight's visibility inline. */
+/* While a compass cell is active, only Varia's preview shows where the panel lands. Dockview sets its highlight's visibility inline. */
 [data-dock-landing] .dv-drop-target-selection, [data-dock-landing] .dv-drop-target-anchor { visibility: hidden !important; }
 .docking-preview { position: fixed; background: var(--varia-dock-previewBackground); border: 2px solid var(--varia-dock-previewBorder); box-shadow: inset 0 0 0 1px var(--varia-dock-previewInnerBorder); }
 .explorer { width: 100%; height: 100%; min-height: 0; background: var(--varia-sideBar-background); display: flex; flex-direction: column; container: explorer / inline-size; }
@@ -1416,8 +1428,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .query-tab[data-dirty] .dirty-dot { right: 7px; }
 }
 /* A document tab's keyboard ring (and the mark of the tab a menu is for) is inset, so the strip cannot clip it, and drawn over
-   the tab, whose fill would cover a ring behind it. The 4 px dividers between groups and panels paint over the outer 2 px of the
-   tabs beside and under them, so TabShelves starts the ring after them there. */
+   the tab, whose fill would cover a ring behind it. A divider between groups or panels reaches 2 px into the tabs beside and
+   under it: its line takes the first at rest, and hover and drag fill both, so TabShelves starts the ring after them there. */
 .editor-groups .dv-tab:focus-visible, .editor-groups .dv-tab[data-menu-target] { outline: none; box-shadow: none; }
 .editor-groups .dv-tab:is(:focus-visible, [data-menu-target])::after { content: ''; position: absolute; inset: var(--tab-ring-top, 0px) 0 0 var(--tab-ring-left, 0px); z-index: 5; width: auto; height: auto; pointer-events: none; }
 .editor-groups .dv-tab[data-menu-target]::after { outline: 1px solid var(--varia-focusBorder) !important; outline-offset: -1px; }
@@ -3157,6 +3169,9 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .plan-outline-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); padding: var(--varia-space-3); text-align: center; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-outline-empty p { margin: 0; }
 .plan-operator-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+/* The rows paint over an outline of the tree itself, so its frame draws the ring above them. */
+.plan-operator-tree:focus-visible { outline: none; }
+.plan-outline-list:has(> .plan-operator-tree:focus-visible)::after { content: ""; position: absolute; inset: 0; outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; pointer-events: none; }
 .plan-operator-item { position: absolute; left: 0; right: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 8px; cursor: pointer; box-sizing: border-box; }
 .plan-operator-item > span.plan-operator-row { display: flex; align-items: center; gap: 6px; overflow: hidden; }
 .plan-operator-name { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -3387,7 +3402,7 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 /* Both notes keep their place while empty, so the dialog never grows or moves under the pointer. */
 .layout-line { min-height: calc(var(--varia-size-xs) * 1.6); }
 .layout-line + label { margin-top: var(--varia-space-2); }
-.layout-outcome { display: flex; align-items: safe center; height: calc(var(--varia-line-xs) * 2); overflow-y: auto; overflow-wrap: anywhere; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
+.layout-outcome { display: flex; align-items: safe center; gap: var(--varia-space-2); height: calc(var(--varia-line-xs) * 2); overflow-y: auto; overflow-wrap: anywhere; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .layout-error { color: var(--varia-errorForeground); }
 .layout-notice { color: var(--varia-successForeground); }
 .layout-dialog .ui-button[aria-disabled="true"] { opacity: .5; cursor: default; }
@@ -3406,13 +3421,14 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .status-bar[data-state="error"] { background: var(--varia-statusBar-errorBackground); color: var(--varia-statusBar-errorForeground); }
 .status-bar > .backend-status { position: relative; display: flex; align-items: center; gap: 8px; }
 .status-bar > .backend-status.compact { align-self: stretch; gap: 0; padding: 0 2px; }
-.status-bar > .status-environment + .backend-status.compact { margin-left: 8px; }
+.status-bar > .status-environment + .backend-status { margin-left: 8px; }
 /* As a chip the segment keeps its place: the chip's padding hangs outside it, and a notice's icon with its gap is as wide
-   as the dot with its own, so the segments beside it stay put when a notice comes or goes. The compact chip is narrower, clear of the server's name. */
+   as the dot with its own, so the segments beside it stay put when a notice comes or goes. The compact chip is narrower,
+   clear of the server's name, but starts at the same place, since its notice is anchored there. */
 .status-bar > .backend-status.state-chip-trigger { margin-inline: calc(-1 * var(--varia-space-1)); }
 .status-bar > .backend-status.notice { gap: var(--varia-space-0); }
-.status-bar > .backend-status.state-chip-trigger.compact { align-self: center; padding: 0 var(--varia-space-0); margin-inline: -3px; }
-.status-bar > .status-environment + .backend-status.state-chip-trigger.compact { margin-inline-start: 5px; }
+.status-bar > .backend-status.state-chip-trigger.compact { align-self: center; padding: 0 var(--varia-space-0) 0 3px; margin-inline-end: -3px; }
+.status-bar > .status-environment + .backend-status.state-chip-trigger { margin-inline-start: 4px; }
 /* The outer segments keep their size. Scripting, in the middle, takes the space left over down to a floor that keeps
    Cancel and the start of its text; past that the server and database give way. The bar itself never widens the page.
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */
@@ -3536,6 +3552,8 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .editor-status-sql { anchor-name: --status-intellisense; }
 .editor-status-sql[aria-expanded="true"] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); }
 .editor-status-sql[data-tone="muted"] { opacity: 0.85; }
+.editor-status-sql[data-tone="error"]:not([aria-expanded="true"]) > [data-icon] { color: var(--varia-errorForeground); }
+.editor-status-sql[data-tone="warning"]:not([aria-expanded="true"]) > [data-icon] { color: var(--varia-warningForeground); }
 .editor-status .codicon { font-size: var(--varia-glyph-sm); }
 /* Unified Calm Pro IntelliSense status popover (IntelliSensePopover.tsx), anchored above the status bar SQL chip. */
 .intellisense-popover { position: fixed; z-index: 13000; position-anchor: --status-intellisense; inset: auto clamp(8px, anchor(right), max(8px, calc(100vw - 432px))) anchor(top) auto; margin: 0 0 var(--varia-space-1) 0; width: min(424px, calc(100vw - 16px)); max-height: calc(100vh - var(--varia-status) - 16px); overflow: auto; padding: var(--varia-space-3); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); font-variant-numeric: tabular-nums; line-height: var(--varia-line-sm); white-space: normal; animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
@@ -5429,8 +5447,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .toast-clear-all { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 1px 6px; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-notifications-foreground); font-size: inherit; line-height: inherit; cursor: pointer; }
 .toast-clear-all:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .toast-clear-all:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
-.toast-clear-all .codicon { font-size: var(--varia-glyph-sm); }
-.toast-more { margin: 0; padding: 2px var(--varia-space-2); pointer-events: auto; border-radius: var(--varia-radius-sm); background: var(--varia-notifications-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.toast-clear-all .codicon, .toast-more .codicon { font-size: var(--varia-glyph-sm); }
+.toast-more { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin: 0; padding: 2px var(--varia-space-2); pointer-events: auto; border-radius: var(--varia-radius-sm); background: var(--varia-notifications-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.toast-more-icon { color: var(--varia-notificationsErrorIcon-foreground); }
 @media (forced-colors: active) {
   /* A toast keeps its outline, and its glyph says the severity as its role's label does. */
   .toast, .toast[data-severity] { border-color: CanvasText; }
@@ -6131,10 +6150,10 @@ button.help-ssis-filter-chip[aria-pressed="true"] { background: var(--varia-chip
 .explorer-tree[data-peek-armed] .explorer-row[data-peekable], .explorer-tree[data-peek-armed] .explorer-row[data-peekable] * { cursor: zoom-in; }
 /* A server or database dragged from Object Explorer onto a query (ServerDropLayer.tsx). Query tabs show a dashed socket,
    other documents dim; the tab under the pointer fills with the drop color, or shows a plain border when it refuses. */
-.editor-groups-root[data-server-drag] .query-tab[data-query]::after { content: ""; position: absolute; left: var(--varia-space-2); right: var(--varia-space-2); bottom: 3px; height: 2px; border-radius: var(--varia-radius-sm); background: repeating-linear-gradient(90deg, var(--varia-focusBorder) 0 6px, transparent 6px 10px); opacity: 0.7; pointer-events: none; }
-.editor-groups-root[data-server-drag] .query-tab:not([data-query]) { opacity: 0.5; }
+.editor-groups-root[data-server-drag] .editor-groups[data-tab-style] .dv-tabs-container .query-tab[data-query]::after { content: ""; position: absolute; inset: auto var(--varia-space-2) 3px; height: 2px; border-radius: var(--varia-radius-sm); background: repeating-linear-gradient(90deg, var(--varia-focusBorder) 0 6px, transparent 6px 10px); box-shadow: none; opacity: 0.7; pointer-events: none; }
+.editor-groups-root[data-server-drag] .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not([data-query]) { opacity: 0.5; }
 .editor-groups .dv-tab[data-server-drop="accept"] .query-tab { background: var(--varia-editorGroup-dropBackground); box-shadow: inset 0 0 0 1px var(--varia-focusBorder); }
-.editor-groups .dv-tab[data-server-drop="accept"] .query-tab::after { opacity: 1; background: var(--varia-focusBorder); }
+.editor-groups-root[data-server-drag] .editor-groups[data-tab-style] .dv-tabs-container .dv-tab[data-server-drop="accept"] .query-tab::after { opacity: 1; background: var(--varia-focusBorder); box-shadow: none; }
 .editor-groups .dv-tab[data-server-drop="refuse"] .query-tab { box-shadow: inset 0 0 0 1px var(--varia-editorWidget-border); }
 .server-drop-anchor { position: fixed; z-index: 13000; pointer-events: none; animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease) both; }
 .server-drop-insert { translate: -50% 0; }
@@ -8769,7 +8788,12 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 
 .ssis-status-segment { display: inline-flex; align-items: center; gap: var(--varia-space-2); color: var(--varia-statusBar-foreground); white-space: nowrap; }
 .status-bar > .backend-status + .ssis-status-segment,
-.status-bar > .ssis-status-segment + .ssis-status-segment { margin-left: var(--varia-space-3); padding-left: var(--varia-space-3); border-left: 1px solid var(--varia-toolbar-separatorBackground); }
+.status-bar > .ssis-status-segment + .ssis-status-segment,
+.status-bar > .status-scripting:not(:empty) + .ssis-status-product,
+.status-bar > .index-status + .ssis-status-product,
+.status-bar > .watching-status + .ssis-status-product,
+.status-bar > .agent-stopped-status + .ssis-status-product,
+.status-bar > .state-chip-trigger + .ssis-status-product { margin-left: var(--varia-space-3); padding-left: var(--varia-space-3); border-left: 1px solid var(--varia-toolbar-separatorBackground); }
 
 /* PR 3A: PixiJS Control Flow & Event Handlers Designer */
 .ssis-tab-dirty-dot { width: 6px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-focusBorder); flex: none; }

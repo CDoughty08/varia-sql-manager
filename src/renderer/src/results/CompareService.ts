@@ -527,7 +527,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const handle = this.client.open(descriptor)
     if (handle.getSnapshot().state === 'lost') {
       handle.dispose()
-      return { error: 'The SQL backend restarted.' }
+      return { error: 'The SQL backend stopped.' }
     }
     const baseline: PinnedBaseline = {
       resultId: descriptor.resultId,
