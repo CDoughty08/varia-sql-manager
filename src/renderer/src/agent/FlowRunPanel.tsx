@@ -74,7 +74,7 @@ function Reading({ service, id, words }: { readonly service: JobDocumentService;
 }
 
 /** Run's panel: the run's summary, every pass in order, and the selected (at first the failed) step's whole message. */
-export function LastRunPanel({ state, model, run, selected: at, service, pick }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly selected: number; readonly service: JobDocumentService; readonly pick: (instance: number, at: number) => void }) {
+export function LastRunPanel({ state, model, run, selected: at, service, pick }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly selected: number; readonly service: JobDocumentService; readonly pick: (instance: number) => void }) {
   const history = service.history
   const view = history.get(state.id)
   const ended = history.ended(state.id)
@@ -116,7 +116,7 @@ export function LastRunPanel({ state, model, run, selected: at, service, pick }:
           const last = pass.rows[pass.rows.length - 1]!, picked = pass.rows.some(row => row.instance === state.runPass)
           return <tr key={last.instance} aria-selected={picked}>
             <td>{index + 1}</td>
-            <td><button type="button" className="link-button" aria-pressed={picked} onClick={() => pick(last.instance, pass.at)}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
+            <td><button type="button" className="link-button" aria-pressed={picked} onClick={() => pick(last.instance)}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
             <td><span className={toneClass[pass.tone]}>{passWords(pass)}</span></td>
             <td className="mono">{pass.seconds !== undefined ? durationText(pass.seconds) : ''}</td>
           </tr>

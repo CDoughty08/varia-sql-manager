@@ -32,7 +32,7 @@ import type { LiveHandle, LiveService } from '../live/LiveService'
 import { previewDelayMs } from '../properties/DatabasePropertiesService'
 import { deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
 import type { LiveConnection } from '../services/connections'
-import { leaveRun, liveTurned, openRun, pickPass, pickStep, settled, stepAfterRead, stepOfRow, type StepSelection } from './step-selection'
+import { leaveRun, openRun, pickPass, pickStep, settled, stepAfterRead, type StepSelection } from './step-selection'
 import { JobHistoryService, type JobHistoryState } from './JobHistoryService'
 import { stampOf } from './AgentJobStatusService'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
@@ -415,7 +415,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.history.selectRun(id, run)
     const state = this.get(id)!, rows = this.history.runRows(id), row = rows?.find(item => item.instance === chosen && item.stepId > 0)
     this.patch(id, { stepsView: 'flow', stepEditor: undefined, flowOverlay: 'last', flowBefore: undefined,
-      ...row ? pickPass(row.instance, stepOfRow(state.draft?.steps.steps ?? [], rows!, row)) : openRun(state) })
+      ...row ? pickPass(state.draft?.steps.steps ?? [], rows!, row) : openRun(state) })
     this.setFrame(id, revealSection(state.frame, jobSections, 'steps'))
   }
   /** The History section, opened and scrolled to. */
@@ -1078,8 +1078,9 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state.draft) return undefined
     const history = this.history?.get(state.id)
     // Under List a run says nothing: a run picked in History meanwhile gives its default once Flow is back.
-    const rows = !this.flowShows(state) || this.flowOverlayOf(state.id, state) !== 'last' || !history?.loaded ? undefined : history.selected ? this.history.runRows(state.id) : history.filtering ? undefined : 'none'
-    return settled(state, state.draft.steps.steps, rows)
+    const overlay = this.flowShows(state) ? this.flowOverlayOf(state.id, state) : undefined
+    const shown = overlay !== 'last' ? overlay : !history?.loaded ? undefined : history.selected ? this.history.runRows(state.id) : history.filtering ? undefined : 'none'
+    return settled(state, state.draft.steps.steps, shown)
   }
   /** After the run's rows were read: the selected step's row among them. */
   private settle(id: string): void {
@@ -1093,8 +1094,13 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   }
   /** A person picks a step: the one the editor edits and Flow's graph stands on. */
   selectStep(id: string, key: string): void { this.setSelectedStep(id, key) }
-  /** A pass picked in Run's list, and with it its step, if the job still has it (`key`). */
-  pickRunPass(id: string, instance: number, key: string | undefined): void { this.patch(id, { ...pickPass(instance, key), ...this.stepAnswers(id, key) }) }
+  /** A pass picked in Run's list, and with it its step, if the job still has it. */
+  pickRunPass(id: string, instance: number): void {
+    const rows = this.history.runRows(id), row = rows?.find(item => item.instance === instance)
+    if (!row) return
+    const change = pickPass(this.get(id)?.draft?.steps.steps ?? [], rows!, row)
+    this.patch(id, { ...change, ...this.stepAnswers(id, change.step) })
+  }
   private setSelectedStep(id: string, key: string): void {
     const state = this.get(id)
     if (!state?.draft?.steps.steps.some(step => step.key === key)) return
@@ -1743,7 +1749,6 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const unread = !!next && !next.gone && (state.live ? !next.running && (stopped || next.lastRun !== state.live.lastRun) : !this.lastRunRead({ ...state, live: next }))
       this.patch(id, {
         live: next,
-        ...started || stopped ? liveTurned : {},
         ...started && state.flowOverlay !== 'live' ? { flowOverlay: 'live' as const, flowBefore: state.flowOverlay === 'last' ? 'last' as const : undefined } : {},
         ...stopped && state.flowOverlay === 'live' ? { flowOverlay: state.flowBefore, flowBefore: undefined } : {}
       })
@@ -2560,7 +2565,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       // The header's view stays open: its owner's connectionId() pauses it while the connection is lost and resumes it after a reconnect.
       const request = this.requests.get(state.id), preview = this.previews.get(state.id)
       if (preview) { this.previews.delete(state.id); this.cancel([preview]) }
-      if (state.live) this.patch(state.id, { live: undefined, lastRunReads: undefined, ...state.live.running ? liveTurned : {}, ...state.live.lastOutcome !== undefined ? { lastSeen: jobLastRun(state) } : {} })
+      if (state.live) this.patch(state.id, { live: undefined, lastRunReads: undefined, ...state.live.lastOutcome !== undefined ? { lastSeen: jobLastRun(state) } : {} })
       if (state.promoteSsis && Object.values(state.promoteSsis).some(item => item.state === 'checking')) {
         const rest = Object.fromEntries(Object.entries(state.promoteSsis).filter(([, item]) => item.state !== 'checking'))
         this.patch(state.id, { promoteSsis: Object.keys(rest).length ? rest : undefined })

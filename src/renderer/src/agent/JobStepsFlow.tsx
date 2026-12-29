@@ -490,7 +490,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
       <div className="agent-flow-side" ref={sideRef}>
         <div className="agent-flow-side-inner">
         {run && !editing ? <>
-          {run.overlay === 'last' ? <LastRunPanel state={state} model={model} run={run} selected={selected} service={service} pick={(instance, at) => service.pickRunPass(state.id, instance, steps[at]?.key)} />
+          {run.overlay === 'last' ? <LastRunPanel state={state} model={model} run={run} selected={selected} service={service} pick={instance => service.pickRunPass(state.id, instance)} />
             : <LiveRunPanel state={state} model={model} run={run} flow={flow} service={service} />}
           {selectedSection}
         </> : shown !== 'targets' && !editing ? <>

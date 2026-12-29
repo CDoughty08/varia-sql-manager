@@ -596,6 +596,139 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     await sendTick(3, [[0, newerRows], [1, newerSteps]])
     await none('last')
   })
+  it('UI-304: chooses the default of a run picked in History though the job ran before Flow showed', async () => {
+    const flow = await openFlowRun(), { jobs, id, sendTick } = flow
+    await act(async () => { jobs.setStepsView(id, 'list'); await settled() })
+    await show(flow, 'history')
+    await act(async () => { jobs.history.selectRun(id, { job: jobId, instance: 24 }); await settled() })
+    await watch(flow, 1, 1)
+    await watch(flow, 2, 0)
+    await sendTick(3, [[0, newerRows], [1, newerSteps]])
+    await show(flow, 'steps')
+    await act(async () => { jobs.setStepsView(id, 'flow'); await settled() })
+    expect(flow.graph()).toBe('s1')
+  })
+  it('UI-304: chooses the default of a run picked under Live run though the job ends before its rows are read', async () => {
+    const flow = await openFlowRun(), { jobs, id, sendTick } = flow
+    await watch(flow, 1, 1)
+    await act(async () => { jobs.setFlowOverlay(id, 'last'); jobs.history.selectRun(id, { job: jobId, instance: 24 }); await settled() })
+    await watch(flow, 2, 0)
+    await sendTick(3, [[0, newerRows], [1, newerSteps]])
+    expect(flow.graph()).toBe('s1')
+  })
+  it('UI-304: selects a removed step a reload brings back under Live run, or after a newer run was followed', async () => {
+    for (const under of ['live', 'newer run'] as const) {
+      const flow = await openFlowRun(), { jobs, id, host, sendTick, graph } = flow
+      await act(async () => { jobs.deleteStepOf(id, 's2'); await settled() })
+      await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.agent-flow-passes button')][1]!.click(); await settled() })
+      if (under === 'live') await watch(flow, 1, 1)
+      else { await sendTick(3, [[0, newerRows], [1, []]]); await sendTick(4, [[0, newerRows], [1, newerSteps]]) }
+      expect(graph()).toBeUndefined()
+      await act(async () => { jobs.confirmReload(id); await settled() })
+      expect([jobs.flowOverlayOf(id), graph()]).toEqual([under === 'live' ? 'live' : 'last', 's2'])
+      if (under === 'live') await watch(flow, 2, 0)
+      expect(graph()).toBe('s2')
+    }
+  })
+  // Sequences made up from a seed, against the rule in a few lines: what the person does last says which step is selected, a default is answered
+  // once, by Run's rows, and nothing else moves the selection. The graph, the list and the commands' step are compared after every event.
+  it('UI-304: keeps the rule through made-up sequences of picks, views, runs, reads, deletes and reloads', async () => {
+    const seen = new Map<string, number>(), note = (what: string) => seen.set(what, (seen.get(what) ?? 0) + 1)
+    const names = ['Extract', 'Transform', 'Load']
+    for (const seed of [3, 5, 7, 9, 36, 42, 52, 58, 245, 256]) {
+      let state = seed * 2654435761 >>> 0
+      const random = (below: number) => { state = Math.imul(state ^ state >>> 15, 2246822519) + 1 >>> 0; return ((state ^ state >>> 13) >>> 0) % below }
+      const flow = await openFlowRun(), { jobs, id, fixture, host, graph } = flow, trail: string[] = []
+      const does = (action: () => unknown) => act(async () => { action(); await settled() })
+      const steps = () => jobs.get(id)!.draft!.steps.steps, nameOf = (key: string | undefined) => steps().find(step => step.key === key)?.name
+      // A run's Extract is Check once Extract is deleted and Check has its id: no one can tell that from a rename.
+      const found = (name: string) => steps().find(step => step.name === name)?.name ?? (name === 'Extract' ? steps().find(step => step.name === 'Check' && step.from === 1)?.name : undefined)
+      const runs = [14], rowsOf = (run: number) => stepRowsOf(run, names.map((name, at) => [at + 1, name, at === (run / 10 | 0) % 3 ? 'Failed' : 'Succeeded'] as const))
+      const failedOf = (run: number) => run === 14 ? 'Load' : names[(run / 10 | 0) % 3]!
+      let watched = 0, read = 2, running = false
+      // The rule: the step selected (under a gone pick, the one List would show), the gone pick, whether it was picked, whether a default is awaited.
+      let step = 'Load', gone: string | undefined, picked = false, awaited = false
+      const pick = (name: string) => { step = name; gone = undefined; picked = true; awaited = false }
+      const leave = () => { gone = undefined; awaited = false }
+      const open = () => { if (!picked || gone) { picked = false; awaited = true } }
+      const flowShows = () => jobs.get(id)!.stepsView === 'flow', overlay = () => flowShows() ? jobs.flowOverlayOf(id) : undefined
+      const rowsRead = () => jobs.history.runRows(id)
+      const events: Record<string, () => Promise<void>> = {
+        pick: async () => { const name = steps()[random(steps().length)]!.name; pick(name); await does(() => jobs.selectStep(id, steps().find(item => item.name === name)!.key)) },
+        pass: async () => {
+          const all = [...host.querySelectorAll<HTMLButtonElement>('.agent-flow-passes button')], removed = all.filter(button => !found(button.textContent!.slice(4)))
+          if (!all.length) return
+          const buttons = removed.length ? removed : all
+          const button = buttons[random(buttons.length)]!, name = button.textContent!.slice(4), own = found(name)
+          if (own) pick(own)
+          else { gone = name; awaited = false; note('gone') }
+          await does(() => button.click())
+        },
+        list: async () => { if (flowShows()) leave(); await does(() => jobs.setStepsView(id, 'list')) },
+        flow: async () => { await does(() => jobs.setStepsView(id, 'flow')) },
+        targets: async () => { leave(); await does(() => jobs.setFlowOverlay(id, 'targets')) },
+        run: async () => { if (jobs.flowOverlayOf(id) !== 'last') open(); await does(() => jobs.setFlowOverlay(id, 'last')) },
+        live: async () => { if (running) leave(); await does(() => jobs.setFlowOverlay(id, 'live')) },
+        another: async () => {
+          const run = runs[random(runs.length)]!
+          if (jobs.history.get(id)?.selected?.instance !== run && jobs.flowOverlayOf(id) === 'last') { open(); note('another') }
+          await does(() => jobs.history.selectRun(id, { job: jobId, instance: run }))
+        },
+        starts: async () => { if (!running) { running = true; await watch(flow, ++watched, 1) } },
+        moves: async () => { if (running) await watch(flow, ++watched, 1 + random(3)) },
+        ends: async () => { if (running) { running = false; runs.unshift(runs[0]! + 10); await watch(flow, ++watched, 0) } },
+        reads: async () => {
+          const top = () => runs.map(run => runRow(run)), shown = jobs.history.get(id)?.selected?.instance ?? runs[0]!
+          await flow.sendTick(++read, [[0, top()], [1, readable(shown)]])
+        },
+        delete: async () => {
+          if (steps().length < 2) return
+          const at = random(steps().length), name = steps()[at]!.name, next = steps().filter(item => item.name !== name)
+          if (name === step && !(gone && flowShows())) pick((next[at] ?? next.at(-1)!).name)
+          else if (name === step) { step = next[0]!.name; picked = false }
+          await does(() => jobs.deleteStepOf(id, steps()[at]!.key))
+        },
+        reload: async () => {
+          const model = sampleJobModel(), order = random(2) ? model.steps : [{ ...model.steps[0]!, name: 'Check' }, ...model.steps]
+          fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: { ...model, steps: order.map((item, at) => ({ ...item, id: at + 1 })) }, elapsedMs: 1 } as ActionDescribeResult }))
+          if (gone) { step = gone; gone = undefined; picked = !awaited; note('back') }
+          else if (!order.some(item => item.name === step)) { step = order[0]!.name; picked = false }
+          await does(() => jobs.confirmReload(id))
+        }
+      }
+      const readable = (run: number) => run === 14 ? flow.stepRows : rowsOf(run)
+      // Weighed so that Run mostly shows, read, and steps go missing.
+      const weights: Record<string, number> = { pass: 2, reads: 6, delete: 3, run: 3, flow: 3, another: 4, reload: 2, starts: 3 }
+      const bag = Object.keys(events).flatMap(event => Array.from({ length: weights[event] ?? 1 }, () => event))
+      for (let turn = 0; turn < 24; turn++) {
+        const event = bag[random(bag.length)]!
+        trail.push(event)
+        await events[event]!()
+        if (awaited && overlay() === 'live') awaited = false
+        if (awaited && overlay() === 'last' && rowsRead()) {
+          const failed = failedOf(jobs.history.get(id)!.selected!.instance), own = found(failed)
+          awaited = false
+          note('default')
+          if (own) { step = own; gone = undefined } else gone = failed
+        }
+        const shown = gone && flowShows() ? undefined : step, where = `seed ${seed}: ${trail.join(', ')}`
+        expect([jobs.flowStep(id)?.name, jobs.selectedStep(id)?.name], where).toEqual([shown, step])
+        const selection = jobs.get(id)!
+        expect(!!selection.stepPicked && !!selection.runDefault, where).toBe(false)
+        expect([!!selection.goneStep, !!selection.runDefault], where).toEqual([!!gone, awaited])
+        if (!flowShows()) continue
+        expect(nameOf(graph()), where).toBe(shown)
+        if (overlay() === 'last' && rowsRead()) {
+          const listed = flow.list()?.slice(4), ran = rowsRead()!.some(row => found(row.name) === step)
+          if (gone) expect(listed, where).toBe(rowsRead()!.find(row => row.instance === selection.runPass)?.name)
+          else expect(listed && found(listed), where).toBe(ran ? step : undefined)
+        }
+      }
+      cleanups.splice(0).forEach(clean => clean())
+    }
+    // The seeds reach the rare states (six of them found faults); the tests around hold the rarest by name.
+    for (const what of ['gone', 'back', 'another', 'default']) expect(seen.get(what) ?? 0, what).toBeGreaterThan(0)
+  }, 60000)
   it('UI-304: marks the pass a retry belongs to when Show in Flow names the retry', async () => {
     const flow = await openFlowRun(), { jobs, id, sendTick, graph, list } = flow
     const rows = [runRow(24), runRow(14)], retried = stepRowsOf(24, [[1, 'Extract', 'Retry'], [1, 'Extract', 'Succeeded'], [2, 'Transform', 'Failed']])
@@ -616,6 +749,9 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
       ['renamed, the server\'s steps taken', step('s3', 'Load2', 3), [step('s1', 'Extract', 1), step('s3', 'Load', 3)], false, 's3'],
       ['names swapped, discarded', step('s2', 'Extract', 2), [step('s2', 'Extract', 2), step('s3', 'Transform', 3)], true, 's3'],
       ['renamed by another session', step('s3', 'Load', 3), [step('s1', 'Extract', 1), step('s3', 'Upload', 3)], false, 's3'],
+      ['of two names in different case, renumbered', step('s3', 'Transform', 3), [step('s3', 'transform', 3), step('s4', 'Transform', 4)], false, 's4'],
+      ['of two names in different case, swapped', step('s3', 'Transform', 3), [step('s2', 'Transform', 2), step('s3', 'transform', 3)], false, 's2'],
+      ['written in another case', step('s2', 'Transform', 2), [step('s1', 'Extract', 1), step('s4', 'TRANSFORM', 4)], false, 's4'],
       ['deleted, another step at its number', step('s2', 'Transform', 2), [step('s1', 'Extract', 1), step('s2', 'Load', 2)], false, undefined]
     ]
     expect(cases.map(([name, selected, steps, discarded]) => [name, stepAfterRead(selected, saved, steps, discarded)])).toEqual(cases.map(item => [item[0], item[4]]))
