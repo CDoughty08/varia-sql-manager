@@ -560,6 +560,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .oe-icon { position: relative; flex: none; width: 16px; height: 16px; display: grid; place-items: center; color: var(--varia-objectExplorer-objectIconForeground); }
 .oe-icon.folder { color: var(--varia-objectExplorer-folderIconForeground); }
 .oe-icon .oe-badge { position: absolute; right: -3px; bottom: -3px; font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
+.oe-icon .oe-badge[data-badge="lost"] { right: 0; }
 .oe-badge[data-badge="disabled"], .oe-badge[data-badge="error"] { color: var(--varia-errorForeground); }
 .oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-descriptionForeground); }
 .oe-badge[data-badge="noAccess"] { color: var(--varia-warningForeground); }
@@ -2200,7 +2201,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .middle-ellipsis { display: flex; min-width: 0; white-space: pre; }
 .middle-ellipsis > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .middle-ellipsis > span:first-child { flex: 0 1000000 auto; min-width: calc-size(max-content, min(size, 1.25em)); }
-.middle-ellipsis > span:last-child { flex: 0 1 auto; }
+.middle-ellipsis > span:last-child { display: flex; justify-content: flex-end; flex: 0 1 auto; text-overflow: clip; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A window's query-prompt live region (promptStatusOf) is the body's last child: placed at its static position, below the
    app, it would make the page 1px taller than the window and scroll it. */

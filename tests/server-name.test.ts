@@ -56,4 +56,8 @@ describe('server names in narrow places', () => {
     expect(declared('.middle-ellipsis > span:last-child', 'flex')).toEqual(['0 1 auto'])
     expect(declared('.middle-ellipsis > span:last-child', 'max-width')).toEqual([])
   })
+  it('keeps the last characters visible when even the suffix is too wide', () => {
+    expect(['display', 'justify-content', 'text-overflow'].flatMap(property => declared('.middle-ellipsis > span:last-child', property)))
+      .toEqual(['flex', 'flex-end', 'clip'])
+  })
 })

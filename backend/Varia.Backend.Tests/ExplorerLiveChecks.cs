@@ -456,11 +456,11 @@ internal static class ExplorerLiveChecks
             "column labels: PK, alias type, max lengths, XML collections, sparse: " + string.Join(", ", customerColumns.Select(Show)));
         var orderColumns = (await client.All(Folder(Table("Sales", "Orders"), "columns"))).Nodes;
         check(orderColumns.Select(Show).SequenceEqual(["Id (PK, int, not null)", "CustomerId (FK, int, null)", "ReferrerId (FK, int, null)", "BackupId (FK, int, null)", "Price (decimal(8,2), not null)",
-            "Quantity (int, not null)", "Total (Computed, decimal(19,2), null)", "Payload (varbinary(max), null)"]) && orderColumns[1].Icon == "references" && orderColumns[6].Icon == "symbol-operator",
+            "Quantity (int, not null)", "Total (Computed, decimal(19,2), null)", "Payload (varbinary(max), null)"]) && orderColumns[1].Icon == "key-arrow" && orderColumns[6].Icon == "symbol-operator",
             "column labels: FK, decimal, computed: " + string.Join(", ", orderColumns.Select(Show)));
         var keys = (await client.All(Folder(Table("Sales", "Orders"), "keys"))).Nodes;
         check(keys.Select(node => (node.Label, node.Subtype, node.Status, node.Detail)).SequenceEqual([("FK_Orders_Backup", "foreign", "disabled", "Not trusted"), ("FK_Orders_Customers", "foreign", null, null),
-            ("FK_Orders_Referrer", "foreign", null, "Not trusted"), ("PK_Orders", "primary", null, null)]) && keys[3].Icon == "key" && keys[0].Icon == "references",
+            ("FK_Orders_Referrer", "foreign", null, "Not trusted"), ("PK_Orders", "primary", null, null)]) && keys[3].Icon == "key" && keys[0].Icon == "key-arrow",
             "keys: primary and foreign, disabled and untrusted");
         check((await client.All(Folder(Table("Sales", "Customers"), "keys"))).Nodes.Select(node => (node.Label, node.Subtype)).SequenceEqual([("PK_Customers", "primary"), ("UQ_Customers_Email", "unique")])
             && (await client.All(Folder(Table("Sales", "Customers"), "constraints"))).Nodes.Select(node => (node.Label, node.Subtype)).SequenceEqual([("DF_Customers_Created", "default")]),

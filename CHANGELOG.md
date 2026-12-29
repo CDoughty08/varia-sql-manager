@@ -68,6 +68,8 @@
 - **Query bar buttons moving when a server connects:** The server and database boxes were as wide as the longest connected name. They now fit what the query itself uses.
 - **Execute off without saying which server is disconnected:** With several targets, its tooltip now names the disconnected ones.
 - **Disconnected servers listed under Connected SQL Servers:** The headings in the target picker now say SQL Servers and BigQuery Projects.
+- Narrow Object Explorer and Connect lists keep the last characters of long server names visible. The disconnected badge leaves space before the name, and pinned server headers keep their folder indentation.
+- Foreign keys and their columns use an outline key with an arrow. SQL Server Agent proxy folders now match the folders beside them.
 - **Run button moving in the multi-server Execute dialog:** It now stays in place when you switch between Coordinated Transaction and Fire and Forget.
 - **"No rollback" missing from Sequential rollout:** The label in the multi-server Execute dialog now says it.
 - **Internal codes in multi-server errors:** The card of a failed server now shows only the server's message.
