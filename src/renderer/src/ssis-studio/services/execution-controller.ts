@@ -45,6 +45,8 @@ export class SsisExecutionController {
   private longRunsService: Pick<LongRunService, 'begin'> | undefined
   private readonly activeLocalLongRuns = new Map<string, Disposable>()
   readonly portabilityGenByPackage = new Map<string, number>()
+  /** How often each package's viewers were closed, so that a start can tell whether they were while it had no run id yet. */
+  private readonly viewerClosings = new Map<string, number>()
 
   constructor(
     private readonly host: SsisServiceHost,
@@ -166,7 +168,8 @@ export class SsisExecutionController {
       this.releaseLocalLongRun(exec.runId)
       if (this.host.api.ssisStudio?.stopExecution) {
         stopCalls.push(this.host.api.ssisStudio.stopExecution({ runId: exec.runId }).then(result => {
-          if (result.ok && result.value.stopped) this.settleStoppedRun(pkgId, exec.runId)
+          // Main no longer finds a run that has ended by itself.
+          if (result.ok && (result.value.stopped || !result.value.found)) this.settleStoppedRun(pkgId, exec.runId)
         }))
       }
     }
@@ -174,8 +177,8 @@ export class SsisExecutionController {
   }
 
   /**
-   * Ends a run whose own completion is ignored, as its package can stay open: Varia only turned SSIS Studio off, or closing the
-   * solution failed. A stop that failed is no proof that the run ended, so that run keeps its status.
+   * Ends a stopped run whose own completion has not come, as its package can stay open: Varia only turned SSIS Studio off, or
+   * closing the solution failed. A stop that failed is no proof that the run ended, so that run goes on until it completes.
    */
   private settleStoppedRun(packageId: string, runId: string): void {
     if (this.host.isDisposed()) return
@@ -202,6 +205,7 @@ export class SsisExecutionController {
       delete nextLive[input.packageId]
       this.host.patch({ liveViewersByPackage: nextLive })
     }
+    const closings = this.viewerClosings.get(input.packageId)
     const result = unwrap(await ssis.startExecution(effectiveInput))
     if (this.host.isDisposed()) return result
     if (result.supported) {
@@ -237,6 +241,11 @@ export class SsisExecutionController {
           },
           perfByPackage: { ...curSnap.perfByPackage, [input.packageId]: livePerfSnapshot }
         })
+      }
+      // Closed while the run was starting: neither side knew yet which run to close them for.
+      if (this.viewerClosings.get(input.packageId) !== closings) {
+        this.detachActiveDataViewers(input.packageId)
+        this.scrubDataViewers(input.packageId)
       }
     }
     return result
@@ -322,6 +331,7 @@ export class SsisExecutionController {
       if (existing?.runId) this.reducer.rememberViewerTombstone(existing.runId, viewerId)
       if (activeRunId) this.reducer.rememberViewerTombstone(activeRunId, viewerId)
     } else {
+      this.viewerClosings.set(packageId, (this.viewerClosings.get(packageId) ?? 0) + 1)
       if (pkgMap) {
         for (const viewer of Object.values(pkgMap)) {
           if (viewer.runId) this.reducer.rememberViewerTombstone(viewer.runId, viewer.viewerId)

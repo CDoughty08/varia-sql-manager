@@ -70,7 +70,7 @@ export class SsisExecutionEventReducer {
   readonly tombstonedViewers = new Set<string>()
   /** Runs whose Data Viewers were closed. They take no more viewer rows; their status, log and completion go on. */
   readonly closedViewerRuns = new Set<string>()
-  /** Runs that are gone from Varia, such as those of a closed solution: none of their events count. */
+  /** Runs that are gone from Varia or that it stopped: none of their events count, except the end of one still shown as going. */
   readonly tombstonedRunPackages = new Set<string>()
 
   constructor(private readonly callbacks: ExecutionReducerCallbacks) {}
@@ -85,17 +85,14 @@ export class SsisExecutionEventReducer {
     addBounded(this.tombstonedRunPackages, `${runId}\0${packageId}`, 500)
   }
 
-  /** The snapshot with a stopped run ended as canceled, if the package still shows that run as going. The run stays ignored. */
+  /** The snapshot with a stopped run ended as canceled, if the package still shows that run as going. */
   cancelStoppedRun(snap: SsisStudioSnapshot, packageId: string, runId: string): SsisStudioSnapshot | undefined {
     const exec = snap.executionsByPackage[packageId]
     if (exec?.runId !== runId || !isExecutionActive(exec)) return undefined
-    this.tombstonedRunPackages.delete(`${runId}\0${packageId}`)
-    const settled = this.reduceExecutionEventBatch(snap, [{
+    return this.reduceExecutionEventBatch(snap, [{
       type: 'completed', runId, packageId, status: 'cancelled', elapsedMs: Math.max(0, Date.now() - exec.startedAtMs),
       errorCount: exec.errorCount, warningCount: exec.warningCount, droppedEvents: exec.droppedCount, message: 'Execution canceled.'
     }])
-    this.rememberRunPackageTombstone(runId, packageId)
-    return settled
   }
 
   isViewerTombstoned(runId: string, viewerId: string, packageId: string): boolean {
@@ -218,7 +215,9 @@ export class SsisExecutionEventReducer {
 
     for (const event of events) {
       const stalePackage = openWorkspaces.length > 0 ? !validPackageIds.has(event.packageId) : this.callbacks.isWorkspaceEverOpened()
-      if (stalePackage || this.tombstonedRunPackages.has(`${event.runId}\0${event.packageId}`)) {
+      const shown = (execMap ?? initialSnap.executionsByPackage)[event.packageId]
+      const endsShownRun = event.type === 'completed' && shown?.runId === event.runId && isExecutionActive(shown)
+      if (stalePackage || (!endsShownRun && this.tombstonedRunPackages.has(`${event.runId}\0${event.packageId}`))) {
         if (event.type === 'completed') this.callbacks.releaseLocalLongRun(event.runId)
         continue
       }
