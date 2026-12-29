@@ -14,7 +14,8 @@ export interface LayoutManagerDialogProps<TLayout> {
   readonly onSave: (name: string) => Promise<string>
   readonly onLoad: (id: string) => Promise<boolean>
   readonly onDelete: (id: string) => Promise<GenericSavedLayout<TLayout> | undefined | void>
-  readonly onRestore?: (entry: GenericSavedLayout<TLayout>) => Promise<void>
+  /** Puts a deleted layout back at the place it had in `saved`. */
+  readonly onRestore?: (entry: GenericSavedLayout<TLayout>, index: number) => Promise<void>
   readonly onImport: () => Promise<boolean>
   readonly onExport: () => Promise<boolean>
   readonly onReset: () => Promise<boolean>
@@ -48,7 +49,7 @@ export default function LayoutManagerDialog<TLayout>({
   const [busy, setBusy] = useState(false)
   const [dialogError, setDialogError] = useState('')
   const [notice, setNotice] = useState('')
-  const [deleted, setDeleted] = useState<GenericSavedLayout<TLayout> | null>(null)
+  const [deleted, setDeleted] = useState<{ readonly entry: GenericSavedLayout<TLayout>; readonly index: number } | null>(null)
   const dialog = useRef<HTMLElement | null>(null)
   const focusSaved = useRef(false)
 
@@ -83,10 +84,10 @@ export default function LayoutManagerDialog<TLayout>({
   }
   const load = async () => { if (await onLoad(selected)) setNotice('Layout loaded.') }
   const undoDelete = () => {
-    const entry = deleted
-    if (!entry || !onRestore) return
+    if (!deleted || !onRestore) return
+    const { entry, index } = deleted
     void runAction(async () => {
-      await onRestore(entry)
+      await onRestore(entry, index)
       const active = dialog.current?.ownerDocument.activeElement
       if (active?.classList.contains('layout-undo')) focusSaved.current = true
       setDeleted(null)
@@ -125,9 +126,9 @@ export default function LayoutManagerDialog<TLayout>({
           </select>
           <button type="submit" {...loading ? primary : secondary} aria-disabled={busy || undefined} disabled={!selected}>Load layout</button>
           <button type="button" className="ui-button" data-control-variant="secondary" aria-disabled={busy || undefined} disabled={readOnly || !selected} onClick={() => void runAction(async () => {
-            const removed = await onDelete(selected)
+            const index = saved.findIndex(item => item.id === selected), removed = await onDelete(selected)
             setSelected('')
-            setDeleted(removed ?? null)
+            setDeleted(removed ? { entry: removed, index } : null)
             setNotice('Saved layout deleted.')
           })}>Delete</button>
         </form>

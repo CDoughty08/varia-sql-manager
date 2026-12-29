@@ -10,7 +10,7 @@ import type { IconId } from '../../../shared/icons'
 import { useTicker } from '../core/useTicker'
 import { observeResize, watchCovered, windowOf } from '../core/windows'
 import { waitingQueryOf } from '../core/focus'
-import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { useBackendReady, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useCanceling } from './use-canceling'
 import { useOutputStarting, useSaidBefore } from './use-running-look'
 import { useGridSetting } from './useGridSetting'
@@ -530,11 +530,12 @@ function OutputPane(props: Props) {
   const views = useServiceSelector(output, () => output.get(tabId).available)
   const root = useRef<HTMLElement>(null)
   const target = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === tabId))
+  const backendReady = useBackendReady()
   const hint = useServiceSelector(connections, list => {
     const targets = target?.multiTargets?.filter(item => item.enabled && item.connectionId && connections.isLive(item.connectionId))
     const connected = target?.multiMode === 'cross' ? targets?.some(item => item.provider === 'bigquery') && targets.some(item => item.provider === 'sqlserver')
       : target?.multiMode ? targets?.length : target?.connectionId && connections.isLive(target.connectionId)
-    return connected ? 'Execute a query to view results and messages.' : list.some(item => item.id === target?.connectionId && item.lost) ? lostHint : 'Connect this query to a server to execute it.'
+    return connected ? 'Execute a query to view results and messages.' : list.some(item => item.id === target?.connectionId && item.lost) ? lostHint(backendReady) : 'Connect this query to a server to execute it.'
   })
   useLayoutEffect(() => root.current ? output.register(tabId, root.current) : undefined, [output, tabId])
   useLayoutEffect(() => {

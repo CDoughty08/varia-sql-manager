@@ -305,15 +305,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   --dv-floating-border: 1px solid var(--varia-widget-border);
   --dv-floating-box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow);
 }
-/* Keep the 4 px grab area, but paint the resting divider only up to the pane boundary (its first 2 px) so it never hides
-   the focus outline or edge of the pane beside or below it; hover and drag fill all 4 px. */
-.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash { --dv-sash-color: transparent; --dv-active-sash-transition-delay: 0s; --dv-active-sash-transition-duration: var(--varia-motion-fast); background-image: linear-gradient(var(--varia-editorGroup-border), var(--varia-editorGroup-border)); background-repeat: no-repeat; background-position: 0 0; }
-.varia-dock .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash { background-size: 2px 100%; }
-.varia-dock .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash { background-size: 100% 2px; }
-.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash:not(.disabled):is(:hover, :active) { background-image: none; }
-/* Dropping on a tab always inserts between tabs, so show the same 2 px edge line as the end of the strip instead of a half-tab fill. */
+/* The 4 px grab area is clear at rest: Dockview's separator, the first pixel of the pane after it, is the divider's line. Hover
+   and drag fill all 4 px. What fills a pane from edge to edge draws its focus ring inside that pixel, so the ring closes on
+   every side. */
+.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash { --dv-sash-color: transparent; }
+.varia-dock .rg:focus-visible::after, .varia-dock :is(.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle, .ssis-properties-pane):focus-visible { outline-offset: -3px; }
+/* Dropping on a tab always inserts between tabs, so show the same 2 px edge line as the end of the strip
+   instead of a half-tab fill. Beside a divider it starts where the tab's ring does. */
 .editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection { background-color: transparent; border: 0; }
-.editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection.dv-drop-target-left { border-left: 2px solid var(--varia-focusBorder); }
+.editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection.dv-drop-target-left { margin-left: var(--tab-ring-left, 0px); border-left: 2px solid var(--varia-focusBorder); }
 .editor-groups .dv-tab > .dv-drop-target-dropzone > .dv-drop-target-selection.dv-drop-target-right { border-right: 2px solid var(--varia-focusBorder); }
 /* Dockview draws the dock tab focus ring in the tab divider color, which is invisible on the tab. */
 .varia-dock .dv-tab:focus-visible::after, .varia-dock .dv-tab:has(:focus-visible)::after { outline-color: var(--varia-focusBorder) !important; }
@@ -3356,12 +3356,12 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .status-bar > .backend-status.compact { align-self: stretch; gap: 0; padding: 0 2px; }
 .status-bar > .status-environment + .backend-status { margin-left: 8px; }
 /* As a chip the segment keeps its place: the chip's padding hangs outside it, and a notice's icon with its gap is as wide
-   as the dot with its own, so the segments beside it stay put when a notice comes or goes. The compact chip is narrower, clear of the server's name. */
+   as the dot with its own, so the segments beside it stay put when a notice comes or goes. The compact chip is narrower,
+   clear of the server's name, but starts at the same place, since its notice is anchored there. */
 .status-bar > .backend-status.state-chip-trigger { margin-inline: calc(-1 * var(--varia-space-1)); }
 .status-bar > .backend-status.notice { gap: var(--varia-space-0); }
-.status-bar > .backend-status.state-chip-trigger.compact { align-self: center; padding: 0 var(--varia-space-0); margin-inline: -3px; }
+.status-bar > .backend-status.state-chip-trigger.compact { align-self: center; padding: 0 var(--varia-space-0) 0 3px; margin-inline-end: -3px; }
 .status-bar > .status-environment + .backend-status.state-chip-trigger { margin-inline-start: 4px; }
-.status-bar > .status-environment + .backend-status.state-chip-trigger.compact { margin-inline-start: 5px; }
 /* The outer segments keep their size. Scripting, in the middle, takes the space left over down to a floor that keeps
    Cancel and the start of its text; past that the server and database give way. The bar itself never widens the page.
    The segment clips what still does not fit, and its padding and full height leave room for a focus ring. */

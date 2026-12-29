@@ -31,6 +31,7 @@ import MenuLayer from '../src/renderer/src/menus/MenuLayer'
 import { resolveMenu } from '../src/renderer/src/menus/resolve'
 import { argsFor, targetKeys } from '../src/renderer/src/menus/targets'
 import { lostHint } from '../src/renderer/src/query-context'
+import OutputPane from '../src/renderer/src/results/OutputPane'
 import MemoryIndicator from '../src/renderer/src/results/MemoryIndicator'
 import { BackendStateService } from '../src/renderer/src/services/backend'
 import { ConnectionService } from '../src/renderer/src/services/connections'
@@ -233,21 +234,27 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
     expect(rules.some(rule => rule.selector.includes('.title-bar-menus button[data-menubar-focused]') && rule.at.some(a => a.includes('forced-colors: active')))).toBe(true)
   })
 
-  it('UI-172: resting dock sashes paint only their first 2 px so neighboring focus outlines stay visible', () => {
+  // results-smoke measures the ring itself, at each side of a pane.
+  it('UI-172: a resting dock divider covers nothing beyond its separator, and rings that fill a pane start inside that pixel', () => {
     const rules = stylesheetRules().filter(rule => !rule.at.length)
-    const base = rules.find(rule => rule.selector === '.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash')
-    const horiz = rules.find(rule => rule.selector === '.varia-dock .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash')
-    const vert = rules.find(rule => rule.selector === '.varia-dock .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash')
-    const hover = rules.find(rule => rule.selector === '.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash:not(.disabled):is(:hover, :active)')
-    expect(base?.declarations).toEqual(expect.arrayContaining([
-      { property: '--dv-sash-color', value: 'transparent' },
-      { property: '--dv-active-sash-transition-delay', value: '0s' },
-      { property: '--dv-active-sash-transition-duration', value: 'var(--varia-motion-fast)' },
-      { property: 'background-image', value: 'linear-gradient(var(--varia-editorGroup-border), var(--varia-editorGroup-border))' }
-    ]))
-    expect(horiz?.declarations).toEqual([{ property: 'background-size', value: '2px 100%' }])
-    expect(vert?.declarations).toEqual([{ property: 'background-size', value: '100% 2px' }])
-    expect(hover?.declarations).toEqual([{ property: 'background-image', value: 'none' }])
+    const theme = rules.find(rule => rule.selector === '.varia-dock.dockview-theme-dark, .varia-dock.dockview-theme-light')!.declarations
+    const set = (name: string) => theme.filter(({ property }) => property === name).map(({ value }) => value)
+    expect(set('--dv-separator-border')).toEqual(['var(--varia-editorGroup-border)'])
+    // Nothing paints a sash at rest, nor changes when Dockview's hover color comes: a pointer passing over lights nothing up.
+    expect(rules.filter(rule => rule.selector.includes('.dv-sash')).map(rule => [rule.selector, rule.declarations])).toEqual([
+      ['.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash', [{ property: '--dv-sash-color', value: 'transparent' }]]
+    ])
+    expect(theme.some(({ property }) => property.startsWith('--dv-active-sash-transition'))).toBe(false)
+    const ring = rules.find(rule => rule.selector.includes('.varia-dock .rg:focus-visible::after'))
+    expect(ring?.selector).toContain('.page-tab, .document-sections, .document-nav-item, .messages, .messages-strip-toggle')
+    expect(ring?.declarations).toEqual([{ property: 'outline-offset', value: '-3px' }])
+  })
+
+  it('UI-240: the backend chip starts at the same place whether compact or not, since its notice is anchored there', () => {
+    const chip = stylesheetRules().filter(rule => rule.selector.includes('.backend-status.state-chip-trigger'))
+    expect(chip.length).toBeGreaterThan(0)
+    const start = (rule: typeof chip[number]) => rule.declarations.some(({ property }) => ['margin', 'margin-left', 'margin-inline', 'margin-inline-start'].includes(property))
+    expect(chip.filter(rule => rule.selector.includes('.compact') && start(rule)).map(rule => rule.selector)).toEqual([])
   })
 
   it('UI-174: EditorStatus SQL chip returns focus to the editor after mouse-open + Esc or second click, and to trigger after keyboard-open', async () => {
@@ -416,6 +423,33 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
     expect(document.activeElement).toBe(document.body)
     await act(async () => { watchers.at(-1)!.dispatchEvent(new Event('close')) })
     expect(focusActive).toHaveBeenCalledTimes(4)
+
+    // From the query's results: Esc and a second click both go back to the grid, not to the editor.
+    const output = document.createElement('div')
+    output.className = 'query-output-slot'
+    output.innerHTML = '<div role="grid" tabindex="0"></div>'
+    document.body.append(output)
+    cleanups.push(() => output.remove())
+    const grid = output.firstElementChild as HTMLElement
+    const press = () => act(async () => {
+      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      trigger.focus()
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    })
+    grid.focus()
+    await press()
+    expect(document.activeElement).toBe(trigger)
+    await act(async () => { watchers.at(-1)!.dispatchEvent(new Event('close')) })
+    expect(document.activeElement).toBe(grid)
+    await press()
+    await press()
+    expect(document.activeElement).toBe(grid)
+    expect(focusActive).toHaveBeenCalledTimes(4)
+    // The results went meanwhile: the query's editor takes the keyboard.
+    await press()
+    output.remove()
+    await act(async () => { watchers.at(-1)!.dispatchEvent(new Event('close')) })
+    expect(focusActive).toHaveBeenCalledTimes(5)
   })
 
   it('UI-240: BackendBanner renders Reconnect All and Reconnect… disabled while restarting with a notice so the row never grows when ready', async () => {
@@ -545,7 +579,23 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
     })
     expect(rowTooltip(lostNode, undefined, false)).toContain('Restart the SQL backend, then reconnect.')
     expect(rowDescription(lostNode, undefined, false)).toContain('Restart the SQL backend, then reconnect.')
-    expect(lostHint).toBe("This query's connection was lost because the SQL backend stopped. Reconnect to run queries.")
+    expect(lostHint(true)).toBe("This query's connection was lost because the SQL backend stopped. Reconnect to run queries.")
+    expect(lostHint(false)).toBe("This query's connection was lost because the SQL backend stopped. Restart the SQL backend, then reconnect.")
+  })
+
+  it('UI-250: the empty output pane says to restart the backend until it is ready, then to reconnect', async () => {
+    const f = workbenchFixture()
+    cleanups.push(() => f.dispose())
+    f.connections.add(connectionInfo('srv-1', 1), { server: 'srv-1', database: 'master', authentication: 'windows', trustServerCertificate: false })
+    const tab = f.documents.create('Orders.sql', 'SELECT 1', 'master', 'srv-1')
+    const { host, render } = mount(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench,
+      children: createElement(OutputPane, { tabId: tab.id, name: tab.name, cross: false, axis: 'below', activate: () => {} }) }))
+    await render()
+    const text = () => host.querySelector('.output-empty')?.textContent
+    await act(async () => { f.api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 } }) })
+    expect(text()).toContain(lostHint(false))
+    await act(async () => { f.api.push(readyBackend(2)) })
+    expect(text()).toContain(lostHint(true))
   })
 
   it('UI-266: header search box and quick search hint match SSIS Studio workspace', async () => {
@@ -679,7 +729,8 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
       { property: 'background-color', value: 'transparent' },
       { property: 'border', value: '0' }
     ]))
-    expect(left?.declarations).toEqual([{ property: 'border-left', value: '2px solid var(--varia-focusBorder)' }])
+    // Beside a pane divider the line starts where the tab's own ring does, clear of the separator.
+    expect(left?.declarations).toEqual([{ property: 'margin-left', value: 'var(--tab-ring-left, 0px)' }, { property: 'border-left', value: '2px solid var(--varia-focusBorder)' }])
     expect(right?.declarations).toEqual([{ property: 'border-right', value: '2px solid var(--varia-focusBorder)' }])
   })
 

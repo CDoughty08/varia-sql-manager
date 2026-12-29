@@ -410,9 +410,13 @@ describe('query bar', () => {
     documents.create('a.sql', '', 'master', 'a')
     api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 } })
     const lost = render(createElement(QueryBar))
-    expect(lost).toContain(`title="${lostHint.replaceAll("'", '&#x27;')}"`)
+    const title = (backendReady: boolean) => `title="${lostHint(backendReady).replaceAll("'", '&#x27;')}"`
+    expect(lost).toContain(title(false))
     expect(lost).toContain('data-lost="true"')
     expect(lost).toContain('<option value="a" disabled="" selected="">a.example Disconnected</option>')
+    // Reconnect waits for the backend, so only a ready one makes it the thing to do.
+    api.push(readyBackend(2))
+    expect(render(createElement(QueryBar))).toContain(title(true))
     documents.create('b.sql', '', 'master')
     const disconnected = render(createElement(QueryBar))
     expect(disconnected).not.toContain('connection-swatch')

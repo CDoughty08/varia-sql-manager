@@ -74,7 +74,7 @@ describe('the layout dialog', () => {
     expect(undo).toBeDefined()
     undo.focus()
     await act(async () => { undo.click() })
-    expect(onRestore).toHaveBeenCalledWith(entry)
+    expect(onRestore).toHaveBeenCalledWith(entry, 0)
     expect(document.querySelector('.layout-notice')?.textContent).toBe('Saved layout restored.')
     expect(button('Undo')).toBeUndefined()
     expect(document.querySelector<HTMLSelectElement>('#saved-layout')?.value).toBe('one')

@@ -10,8 +10,7 @@ import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import Icon from '../Icon'
 import StatusPill from '../kit/StatusPill'
-import { useConnectionAccent, useOptionalWorkbench, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
-import { SnapshotStore } from '../core/store'
+import { useBackendReady, useConnectionAccent, useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled } from '../core/useCommand'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { inputTarget } from '../menus/targets'
@@ -26,7 +25,6 @@ import MiddleEllipsis from '../kit/MiddleEllipsis'
 import { nameEnds } from '../../../shared/server-name.ts'
 
 const numbers = new Intl.NumberFormat('en-US')
-const readyBackendStore = new SnapshotStore<{ readonly state: { readonly status: string } }>({ state: { status: 'ready' } })
 
 /**
  * Whether a primary press or click belongs to a part of the row with its own action, which leaves the selection alone: the
@@ -395,6 +393,7 @@ export function PinnedServerRow({ node, edge, current, active, color, environmen
   multiSelected?: boolean; inMultiSelect?: boolean; incompatible?: boolean; lockedProvider?: ProviderId; onServerMouseDown?: (event: RowMouseEvent) => void
 }) {
   const { explorer, gestures, notifications } = useWorkbench()
+  const backendReady = useBackendReady()
   const accent = useConnectionAccent(color)
   const menuTarget = useMenuTarget<HTMLButtonElement>(button => {
     const target = explorer.menuNode(node.id)
@@ -477,7 +476,7 @@ export function PinnedServerRow({ node, edge, current, active, color, environmen
     style={accentStyle(accent, top === undefined ? undefined : { top })} data-accent={accent ? '' : undefined} data-lines={lines} data-current-section={current || undefined}
     data-selected={selected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     role={menu ? 'menuitem' : undefined} tabIndex={menu ? -1 : undefined}
-    aria-label={name} title={clip([rowTooltip(node), ...tooltipFacts].filter(Boolean).join('\n'))} onMouseDown={handleMouseDown} onClick={handleClick} onKeyDown={handleKeyDown}>
+    aria-label={name} title={clip([rowTooltip(node, undefined, backendReady), ...tooltipFacts].filter(Boolean).join('\n'))} onMouseDown={handleMouseDown} onClick={handleClick} onKeyDown={handleKeyDown}>
     <ServerBandContent node={node} twistie={<span className="oe-twistie"><Icon name={edge === 'top' ? 'chevron-up' : 'chevron-down'} /></span>}
       sublabel={sublabel} active={active} environment={environment} tag={tag} chips={status?.chips}
       multiSelected={multiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider} />
@@ -501,7 +500,7 @@ function ServerTreeRow({ rowId, top, level, posinset, setsize, lines, node, sele
 }) {
   const workbench = useOptionalWorkbench()
   const gestures = workbench?.gestures
-  const backendReady = useServiceSelector(workbench?.backend ?? readyBackendStore, snapshot => snapshot.state.status === 'ready')
+  const backendReady = useBackendReady()
   const accent = useConnectionAccent(color)
   const style = accentStyle(accent, { transform: `translateY(${top}px)` })
   const lastToggleAt = useRef(-Infinity)

@@ -257,13 +257,16 @@ export default function MemoryIndicator() {
   const [mode, setMode] = useState<'preview' | 'pinned'>()
   const open = mode !== undefined
   const group = useRef<HTMLDivElement>(null), panel = useRef<HTMLElement>(null), trigger = useRef<HTMLButtonElement>(null), enter = useRef<HTMLSpanElement>(null), pressed = useRef(false)
-  const returnToQuery = useRef(false)
+  /** Puts the focus back in the query it was in before the pointer opened the panel; undefined when it was elsewhere. */
+  const returnToQuery = useRef<(() => void) | undefined>(undefined)
   const id = useId(), heading = useId()
-  const focusInQuery = useCallback((doc: Document | undefined): boolean => {
-    const active = doc?.activeElement
-    if (active instanceof Element && active.closest('.editor-container, .monaco-editor')) return true
+  const focusInQuery = useCallback((doc: Document): (() => void) | undefined => {
+    const active = doc.activeElement as HTMLElement | null, focusEditor = () => { documents?.focusActive?.() }
+    // The output has more than one place for the keyboard, such as a grid: it goes back to the one it left, while that is shown.
+    if (active?.closest('.query-output-slot')) return () => { active.focus({ preventScroll: true }); if (doc.activeElement !== active) focusEditor() }
+    if (active?.closest('.editor-container, .monaco-editor')) return focusEditor
     const activeId = documents?.getSnapshot().activeId
-    return !!(activeId && documents?.editorOf?.(activeId)?.hasTextFocus?.())
+    return activeId && documents?.editorOf?.(activeId)?.hasTextFocus?.() ? focusEditor : undefined
   }, [documents])
   const peek = () => { if (!modalOpen() && !menus.ownsKeyboard()) setMode(current => current ?? 'preview') }
   /** Focus inside the panel goes back to the Memory control before the panel hides, rather than to the page's body. */
@@ -272,15 +275,12 @@ export default function MemoryIndicator() {
     const doc = panel.current?.ownerDocument
     const active = doc?.activeElement
     const inside = !!(panel.current?.contains(active ?? null) || active === trigger.current || !active || active === doc?.body)
-    if (returnToQuery.current && inside) {
-      returnToQuery.current = false
-      documents?.focusActive?.()
-      return
-    }
-    returnToQuery.current = false
-    keepFocus()
-  }, [documents])
-  const endPreview = () => { if (mode === 'preview') { keepFocus(); returnToQuery.current = false; setMode(undefined) } }
+    const back = returnToQuery.current
+    returnToQuery.current = undefined
+    if (back && inside) back()
+    else keepFocus()
+  }, [])
+  const endPreview = () => { if (mode === 'preview') { keepFocus(); returnToQuery.current = undefined; setMode(undefined) } }
   const focusPanelHeader = useCallback(() => {
     const headerButton = panel.current?.querySelector<HTMLElement>('.memory-nerd-toggle')
     if (headerButton && headerButton.tabIndex >= 0) { headerButton.focus({ preventScroll: true }); return }
@@ -291,7 +291,7 @@ export default function MemoryIndicator() {
   useLayoutEffect(() => {
     const trigger = group.current, details = panel.current
     if (!open || !trigger || !details) return
-    const dismiss = () => { returnToQuery.current = false; setMode(undefined) }
+    const dismiss = () => { returnToQuery.current = undefined; setMode(undefined) }
     if (modalOpen() || menus.ownsKeyboard()) { dismiss(); return }
     // Escape returns focus to the query when pinned with the mouse from one, else to the Memory control; a press elsewhere, a menu or a dialog takes focus where it goes.
     const escape = () => { restoreOnClose(); setMode(undefined) }
@@ -329,14 +329,11 @@ export default function MemoryIndicator() {
         const keyboard = event.detail === 0
         if (mode === 'pinned') {
           setMode(undefined)
-          if (!keyboard && returnToQuery.current) {
-            returnToQuery.current = false
-            documents?.focusActive?.()
-          } else {
-            returnToQuery.current = false
-          }
+          const back = returnToQuery.current
+          returnToQuery.current = undefined
+          if (!keyboard) back?.()
         } else {
-          if (keyboard) returnToQuery.current = false
+          if (keyboard) returnToQuery.current = undefined
           setMode('pinned')
         }
       }}>
