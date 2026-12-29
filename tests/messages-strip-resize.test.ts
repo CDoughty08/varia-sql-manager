@@ -271,6 +271,20 @@ describe('the Messages strip', () => {
   })
 })
 
+describe('the Messages line during the next run', () => {
+  it('is marked as starting until the run has gone on long enough to see, so that high contrast grays it no sooner', () => {
+    const { query, run, mount, queries, results } = fixture()
+    const ids = [query('quick.sql'), query('long.sql')], startedAt = [Date.now() + 60_000, Date.now() - 60_000]
+    ids.forEach(id => run(id, 'first'))
+    const snapshot = Object.fromEntries(ids.map((id, index) => [id, { running: { queryId: 'second', connectionId: 'c', startedAt: startedAt[index] } }]))
+    vi.spyOn(queries, 'getSnapshot').mockReturnValue(snapshot as unknown as ReturnType<typeof queries.getSnapshot>)
+    act(() => ids.forEach(id => results.begin(id, 'second')))
+    const [quick, long] = ids.map(id => mount(id))
+    expect([quick, long].map(pane => pane.toggle().getAttribute('aria-disabled'))).toEqual(['true', 'true'])
+    expect([quick, long].map(pane => pane.strip().hasAttribute('data-run-starting'))).toEqual([true, false])
+  })
+})
+
 describe('the Messages strip divider', () => {
   it('shows only on an open strip, and leaves an automatic strip as it was', () => {
     const { query, run, mount, output } = fixture(), id = query('a.sql')

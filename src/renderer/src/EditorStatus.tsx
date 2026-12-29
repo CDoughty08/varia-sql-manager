@@ -76,6 +76,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const values = useServiceSnapshot(settings).values
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [popoverAutoFocus, setPopoverAutoFocus] = useState(false)
+  const openedByKeyboard = useRef(false)
   const sqlTriggerRef = useRef<HTMLButtonElement>(null)
   const popoverId = useId()
   const active = tab ?? list.find(document => document.id === activeId)
@@ -84,8 +85,13 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const closePopover = useCallback((restoreFocus = false) => {
     setPopoverOpen(false)
     setPopoverAutoFocus(false)
-    if (restoreFocus) sqlTriggerRef.current?.focus({ preventScroll: true })
-  }, [])
+    if (!restoreFocus) return
+    if (openedByKeyboard.current) sqlTriggerRef.current?.focus({ preventScroll: true })
+    else {
+      if (tab && tab.id !== activeId) documents.activate(tab.id)
+      documents.focusActive()
+    }
+  }, [activeId, documents, tab])
 
   useEffect(() => {
     if (!active || !isQueryDocument(active)) setPopoverOpen(false)
@@ -118,9 +124,13 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
         onClick={event => {
           if (!modalOpen() && !menus?.ownsKeyboard()) {
             const keyboard = event.detail === 0
-            const next = !popoverOpen
-            setPopoverOpen(next)
-            setPopoverAutoFocus(next && keyboard)
+            if (popoverOpen) {
+              closePopover(true)
+            } else {
+              openedByKeyboard.current = keyboard
+              setPopoverOpen(true)
+              setPopoverAutoFocus(keyboard)
+            }
           }
         }}>
         <Icon name={sqlChip.icon} /><span>{sqlChip.label}</span>

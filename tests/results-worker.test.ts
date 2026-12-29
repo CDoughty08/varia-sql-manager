@@ -456,7 +456,7 @@ describe('results worker core', () => {
     serve(1)
     const pending = window(64, 64)
     core.receive({ t: 'backend', generation: 2, status: 'starting' })
-    expect(answer(pending)).toEqual({ type: 'error', id: pending, code: 'RESULT_UNAVAILABLE', message: 'These results are no longer available because the SQL backend restarted.' })
+    expect(answer(pending)).toEqual({ type: 'error', id: pending, code: 'RESULT_UNAVAILABLE', message: 'These results are no longer available because the SQL backend stopped.' })
     expect(core.cachedPages).toBe(0)
     const later = window(0, 10)
     expect(answer(later)).toMatchObject({ type: 'error', code: 'RESULT_UNAVAILABLE' })
@@ -969,7 +969,7 @@ describe('results worker core: live relay', () => {
     core.handle({ type: 'live', id: 7, params: subscription })
     core.handle({ type: 'liveUpdate', id: 8, live: 7, params: { subscriptionId: subscription.subscriptionId, source: 'debug.synthetic', refresh: true } })
     core.receive({ t: 'backend', generation: 2, status: 'starting' })
-    const lost = { code: 'RESULT_UNAVAILABLE', message: 'This live view ended because the SQL backend restarted.' }
+    const lost = { code: 'RESULT_UNAVAILABLE', message: 'This live view ended because the SQL backend stopped.' }
     expect(of(7)).toEqual([{ type: 'error', id: 7, ...lost }])
     expect(of(8)).toEqual([{ type: 'error', id: 8, ...lost }])
     // Main's own answer (BACKEND_LOST) arrives later and finds nothing.

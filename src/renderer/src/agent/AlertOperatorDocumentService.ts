@@ -32,7 +32,7 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
 import { decodeKeptState, encodeKeptState, keptAgentText, rebaseKeptDraft, sameShape } from '../../../shared/agent/kept.ts'
 import type { QueryDocument } from '../documents'
-import { leaveFields, markedProblems, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
+import { leaveFields, markedProblems, scriptProblem, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn, liveTargetConnection } from './kept-documents'
 
@@ -350,7 +350,8 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
       this.patch(id, { phase: 'ready', model, base, draft: rebased.draft, revision: current.revision + 1, unread: false, error: undefined })
       // Where both sides changed a value the person has to look, so that one stays.
       const conflicts = rebased.conflicts.length > 0
-      this.feedback.say(id, namedNotice(this.noticeName(state), conflicts ? keptAgentText.conflicts(this.spec.noun) : keptAgentText.reread(this.spec.noun)), conflicts ? 'warning' : 'info', conflicts)
+      const message = conflicts ? keptAgentText.conflicts(this.spec.noun) : this.spec.exists(model) ? keptAgentText.reread(this.spec.noun) : keptAgentText.newDraft(this.spec.noun)
+      this.feedback.say(id, namedNotice(this.noticeName(state), message), conflicts ? 'warning' : 'info', conflicts)
       this.afterDraft(id)
       return
     }
@@ -540,11 +541,13 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return undefined
     const revision = state.revision
-    const built = state.draft !== undefined && !this.problems(id).some(problem => problem.severity === 'error') ? this.built(state) : []
-    if (!built.length) { this.patch(id, { script: { state: 'idle', message: noScriptNotice }, scriptRevision: revision }); return undefined }
-    if (!this.live(id)) { this.patch(id, { script: { state: 'failed', error: { message: agentObjectText.disconnected(this.spec.noun), code: 'CONNECTION_LOST' } }, scriptRevision: revision }); return undefined }
+    // A blocked preview also supersedes any script still on its way.
     const previous = this.previews.get(id)
-    if (previous) this.cancel([previous])
+    if (previous) { this.previews.delete(id); this.cancel([previous]) }
+    const problem = scriptProblem(this.problems(id), state.seen)
+    const built = state.draft !== undefined && problem === undefined ? this.built(state) : []
+    if (!built.length) { this.patch(id, { script: { state: 'idle', message: problem ?? noScriptNotice }, scriptRevision: revision }); return undefined }
+    if (!this.live(id)) { this.patch(id, { script: { state: 'failed', error: { message: agentObjectText.disconnected(this.spec.noun), code: 'CONNECTION_LOST' } }, scriptRevision: revision }); return undefined }
     this.patch(id, { script: { state: 'loading' } })
     const texts: string[] = []
     let database: string | undefined

@@ -175,6 +175,7 @@ export function actionsContribution({ commands, explorer, actions, dialogs, prop
     // Tasks › Detach… (D3b): a modal dialog that stays open on its steps.
     commands.register('explorer.detachDatabase', {
       when: args => actions.canRun('detach', nodeOf(args)) && !dialogs.current,
+      unavailable: args => actions.unavailable('detach', nodeOf(args)),
       run: args => { const node = nodeOf(args); if (node) dialogs.open('detachDatabase', node) }
     }),
     // The Databases folder opens it with no source chosen (msdb's first database with backups); a database, with itself as the source.

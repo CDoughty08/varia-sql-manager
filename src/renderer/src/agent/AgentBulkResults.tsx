@@ -1,5 +1,6 @@
-import { memo } from 'react'
+import { memo, useRef } from 'react'
 import { agentBulkTitles } from '../../../shared/agent/jobs'
+import { useToastClearance } from '../kit/toast-clearance'
 import { bulkSummary, bulkWords, type BulkLine, type BulkRun, type BulkRunVerb } from './JobActivityService'
 import type { FleetBulkLine, FleetBulkRun } from './FleetJobActivityService'
 
@@ -28,14 +29,17 @@ const ResultLine = memo(function ResultLine({ line, verb }: { readonly line: Bul
   </li>
 })
 
-export function AgentBulkResults({ bulk, onStop, onClose }: {
+export function AgentBulkResults({ bulk, visible, onStop, onClose }: {
   readonly bulk?: BulkRun | FleetBulkRun
+  readonly visible?: boolean
   readonly onStop: () => void
   readonly onClose: () => void
 }) {
+  const strip = useRef<HTMLElement>(null)
+  useToastClearance(strip, !!bulk && !!visible, 'docked')
   if (!bulk) return null
   const title = agentBulkTitles[bulk.verb].dialog
-  return <section className="agent-bulk" aria-label={title}>
+  return <section ref={strip} className="agent-bulk" aria-label={title}>
     <div className="agent-bulk-head">
       <strong>{title}</strong>
       <span>{bulkSummary(bulk)}</span>

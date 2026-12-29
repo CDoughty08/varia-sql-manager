@@ -48,6 +48,10 @@ export interface NotificationSnapshot {
   readonly visible: readonly Toast[]
   /** How many more wait for a place. */
   readonly queued: number
+  /** How many of the waiting toasts are errors. */
+  readonly queuedErrors?: number
+  /** The highest severity across all toasts, waiting ones included; absent when empty. */
+  readonly highestSeverity?: ToastSeverity
   /** Whether the toast stack is temporarily tucked into the status bar notification bell. */
   readonly tucked: boolean
   /**
@@ -80,6 +84,14 @@ const sameNotice = (toast: Toast, input: ToastInput, message: string, full: stri
   && sameReport(toast.report, input.report)
 /** Whether a toast leaves by itself. */
 export const autoHides = (toast: ToastInput) => toast.autoHide !== undefined ? toast.autoHide : toast.severity !== 'error' && !toast.actions?.length
+/** Highest severity across a list of toasts (`error > warning > success > info`). */
+export function highestToastSeverity(toasts: readonly Pick<Toast, 'severity'>[]): ToastSeverity | undefined {
+  if (!toasts.length) return undefined
+  if (toasts.some(toast => toast.severity === 'error')) return 'error'
+  if (toasts.some(toast => toast.severity === 'warning')) return 'warning'
+  if (toasts.some(toast => toast.severity === 'success')) return 'success'
+  return 'info'
+}
 
 /**
  * Toasts for transient outcomes, errors, and warnings across the workbench (zero viewport shift). The page holds them
@@ -97,7 +109,7 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
   private disposed = false
 
   constructor(options: { timers?: Timers } = {}) {
-    super({ visible: [], queued: 0, tucked: false })
+    super({ visible: [], queued: 0, queuedErrors: 0, tucked: false })
     this.timers = options.timers ?? browserTimers
   }
 
@@ -269,9 +281,15 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
   private update(): void {
     if (this.disposed) return
     this.schedule()
+    const visible = this.toasts.slice(0, notificationLimits.visible)
+    const waiting = this.toasts.slice(notificationLimits.visible)
+    const queuedErrors = waiting.filter(toast => toast.severity === 'error').length
+    const highestSeverity = highestToastSeverity(this.toasts)
     this.publish({
-      visible: this.toasts.slice(0, notificationLimits.visible),
-      queued: Math.max(0, this.toasts.length - notificationLimits.visible),
+      visible,
+      queued: waiting.length,
+      queuedErrors,
+      ...highestSeverity ? { highestSeverity } : {},
       tucked: this.tucked,
       ...this.announcement ? { announcement: this.announcement } : {}
     })

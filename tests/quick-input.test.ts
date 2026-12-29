@@ -757,6 +757,16 @@ describe('Go to Query', () => {
 })
 
 describe('Search', () => {
+  it('omits connection state for Query History but keeps it for an unconnected query without a database', async () => {
+    const { key, quickInput, documents, row } = palette()
+    documents.create('histor.sql', '', '')
+    await key('view.queryHistory')
+    await key('workbench.search')
+    quickInput.filter('histor')
+    expect(row('Query History')?.item.description).toBe('')
+    expect(row('histor.sql')?.item.description).toBe('Disconnected')
+  })
+
   it('finds open queries and commands itself and asks Search Objects for the objects, loaded in the tree or not, and reveals a found one', async () => {
     const { key, quickInput, view, labels, documents, explorer, api, connect, host, objectSearch } = palette()
     const a = documents.create('Orders report.sql', '', 'master')

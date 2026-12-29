@@ -14,7 +14,7 @@ const noticeKey = (state: ThemeState) => `${state.noticeId}\n${state.notice ?? '
  * floating popover when a theme fell back (alert) or reported warnings (status).
  */
 export default function ThemeNotice() {
-  const { theme } = useWorkbench()
+  const { theme, notifications } = useWorkbench()
   const state = useServiceSnapshot(theme)
   const [dismissed, setDismissed] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -58,7 +58,10 @@ export default function ThemeNotice() {
     </div>
     <div className="theme-notice-actions">
       <button type="button" disabled={busy} onClick={() => void run(() => theme.openFolder())}>Open Themes Folder</button>
-      <button type="button" disabled={busy} onClick={() => void run(() => theme.reload())}>Reload</button>
+      <button type="button" disabled={busy} onClick={() => void run(async () => {
+        const next = await theme.reload() ?? theme.state
+        if (!next.fallback && !next.notice) notifications?.notify({ key: 'theme:reloaded', severity: 'info', message: 'Themes reloaded.' })
+      })}>Reload</button>
       <button type="button" onClick={() => setDismissed(key)}>Dismiss</button>
     </div>
   </StateChipPopover>

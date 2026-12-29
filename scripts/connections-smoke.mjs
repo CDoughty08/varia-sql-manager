@@ -178,6 +178,7 @@ try {
   await expect(dialog.getByRole('button', { name: 'Remove favorite', exact: true })).toBeFocused()
   // A favorite is listed under Favorites only.
   await expect(dialog.getByText('Saved (1)', { exact: true })).toHaveCount(0)
+  await savedConnections(dialog, 'focus-server').first().hover()
   await dialog.getByRole('button', { name: 'Remove saved focus-server', exact: true }).click()
   await expect(savedConnections(dialog, 'focus-server')).toHaveCount(0)
   await expect(dialog).toBeFocused()
@@ -193,6 +194,7 @@ try {
   dialog = await open()
   // It waits in History's Saved group; removing it leaves History as the rest of the suite expects.
   await expect(dialog.getByText('Saved (1)', { exact: true })).toBeVisible()
+  await savedConnections(dialog, 'prompt-server').first().hover()
   await dialog.getByRole('button', { name: 'Remove saved prompt-server', exact: true }).click()
   await expect(savedConnections(dialog, 'prompt-server')).toHaveCount(0)
   // Once saved, a typed password alone does not ask about the saved entry: closing loses nothing it keeps.
@@ -225,6 +227,7 @@ try {
   await unsaved.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(unsaved).toHaveCount(0)
   // Removing that entry is a choice about it: closing then does not offer to save it back.
+  await savedConnections(dialog, 'password-server').first().hover()
   await dialog.getByRole('button', { name: 'Remove saved password-server', exact: true }).click()
   await expect(savedConnections(dialog, 'password-server')).toHaveCount(0)
   await pressToClose(connectWin, 'Escape')
@@ -251,11 +254,13 @@ try {
     const row = choice.parentElement, page = document.scrollingElement
     let list = row.parentElement
     while (getComputedStyle(list).overflowY !== 'auto') list = list.parentElement
+    const end = row.getBoundingClientRect().right
     const copies = Array.from({ length: 40 }, () => row.parentElement.appendChild(row.cloneNode(true)))
-    const fits = { listScrolls: list.scrollHeight > list.clientHeight, pageScrolls: page.scrollHeight > page.clientHeight }
+    const fits = { listScrolls: list.scrollHeight > list.clientHeight, pageScrolls: page.scrollHeight > page.clientHeight, stable: row.getBoundingClientRect().right === end }
     copies.forEach(copy => copy.remove())
     return fits
-  })).toEqual({ listScrolls: true, pageScrolls: false })
+  })).toEqual({ listScrolls: true, pageScrolls: false, stable: true })
+  await savedConnections(dialog, 'recent-server').first().hover()
   await dialog.getByRole('button', { name: 'Favorite recent-server', exact: true }).click()
   // Favoriting moves it from Recent Connections to Favorites, leaving a single row.
   await expect(dialog.getByRole('button', { name: 'Unfavorite recent-server', exact: true })).toHaveCount(1)
@@ -309,6 +314,10 @@ try {
   await expect(authentication).toHaveValue(defaultAuthentication)
   await dialog.getByLabel('Server Name', { exact: true }).fill('sql-dev')
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('sql')
+  // Without a folder the usual SQL sign-in fits in the default Connect window.
+  if (await dialog.getByLabel('Remember password', { exact: true }).isEnabled() && (await dialog.boundingBox()).height >= 730) {
+    await expect.poll(() => dialog.locator(part.connectFormScroll).evaluate(area => area.scrollHeight - area.clientHeight)).toBeLessThanOrEqual(1)
+  }
   // SQL Server Authentication's field is Login, as in SSMS 22.
   await dialog.getByLabel('Login', { exact: true }).fill('reader')
   await dialog.getByLabel('Password', { exact: true }).fill('never-store-this-marker')
@@ -327,6 +336,13 @@ try {
   expect(expectedRedHex).toMatch(/^#[0-9a-f]{6}$/)
   // The custom picker shows the active theme's resolved preset colour, matching the swatch rather than the stored identifier.
   await expect(dialog.getByLabel('Custom connection color', { exact: true })).toHaveValue(expectedRedHex)
+  await dialog.getByLabel('Custom connection color', { exact: true }).fill('#121314')
+  const customColor = dialog.getByLabel('Custom connection color, selected', { exact: true })
+  await expect(customColor).toHaveValue('#121314')
+  await expect(redSwatch).toHaveAttribute('aria-pressed', 'false')
+  await redSwatch.click()
+  await expect(customColor).toHaveCount(0)
+  await expect(redSwatch).toHaveAttribute('aria-pressed', 'true')
   await dialog.getByRole('button', { name: 'Add favorite', exact: false }).click()
   await expect(dialog.getByRole('button', { name: 'Remove favorite', exact: false })).toBeEnabled()
   await dialog.getByRole('button', { name: 'Register server', exact: true }).click()
@@ -756,7 +772,12 @@ try {
   const details = connectErrorDetails(dialog)
   await expect(details).toHaveCount(1)
   await expect(details).not.toHaveAttribute('open', '')
+  const copyError = connectFailure(dialog).getByRole('button', { name: 'Copy details', exact: true })
+  const [copyBox, messageBox, summaryBox] = await Promise.all([copyError.boundingBox(), connectFailureSentence(dialog).boundingBox(), details.boundingBox()])
+  expect(Math.abs(copyBox.x - messageBox.x)).toBeLessThan(1)
+  expect(Math.abs(copyBox.y + copyBox.height / 2 - summaryBox.y - summaryBox.height / 2)).toBeLessThan(1)
   await details.getByText('Error details', { exact: true }).click()
+  expect(Math.abs((await details.boundingBox()).x - messageBox.x)).toBeLessThan(1)
   await expect(details).toHaveAttribute('open', '')
   expect(await details.locator('dt').allTextContents()).toEqual(['Error number', 'Severity', 'State', 'Server'])
   expect(await details.locator('dd').allTextContents()).toEqual(['53', '20', '0', 'server-down'])
@@ -1164,6 +1185,7 @@ async function rememberPassword() {
   await app.close(); app = undefined
   await launch(options, 'fake')
   dialog = await remembered()
+  await savedConnections(dialog, 'password-check').first().hover()
   await dialog.getByRole('button', { name: 'Favorite password-check', exact: true }).click()
   await expect(savedConnections(dialog, 'password-check')).toHaveCount(1)
   await savedConnections(dialog, 'password-check').first().dblclick().catch(error => { if (!connectWin.isClosed()) throw error })
@@ -1266,6 +1288,7 @@ async function rememberPassword() {
   await connected(dialog)
   await expect.poll(async () => (await entries()).length).toBe(1)
   dialog = await remembered()
+  await savedConnections(dialog, 'password-check').first().hover()
   await dialog.getByRole('button', { name: 'Remove saved password-check', exact: true }).first().click()
   await expect.poll(async () => ({ saved: await entries(), entry: await historyId('password-check') })).toEqual({ saved: [], entry: undefined })
   // (10) Windows Authentication has no password to remember: neither Password nor Remember password shows.

@@ -80,8 +80,10 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   const canvasLayoutRef = useRef(layout)
   const canvasSelectedRef = useRef(selectedId)
   const themeColorsRef = useRef(themeColors)
+  const forcedColorsRef = useRef(!!system)
   const optionRefs = useRef(new Map<string, HTMLButtonElement>())
   themeColorsRef.current = themeColors
+  forcedColorsRef.current = !!system
   canvasGraphRef.current = graph
   canvasLayoutRef.current = layout
   canvasSelectedRef.current = selectedId
@@ -97,6 +99,7 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
       graph: initialGraph,
       layout: initialLayout,
       colors: themeColorsRef.current,
+      forcedColors: forcedColorsRef.current,
       selectedId: canvasSelectedRef.current,
       select: id => setSelectedId(id),
       cameraChanged: cam => zoomStore.set(cam.scale),
@@ -122,8 +125,8 @@ export default function DeadlockViewer({ graph, timestampUtc, sourceLabel, onOpe
   }, [graph, layout, defaultSelected])
 
   useEffect(() => {
-    canvasRef.current?.setColors(themeColors)
-  }, [themeColors])
+    canvasRef.current?.setColors(themeColors, !!system)
+  }, [themeColors, system])
 
   useEffect(() => {
     if (selectedId) canvasRef.current?.select(selectedId, false)

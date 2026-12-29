@@ -4,8 +4,8 @@
 
 ### Changes to everyday use
 
-- **Filters and search** use shorter prompts. Options and SSIS Studio show counts beside filter labels. Query History and Monaco Advanced mark selected filters with a check.
-- **SQL Server Agent** lines up text in drop-down lists with the text boxes beside them in job properties and schedules.
+- **Connect** keeps the list steady as it fills, shows more of each server name and makes room for SQL Server Authentication. A progress icon marks an ongoing sign-in or test. Password actions stay in place, invalid values have an error icon and failure details sit below the message.
+- **Connection colors** mark a custom selection with a check in Connect and in SSIS Studio’s Solution Color & Alias dialog.
 - **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
 
 ### Fixes
@@ -57,6 +57,8 @@
 - **Resume Recording looking switched on in Query History:** The button was highlighted while recording was paused. It now looks like any other button, and a Paused label marks the state.
 - **Different clocks in Query History:** The list and the preview now both use the 24-hour clock.
 - **Keyboard focus lost in Query History:** Reset, and Resume Recording in the empty list, now put focus in the filter box.
+- **Filters and search** use shorter prompts. Options and SSIS Studio show counts beside filter labels. Query History and Monaco Advanced mark selected filters with a check.
+- **SQL Server Agent** lines up text in drop-down lists with the text boxes beside them in job properties and schedules.
 - **Keyboard focus lost when comparing plans in Plan History:** Compare plans now puts focus in the first plan list, and Close comparison puts it back on Compare plans.
 - **Query History's SQL narrower than its list:** In a small window the SQL preview now gets more room than the list.
 - **Find covering a match on the first line of a query:** The text now moves down when the current match is behind the Find box, and moves back when Find closes.
@@ -75,6 +77,7 @@
 - **No environment in server pickers:** Change Connection, Disconnect, Set Connection Environment, Activity Monitor, SQL Server Agent and Search Objects now show each server's environment, and you can filter by it.
 - **Getting Started titles cut off in the navigation:** Long titles now wrap.
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **SQL Server Agent feedback** – Agent Overview shows its refresh interval beside the service state. Job Activity Monitor keeps the Suspend and Restore results clear of notifications. Create several offers a retry only for unfinished jobs, Script explains which fields need attention, and restored drafts say whether the object already exists.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
 - **SSIS Catalog keyboard focus and layout** – After removing a property override or clearing a run comparison, you can continue from the next control. Shorter progress labels and more compact execution counts leave more room for the list in split tabs.
@@ -93,6 +96,14 @@
 - **Wrong names and values saved in Package Variables and Project.params:** Text in a number field, or a name such as `Row]Bad::x`, was saved without a word. Such a field is now marked, its tooltip says what is wrong, and Save is refused until you correct it. For a masked secret that does not fit its data type, the type is marked. Evaluated Preview shows the error instead of the value. Packages and projects that already hold one still open.
 - **Query Store saying there are no queries while it loads:** The page showed 0 queries and asked you to select one before the list had arrived. It now says that it is loading, also when you press Refresh.
 - **View History showing no job checked:** The Log File Viewer opened from a job said "No job checked" until the server had answered. It now shows that job checked and says that its history is loading.
+- **Column headings in query editor tooltips** now line up with the values below them when you hover over a table or a procedure.
+- **Ctrl+Home in the query editor** now restores the space above the first line. Paging up to the top does the same.
+- **Search and Go to Query** no longer call Query History or other tabs with no connection “Disconnected”. A disconnected query still shows its status.
+- **Copy Raw in a narrow Cell Preview** keeps its place beside the other controls and shows just its icon when space is tight.
+- **Getting Started on a wide screen** now starts at the same left edge as its title.
+- **Filtering the guides in Getting Started** keeps the search box in place and the cards the same width, even for a single match.
+- **The sample Data Viewer in the SSIS Studio guide** now lines up amounts on the right and shows only the buttons you can use.
+- **Comparison cards in the SSIS Studio guide** now appear in pairs, or one per row in a narrow window.
 - **Column Lineage saying there are no columns while a Data Flow loads:** The pane, and its Diagnostics tab, now say that they are loading, or that the Data Flow could not be loaded.
 - **Hard to read button labels under the pointer:** Pointing at Run Profile, the main button in the IntelliSense popover or the new rows button of a live grid changed only part of its colors. The label now stays readable in both themes.
 - **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules and profile commands, Clear History, the proxy sign-in, the hint visibility presets, the theme choices, the tab styles, the live previews, the toolbar of Shortcuts and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.
@@ -252,6 +263,17 @@
 - **BigQuery execution plan that ignored high contrast:** The graph stayed dark with a Windows contrast theme on. The plan now shows its stages as a list while such a theme is on, and the graph again when you turn it off.
 - **Query hints that ignored high contrast:** The labels and buttons in the query text kept their dark or light fill with a Windows contrast theme on. They now use the contrast theme's colors.
 - **No lines between panes in high contrast:** With a Windows contrast theme on, Object Explorer, the editor and the results ran into each other, and a splitter did not show that it was hovered or had the focus. There is now a thin line between them, and the splitter you point at or move with the keyboard is highlighted.
+- **Plan buttons that did nothing in high contrast:** With a Windows contrast theme on, an execution plan shows no graph, but Minimap, Row flow, zoom and the other buttons for the graph could still be pressed. They are now gray and say why.
+- **Row numbers that looked selected in high contrast:** With row size bars on, the bar behind a row number had the color of a selected row. It is now a thin gray line under the number.
+- **Pressed buttons that did not show it in high contrast:** The switches in Table Designer's toolbar, and Choose Columns and Pin as Baseline in the results toolbar, looked the same on and off or kept Varia's own colors. They now have the contrast theme's highlight while on or open.
+- **Disabled buttons too faint in high contrast:** Buttons and fields you cannot use were gray and also half transparent. They now have the contrast theme's own gray at full strength. One that is also selected or pressed has a thick gray edge.
+- **Keyboard focus hard to see on selected buttons in high contrast:** With a Windows contrast theme on, the focus ring kept Varia's own color on highlighted menus, comparison buttons, and the operators and alert methods of SQL Server Agent. It now has the color of the button's text.
+- **Selected operator column that ignored high contrast:** In SQL Server Agent's Operators, the column of the selected operator kept Varia's own colors. It now has an outline in the contrast theme's highlight.
+- **Workspace switch hard to read in high contrast:** The connection dot and the count on the active workspace hardly showed on the highlight. They now have the colors that go with it.
+- **Failed SSIS runs and overlapping schedules lost on a white contrast theme:** The yellow of failed runs and tasks, and of overlaps in the Agent schedule timeline, hardly showed on white. These bars now have a dark edge, and thin ones keep their color.
+- **Faint arrows in the deadlock graph in high contrast:** The arrows and labels of the processes you had not selected were faded. All are now at full strength, and the selected process has thicker lines.
+- **No lines in dialog tables in high contrast:** The rows and columns of tables in the object dialogs ran into each other. There are now lines between them.
+- **Empty SSIS properties drawn as a thick line in high contrast:** A read-only property without a value looked like a bar across the Properties pane. It is now just empty.
 - **A key pressed after closing a tab's menu could close the tab:** Right-clicking a tab left the keyboard on it, so Backspace or Delete closed it. If you choose nothing in the menu, or press a shortcut that is not for a tab, the keyboard now goes back to where it was, or to the document on screen if nothing had it. This also holds when you switch workspaces over the menu and come back.
 - **Two-key shortcuts did nothing over an open menu:** Ctrl+K Ctrl+\\, which a tab's menu shows for Split Down, now splits that tab while the menu is open. After Ctrl+K over a menu, the next shortcut is no longer lost.
 - **The keyboard was lost when a panel closed, opened or moved:** Typing and F5 did nothing until you clicked. The keyboard now goes to a panel that is still open, or to the one you opened or moved, in SSIS Studio too. Resetting or loading a window layout keeps it as well.
@@ -274,6 +296,23 @@
 - **Unreadable property table in Semantic SSIS Diff:** In a narrow pane the status lay on the new value, and values broke every few letters. The status now has room of its own, and the table scrolls sideways when the pane is too narrow for it.
 - **An empty Binding Contract panel beside shared scripts:** It took half the width of the code to say that there is nothing to bind. The panel now opens by itself only for a script with contract slots. **Bindings** still opens and closes it.
 - **Two package variables with the same name:** A failed save pushed the grid down with a message that stayed after the name was corrected and named the scope by its internal name. Both names are now marked as you type. Saving shows a notification with the name of the scope, clears a filter that hides the two, and puts the cursor in the one you added. The notification goes with your next edit.
+- **SQL status bar icon stayed gray on errors and warnings:** The icon beside the SQL status label now uses the error color for errors and the warning color for warnings, incomplete analysis and unavailable IntelliSense, while the words stay gray.
+- **Reload Themes showed a warning when nothing was wrong:** A clean reload now shows a short notification that goes away by itself, instead of an amber notice that stayed until dismissed. When only a folder warning is listed, the notice no longer says "0 have problems."
+- **Deleting a saved window layout could not be undone:** The Workspace layouts dialog now shows **Undo** beside "Saved layout deleted." until your next action or until you close the dialog.
+- **Grayed Object Explorer menu items did not say why:** Pointing at a disabled action (such as Rename or Take Offline on an offline database) now shows the reason in its tooltip and exposes it to screen readers.
+- **An error waiting behind three open notifications was easy to miss:** The status bar bell now turns red when an error is queued behind open notifications, and the line under the stack names how many errors are waiting with an error icon.
+- **Alt gave File focus with no highlight after clicking the workspace switcher:** The focused menu bar item now stays highlighted whenever the menu bar owns the keyboard.
+- **Pane dividers covered the results grid's focus outline:** The outline had no side next to a divider. It now closes on all four sides. The dividers are a thin line until you point at them, and are as easy to grab as before.
+- **Closing the IntelliSense or Memory popover with Escape left focus on the status bar:** When opened with the mouse from a query, pressing Escape or clicking the button again now returns focus to the query. Keyboard openings still return focus to the status bar button.
+- **Backend crash notice jumped sideways and grew on a Production connection:** The environment tag now stays in one place before the backend status, and **Reconnect All** and **Reconnect…** stay in place (disabled until the backend is ready) so the notice never shifts under the pointer.
+- **Moving along the menu bar blinked between menus:** Switching from one open menu bar menu to another now replaces it in the same frame without fading from transparent.
+- **Docking compass drew two mismatched drop previews on inner cells:** Only Varia's own drop preview now shows on every compass cell, matching outer cells.
+- **Servers and results said the backend restarted when it had stopped for good:** Server rows, lost results, live grids and the Execute tooltip now say the SQL backend stopped. The server row, the Execute tooltip and the empty output pane say to wait while Varia restarts it, and to restart it yourself only once Varia has given up.
+- **Header search in SSIS Studio promised queries and objects:** The title bar search box now says "Search commands and the solution" in SSIS Studio, and its hint fits without being cut off.
+- **Refused server drops still offered Shift-drag:** Dragging a server onto a non-query tab such as Activity Monitor (or a running query) now shows only the refusal reason without a Shift-drag hint.
+- **Tab reordering showed a half-tab fill over tabs and a thin line at the end:** Reordering tabs now shows the same 2 px edge line between tabs everywhere.
+- **Server drag marks on query tabs appeared on the top edge and left non-query tabs bright:** The dashed target line now sits under each query tab, non-query documents dim while dragging, and the new-query card over an empty tab strip opens near the pointer.
+- **Indexing Stop button touched "SSIS Studio" in the status bar:** The "SSIS Studio" label now has the same gap and divider after indexing and Agent status segments as the other status bar parts.
 - **Two package variables or project parameters edited as one:** Renaming one and giving its old name to a new one in the same save made the two share an identity: a change to one changed both, and the new one could take over the other's secret. `Project.params` could not be saved again after that. The new one is now a variable or parameter of its own, and files saved that way are repaired by the next save. Deleting one of two such variables and renaming the other in the same save leaves the other's settings and secret alone. **Set Secret** asks you to save first when a name still belongs to a renamed or deleted parameter.
 - **`Project.params` moving down after every save:** A message that the parameters were saved stayed above the grid. The button and the tab already say so, and it is gone. In `Project.params` and Env Matrix, failures and other messages no longer move the rows either, and an empty grid says why it could not be read. A failed Find in Solution is shown in the place of its results.
 - **Warnings above the rows of Env Matrix:** Warnings about the whole matrix, such as a server that needs Windows Authentication, pushed the rows down. They are now behind a notices button in the toolbar.
