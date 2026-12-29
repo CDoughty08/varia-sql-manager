@@ -12,7 +12,11 @@ export async function openPanel(folder, step, connections, more) {
   const ended = new Promise(done => app.once('close', done))
   return { app, page, problems, starts: () => app.evaluate(() => globalThis.extension.starts), running: () => app.evaluate(() => globalThis.extension.running), hands: hands(page), ended,
     // For a click or a key that closes the window. The window can be gone before the click is reported as done, which is no fault.
-    endedBy: async action => { await action.catch(error => { if (!/has been closed/.test(error.message)) throw error }); await ended },
+    endedBy: async action => {
+      await action.catch(error => { if (!/has been closed/.test(error.message)) throw error })
+      let late
+      await Promise.race([ended, new Promise((_, fail) => { late = setTimeout(() => fail(new Error('The window did not close within 30 seconds.')), 30_000) })]).finally(() => clearTimeout(late))
+    },
     // Without the question about what is not applied.
     close: async () => { if (!page.isClosed()) await page.evaluate(() => window.panel.close()).catch(() => {}); await ended } }
 }

@@ -370,7 +370,7 @@ await runCases({
 
   'closing the window asks first if something is not applied': async () => {
     const closeIt = app => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()).catch(() => {})
-    await using('labels', {}, async ({ app, ended }) => { await closeIt(app); await ended })
+    await using('labels', {}, async ({ app, endedBy }) => { await endedBy(closeIt(app)) })
     same(saved(), undefined)
     for (const [answer, wanted] of [['Discard', undefined], ['Apply and close', { Places: fixed({ Street: 'Region' }) }]]) {
       await using('labels', {}, async ({ app, page, endedBy, hands: { find, reach, press, type } }) => {
@@ -439,7 +439,8 @@ await runCases({
 
   'Escape closes at once when nothing has changed': () => using('labels', {}, async ({ endedBy, hands: { reach, press, type } }) => {
     await reach('textbox', 'Greeting')
-    await press('End')
+    // To the end of the text. On a Mac the End key does not do that, and typing would replace the whole text.
+    await press('ArrowRight')
     await type('x')
     await endedBy(press('Backspace', 'Escape'))
     same(saved(), undefined)
