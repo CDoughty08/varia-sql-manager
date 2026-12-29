@@ -78,6 +78,10 @@ describe('the sample\'s words and arithmetic', () => {
     expect(sampleNote({ method: 'random', rows: 1_000, rowBytes: undefined, freeBytes: undefined, prices: true, estimate: { state: 'failed', reason: 'No.' } })).toBe('The random sample could not be estimated: No.')
     const priced = sampleNote({ method: 'random', rows: 1_000, rowBytes: undefined, freeBytes: undefined, prices: true, estimate: { state: 'done', bytes: 2 ** 40, incomplete: true } })
     expect(priced).toBe('The random sample processes about 1.00 TiB (about $6.25), which may be low. BigQuery bills only the blocks it reads.')
+    // UI-235: sub-cent estimates say "(less than $0.01)" without "about".
+    const subCent = sampleNote({ method: 'random', rows: 1_000, rowBytes: undefined, freeBytes: undefined, prices: true, estimate: { state: 'done', bytes: 1024 * 1024, incomplete: false } })
+    expect(subCent).toContain('(less than $0.01)')
+    expect(subCent).not.toContain('about <')
     expect(sampleNote({ method: 'random', rows: 1_000, rowBytes: undefined, freeBytes: undefined, prices: false, estimate: { state: 'done', bytes: 2 ** 40, incomplete: false } })).not.toContain('$')
     expect(sampleStatus('first', 1_000, 52_341_118)).toBe('First 1,000 of 52,341,118 rows')
     expect(sampleStatus('random', 1_000, 52_341_118)).toBe('Up to 1,000 of 52,341,118 rows')

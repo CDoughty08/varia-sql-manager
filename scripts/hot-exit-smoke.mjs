@@ -250,7 +250,7 @@ try {
   await selectOpenDocument(page, 'Orders report')
   await expect.poll(text).toContain('SELECT 2 AS orders')
   await expect(unsavedMark(documentTab(page, 'Orders report'))).toHaveCount(0)
-  await expect(page.getByRole('dialog', { name: 'Recover Unsaved Queries', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Recover Unsaved Documents', exact: true })).toHaveCount(0)
   // New queries are numbered after the reopened ones.
   await toolbarButton(page, 'New query').click()
   expect(await activeDocumentName(page)).toBe('SQLQuery4.sql')
@@ -483,7 +483,7 @@ try {
   await expect(editorGroups(page)).toHaveCount(1)
   expect(await groupNames(0)).toEqual(reloadedNames)
   expect(await activeDocumentName(page)).toBe('Orders report')
-  const recover = page.getByRole('dialog', { name: 'Recover Unsaved Queries', exact: true })
+  const recover = page.getByRole('dialog', { name: 'Recover Unsaved Documents', exact: true })
   expect(await page.evaluate(() => window.varia.listRecovery())).toMatchObject({ ok: true, value: [] })
   await expect(recover).toHaveCount(0)
   await expect.poll(() => tabShelfRows(editorGroups(page).first(), true)).toBe('2')
@@ -564,7 +564,7 @@ try {
   await expect.poll(text).toContain('<pinnedRoot>')
   console.log('Hot exit checks: a saved XML pin above 5 MB reopens with startup restore off.')
 
-  const recoverAgain = page.getByRole('dialog', { name: 'Recover Unsaved Queries', exact: true })
+  const recoverAgain = page.getByRole('dialog', { name: 'Recover Unsaved Documents', exact: true })
   expect(await page.evaluate(() => window.varia.listRecovery())).toMatchObject({ ok: true, value: [] })
   await expect(recoverAgain).toHaveCount(0)
   await expect.poll(tabNames).toEqual(['Totals', 'Orders report', 'large-pin.xml'])
@@ -597,7 +597,7 @@ try {
   // Crash the replacement renderer before it acknowledges the checkpoint. The fresh text has no disk or recovery copy.
   await launch([])
   await expect.poll(tabNames).toEqual(['Totals', 'Orders report', 'large-pin.xml'])
-  const recoverBeforeCrash = page.getByRole('dialog', { name: 'Recover Unsaved Queries', exact: true })
+  const recoverBeforeCrash = page.getByRole('dialog', { name: 'Recover Unsaved Documents', exact: true })
   await expect(recoverBeforeCrash).toHaveCount(0)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'environment.autoRecover.enabled': false }))).toMatchObject({ ok: true })
   await selectOpenDocument(page, 'Totals')

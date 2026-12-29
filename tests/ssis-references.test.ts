@@ -124,8 +124,8 @@ function opened(authentication?: 'sql') {
 }
 
 describe('Project Properties References editing', () => {
-  it('adds a reference through ssis.execute, then reads the project again and says it is done', async () => {
-    const { service, api, id } = opened()
+  it('adds a reference through ssis.execute, notifies via toast, reads the project again and selects the new row', async () => {
+    const { service, api, notifications, id } = opened()
     await settled()
     expect(service.canEditReferences(id)).toBe(true)
     service.openAddReference(id)
@@ -133,6 +133,11 @@ describe('Project Properties References editing', () => {
     expect(service.get(id)!.references).toMatchObject({ adding: true, choice: { environment: 'Test' } })
     const write = deferred<ApiResult<SsisExecuteResult>>()
     api.executeSsis.mockReturnValueOnce(write.promise)
+    const after: SsisProjectModel = {
+      ...project,
+      references: [...project.references, { id: 9, type: 'A', folder: 'Shared', environment: 'Test', validationStatus: 'N' }]
+    }
+    api.describeSsis.mockResolvedValueOnce({ ok: true, value: { model: after, revision: 'b'.repeat(64), elapsedMs: 1 } })
     const reads = api.describeSsis.mock.calls.length
     const confirm = service.confirmAddReference(id)
     expect(service.get(id)!.references).toMatchObject({ adding: false, writing: { text: 'Add the reference to Shared\\Test' } })
@@ -142,7 +147,10 @@ describe('Project Properties References editing', () => {
     write.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Add the environment reference' }], elapsedMs: 1 } })
     await confirm
     await settled()
-    expect(service.get(id)!.references).toMatchObject({ writing: undefined, notice: { tone: 'success', text: 'Add the reference to Shared\\Test: done.' } })
+    expect(service.get(id)!.references).toMatchObject({ writing: undefined, selected: 9, selectAdded: { id: 9, seq: 1 } })
+    service.consumeAddedReference(id, 1)
+    expect(service.get(id)!.references.selectAdded).toBeUndefined()
+    expect(notifications.getSnapshot().visible.at(-1)).toMatchObject({ severity: 'success', key: 'ssis.catalog.action', message: 'Add the reference to Shared\\Test: done.' })
     expect(api.describeSsis.mock.calls.length).toBe(reads + 1)
   })
   it('reads the project again after a write, superseding a read that started during it', async () => {
@@ -191,8 +199,8 @@ describe('Project Properties References editing', () => {
     await service.confirmAddReference(id)
     expect(api.executeSsis).not.toHaveBeenCalled()
   })
-  it('asks before removing, and shows the catalog\'s refusal as a value', async () => {
-    const { service, api, id } = opened()
+  it('asks before removing, and reports the catalog\'s refusal via notification', async () => {
+    const { service, api, notifications, id } = opened()
     await settled()
     expect(service.canRemoveReference(id)).toBe(false)
     service.selectReference(id, 7)
@@ -208,15 +216,14 @@ describe('Project Properties References editing', () => {
     await service.confirmRemoveReference(id)
     await settled()
     expect((api.executeSsis.mock.calls[0][0] as SsisExecuteRequest).action).toEqual({ verb: 'removeReference', folder: 'Finance', project: 'Loads', referenceId: 7 })
-    expect(service.get(id)!.references).toMatchObject({ removing: undefined, notice: { tone: 'error', code: 'PERMISSION_DENIED', text: 'You need MODIFY on the project.' } })
-    // A failure of main's is a value too.
+    expect(service.get(id)!.references).toMatchObject({ removing: undefined, writing: undefined })
+    expect(notifications.getSnapshot().visible.at(-1)).toMatchObject({ severity: 'error', key: 'ssis.catalog.action', message: 'You need MODIFY on the project.' })
+    // A failure of main's is a notification too.
     service.askRemoveReference(id, 7)
     api.executeSsis.mockResolvedValueOnce({ ok: false, error: 'The SQL backend stopped.', code: 'BACKEND_LOST' })
     await service.confirmRemoveReference(id)
     await settled()
-    expect(service.get(id)!.references.notice).toEqual({ tone: 'error', code: 'BACKEND_LOST', text: 'The SQL backend stopped.' })
-    service.dismissReferenceNotice(id)
-    expect(service.get(id)!.references.notice).toBeUndefined()
+    expect(notifications.getSnapshot().visible.at(-1)).toMatchObject({ severity: 'error', key: 'ssis.catalog.action', message: 'The SQL backend stopped.' })
   })
   it('stays read-only for a SQL Server login on a box server, as SSISDB refuses it', async () => {
     const { service, id } = opened('sql')
