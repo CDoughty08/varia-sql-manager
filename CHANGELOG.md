@@ -4,6 +4,10 @@
 
 ### Changes to everyday use
 
+- **Options** offers **Use in SQL Query Editor** when a two-part shortcut needs that scope. The Shortcuts table has a taller header, selected keys keep their outlines, and an empty Mouse view offers **Clear filters**.
+- **Theme changes in Options** take effect without a fade or a false pending edit. If a change elsewhere matches your last edit, the discard prompt goes away. SQL samples follow the editor’s high-contrast colors.
+- **Options navigation** keeps the same height on Shortcuts. Environment › General and Query Hints › Appearance wait for you to point at or focus a setting before describing it. Query Hints override rows show the hint and its current visibility.
+- **Editor settings** show shared alignment changes on both Query Hints pages. Monaco Advanced explains when edits apply, opacity sliders fill to the end, and SQL Formatting leaves room beside each modified rule.
 - **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
 
 ### Fixes

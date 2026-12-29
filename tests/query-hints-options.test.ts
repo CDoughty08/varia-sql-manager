@@ -211,6 +211,28 @@ describe('Query Hints in Tools › Options', () => {
     expect(filter()).toBeNull()
   })
 
+  it.each([['sqlserver', 'SQL Server'], ['bigquery', 'BigQuery']])('shortens %s override rows only under their heading', async (provider, title) => {
+    await mount(provider)
+    const key = 'textEditor.queryHints.outputType.' + provider + '.mode'
+    const row = () => field(key)!.closest('.options-form-row')!
+    const label = () => row().querySelector('.options-label')!
+    const summary = () => row().querySelector('.options-hint-effective')!.textContent
+    expect(label().textContent).toBe('Output type · Visibility')
+    expect(label().querySelector('.visually-hidden')?.textContent).toBe(' · Visibility')
+    await enter(field(key)!, 'off')
+    expect(summary()).toBe('Off (provider override)')
+    await click(button('Modified (1)'))
+    const checkFull = () => {
+      expect(label().querySelector('.visually-hidden')).toBeNull()
+      expect(label().textContent).toBe('Output type · Visibility')
+      expect(summary()).toBe(title + ' · Off (provider override)')
+    }
+    checkFull()
+    await click(button('Modified (1)'))
+    await search(key)
+    checkFull()
+  })
+
   it('previews effective overrides, excludes customizations, stages and undoes a preset and saves once', async () => {
     const { update } = await mount('general', { [engine]: 'always', [ordinal]: 'off' })
     const preview = () => host.querySelector('[aria-label="Preset preview"]')

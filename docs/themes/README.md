@@ -313,7 +313,8 @@ bidirectional-text characters are removed from names, and the window chrome only
   new one to the splitter rule in `styles.css`.
   `tests/control-styles.test.ts` checks the ring and the splitters and finds states without such a rule. A chosen color
   swatch shows a check mark, or a neutral ring where a mark would not stand out, so it cannot be taken for the focused
-  one. Editors use Monaco's own high-contrast themes under forced colors.
+  one. Editors use Monaco's own high-contrast themes under forced colors. The SQL samples in **Fonts and Colors** and
+  **Monaco Advanced** follow the editor's syntax colors when you switch contrast themes.
 - Icons come from the registry in `src/shared/icons.ts` ([`icons.md`](../icons.md)): codicons, plus Varia's own stroke
   icons for database objects, drawn on the 16 px grid. Catalogues name icons by registry id, the renderer draws them
   only through `Icon.tsx` (or `codiconClass` where Monaco takes a class), and icons take their color from theme keys

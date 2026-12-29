@@ -111,7 +111,7 @@ export default function MonacoAdvancedPreview({ draft, theme, platform }: Props)
     {
       n: 11,
       current: true,
-      content: <>{indent(true)}<span className="sql-kw">FROM</span>{sp('mid')}dbo.Orders{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}{whl('o')}<span className={`monaco-preview-caret is-${cursorStyle} is-blink-${cursorBlinking}`} style={caretStyle} aria-hidden="true" />{sp('mid')}<span className="sql-kw">WHERE</span>{sp('mid')}{whl('o')}.Status{sp('mid')}{ligatures ? '≠' : '<>'}{sp('mid')}<span className="sql-str">{'\'Void\''}</span>{sp('mid')}<span className="sql-kw">AND</span>{sp('mid')}{whl('o')}.TotalAmount{sp('mid')}{ligatures ? '≥' : '>='}{sp('mid')}<span className="sql-num">100</span>{sp('trail')}{sp('trail')}</>
+      content: <>{indent(true)}<span className="sql-kw">FROM</span>{sp('mid')}dbo.Orders{sp('mid')}<span className="sql-kw">AS</span>{sp('mid')}{whl('o')}<span className={`monaco-preview-caret is-${cursorStyle} is-blink-${cursorBlinking}`} style={caretStyle} aria-hidden="true" />{sp('mid')}<span className="sql-kw">WHERE</span>{sp('mid')}{whl('o')}.Status{sp('mid')}<span className="sql-op">{ligatures ? '≠' : '<>'}</span>{sp('mid')}<span className="sql-str">{'\'Void\''}</span>{sp('mid')}<span className="sql-kw sql-op">AND</span>{sp('mid')}{whl('o')}.TotalAmount{sp('mid')}<span className="sql-op">{ligatures ? '≥' : '>='}</span>{sp('mid')}<span className="sql-num">100</span>{sp('trail')}{sp('trail')}</>
     },
     {
       n: 12,

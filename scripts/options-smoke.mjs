@@ -173,8 +173,12 @@ try {
   await options.keyboard.press('Home')
   await expect(node('Environment')).toBeFocused()
   await expect(heading()).toHaveText('Environment › General')
-  // Shortcuts (SSMS's Keyboard) is a page of its own layout: no notes, no description pane, no Reset to Defaults.
+  // The description panel belongs to the page. The navigation keeps its height on Shortcuts, which has no panel.
+  await node('Fonts and Colors').click()
+  const treeHeight = () => tree().evaluate(element => element.getBoundingClientRect().height)
+  const withPanel = await treeHeight()
   await node('Shortcuts').click()
+  expect(await treeHeight()).toBe(withPanel)
   await expect(dialog().getByRole('heading', { name: 'Keyboard and mouse shortcuts', exact: true })).toBeVisible()
   await expect(shortcutsTable(dialog())).toBeVisible()
   expect(await controlShape(searchFieldOf(shortcutsSearch(dialog())))).toEqual(standardControl)
@@ -189,7 +193,12 @@ try {
   const copiedCommand = (await application.evaluate(({ clipboard }) => clipboard.readText())).split('\t')[0]
   expect((await firstCommand.getByRole('gridcell').first().innerText()).startsWith(copiedCommand)).toBe(true)
   await expect(optionsDescription(dialog())).toHaveCount(0)
+  await dialog().getByRole('radio', { name: 'Keyboard', exact: true }).click()
+  await dialog().getByRole('button', { name: /^Unbound/ }).click()
   await dialog().getByRole('radio', { name: 'Mouse', exact: true }).click()
+  await expect(shortcutsSearch(dialog())).toHaveValue(/^@unbound\s*$/)
+  await dialog().getByRole('button', { name: 'Clear filters', exact: true }).click()
+  await expect(shortcutsSearch(dialog())).toBeFocused()
   expect(await controlShape(dialog().getByRole('combobox', { name: /: modifier$/ }).first())).toEqual(denseControl)
   // The Mouse view scrolls in one place: its rows' hidden texts do not stretch the page around it into a second, blank one.
   expect(await dialog().getByRole('combobox', { name: /: modifier$/ }).first().evaluate(element => {
@@ -218,6 +227,19 @@ try {
   await expect(shortcutsSheet(dialog(), /is already used$/)).toBeVisible()
   await options.keyboard.press('Escape')
   await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeFocused()
+  // A two-part shortcut can switch to the editor scope without losing the recorded keys or moving the table.
+  const shortcutScope = dialog().getByLabel('Use new shortcut in:', { exact: true })
+  await dialog().getByLabel('Press shortcut keys', { exact: true }).focus()
+  await options.keyboard.press('ControlOrMeta+k')
+  await options.keyboard.press('ControlOrMeta+j')
+  await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeDisabled()
+  const useEditor = dialog().getByRole('button', { name: 'Use in SQL Query Editor' })
+  await expect(useEditor).toBeVisible()
+  expect([await tableHeight(), await captureTop()]).toEqual([resting, captureAt])
+  await useEditor.click()
+  await expect(shortcutScope).toHaveValue('queryEditor')
+  await expect(shortcutScope).toBeFocused()
+  await expect(dialog().getByRole('button', { name: 'Assign', exact: true })).toBeEnabled()
   // A page opens at its top, wherever the page before it was scrolled.
   await showPage('Text Editor', 'Query Hints', 'Inline')
   await optionsPage(dialog()).evaluate(element => { element.scrollTop = element.scrollHeight })
@@ -234,6 +256,21 @@ try {
   await expect(optionsDescription(dialog())).toContainText('Size')
   const fontPreview = dialog().getByLabel('Editor font size preview', { exact: true }).locator('pre')
   await expect(fontPreview).toHaveCSS('font-size', '13px')
+  // The editor's forced palette follows the system canvas, even with the opposite app theme selected.
+  const previewTokens = [['SELECT TOP', 'kw'], ['AND', 'op'], ['>=', 'op']]
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ forcedColors: 'active', colorScheme })
+    await options.emulateMedia({ forcedColors: 'active', colorScheme })
+    for (const [text, part] of previewTokens) {
+      await expect.poll(() => fontPreview.getByText(text, { exact: true }).evaluate((element, name) => {
+        const style = getComputedStyle(element)
+        const token = style.getPropertyValue('--hc-sql-' + name).trim()
+        return token && style.forcedColorAdjust === 'none' && style.color === 'rgb(' + token.slice(1).match(/../g).map(pair => parseInt(pair, 16)).join(', ') + ')'
+      }, part)).toBe(true)
+    }
+  }
+  await page.emulateMedia({ forcedColors: null, colorScheme: null })
+  await options.emulateMedia({ forcedColors: null, colorScheme: null })
   await field('Size').fill('16')
   await expect(fontPreview).toHaveCSS('font-size', '16px')
   await field('Size').fill('13')
@@ -527,6 +564,15 @@ try {
   await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'abCombined')
   await expect(tabStudioTabIcon(dialog()).first()).toBeVisible()
   await expect(tabStudioTabEnvironment(dialog()).first()).toBeVisible()
+  const opacity = dialog().getByRole('slider', { name: 'Inactive tab opacity', exact: true })
+  const savedOpacity = await opacity.inputValue()
+  await opacity.press('End')
+  await expect(opacity).toHaveValue('100')
+  await expect(opacity).toHaveCSS('--tab-range-fill', '100%')
+  await opacity.press('Home')
+  await expect(opacity).toHaveValue('45')
+  await expect(opacity).toHaveCSS('--tab-range-fill', '0%')
+  await opacity.fill(savedOpacity)
   await tabStyleCard(dialog(), 'bottomBar').click()
   await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'bottomBar')
   await tabStyleCard(dialog(), 'abCombined').click()

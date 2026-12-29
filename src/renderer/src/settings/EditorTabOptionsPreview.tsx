@@ -152,6 +152,10 @@ const styleName = (id: ActiveTabEmphasis) => (styleChoices.type === 'enum' && st
 
 const fallbackDarkTheme = resolveBuiltin('dark')
 
+const opacityRange = (value: number, min: number, max: number) => ({
+  value, min, max, style: { '--tab-range-fill': `${100 * (value - min) / (max - min)}%` } as CSSProperties
+})
+
 function PreviewTab({
   tab,
   active,
@@ -551,10 +555,8 @@ export default function EditorTabOptionsPreview({
               type="range"
               className="tab-studio-range"
               data-setting="textEditor.editorTab.activeWashOpacity"
-              min={0}
-              max={30}
               step={1}
-              value={presentation.washPct}
+              {...opacityRange(presentation.washPct, 0, 30)}
               onChange={event => onChange('textEditor.editorTab.activeWashOpacity', event.target.value)}
               onFocus={() => onFocusKey('textEditor.editorTab.activeWashOpacity')}
             />
@@ -572,10 +574,8 @@ export default function EditorTabOptionsPreview({
               type="range"
               className="tab-studio-range"
               data-setting="textEditor.editorTab.activeFrameOpacity"
-              min={0}
-              max={80}
               step={2}
-              value={presentation.framePct}
+              {...opacityRange(presentation.framePct, 0, 80)}
               onChange={event => onChange('textEditor.editorTab.activeFrameOpacity', event.target.value)}
               onFocus={() => onFocusKey('textEditor.editorTab.activeFrameOpacity')}
             />
@@ -593,10 +593,8 @@ export default function EditorTabOptionsPreview({
               type="range"
               className="tab-studio-range"
               data-setting="textEditor.editorTab.inactiveTabOpacity"
-              min={45}
-              max={100}
               step={1}
-              value={presentation.inactiveOp}
+              {...opacityRange(presentation.inactiveOp, 45, 100)}
               onChange={event => onChange('textEditor.editorTab.inactiveTabOpacity', event.target.value)}
               onFocus={() => onFocusKey('textEditor.editorTab.inactiveTabOpacity')}
             />
@@ -614,10 +612,8 @@ export default function EditorTabOptionsPreview({
               type="range"
               className="tab-studio-range"
               data-setting="textEditor.editorTab.inactiveConnectionStripeOpacity"
-              min={0}
-              max={100}
               step={2}
-              value={presentation.stripePct}
+              {...opacityRange(presentation.stripePct, 0, 100)}
               onChange={event => onChange('textEditor.editorTab.inactiveConnectionStripeOpacity', event.target.value)}
               onFocus={() => onFocusKey('textEditor.editorTab.inactiveConnectionStripeOpacity')}
             />

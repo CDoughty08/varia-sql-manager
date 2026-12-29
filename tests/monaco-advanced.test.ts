@@ -483,6 +483,7 @@ describe('MonacoAdvancedPreview and OptionsDialog integration', () => {
 
     const descTitle = () => host.querySelector('.options-description-head strong')?.textContent
     expect(descTitle()).toBe('Highlight matching selections')
+    expect(host.querySelector('.options-note')?.textContent).toContain('The preview changes at once. Apply or OK changes all open query editors.')
 
     // Filtering by section chip updates the bottom description pane to the first visible setting in that section.
     const chips = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Monaco Advanced sections"] button')]

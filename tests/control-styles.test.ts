@@ -723,7 +723,10 @@ describe('shared control styles', () => {
     const styled = base.filter(({ selector }) => cards.some(card => selector.includes(card)) && !/tab-style-card-(?:top|sub)/.test(selector))
     expect(styled.map(({ selector }) => selector)).toEqual([cards.join(', '), `button:is(${cards.join(', ')}):hover:not(:disabled)`])
     expect(value(cards.join(', '), 'box-shadow')).toBe('inset 0 0 0 1px var(--varia-chip-activeBorder)')
-    for (const { declarations } of styled) expect(declarations).toContainEqual({ property: 'background', value: 'var(--varia-chip-activeBackground)' })
+    for (const { declarations } of styled) {
+      expect(declarations).toContainEqual({ property: 'background', value: 'var(--varia-chip-activeBackground)' })
+      expect(declarations).toContainEqual({ property: 'transition', value: 'none' })
+    }
   })
 
   it('lets no current-line highlight add to the tint of an added or removed line', () => {

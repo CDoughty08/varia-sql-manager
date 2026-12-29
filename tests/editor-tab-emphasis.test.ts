@@ -35,6 +35,7 @@ import { PaneWindowContext } from '../src/renderer/src/editor-groups/WorkbenchEd
 import EditorTabOptionsPreview from '../src/renderer/src/settings/EditorTabOptionsPreview'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import { draftFrom } from '../src/renderer/src/settings/options-form'
+import { stylesheetRules } from './fixtures/css-rules'
 import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -371,6 +372,40 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
 
       expect(crossTab?.getAttribute('data-dialect')).toBe('cross')
       expect(crossTab?.querySelector('.tab-icon[data-icon="query-cross-engine"]')).not.toBeNull()
+    })
+
+    it('centers a four-pixel track on the thumb travel and leaves the native slider in forced colors', () => {
+      const rules = stylesheetRules().filter(rule => rule.selector.startsWith('.tab-studio-range'))
+      const normal = '@media (forced-colors: none)'
+      const track = rules.find(rule => rule.selector === '.tab-studio-range' && rule.at.includes(normal))
+      const thumb = rules.find(rule => rule.selector === '.tab-studio-range::-webkit-slider-thumb' && rule.at.includes(normal))
+      expect(track?.declarations).toContainEqual({ property: 'appearance', value: 'none' })
+      const background = track?.declarations.find(item => item.property === 'background')?.value
+      expect(background).toContain('var(--tab-range-fill)')
+      expect(background).toContain('center / calc(100% - 14px) 4px no-repeat')
+      expect(thumb?.declarations).toEqual(expect.arrayContaining([
+        { property: 'appearance', value: 'none' }, { property: 'width', value: '14px' }, { property: 'height', value: '14px' }
+      ]))
+      const forced = rules.filter(rule => !rule.at.includes(normal))
+      expect(forced.map(rule => rule.selector)).toEqual(['.tab-studio-range'])
+      expect(forced.flatMap(rule => rule.declarations).filter(item => /appearance|background/.test(item.property))).toEqual([])
+    })
+
+    it('fills each opacity track between the thumb endpoints, including the 45% minimum for inactive tabs', () => {
+      const draft = draftFrom(defaultSettings)
+      const onChange = vi.fn()
+      const preview = (inactive: string) => createElement(EditorTabOptionsPreview, {
+        draft: { ...draft, 'textEditor.editorTab.inactiveTabOpacity': inactive }, onChange, onReset: vi.fn(), onFocusKey: vi.fn(), onHoverKey: vi.fn()
+      })
+      const host = mount(preview('45'))
+      const range = host.querySelector<HTMLInputElement>('[data-setting="textEditor.editorTab.inactiveTabOpacity"]')!
+      const fill = (input: HTMLInputElement) => input.style.getPropertyValue('--tab-range-fill')
+      expect(fill(range)).toBe('0%')
+      for (const input of host.querySelectorAll<HTMLInputElement>('input[type="range"]')) {
+        expect(parseFloat(fill(input))).toBeCloseTo(100 * (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min)))
+      }
+      act(() => { roots[0].render(preview('100')) })
+      expect(fill(range)).toBe('100%')
     })
 
     it('renders 7 style cards, contextual controls per style, and custom swatches in EditorTabOptionsPreview', () => {
