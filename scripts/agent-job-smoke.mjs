@@ -453,9 +453,14 @@ try {
   const editor = job('Nightly').getByRole('group', { name: 'Step 2: Rebuild indexes', exact: true })
   await expect(editor.getByLabel('Step name', { exact: true })).toHaveValue('Rebuild indexes')
   const typeChoices = editor.getByRole('radiogroup', { name: 'Type', exact: true }).getByRole('radio')
-  const editorMax = await editor.evaluate(node => node.style.maxWidth)
+  // A small Windows desktop can start with the editor already narrower than the two-column breakpoint.
+  const editorWidths = await editor.evaluate(({ style }) => ({ minWidth: style.minWidth, maxWidth: style.maxWidth }))
   for (const [width, columns] of [[420, 2], [300, 1]]) {
-    await editor.evaluate((node, px) => { node.style.maxWidth = px + 'px' }, width)
+    const measured = await editor.evaluate((node, px) => {
+      node.style.minWidth = node.style.maxWidth = px + 'px'
+      return node.getBoundingClientRect().width
+    }, width)
+    expect(measured).toBe(width)
     const buttons = await typeChoices.evaluateAll(items => items.map(item => {
       const { top, bottom, height } = item.getBoundingClientRect()
       return { top, bottom, height }
@@ -467,7 +472,7 @@ try {
       if (index >= columns) expect(box.top - buttons[index - columns].bottom).toBeGreaterThanOrEqual(2)
     }
   }
-  await editor.evaluate((node, max) => { node.style.maxWidth = max }, editorMax)
+  await editor.evaluate((node, widths) => { Object.assign(node.style, widths) }, editorWidths)
   await editor.getByLabel('On failure', { exact: true }).selectOption({ label: 'Go to step 3: Update statistics' })
   await list.getByRole('option', { name: /Update statistics/ }).click()
   const moved = job('Nightly').getByRole('group', { name: 'Step 3: Update statistics', exact: true })
