@@ -5354,10 +5354,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-pane-content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .activity-pane-tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 /* Each group keeps to one line. A wrapping row breaks by its items' basis before anything shrinks, so the filter box starts
-   small and grows to the right (its auto margin). A one-row toolbar never wraps: its scroll chip row gives way. */
+   small and grows to the right (its auto margin). */
 .activity-pane-tools > .chip-group { flex-wrap: nowrap; }
-.activity-pane-tools.one-row { flex-wrap: nowrap; }
-.activity-pane-tools.one-row > :not(.scroll) { flex-shrink: 0; }
 .activity-tools-separator { flex: none; width: 1px; height: var(--varia-space-4); background: var(--varia-panel-border); }
 .activity-tools-spacer { flex: 1 1 0; }
 .activity-tool { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); }
@@ -6181,8 +6179,14 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .agent-schedules-detail-head h3 { flex: 1; min-width: 0; }
 .agent-schedules-link { margin-left: auto; padding: 0 var(--varia-space-1); color: var(--varia-resultsGrid-linkForeground); background: transparent; border: 0; }
 .agent-schedules-attach { display: flex; align-items: center; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
-.agent-schedules-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-left: 2px solid var(--varia-errorForeground); }
-.agent-schedules-confirm p { flex-basis: 100%; margin: 0; }
+/* Docked at the bottom edge of the detail pane so the question stays visible without shifting the fields above it. */
+.agent-schedules-confirm { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); border-left: 2px solid var(--varia-errorForeground); background: var(--varia-editor-background); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.agent-schedules-confirm-text { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.agent-schedules-confirm-text > p { margin: 0; overflow-wrap: anywhere; }
+.agent-schedules-confirm-actions { display: flex; align-items: center; gap: var(--varia-space-2); }
+.agent-schedules-confirm button { border-color: var(--varia-button-border); }
+.agent-schedules-confirm button.danger, .agent-schedules-confirm button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); border-color: currentColor; font-weight: 600; }
+@media (forced-colors: active) { .agent-schedules-confirm button:disabled { opacity: 1; color: GrayText; } }
 /* A shared schedule: the jobs a change moves, a warning once there is one, with the way out (Save as new schedule, or Copy for this job only).
    Its sentence lies over the unseen wordings of the other states and the jobs keep to one line, so neither an edit nor what is read or
    attached changes its height and the fields' place.
@@ -8019,7 +8023,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* Schedules Document, ScheduleEditor & SchedulesTimeline Option A */
 .document-body.agent-schedules-doc { flex: 1; flex-direction: column; min-height: 0; height: auto; padding: 0; gap: 0; overflow: hidden; }
 .agent-schedules-tools { padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); }
-.agent-schedules-tools > .activity-filter-box { margin-left: 0; flex: 0 1 220px; min-width: 140px; }
+.agent-schedules-tools > .activity-filter-box { margin-left: 0; flex: 1 1 140px; min-width: 140px; max-width: 220px; }
 .agent-schedules-tools button.danger { color: var(--varia-errorForeground); border-color: var(--varia-button-border); }
 .agent-schedules-doc > .inline-error, .agent-schedules-doc > .field-note { margin: var(--varia-space-2) var(--varia-space-3) 0; }
 .agent-schedules-split { flex: 1; min-height: 0; }
@@ -8054,6 +8058,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-schedules-split[data-stacked="true"] .agent-schedules-detail,
 .agent-schedules-split[data-stacked="true"] .agent-schedules-detail-body,
 .agent-schedules-split[data-stacked="true"] .agent-schedules-grid-wrap { overflow: visible; }
+.agent-schedules-split[data-stacked="true"] .agent-schedules-confirm { position: sticky; bottom: 0; z-index: 2; }
 .agent-schedule-editor .property-field { grid-template-columns: 160px minmax(0, 1fr); align-items: start; }
 .agent-schedule-editor .property-field-label { min-height: var(--varia-control); align-items: center; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* Under this width the names go above their fields, so a row's phrases fit one under another. */
