@@ -990,6 +990,60 @@ describe('Unsaved variables in an expression', () => {
     expect(ghost.current()).toBeUndefined()
   })
 
+  it('never gives the expression for one of two variables with one id to the other', async () => {
+    const variable = (name: string, id = '{1}') => ({ ...varsSnapshot.variables[0]!, id, dtsId: id, name })
+    const both = [variable('First'), variable('Copy')]
+    const opened = async (name: string) => {
+      const file = { variables: both }
+      const read = async () => ({ ...varsSnapshot, variables: file.variables })
+      // A save writes no id twice.
+      const saveVariables = async ({ variables }: { readonly variables: readonly SsisVariableSaveItem[] }) => {
+        file.variables = variables.map((item, index) => variable(item.name, variables.findIndex(other => other.dtsId === item.dtsId) === index ? item.dtsId : `{${index + 1}}`))
+        return read()
+      }
+      const store = new VariablesSessionStore({ loadVariables: read, saveVariables, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+      cleanups.push(() => store.dispose())
+      await store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+      const key = (of: string) => store.get('pkg-1')!.rows.find(row => row.name === of)!.localKey
+      const followed = store.followRow('pkg-1', key(name))
+      const apply = async () => {
+        const { applied } = await store.editFollowed({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Nightly.dtsx' }, followed, () => ({ expression: '7*8' }))
+        const changed = store.get('pkg-1')!.rows.filter(row => row.expression === '7*8').map(row => row.name)
+        expect(applied).toBe(changed.length > 0)
+        return changed
+      }
+      return { store, file, key, apply }
+    }
+    for (const [name, other] of [['First', 'Copy'], ['Copy', 'First']] as const) {
+      const removed = await opened(name)
+      removed.store.removeVariable('pkg-1', removed.key(name))
+      expect(await removed.apply()).toEqual([])
+      await removed.store.save('pkg-1')
+      expect(await removed.apply()).toEqual([])
+      await removed.store.reload('pkg-1')
+      expect(await removed.apply()).toEqual([])
+
+      // Deleted outside, where the other one takes over its key.
+      const gone = await opened(name)
+      gone.file.variables = [variable(other)]
+      await gone.store.reload('pkg-1')
+      expect(await gone.apply()).toEqual([])
+
+      for (const variables of [[variable('Front', '{0}'), ...both], [...both].reverse(), [variable(name)]]) {
+        const moved = await opened(name)
+        moved.file.variables = variables
+        await moved.store.reload('pkg-1')
+        expect(await moved.apply()).toEqual([name])
+      }
+
+      const renamed = await opened(name)
+      renamed.store.updateRow('pkg-1', renamed.key(name), { name: 'Renamed' })
+      await renamed.store.save('pkg-1')
+      await renamed.store.reload('pkg-1')
+      expect(await renamed.apply()).toEqual(['Renamed'])
+    }
+  })
+
   it('marks what the saved package has otherwise, and leaves its expressions to the backend', () => {
     const [count, path] = varsSnapshot.variables
     const unsaved = (variables: Parameters<typeof expressionVariableRefs>[2]) => expressionVariableRefs(varsSnapshot, { scopeId: 'Package\\Seq' }, variables).filter(variable => variable.unsaved).map(variable => variable.name)

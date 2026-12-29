@@ -144,6 +144,8 @@ export interface VariablesPackageSession {
   refusedRow: string
   counter: number
   loadSeq: number
+  /** The read that gave the rows their keys; a save keeps them, the next read gives others. */
+  keysOf: number
   dirtyDisposer: Disposable | null
   disposed: boolean
 }
@@ -163,6 +165,7 @@ export class VariablesSessionStore implements Disposable {
   /** The package the pane moves to once the unsaved edits that hold it back are saved or discarded. */
   private held: VariablesTarget | null = null
   private bindSeq = 0
+  private reads = 0
   private disposed = false
 
   constructor(private readonly host: VariablesStoreHost) {}
@@ -224,6 +227,7 @@ export class VariablesSessionStore implements Disposable {
       refusedRow: '',
       counter: 1,
       loadSeq: 0,
+      keysOf: 0,
       dirtyDisposer: null,
       disposed: false
     }
@@ -394,6 +398,7 @@ export class VariablesSessionStore implements Disposable {
       if (this.disposed || session.disposed || seq !== session.loadSeq) return
       session.snapshot = loaded
       session.rows = loaded.variables.map(toEditableVariableRow)
+      session.keysOf = ++this.reads
       session.loaded = true
       session.dirty = false
       session.dirtyRevision = 0
@@ -450,7 +455,7 @@ export class VariablesSessionStore implements Disposable {
     session.error = ''
     this.notify(packageId)
     try {
-      const sent = sentRows(session)
+      const sent = sentRows(session), { keysOf } = session
       const items: SsisVariableSaveItem[] = sent.rows.map(r => ({
         ...(r.dtsId ? { dtsId: r.dtsId } : {}),
         ...(r.stored && variableKey(r.stored) !== variableKey(r) ? { previous: r.stored } : {}),
@@ -477,6 +482,7 @@ export class VariablesSessionStore implements Disposable {
       session.snapshot = saved
       const newer = sent.newer()
       session.rows = rowsAfterSave(saved.variables.map(toEditableVariableRow), sent.rows, sent.now(), variableKey, settledVariable(newer))
+      session.keysOf = keysOf
       session.loaded = true
       session.dirty = newer
       if (!newer) session.dirtyRevision = 0
@@ -508,17 +514,25 @@ export class VariablesSessionStore implements Disposable {
 
   /**
    * Keeps hold of the variable of one row while an editor is open for it: through a new name, and through a read, which gives the rows
-   * other keys. A variable that only took over its name is another one.
+   * other keys. A variable that only took over its name is another one, and so is one that only shares its id.
    */
   followRow(packageId: string, localKey: string): { readonly current: () => EditableVariableRow | undefined; readonly dispose: () => void } {
-    let last: EditableVariableRow | undefined
-    const current = () => {
-      const rows = this.sessions.get(packageId)?.rows ?? [], known = last
-      const row = rows.find(item => item.localKey === (known?.localKey ?? localKey))
-        ?? (known?.dtsId ? rows.find(item => item.dtsId === known.dtsId) : undefined)
+    let last: { readonly row: EditableVariableRow; readonly keysOf: number; readonly sharedId: boolean } | undefined
+    const sameStored = (item: EditableVariableRow, known: EditableVariableRow) => Boolean(item.stored && known.stored && variableKey(item.stored) === variableKey(known.stored))
+    const find = (rows: readonly EditableVariableRow[], keysOf: number) => {
+      // Until the next read the key is certain. After it, another variable can have the key.
+      if (!last || last.keysOf === keysOf) return rows.find(item => item.localKey === (last?.row.localKey ?? localKey))
+      const { row: known, sharedId } = last
+      const sameId = known.dtsId ? rows.filter(item => item.dtsId === known.dtsId) : []
+      return (sharedId || sameId.length > 1 ? sameId.find(item => sameStored(item, known)) : sameId[0])
         // A file need not give its variables ids; then it is what the file calls it.
-        ?? (known?.stored ? rows.find(item => item.stored && !(item.dtsId && known.dtsId) && variableKey(item.stored) === variableKey(known.stored!)) : undefined)
-      last = row ?? known
+        ?? rows.find(item => !(item.dtsId && known.dtsId) && sameStored(item, known))
+    }
+    const current = () => {
+      const session = this.sessions.get(packageId)
+      const row = session && find(session.rows, session.keysOf)
+      // The file tells whether the id is shared: the other variable may already be deleted from the grid.
+      if (row) last = { row, keysOf: session.keysOf, sharedId: Boolean(row.dtsId) && (session.snapshot?.variables.filter(item => item.dtsId === row.dtsId).length ?? 0) > 1 }
       return row
     }
     current()
