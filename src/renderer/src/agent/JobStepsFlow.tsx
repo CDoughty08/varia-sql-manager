@@ -5,7 +5,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { flowActionWords, flowChecks, flowEdgeKey, flowLayout, flowMetrics, flowNeverRuns, flowReachedFrom, stepsFlow, type FlowCheck, type FlowEdge, type FlowWhich, type StepsFlow } from '../../../shared/agent/flow.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
-import { historyRunKeyText } from '../../../shared/agent/history.ts'
 import { parseSsisCommand } from '../../../shared/agent/ssis-step.ts'
 import { initialStepsDraft, stepText, stepTypeShort, type AgentStepDraft, type AgentStepsDraft } from '../../../shared/agent/steps.ts'
 import type { AgentJobDocumentModel, AgentJobDraft } from '../../../shared/actions/agent-job.ts'
@@ -25,7 +24,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import Icon from '../Icon'
 import type { Camera } from '../plans/geometry'
 import type { FlowCanvas, FlowCanvasColors, FlowCanvasModel, FlowCanvasNode } from './FlowCanvas'
-import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
+import { forcedColors, forcedColorsQuery, type JobDocumentService, type JobDocumentState } from './JobDocumentService'
 import { LastRunPanel, LiveRunPanel, useFlowRun } from './FlowRunPanel'
 import { flowCamera, setFlowCamera } from './step-models'
 import { jobHistoryCopy } from './JobHistory'
@@ -117,13 +116,12 @@ function laidOutWidth(element: HTMLElement | null): number | undefined {
 /** Whether the side panel goes under the graph at this width, as the container queries in styles.css have it: the editor needs more room. */
 const isStacked = (width: number | undefined, editing: boolean) => width !== undefined && width <= (editing ? 1040 : 760)
 
-const forcedQuery = '(forced-colors: active)'
 /** Forced colours replace the canvas's colours, so Flow then offers List instead (as the plan viewer offers its outline). */
 export function useForcedColors(): boolean {
-  const [forced, setForced] = useState(() => typeof matchMedia === 'function' && matchMedia(forcedQuery).matches)
+  const [forced, setForced] = useState(forcedColors)
   useEffect(() => {
     if (typeof matchMedia !== 'function') return
-    const query = matchMedia(forcedQuery), changed = () => setForced(query.matches)
+    const query = matchMedia(forcedColorsQuery), changed = () => setForced(query.matches)
     query.addEventListener('change', changed)
     return () => query.removeEventListener('change', changed)
   }, [])
@@ -143,7 +141,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const { theme, commands, menuTargets, platform } = useWorkbench()
   const colors = useServiceSnapshot(theme).active.colors
   const steps = draft.steps.steps
-  const selectedStep = service.selectedStep(state.id)
+  const selectedStep = service.flowStep(state.id)
   const selected = selectedStep ? steps.indexOf(selectedStep) : -1
   const [adding, setAdding] = useState('TSQL')
   const [zoomStore] = useState(() => new ZoomStore())
@@ -165,40 +163,11 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const checks = useMemo(() => truncated ? [] : flowChecks(draft.steps, flow), [draft.steps, flow, truncated])
   // Show: Steps, or a run drawn over the graph (Run, or Live run while the job runs).
   const run = useFlowRun(state, model, draft.steps, flow, service)
-  // Keep Run view's graph selection and step passes table in lockstep: opening a run aligns the graph to its chosen row,
-  // and selecting a step in the graph jumps the table to that step's last pass without clobbering an explicit pass click.
-  const historyView = service.history?.getSnapshot?.().documents[state.id]
-  const lastRunKey = run?.overlay === 'last' && run.run && !run.reading ? `${historyRunKeyText(run.run.key)}:${historyView?.stepsFor ?? ''}` : undefined
-  const runSyncedKey = useRef<string | undefined>(undefined)
-  const runSyncedStep = useRef<number>(selected)
-  useEffect(() => {
-    if (!lastRunKey || !run || !historyView) { runSyncedKey.current = undefined; runSyncedStep.current = selected; return }
-    const chosenRow = run.rows.find(row => row.instance === historyView.step)
-    const chosenPass = chosenRow ? run.passes.find(pass => pass.rows.includes(chosenRow)) : undefined
-    if (runSyncedKey.current !== lastRunKey) {
-      runSyncedKey.current = lastRunKey
-      const initial = chosenPass && chosenPass.at >= 0 ? chosenPass.at : selected
-      runSyncedStep.current = initial
-      if (initial !== selected) {
-        const step = steps[initial]
-        if (step) service.selectStep(state.id, step.key)
-      }
-      return
-    }
-    if (runSyncedStep.current !== selected) {
-      runSyncedStep.current = selected
-      if (selected >= 0 && chosenPass?.at !== selected) {
-        for (let index = run.passes.length - 1; index >= 0; index--) {
-          const pass = run.passes[index]!
-          if (pass.at === selected) {
-            const last = pass.rows[pass.rows.length - 1]
-            if (last) service.history.selectStep(state.id, last.instance)
-            break
-          }
-        }
-      }
-    }
-  }, [lastRunKey, run, historyView, selected, steps, service, state.id])
+  const history = service.history.get(state.id)
+  // A run in which no step failed chooses no row, so the list goes to the step the graph stands on. Run's selection is History's own (flowStep):
+  // reading or following a run never moves the step the editor has open.
+  const unchosen = run?.overlay === 'last' && !run.reading && !!run.passes.length && !state.stepEditor && selectedStep && !history?.wanted && history?.step === undefined ? selectedStep.key : undefined
+  useEffect(() => { if (unchosen) service.history.pickFlowStep(state.id, unchosen) }, [unchosen, service, state.id])
   const running = !!state.live?.running
   // The switch shows the overlay chosen, even while its run is not readable yet (no connection): the panel says why nothing is drawn.
   const shown = service.flowOverlayOf(state.id) ?? 'targets'
@@ -407,7 +376,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const menuTarget = useMenuTarget<HTMLElement>((tree, from) => {
     const item = from.closest('[data-step-key]')
     const key = item ? item.getAttribute('data-step-key')
-      : from === tree ? service.selectedStep(state.id)?.key
+      : from === tree ? service.flowStep(state.id)?.key
         : latest.current.steps[canvas.current?.pressedNode() ?? -1]?.key
     return key ? { kind: 'agentStep', tabId: state.id, key } : null
   }, () => root.current ?? undefined)
@@ -526,7 +495,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
       <div className="agent-flow-side" ref={sideRef}>
         <div className="agent-flow-side-inner">
         {run && !editing ? <>
-          {run.overlay === 'last' ? <LastRunPanel state={state} model={model} run={run} service={service} select={at => { const step = steps[at]; if (step) service.selectStep(state.id, step.key) }} />
+          {run.overlay === 'last' ? <LastRunPanel state={state} model={model} run={run} selected={selected} service={service} select={at => { const step = steps[at]; if (step) service.selectStep(state.id, step.key) }} />
             : <LiveRunPanel state={state} model={model} run={run} flow={flow} service={service} />}
           {selectedSection}
         </> : shown !== 'targets' && !editing ? <>

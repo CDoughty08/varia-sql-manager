@@ -334,6 +334,41 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     vi.unstubAllGlobals()
   })
 
+  it('closes the Vitals overlay when a link in it is followed or another tab is chosen, with the focus on that tab', () => {
+    const observers: (() => void)[] = []
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { observers.push(cb) } observe() {} disconnect() {} })
+    const Host = () => {
+      const [tab, setTab] = useState('sec-1')
+      const link = (id: string) => createElement('button', { type: 'button', id: 'to-' + id, 'data-vitals-link': '', onClick: () => setTab(id) }, id)
+      return createElement(ObjectInspectorFrameView, {
+        id: 'insp', title: 'Nightly', surface: 'full', tabs: makeTabs(3), activeTab: tab, onSelectTab: setTab,
+        vitals: createElement('div', null, link('sec-1'), link('sec-2'), createElement('button', { type: 'button', id: 'plain' }, 'Copy')), vitalsOverlayWidth: 900
+      })
+    }
+    const el = mount(createElement(Host))
+    Object.defineProperty(el.querySelector('.inspector-split')!, 'clientWidth', { configurable: true, value: 780 })
+    act(() => { observers.forEach(cb => cb()) })
+    const overlay = () => el.querySelector('.inspector-vitals-overlay')
+    const show = () => { act(() => { el.querySelector<HTMLButtonElement>('.inspector-vitals-toggle')!.click() }) }
+    const press = (id: string) => { const button = el.querySelector<HTMLButtonElement>('#' + id)!; act(() => { button.focus(); button.click() }) }
+    const focused = () => (document.activeElement as HTMLElement).dataset.inspectorTab
+    show()
+    press('plain')
+    expect(overlay()).not.toBeNull()
+    press('to-sec-2')
+    expect(overlay()).toBeNull()
+    expect(focused()).toBe('sec-2')
+    // Also a link to the page under it.
+    show()
+    press('to-sec-2')
+    expect(overlay()).toBeNull()
+    expect(focused()).toBe('sec-2')
+    show()
+    act(() => { el.querySelector<HTMLButtonElement>('[role="tab"][data-inspector-tab="sec-3"]')!.click() })
+    expect(overlay()).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
   it('uses roving tabindex where arrows move focus without selecting lazy tabs, and Enter/Space selects', () => {
     const onSelectTab = vi.fn()
     const el = mount(createElement(ObjectInspectorFrameView, {

@@ -74,7 +74,7 @@ function Reading({ service, id, words }: { readonly service: JobDocumentService;
 }
 
 /** Run's panel: the run's summary, every pass in order, and the selected (at first the failed) step's whole message. */
-export function LastRunPanel({ state, model, run, service, select }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly service: JobDocumentService; readonly select: (at: number) => void }) {
+export function LastRunPanel({ state, model, run, selected: at, service, select }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly selected: number; readonly service: JobDocumentService; readonly select: (at: number) => void }) {
   const history = service.history
   const view = history.get(state.id)
   const ended = history.ended(state.id)
@@ -131,6 +131,11 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
       {view.message?.state === 'failed' && <p className="field-note"><Icon name="warning" />{jobHistoryText.messageFailed}</p>}
       <pre className="agent-job-history-message-text">{text}</pre>
       {view.notice && <p className="document-status" role="status">{view.notice}</p>}
+    </section>}
+    {!chosen && view.wanted && !run.reading && at >= 0 && <section className="agent-flow-sec" aria-label={`Step ${at + 1} message`}>
+      <h4>{`Step ${at + 1} message`}</h4>
+      <p className="field-note">{view.stepsCut ? `History did not read this step's rows in this run, so there is no message.`
+        : runIsInProgress(selected) ? 'This step has not finished in this run, so there is no message yet.' : 'This step did not run in this run, so there is no message.'}</p>
     </section>}
     <p className="field-note">Numbers on the edges are the order the run took them; a step that ran more than once shows {'×'}N and its last passes, and the table lists every pass. The run box and History's list share one selected run.</p>
   </>

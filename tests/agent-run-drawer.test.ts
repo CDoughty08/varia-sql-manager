@@ -506,6 +506,41 @@ describe('Job Activity Monitor run drawer', () => {
     expect(host.textContent).toContain('This job is not running.')
   })
 
+  it('waits on Current run while a requested start has not begun, and never shows the run before it', async () => {
+    const { fixture, service, id, host, list, history } = await mount()
+    fixture.api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } })
+    await act(async () => {
+      await fixture.starts.start({
+        action: 'startJob', connectionId: 'c1', requestId: crypto.randomUUID(), target: { kind: 'agentJob', name }, agentIdentity: { jobId: job }
+      }, stamp)
+      service.viewRunActivity('c1', job, name)
+    })
+    expect(fixture.starts.pending('c1', job.toUpperCase())).toBe(true)
+    // Agent has only taken the request: the job is not running yet, and its last run is the one before.
+    const idle = [[job, name, 'sa', 'No', 'Yes']]
+    await sample(list, 1, { 1: [result(11, 'The run before')] })
+    await sample(history().at(-1)!, 1, { 0: [run(11, true)], 2: idle })
+    await sample(history().at(-1)!, 2, { 0: [run(11, true)], 2: idle })
+    expect(service.get(id)?.expanded?.current).toBe(true)
+    expect(host.textContent).not.toContain('The run before')
+    // Then it begins it, and the drawer has the run that was started.
+    await sample(history().at(-1)!, 3, { 0: [run(21), run(11, true)], 2: activity })
+    await sample(history().at(-1)!, 4, { 0: [run(21)], 1: [step(21, 21)] })
+    expect(service.get(id)?.expanded).toMatchObject({ current: true, run: { job, instance: 21 } })
+    expect(host.textContent).toContain('Message 21')
+  })
+
+  it('goes to Last run once the requested run has been seen to end', async () => {
+    const { fixture, service, id, history } = await mount(true)
+    const pending = vi.spyOn(fixture.starts, 'pending').mockReturnValue(true)
+    const idle = [[job, name, 'sa', 'No', 'Yes']]
+    await sample(history()[0], 1, { 0: [run(11, true)], 2: idle })
+    expect(service.get(id)?.expanded?.current).toBe(true)
+    pending.mockReturnValue(false)
+    await sample(history()[0], 2, { 0: [run(11, true)], 2: idle })
+    expect(service.get(id)?.expanded?.current).toBe(false)
+  })
+
   it('cancels message reads and blocks drawer actions on a lost connection with its id retained', async () => {
     const { fixture, service, id, host, list, button } = await mount()
     const clipped = 'x'.repeat(agentLimits.gridMessageChars - 1) + '…'

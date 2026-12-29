@@ -197,10 +197,10 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
     return () => { releasePreview.current = undefined; release() }
   }, [needsHistory, documentId, service, job, candidate, connectionId, retry])
 
-  // View activity opens Current run while the job runs, or Last run once it has ended.
+  // Each sample that finds no run asks again: what View activity waits for may have ended since the last one.
   useEffect(() => {
-    if (expanded.fallback && current && shown?.idle && !shown.run) service.showRun(documentId, false)
-  }, [expanded.fallback, current, shown?.idle, shown?.run, service, documentId])
+    if (current && shown?.idle) service.currentRunIdle(documentId)
+  }, [current, shown, service, documentId])
 
   // An explicit selection is an instance id. A sort, step retry or arriving outcome cannot change it.
   const rows = shown?.steps ?? noSteps

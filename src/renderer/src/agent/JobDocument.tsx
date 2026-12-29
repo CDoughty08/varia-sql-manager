@@ -451,7 +451,7 @@ function JobVitals({ state, live, model, draft, problems, missing, nextRun, usua
           {problems.map((problem, index) => {
             const targetTab = jobInspectorTab(agentJobFieldSection[problem.field], !!state.source, !!model.job)
             return <li key={`${problem.field}-${index}`} data-severity={problem.severity}>
-              <button type="button" className="agent-job-vitals-problem" onClick={() => onSelectTab(targetTab)}>
+              <button type="button" className="agent-job-vitals-problem" data-vitals-link="" onClick={() => onSelectTab(targetTab)}>
                 <Icon name={problem.severity === 'error' ? 'error' : 'warning'} />
                 <span>{problem.message}</span>
               </button>

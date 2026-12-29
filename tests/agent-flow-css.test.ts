@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { compare, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 
 // Steps › Flow in a narrow pane (a split editor): the side panel, 380 px or 560 px with the docked editor, would leave the graph no width,
@@ -40,7 +41,11 @@ it('stacks the Flow side panel under the graph when the pane cannot fit both, on
 it('keeps the Flow run steps header flush with the top of its scroll panel and draws a bottom line', () => {
   expect(valueOf('.agent-flow-side', 'padding')).toBe('0')
   expect(valueOf('.agent-flow-side-inner', 'padding')).toBe('var(--varia-space-3)')
-  expect(valueOf('.agent-flow-passes thead th', 'box-shadow')).toBe('inset 0 -1px 0 var(--varia-panel-border)')
+  // One line, not the table's own border with a shadow above it.
+  const head = '.agent-table.agent-flow-passes thead th'
+  expect(valueOf(head, 'box-shadow')).toBe('inset 0 -1px 0 var(--varia-panel-border)')
+  expect(valueOf(head, 'border-bottom')).toBe('0')
+  expect(compare(specificity(head), specificity('.agent-table thead th'))).toBeGreaterThan(0)
 })
 
 it('colors Flow check codicons and SVG icons via data-icon and stacks the fix button under full-width detail', () => {

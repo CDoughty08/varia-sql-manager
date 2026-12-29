@@ -4520,11 +4520,13 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
    progress comes and goes. Without room for the pill the spinner stands alone in the gap before the controls. */
 .document-progress { container: document-progress / inline-size; position: relative; display: flex; flex: 1 1 0; align-self: center; min-width: 0; height: 20px; margin-inline-start: calc(-1 * var(--varia-space-2)); }
 .document-crumbs ~ .document-progress, .document-crumbs ~ .document-state-room:has(> .document-progress) { margin-inline-end: calc(-1 * var(--document-path-gap, 0px)); }
-.document-progress > .status-pill { flex: 0 1 auto; margin-inline-start: var(--varia-space-2); }
+.document-progress > .status-pill { flex: none; margin-inline-start: var(--varia-space-2); }
+/* The words are whole or left out: they have their width only where the slot holds the pill's margin, paddings, border and glyph besides them. */
+.document-progress > .status-pill > .status-pill-label { flex: none; margin-inline-start: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; width: calc-size(max-content, clamp(0px, (100cqi - 3 * var(--varia-space-2) - var(--varia-glyph-sm) - 2px - size) * 9999, size)); }
 /* In the place of the state it waits for, with what the header has left over as well. */
 .document-state-room:has(> .document-progress) { flex-grow: 1; }
 .document-state-room > .document-progress { flex: none; align-self: stretch; }
-@container document-progress (max-width: 140px) {
+@container document-progress (max-width: 35px) {
   .document-progress > .status-pill { position: absolute; inset-inline-start: var(--varia-space-0); max-width: none; margin: 0; padding: 0; border: 0; background: transparent; }
   .document-progress .status-pill-label { display: none; }
 }
@@ -4888,7 +4890,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-flow-show .segmented-option { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-flow-run { width: 100%; max-width: none; }
 .agent-flow-passes { width: 100%; font-size: var(--varia-size-sm); }
-.agent-flow-passes thead th { box-shadow: inset 0 -1px 0 var(--varia-panel-border); }
+/* The line is a shadow alone, which stays with the stuck header; a border there would draw it twice. */
+.agent-table.agent-flow-passes thead th { border-bottom: 0; box-shadow: inset 0 -1px 0 var(--varia-panel-border); }
 .agent-flow-passes tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .agent-flow-agent-message { display: block; margin-top: var(--varia-space-1); font-size: var(--varia-size-xs); }
 .agent-flow-running { color: var(--varia-focusBorder); }

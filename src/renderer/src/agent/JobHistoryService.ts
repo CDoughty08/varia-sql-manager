@@ -56,6 +56,10 @@ export interface JobHistoryState {
   readonly failedSteps?: Readonly<Record<string, number>>
   /** The row whose message the detail shows (its instance), and that message. */
   readonly step?: number
+  /** The step picked in Flow's graph (its draft key) that has no row in `run`: not read yet, or it did not run. No row is chosen then. */
+  readonly wanted?: { readonly run: string; readonly key: string }
+  /** The step Flow's graph stood on before the run changed: it stays there until the new run's rows choose one. */
+  readonly held?: string
   readonly message?: JobHistoryMessage
   readonly usual?: JobUsual
   readonly notice?: string
@@ -77,6 +81,11 @@ export interface JobHistoryServiceOptions {
   /** Tells when connectionOf, visible or unfiltered may have changed. */
   readonly subscribe: (listener: () => void) => () => void
   readonly newId: () => string
+  /** How the run's rows and the draft's steps are matched, for Flow's Run: a row's step, and the row a step picked in the graph chooses. */
+  readonly flowSteps?: {
+    readonly keyOf: (id: string, rows: readonly JobHistoryStep[], instance: number) => string | undefined
+    readonly rowOf: (id: string, rows: readonly JobHistoryStep[], key: string) => JobHistoryStep | undefined
+  }
   readonly generationOf?: (connectionId: string) => number | undefined
 }
 
@@ -353,8 +362,28 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const state = this.get(id)
     const row = state?.steps.find(step => step.instance === instance)
     if (!state || !row || state.step === instance) return
-    this.patch(id, { step: instance, message: undefined, notice: undefined })
+    this.patch(id, { step: instance, wanted: undefined, message: undefined, notice: undefined })
     void this.readMessage(id, row).catch(onUnexpectedError)
+  }
+  /** The step (its draft key) Flow's Run stands on: the chosen row's, so the graph and the list cannot part. It is never the step the editor has
+   *  open, which only a person changes. */
+  flowStep(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state?.selected) return undefined
+    const run = historyRunKeyText(state.selected)
+    if (state.wanted?.run === run) return state.wanted.key
+    return state.stepsFor !== run || state.step === undefined ? state.held : this.options.flowSteps?.keyOf(id, state.steps, state.step)
+  }
+  /** A step picked in Flow's graph under Run: the list goes to that step's last row, or chooses none while it has none. */
+  pickFlowStep(id: string, key: string): void {
+    const state = this.get(id)
+    if (!state?.selected) return
+    const run = historyRunKeyText(state.selected)
+    // The row chosen among a step's several passes stays; a step only held from the run before is not chosen yet.
+    if ((state.step !== undefined || state.wanted?.run === run) && this.flowStep(id) === key) return
+    const row = state.stepsFor === run ? this.options.flowSteps?.rowOf(id, state.steps, key) : undefined
+    if (row) this.selectStep(id, row.instance)
+    else this.patch(id, { wanted: { run, key }, step: undefined, message: undefined, notice: undefined })
   }
   /** The detail's message as the section shows it: the whole one once read, else the grid's copy. */
   messageText(id: string): string | undefined {
@@ -519,10 +548,12 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const ownRows = !changed && !!state.selected && steps.some(step => step.instance === state.selected!.instance)
     // A refreshed row can keep the same instance. Never publish it with an earlier row's message or copy receipt.
     const previous = state.steps.find(step => step.instance === state.step)
-    const chosen = steps.find(step => step.instance === state.step) ?? failedStep(steps)
+    // A step picked in Flow's graph waits for its own row rather than giving way to the failed one.
+    const wanted = state.wanted && state.wanted.run === stepsFor ? state.wanted : undefined
+    const chosen = wanted ? this.options.flowSteps?.rowOf(id, steps, wanted.key) : steps.find(step => step.instance === state.step) ?? failedStep(steps)
     const replaced = state.stepsSource !== stepsSource || previous?.instance !== chosen?.instance || previous?.stepId !== chosen?.stepId
       || previous?.started !== chosen?.started || previous?.message !== chosen?.message
-    const selection = replaced ? { step: chosen?.instance, message: undefined, notice: undefined } : {}
+    const selection = replaced ? { step: chosen?.instance, message: undefined, notice: undefined, ...chosen ? { wanted: undefined } : {} } : {}
     // A cut list may miss a later failure, so it names no step.
     const failedAt = ownRows && stepsFor && stepCells.total <= steps.length ? failedStep(steps)?.stepId : undefined
     const next: Partial<JobHistoryState> = {
@@ -577,7 +608,9 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     for (const key of Object.keys(patch) as (keyof JobHistoryState)[]) {
       if (!Object.is(state[key], patch[key])) { dirty = true; break }
     }
-    if (dirty) this.put(id, { ...state, ...patch })
+    if (!dirty) return
+    const next = { ...state, ...patch }
+    this.put(id, sameRun(state.selected, next.selected) ? next : { ...next, wanted: undefined, held: this.flowStep(id) })
   }
 }
 

@@ -36,8 +36,8 @@ export const nextMethods = (methods: number): number => {
 export const deleteBlocked = (changes: number, model: Pick<AgentOperatorsModel, 'readOnly'>): string | undefined => changes > 0 ? agentObjectText.saveFirst : model.readOnly
 
 /** The grid body's note without alert rows; the operator headers still show, so any operator can be selected, opened, tested or deleted. */
-export const alertsNote = (model: Pick<AgentOperatorsModel, 'alerts' | 'platform'>): string =>
-  model.alerts ? 'The server has no alerts. Add recommended alerts creates the usual set.' : model.platform === 'windows' ? agentAlertText.readAlertsDenied : agentAlertText.platformAlerts
+export const alertsNote = (model: Pick<AgentOperatorsModel, 'alerts' | 'platform' | 'sysadmin'>): string =>
+  model.alerts ? `The server has no alerts.${model.sysadmin ? ' Add Recommended Alerts creates the usual set.' : ''}` : model.platform === 'windows' ? agentAlertText.readAlertsDenied : agentAlertText.platformAlerts
 
 export function gridStep(key: string, ctrl: boolean, at: { readonly row: number; readonly column: number }, rows: number, columns: number): { row: number; column: number } | undefined {
   const clamp = (value: number, size: number) => Math.max(0, Math.min(size - 1, value))

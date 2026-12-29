@@ -247,6 +247,12 @@ export class AgentJobStarts extends SnapshotStore<number> {
     this.changed()
   }
 
+  /** A start of this job was sent and no run of it has been seen to end since: a sample that says it is not running may be from before Agent began it. */
+  pending(connectionId: string, jobId: string): boolean {
+    const target = agentBinding(this.options.connections, connectionId)?.target, id = jobId.toLowerCase()
+    return target !== undefined && [...this.receipts].some(receipt => receipt.target === target && receipt.job.id.toLowerCase() === id)
+  }
+
   get unresolvedCount(): number { return this.unresolved.size }
 
   /** Acknowledgments apply only to the exact set displayed. Replacements and in-flight requests stay protected. */

@@ -214,9 +214,9 @@ registry of starts, keyed by authenticated connection target and immutable job I
 handle and generation), so a job is not started twice by accident.
 
 - **Start requested** means Agent accepted the request: `sp_start_job` only posts it, so a row can still show the
-  previous run. **View activity** opens Current run in Job Activity Monitor by job ID while the job is running, or Last
-  run once it has ended, keeping the monitor's selection and filters. **View current run** is offered for a job already
-  running.
+  previous run. **View activity** opens Current run in Job Activity Monitor by job ID, keeping the monitor's selection
+  and filters, and goes to Last run once the job has ended. While the requested run has not been seen to end it stays on
+  Current run, as Last run could still be the run before it. **View current run** is offered for a job already running.
 - A definite refusal releases the reservation. After an accepted request, a completed run seen in either monitor, Job
   Properties, History or the status bar releases it when the run started at or after the server-dated request and after
   the previous run. This works for fast jobs and for jobs outside the status bar's watch limit.
@@ -486,6 +486,9 @@ from that run's row in [History](#history), a dash until it is read (its tooltip
 included). The strip, Save and the tabs keep room for their longest usual words, so nothing beside them moves when a
 value arrives, Save starts to count or a section is marked.
 
+When the page is 900 px wide or less, Vitals is closed and its button opens it over the page. Escape, a click beside it,
+another tab or a problem followed from it closes it again.
+
 Another owner's job below sysadmin opens read-only with the reason. Edits mark the tab dirty, Save counts them ("Save ·
 2", whose name and tooltip say "2 changes") and closing asks to save.
 
@@ -499,13 +502,15 @@ the step they name. Delete acts at once and moves the focus to the list (in Flow
 deletes nothing. Its notification names the steps that went to the deleted one and now quit reporting failure (as SSMS
 does); Undo puts it all back, and the focus on the steps again.
 
-The editor shows the step's name and type, then the type's fields. The types come from the server's `syssubsystems`,
+The editor shows the step's name and type, then the type's fields. In a narrow editor its Move up, Move down, Make Start
+step and Delete buttons show only their icons. The types come from the server's `syssubsystems`,
 within the [platform gates](#platform-gates).
 
 - **T-SQL**: a Monaco editor that completes against the step's database, with **Parse** and **Open in query window** (a
   new query tab on the job's connection and the step's database). Parse is `language.parse`: ScriptDom's parser on a
   large-stack backend thread, nothing runs; text nested more than 128 parentheses deep is reported too deep to parse.
-  Another command or type drops its result.
+  Parsing and "no errors" show beside the command's buttons, errors in a list under the command, where the last ones
+  stay until the next answer. Another command or type drops the result.
 - **PowerShell** and **CmdExec**: their own editors, with Run as (the SQL Server Agent service account, or a proxy
   granted to the step's type, `sp_help_proxy @subsystem_name`) and CmdExec's success exit code. **Load from file…**
   opens main's own dialog filtered to the type's scripts (`.ps1`, `.psm1`, `.psd1`; `.bat`, `.cmd`) plus All files. The
@@ -609,6 +614,10 @@ graph from History's own `agent.history` view, which runs while an overlay shows
   · 3" for an edge taken twice). Each step says how its passes ended and how long they took: ×N with the last two
   passes, and its retries. A pass is a step's rows up to its first row that is not a Retry. Steps never reached fade and
   say Not run.
+- The graph and the list of passes stand on one step: at first the failed one, then the one picked in either (a step
+  picked in the graph chooses its last pass). A step without a row in the run chooses no pass, and the panel says that
+  it did not run. This selection is the run's own: reading, picking or following a run never changes the step the docked
+  editor has open, and closing the editor takes the graph and the list to that step.
 - A run whose rows History cut short draws no last edge and shows — for the steps past them. An edge the draft has
   changed since the run is left off rather than drawn wrong. A pass of a deleted step (even when a later step took its
   id), or of a step past those Varia reads, is counted in the panel.
@@ -1164,9 +1173,9 @@ Search Objects' details pane shows the same CREATE script beside an object's liv
   Notifications tabs), so no surface nests vertical scrollbars. The job document's Vitals rail reuses
   `workbench.inspector.vitals`. Job Activity Monitor, Agent Overview, Log File Viewer, Schedules, Create several and New
   Job's start panel use `DocumentFrame`. Agent Properties is a modal dialog (`AgentPropertiesPages.tsx`).
-- **Alignment.** Forms align labels on a `160 px` `PropertyField` column, `FactGrid` rows start their values in the same
-  place, and dialogs (Add Recommended Alerts, Delete operator) use the same rows. A value that cannot be edited (an
-  existing credential's name) is a read-only `.property-input` marked `data-fixed`, drawn as text; a read-only field
+- **Alignment.** Forms align labels on a `PropertyField` column of 28 % of the page, from 156 to 220 px, `FactGrid` rows
+  start their values in the same place, and dialogs (Add Recommended Alerts, Delete operator) use the same rows. A value
+  that cannot be edited (an existing credential's name) is a read-only `.property-input` marked `data-fixed`, drawn as text; a read-only field
   that a button fills stays a box. The overview's fix buttons align on a `156 px` right column. Step cards
   (`.agent-step-flow`) use a `44px minmax(0, 1fr) minmax(0, 1fr)` grid with a mono type badge (full name in the tooltip)
   and equal single-line `✓` / `✗` columns.

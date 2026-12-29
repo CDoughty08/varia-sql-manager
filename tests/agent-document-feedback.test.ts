@@ -172,8 +172,12 @@ describe('what an Agent document says about its last action', () => {
     expect(valueOf('container')).toBe('document-progress / inline-size')
     // Without room for the pill its spinner still shows, over the gap: out of flow, so it takes nothing either.
     const bare = rules.filter(rule => rule.at.join().startsWith('@container document-progress'))
-    const maxWidth = Number(/max-width:\s*(\d+)px/.exec(bare[0]?.at.join() ?? '')?.[1] ?? 0)
-    expect(maxWidth).toBeGreaterThanOrEqual(90)
+    // At any other width the words are whole or have no width at all, whichever document's they are: never cut to a few letters.
+    const words = rules.find(rule => rule.selector === '.document-progress > .status-pill > .status-pill-label')!
+    expect(words.at).toEqual([])
+    expect(words.declarations).toContainEqual({ property: 'flex', value: 'none' })
+    expect(words.declarations.find(item => item.property === 'width')?.value).toMatch(/^calc-size\(max-content, clamp\(0px, \(100cqi - .* - size\) \* 9999, size\)\)$/)
+    expect(rules.find(rule => rule.selector === '.document-progress > .status-pill')?.declarations).toContainEqual({ property: 'flex', value: 'none' })
     expect(bare.find(rule => rule.selector.endsWith('> .status-pill'))?.declarations).toContainEqual({ property: 'position', value: 'absolute' })
     expect(bare.find(rule => rule.selector.endsWith('.status-pill-label'))?.declarations).toEqual([{ property: 'display', value: 'none' }])
     expect(rules.filter(rule => rule.selector.includes('.document-crumbs ~ .document-progress')).flatMap(rule => rule.declarations))

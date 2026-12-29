@@ -38,13 +38,16 @@ export function runStepIndex(steps: readonly FlowRunStep[], row: { readonly step
   return at >= 0 && steps[at]!.name !== row.name && names?.has(steps[at]!.name) ? -1 : at
 }
 
+/** Every step name in a run's rows, for `runStepIndex`. */
+export const runStepNames = (rows: readonly JobHistoryStep[]): ReadonlySet<string> => new Set(rows.flatMap(row => row.stepId > 0 ? [row.name] : []))
+
 /**
  * A run's step rows (the job outcome row, step 0, is left out) as passes, in the order they ran. A run that is still going can end with
  * Retry rows of a step that has not finished: they are left out, since that pass has no outcome yet.
  */
 export function runPasses(rows: readonly JobHistoryStep[], steps: readonly FlowRunStep[]): FlowPass[] {
   const ordered = rows.filter(row => row.stepId > 0).sort((a, b) => a.instance - b.instance)
-  const names = new Set(ordered.map(row => row.name))
+  const names = runStepNames(rows)
   const passes: FlowPass[] = []
   let pending: JobHistoryStep[] = []
   for (const row of ordered) {

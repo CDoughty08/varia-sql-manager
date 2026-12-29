@@ -136,6 +136,7 @@ export interface ExpandedJob {
   readonly id: string
   readonly name: string
   readonly current?: boolean
+  /** Opened by an activity link, which goes to Last run once the job is known to have ended. */
   readonly fallback?: boolean
   readonly revision?: number
   readonly run?: HistoryRunKey
@@ -606,6 +607,14 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.setState(id, { expanded: { id: jobId.toLowerCase(), name: jobName, current: true, fallback: true, revision: (this.get(id)?.expanded?.revision ?? 0) + 1 } })
     this.options.documents.focusActive()
     return id
+  }
+
+  /** The drawer's Current run says the job is not running. An activity link then shows Last run, except while a requested start is still unanswered:
+   *  Agent may not have begun that run yet, and Last run would be the one before it. */
+  currentRunIdle(id: string): void {
+    const state = this.get(id), job = state?.expanded
+    if (!job?.fallback || !job.current || !state?.connectionId || this.options.starts?.pending(state.connectionId, job.id)) return
+    this.showRun(id, false)
   }
 
   showRun(id: string, current: boolean): void {

@@ -115,6 +115,53 @@ async function mountJob(model: AgentJobDocumentModel) {
   return { fixture, id, host }
 }
 
+const runRow = (instance: number, outcome = 'Failed') =>
+  ['2026-11-20 02:00:00', 'Nightly', outcome, '00:00:10', '3', 'Job ' + outcome.toLowerCase(), `${jobId}:${instance}`, jobId, outcome === 'Failed' ? 'error' : 'ok']
+/** A run's rows: its steps in order, then the outcome row, whose instance names the run. */
+const stepRowsOf = (instance: number, steps: readonly (readonly [number, string, string])[]) => {
+  const first = instance - steps.length, own = [jobId, `${jobId}:${instance}`]
+  const failed = steps.some(([, , outcome]) => outcome === 'Failed')
+  return [
+    ...steps.map(([step, name, outcome], at) => [String(step), name, outcome, '2026-11-20 02:00:00', '00:00:02', '', '', '', `Step ${step} message`, String(first + at), ...own, outcome === 'Failed' ? 'error' : 'ok']),
+    ['0', '(Job outcome)', failed ? 'Failed' : 'Succeeded', '2026-11-20 02:00:00', '00:00:10', '', '', '', 'Job ended', String(instance), ...own, failed ? 'error' : 'ok']
+  ]
+}
+/** Turns Flow's Run on and gives what answers its history view: run 14, whose step 3 failed. */
+async function openRun(fixture: Awaited<ReturnType<typeof mountJob>>['fixture'], id: string) {
+  await act(async () => { fixture.jobDocuments.setFlowOverlay(id, 'last'); await settled() })
+  const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-job-history:' + id)!
+  expect(handle).toBeDefined()
+  const runRows = [runRow(14)], stepRows = stepRowsOf(14, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Succeeded'], [3, 'Load', 'Failed']])
+  const sendTick = async (seq: number, tables: [number, string[][]][]) => {
+    await act(async () => {
+      const entries = tables.map(([table, rows]) => {
+        const descriptor = {
+          generation: seq, resultId: `${seq}-${table}`, rowsAvailable: rows.length, truncated: false,
+          columns: liveProbes[agentHistoryProbe].tables![table].columns.map(column => ({ ...column, wire: 'text', nullable: true }))
+        }
+        handle.tables.set(`${agentHistoryProbe}:${table}`, {
+          revision: seq, descriptor,
+          handle: {
+            getWindow: async (first: number, count: number, { colStart, colEnd }: { colStart: number; colEnd: number }) => {
+              const slice = rows.slice(first, first + count)
+              const text = slice.flatMap(row => row.slice(colStart, colEnd))
+              return { first, count: slice.length, colStart, colEnd, text, flags: new Uint8Array(text.length) }
+            }
+          }
+        } as never)
+        return { table, descriptor, revision: seq }
+      })
+      handle.deliver({
+        type: 'live.tick', seq, sampledAt: seq,
+        samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 5000, tables: entries }]
+      } as never)
+      handle.set({ status: 'live' })
+      await settled()
+    })
+  }
+  return { runRows, stepRows, sendTick }
+}
+
 describe('SQL Server Agent UI fixes (Batch 9)', () => {
   it('UI-150: keeps Job Diff chosen step selection color under the pointer', () => {
     const rules = stylesheetRules()
@@ -232,6 +279,17 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     await act(async () => { parseBtn.click(); await settled() })
     expect(host.querySelector('.agent-step-parse-inline')).toBeNull()
     expect(host.querySelector('.agent-step-parse')?.textContent).toContain('Incorrect syntax')
+
+    // Parsing again keeps them in place until the answer, so the fields below move once at most.
+    let answer!: (value: unknown) => void
+    languageParse.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    await act(async () => { parseBtn.click(); await settled() })
+    expect(host.querySelector('.agent-step-parse-inline')?.textContent).toBe('Parsing…')
+    expect(host.querySelector('.agent-step-parse')?.textContent).toContain('Incorrect syntax')
+    expect(host.querySelector('.agent-step-parse')?.getAttribute('aria-busy')).toBe('true')
+    await act(async () => { answer({ ok: true, value: { errors: [], truncated: false } }); await settled() })
+    expect(host.querySelector('.agent-step-parse')).toBeNull()
+    expect(host.querySelector('.agent-step-parse-inline')?.textContent).toBe(stepText.parseOk)
   })
 
   it('UI-272: removes editing instructions on read-only Agent pages and dims disabled Alert chip remove buttons', async () => {
@@ -242,6 +300,14 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     const stepFoot = host.querySelector('.agent-step-list-foot .field-note')!.textContent!
     expect(stepFoot).toBe(stepText.readOnlyHint)
     expect(stepFoot).not.toContain('Drag to reorder')
+
+    // An empty job says it has no steps, and asks only someone who can add one to do so.
+    for (const readOnly of [true, false]) {
+      const { steps: _steps, ...rest } = sampleJobModel()
+      const empty = await mountJob({ ...rest, steps: [], ...readOnly ? { sysadmin: false, readOnly: readOnlyModel.readOnly } : {} } as AgentJobDocumentModel)
+      await act(async () => { empty.fixture.jobDocuments.setFrame(empty.id, { ...empty.fixture.jobDocuments.get(empty.id)!.frame, section: 'steps' }); await settled() })
+      expect(empty.host.querySelector('[role="listbox"][aria-label="Steps"]')!.textContent).toBe(readOnly ? stepText.noneView : stepText.none)
+    }
 
     // Steps Flow shows View step and read-only hint.
     await act(async () => { fixture.jobDocuments.setStepsView(id, 'flow'); await settled() })
@@ -303,50 +369,11 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     const btn = checkWithFix!.querySelector('button')!
     expect(detail.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
-    // UI-304: switch to Run overlay and feed a multi-pass run whose failed step is step 3 (pass 3, instance 13).
-    await act(async () => { fixture.jobDocuments.setFlowOverlay(id, 'last'); await settled() })
-    const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.owner.key === 'agent-job-history:' + id)!
-    expect(handle).toBeDefined()
-    const runRows = [
-      ['2026-11-20 02:00:00', 'Nightly', 'Failed', '00:00:10', '3', 'Job failed', `${jobId}:14`, jobId, 'error']
-    ]
-    const stepRows = [
-      ['1', 'Extract', 'Succeeded', '2026-11-20 02:00:00', '00:00:02', '', '', '', 'Step 1 message', '11', jobId, `${jobId}:14`, 'ok'],
-      ['2', 'Transform', 'Succeeded', '2026-11-20 02:00:02', '00:00:03', '', '', '', 'Step 2 message', '12', jobId, `${jobId}:14`, 'ok'],
-      ['3', 'Load', 'Failed', '2026-11-20 02:00:05', '00:00:05', '', '', '', 'Step 3 message', '13', jobId, `${jobId}:14`, 'error'],
-      ['0', '(Job outcome)', 'Failed', '2026-11-20 02:00:00', '00:00:10', '', '', '', 'Job failed', '14', jobId, `${jobId}:14`, 'error']
-    ]
-    const sendTick = async (seq: number, tables: [number, string[][]][]) => {
-      await act(async () => {
-        const entries = tables.map(([table, rows]) => {
-          const descriptor = {
-            generation: seq, resultId: `${seq}-${table}`, rowsAvailable: rows.length, truncated: false,
-            columns: liveProbes[agentHistoryProbe].tables![table].columns.map(column => ({ ...column, wire: 'text', nullable: true }))
-          }
-          handle.tables.set(`${agentHistoryProbe}:${table}`, {
-            revision: seq, descriptor,
-            handle: {
-              getWindow: async (first: number, count: number, { colStart, colEnd }: { colStart: number; colEnd: number }) => {
-                const slice = rows.slice(first, first + count)
-                const text = slice.flatMap(row => row.slice(colStart, colEnd))
-                return { first, count: slice.length, colStart, colEnd, text, flags: new Uint8Array(text.length) }
-              }
-            }
-          } as never)
-          return { table, descriptor, revision: seq }
-        })
-        handle.deliver({
-          type: 'live.tick', seq, sampledAt: seq,
-          samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 5000, tables: entries }]
-        } as never)
-        handle.set({ status: 'live' })
-        await settled()
-      })
-    }
+    const { runRows, stepRows, sendTick } = await openRun(fixture, id)
     await sendTick(1, [[0, runRows]])
     await sendTick(2, [[0, runRows], [1, stepRows]])
     // Opening Run view aligns the graph selection to the chosen row (step 3 -> 's3').
-    expect(fixture.jobDocuments.selectedStep(id)?.name).toBe('Load')
+    expect(fixture.jobDocuments.flowStep(id)?.name).toBe('Load')
     expect(host.querySelector('.agent-job-history-message-text')?.textContent).toBe('Step 3 message')
 
     // Selecting step 2 in the graph updates the table selection and message to step 2.
@@ -354,6 +381,88 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     expect(fixture.jobDocuments.history.get(id)?.step).toBe(12)
     expect(host.querySelector('.agent-job-history-message-text')?.textContent).toBe('Step 2 message')
     expect(host.querySelector('.agent-flow-passes tr[aria-selected="true"]')?.textContent).toContain('Transform')
+  })
+
+  async function openFlowRun() {
+    const mounted = await mountJob(sampleJobModel()), { fixture, id, host } = mounted
+    await act(async () => {
+      fixture.jobDocuments.setFrame(id, { ...fixture.jobDocuments.get(id)!.frame, section: 'steps' })
+      fixture.jobDocuments.setStepsView(id, 'flow')
+      await settled()
+    })
+    const run = await openRun(fixture, id)
+    await run.sendTick(1, [[0, run.runRows], [1, run.stepRows]])
+    await run.sendTick(2, [[0, run.runRows], [1, run.stepRows]])
+    return {
+      ...mounted, ...run, jobs: fixture.jobDocuments,
+      graph: () => host.querySelector('.agent-flow-tree [aria-selected="true"]')?.getAttribute('data-step-key') ?? undefined,
+      list: () => host.querySelector('.agent-flow-passes tr[aria-selected="true"] button')?.textContent ?? undefined,
+      editing: () => host.querySelector('.agent-step-edit')?.getAttribute('aria-label') ?? undefined
+    }
+  }
+  const newerRows = [runRow(24), runRow(14)], newerSteps = stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Succeeded'], [3, 'Load', 'Failed']])
+
+  it('UI-304: never moves the docked editor to another step as Run follows a newer run', async () => {
+    const { jobs, id, sendTick, graph, list, editing } = await openFlowRun()
+    expect([graph(), list()]).toEqual(['s3', '3 · Load'])
+    // The run moved the graph, not the step an editor would open on.
+    expect(jobs.selectedStep(id)?.key).toBe('s1')
+    await act(async () => { jobs.openStepEditor(id, 's2'); await settled() })
+    expect(editing()).toBe('Step 2: Transform')
+    await sendTick(3, [[0, newerRows], [1, []]])
+    await sendTick(4, [[0, newerRows], [1, newerSteps]])
+    expect(jobs.history.get(id)).toMatchObject({ selected: { instance: 24 }, step: 23 })
+    expect([editing(), graph(), jobs.selectedStep(id)?.key]).toEqual(['Step 2: Transform', 's2', 's2'])
+    // Closed, the graph stays on the edited step and the list goes to it.
+    await act(async () => { jobs.closeStepEditor(id); await settled() })
+    expect([graph(), list()]).toEqual(['s2', '2 · Transform'])
+  })
+
+  it('UI-304: opens the step an Edit step link from another tab names, whatever the run chose', async () => {
+    const { jobs, id, graph, editing } = await openFlowRun()
+    await act(async () => { jobs.setFrame(id, { ...jobs.get(id)!.frame, section: 'general' }); await settled() })
+    await act(async () => { jobs.editStep(id, 's1'); await settled() })
+    expect([editing(), graph()]).toEqual(['Step 1: Extract', 's1'])
+  })
+
+  it('UI-304: runs the step commands on the step Run shows, and holds it while a newer run is read', async () => {
+    const { jobs, id, sendTick, graph, list } = await openFlowRun()
+    expect(jobs.flowStep(id)?.key).toBe('s3')
+    await act(async () => { jobs.selectStep(id, 's2'); await settled() })
+    expect([graph(), list()]).toEqual(['s2', '2 · Transform'])
+    await sendTick(3, [[0, newerRows], [1, []]])
+    expect(graph()).toBe('s2')
+    await sendTick(4, [[0, newerRows], [1, newerSteps]])
+    expect([graph(), list(), jobs.selectedStep(id)?.key]).toEqual(['s3', '3 · Load', 's2'])
+    // Back to Steps, the graph is where the person left it.
+    await act(async () => { jobs.setFlowOverlay(id, 'targets'); await settled() })
+    expect([graph(), jobs.flowStep(id)?.key]).toEqual(['s2', 's2'])
+  })
+
+  it('UI-304: says that a step did not run rather than showing another step\'s message, also after the next sample', async () => {
+    const { jobs, id, host, sendTick, graph, list } = await openFlowRun()
+    const rows = [runRow(24), runRow(14)], short = stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Failed']])
+    await sendTick(3, [[0, rows], [1, []]])
+    await sendTick(4, [[0, rows], [1, short]])
+    expect([graph(), list()]).toEqual(['s2', '2 · Transform'])
+    await act(async () => { jobs.selectStep(id, 's3'); await settled() })
+    for (const tick of [5, 6]) {
+      expect([graph(), list()]).toEqual(['s3', undefined])
+      expect(host.querySelector('[aria-label="Step 3 message"]')?.textContent).toContain('This step did not run in this run')
+      expect(host.querySelector('.agent-job-history-message-text')).toBeNull()
+      await sendTick(tick, [[0, rows], [1, short]])
+    }
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.agent-flow-passes button')][0]!.click(); await settled() })
+    expect([graph(), list(), jobs.history.get(id)?.wanted]).toEqual(['s1', '1 · Extract', undefined])
+  })
+
+  it('UI-304: starts a run without a failed step on the graph\'s step in both', async () => {
+    const { jobs, id, sendTick, graph, list } = await openFlowRun()
+    const rows = [runRow(24, 'Succeeded'), runRow(14)], good = stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Succeeded'], [3, 'Load', 'Succeeded']])
+    await act(async () => { jobs.selectStep(id, 's2'); await settled() })
+    await sendTick(3, [[0, rows], [1, []]])
+    await sendTick(4, [[0, rows], [1, good]])
+    expect([graph(), list()]).toEqual(['s2', '2 · Transform'])
   })
 
   it('UI-331: caps the label column width on Job Properties, FactGrid, document sections and Schedules', () => {

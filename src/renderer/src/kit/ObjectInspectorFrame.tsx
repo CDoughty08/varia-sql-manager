@@ -386,7 +386,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   }
 
   const [containerWidth, setContainerWidth] = useState<number | undefined>(undefined)
-  const [overlayOpen, setOverlayOpen] = useState(false)
+  // The tab the overlay was opened over: another one closes it, so it never covers the page it led to.
+  const [overlayTab, setOverlayTab] = useState<string>()
   const vitalsToggleRef = useRef<HTMLButtonElement>(null)
   const vitalsOverlayRef = useRef<HTMLElement>(null)
 
@@ -395,8 +396,17 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   const selectedHidden = offEdge.has(currentId) ? currentTab?.title : undefined
   const narrow = containerWidth !== undefined && containerWidth <= vitalsLimits.narrowHideWidth
   const overlayMode = !!vitals && !narrow && vitalsOverlayWidth !== undefined && containerWidth !== undefined && containerWidth <= vitalsOverlayWidth
-  useEffect(() => { if (!overlayMode) setOverlayOpen(false) }, [overlayMode])
-  const showOverlay = overlayMode && overlayOpen
+  const showOverlay = overlayMode && overlayTab !== undefined && overlayTab === currentId
+  useEffect(() => { if (!showOverlay) setOverlayTab(undefined) }, [showOverlay])
+  // A link in it, or a wider frame, closes it under the focus, which then goes to the page's tab.
+  const overlayShown = useRef(false)
+  useLayoutEffect(() => {
+    const closed = overlayShown.current && !showOverlay
+    overlayShown.current = showOverlay
+    if (!closed || !hadFocusRef.current) return
+    const doc = localRootRef.current?.ownerDocument, active = doc?.activeElement
+    if (!active || active === doc?.body) focusTabButton(currentId, true)
+  }, [showOverlay, currentId, focusTabButton])
   const showVitals = !!vitals && vitalsOpen && !narrow && !overlayMode
   const vitalsVisible = showVitals || showOverlay
   useEffect(() => {
@@ -406,17 +416,17 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       const target = event.target as Node | null
       if (!target) return
       if (vitalsOverlayRef.current?.contains(target) || vitalsToggleRef.current?.contains(target)) return
-      setOverlayOpen(false)
+      setOverlayTab(undefined)
     }
     doc.addEventListener('pointerdown', onPointerDown, true)
     return () => doc.removeEventListener('pointerdown', onPointerDown, true)
   }, [showOverlay])
   const toggleVitals = () => {
-    if (overlayMode) setOverlayOpen(open => !open)
+    if (overlayMode) setOverlayTab(showOverlay ? undefined : currentId)
     else onVitalsOpenChange?.(!vitalsOpen)
   }
   const hideOverlay = () => {
-    setOverlayOpen(false)
+    setOverlayTab(undefined)
     vitalsToggleRef.current?.focus({ preventScroll: true })
   }
   const handleRootKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -578,6 +588,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       })}
       {showOverlay && <aside ref={vitalsOverlayRef} id={`${id}-vitals`} aria-label={vitalsTitle} className="inspector-vitals-rail inspector-vitals-overlay"
         style={{ '--inspector-vitals-width': `${vitalsWidth ?? defaultInspectorVitals[surface].width}px` } as CSSProperties}
+        onClick={event => { if ((event.target as Element).closest('[data-vitals-link]')) setOverlayTab(undefined) }}
         onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); hideOverlay() } }}>
         <div className="inspector-vitals-head">
           <span className="inspector-vitals-title">{vitalsTitle}</span>

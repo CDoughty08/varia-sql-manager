@@ -479,7 +479,7 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
         readOnly={!editable} label={`Step ${position + 1} command`} onChange={value => update({ command: value })} handle={commandEditor} />
       <FieldMessages text={command} id={`${id}-command`} />
       {stepFile?.failure && <p className="property-field-error" role="alert"><Icon name="error" />{stepFile.failure}</p>}
-      {parse && (parse.failure || !!parse.errors?.length) && <div className="agent-step-parse" role="status">
+      {parse && (parse.failure || !!parse.errors?.length) && <div className="agent-step-parse" role="status" aria-busy={parse.running || undefined}>
         {parse.failure ? <p className="property-field-error"><Icon name="error" />{parse.failure}</p>
           : <ul aria-label="Parse errors">{parse.errors!.map((error, at) => <li key={at}><Icon name="error" />{`Line ${error.line}, column ${error.column}: ${error.message}`}</li>)}{parse.truncated && <li>More errors were not listed.</li>}</ul>}
       </div>}
@@ -577,7 +577,7 @@ export default function JobSteps(outer: StepsProps) {
               const next = steps[Math.max(0, Math.min(steps.length - 1, at + (event.key === 'ArrowDown' ? 1 : -1)))]
               if (next) service.selectStep(state.id, next.key)
             }}>
-            {steps.length === 0 && <p className="field-note">{stepText.none}</p>}
+            {steps.length === 0 && <p className="field-note">{editable ? stepText.none : stepText.noneView}</p>}
             {steps.map((step, at) => {
               const own = problems.filter(problem => problem.key === step.key)
               const errors = own.filter(problem => problem.severity === 'error').length

@@ -276,6 +276,7 @@ export const stepText = {
   dragHint: 'Drag to reorder, or use Move up and Move down. The check is where the job goes on success, the cross on failure; targets follow a move, and one that no longer exists is flagged.',
   readOnlyHint: 'The check is where the job goes on success, the cross on failure; a target that no longer exists is flagged.',
   none: 'This job has no steps yet, so it does nothing when it runs. Add a step to give it work.',
+  noneView: 'This job has no steps yet, so it does nothing when it runs.',
   tsqlContext: (database: string) => `Completion and errors come from ${database}, as in a query window. Open in query window runs it there to test, not as the job.`,
   cmdExecHelp: (server: string, account: string) => `Runs on ${server} as ${account}, not on your computer. Paths are the server's.`,
   powerShellHelp: (server: string, account: string) => `Runs in the SQL Server Agent PowerShell host on ${server}, as ${account}.`,
