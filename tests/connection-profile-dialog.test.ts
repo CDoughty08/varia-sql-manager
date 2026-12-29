@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, createElement, type ComponentProps } from 'react'
+import { act, createElement, useState, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import ConnectDialog, { sqlRowText } from '../src/renderer/src/ConnectDialog'
+import ConnectionDetailsDialog from '../src/renderer/src/ConnectionDetailsDialog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ConnectionLibrary, ConnectionProfile, ConnectionProfileInput } from '../src/shared/connections'
@@ -1070,7 +1072,7 @@ describe('Save and Test Connection', () => {
     expect(notice(view).slice(1)).toEqual(['warning', true])
   })
 
-  it('replaces the saved-password indicator with a rejection notice when credentialRejected is returned without passwordForgotten', async () => {
+  it('replaces the saved-password indicator with a rejection notice once at the field, focuses Password, and keeps it in the footer on other tabs (UI-183)', async () => {
     const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
     await view.choose('Sql profile')
     expect(text(view)).toContain('Password saved (leave empty to keep using)')
@@ -1079,15 +1081,37 @@ describe('Save and Test Connection', () => {
     const expectedNotice = 'The saved password was rejected. Enter the password to try again.'
     expect(text(view)).not.toContain('Password saved (leave empty to keep using)')
     expect(view.host.querySelector('#connect-password-rejected')?.textContent).toContain(expectedNotice)
+    // Shown once at the Password field on Connection Properties, not duplicated in the footer.
+    expect(view.host.querySelector('.connect-outcome > p[role="status"]')).toBeNull()
+    expect(view.host.querySelector('.connect-outcome')?.textContent).not.toContain(expectedNotice)
+    expect(document.activeElement?.id).toBe('connect-password')
+    // Switching to Advanced or Connection String shows it in the footer since the Password field is not visible.
+    await act(async () => view.button('Advanced').click())
     expect(notice(view)).toEqual([expectedNotice, 'warning', true])
-    // Reopening the dialog with an initialFailure carrying credentialRejected also preserves the notice in both places after loadConnectionLibrary resolves.
+    await act(async () => view.button('Connection String').click())
+    expect(notice(view)).toEqual([expectedNotice, 'warning', true])
+    await act(async () => view.button('Connection Properties').click())
+    expect(view.host.querySelector('.connect-outcome > p[role="status"]')).toBeNull()
+    // Reopening the dialog with an initialFailure carrying credentialRejected shows the sentence once at the field on Connection Properties, and in the footer on Advanced.
     await view.reopen(undefined, {
       initial: saved.options,
       initialFailure: { ok: false, error: 'Login failed.', code: 'SQL_ERROR', credentialRejected: true }
     })
     expect(text(view)).not.toContain('Password saved (leave empty to keep using)')
     expect(view.host.querySelector('#connect-password-rejected')?.textContent).toContain(expectedNotice)
-    expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain(expectedNotice)
+    expect(view.host.querySelector('.connect-outcome > p[role="status"]')).toBeNull()
+    expect(view.host.querySelector('.connect-outcome')?.textContent).not.toContain(expectedNotice)
+    await act(async () => view.button('Advanced').click())
+    expect(view.host.querySelector('.connect-outcome > p[role="status"]')?.textContent).toContain(expectedNotice)
+  })
+
+  it('focuses the Password field after passwordForgotten too (UI-183)', async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
+    await view.choose('Sql profile')
+    view.api.connect.mockResolvedValueOnce({ ok: false, error: 'Login failed.', code: 'SQL_ERROR', passwordForgotten: true })
+    await act(async () => view.button('Connect').click())
+    expect(document.activeElement?.id).toBe('connect-password')
+    expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain('The saved password was rejected, so it has been removed.')
   })
 
   it('shows the rejected-credential notice immediately when opening a profile with a persisted rejected saved password', async () => {
@@ -2221,5 +2245,88 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     expect(view.host.querySelector('.connection-empty')?.textContent).toBe('No matching registered servers.')
     await setFilter('PROD')
     expect(shownNames()).toEqual(['Primary'])
+  })
+
+  it('returns focus to Connect instead of Cancel when ConnectionDetailsDialog is cancelled (UI-177)', async () => {
+    const saved = profile('Review profile', 41)
+    const workbench = workbenchFixture(), host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    workbench.api.push(readyBackend())
+    const loadConnectionLibrary = vi.fn<VariaApi['loadConnectionLibrary']>(async () => ({
+      ok: true, value: { library: { version: 1, profiles: [saved] }, savedPasswords: [], windowsIdentity: 'DOMAIN\\reader', passwordStorage: { available: true }, bigQuery: { profiles: [] } }
+    }))
+    const original = Object.getOwnPropertyDescriptor(window, 'varia')
+    Object.defineProperty(window, 'varia', { configurable: true, value: { ...workbench.api, loadConnectionLibrary } })
+    const theme = { ...workbench.theme, getSnapshot: () => workbench.theme.state, subscribe: () => () => {}, accent: (color?: string) => color }
+    const renderer = { ...workbench, platform: 'win32', theme } as unknown as Workbench
+    cleanups.push(() => {
+      act(() => root.unmount()); workbench.dispose(); host.remove()
+      if (original) Object.defineProperty(window, 'varia', original)
+      else Reflect.deleteProperty(window, 'varia')
+    })
+    let openReview!: () => void
+    function Harness() {
+      const [reviewOpen, setReviewOpen] = useState(false)
+      openReview = () => setReviewOpen(true)
+      const current = { displayName: 'Current', environment: 'Production', color: '#336699', autoReconnect: 'inherit' as const }
+      const selected = { displayName: 'Selected', environment: 'Staging', color: '#336699', autoReconnect: 'inherit' as const }
+      return createElement(WorkbenchProvider, {
+        workbench: renderer,
+        children: createElement(ConnectDialog, {
+          initial: saved.options,
+          reviewOpen,
+          review: reviewOpen ? createElement(ConnectionDetailsDialog, { current, selected, server: saved.options.server, database: saved.options.database, onChoose: () => setReviewOpen(false) }) : undefined,
+          onConnected: async () => {},
+          onClose: vi.fn()
+        })
+      })
+    }
+    await act(async () => { root.render(createElement(Harness)) })
+    const btn = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === label)!
+    // Simulate focus on Stop/Cancel when ConnectionDetailsDialog opens during Connect.
+    btn('Cancel').focus()
+    await act(async () => { openReview() })
+    const reviewDialog = host.querySelector<HTMLElement>('.connection-details-dialog')!
+    expect(reviewDialog).not.toBeNull()
+    await act(async () => { reviewDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(host.querySelector('.connection-details-dialog')).toBeNull()
+    expect(document.activeElement).toBe(btn('Connect'))
+  })
+
+  it('keeps long folder names ellipsized with visible count and title, and reserves Advanced badge space at 0 (UI-196, UI-227)', async () => {
+    const view = await mount()
+    await act(async () => view.button('New connection folder').click())
+    const longName = 'A folder with a really rather long name for the finance department servers'
+    await pick(view, '.connect-folder-input', longName)
+    await act(async () => view.button('Create').click())
+    const title = view.host.querySelector<HTMLElement>('.connect-folder-title')!
+    expect(title.title).toBe(longName)
+    expect(title.querySelector('.connect-folder-name')?.textContent).toBe(longName)
+    expect(title.querySelector('.connect-folder-count')?.textContent).toBe('(0)')
+    // Action buttons stay outside .connect-folder-title so they keep their own tooltips.
+    expect(title.querySelector('.connect-folder-actions')).toBeNull()
+    // Advanced tab badge is always mounted with data-empty at 0 (hidden in place so Connection String never shifts).
+    const advTab = view.button('Advanced')
+    const badge = advTab.querySelector<HTMLElement>('.connect-tab-badge')!
+    expect(badge).not.toBeNull()
+    expect(badge.hasAttribute('data-empty')).toBe(true)
+    expect(badge.textContent).toBe('')
+    await act(async () => advTab.click())
+    await pick(view, '#advanced-commandTimeout', '33')
+    const activeBadge = view.button('Advanced (1 set)').querySelector<HTMLElement>('.connect-tab-badge')!
+    expect(activeBadge.hasAttribute('data-empty')).toBe(false)
+    expect(activeBadge.textContent).toBe('1')
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/^\.connect-folder-name \{[^}]*text-overflow: ellipsis;/m)
+    expect(css).toMatch(/^\.connect-folder-count \{[^}]*flex-shrink: 0;/m)
+    expect(css).toMatch(/^\.connect-tab-badge\[data-empty\] \{ visibility: hidden; \}/m)
+  })
+
+  it('uses singular grammar when Load databases finds 1 database (UI-154)', async () => {
+    const view = await mount()
+    await pick(view, '#connect-server', 'sql-one')
+    ;(window.varia as unknown as { discoverDatabases: VariaApi['discoverDatabases'] }).discoverDatabases = vi.fn(async () => ({ ok: true as const, value: [{ name: 'master', state: 'ONLINE', isSystem: true, isSnapshot: false }] }))
+    await act(async () => view.button('Load databases').click())
+    expect(text(view)).toContain('1 database available.')
+    expect(text(view)).not.toContain('1 databases available.')
   })
 })

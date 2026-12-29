@@ -41,7 +41,7 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
 - Untitled or unsaved tabs keep their text and unsaved state. A file-backed query recovered after deleting all its text still needs saving. A clean tab with a file keeps only the path and rereads it
   (a missing file is named in a notice). An unsaved tab whose file is gone reopens with its text, without the file.
 - A kept buffer with a file carries the disk fingerprint it was based on; with external-change detection on, saving asks
-  before replacing newer disk contents. Recover Unsaved Queries uses the same check for AutoRecover copies. Older copies
+  before replacing newer disk contents. Recover Unsaved Documents uses the same check for AutoRecover copies. Older copies
   without a fingerprint ask before replacing an existing file.
 - The tab's name, rename and line ending. Each query keeps its exact connection target, its database and whether it wants
   to attach after that target reconnects; a query deliberately disconnected keeps its context without attaching.

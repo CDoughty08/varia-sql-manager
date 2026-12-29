@@ -29,7 +29,8 @@ import { bigQueryPlanCacheKey, writeBigQueryPlanCache } from '../src/renderer/sr
 import BigQueryPlanDocument from '../src/renderer/src/bigquery/BigQueryPlanDocument'
 import { BigQueryPlanService } from '../src/renderer/src/bigquery/BigQueryPlanService'
 import { BigQuerySpendService } from '../src/renderer/src/bigquery/BigQuerySpendService'
-import { SaveToTableDialogContent, isProductionEnvironment } from '../src/renderer/src/bigquery/SaveToTableDialog'
+import LoadSampleDialog from '../src/renderer/src/results/LoadSampleDialog'
+import { SaveToTableDialogContent, isProductionEnvironment, saveToTableFieldError } from '../src/renderer/src/bigquery/SaveToTableDialog'
 import { SaveToTableService } from '../src/renderer/src/bigquery/SaveToTableService'
 import { TimeTravelDialogContent } from '../src/renderer/src/bigquery/TimeTravelDialog'
 import WindowedProfileView, { clearWindowedProfileCache, releaseWindowedProfiles } from '../src/renderer/src/bigquery/WindowedProfileView'
@@ -2821,6 +2822,111 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(overCapHost.textContent).toContain('Reconnect this tab to BigQuery')
     const rerunBtn = [...overCapHost.querySelectorAll('button')].find(b => b.textContent === 'Re-run') as HTMLButtonElement
     expect(rerunBtn.disabled).toBe(true)
+  })
+
+  it('marks failed script child statements and keeps Slot Timeline overflow clipped (UI-153, UI-205)', async () => {
+    const scriptPlan: BigQueryJobPlan = {
+      jobId: 'script_fail_1',
+      project: 'p',
+      location: 'US',
+      state: 'failed',
+      statementType: 'SCRIPT',
+      stages: [],
+      timeline: [],
+      childJobs: [
+        { jobId: 'child_1', location: 'US', state: 'done', statement: 'DECLARE', sql: 'DECLARE x INT64 DEFAULT 1', slotMs: 0 },
+        { jobId: 'child_2', location: 'US', state: 'done', statement: 'SELECT', sql: 'SELECT x', slotMs: 12 },
+        { jobId: 'child_3', location: 'US', state: 'failed', statement: 'SELECT', sql: 'SELECT x + 1', slotMs: 0 }
+      ]
+    }
+    const { host } = await mount(createElement(BigQueryPlanViewer, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      jobId: 'script_fail_1',
+      location: 'US',
+      initialPlan: scriptPlan
+    }))
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.bq-plan-child-btn')]
+    expect(buttons).toHaveLength(3)
+    expect(buttons[0].querySelector('.bq-plan-child-state')).toBeNull()
+    expect(buttons[1].querySelector('.bq-plan-child-state')).toBeNull()
+    const failedState = buttons[2].querySelector<HTMLElement>('.bq-plan-child-state')!
+    expect(failedState).not.toBeNull()
+    expect(failedState.textContent).toBe('Failed')
+    expect(failedState.getAttribute('data-state')).toBe('failed')
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/^\.bq-plan-child-stmt \{[^}]*min-width: \d+px;/m)
+    expect(css).toMatch(/^\.bq-plan-child-state\[data-state="failed"\] \{ color: var\(--varia-errorForeground\); \}/m)
+    expect(css).toMatch(/^\.bq-plan-timeline \{[^}]*position: relative;[^}]*overflow: hidden;/m)
+  })
+
+  it('turns Run Profile into Stop in place without inserting a running bar above it (UI-236)', async () => {
+    let settleProfile!: (v: Awaited<ReturnType<NonNullable<VariaApi['bigQueryWindowedProfile']>>>) => void
+    const cancelSpy = vi.fn(async () => ({ ok: true as const, value: { cancelled: 1 } }))
+    const profileRpc = vi.fn(() => new Promise<Awaited<ReturnType<NonNullable<VariaApi['bigQueryWindowedProfile']>>>>(resolve => { settleProfile = resolve }))
+    const { host } = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: 91, generation: 1, columns: [0, 1], prices: true, onPickColumn: vi.fn(),
+      initialEstimate: { dryRun: true, bytesProcessed: 4096, profiledColumns: 2, skippedColumns: 0, skippedStatsColumns: [] },
+      api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+    }))
+    const bannerChildrenBefore = [...host.querySelector('.bq-windowed-profile-banner')!.children].map(c => c.className)
+    const actionBtn = host.querySelector<HTMLButtonElement>('.bq-profile-run-btn')!
+    expect(actionBtn.textContent).toBe('Run Profile')
+    await act(async () => { actionBtn.click() })
+    expect(host.querySelector('.bq-profile-running-bar')).toBeNull()
+    expect([...host.querySelector('.bq-windowed-profile-banner')!.children].map(c => c.className)).toEqual(bannerChildrenBefore)
+    expect(host.querySelector<HTMLButtonElement>('.bq-profile-run-btn')!.textContent).toBe('Stop')
+    expect(host.querySelector('.visually-hidden[role="status"]')?.textContent).toBe('Running the profile query…')
+    await act(async () => { host.querySelector<HTMLButtonElement>('.bq-profile-run-btn')!.click() })
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(host.querySelector<HTMLButtonElement>('.bq-profile-run-btn')!.textContent).toBe('Stopping…')
+    expect(host.querySelector<HTMLButtonElement>('.bq-profile-run-btn')!.disabled).toBe(true)
+    await act(async () => { settleProfile({ ok: true, value: { dryRun: false, bytesProcessed: 4096, profiledColumns: 2, skippedColumns: 0, skippedStatsColumns: [], columns: [] } }) })
+  })
+
+  it('explains invalid fields consistently with red borders and reserved red reasons across Load Sample, Save to Table, and Time Travel (UI-235, UI-310)', async () => {
+    // 1. Save to Table explains invalid project, dataset, and table names in reserved red error lines.
+    expect(saveToTableFieldError('table', 'bad name!')).toContain('letters, digits')
+    expect(saveToTableFieldError('dataset', 'bad-dataset')).toContain('letters, digits, and underscores')
+    expect(saveToTableFieldError('project', 'BAD')).toContain('project ID')
+    await mount(createElement(SaveToTableDialogContent, {
+      request: { connectionId: '00000000-0000-4000-8000-000000000001', defaultProject: 'varia-alpha', defaultDataset: 'sales', sourceLabel: 'Result 1', resultId: 1, generation: 1 },
+      onClose: vi.fn(),
+      api: { bigQueryCopyToTable: vi.fn(), bigQueryConnectionProjects: vi.fn(async () => ({ ok: true as const, value: { projects: [] } })), databases: vi.fn(async () => ({ ok: true as const, value: [] })) }
+    }))
+    const saveDialog = document.body.querySelector('.bq-save-table-dialog')!
+    const saveLayoutBefore = [...saveDialog.querySelector('.property-grid')!.children].map(c => c.className)
+    const tableInput = saveDialog.querySelector<HTMLInputElement>('input[placeholder="saved_results_2026"]')!
+    await act(async () => { setInputValue(tableInput, 'bad name!') })
+    expect(tableInput.getAttribute('aria-invalid')).toBe('true')
+    const tableErrorEl = document.getElementById(tableInput.getAttribute('aria-describedby')!)!
+    expect(tableErrorEl.getAttribute('data-tone')).toBe('error')
+    expect(tableErrorEl.textContent).toContain('letters, digits')
+    expect([...saveDialog.querySelector('.property-grid')!.children].map(c => c.className)).toEqual(saveLayoutBefore)
+
+    // 2. Load Sample uses a reserved red error line under Rows and a 3-line reserved note so switching method or invalid input moves nothing.
+    const sampleRequest = { tabId: 't1', key: 'k1', resultId: 1, generation: 1, name: 'Result 1', total: 5000, rowBytes: 100, freeBytes: 10_000_000 }
+    const sampleSnap = { request: sampleRequest }
+    const sampleDialog = { subscribe: () => () => {}, getSnapshot: () => sampleSnap, close: vi.fn(), accept: vi.fn(() => true) }
+    const fakeWb = {
+      sampleDialog,
+      results: { currentEntry: () => undefined, loadSample: vi.fn(async () => undefined), announce: vi.fn() },
+      bigQueryCost: { estimateRemote: vi.fn(async () => ({ bytesProcessed: 1024 * 1024 })) },
+      settings: { get: () => 'both' }
+    } as unknown as Workbench
+    await mount(createElement(WorkbenchProvider, { workbench: fakeWb, children: createElement(LoadSampleDialog) }))
+    const lsDialog = document.body.querySelector('.load-sample-dialog')!
+    const lsLayoutBefore = [...lsDialog.querySelector('.property-grid')!.children].map(c => c.className)
+    const rowsInput = lsDialog.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!
+    await act(async () => { setInputValue(rowsInput, '0') })
+    expect(rowsInput.getAttribute('aria-invalid')).toBe('true')
+    const rowsErrorEl = document.getElementById(rowsInput.getAttribute('aria-describedby')!)!
+    expect(rowsErrorEl.getAttribute('data-tone')).toBe('error')
+    expect(rowsErrorEl.textContent).toContain('Enter a number from 1 to 5,000.')
+    expect([...lsDialog.querySelector('.property-grid')!.children].map(c => c.className)).toEqual(lsLayoutBefore)
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/^\.bq-field-error \{ min-height: /m)
+    expect(css).toMatch(/^\.load-sample-note \{ min-height: calc\(var\(--varia-size-xs\) \* 1\.6 \* 3\); \}/m)
   })
 })
 

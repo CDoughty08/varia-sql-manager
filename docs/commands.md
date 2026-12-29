@@ -26,7 +26,7 @@ keys it uses are listed below.
 | Save All | `file.saveAll` | Ctrl+Shift+S | Ctrl+Shift+S | ⌥⌘S | `anyDocumentDirty && !documentBusy` | File › Save All |
 | Open Recent File… | `file.openRecent` | — | — | — | `hasRecentFiles && !documentBusy` | File › Recent Files › each recent file |
 | Clear Recent Files | `file.clearRecent` | — | — | — | `hasRecentFiles` | File › Recent Files › Clear Recent Files |
-| Recover Unsaved Queries… | `file.recoverUnsaved` | — | — | — | `hasRecoveryFiles` | — |
+| Recover Unsaved Documents… | `file.recoverUnsaved` | — | — | — | `hasRecoveryFiles` | — |
 | Save AutoRecover Copies Now (not in the palette) | `file.autoRecoverNow` | — | — | — | Always | — |
 | Close Query | `file.close` | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | ⌘W, ⌦ (`documentTabFocus && !inputFocus`), ⌫ (`documentTabFocus && !inputFocus`) | `hasActiveDocument && !documentBusy` | File › Close Query; Query tab context menu › Close |
 | Close All But This | `file.closeOthers` | — | — | — | `multipleDocuments && !documentBusy` | Query tab context menu › Close All But This |

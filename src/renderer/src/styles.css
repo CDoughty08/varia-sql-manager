@@ -3025,6 +3025,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .bq-job-details { padding: var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); user-select: text; }
 .bq-job-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--varia-space-2) var(--varia-space-4); margin: 0; }
 .bq-job-fact { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bq-job-fact[data-wide] { grid-column: 1 / -1; }
 .bq-job-fact dt { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .bq-job-fact dd { margin: 0; font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; color: var(--varia-foreground); overflow-wrap: anywhere; }
 .bq-job-mono { font-family: var(--varia-font-mono); }
@@ -3616,7 +3617,10 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Padding, not margin, below a folder: the space under its last row is part of it, so a connection drops there last. */
 .connection-sources details.connect-folder-section { margin: 0; padding: 2px 0 8px; }
 .connect-folder-summary > .ui-summary-text { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); }
-.connect-folder-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connect-folder-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.connect-folder-title > [data-icon] { flex-shrink: 0; }
+.connect-folder-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connect-folder-count { flex-shrink: 0; white-space: nowrap; }
 .connect-folder-actions { display: inline-flex; align-items: center; gap: 2px; opacity: 0.72; }
 .connect-folder-summary:hover .connect-folder-actions,
 .connect-folder-summary:focus-within .connect-folder-actions { opacity: 1; }
@@ -3729,7 +3733,8 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-header-actions .codicon { font-size: var(--varia-glyph-sm); }
 .connect-form-header > .connection-property-tabs { flex: none; margin: 0; }
 .connect-form-header > .connection-property-tabs > button { margin-bottom: -1px; }
-.connect-tab-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 5px; margin-inline-start: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.connect-tab-badge { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 16px; padding: 0 4px; margin-inline-start: 4px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.connect-tab-badge[data-empty] { visibility: hidden; }
 /* The scroll bar's 8 px are always kept, out of the side padding, so the fields end where the header does with or without it. */
 .connect-form-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: var(--varia-space-3) calc(var(--varia-space-4) - 8px) var(--varia-space-3) var(--varia-space-4); }
 .connect-dialog .property-row { grid-template-columns: 164px minmax(0, 1fr); }
@@ -3762,7 +3767,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-swatch-btn.is-default > .codicon { color: var(--varia-foreground); }
 .connect-color-picker { width: 28px; height: 22px; padding: 1px; border-radius: var(--varia-radius-sm); cursor: pointer; }
 .connect-advanced-panel { display: flex; flex-direction: column; gap: var(--varia-space-3); }
-.connect-advanced-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-2); }
+.connect-advanced-toolbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--varia-space-2); }
 .connect-advanced-toolbar > .field-note { margin-inline-end: auto; }
 .connect-advanced-filter { flex: 1 1 180px; }
 .connect-advanced-panel .property-section:first-of-type { margin-top: 0; }
@@ -4200,6 +4205,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .load-sample-rows input { width: 120px; flex: none; }
 .load-sample-label { font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); }
 .load-sample-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-dialog-descriptionForeground); }
+.load-sample-note { min-height: calc(var(--varia-size-xs) * 1.6 * 3); }
 .bigquery-cost-sentence { margin: 0; }
 .bigquery-cost-opt-out { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; }
 .bigquery-cost-opt-out > .checkbox-label { flex: none; }
@@ -4634,8 +4640,15 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .bq-jobs-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .bq-jobs-sql { min-height: 0; max-height: 40vh; overflow: auto; }
 .bq-jobs-children-title { margin: var(--varia-space-2) 0 var(--varia-space-1); font-size: var(--varia-size-sm); }
-.bq-jobs-children { margin: 0; padding-left: var(--varia-space-4); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.bq-jobs-child-sql { color: var(--varia-descriptionForeground); }
+.bq-jobs-children { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); gap: var(--varia-space-0) var(--varia-space-2); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.bq-jobs-child { display: contents; }
+.bq-jobs-child-num { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; text-align: right; }
+.bq-jobs-child-state { font-weight: 600; white-space: nowrap; }
+.bq-jobs-child-state[data-state="failed"] { color: var(--varia-errorForeground); }
+.bq-jobs-child-state[data-state="running"] { color: var(--varia-focusBorder); }
+.bq-jobs-child-state[data-state="cancelled"] { color: var(--varia-descriptionForeground); }
+.bq-jobs-child-stmt { font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; }
+.bq-jobs-child-sql { min-width: 0; font-family: var(--varia-font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); }
 /* As tall as the search box in the same row. */
 .bq-jobs .ssis-filter-field > input, .bq-jobs .ssis-filter-field > select { height: var(--varia-control); }
 .bq-jobs .ssis-filter-field input.bq-jobs-field-medium { width: 20ch; }
@@ -16223,7 +16236,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-plan-fallback-card { display: flex; flex-direction: column; gap: 4px; padding: var(--varia-space-2); min-width: 200px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); text-align: left; cursor: pointer; }
 .bq-plan-fallback-card.selected { border-color: var(--varia-focusBorder); }
 .bq-plan-fallback-badges { font-size: var(--varia-size-xs); color: var(--varia-warningForeground); }
-.bq-plan-timeline { flex: none; border-top: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); display: flex; flex-direction: column; }
+.bq-plan-timeline { position: relative; overflow: hidden; flex: none; border-top: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); display: flex; flex-direction: column; }
 .bq-plan-timeline-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 4px var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); flex-wrap: wrap; }
 .bq-plan-timeline[data-collapsed] .bq-plan-timeline-head { border-bottom: none; }
 .bq-plan-timeline[data-collapsed] .bq-plan-timeline-stats > :not(:last-child) { display: none; }
@@ -16268,8 +16281,10 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-plan-child-btn { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); text-align: left; cursor: pointer; font-size: var(--varia-size-xs); }
 .bq-plan-child-btn:hover { border-color: var(--varia-focusBorder); background: var(--varia-list-hoverBackground); }
 .bq-plan-child-num { font-weight: 700; color: var(--varia-descriptionForeground); min-width: 20px; }
-.bq-plan-child-stmt { padding: 1px 6px; border-radius: var(--varia-radius-sm); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-weight: 600; flex: none; }
+.bq-plan-child-stmt { box-sizing: border-box; min-width: 76px; text-align: center; padding: 1px 6px; border-radius: var(--varia-radius-sm); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-weight: 600; flex: none; }
 .bq-plan-child-sql { flex: 1; min-width: 0; font-family: var(--varia-font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bq-plan-child-state { flex: none; font-weight: 600; color: var(--varia-descriptionForeground); }
+.bq-plan-child-state[data-state="failed"] { color: var(--varia-errorForeground); }
 .bq-plan-child-meta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; flex: none; }
 
 .connection-modal.sub-dialog.bq-save-table-dialog, .connection-modal.sub-dialog.bq-time-travel-dialog { width: min(540px, calc(100vw - 48px)); }
@@ -16291,6 +16306,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .bq-tt-preview-wrap { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .bq-tt-preview { margin: 0; padding: 8px 10px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); white-space: pre-wrap; word-break: break-word; height: 112px; overflow: auto; }
 .bq-tt-error { min-height: calc(var(--varia-size-xs) * 1.6); }
+.bq-field-error { min-height: calc(var(--varia-size-xs) * 1.6); }
 
 .bq-windowed-profile { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .bq-windowed-profile-banner { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 10px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); font-size: var(--varia-size-xs); }

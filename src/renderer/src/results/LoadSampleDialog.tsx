@@ -65,14 +65,15 @@ function Dialog({ request }: { readonly request: SampleRequest }) {
           <span>of {formatCount(request.total)}</span>
         </span>
       </div>
-      {rows === undefined && <p className="field-note" id={hintId} data-tone="warning">{`Enter a number from 1 to ${formatCount(maxSampleRows(request.total))}.`}</p>}
+      {/* Always rendered so an invalid row count moves nothing below. */}
+      <p className="field-note bq-field-error" id={hintId} data-tone="error" role="alert">{rows === undefined ? `Enter a number from 1 to ${formatCount(maxSampleRows(request.total))}.` : ''}</p>
       <div className="property-row"><label htmlFor={methodId}>Sample</label>
         <select className="ui-field" id={methodId} value={method} onChange={event => setMethod(event.target.value as SampleMethod)}>
           <option value="first">First rows (free)</option>
           <option value="random">Random sample (bills the blocks read)</option>
         </select>
       </div>
-      <p className="field-note" id={noteId}>{note}</p>
+      <p className="field-note load-sample-note" id={noteId}>{note}</p>
       {/* Only a settled estimate is announced: the note itself changes with every figure typed. */}
       <span className="visually-hidden" aria-live="polite">{estimate?.state === 'done' || estimate?.state === 'failed' ? sampleNote({ method, rows, rowBytes: undefined, freeBytes: undefined, prices, estimate }) : ''}</span>
       {tooLarge && <p className="field-note" id={warningId} data-tone="warning" role="status">The sample is larger than the result memory free, so it would stop early. Ask for fewer rows, or close other results first.</p>}

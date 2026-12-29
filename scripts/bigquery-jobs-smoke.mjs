@@ -13,7 +13,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputPosition, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
+  gridTones, liveGrid, liveGridSelector, messages, moreResultsTools, outputPosition, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
   placesDuring, queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, seeToast, statusBar, serverTypeChoice, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -651,11 +651,25 @@ try {
   await outputView(page, /^Messages/).click()
   const jobCard = page.getByRole('region', { name: /^BigQuery job / }), jobsBar = page.getByRole('button', { name: /^BigQuery job\b/ })
   await jobCard.getByRole('button', { name: 'Job details' }).click()
-  await expect(jobCard.getByText('Job ID', { exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(jobCard.getByText('User', { exact: true })).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
-  await jobCard.getByRole('button', { name: 'Hide job info' }).click()
+  await jobCard.getByRole('button', { name: 'Hide job details' }).click()
   await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
+  // At the default height, short facts come first so at least two rows of facts fit in view on open.
+  await resizeContent(app, page, ...initialSize)
+  await jobCard.getByRole('button', { name: 'Job details' }).click()
+  const messagesBox = await messages(page).boundingBox()
+  await expect.poll(async () => jobCard.evaluate((card, view) => {
+    const tops = new Set()
+    for (const fact of card.querySelectorAll('dl > div')) {
+      const box = fact.getBoundingClientRect()
+      if (box.top >= view.y - 1 && box.bottom <= view.y + view.height + 1) tops.add(Math.round(box.top))
+    }
+    return tops.size
+  }, messagesBox)).toBeGreaterThanOrEqual(2)
+  await jobCard.getByRole('button', { name: 'Hide job details' }).click()
+  await resizeContent(app, page, 1024, 700)
   // Beside the query the card is at its narrowest: its buttons take another row, and none leaves it.
   await outputPosition(page).click()
   await expect.poll(async () => (await jobCard.boundingBox())?.width ?? 0).toBeLessThan(480)
