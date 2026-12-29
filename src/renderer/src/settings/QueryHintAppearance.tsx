@@ -55,12 +55,11 @@ interface Props {
   /** A typed color's field lost the focus: the dialog checks it, as it does its own rows. */
   onBlur(key: SettingKey): void
   onHover(key: SettingKey): void
-  onLeave(key: SettingKey): void
   onReset(): void
 }
 
 /** All fields use the same draft keys and focus targets as Search and Modified. Only the selected label mounts. */
-export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChange, onFocus, onBlur, onHover, onLeave, onReset }: Props) {
+export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChange, onFocus, onBlur, onHover, onReset }: Props) {
   const hint = queryHintCatalog[id]
   const values = hints.values
   const appearance = resolveHintAppearance(id, values)
@@ -70,7 +69,7 @@ export function QueryHintAppearance({ id, hints, draft, errors, onSelect, onChan
     opacity: values['textEditor.queryHints.appearance.opacity'] + '%'
   }
   const customized = (kind: LabelId) => hintAppearanceOptions.some(option => draft[hintAppearanceKey(kind, option)] !== hintAppearanceControls[option].default)
-  const events = (key: SettingKey) => ({ onPointerEnter: () => onHover(key), onPointerLeave: () => onLeave(key) })
+  const events = (key: SettingKey) => ({ onPointerEnter: () => onHover(key) })
   const select = (option: keyof typeof inherited) => {
     const control = hintAppearanceControls[option]
     const key = hintAppearanceKey(id, option)

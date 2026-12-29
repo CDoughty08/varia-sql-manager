@@ -7,6 +7,9 @@ export const proxySignInLimits = { userChars: 256, passwordChars: 1024 } as cons
 /** What the backend reaches, each with its own route; update checks are main's own (src/main/network-proxy.ts). */
 export const backendNetworkUses = ['bigQuery', 'bigQueryStorage', 'entra'] as const
 export type BackendNetworkUse = typeof backendNetworkUses[number]
+/** Every use routed by Environment › Network, including main's update checks. */
+export const allNetworkUses = [...backendNetworkUses, 'updates'] as const
+export type NetworkRouteUse = typeof allNetworkUses[number]
 
 /** One use's route: system (.NET's own proxy), direct, manual (a proxy and its bypass list) or automatic (Chromium's
  *  answer for the use's endpoint, no proxy for DIRECT). */

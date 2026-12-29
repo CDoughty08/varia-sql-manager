@@ -9,6 +9,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ApiResult } from '../src/shared/contracts'
 import type { DependenciesResult } from '../src/shared/explorer/dependencies'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
+import { stylesheetRules } from './fixtures/css-rules'
 import type { ConnectionLifecycle } from '../src/shared/connection-targets'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -120,5 +121,59 @@ describe('View Dependencies dialog', () => {
     await settle()
     expect(writeClipboardText).toHaveBeenCalledWith('dbo.Orders')
     expect(region.querySelector('[role="status"]')?.textContent).toMatch(/^Copied Name/)
+  })
+
+  it('omits the Note row when a leaf dependency is selected, indents status lines to child icons, and draws error rows with an icon and framed Retry button (UI-230, UI-317, UI-328)', async () => {
+    let calls = 0
+    const { dependencies } = await mount(() => {
+      calls++
+      if (calls === 1) {
+        return Promise.resolve({
+          ok: true,
+          value: {
+            items: [
+              { name: 'Lines', schema: 'dbo', kind: 'table', type: 'U' },
+              { name: 'Remote', schema: 'dbo', database: 'Archive', server: 'LINKED1' }
+            ],
+            elapsedMs: 1
+          }
+        })
+      }
+      return Promise.resolve({ ok: true, value: { items: [], elapsedMs: 1 } })
+    })
+    await act(async () => { dependencies.open(rootNode) })
+    await settle()
+
+    // UI-230: selecting the linked-server leaf node keeps the exact same 3 Selected object facts (no Note row added).
+    const rows = () => [...document.querySelectorAll<HTMLElement>('.dependencies-row')]
+    const factLabels = () => [...document.querySelectorAll('section[aria-label="Selected object"] dt')].map(dt => dt.textContent)
+    await act(async () => { rows()[1]!.click() })
+    expect(factLabels()).toEqual(['Name', 'Type', 'Dependency type'])
+    await act(async () => { rows()[2]!.click() })
+    expect(factLabels()).toEqual(['Name', 'Type', 'Dependency type'])
+    expect(rows()[2]!.getAttribute('aria-label')).toContain('On a linked server: not followed')
+
+    // UI-328: expanding dbo.Lines (depth 1) shows 'No dependencies.' indented one level deeper + 20px (child icon column).
+    await act(async () => { rows()[1]!.querySelector<HTMLElement>('.dependencies-twisty')!.click() })
+    await settle()
+    const emptyStatus = document.querySelector<HTMLElement>('.dependencies-status')!
+    expect(emptyStatus.textContent).toBe('No dependencies.')
+    expect(emptyStatus.style.paddingInlineStart).toBe('calc(2 * var(--varia-space-4) + var(--varia-space-1) + 20px)')
+    expect(rows()[1]!.style.paddingInlineStart).toBe('calc(1 * var(--varia-space-4) + var(--varia-space-1))')
+  })
+
+  it('shows an error icon, framed Retry button, and child-icon indent on failed dependency levels (UI-317, UI-328)', async () => {
+    const failed: ApiResult<DependenciesResult> = { ok: true, value: { items: [], elapsedMs: 1, error: { code: 'TIMEOUT', message: 'Timed out.', retryable: true } } }
+    const { dependencies } = await mount(() => Promise.resolve(failed))
+    await act(async () => { dependencies.open(rootNode) })
+    await settle()
+    const errorRow = document.querySelector<HTMLElement>('.dependencies-status.error')!
+    expect(errorRow.style.paddingInlineStart).toBe('calc(1 * var(--varia-space-4) + var(--varia-space-1) + 20px)')
+    expect(errorRow.querySelector('[data-icon="error"]')).not.toBeNull()
+    const retry = errorRow.querySelector<HTMLButtonElement>('button.dependencies-retry')!
+    expect(retry.textContent).toBe('Retry')
+    const rules = stylesheetRules().filter(rule => !rule.at.length)
+    expect(rules.find(rule => rule.selector === '.dependencies-retry')?.declarations).toContainEqual({ property: 'border-color', value: 'var(--varia-button-border)' })
+    expect(rules.find(rule => rule.selector === '.dependencies-status.error > .codicon')?.declarations).toContainEqual({ property: 'color', value: 'var(--varia-errorForeground)' })
   })
 })
