@@ -115,7 +115,7 @@ async function drag(locator, dx, dy) {
   await page.mouse.move(x + 1, y)
   await page.mouse.move(x + dx, y + dy, { steps: 5 }); await page.mouse.up()
 }
-async function manage() { await menu('layout.load'); await expect(page.getByRole('dialog', { name: 'Workspace layouts' })).toBeVisible() }
+async function manage() { await menu('layout.load'); await expect(page.getByRole('dialog', { name: 'Window layouts' })).toBeVisible() }
 async function done() { await page.getByRole('button', { name: 'Done', exact: true }).click() }
 async function menu(id) { await application.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id) }
 async function windowPane(id) { await menu('window.' + id) }
@@ -128,7 +128,7 @@ try {
   await expect(report()).toBeVisible()
   await expect(report().getByRole('button', { name: 'Results guide', exact: true })).toBeVisible()
   await report().getByRole('button', { name: 'Details', exact: true }).click()
-  const details = page.getByRole('dialog', { name: 'Workspace layout upgrade', exact: true })
+  const details = page.getByRole('dialog', { name: 'Window layout upgrade', exact: true })
   await expect(details.getByRole('listitem')).toHaveText(['Unreadable layout'])
   await details.getByRole('button', { name: 'Results guide', exact: true }).click()
   await expect(helpPage(page, 'Work with query results')).toBeVisible()
@@ -206,7 +206,7 @@ try {
   const resizedWidth = (await pane('explorer').boundingBox()).width
 
   await manage()
-  const layoutDialog = page.getByRole('dialog', { name: 'Workspace layouts' })
+  const layoutDialog = page.getByRole('dialog', { name: 'Window layouts' })
   await expectDialogSpacing(layoutDialog)
   const layoutBox = await layoutDialog.boundingBox()
   await page.getByLabel('Layout name', { exact: true }).fill('Analysis')
@@ -407,7 +407,7 @@ try {
   await expect(outputPane(page)).toHaveCount(0)
   await manage()
   expect(await page.getByLabel('Saved layouts', { exact: true }).locator('option').allTextContents()).toEqual(['Choose a layout', 'Legacy', 'Analysis', 'Split analysis'])
-  await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
+  await page.getByRole('button', { name: 'Reset window layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Default layout restored.')
   await done()
   await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
@@ -443,7 +443,7 @@ try {
   }
   await closeBoth()
   await manage()
-  await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
+  await page.getByRole('button', { name: 'Reset window layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Default layout restored.')
   await done()
   await expect(editorTextbox(page)).toBeFocused()

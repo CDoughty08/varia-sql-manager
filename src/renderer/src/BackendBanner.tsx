@@ -26,8 +26,12 @@ export function backendStatusText(state: BackendState): string {
 export function noticeText(notice: BackendNotice): string {
   // Only about the ones it counts: a server from a loss dismissed earlier may still be disconnected.
   const recovered = notice.recovered ? notice.connections === 1 ? ' This connection no longer needs reconnecting.' : ' These connections no longer need reconnecting.' : ''
-  if (!notice.unexpected) return `The SQL backend was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} closed.${recovered}`
-  return `The SQL backend stopped unexpectedly and was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} lost and ${count(notice.queries, 'running query', 'running queries')} ${were(notice.queries)} stopped; nothing was re-run.${recovered}`
+  const losses: string[] = []
+  if (notice.connections) losses.push(`${count(notice.connections, 'connection')} ${were(notice.connections)} ${notice.unexpected ? 'lost' : 'closed'}`)
+  if (notice.queries) losses.push(`${count(notice.queries, 'running query', 'running queries')} ${were(notice.queries)} stopped`)
+  const summary = losses.length ? ` ${losses.join(' and ')}.` : ''
+  if (!notice.unexpected) return `The SQL backend was restarted.${summary}${recovered}`
+  return `The SQL backend stopped unexpectedly and was restarted.${summary} Nothing was re-run.${recovered}`
 }
 
 function alertKeyFor(state: BackendState, notice: BackendNotice | undefined): string {
@@ -97,7 +101,7 @@ export default function BackendBanner({ compact = false, idle = false, tooltip, 
     return <span className="backend-status" title={tooltip}><span className={dot} />{backendStatusText(state)}</span>
   }
 
-  const tone = severity ?? 'error'
+  const tone = severity ?? 'warning'
   const isReadyWithNotice = state.status === 'ready' && !!notice
   const triggerContent = isReadyWithNotice
     ? <><Icon name="warning" className="backend-status-notice-icon" />{compact ? <span className="visually-hidden">Ready</span> : 'Ready'}</>

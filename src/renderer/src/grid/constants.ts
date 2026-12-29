@@ -56,7 +56,7 @@ export const gridLimits = {
   resultTabsHeight: 28, viewTabsHeight: 28, resultTabsDrawn: 64,
   /** The Messages strip's line (.messages-strip-toggle), and the least it takes open: the line, the log's padding and three
    *  lines of messages (.messages .msg, 12 px at 1.7), so an open strip always shows some. */
-  messagesStripLine: 26, messagesStripOpen: 26 + 10 + 62 + 1,
+  messagesStripLine: 28, messagesStripOpen: 28 + 10 + 62 + 1,
   /** The space between a header's name and its SQL type (.rg-ct's margin). */
   typeGap: 6,
   /** The space between a header's name and a comparison's key or change mark (.rg-cn's ::before and ::after margins). */

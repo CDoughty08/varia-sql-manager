@@ -130,7 +130,7 @@ by adding a kind to `dialogWindowKinds` and wrapping their dialog in `DialogWind
 
 ## Layout
 
-The [SQL workspace layout](editor-groups.md#workspace-layouts) keeps Object Explorer's window ID, panel and
+The [SQL window layout](editor-groups.md#window-layouts) keeps Object Explorer's window ID, panel and
 bounds. Main scales the saved CSS-pixel size by the zoom and keeps the position, which is in screen DIPs, to place the
 window on the display. Once it has hidden the menu bar, whose height the page would otherwise gain at every restore, it
 sets the page's size again, and then the window's position. Until the user resizes it, a window is saved at the size it
@@ -165,7 +165,7 @@ is quarantined and the default place used; a file that cannot be read is never o
   Windows' and macOS's own while maximized, and on Linux, whose window manager may report a maximize's new size before or after
   its state, the bounds the window last had while normal, told apart from an early maximized size by whether the next
   change of bounds keeps the state and changes the size (the maximize's own resize).
-- **Popouts** reopen from the workspace layout, checked by `onDisplay` as above; this file holds only the main window.
+- **Popouts** reopen from the window layout, checked by `onDisplay` as above. This file holds only the main window.
 - A main window replaced after a lost renderer opens where its predecessor was. Smoke runs keep no place unless they
   set `VARIA_TEST_WINDOW_STATE=1`.
 

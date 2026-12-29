@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput, sizeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputPosition, outputSash, outputView, outputViews, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
+import { backendReady, caretStatus, inputModeStatus, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputPosition, outputSash, outputView, outputViews, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -349,11 +349,17 @@ try {
       await expect(properties.getByText('Thread 0 · entry 1', { exact: true })).toBeVisible()
       await viewer.getByRole('combobox', { name: 'Operator ranking' }).selectOption('rows')
       await expect(viewer.getByRole('treeitem').first()).toContainText('5× underestimate')
+      await expect(caretStatus(page)).toHaveCount(0)
+      await expect(inputModeStatus(page)).toHaveCount(0)
       await page.screenshot({ path: resolve('artifacts', 'plan-diagnostics.png') })
       await page.getByRole('group', { name: 'Execution plan document views' }).getByRole('radio', { name: 'XML source', exact: true }).click()
       await expect(page.getByRole('code')).toContainText('ShowPlanXML')
+      await expect(caretStatus(page)).toBeVisible()
+      await expect(inputModeStatus(page)).toBeVisible()
       await page.screenshot({ path: resolve('artifacts', 'plan-diagnostics-source.png') })
       await page.getByRole('radio', { name: 'Graph', exact: true }).click()
+      await expect(caretStatus(page)).toHaveCount(0)
+      await expect(inputModeStatus(page)).toHaveCount(0)
       // A document-tab round trip while XML source is showing leaves the graph selection independent of the unmoved XML caret.
       const views = page.getByRole('group', { name: 'Execution plan document views' })
       await viewer.getByRole('treeitem').filter({ hasText: 'Sort' }).first().click()
