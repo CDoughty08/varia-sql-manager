@@ -546,7 +546,7 @@ try {
   const row = rows.find(cells => cells[0] === recovered)
   expect([row[0], row[1], row[3]]).toEqual([recovered, 'Not saved to a file', 'just now'])
   // Only this query: the others stay offered.
-  await js("document.querySelector('[aria-label=\"Select all queries\"]').click()")
+  await js("document.querySelector('[aria-label=\"Select all documents\"]').click()")
   await expect.poll(checkedRows).toBe(0)
   await js(`document.querySelector(${JSON.stringify(`[aria-label="Recover ${recovered}"]`)}).click()`)
   await expect.poll(checkedRows).toBe(1)
@@ -580,7 +580,7 @@ try {
   await expect(recoverDialog().locator('tbody tr').filter({ hasText: recovered })).toHaveCount(1)
   await recoverDialog().screenshot({ path: resolve('artifacts', 'files-recover-dialog.png') })
   await recoverDialog().getByRole('button', { name: 'Discard Selected', exact: true }).click()
-  await expect(recoverDialog().getByRole('alert')).toContainText(`Discard ${kept === 1 ? '1 query' : `${kept} queries`}? This cannot be undone.`)
+  await expect(recoverDialog().getByRole('alert')).toContainText(`Discard ${kept === 1 ? '1 document' : `${kept} documents`}? This cannot be undone.`)
   await recoverDialog().getByRole('button', { name: 'Discard', exact: true }).click()
   await expect(recoverDialog()).toHaveCount(0)
   expect(await readdir(recoveryFolder)).toEqual([])
