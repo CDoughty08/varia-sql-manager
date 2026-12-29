@@ -45,7 +45,8 @@ vi.mock('../src/renderer/src/grid/LocalGrid', async importOriginal => {
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
-  cleanups.splice(0).forEach(fn => fn())
+  // Unmount the document before disposing its services, which notify their subscribers.
+  cleanups.splice(0).reverse().forEach(fn => fn())
   document.body.innerHTML = ''
 })
 
@@ -185,8 +186,10 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
 
     const stopBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Stop'))!
     expect(stopBtn).toBeDefined()
+    expect(container.querySelector('.ssis-env-status-chip')?.textContent).toBe('Cloning…')
     act(() => { stopBtn.click() })
     expect(fixture.api.cancelSsis).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('.ssis-env-status-chip')?.textContent).toBe('Stopping…')
 
     await act(async () => {
       inflight.resolve({
@@ -612,6 +615,31 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     expect(focused).toHaveBeenCalled()
   })
 
+  it('keeps the catalog keyboard focus on Stop, then Apply unless the user moved it', async () => {
+    const { fixture, documentId, container, open } = await openEditor('catalog')
+    const service = fixture.ssisCatalogProperties
+    const read = (value: string) => fixture.api.describeSsis.mockResolvedValueOnce({ ok: true, value: {
+      model: { ...catalog, properties: [{ name: 'RETENTION_WINDOW', value }] }, revision: 'b'.repeat(64), elapsedMs: 1
+    } })
+    read('365')
+    await act(async () => { service.refresh(documentId); await settled() })
+    for (const value of ['90', '30']) {
+      const write = deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>()
+      fixture.api.executeSsis.mockReturnValueOnce(write.promise)
+      act(() => service.setValue(documentId, 'RETENTION_WINDOW', value))
+      open('Apply')
+      expect(document.activeElement).toBe(button(container, 'Stop'))
+      const other = button(container, 'Script')
+      if (value === '30') act(() => other.focus())
+      read(value)
+      await act(async () => {
+        write.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Retention' }], elapsedMs: 1 } })
+        await settled()
+      })
+      expect(document.activeElement).toBe(value === '30' ? other : button(container, 'Apply'))
+    }
+  })
+
   it('keeps a place for a write\'s status in each toolbar, so a write that starts adds nothing to it', async () => {
     for (const [view, command] of [['environment', 'Delete environment'], ['folder', 'New folder…'], ['project', 'Edit binding…']] as const) {
       const { fixture, documentId, container } = await openEditor(view)
@@ -673,6 +701,7 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     act(() => { answer.focus(); answer.click() })
     expect(answer.disabled).toBe(true)
     expect(document.activeElement).toBe(button(question, 'Cancel'))
+    expect(container.querySelector('.ssis-env-status-chip')?.textContent).toBe('Deleting…')
   })
 
   it('submits a panel as a form, so Enter in a field runs its command, and never an incomplete one', async () => {
@@ -685,8 +714,14 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     await submit()
     expect(fixture.api.executeSsis).not.toHaveBeenCalled()
     act(() => { setInputValue(form.querySelector('input')!, 'BatchSize') })
+    fixture.api.executeSsis.mockReturnValueOnce(deferred<Awaited<ReturnType<typeof fixture.api.executeSsis>>>().promise)
     await submit()
     expect(fixture.api.executeSsis.mock.calls[0][0].action).toMatchObject({ verb: 'createEnvironmentVariable', variableName: 'BatchSize' })
+    const chip = container.querySelector<HTMLButtonElement>('.ssis-env-status-chip')!
+    expect(chip.textContent).toBe('Creating…')
+    expect(chip.getAttribute('aria-label')).toBe('Creating… Create variable BatchSize')
+    act(() => chip.click())
+    expect(document.querySelector('[aria-label="Catalog write status"]')?.textContent).toContain('Create variable BatchSize…')
   })
 
   it('says under a typed value what its type takes, turns that into the error in place, and submits nothing the type refuses', async () => {

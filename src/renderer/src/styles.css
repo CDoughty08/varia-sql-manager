@@ -4170,7 +4170,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .step-list-progress { grid-column: 2 / -1; height: var(--varia-progress); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); overflow: hidden; }
 .step-list-fill { width: 100%; height: 100%; border-radius: var(--varia-radius-pill); background: var(--varia-focusBorder); transform-origin: left center; transition: transform var(--varia-motion-base) var(--varia-motion-ease); }
 @media (forced-colors: active) { .step-list-progress { border: 1px solid CanvasText; } .step-list-fill { background: Highlight; } }
-.create-catalog-files { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 4px 0 0; font-size: var(--varia-size-xs); }
+.create-catalog-files { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 2px 12px; margin: 4px 0 0; font-size: var(--varia-size-xs); }
 .create-catalog-files dt { color: var(--varia-descriptionForeground); }
 .create-catalog-files dd { margin: 0; }
 .create-catalog-path { font-family: var(--varia-font-mono); overflow-wrap: anywhere; user-select: text; }
@@ -6682,7 +6682,10 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-monitor-list, .ssis-monitor-detail { min-height: 0; min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .ssis-monitor-detail { border-inline-start: 1px solid var(--varia-panel-border); flex: 1.3; }
 .ssis-monitor .ssis-preview-picker { display: flex; align-self: flex-start; margin: var(--varia-space-1) var(--varia-space-3); }
-.ssis-monitor[data-preview="true"][data-compact="false"] .ssis-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* Keep the five counts together beside a preview and in a split tab. Leave room for “Last 24 hours” before the tiles wrap. */
+@container ssis-monitor (min-width: 480px) {
+  .ssis-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
 .ssis-monitor[data-preview="true"][data-compact="false"] .ssis-tile .tile { padding: var(--varia-space-2); min-width: 0; }
 .ssis-monitor-detail .ssis-run-messages { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(130px, 1fr) minmax(96px, .7fr); min-height: 240px; }
 .ssis-monitor[data-compact="true"][data-preview="true"][data-picker="false"] .ssis-monitor-list,
@@ -6703,6 +6706,10 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-monitor .ssis-filter-fold > .ssis-preview-picker { display: block; align-self: auto; flex: 0 1 auto; min-width: 0; height: var(--varia-control); padding-block: 0; margin: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; }
 .state-chip-popover.ssis-filters-popover { width: min(560px, calc(100vw - 16px)); max-width: none; }
 .ssis-monitor[data-compact="true"] .ssis-tile .tile { padding: var(--varia-space-1) var(--varia-space-2); min-width: 0; }
+@container ssis-monitor (480px <= width < 540px) {
+  .ssis-tiles { gap: var(--varia-space-1); }
+  .ssis-monitor[data-compact="true"] .ssis-tile .tile { padding-inline: var(--varia-space-1); }
+}
 /* The preview's place before a run is chosen. */
 .ssis-monitor-detail > .empty-state { margin: auto; }
 @container (max-width: 1000px) {
@@ -6728,6 +6735,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-crumb-separator > .codicon { font-size: var(--varia-glyph-sm); }
 .ssis-nav-position { flex: none; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-tool { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
+.document-actions .ssis-tool { height: var(--varia-control); padding-block: 0; }
 /* A package's and a run's page: the summary sits above and the grid takes the rest of the height. When the summary and the
    grid's least height do not fit, the package and run pages scroll as one (below) rather than cut the grid off. */
 /* Positioned, so what is placed in it (words for assistive technology only) scrolls and clips with it, never the dock's view. */
