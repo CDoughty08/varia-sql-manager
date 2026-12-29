@@ -228,7 +228,7 @@ describe('an open editor and changes made beside it', () => {
     fileSha256: 'a'.repeat(64)
   }
 
-  async function mountDesigner(kind: 'Control Flow' | 'Data Flow', graph = dfGraph) {
+  async function mountDesigner(kind: 'Control Flow' | 'Data Flow', graph = dfGraph, packageGraph = pkgGraph) {
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
       disconnect() {}
@@ -262,7 +262,7 @@ describe('an open editor and changes made beside it', () => {
       packageLinks: packageLinks(),
       getSnapshot: () => snapshot,
       subscribe,
-      loadPackageGraph: async () => pkgGraph,
+      loadPackageGraph: async () => packageGraph,
       loadDataFlow: async () => graph,
       registerActiveDocumentSaveHandler: () => () => {},
       registerDirtyDocument: () => ({ dispose() {} }),
@@ -409,6 +409,25 @@ describe('an open editor and changes made beside it', () => {
     clickButton(document.body, 'Apply Changes')
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(value().value).toBe('Success')
+  })
+
+  it('shows the new names of the tasks of a constraint in an event handler', async () => {
+    const mail = makeExec({ id: 'mail', dtsId: '{MAIL}', refId: 'Package.EventHandlers[OnError]\\Mail', objectName: 'Mail' })
+    const log = makeExec({ id: 'log', dtsId: '{LOG}', refId: 'Package.EventHandlers[OnError]\\Log', objectName: 'Log' })
+    const inHandler = makeConstraint({ id: 'pc-h', dtsId: '{PC-H}', fromRefId: mail.refId, toRefId: log.refId })
+    const handler = { id: 'eh', refId: 'Package.EventHandlers[OnError]', dtsId: '{EH}', eventName: 'OnError', creationName: 'OnError', disabled: false, executables: [mail, log], precedenceConstraints: [inHandler], propertyExpressions: [], variables: [] } as unknown as SsisPackageGraphDto['eventHandlers'][number]
+    const { host, properties } = await mountDesigner('Control Flow', dfGraph, { ...pkgGraph, eventHandlers: [handler] })
+    const tab = [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(item => /Event Handlers/.test(item.getAttribute('aria-label') ?? item.textContent ?? ''))!
+    await act(async () => { tab.click() })
+    act(() => { getSsisCanvasController()!.editSelected!(undefined, 'pc-h') })
+    const text = () => document.querySelector('.ssis-editor-modal')!.textContent
+    expect(text()).toContain('Mail')
+    const source = properties.liveSource(liveSourceKeyForPackage(packageId))!
+    const task = { kind: 'executable' as const, packageId, executableId: 'log', executableName: 'Log' }
+    act(() => { source.apply(task, source.describe(task)!.find(d => d.label === 'Name')!.id, 'Archive') })
+    expect(text()).toContain('Archive')
+    expect(text()).toContain('Mail')
+    expect(text()).not.toContain('Package.EventHandlers[OnError]\\')
   })
 
   it('shows a component\'s new settings, and applies over them', async () => {
@@ -621,6 +640,22 @@ describe('an open script editor and changes made beside it', () => {
     expect([...form.host.querySelectorAll('input')].map(field => field.value)).toContain('Read again')
   })
 
+  it('looks for the linked script of a task without a DTSID under the id of a save after the link', async () => {
+    const task = (name: string) => makeScript({ id: `Package\\${name}`, refId: `Package\\${name}`, dtsId: '' }), { inspectScriptTarget } = stubScripts(['Package\\Load', 'Package\\Linked'], { isLinked: true, sourcePath: 'shared-scripts/Audit' })
+    const { host, change } = openOn('executable', task('Load'), {
+      sharedScripts: [{ kind: 'scriptTask', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: 'Unused', usages: [] }] as never,
+      onLinkSharedTaskScript: async () => task('Linked')
+    })
+    await act(async () => {})
+    act(() => { [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.getAttribute('role') !== 'radio' && button.textContent!.trim() === 'Link Shared Script')!.click() })
+    await act(async () => {})
+    const asked = () => inspectScriptTarget.mock.lastCall![0].targetId
+    expect(asked()).toBe('Package\\Linked')
+    change(task('Later'))
+    await act(async () => {})
+    expect(asked()).toBe('Package\\Later')
+  })
+
   it('looks for a linked script under the id of a save after the link', async () => {
     const id = (name: string) => `Package\\Flow\\${name}`, { inspectScriptTarget } = stubScripts([id('Linked')], { isLinked: true, sourcePath: 'shared-scripts/Audit' })
     const shared = { kind: 'scriptComponent', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: 'Unused', usages: [] }
@@ -734,8 +769,8 @@ describe('an open editor while a shared script is linked in its package', () => 
     const linkMeanwhile = async (work: () => void) => {
       let end!: () => void
       const run = lock.run('pkg-1', () => new Promise<void>((resolve, reject) => { end = links ? resolve : () => reject(new Error('No link')) })).catch(() => {})
-      await act(async () => {})
-      expect(lock.isLocked('pkg-1')).toBe(true)
+      // The lock comes only after what the end of the link before set off.
+      await vi.waitFor(async () => { await act(async () => {}); expect(lock.isLocked('pkg-1')).toBe(true) })
       work()
       await act(async () => { end(); await run })
     }

@@ -1197,6 +1197,11 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     cases also for a link that still waits for its turn (`whenNoneLeft`). Anything else that waits with `whenFree` asks
     `runs` or `isLocked` again before it goes on, as the next link may have begun. A refused
     change that is made after the link waits with `whenEditable`, so that a waiting save or close comes after it.
+  - **An open SSIS editor follows its item.** State a task, constraint or component editor reads from its item goes through
+    `useItemState` (`editors/editor-apply-context.ts`), so that an editor without changes of its own shows a change made
+    elsewhere; its tab, filters and text not added yet stay in `useState`. Whatever opens an editor gives its target
+    `current`, the item as it is now, and `onFollow`, which takes that item as the base of the next apply. A new editor
+    joins the `forms` list in `tests/ssis-editor-follow.test.ts`.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
     `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the
