@@ -50,6 +50,8 @@ sealed class Failover(Proof proof, Pair pair)
         await using var coordinator = await CoordinatorHost.StartAsync();
         await using var hasty = await CoordinatorHost.StartAsync(LateMistake);
         var failover = new Failover(proof, pair) { _coordinator = coordinator, _hasty = hasty };
+        // As in the combinations: a server that has just started is slow at first, and a load would lose contact before its moment.
+        await Task.WhenAll(pair.Sides.SelectMany(side => Enumerable.Range(0, 12).Select(_ => new StepRun(coordinator, side.Sees, Way.All[0]).RunAsync())));
         await failover.EachMomentAsync(rounds);
         await failover.MistakesAsync();
         await failover.BetweenAsync();
@@ -111,11 +113,18 @@ sealed class Failover(Proof proof, Pair pair)
                 if (round % 2 == 1) await pair.BackUpLogAsync(side);
             }
             loads.AddRange(await ConfirmAsync(Moment.ConfirmedLate));
-            var waiting = plans(side).Where(plan => plan.Moment > Moment.ConfirmedLate).Select(plan => Begin(side, plan)).ToList();
-            await Task.WhenAll(waiting.Select(load => ReadyAsync($"{side.Name}, {load.Moment}", load.Run, load.Ready.Task, load.Running)));
-            return [.. loads, .. waiting];
+            loads.AddRange(await WaitAsync(side, plan => plan.Moment is > Moment.ConfirmedLate and not Moment.ReplyLate));
+            return loads;
+        }
+        async Task<List<Load>> WaitAsync(Side side, Func<Plan, bool> which)
+        {
+            var some = plans(side).Where(which).Select(plan => Begin(side, plan)).ToList();
+            await Task.WhenAll(some.Select(load => ReadyAsync($"{side.Name}, {load.Moment}", load.Run, load.Ready.Task, load.Running)));
+            return some;
         }
         var bySide = await Task.WhenAll(pair.Sides.Select(BeginAsync));
+        // Last, because the driver of SQL Server waits 15 seconds for the reply. If another load needed longer to come to its moment, it would give up.
+        await Task.WhenAll(pair.Sides.Select(async (side, i) => bySide[i].AddRange(await WaitAsync(side, plan => plan.Moment == Moment.ReplyLate))));
         var all = bySide.SelectMany(loads => loads).ToList();
         IEnumerable<Load> At(params Moment[] moments) => all.Where(load => moments.Contains(load.Moment));
 
