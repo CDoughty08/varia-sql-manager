@@ -2,6 +2,7 @@
 // inspector + multi-statement SCRIPT child-job switcher. Used in both Query Output ("Execution plan" tab) and Job History.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { formatBytes, formatSlotTime } from '../../../shared/bigquery/cost'
+import { jobHistoryStateLabels } from '../../../shared/bigquery/history'
 import {
   formatPlanCount, formatPlanMs, stageBadges, stagePhaseShares,
   type BigQueryJobPlan, type BigQueryPlanStage, type BigQueryTimelineSample
@@ -502,7 +503,7 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
           <option value={jobId}>Script overview ({childJobs.length} statements)</option>
           {childJobs.map((child, i) => (
             <option key={child.jobId} value={child.jobId}>
-              {`${i + 1}. ${child.statement ?? 'STATEMENT'}${child.sql ? ` — ${child.sql.slice(0, 60)}` : ''}`}
+              {`${i + 1}. ${child.statement ?? 'STATEMENT'}${child.state !== 'done' ? ` (${jobHistoryStateLabels[child.state]})` : ''}${child.sql ? ` — ${child.sql.slice(0, 60)}` : ''}`}
             </option>
           ))}
         </select>
@@ -547,9 +548,12 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
                   setSelectedChild({ rootKey, jobId: child.jobId, location: child.location ?? location })
                 }}>
                   <span className="bq-plan-child-num">{idx + 1}</span>
-                  <span className="bq-plan-child-stmt">{child.statement ?? 'STATEMENT'}</span>
+                  <span className="bq-plan-child-stmt" title={child.statement}>{child.statement ?? 'STATEMENT'}</span>
                   <span className="bq-plan-child-sql">{child.sql ?? child.jobId}</span>
-                  {child.slotMs !== undefined && <span className="bq-plan-child-meta">{formatSlotTime(child.slotMs)}</span>}
+                  <span className="bq-plan-child-end">
+                    {child.state !== 'done' && <span className="bq-plan-child-state" data-state={child.state}>{jobHistoryStateLabels[child.state]}</span>}
+                    {child.slotMs !== undefined && <span className="bq-plan-child-meta">{formatSlotTime(child.slotMs)}</span>}
+                  </span>
                 </button>
               </li>
             ))}

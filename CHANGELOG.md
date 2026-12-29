@@ -76,6 +76,27 @@
 - **A running job was yellow in the run history charts:** It now has the accent color with stripes, for SSIS runs too.
 - **Labels stood far from their fields on a wide window:** The label column of properties pages no longer grows beyond 220 pixels.
 - **Tabs and facts moved as counts arrived:** In Table Properties, Peek and the SQL Server Agent pages, tabs keep room for their counts from the start. Table Properties lists Columns and Indexes & Keys last, with a dash until they are counted.
+- **Focus on Cancel after closing the connection details question:** When you cancel **Use selected connection details?** in Connect, the focus goes back to **Connect** instead of **Cancel**.
+- **Typing did nothing after a saved password was refused:** The focus now goes to the empty Password field, also when Connect opens because a reconnect was refused.
+- **The refused password was reported twice in Connect:** The sentence now shows once, under the Password field. On the other tabs it shows above the buttons.
+- **Long folder names in Connect hid their count:** The name is now shortened, the count stays visible, and the whole name shows when you point at it.
+- **The Connection String tab in Connect moved when you changed an Advanced setting:** It now stays in place.
+- **Load projects in Connect did not say what it found:** It now says how many projects it loaded.
+- **Advanced settings of a BigQuery connection said they applied at once:** They apply when you save or connect, and the tab no longer says otherwise.
+- **Version details in About Varia opened out of view:** The window now scrolls to them.
+- **Disconnect did not say what happens to running queries:** It now says that you will be asked before they are canceled.
+- **Recovery called every document a query:** The dialog, its command in the File menu and the AutoRecover options now say documents, since they also keep pages such as New Job or Schedules.
+- **Release Notes changed the order of the releases:** Choosing an older release no longer moves it. The newest is always first.
+- **A failed statement of a script was not marked in Query Plan:** It now says Failed in red, and the SQL of every statement starts at the same place.
+- **Actions in Job History's details looked like text:** They are now buttons, and Re-run, Cancel Job and the copy commands are in a **More job actions** menu beside them. **Details** in the header looks pressed while the details are open.
+- **A script's statements in Job History's details ran together:** They are now in columns, with Failed in red. In a narrow pane the SQL has a line of its own.
+- **Job History's details gave the reason of an error twice:** The message no longer starts with a second copy of it.
+- **An extra scroll bar in Query Plan:** Opening **Slot Timeline** no longer adds one.
+- **Job details in Messages started with the long job ID:** The short facts now come first and the ID is last, on a line of its own. The button that closes them is now called **Hide job details**.
+- **Run Profile moved when you pressed it:** On a result kept in BigQuery, the button now turns into **Stop** in the same place.
+- **Load Sample changed size while you used it:** The dialog now keeps its size when you type a number or choose another kind of sample. It also no longer writes "about < $0.01".
+- **Save Results to BigQuery Table did not say why a name was refused:** The reason now shows in red under the field. **Load Sample** and **Time Travel** show theirs in the same way.
+- **BigQuery's transaction questions used SQL Server's words:** They no longer mention a transaction count or nesting levels.
 - **Switched-on buttons looked switched off under the pointer:** In Search Objects, Match Case, Whole Word and Regex turned gray under the pointer, also right after you switched them on. They now keep their color, as do the selected deadlock and process in Deadlocks and other switched-on buttons.
 - **Details pane button never looked switched on:** In Search Objects, the button now shows whether the pane is open.
 - **Object Explorer lost the keyboard after a click on its title:** A click on the title, the blank space of the search row or the footer now keeps the arrow keys in the tree. It no longer draws a frame around the pane.

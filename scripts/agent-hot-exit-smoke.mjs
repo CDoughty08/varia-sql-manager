@@ -102,7 +102,7 @@ try {
 
   step = 'recover'
   await launch()
-  const recover = page.getByRole('dialog', { name: 'Recover Unsaved Queries', exact: true })
+  const recover = page.getByRole('dialog', { name: 'Recover Unsaved Documents', exact: true })
   await recover.getByRole('button', { name: 'Recover Selected', exact: true }).click({ timeout: 30000 })
   await expect(recover).toHaveCount(0)
   await expect(description()).toHaveValue('Kept across a crash.')

@@ -49,7 +49,7 @@ const recordId = z.uuid().regex(/^[0-9a-f-]{36}$/, 'An AutoRecover id is a lower
 /** varia:recovery-write: the query's text, at most its kind's limit, and what the dialog shows about it. */
 export const recoveryWriteSchema = z.object({
   id: recordId, name, kind: keptKind, fileId: z.uuid().optional(), eol, server: server.optional(), database: database.optional(), provider: provider.optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional(), target: recoveryTargetSchema.optional(), text: z.string().max(maxDocumentCharacters), ...multiFields
-}).strict().refine(fits, 'The query is too large for AutoRecover.').refine(databaseFits, 'A database name has at most 128 characters.').refine(customShaped, 'A kept custom document keeps only its state.').refine(multiShaped, 'Multi-server query targets must match the tab mode.')
+}).strict().refine(fits, 'The document is too large for AutoRecover.').refine(databaseFits, 'A database name has at most 128 characters.').refine(customShaped, 'A kept custom document keeps only its state.').refine(multiShaped, 'Multi-server query targets must match the tab mode.')
 export const recoveryDiscardSchema = z.object({ ids: z.array(recordId).min(1).max(recoveryLimits.discardIds) }).strict()
 export const recoveryTakeSchema = z.object({ id: recordId }).strict()
 
@@ -188,7 +188,7 @@ export class RecoveryStore {
         savedAt: this.now().toISOString(), text: request.text
       }
       const bytes = Buffer.from(JSON.stringify(record) + '\n')
-      if (bytes.length > recoveryLimits.recordBytes) throw new Error('The query is too large for AutoRecover.')
+      if (bytes.length > recoveryLimits.recordBytes) throw new Error('The document is too large for AutoRecover.')
       const others = await this.records(request.id)
       const caps = this.options.caps ?? recoveryLimits
       if (others.length + 1 > caps.records || others.reduce((total, other) => total + other.size, 0) + bytes.length > caps.totalBytes) throw new Error(recoveryCapMessage)
@@ -255,9 +255,9 @@ export class RecoveryStore {
    *  is not offered to it again: two tabs would share one record, and closing either would delete the other's copy. */
   take(id: string, generation: number): Promise<RecoveryRecord> {
     return this.serial(async () => {
-      if (this.offered.get(id) !== generation) throw new Error('This query is no longer offered for recovery.')
+      if (this.offered.get(id) !== generation) throw new Error('This document is no longer offered for recovery.')
       const record = await this.read(id)
-      if (!record) throw new Error('The AutoRecover copy of this query could not be read.')
+      if (!record) throw new Error('The AutoRecover copy of this document could not be read.')
       this.owned.set(id, generation)
       this.offered.delete(id)
       if (!this.options.pathsRefused) return record

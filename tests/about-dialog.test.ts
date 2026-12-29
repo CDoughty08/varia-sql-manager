@@ -159,4 +159,14 @@ describe('About dialog', () => {
     act(() => { view.api.pushUpdate({ ...base, status: 'upToDate', checkedAt: 1 }) })
     expect(view.host.textContent).not.toContain('Details copied.')
   })
+  it('scrolls Version details into view when expanded (UI-197)', async () => {
+    const view = await mount()
+    const details = view.host.querySelector<HTMLDetailsElement>('details.about-details')!
+    const scrollIntoView = vi.fn()
+    details.scrollIntoView = scrollIntoView
+    act(() => { details.open = true })
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' })
+    act(() => { details.open = false })
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+  })
 })
