@@ -198,7 +198,9 @@ const asking = (...answers: ('save' | 'discard' | 'cancel')[]) => {
   const asked: string[] = [], dirtyMap: SsisServiceHost['dirtyMap'] = new Map()
   let publish: (change: object) => void = () => {}
   let dirtyDocuments: readonly { readonly id: string }[] = []
-  const notices: string[] = [], links = packageLinks(notice => notices.push(notice))
+  let shown = ''
+  const show = (notice: string) => { shown = notice; publish({ notice }) }
+  const notices: string[] = [], links = packageLinks(notice => { notices.push(notice); show(notice) })
   const host = {
     packageLinks: links, dirtyMap, isDisposed: () => false, getSnapshot: () => ({ dirtyDocuments }), patch: (change: object) => publish(change),
     // Open editors are asked about first, as in the studio.
@@ -207,9 +209,9 @@ const asking = (...answers: ('save' | 'discard' | 'cancel')[]) => {
   } as unknown as SsisServiceHost
   const dirty = new SsisDirtyAndPanelsController(host, () => {}, () => {})
   return {
-    asked, dirty, links, notices, ids: () => dirtyDocuments.map(doc => doc.id), bind: (next: typeof publish) => { publish = next },
+    asked, dirty, links, notices, notice: () => shown, ids: () => dirtyDocuments.map(doc => doc.id), bind: (next: typeof publish) => { publish = next },
     studio: {
-      packageLinks: links, dirtyCloseGuard: dirty.dirtyCloseGuard, registerDirtyDocument: dirty.registerDirtyDocument.bind(dirty), markDocumentClean: dirty.markDocumentClean.bind(dirty),
+      packageLinks: links, clearNotice: () => show(''), dirtyCloseGuard: dirty.dirtyCloseGuard, registerDirtyDocument: dirty.registerDirtyDocument.bind(dirty), markDocumentClean: dirty.markDocumentClean.bind(dirty),
       confirmPackageEditorsDirty: dirty.confirmPackageEditorsDirty.bind(dirty), onDidDiscardDirtyDocument: dirty.onDidDiscardDirtyDocument.bind(dirty)
     }
   }
@@ -1287,9 +1289,12 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       })
 
       it('says so when another item was chosen before that', async () => {
-        const { properties, target, description, field, lost, end } = await start()
+        const { properties, target, guard, description, field, lost, end } = await start()
+        expect(guard.notice()).toBe(typedValueWaitsMessage)
         act(() => { properties.pick(target('a')) })
         expect(lost()).toHaveLength(1)
+        // The notice that it will be applied does not stay beside that.
+        expect(guard.notice()).toBe('')
         await end()
         expect(description()).toBeUndefined()
         expect(field().value).toBe('')
@@ -1750,6 +1755,57 @@ describe('what the designers pass on', () => {
     refreshMetadata.mockClear()
     await press('Run Metadata Refresh')
     expect(refreshMetadata).toHaveBeenCalledWith(expect.objectContaining({ taskId: flowId, componentId: 'Package\\Seq\\Again\\Source' }))
+  })
+
+  describe('a metadata refresh and the changes it finds', () => {
+    const start = async () => {
+      const other = { ...flow, taskId: 'other', taskRefId: 'Package\\Other', taskName: 'Other', components: ['x', 'y', 'z'].map(id => component(id, 'Sort')) }
+      const refreshMetadata = vi.fn(async () => ({ ok: true, status: 'succeeded', engine: 'none', componentId: 'a', message: 'Refreshed', warnings: [], dataFlow: flow }))
+      const planSchemaPropagation = vi.fn(async () => ({ plan: schemaPlan, dataFlow: flow })), applySchemaPropagation = vi.fn(async () => ({ dataFlow: flow, appliedCount: 1, remainingPlan: { totalCount: 0 } }))
+      const guard = asking(), view = await mountDesigner('Data Flow', nightly, 2, {
+        bind: guard.bind, view: { dataFlowTasks: [loadTask, task('other', 'Other', 'DataFlow')] },
+        studio: { ...guard.studio, loadDataFlow: async ({ taskId }: { taskId: string }) => taskId === 'other' ? other : flow, refreshMetadata, planSchemaPropagation, applySchemaPropagation }
+      })
+      const show = async (activeTaskId: string, items: number) => {
+        view.changeView({ activeTaskId })
+        await vi.waitFor(async () => { await act(async () => {}); expect(engines.at(-1)!.items).toHaveLength(items) })
+      }
+      await show('other', 3)
+      await show(flowId, 2)
+      await view.press('Refresh Metadata')
+      await view.press('Run Metadata Refresh')
+      act(() => view.columnLineage.binding!.onOpenPropagationDrawer!())
+      await view.press('Refresh Metadata')
+      const requests = [refreshMetadata, planSchemaPropagation, applySchemaPropagation]
+      expect(requests.map(request => request.mock.calls.length)).toEqual([1, 1, 0])
+      for (const request of requests) request.mockClear()
+      return { ...view, guard, show, sent: () => requests.flatMap(request => request.mock.calls), unsaved: guard.ids() }
+    }
+
+    it.each(['Run Metadata Refresh', 'Apply Selected (1)'])('are refused while a script is being linked: %s', async button => {
+      const { guard, press, show, sent, unsaved } = await start()
+      let link!: () => void
+      const linked = guard.links.run(packageId, () => new Promise<void>(resolve => { link = resolve }))
+      await press(button)
+      expect(guard.notices).toEqual([packageLinkedMessage])
+      await show('other', 3)
+      await act(async () => { link(); await linked; await guard.links.whenFree(packageId) })
+      expect(sent()).toEqual([])
+      expect(guard.ids()).toEqual(unsaved)
+    })
+
+    it.each(['Run Metadata Refresh', 'Apply Selected (1)'])('change no other Data Flow that is shown before they begin: %s', async button => {
+      const { guard, press, show, sent, unsaved } = await start()
+      let begin!: () => void
+      const held = new Promise<void>(resolve => { begin = resolve }), after = guard.links.after.bind(guard.links)
+      vi.spyOn(guard.links, 'after').mockImplementation(async (id, work) => { await held; return after(id, work) })
+      await press(button)
+      expect(guard.links.after).toHaveBeenCalledTimes(1)
+      await show('other', 3)
+      await act(async () => { begin() })
+      expect(sent()).toEqual([])
+      expect(guard.ids()).toEqual(unsaved)
+    })
   })
 
   it.each([['its own', false], ['the durable', true]])('finds a renamed component in the package again after a save and an undo, with %s session', async (_, durable) => {

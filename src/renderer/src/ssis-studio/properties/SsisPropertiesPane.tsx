@@ -414,8 +414,10 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   const refuseEdit = useCallback((typed = false) => liveSource !== undefined && targetPackageId !== undefined
     && ssisStudio.packageLinks.refuse(targetPackageId, typed ? typedValueWaitsMessage : undefined) && ssisStudio.packageLinks.whenEditable(targetPackageId), [liveSource, targetPackageId, ssisStudio])
   const handleTypedLost = useCallback((descriptor: SsisPropertyDescriptor) => {
+    // It said that the value will be applied.
+    if (ssisStudio.getSnapshot().notice === typedValueWaitsMessage) ssisStudio.clearNotice()
     notifications.notify({ key: 'ssis:props-typed-lost', severity: 'warning', message: `The value typed in ${descriptor.label} was not applied. Its field was left or got another value while a shared script was being linked.` })
-  }, [notifications])
+  }, [notifications, ssisStudio])
 
   const handleEditExpression = useCallback(async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
     if (!target || (!descriptor.supportsExpression && !descriptor.expressionEditor)) return null

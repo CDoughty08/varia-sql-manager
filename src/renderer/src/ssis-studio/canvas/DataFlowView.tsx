@@ -2116,10 +2116,17 @@ export default function DataFlowView({
     setRefreshOpen(true)
   }, [selectedComponents, model, refreshConnectionId, sqlServerConnections])
 
-  const handleRunMetadataRefresh = useCallback(() => withoutLink(async () => {
+  /** Runs a change of the Data Flow on screen that asks the backend first. Not once another one is shown, or this one was read again. */
+  const changeShownDataFlow = useCallback(async (work: (history: DataFlowHistory | null, generation: number) => Promise<void>): Promise<void> => {
+    if (refuseEdit()) return
+    const history = historyRef.current, generation = loadGenerationRef.current
+    await withoutLink(async () => {
+      if (mountedRef.current && historyRef.current === history && loadGenerationRef.current === generation) await work(history, generation)
+    })
+  }, [refuseEdit, withoutLink])
+
+  const handleRunMetadataRefresh = useCallback(() => changeShownDataFlow(async (targetHistory, targetGeneration) => {
     if (!resolvedTaskId || !refreshTargetCompId) return
-    const targetHistory = historyRef.current
-    const targetGeneration = loadGenerationRef.current
     const logicalRevBefore = targetHistory?.logicalRevision ?? 0
     setRefreshBusy(true)
     setRefreshNotice(null)
@@ -2219,7 +2226,7 @@ export default function DataFlowView({
       if (mountedRef.current && loadGenerationRef.current === targetGeneration) setRefreshBusy(false)
     }
   }), [
-    withoutLink,
+    changeShownDataFlow,
     resolvedTaskId,
     refreshTargetCompId,
     refreshConnectionId,
@@ -2233,9 +2240,7 @@ export default function DataFlowView({
     raiseLineagePane
   ])
 
-  const handleApplySchemaPropagation = useCallback((selectedChangeIds: readonly string[]) => withoutLink(async () => {
-    const hist = historyRef.current
-    const targetGeneration = loadGenerationRef.current
+  const handleApplySchemaPropagation = useCallback((selectedChangeIds: readonly string[]) => changeShownDataFlow(async (hist, targetGeneration) => {
     if (!hist || !resolvedTaskId || selectedChangeIds.length === 0) return
     const logicalRevBefore = hist.logicalRevision
     setPropagationBusy(true)
@@ -2275,7 +2280,7 @@ export default function DataFlowView({
       if (mountedRef.current && loadGenerationRef.current === targetGeneration) setPropagationBusy(false)
     }
   }), [
-    withoutLink,
+    changeShownDataFlow,
     resolvedTaskId,
     packageGraph.packageId,
     propagationPlan?.refreshedComponentId,
