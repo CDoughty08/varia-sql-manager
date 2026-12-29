@@ -1,19 +1,21 @@
 import type { DockviewApi } from 'dockview-react'
 import type { GenericPopoutLayout } from '../../../shared/dock-layout-schema'
-import { popoutLimits } from '../../../shared/popouts'
+import { minimumCssLength, popoutLimits } from '../../../shared/popouts'
 import type { WorkspaceId } from '../../../shared/workspace'
 import type { Disposable } from '../core/types'
 import { windows, type PopoutWindowKind } from '../core/windows'
-import { keptSize } from '../popouts/kept-size'
+import { KeptLength } from '../popouts/kept-length'
 import { placeHost } from '../popouts/place'
 import { PopoutMoves } from '../popouts/moves'
-import { preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
+import { pageZoomFactor, preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
 
 export interface DockPopoutRecord<TPopoutPaneId extends string> extends GenericPopoutLayout<TPopoutPaneId> {
   readonly window: Window
   readonly name: string
   readonly root: HTMLElement
   title(value: string): void
+  /** The window's bounds to save: its size stays the one it opened with until the user resizes it. */
+  measure(): GenericPopoutLayout<TPopoutPaneId>['bounds']
   dispose(): void
 }
 
@@ -21,6 +23,31 @@ const clampSize = (value: number, min: number) =>
   Math.min(popoutLimits.maxSize, Math.max(min, Math.round(Number.isFinite(value) ? value : min)))
 const clampCoordinate = (value: number) =>
   Math.min(32_000, Math.max(-32_000, Math.round(Number.isFinite(value) ? value : 0)))
+
+/** The frame, title bar and (until main hides it) menu bar a popout's outer size has over its content. */
+const frameDip = 80
+/** Reads a popout's bounds to save: screen-DIP position and CSS-pixel size at the current zoom. */
+function popoutMeasure<TPopoutPaneId extends string>(view: Window, opened: GenericPopoutLayout<TPopoutPaneId>['bounds'], openedZoom: number): () => GenericPopoutLayout<TPopoutPaneId>['bounds'] {
+  const keep = (size: number, minimum: number) => {
+    const dip = Math.max(minimum, size * openedZoom)
+    return new KeptLength(dip, dip, 16, frameDip)
+  }
+  const keptWidth = keep(opened.width, popoutLimits.minWidth), keptHeight = keep(opened.height, popoutLimits.minHeight)
+  let last = opened
+  return () => {
+    // A minimized window reports no size and a place off every screen.
+    if (view.closed || view.innerWidth <= 0 || view.innerHeight <= 0 || view.screenX <= -30_000 || view.screenY <= -30_000) return last
+    const zoom = pageZoomFactor(), contentWidth = view.innerWidth * zoom, contentHeight = view.innerHeight * zoom
+    const width = keptWidth.read(view.outerWidth || contentWidth, contentWidth), height = keptHeight.read(view.outerHeight || contentHeight, contentHeight)
+    last = {
+      x: clampCoordinate(view.screenX),
+      y: clampCoordinate(view.screenY),
+      width: clampSize(width / zoom, minimumCssLength(popoutLimits.minWidth, zoom)),
+      height: clampSize(height / zoom, minimumCssLength(popoutLimits.minHeight, zoom))
+    }
+    return last
+  }
+}
 
 export interface DockPopoutManagerConfig<TPaneId extends string, TPopoutPaneId extends TPaneId> {
   readonly workspace: WorkspaceId
@@ -90,7 +117,10 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
 
   /** Opens a popout window for `layout`; when main refuses it (off display, cap reached) its panels dock back. */
   openWindow(layout: GenericPopoutLayout<TPopoutPaneId>, restoring: boolean): boolean {
-    const { x, y, width, height } = layout.bounds
+    const { x, y } = layout.bounds, zoom = pageZoomFactor()
+    // A size saved further zoomed in may be under the minimum at this zoom.
+    const width = Math.max(layout.bounds.width, minimumCssLength(popoutLimits.minWidth, zoom))
+    const height = Math.max(layout.bounds.height, minimumCssLength(popoutLimits.minHeight, zoom))
     let child: Window | null = null
     // A fresh name each time, never the layout's id: a closing window may still hold the old name.
     const name = 'varia-popout-' + crypto.randomUUID()
@@ -113,9 +143,10 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
       return false
     }
     const target = child, frame = prepared, listeners = attached
+    const measure = popoutMeasure(target, { x, y, width, height }, zoom)
     let first: Disposable | undefined
     const closed = () => this.windowClosed(layout.id)
-    const resized = () => this.config.onChanged('popout')
+    const resized = () => { measure(); this.config.onChanged('popout') }
     target.addEventListener('pagehide', closed)
     target.addEventListener('resize', resized)
     const record: DockPopoutRecord<TPopoutPaneId> = {
@@ -127,6 +158,7 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
       name,
       root: frame.root,
       title: frame.setTitle,
+      measure,
       dispose: () => {
         target.removeEventListener('pagehide', closed)
         target.removeEventListener('resize', resized)
@@ -173,9 +205,10 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
     const panes = ids.filter(this.config.canPopOut).filter(id => !this.recordOf(id) && api.getPanel(id))
     if (!panes.length) return false
     const first = api.getPanel(panes[0])!, box = first.group.element.getBoundingClientRect(), shownId = first.group.activePanel?.id
+    const scale = pageZoomFactor()
     const bounds = {
-      x: clampCoordinate(at ? at.x - 80 : window.screenX + box.x),
-      y: clampCoordinate(at ? at.y - 16 : window.screenY + box.y),
+      x: clampCoordinate(at ? at.x - 80 : window.screenX + box.x * scale),
+      y: clampCoordinate(at ? at.y - 16 : window.screenY + box.y * scale),
       width: clampSize(box.width, popoutLimits.minWidth),
       height: clampSize(box.height, popoutLimits.minHeight)
     }
@@ -222,23 +255,12 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
     }
   }
 
-  windowBounds(record: DockPopoutRecord<TPopoutPaneId>): GenericPopoutLayout<TPopoutPaneId>['bounds'] {
-    const view = record.window
-    if (view.closed) return record.bounds
-    return {
-      x: clampCoordinate(view.screenX),
-      y: clampCoordinate(view.screenY),
-      width: keptSize(clampSize(view.innerWidth, popoutLimits.minWidth), record.bounds.width),
-      height: keptSize(clampSize(view.innerHeight, popoutLimits.minHeight), record.bounds.height)
-    }
-  }
-
   snapshot(): GenericPopoutLayout<TPopoutPaneId>[] {
     return this._records.map(record => ({
       id: record.id,
       panes: [...record.panes],
       active: record.active,
-      bounds: this.windowBounds(record)
+      bounds: record.measure()
     }))
   }
 
@@ -246,6 +268,7 @@ export class DockPopoutManager<TPaneId extends string, TPopoutPaneId extends TPa
     let moved = false
     for (const record of this._records) {
       if (record.window.closed) { this.windowClosed(record.id); continue }
+      record.measure()
       const now = { x: clampCoordinate(record.window.screenX), y: clampCoordinate(record.window.screenY) }
       if (this.moves.moved(record.id, now, saved?.find(item => item.id === record.id)?.bounds)) moved = true
     }
