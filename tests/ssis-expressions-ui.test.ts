@@ -28,7 +28,7 @@ import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import { ProjectParamsSessionStore } from '../src/renderer/src/ssis-studio/params/ProjectParamsSessionStore'
 import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
 import { gridExpressionScope } from '../src/renderer/src/ssis-studio/variables/variable-previews'
-import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
+import { VariablesSessionStore, type EditableVariableRow } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
 
 vi.mock('../src/renderer/src/PaneMenuButton', () => ({ default: () => null }))
 
@@ -627,6 +627,22 @@ describe('Unsaved variables in an expression', () => {
       await settle()
       expect(evaluate).toHaveBeenCalledTimes(2)
       expect(evaluate.mock.lastCall![0].overrides?.['@[User::StagingRowCount]']).toEqual({ value: count!.value, isNull: false, dataType: 'DT_I4' })
+    })
+
+    it.each(['Total', ' Total '])('come from a save to an open editor also for a variable renamed to "%s"', async name => {
+      let current = snapshot
+      const store = new VariablesSessionStore({ loadVariables: async () => snapshot, saveVariables: async () => current, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
+      await store.load('proj-1', 'pkg-1', 'Nightly.dtsx')
+      const update = (old: string, changes: Partial<EditableVariableRow>) => store.updateRow('pkg-1', store.get('pkg-1')!.rows.find(row => row.name === old)!.localKey, changes)
+      update('Inner', { name, expression: '"new"' })
+      update('Outer', { expression: '@[User::Total] + "!"' })
+      const shown = vi.fn((_scope: SsisExpressionRequestScope) => {})
+      cleanups.push(gridExpressionScope(store, 'pkg-1', scopeId).followScope!(shown))
+      const saved: Readonly<Record<string, object>> = { Inner: { name: 'Total', expression: '"new"', evaluatedPreview: 'new' }, Outer: { expression: '@[User::Total] + "!"', evaluatedPreview: 'new!' } }
+      current = { ...snapshot, variables: snapshot.variables.map(variable => ({ ...variable, ...saved[variable.name] })) }
+      await store.save('pkg-1')
+      const listed = (of: string) => shown.mock.lastCall![0].variables!.find(variable => variable.name === of)?.valuePreview
+      expect([listed('Total'), listed('Outer')]).toEqual(['new', 'new!'])
     })
 
     it('are still followed by an open editor after the pane was closed and shown again', async () => {

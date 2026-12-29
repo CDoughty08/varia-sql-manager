@@ -1081,6 +1081,12 @@ describe('what the designers pass on', () => {
     pick(constraint('inner'))
     expect(selection()).toEqual([[], ['inner']])
     expect(inView('box')).toBe(true)
+    // The keys go on from that container, which is between the two tasks.
+    for (const [step, beside] of [[1, 'b'], [-1, 'a']] as const) {
+      pick(executable('c'))
+      act(() => getSsisCanvasController()!.selectBeside!(step))
+      expect(selection()).toEqual([[beside], []])
+    }
 
     // The package is the empty canvas. A task of an event handler is on another surface, which is not opened.
     pick({ kind: 'package', packageId, packageName: 'Nightly' })

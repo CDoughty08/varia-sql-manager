@@ -703,7 +703,11 @@ export default function ControlFlowCanvasView({
         }, true)
         return true
       },
-      nodeBeside: step => itemBeside(latestRef.current.scene.nodes, latestRef.current.selectedNodes, step),
+      nodeBeside: step => {
+        const { scene, executables, selectedNodes } = latestRef.current
+        // A selected task may be in a collapsed container, which then stands for it.
+        return itemBeside(scene.nodes, new Set([...selectedNodes].flatMap(id => shownNodesFor(scene, executables, id))), step)
+      },
       revealNodes: nodeIds => revealNodes(nodeIds),
       revealItem: id => revealNodes(shownNodesFor(latestRef.current.scene, latestRef.current.executables, id), id),
       revealNextRunningTask: () => engineRef.current?.revealNextRunningTask(),

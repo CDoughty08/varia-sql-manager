@@ -27,7 +27,7 @@ function previewBases(snapshot: SsisPackageVariablesSnapshot, rows: readonly Edi
   const facts = new Map<EditableVariableRow, { readonly content: number; readonly named: readonly EditableVariableRow[] }>()
   for (const row of rows) {
     const own = isExpressionRow(row)
-    const text = JSON.stringify([row.namespace, row.name, row.ssisType, row.sensitive, row.value, own ? row.expression.trim() : null])
+    const text = JSON.stringify([variableKey(row), row.ssisType, row.sensitive, row.value, own ? row.expression.trim() : null])
     let content = numbers.get(text)
     if (content === undefined) numbers.set(text, content = numbers.size)
     let inScope = scopes.get(row.scopeId)
