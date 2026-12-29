@@ -136,6 +136,8 @@ export interface JobDetailFact {
   readonly lead?: string
   /** An ID or a table name: only these are monospace. */
   readonly mono?: boolean
+  /** Span the full width of the details grid so long values stay on one line. */
+  readonly wide?: boolean
 }
 
 const formatTimestamp = (ms?: number): string | undefined => ms !== undefined && ms >= minWallEpochMs ? jobTimeText(ms) : undefined
@@ -143,10 +145,9 @@ const formatTimestamp = (ms?: number): string | undefined => ms !== undefined &&
 /** Structured Job Information facts (BigQuery Console parity) derived from the finished `BigQueryJobSummary`. */
 export function jobDetailFacts(job: BigQueryJobSummary, prices: boolean, elapsedMs?: number): JobDetailFact[] {
   const facts: JobDetailFact[] = []
-  const push = (label: string, value: string | undefined, mono = false) => { if (value !== undefined && value !== '') facts.push({ label, value, mono }) }
+  const push = (label: string, value: string | undefined, mono = false, wide = false) => { if (value !== undefined && value !== '') facts.push({ label, value, mono, ...wide ? { wide } : {} }) }
   const priced = (bytes?: number) => bytes === undefined ? undefined : prices ? `${formatBytes(bytes)} (${formatDollars(bytes)})` : formatBytes(bytes)
 
-  push('Job ID', qualifiedJobId(job.project, job.jobId, job.location), true)
   push('User', job.user)
   push('Location', job.location)
   push('Statement type', job.statementType)
@@ -168,5 +169,6 @@ export function jobDetailFacts(job: BigQueryJobSummary, prices: boolean, elapsed
   if (job.destination) {
     facts.push({ label: 'Destination table', value: destinationSqlRef(job.destination), mono: true, ...job.destination.temporary ? { lead: 'Temporary table · ' } : {} })
   }
+  push('Job ID', qualifiedJobId(job.project, job.jobId, job.location), true, true)
   return facts
 }

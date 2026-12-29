@@ -139,11 +139,12 @@ export function sessionPrompt({ action, tabs, location }: SessionPromptRequest, 
     const one = open.length === 1, phrase = phrases[action][one ? 0 : 1]
     // A session that could not be checked may have one: asking costs a click, not asking could lose work.
     const unsure = open.some(tab => tab.unchecked), locked = open.some(tab => tab.readOnlyLock)
+    const anySqlServer = open.some(tab => tab.provider !== 'bigquery')
     const message = `There ${unsure ? 'may be' : 'are'} uncommitted transactions${one ? '' : ` in ${open.length} queries`}. Do you wish to ${locked ? 'roll back' : 'commit'} these transactions before ${phrase}?`
     const detail = [
       listed(open, nested),
       unsure ? notCheckedNote(open) : '',
-      locked ? 'Read-Only tabs cannot commit. To commit, choose Cancel and unlock the affected tabs.' : 'Yes commits every nesting level; No rolls back.',
+      locked ? 'Read-Only tabs cannot commit. To commit, choose Cancel and unlock the affected tabs.' : anySqlServer ? 'Yes commits every nesting level; No rolls back.' : 'Yes commits; No rolls back.',
       running.length ? `Still executing:\n${listed(running, () => '')}\n${runningNote}` : ''
     ].filter(Boolean).join('\n\n')
     if (locked) return {
