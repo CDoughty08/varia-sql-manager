@@ -36,6 +36,7 @@ import type { LiveSnapshot } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { gridTarget } from '../grid/anchor'
+import { gridLimits } from '../grid/constants'
 import { formatCount } from '../results/status'
 import {
   canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filterCount, filtered, filterRunMessages, firstWorkingControl, focusOperations, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
@@ -242,7 +243,7 @@ function StoppingChip({ state }: { readonly state: SsisOperationsState }) {
  * The list: the header (where, what opened it, the live pill and the verbs), the tiles, the filter bar and the live grid of
  * operations, newest first. An execution's row opens its run page here (Open, a double-click). In a narrow tab (`compact`)
  * the filters fold behind a button, so the rows have most of the height; `back`, the way to the run previewed, shares that
- * button's row, so the rows stay where they are as it comes and goes.
+ * button's row, so the rows stay where they are as it comes and goes. The same row holds it while the view has stopped.
  */
 function ListPage({ documentId, state, compact, back }: { readonly documentId: string; readonly state: SsisOperationsState; readonly compact: boolean; readonly back?: ReactNode }) {
   const workbench = useWorkbench()
@@ -293,6 +294,8 @@ function ListPage({ documentId, state, compact, back }: { readonly documentId: s
     if (!button || button.ownerDocument.activeElement !== button) service.focus(documentId, { preventScroll: true })
   }, [compact, unfolded])
   const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'ssisOperations', tabId: documentId }))
+  // Where a plain press on a row began, until it moves as far as the grid's own drag: a selection of cells is no click.
+  const rowPress = useRef<{ readonly x: number; readonly y: number } | undefined>(undefined)
   if (!handle) return <EmptyState className="workspace-empty" icon="ssis-package" title={operationsTitle} detail="This document has closed." />
   const probe = live.probes[operationsProbe]
   const table = handle.table(operationsProbe, 0)
@@ -329,56 +332,67 @@ function ListPage({ documentId, state, compact, back }: { readonly documentId: s
     </span>}
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-ssis-operations': documentId }}>
     <div ref={page} className="ssis-operations">
+      {!end && <div className="ssis-tiles" role="group" aria-label="Operation counts">
+        {operationTiles.map((tile, index) => {
+          const count = state.counts?.[index]
+          const value = count === null || count === undefined ? undefined : formatCount(count)
+          const clock = readAt?.slice(0, 5)
+          const context = tile.lastHours ? clock ? `${tile.lastHours} h to ${clock}` : `Last ${tile.lastHours} hours` : clock ? `As of ${clock}` : 'Now'
+          const pressed = tilePressed(state.filters, tile), tone = tile.series === 'failed24h' ? failureTone(count) : {}
+          return <button key={tile.series} type="button" className="ssis-tile" disabled={!connected} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context, ...tone })}
+            title={readAt ? `Read at ${readAt}, before ${state.label} was disconnected` : pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
+            // A narrow tab's fields are out of sight: what still waits in one is not this press's to apply.
+            onClick={() => { if (compact) service.update(documentId, filters => toggleTile(filters, tile)); else updateWithDrafts(filters => toggleTile(filters, tile)) }}>
+            <Tile caption={tile.label} value={value} context={context} {...tone} />
+          </button>
+        })}
+      </div>}
+      {/* One row whether or not the view has stopped, so the focus on the way back stays on it. */}
+      {compact ? (!end || back) && <div ref={going} className="ssis-filter-fold">
+        {!end && <><StateChipPopover open={!!unfolded} onOpenChange={unfold} tone="info" placement="below" autoFocusOnKeyboard tabCloses triggerButton={{ variant: 'secondary' }} triggerDisabled={!connected}
+          triggerAriaLabel={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'}
+          triggerContent={<><Icon name="filter" />Filters<span className="chip-count">{filtersOn || ''}</span><Icon name="chevron-down" /></>}
+          popoverClassName="ssis-filters-popover" popoverAriaLabel="Filters">{filters}</StateChipPopover>
+        <span className="ssis-filter-window">{windowLabel(state.filters.windowHours)}</span></>}
+        {back}
+      </div> : !end && filters}
       {/* Why the view stopped, in place of its tiles, filters and rows. */}
-      {end ? <>{back && <div className="ssis-filter-fold">{back}</div>}<CatalogProblem role="status" message={end.message} code={end.code} onRefresh={() => service.refresh(documentId)} /></> : <>
-        <div className="ssis-tiles" role="group" aria-label="Operation counts">
-          {operationTiles.map((tile, index) => {
-            const count = state.counts?.[index]
-            const value = count === null || count === undefined ? undefined : formatCount(count)
-            const clock = readAt?.slice(0, 5)
-            const context = tile.lastHours ? clock ? `${tile.lastHours} h to ${clock}` : `Last ${tile.lastHours} hours` : clock ? `As of ${clock}` : 'Now'
-            const pressed = tilePressed(state.filters, tile), tone = tile.series === 'failed24h' ? failureTone(count) : {}
-            return <button key={tile.series} type="button" className="ssis-tile" disabled={!connected} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context, ...tone })}
-              title={readAt ? `Read at ${readAt}, before ${state.label} was disconnected` : pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
-              // A narrow tab's fields are out of sight: what still waits in one is not this press's to apply.
-              onClick={() => { if (compact) service.update(documentId, filters => toggleTile(filters, tile)); else updateWithDrafts(filters => toggleTile(filters, tile)) }}>
-              <Tile caption={tile.label} value={value} context={context} {...tone} />
-            </button>
-          })}
-        </div>
-        {compact ? <div ref={going} className="ssis-filter-fold">
-          <StateChipPopover open={!!unfolded} onOpenChange={unfold} tone="info" placement="below" autoFocusOnKeyboard tabCloses triggerButton={{ variant: 'secondary' }} triggerDisabled={!connected}
-            triggerAriaLabel={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'}
-            triggerContent={<><Icon name="filter" />Filters<span className="chip-count">{filtersOn || ''}</span><Icon name="chevron-down" /></>}
-            popoverClassName="ssis-filters-popover" popoverAriaLabel="Filters">{filters}</StateChipPopover>
-          <span className="ssis-filter-window">{windowLabel(state.filters.windowHours)}</span>
-          {back}
-        </div> : filters}
-        <div className="ssis-operations-grid" ref={menuTarget}
-          onPointerDownCapture={event => {
-            if (rowPressed(event)) service.choosePreview(documentId, event.button === 0 && !opensMenu(event) ? 'click' : 'context')
-          }}
-          // After the grid has selected what the press is on, and before the menu opens.
-          onPointerDown={event => { if (opensMenu(event) && !rowPressed(event)) service.cancelPreviewChoice(documentId) }}
-          onKeyDownCapture={event => {
-            if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', ' '].includes(event.key)) service.choosePreview(documentId)
-          }}
-          onDoubleClick={event => {
-          // An execution's row opens its run page; only a row (GridView's own hit test, through its pointer layer), not a header or the area below.
-          if (rowPressed(event)) void workbench.commands.execute('ssis.openExecution', { tabId: documentId }, 'toolbar')
-        }}>
-          {unavailable ? <EmptyState icon="ssis-package" title="Operations are not available" detail={unavailable} />
-            : <>
-              <LiveGridPane live={handle} probe={operationsProbe} label="Operations" contextMenu={false} sortable={false} widest={operationsWidest} stopped={connected ? undefined : operationsText.disconnected(state.label)} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)} />
-              {problem && !failing && <div className="ssis-operations-empty">{problem}</div>}
-              {connected && rows === 0 && <EmptyState className="ssis-operations-empty" icon="ssis-package"
-                title={filtersWait ? 'Operations are paused' : isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
-                detail={filtersWait ? 'The filters apply when you resume.' : emptyDetail(state.filters)}
-                actions={filtersWait ? [{ label: 'Resume', run: () => { service.togglePause(documentId); service.focus(documentId, { preventScroll: true }) }, primary: true }] : isFiltered ? [{ label: 'Clear filters', run: () => { clearAll(); service.focus(documentId, { preventScroll: true }) }, primary: true }]
-                  : [{ label: 'Choose window', run: () => { if (compact) setUnfolded('window'); else focusWindow() } }]} />}
-            </>}
-        </div>
-      </>}
+      {end ? <CatalogProblem role="status" message={end.message} code={end.code} onRefresh={() => service.refresh(documentId)} /> : <div className="ssis-operations-grid" ref={menuTarget}
+        onPointerDownCapture={event => {
+          const row = rowPressed(event), primary = event.button === 0 && !opensMenu(event)
+          rowPress.current = row && primary && !workbench.gestures.hasModifier(event) ? { x: event.clientX, y: event.clientY } : undefined
+          if (row) service.choosePreview(documentId, primary ? 'click' : 'context')
+        }}
+        onPointerMoveCapture={event => {
+          const from = rowPress.current
+          if (from && Math.hypot(event.clientX - from.x, event.clientY - from.y) >= gridLimits.dragThreshold) rowPress.current = undefined
+        }}
+        onPointerCancelCapture={() => { rowPress.current = undefined }}
+        onClick={() => {
+          if (rowPress.current) service.clickedRow(documentId)
+          rowPress.current = undefined
+        }}
+        // After the grid has selected what the press is on, and before the menu opens.
+        onPointerDown={event => { if (opensMenu(event) && !rowPressed(event)) service.cancelPreviewChoice(documentId) }}
+        onKeyDownCapture={event => {
+          if (['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', ' '].includes(event.key))
+            service.choosePreview(documentId, 'keyboard', event.key === ' ' && !workbench.gestures.hasModifier(event) && !!(event.target as Element).closest('[role="grid"]'))
+        }}
+        onDoubleClick={event => {
+        // An execution's row opens its run page; only a row (GridView's own hit test, through its pointer layer), not a header or the area below.
+        if (rowPressed(event)) void workbench.commands.execute('ssis.openExecution', { tabId: documentId }, 'toolbar')
+      }}>
+        {unavailable ? <EmptyState icon="ssis-package" title="Operations are not available" detail={unavailable} />
+          : <>
+            <LiveGridPane live={handle} probe={operationsProbe} label="Operations" contextMenu={false} sortable={false} widest={operationsWidest} stopped={connected ? undefined : operationsText.disconnected(state.label)} state={service.gridState(documentId)} onGrid={grid => service.attachGrid(documentId, grid)} />
+            {problem && !failing && <div className="ssis-operations-empty">{problem}</div>}
+            {connected && rows === 0 && <EmptyState className="ssis-operations-empty" icon="ssis-package"
+              title={filtersWait ? 'Operations are paused' : isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
+              detail={filtersWait ? 'The filters apply when you resume.' : emptyDetail(state.filters)}
+              actions={filtersWait ? [{ label: 'Resume', run: () => { service.togglePause(documentId); service.focus(documentId, { preventScroll: true }) }, primary: true }] : isFiltered ? [{ label: 'Clear filters', run: () => { clearAll(); service.focus(documentId, { preventScroll: true }) }, primary: true }]
+                : [{ label: 'Choose window', run: () => { if (compact) setUnfolded('window'); else focusWindow() } }]} />}
+          </>}
+      </div>}
     </div>
   </DocumentFrame>
 }

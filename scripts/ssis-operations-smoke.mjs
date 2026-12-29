@@ -659,6 +659,11 @@ try {
   const preview102 = page.getByRole('region', { name: 'Preview of execution 102', exact: true })
   await expect(preview102).toContainText('Load facts')
   await page.getByRole('button', { name: 'Choose another execution', exact: true }).click()
+  // The previewed run's row brings its preview back, for Space as for a click.
+  await expect(grid()).toBeFocused()
+  await page.keyboard.press('Space')
+  await expect(preview102).toBeVisible()
+  await page.getByRole('button', { name: 'Choose another execution', exact: true }).click()
   await expect(grid()).toBeVisible()
   // The way back to 102 goes with the first press on 103, and no row moves: the second press of a slow double-click is on 103 too.
   const wayBack = page.getByRole('button', { name: 'Return to execution #102', exact: true }), owned = grid().locator(gridPart.cell, { hasText: /^103$/ })

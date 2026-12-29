@@ -93,7 +93,7 @@ interface Intent {
   /** The row whose operation is read from that revision, until `done`. */
   naming?: { readonly row: number; done: boolean }
   /** A preview that waits for the row's key: only that row, while `table` still shows. */
-  pending?: { readonly table?: object; readonly row?: number; readonly delay: number }
+  pending?: { readonly table?: object; readonly row?: number; readonly delay: number; readonly again?: boolean }
 }
 interface StopTarget extends SelectedOperation {
   readonly connectionId: string
@@ -741,8 +741,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     return id
   }
 
-  /** Capture a user gesture, never a grid's automatic first cell or replacement after a swap. */
-  choosePreview(id: string, gesture: 'keyboard' | 'click' | 'context' = 'keyboard'): void {
+  /** Capture a user gesture, never a grid's automatic first cell or replacement after a swap. `again`: it asks for its row's
+   *  preview even if that run is the one previewed, behind the list a narrow tab shows; other gestures there keep the list. */
+  choosePreview(id: string, gesture: 'keyboard' | 'click' | 'context' = 'keyboard', again = false): void {
     this.protect(id)
     const entry = this.grids.get(id)
     const table = entry?.grid.getSnapshot().table
@@ -760,12 +761,19 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (this.grids.get(id) !== entry || this.choices.get(id) !== serial || !guard) return
       const now = entry.grid.getSnapshot(), row = now.selection?.active.row
       if (row !== undefined && gesture !== 'context' && this.get(id)?.preset === 'executions')
-        guard.pending = { table: now.table, row, delay: gesture === 'click' ? 90 : 350 }
+        guard.pending = { table: now.table, row, delay: gesture === 'click' ? 90 : 350, again }
       this.selectionChanged(id)
     }, 0))
   }
 
-  private schedulePreview(id: string, expected: string, delay: number): void {
+  /** A press on a row ended as a click. Only the run previewed waits for that: its press may still become a selection of cells. */
+  clickedRow(id: string): void {
+    const state = this.get(id), key = this.grids.get(id)?.grid.getSnapshot().activeKey
+    if (!state?.preview || !state.listShown || (key !== undefined && key !== String(state.preview.executionId))) return
+    this.choosePreview(id, 'click', true)
+  }
+
+  private schedulePreview(id: string, expected: string, delay: number, again = false): void {
     const entry = this.grids.get(id)
     const serial = this.choices.get(id)
     if (!entry || !serial) return
@@ -776,12 +784,14 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.selectionTimers.delete(id)
       if (this.grids.get(id) !== entry || entry.grid.getSnapshot().activeKey !== expected || this.choices.get(id) !== serial) return
       void this.selectedExecution(id, true).then(target => {
-        if (target && String(target.executionId) === expected && this.choices.get(id) === serial && this.grids.get(id) === entry && this.get(id)?.preset === 'executions')
+        if (target && String(target.executionId) === expected && this.choices.get(id) === serial && this.grids.get(id) === entry && this.get(id)?.preset === 'executions') {
           this.preview(id, target.executionId)
+          if (again && !this.shadowed(id)) this.showList(id, false)
+        }
         // A refresh can retire the rows before the row is read: the next revision reads it again for the same choice.
         const guard = this.intent.get(id)
         if (!target && !this.get(id)?.selected && guard?.key === expected && this.choices.get(id) === serial && this.grids.get(id) === entry)
-          guard.pending = { delay: 0 }
+          guard.pending = { delay: 0, again }
       }).catch(onUnexpectedError)
     }, delay))
   }
@@ -790,11 +800,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const state = this.get(id)
     if (!state?.connectionId || !this.live(id) || this.place(id)?.kind !== 'list' || !isExecutionId(executionId)) return
     if (manual) this.protect(id)
-    if (state.preview?.executionId === executionId) {
-      // Chosen again from the list a narrow tab shows, it takes the list's place as any other run does.
-      if (manual && !this.shadowed(id)) this.showList(id, false)
-      return
-    }
+    if (state.preview?.executionId === executionId) return
     let cache = this.previews.get(id)
     if (!cache) this.previews.set(id, cache = new Map())
     const place = cache.get(executionId) ?? { kind: 'execution' as const, executionId, key: this.newId() }
@@ -1575,7 +1581,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         const pending = guard.pending
         if (pending && (pending.table !== table || pending.row === row)) {
           guard.pending = undefined
-          this.schedulePreview(id, key, pending.delay)
+          this.schedulePreview(id, key, pending.delay, pending.again)
         }
       }
     }

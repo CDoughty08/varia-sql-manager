@@ -1621,7 +1621,7 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   await act(async () => { await documents.close(otherRun) })
 })
 
-it('moves no row of a narrow list as the way back to the preview comes and goes, keeps the list while the tab is not drawn, and previews the same run again', async () => {
+it('moves no row of a narrow list as the way back to the preview comes and goes, and keeps the list while the tab is not drawn', async () => {
   const { operations, documents, api, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
@@ -1662,21 +1662,67 @@ it('moves no row of a narrow list as the way back to the preview comes and goes,
   await mount([id])
   await settle()
   expect(wayBack()).toBe('Return to execution #103')
-  // The run previewed is a row of that list like any other.
-  await act(async () => operations.preview(id, 103))
-  expect([monitor().dataset.picker, host.querySelector('.ssis-monitor-list')!.hasAttribute('inert'), picker()!.textContent]).toEqual(['false', true, 'Choose another execution'])
   // Another run starts over from its preview.
-  await act(async () => picker()!.click())
   await act(async () => operations.preview(id, 102))
   await settle()
   expect(picker()!.textContent).toBe('Choose another execution')
-  // The way back stays while the list has stopped, without its filters.
+  // The way back stays, with its focus, while the list has stopped, without its filters, and when the list comes back.
   await act(async () => picker()!.click())
+  const back = picker()!
+  back.focus()
+  focused.mockClear()
   const handle = operations.handle(id) as unknown as FakeLiveHandle
   await act(async () => handle.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'No access.', ticks: 0, elapsedMs: 1 } } as never))
-  expect(picker()!.textContent).toBe('Return to execution #102')
+  expect([picker()!.textContent, picker() === back, document.activeElement === back, host.querySelector('.ssis-filter-window')]).toEqual(['Return to execution #102', true, true, null])
+  await act(async () => handle.set({ status: 'live', ended: undefined } as never))
+  expect([wayBack(), picker() === back, document.activeElement === back]).toEqual(['Return to execution #102', true, true])
+  expect(focused).not.toHaveBeenCalled()
   await act(async () => picker()!.click())
   expect(monitor().dataset.picker).toBe('false')
+})
+
+it('brings the previewed run back over a narrow list for a click or Space on its row, not for a drag across its cells or a key along it', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  monitorWidth(580)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  await act(async () => operations.preview(id, 102))
+  await settle()
+  const table = { mode: 'snapshot', descriptor: { rowsAvailable: 2, truncated: true }, handle: { getWindow: async () => ({ count: 1, text: ['102', 'Create and start execution', 'Succeeded', 'Finance', 'Loads', 'Daily.dtsx', ''] }) } }
+  const grid = new SnapshotStore<LiveGridSnapshot>({ newRows: 0, following: true, lost: false, table, activeKey: '102', selection: { active: { row: 0 } } } as unknown as LiveGridSnapshot)
+  await act(async () => operations.attachGrid(id, grid as unknown as LiveGrid))
+  const root = document.createElement('div')
+  root.setAttribute('role', 'grid')
+  root.append(document.createElement('div'))
+  host.querySelector('.ssis-operations-grid')!.append(root)
+  registerGridTarget(root, () => ({ row: 0 }))
+  Object.assign(document, { elementsFromPoint: () => [root.firstElementChild] })
+  cleanups.push(() => { delete (document as { elementsFromPoint?: unknown }).elementsFromPoint })
+  const pointer = (type: string, clientX: number, init: PointerEventInit = {}) => root.firstElementChild!.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY: 50, ...init }))
+  const press = (xs: readonly number[], init?: PointerEventInit) => () => {
+    pointer('pointerdown', xs[0]!, init)
+    for (const x of xs.slice(1)) pointer('pointermove', x, init)
+    // The press is held longer than a click's preview takes to come.
+    vi.advanceTimersByTime(200)
+    pointer('click', xs.at(-1)!, init)
+  }
+  const key = (name: string, init: KeyboardEventInit = {}) => () => { root.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init })) }
+  vi.useFakeTimers()
+  try {
+    for (const [name, gesture, returns] of [
+      ['End', key('End'), false], ['Home', key('Home'), false], ['PageDown', key('PageDown'), false], ['ArrowDown', key('ArrowDown'), false], ['Shift+Space', key(' ', { shiftKey: true }), false],
+      ['drag', press([50, 120]), false], ['drag there and back', press([50, 120, 50]), false], ['Shift+click', press([50], { shiftKey: true }), false],
+      ['Space', key(' '), true], ['click', press([50]), true], ['click by an unsteady hand', press([50, 52]), true]
+    ] as const) {
+      await act(async () => operations.showList(id, true))
+      await act(async () => { gesture(); await vi.advanceTimersByTimeAsync(400) })
+      expect([name, host.querySelector<HTMLElement>('.ssis-monitor')!.dataset.picker]).toEqual([name, String(!returns)])
+      expect(operations.get(id)!.preview?.executionId).toBe(102)
+    }
+  } finally { vi.useRealTimers() }
 })
 
 it('re-reads and renders the preview cleanly after a sequential target reconnect and closing the standalone run tab', async () => {

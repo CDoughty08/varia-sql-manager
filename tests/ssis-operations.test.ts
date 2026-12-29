@@ -410,7 +410,7 @@ describe('Integration Services Operations documents', () => {
       expect(service.get(id)?.preview?.executionId).toBe(82)
     } finally { vi.useRealTimers() }
   })
-  it('previews the run already previewed when its row is chosen in the list a narrow tab shows, but not while it has its own tab', async () => {
+  it('brings the run already previewed back over the list a narrow tab shows only for a click or Space on its row, and not while it has its own tab', async () => {
     const { operations: service, documents } = operations()
     const id = service.open('c1', 'executions')
     const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
@@ -421,22 +421,37 @@ describe('Integration Services Operations documents', () => {
       service.choosePreview(id, 'click')
       await vi.advanceTimersByTimeAsync(100)
       expect(service.get(id)?.preview?.executionId).toBe(81)
-      for (const gesture of ['click', 'keyboard'] as const) {
+      for (const again of [() => service.clickedRow(id), () => service.choosePreview(id, 'keyboard', true)]) {
         service.showList(id, true)
-        service.choosePreview(id, 'context')
-        await vi.advanceTimersByTimeAsync(400)
-        expect(service.get(id)?.listShown).toBe(true)
-        service.choosePreview(id, gesture)
+        // A right press, a press that may become a selection of cells, and a key that only moves along the row.
+        for (const gesture of ['context', 'click', 'keyboard'] as const) {
+          service.choosePreview(id, gesture)
+          await vi.advanceTimersByTimeAsync(400)
+          expect([gesture, service.get(id)?.listShown]).toEqual([gesture, true])
+        }
+        again()
         await vi.advanceTimersByTimeAsync(400)
         expect(service.get(id)?.listShown).toBeUndefined()
       }
+      // A click on another run does not put off the preview its press asked for.
+      service.showList(id, true)
+      grid.snapshot('82')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(60)
+      service.clickedRow(id)
+      await vi.advanceTimersByTimeAsync(30)
+      expect(service.get(id)?.preview?.executionId).toBe(82)
+      grid.snapshot('81')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(service.get(id)?.preview?.executionId).toBe(81)
       const fixed = service.openRunTab('c1', 81)
       service.showList(id, true)
-      service.choosePreview(id, 'click')
+      service.clickedRow(id)
       await vi.advanceTimersByTimeAsync(400)
       expect(service.get(id)?.listShown).toBe(true)
-      // The second press of a double-click goes to that tab, which closes before the press's own preview is due.
-      service.choosePreview(id, 'click')
+      // The second click of a double-click goes to that tab, which closes before the click's own preview is due.
+      service.clickedRow(id)
       await vi.advanceTimersByTimeAsync(20)
       await documents.close(fixed)
       await vi.advanceTimersByTimeAsync(400)
