@@ -50,6 +50,7 @@ import {
   deleteGraphSelection,
   findAncestorContainerIds,
   findExecutableById,
+  findExecutableWhere,
   findSavedConstraint,
   findSavedExecutable,
   listEventHandlerTargets,
@@ -137,7 +138,7 @@ import {
 } from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
 import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
-import { mergeConstraintEdit, mergeExecutableEdit } from '../editors/editor-merge'
+import { mergeConstraintEdit, mergeExecutableEdit, takeLinkedTaskProject, taskScriptProject } from '../editors/editor-merge'
 import { nextOpening, useEditorHandover } from './editor-handover'
 
 export type { PackageSubTab }
@@ -729,8 +730,8 @@ export default function PackageDesignerTab({
   // Load package graph from backend via SsisStudioService
   const reloadPackageGraph = useCallback(async ({ changedOnDisk = false, linked }: {
     readonly changedOnDisk?: boolean
-    /** The task whose script was just linked, as the canvas has it and as the package had it before the link. Its id afterwards is returned. */
-    readonly linked?: { readonly task: SsisExecutableDto; readonly saved: SsisExecutableDto }
+    /** The task whose script was just linked, as the canvas has it and as the package had it before the link, and its script project now. Its id afterwards is returned. */
+    readonly linked?: { readonly task: SsisExecutableDto; readonly saved: SsisExecutableDto; readonly projectName: string }
   } = {}): Promise<string | undefined> => {
     scopeMutationGenRef.current += 1
     const edited = historyRef.current
@@ -740,19 +741,20 @@ export default function PackageDesignerTab({
     if (!mountedRef.current) return
     const outside = linked && await ssisStudio.packageChangedOutside(packageId, durableStore ? durableStore.get(packageId)?.graphMeta?.fileSha256 : fileSha256Ref.current)
     if (!mountedRef.current) return
-    // A save during the link can have given the task another name in the file, and its old one to another task.
-    const written = linked && findSavedExecutable(loaded, {
+    // A save during the link can have given the task another name in the file, and its old one to another task. A script project
+    // that the link wrote is in no other task.
+    const project = linked && !taskScriptProject(linked.saved) && linked.projectName
+    const written = linked && ((project && findExecutableWhere(loaded, exec => exec.kind === 'ScriptTask' && taskScriptProject(exec) === project)) || findSavedExecutable(loaded, {
       dtsId: linked.saved.dtsId,
       refId: (edited && findExecutableAnywhere(edited.saved, linked.task.id)?.executable.refId) ?? linked.saved.refId
-    })
+    }))
     if (linked && edited && edited === historyRef.current && (!outside || unsaved || edited.current !== before)) {
       // The canvas and its Undo stay. It gets only what the link wrote into the task, and the DTSIDs that saving gave what had
       // none. It also stays based on the version it was read from: the link counts as Varia's own write on top of that, and a change of
       // another program, which the canvas does not have, makes the next save ask.
       const { task, saved } = linked
-      const base = { ...saved, id: task.id, dtsId: task.dtsId }
       if (savedAs) edited.takeSavedIds(loaded, savedAs)
-      if (written) edited.updateExecutableInPlace(task.id, item => mergeExecutableEdit(item, { base, opened: base, updated: { ...written, id: task.id } }))
+      if (written) edited.updateExecutableInPlace(task.id, item => ({ ...takeLinkedTaskProject(item, saved, written), dtsId: item.dtsId || written.dtsId }))
       setModel(edited.current)
       setRevisionTick(t => t + 1)
       return task.id
@@ -1851,7 +1853,7 @@ export default function PackageDesignerTab({
     }
     const before = task(), savedTask = wanted && wanted.refId === asSaved()?.refId ? findSavedExecutable(file, wanted) : undefined
     if (!savedTask) throw new Error('This task was not found in the saved package, so nothing was linked. Try again to link the script.')
-    await ssisStudio.linkSharedScript({
+    const { vstaProjectName } = await ssisStudio.linkSharedScript({
       ...(projectId ? { projectId } : {}),
       packageId,
       targetId: savedTask.dtsId || savedTask.refId || savedTask.id,
@@ -1860,7 +1862,7 @@ export default function PackageDesignerTab({
     })
     if (!mountedRef.current) return before
     // The link writes the package, so the editor goes on from the task that is in it now. Without it the older one would undo the link.
-    const id = await reloadPackageGraph({ linked: { task: before, saved: savedTask } })
+    const id = await reloadPackageGraph({ linked: { task: before, saved: savedTask, projectName: vstaProjectName } })
     if (mountedRef.current) {
       // Without a name: the editor applies a new one only after this.
       setWinFormsNotice(`Linked the Script Task to shared script ${sharedSourcePath}.`)

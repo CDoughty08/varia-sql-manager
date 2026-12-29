@@ -133,7 +133,7 @@ import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../BlueprintInstantiateModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
 import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
-import { mergeComponentEdit } from '../editors/editor-merge'
+import { componentScriptProject, mergeComponentEdit, takeLinkedComponentProject } from '../editors/editor-merge'
 import { nextOpening, useEditorHandover } from './editor-handover'
 
 const dataFlowEditorKinds: readonly SsisEditorKind[] = ['comp']
@@ -1981,7 +1981,7 @@ export default function DataFlowView({
     const shown = ofOpenTask(file).components, place = shown.findIndex(comp => comp.id === before.id)
     const saved = file.components[place >= 0 ? place : shown.findIndex(comp => comp.refId === before.refId)]
     if (!saved) throw new Error('This component is not in the saved package. Save the package and try again to link the script.')
-    await ssisStudio.linkSharedScript({
+    const { vstaProjectName } = await ssisStudio.linkSharedScript({
       ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
       packageId: packageGraph.packageId,
       targetId: saved.refId || saved.id,
@@ -1995,9 +1995,10 @@ export default function DataFlowView({
     const outside = await ssisStudio.packageChangedOutside(packageGraph.packageId, taskSessionsRef.current.get(taskId)?.fileSha256)
     const sess = taskSessionsRef.current.get(taskId)
     if (!mountedRef.current || !sess || sess.history !== hist) return before
-    const linked = findSavedComponent(written.components, saved)
+    // A save during the link can have given the component another name and id in the file, but its script project stays.
+    const linked = written.components.find(comp => componentScriptProject(comp) === vstaProjectName)
     // Undo does not take the link back, and what was changed on the canvas since the save stays.
-    if (linked) hist.updateComponentInPlace(target, item => mergeComponentEdit(item, { base: saved, opened: saved, updated: linked }))
+    if (linked) hist.updateComponentInPlace(target, item => takeLinkedComponentProject(item, saved, linked))
     // An edit that was saved while the package was read is not in what was read.
     if (!unsaved && hist.logicalRevision === revision) {
       hist.replaceCanonicalModelInPlace({ components: loaded.components, paths: loaded.paths, tracesByLineageId: loaded.tracesByLineageId, diagnostics: loaded.diagnostics })

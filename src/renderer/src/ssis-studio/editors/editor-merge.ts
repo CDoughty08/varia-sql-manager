@@ -11,6 +11,7 @@ import {
   serializeForEachLoopConfig,
   serializeScriptTaskConfig,
   serializeXmlElement,
+  type ScriptTaskConfig,
   type XmlChildContent,
   type XmlElementNode
 } from '../../../../shared/ssis-studio/editor-codecs'
@@ -169,4 +170,38 @@ export function mergeComponentEdit(live: SsisDataFlowComponentDto, change: SsisE
   // A rename on the canvas gave the inputs, outputs and columns other ids, by which they are matched here.
   const now = (component: SsisDataFlowComponentDto) => withComponentRefId(component, live.refId)
   return merge(now(change.base), now(change.opened), now(change.updated), live) as SsisDataFlowComponentDto
+}
+
+export const taskScriptProject = (task: SsisExecutableDto): string => parseScriptTaskConfigResult(task.objectDataXml).config.projectName
+const componentProperty = (component: SsisDataFlowComponentDto, name: string) => component.properties?.find(property => property.name.toLowerCase() === name.toLowerCase())
+export const componentScriptProject = (component: SsisDataFlowComponentDto): string => componentProperty(component, 'VSTAProjectName')?.value?.trim() ?? ''
+
+/**
+ * Linking a shared script writes one thing into the item: a script project without variables, if it had none. Everything else that differs
+ * between the item in the file before and after the link was saved by the user meanwhile, and Undo has to take that back.
+ */
+export function takeLinkedTaskProject(live: SsisExecutableDto, before: SsisExecutableDto, linked: SsisExecutableDto): SsisExecutableDto {
+  if (taskScriptProject(before) || taskScriptProject(live) || !taskScriptProject(linked)) return live
+  const [mine, was, project] = [live, before, linked].map(task => parseScriptTaskConfigResult(task.objectDataXml).config) as [ScriptTaskConfig, ScriptTaskConfig, ScriptTaskConfig]
+  const variables = (key: 'readOnlyVariables' | 'readWriteVariables') => same(mine[key], was[key]) ? [] : mine[key]
+  const extra = mine.extraObjectDataChildren ?? project.extraObjectDataChildren
+  return {
+    ...live,
+    objectDataXml: serializeScriptTaskConfig({
+      ...project, readOnlyVariables: variables('readOnlyVariables'), readWriteVariables: variables('readWriteVariables'), ...(extra ? { extraObjectDataChildren: extra } : {})
+    })
+  }
+}
+
+const linkedProperties = ['SourceCode', 'BinaryCode', 'VSTAProjectName', 'ScriptLanguage', 'BreakpointCollection', 'UserComponentTypeName', 'ReadOnlyVariables', 'ReadWriteVariables'].map(name => name.toLowerCase())
+
+export function takeLinkedComponentProject(live: SsisDataFlowComponentDto, before: SsisDataFlowComponentDto, linked: SsisDataFlowComponentDto): SsisDataFlowComponentDto {
+  if (componentScriptProject(before) || componentScriptProject(live) || !componentScriptProject(linked)) return live
+  const written = (linked.properties ?? []).filter(property => linkedProperties.includes(property.name.toLowerCase())).map(property => {
+    if (!property.name.toLowerCase().endsWith('variables')) return property
+    const mine = componentProperty(live, property.name)
+    return mine && !same(mine.value, componentProperty(before, property.name)?.value) ? mine : { ...property, value: '' }
+  })
+  const names = new Set(written.map(property => property.name.toLowerCase()))
+  return { ...live, properties: [...(live.properties ?? []).filter(property => !names.has(property.name.toLowerCase())), ...written] }
 }

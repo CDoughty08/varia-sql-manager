@@ -2734,6 +2734,13 @@ export function findSavedExecutable(saved: PackageDesignerModel, task: Pick<Ssis
   return byDtsId ?? byRefId
 }
 
+/** The first task or container for which `is` holds, wherever it is in the package. */
+export function findExecutableWhere(model: PackageDesignerModel, is: (exec: SsisExecutableDto) => boolean): SsisExecutableDto | undefined {
+  let found: SsisExecutableDto | undefined
+  forEachExecutable(model, exec => { if (!found && is(exec)) found = exec })
+  return found
+}
+
 /** The constraint as a package read from the file has it. One without a RefId in the file is known by the tasks it joins. */
 export function findSavedConstraint(saved: PackageDesignerModel, line: Pick<SsisPrecedenceConstraintDto, 'dtsId' | 'refId' | 'fromRefId' | 'toRefId'>): SsisPrecedenceConstraintDto | undefined {
   const scopes: Pick<PackageDesignerModel, 'precedenceConstraints'>[] = [saved, ...saved.eventHandlers]

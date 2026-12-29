@@ -8,14 +8,16 @@ import {
   parseDerivedColumnConfig,
   parseExecuteSqlConfig,
   parseForEachLoopConfig,
+  parseScriptTaskConfigResult,
   serializeExecuteSqlConfig,
   serializeForEachLoopConfig,
+  serializeScriptTaskConfig,
   type ExecuteSqlConfig
 } from '../src/shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { applyExecutablePropertyChange } from '../src/shared/ssis-studio/properties'
 import { DataFlowHistory, renameDataFlowComponent, type DataFlowComponentIdentity, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
-import { mergeComponentEdit, mergeConstraintEdit, mergeExecutableEdit } from '../src/renderer/src/ssis-studio/editors/editor-merge'
+import { mergeComponentEdit, mergeConstraintEdit, mergeExecutableEdit, takeLinkedComponentProject, takeLinkedTaskProject } from '../src/renderer/src/ssis-studio/editors/editor-merge'
 
 const task = (more: Partial<SsisExecutableDto> = {}): SsisExecutableDto => ({
   id: '{1}', refId: 'Package\\Load', dtsId: '{1}', objectName: 'Load', creationName: 'Microsoft.ExecuteSQLTask', kind: 'ExecuteSql', isContainer: false, disabled: false, delayValidation: false,
@@ -136,6 +138,39 @@ describe('what an editor changed, over an item that changed meanwhile', () => {
     const [first] = mergeComponentEdit(live, { base: derived, opened, updated }).outputDetails![0]!.outputColumns
     expect(first).toMatchObject({ dataType: 'i4' })
     expect(first!.length).toBeUndefined()
+  })
+})
+
+describe('the script project that a link wrote', () => {
+  const config = (readOnlyVariables: readonly string[], projectName = '', entryPoint = 'Main') => serializeScriptTaskConfig({ ...parseScriptTaskConfigResult('').config, projectName, entryPoint, readOnlyVariables })
+  const script = (objectDataXml?: string, more: Partial<SsisExecutableDto> = {}) => task({ kind: 'ScriptTask', ...more, ...(objectDataXml === undefined ? {} : { objectDataXml }) })
+  const component = (values: Readonly<Record<string, string>>, name = 'Script'): SsisDataFlowComponentDto => ({
+    id: 'S', refId: `T\\${name}`, name, componentClassId: 'Microsoft.ManagedComponentHost', kind: 'ScriptComponent', role: 'Transform', displayLabel: 'Script', inputs: [], outputs: [], columns: [],
+    properties: Object.entries(values).map(([key, value]) => ({ name: key, value }))
+  })
+  const values = (item: SsisDataFlowComponentDto) => Object.fromEntries(item.properties!.map(property => [property.name, property.value]))
+
+  it('is all that is taken over, without what the user saved during the link', () => {
+    const taken = (live: SsisExecutableDto) => takeLinkedTaskProject(live, script(), script(config(['User::Saved'], 'ST_1', 'Run'), { objectName: 'Saved', description: 'Saved' }))
+    const read = (item: SsisExecutableDto) => { const { projectName, entryPoint, readOnlyVariables } = parseScriptTaskConfigResult(item.objectDataXml).config; return { name: item.objectName, description: item.description, projectName, entryPoint, readOnlyVariables } }
+    const project = { projectName: 'ST_1', entryPoint: 'Run' }
+    expect(read(taken(script()))).toEqual({ name: 'Load', description: undefined, ...project, readOnlyVariables: [] })
+    expect(read(taken(script(config(['User::Later']), { objectName: 'Later' })))).toEqual({ name: 'Later', description: undefined, ...project, readOnlyVariables: ['User::Later'] })
+
+    const linked = component({ VSTAProjectName: 'SC_1', ScriptLanguage: 'CSharp', ReadOnlyVariables: 'User::Saved', Other: 'Saved' }, 'Saved'), before = component({ Other: '1' })
+    const early = takeLinkedComponentProject(before, before, linked)
+    expect(early.name).toBe('Script')
+    expect(values(early)).toEqual({ Other: '1', VSTAProjectName: 'SC_1', ScriptLanguage: 'CSharp', ReadOnlyVariables: '' })
+    expect(values(takeLinkedComponentProject(component({ Other: '2', ReadOnlyVariables: 'User::Later' }), before, linked))).toMatchObject({ Other: '2', VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Later' })
+  })
+
+  it('is nothing for an item that had one already, or when the file has none', () => {
+    const had = script(config([], 'ST_0')), live = script()
+    expect(takeLinkedTaskProject(live, had, had)).toBe(live)
+    expect(takeLinkedTaskProject(live, live, script(config(['User::Saved'])))).toBe(live)
+    const comp = component({}), named = component({ VSTAProjectName: 'SC_0' })
+    expect(takeLinkedComponentProject(comp, named, named)).toBe(comp)
+    expect(takeLinkedComponentProject(comp, comp, component({ ScriptLanguage: 'CSharp' }))).toBe(comp)
   })
 })
 
