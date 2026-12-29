@@ -9,6 +9,20 @@
 ### Fixes
 
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
+- **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
+- **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.
+- **The error mark missing in a narrow output pane:** The Messages tab lost its error mark when the output was narrower than 800 pixels. It now shows a red dot.
+- **Re-run of an expired BigQuery result looking like an error:** Its progress was red, and it said that the query was running while Varia was still estimating it or asking about the cost. The strip now says that the query is being estimated until it runs, in the normal colour. The toolbar says Executing while the query runs, without the numbers of the run before.
+- **Keyboard focus lost in the results search:** Choosing Cells, Columns or Both took the focus out of the search box.
+- **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
+- **Columns fading when a search finds nothing:** They now stay as they are.
+- **NULL left out of the counts in a column's filter:** The line under the values now counts NULL as Tick all and Untick all do.
+- **Column names cut off by the sort arrow in live grids:** Narrow columns in Activity Monitor and similar pages now have room for it.
+- **Columns jumping when a grid first opens:** The columns are now at their final widths when the first rows appear, also when Query Store changes its view.
+- **The close button of a result cut off in a narrow pane:** The selected result's tab is now shown whole, and the button beside it counts only the other results.
+- **Empty space beside the Client Statistics table:** The Definition column now fills it.
+- **Keyboard focus lost when a sort or filter finishes:** With the focus on its progress button, F5 did nothing afterwards. The focus now goes to the grid.
+- **The Messages line disappearing on every run:** Under the results, it now stays in place while the query runs again.
 - **Renaming or pinning a tab moved the keyboard out of the query:** Running View: Rename Tab… from the command palette now returns the caret to the editor (or wherever focus was) after Enter or Escape, while F2 and double-clicking a tab still return to the tab. Clicking the pin button on a tab also leaves the caret in the editor.
 - **Title bar controls cut off when zoomed in:** The title bar now grows with the zoom, so the menus, the workspace switcher and the search box are no longer cut off.
 - **Dialog and pop-out windows flashing blank or without icons:** Connect, Options and pop-out windows now appear with their content and icons already drawn.

@@ -2100,8 +2100,10 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
   .run-outcome > strong, .run-summary > .run-fact { position: absolute; width: 1px; height: 1px; overflow: clip; clip-path: inset(50%); }
 }
 @container results-panel (width < 800px) {
-  .output-views .badge { display: none; }
-  .output-toolbar > .output-views button { padding-inline: 4px; }
+  .output-views .badge:not(.error-count) { display: none; }
+  .output-toolbar > .output-views button { position: relative; padding-inline: 4px; }
+  /* Keep the error mark visible without shifting tab labels when it appears. */
+  .output-toolbar > .output-views .badge.error-count { position: absolute; top: 1px; right: 1px; min-width: 0; width: 6px; height: 6px; padding: 0; overflow: hidden; text-indent: 100%; background: var(--varia-errorForeground); color: transparent; pointer-events: none; }
   .output-toolbar > .job-notice { display: none; }
 }
 @container results-panel (width < 600px) {
@@ -2360,6 +2362,8 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
    whole. An unnamed result's tab is as wide as its words, as before, and so is a comparison's, whose sides are shortened
    in the middle instead: only a strip narrower than the selected one, clear of the fades beside it, cuts its name. */
 .rt-tab[data-named] { max-width: var(--varia-resultTab); }
+.rt-tab[data-selected] { max-width: 100%; }
+.rt-tab[data-named][data-selected] { max-width: min(var(--varia-resultTab), 100%); }
 .rt-tab[data-comparison][data-selected] { max-width: 100%; }
 .rt-tab[data-comparison][data-selected]:not(:only-child) { max-width: calc(100% - var(--varia-space-4)); }
 .rt-tab[data-comparison][data-selected]:not(:first-child, :last-child) { max-width: calc(100% - 2 * var(--varia-space-4)); }
@@ -2442,6 +2446,8 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
+/* A new grid's headers and cells, or only the cells under headers already shown, wait in place for the first measured widths, so the columns appear once (GridView.holdColumns). */
+.rg[data-measuring="all"] .rg-ch, .rg[data-measuring="all"] .rg-head-pin, .rg[data-measuring] .rg-rows { visibility: hidden; }
 .rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .rg-corner { position: sticky; left: 0; top: 0; z-index: 3; flex: none; width: var(--rg-rhw); }
 .rg-head-pin { position: sticky; left: var(--rg-rhw); top: 0; z-index: 3; flex: none; width: var(--rg-pinw, 0px); height: 22px; box-sizing: border-box; }
@@ -2870,7 +2876,8 @@ button.rg-compare-exact[aria-pressed="true"] { background: var(--varia-list-inac
 .rg-compare-chip:hover:not([aria-disabled="true"], [aria-pressed="true"]) { background: var(--varia-toolbar-hoverBackground); }
 button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; transition: none; }
 .rg-compare-count { flex-shrink: 0; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
-.rg-compare-count[data-room]::after { content: attr(data-room) / ''; visibility: hidden; white-space: pre; }
+.rg-compare-count[data-room] { display: inline-grid; }
+.rg-compare-count[data-room]::after { content: attr(data-room) / ''; height: 0; overflow: hidden; visibility: hidden; }
 .rg-compare-gap { flex: 1 1 auto; min-width: 0; }
 /* Previous and Next Difference with "Change 2 of 31": they never fold; the words go with the chips' when the bar is tight. */
 .rg-compare-nav { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; }
@@ -2992,6 +2999,8 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 /* The Messages strip under the results: one line (gridLimits.stripLine), opening to the messages. OutputPane caps it at what
    the stack leaves (at most 40 % of the pane), or at the height the user gave it, and never below a few lines; then they scroll. */
 .messages-strip { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; min-height: 0; max-height: 40%; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+/* While a query runs again the line stays, with nothing to open yet: it keeps the focus and takes no press. */
+.messages-strip-toggle[aria-disabled="true"]:hover:not(:disabled) { background: none; color: var(--varia-descriptionForeground); cursor: default; }
 .messages-strip-toggle { display: flex; flex-shrink: 0; align-items: center; gap: 2px; height: 26px; box-sizing: border-box; padding: 0 8px 0 2px; border-radius: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: left; white-space: nowrap; }
 /* Over the strip's top border, as a drawer's divider is over its side, so opening the strip moves nothing for it. */
 .messages-strip > .messages-strip-sash { position: absolute; top: -1px; left: 0; right: 0; }
@@ -9950,7 +9959,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-corner-count.is-dot { top: 1px; }
 .ssis-corner-count > .ssis-sub-tab-count { min-width: 14px; padding: 0 3px; line-height: 13px; text-align: center; }
 .ssis-dock-tab:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
-.ssis-dock-tab.is-active { background: var(--varia-editor-background); color: var(--varia-foreground); border-color: var(--varia-panel-border); font-weight: 600; }
+.ssis-dock-tab.is-active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); border-color: transparent; font-weight: 600; transition: none; }
 .ssis-problems-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ssis-problem-config-pill { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 6px; }
 .ssis-problems-banners { flex: none; display: flex; flex-direction: column; gap: 1px; border-bottom: 1px solid var(--varia-panel-border); }
@@ -12513,8 +12522,8 @@ button.ssis-exec-follow-btn.is-following:hover:not(:disabled) {
   transition: none;
 }
 button.ssis-dock-tab.is-active:hover:not(:disabled) {
-  background: var(--varia-editor-background);
-  color: var(--varia-foreground);
+  background: var(--varia-list-inactiveSelectionBackground);
+  color: var(--varia-panelTitle-activeForeground);
   transition: none;
 }
 .ssis-gantt-ruler-row {
@@ -16547,4 +16556,9 @@ button.agent-job-diff-step-btn[aria-pressed="true"] { background: var(--varia-li
   .deadlock-legend-line[data-kind="owner"] { background: CanvasText; }
   .deadlock-legend-line[data-kind="waiter"] { background: repeating-linear-gradient(90deg, CanvasText 0 4px, transparent 4px 7px); }
   .qs-plan-legend-pill.is-selected .live-chart-swatch line { stroke: HighlightText; }
+  /* Narrow output pane error dot: outranks the active-tab :not(...) reset above while keeping >= 800px "!" text intact. */
+  @container results-panel (width < 800px) {
+    .output-toolbar > .output-views .badge.error-count { forced-color-adjust: none; background-color: CanvasText; color: transparent; }
+    .output-panel .output-toolbar > .output-views button.active .badge.error-count { forced-color-adjust: none; background-color: HighlightText !important; color: transparent !important; }
+  }
 }
