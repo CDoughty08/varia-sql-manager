@@ -16,8 +16,8 @@ export interface ExternalStore<TSnapshot> {
 }
 
 /** Optional inline tab-rename store (used by SQL Workbench; omitted by workspaces without inline tab rename). */
-export interface TabRenameHost extends ExternalStore<{ readonly id: string }> {
-  start(id: string): void
+export interface TabRenameHost extends ExternalStore<{ readonly id: string; readonly returnTo?: HTMLElement | null }> {
+  start(id: string, returnTo?: HTMLElement | null): void
 }
 
 export type TabDialect = 'tsql' | 'bigquery' | 'cross'

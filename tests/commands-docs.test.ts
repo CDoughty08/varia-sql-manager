@@ -59,6 +59,7 @@ describe('generated command documentation', () => {
     expect(menus).toContain('| `3_file` | **O**pen Containing Folder | `file.revealInFolder` | Windows, Linux only |')
     expect(menus).toContain('| `3_file` | Reveal in Finder | `file.revealInFolder` | macOS only |')
     expect(menus).toContain('| `0_connection` | C**o**nnection › | Submenu: Query › Connection | Always |')
+    expect(menus).toContain('Submenu: Object Explorer context menu › Filter by Category | Windows, Linux only')
     expect(menus).toContain('| theme items | **D**ark, **L**ight, Follow **S**ystem | `preferences.setTheme` | Always |')
     expect(menus).toContain('| `4_window` | Minimize | Electron role `minimize` | macOS only |')
     // Plans open in their own tabs, so the output menu's targets are only the views outputView names.

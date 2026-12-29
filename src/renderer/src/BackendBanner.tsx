@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { BackendState } from '../../shared/contracts'
 import { backendSeverity, type BackendNotice } from './services/backend'
-import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
-import { useCommandEnabled } from './core/useCommand'
+import { useServiceSnapshot, useWorkbench, useWorkspaceScope } from './core/WorkbenchContext'
+import { scoped, useCommandEnabled } from './core/useCommand'
 import Icon from './Icon'
 import { useFocusLost } from './kit/focus-lost'
 import StateChipPopover from './kit/StateChipPopover'
@@ -26,8 +26,12 @@ export function backendStatusText(state: BackendState): string {
 export function noticeText(notice: BackendNotice): string {
   // Only about the ones it counts: a server from a loss dismissed earlier may still be disconnected.
   const recovered = notice.recovered ? notice.connections === 1 ? ' This connection no longer needs reconnecting.' : ' These connections no longer need reconnecting.' : ''
-  if (!notice.unexpected) return `The SQL backend was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} closed.${recovered}`
-  return `The SQL backend stopped unexpectedly and was restarted. ${count(notice.connections, 'connection')} ${were(notice.connections)} lost and ${count(notice.queries, 'running query', 'running queries')} ${were(notice.queries)} stopped; nothing was re-run.${recovered}`
+  const losses: string[] = []
+  if (notice.connections) losses.push(`${count(notice.connections, 'connection')} ${were(notice.connections)} ${notice.unexpected ? 'lost' : 'closed'}`)
+  if (notice.queries) losses.push(`${count(notice.queries, 'running query', 'running queries')} ${were(notice.queries)} stopped`)
+  const summary = losses.length ? ` ${losses.join(' and ')}.` : ''
+  if (!notice.unexpected) return `The SQL backend was restarted.${summary}${recovered}`
+  return `The SQL backend stopped unexpectedly and was restarted.${summary} Nothing was re-run.${recovered}`
 }
 
 function alertKeyFor(state: BackendState, notice: BackendNotice | undefined): string {
@@ -45,9 +49,9 @@ function NoticeContent({ onFocusLost, children }: { readonly onFocusLost?: () =>
 }
 
 /** Off while its server connects, so it goes away before the notice does and gives up the focus itself. */
-function ReconnectButton({ onFocusLost, onClick }: { readonly onFocusLost?: () => void; readonly onClick: () => void }) {
+function ReconnectButton({ disabled, onFocusLost, onClick }: { readonly disabled?: boolean; readonly onFocusLost?: () => void; readonly onClick: () => void }) {
   const button = useFocusLost<HTMLButtonElement>(onFocusLost)
-  return <button ref={button} type="button" onClick={onClick}>Reconnect…</button>
+  return <button ref={button} type="button" disabled={disabled} onClick={onClick}>Reconnect…</button>
 }
 
 /** The backend's Ready as a dot alone, before the connection's facts, which say the rest (QueryStatusBar's `compact`). */
@@ -72,10 +76,13 @@ export interface BackendBannerProps {
  * stands where the dot was), so nothing beside it moves when a notice comes or is dismissed.
  */
 export default function BackendBanner({ compact = false, idle = false, tooltip, onFocusLost }: BackendBannerProps) {
-  const { backend, commands } = useWorkbench()
+  const { backend, commands, startupReconnect } = useWorkbench(), workspace = useWorkspaceScope()
   const { state, notice } = useServiceSnapshot(backend)
   const canReconnect = useCommandEnabled('connection.reconnect')
   const canReconnectAll = useCommandEnabled('connection.reconnectAll')
+  const restartingWithNotice = (state.status === 'starting' || state.status === 'restarting') && !!notice
+  const showReconnectAll = canReconnectAll || (restartingWithNotice && (startupReconnect ? startupReconnect.canReconnectAll() : commands.isEnabled('connection.reconnectAll', scoped({ state: { backendReady: true } }, workspace))))
+  const showReconnect = canReconnect || (restartingWithNotice && commands.isEnabled('connection.reconnect', scoped({ state: { backendReady: true } }, workspace)))
   // Which details were copied, so a later failure offers its own copy again.
   const [copied, setCopied] = useState<string>()
   const alertKey = alertKeyFor(state, notice)
@@ -97,7 +104,7 @@ export default function BackendBanner({ compact = false, idle = false, tooltip, 
     return <span className="backend-status" title={tooltip}><span className={dot} />{backendStatusText(state)}</span>
   }
 
-  const tone = severity ?? 'error'
+  const tone = severity ?? 'warning'
   const isReadyWithNotice = state.status === 'ready' && !!notice
   const triggerContent = isReadyWithNotice
     ? <><Icon name="warning" className="backend-status-notice-icon" />{compact ? <span className="visually-hidden">Ready</span> : 'Ready'}</>
@@ -130,12 +137,12 @@ export default function BackendBanner({ compact = false, idle = false, tooltip, 
     popoverBody = <>
       <span className="backend-banner-text">{noticeText(activeNotice)}</span>
       <div className="backend-banner-actions">
-        {canReconnectAll && <button type="button" onClick={() => {
+        {showReconnectAll && <button type="button" disabled={!canReconnectAll} onClick={() => {
           void commands.execute('connection.reconnectAll', undefined, 'toolbar')
           // The button leaves as soon as the pass starts, while the notice stays until it is through.
           onFocusLost?.()
         }}>Reconnect All</button>}
-        {canReconnect && <ReconnectButton onFocusLost={onFocusLost} onClick={() => { void commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }} />}
+        {showReconnect && <ReconnectButton disabled={!canReconnect} onFocusLost={onFocusLost} onClick={() => { void commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }} />}
         {copy && <button type="button" onClick={copy}>{copied === details ? 'Copied' : 'Copy details'}</button>}
         <button type="button" onClick={() => backend.dismiss()}>Dismiss</button>
       </div>

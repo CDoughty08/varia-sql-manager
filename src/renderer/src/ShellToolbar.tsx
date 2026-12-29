@@ -8,18 +8,23 @@ import { mainWindowDocument, type EditorGroupSnapshot } from './services/editor-
 
 const emptyGroups: EditorGroupSnapshot = { groups: [], activeGroup: '' }
 const noGroups = { subscribe: () => () => {}, getSnapshot: () => emptyGroups }
+const defaultWorkspace = { subscribe: () => () => {}, getSnapshot: () => ({ active: 'sql' as const }) }
 
 /**
  * The header's search box (the command centre): it opens Search, which finds open queries, commands and the servers'
- * objects (Search Objects' search), in a widget that opens below it. Its key is SSMS's Ctrl+Q on Windows; F1 still opens
- * the command palette.
+ * objects (Search Objects' search) in SQL Workbench, or commands and the solution in SSIS Studio, in a widget that opens
+ * below it. Its key is SSMS's Ctrl+Q on Windows; F1 still opens the command palette.
  */
 export function CommandCentre() {
-  const { commands } = useWorkbench()
+  const { commands, workspace } = useWorkbench()
+  const activeWorkspace = useServiceSelector(workspace ?? defaultWorkspace, snapshot => snapshot.active)
   const key = useKeybindingLabel('workbench.search')
-  return <button type="button" className="ui-button command-centre" aria-label="Search" aria-keyshortcuts={key?.aria} title={withKey('Search open queries, commands and objects', key)}
+  const ssis = activeWorkspace === 'ssis'
+  const label = ssis ? 'Search commands and the solution' : 'Search commands, queries and objects'
+  const tooltip = ssis ? 'Search commands and the solution' : 'Search open queries, commands and objects'
+  return <button type="button" className="ui-button command-centre" aria-label="Search" aria-keyshortcuts={key?.aria} title={withKey(tooltip, key)}
     onClick={event => void commands.execute('workbench.search', { anchor: event.currentTarget }, 'toolbar')}>
-    <Icon name="search" /><span className="command-centre-text">Search commands, queries and objects</span><span className="command-centre-short">Search</span>{key && <kbd>{key.text}</kbd>}
+    <Icon name="search" /><span className="command-centre-text">{label}</span><span className="command-centre-short">Search</span>{key && <kbd>{key.text}</kbd>}
   </button>
 }
 

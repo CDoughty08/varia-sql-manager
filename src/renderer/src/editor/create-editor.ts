@@ -117,6 +117,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   }
   const model = instance.onDidChangeModel(watchClasses)
   watchClasses()
+  const revealTop = !readOnly && !use.compact ? keepFirstLinePadding(instance) : undefined
   // Closing or tabbing away from the outer Query Editor keeps its inner groups mounted. The body-level host must
   // follow that pane too, since it no longer inherits the editor container's visibility.
   let visible = true
@@ -150,7 +151,22 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
       ))
     : undefined
   return { instance, contains: target => container.contains(target) || overflow.contains(target), setVisible: value => { visible = value; syncVisibility(); hints?.setVisible(value) },
-    dispose: () => { visibility?.(); hints?.dispose(); functionHelp?.dispose(); findRoom?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); selections?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
+    dispose: () => { visibility?.(); hints?.dispose(); functionHelp?.dispose(); findRoom?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); selections?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); revealTop?.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
+}
+
+// Monaco reveals only the text. Watch its cursor commands, since scrolling away from a caret at the
+// start and pressing Ctrl+Home again has no cursor-change event. Leave ordinary scrolling alone.
+function keepFirstLinePadding(instance: editor.IStandaloneCodeEditor): Disposable | undefined {
+  const commands = (instance as editor.IStandaloneCodeEditor & {
+    _commandService?: { onDidExecuteCommand(listener: (event: { commandId: string }) => void): Disposable }
+  })._commandService
+  return commands?.onDidExecuteCommand(({ commandId }) => {
+    if (!commandId.startsWith('cursor') || !instance.hasTextFocus() || !instance.getScrollTop()) return
+    const selections = instance.getSelections()
+    if (selections?.length !== 1 || selections[0].positionLineNumber !== 1) return
+    // A wrapped first line may continue far below the first visible row.
+    if (instance.getTopForPosition(1, selections[0].positionColumn) === instance.getTopForLineNumber(1)) instance.setScrollTop(0)
+  })
 }
 
 /** The height of Monaco's Find box without and with Replace. */

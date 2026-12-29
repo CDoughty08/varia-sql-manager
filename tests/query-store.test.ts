@@ -749,7 +749,7 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
     await act(async () => { service.seedDocument({ ...first, rows, planXml: '', planXmlQueryId: 42, planXmlPlanId: 107, overviewError: failed }) })
     expect([legend(), said().includes('not loaded'), said().includes(none)]).toEqual([2, false, true])
 
-    // In a narrow pane the controls start with their scroll arrow. A disconnected page, with no queries to show, still gives
+    // In a narrow pane the scroll arrows come after the controls, so the View stays where it is. A disconnected page, with no queries to show, still gives
     // the focus to its View.
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(900)
     await act(async () => { root.render(null) })
@@ -758,7 +758,8 @@ describe('QueryStoreService, ChartView ring builder, and Plan Comparison', () =>
       root.render(createElement(WorkbenchProvider, { workbench: fakeWorkbench as never, children: createElement(QueryStoreDocument, { documentId: docId }) }))
     })
     expect(host.querySelector('[role="grid"]')).toBeNull()
-    expect(host.querySelector('select, button')?.getAttribute('aria-label')).toBe('Scroll Query Store controls left')
+    expect(host.querySelector('[aria-label="Scroll Query Store controls left"]')).not.toBeNull()
+    expect(host.querySelector('select, button')?.getAttribute('aria-label')).toBe('Query Store view')
     focusQueryStorePage(docId)
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Query Store view')
     width.mockRestore()

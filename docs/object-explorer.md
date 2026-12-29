@@ -233,7 +233,7 @@ login in none of the roles gets PERMISSION_DENIED naming them; with Agent stoppe
 says why (AGENT_DISABLED). The node's chips say the Agent service's state when it is not running and the jobs running, and its
 sublabel says Agent XPs disabled while that option is 0 (Live status). Where xp_enumerrorlogs returns no list (SQL Server on
 Linux), Error Logs lists Current alone. The Jobs folder filters by Name, Owner, Creation Date and Category, and its Filter by
-category › (Filter by Category… on macOS) sets the Category filter from a list of the categories (docs/sql-server-agent.md, Job
+Category › (Filter by Category… on macOS) sets the Category filter from a list of the categories (docs/sql-server-agent.md, Job
 categories). Search Objects finds the jobs the login may read, operators and, where the Alerts folder
 is served, alerts; Ctrl+Q reveals them below the node. Copy Name copies
 a job, alert, operator or proxy name unquoted, as the msdb procedures take it. The platform gates come from the Agent catalogue:
@@ -457,7 +457,8 @@ taken or the backend refuses one at its 32 a server ([docs/ipc.md](ipc.md#live-s
 its slot first. A server's live views read in turn, 8 at once, so with many open they update less often than asked.
 Neither is silent: the pane's footer says **Live status slowed to 6 s** (Slowed to 6 s when the pane is narrow) while
 Object Explorer's views read slower than asked, and **Live status waiting** while one waits for a free slot, each with a
-tooltip saying why and what helps. While waiting, job chips stay as last read, faded, and their tooltips and the row's
+tooltip saying why and what helps. The slower refresh rate while you work in SSIS Studio does not trigger this warning
+when you return. While waiting, job chips stay as last read, faded, and their tooltips and the row's
 accessible name say as of when; they come back by themselves once a slot frees. Only the chips, **(filtered)** and a
 folder's item count give way at a row's end: a preset environment's tag (PROD, STAGING) and the connection dot keep
 their size, a custom environment's tag is capped, and the label gives up the row's empty space first. The dot is filled

@@ -57,10 +57,15 @@ export interface JobHistoryState {
   /** The row whose message the detail shows (its instance), and that message. */
   readonly step?: number
   readonly message?: JobHistoryMessage
+  /** The row whose message Flow's Run shows, apart from History's own, so that neither changes the other's. */
+  readonly flow?: { readonly row: JobHistoryStep; readonly source?: string; readonly message?: JobHistoryMessage; readonly notice?: string }
   readonly usual?: JobUsual
   readonly notice?: string
 }
 export interface JobHistorySnapshot { readonly documents: Readonly<Record<string, JobHistoryState>> }
+
+/** Whose message: History's detail, or Flow's Run. */
+type MessageView = 'history' | 'flow'
 
 export interface JobHistoryServiceOptions {
   readonly completions?: (connectionId: string) => import('./AgentJobStarts').CompletedJob | undefined
@@ -70,6 +75,10 @@ export interface JobHistoryServiceOptions {
   readonly connectionOf: (id: string) => string | undefined
   /** Whether the section shows: the document is the active one and its History section is open. */
   readonly visible: (id: string) => boolean
+  /** The person picked another run. */
+  readonly runPicked?: (id: string) => void
+  /** The runs or the selected run's rows were read. */
+  readonly rowsRead?: (id: string) => void
   /** A sample came and what it held is read (or it held nothing). */
   readonly sampled?: (id: string) => void
   /** Whether the header waits for a run that did not fail, which a sample taken under Failed never lists. */
@@ -309,6 +318,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       this.settling.set(id, 0)
       this.sendArgs(id, 'filter')
       this.followUnfiltered(id)
+      this.options.runPicked?.(id)
       return
     }
     this.selectRun(id, key)
@@ -320,6 +330,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (sameRun(state.selected, key)) { if (!state.pinned) this.patch(id, { pinned: true }); return }
     this.patch(id, { selected: key, pinned: true, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined })
     this.sendArgs(id, 'run')
+    this.options.runPicked?.(id)
   }
   /**
    * The running run's rows, for History's running view and Flow's Live run: each step's state is known only from this run's own rows, so with
@@ -356,6 +367,24 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.patch(id, { step: instance, message: undefined, notice: undefined })
     void this.readMessage(id, row).catch(onUnexpectedError)
   }
+  /** The selected run's rows, once they are read. */
+  runRows(id: string): readonly JobHistoryStep[] | undefined {
+    const state = this.get(id)
+    return state?.selected && state.stepsFor === historyRunKeyText(state.selected) ? state.steps : undefined
+  }
+  /** The row Flow's Run stands on now: its whole message is read as a row chosen in History's is. */
+  showFlowRow(id: string, instance: number | undefined): void {
+    const state = this.get(id), row = instance === undefined ? undefined : this.runRows(id)?.find(item => item.instance === instance), shown = state?.flow
+    if (!state || !row && !shown) return
+    if (!row) { this.patch(id, { flow: undefined }); return }
+    if (shown && shown.source === state.stepsSource && shown.row.instance === row.instance && shown.row.stepId === row.stepId && shown.row.started === row.started && shown.row.message === row.message) return
+    this.patch(id, { flow: { row, ...state.stepsSource !== undefined ? { source: state.stepsSource } : {} } })
+    void this.readMessage(id, row, 'flow').catch(onUnexpectedError)
+  }
+  flowText(id: string): string | undefined {
+    const flow = this.get(id)?.flow
+    return flow && (flow.message?.text ?? flow.row.message)
+  }
   /** The detail's message as the section shows it: the whole one once read, else the grid's copy. */
   messageText(id: string): string | undefined {
     const state = this.get(id)
@@ -363,13 +392,22 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!state || !row) return undefined
     return state.message?.instance === row.instance && state.message.text !== undefined ? state.message.text : row.message
   }
-  async copyMessage(id: string): Promise<void> {
-    const text = this.messageText(id)
+  async copyMessage(id: string, view: MessageView = 'history'): Promise<void> {
+    const text = view === 'flow' ? this.flowText(id) : this.messageText(id)
     if (text === undefined || !this.options.api.writeClipboardText) return
-    const message = this.get(id)?.message
+    const message = this.messageIn(id, view)
     const result = await this.options.api.writeClipboardText(text)
     // Said under the message copied only: not under another step or run picked meanwhile.
-    if (message && this.get(id)?.message === message) this.patch(id, { notice: result.ok ? jobHistoryText.copied : result.error })
+    if (message && this.messageIn(id, view) === message) this.patchMessage(id, view, { notice: result.ok ? jobHistoryText.copied : result.error })
+  }
+  private messageIn(id: string, view: MessageView): JobHistoryMessage | undefined {
+    const state = this.get(id)
+    return view === 'flow' ? state?.flow?.message : state?.message
+  }
+  private patchMessage(id: string, view: MessageView, patch: { readonly message?: JobHistoryMessage; readonly notice?: string }): void {
+    const flow = this.get(id)?.flow
+    if (view === 'history') this.patch(id, patch)
+    else if (flow) this.patch(id, { flow: { ...flow, ...patch } })
   }
 
   /** The document's connection is usable now. */
@@ -535,25 +573,26 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     }
     this.patch(id, next)
     if (changed) { this.sendArgs(id, 'run'); return }
+    this.options.rowsRead?.(id)
     if (ownRows && replaced && chosen && this.get(id)?.steps === steps && this.get(id)?.step === chosen.instance)
       void this.readMessage(id, chosen).catch(onUnexpectedError)
   }
 
   /** The whole message, where the grid's copy was cut; the grid's copy otherwise. */
-  private async readMessage(id: string, row: JobHistoryStep): Promise<void> {
+  private async readMessage(id: string, row: JobHistoryStep, view: MessageView = 'history'): Promise<void> {
     const state = this.get(id), connectionId = this.options.connectionOf(id), api = this.options.api.agentHistoryMessage
     if (!state) return
     const cut = isHistoryMessageCut(row.message)
-    if (!cut) { this.patch(id, { message: { instance: row.instance, state: 'ready', text: row.message } }); return }
+    if (!cut) { this.patchMessage(id, view, { message: { instance: row.instance, state: 'ready', text: row.message } }); return }
     // Cut, with no way to read the rest now: the start of it shows, said as such.
     const stepId = row.stepId
     const runDate = parseHistoryRunDate(row.started)
     if (!connectionId || !this.hasCurrentRows(id) || !api || !Number.isInteger(stepId) || stepId < 0 || runDate === undefined) {
-      this.patch(id, { message: { instance: row.instance, state: 'failed' } })
+      this.patchMessage(id, view, { message: { instance: row.instance, state: 'failed' } })
       return
     }
-    this.patch(id, { message: { instance: row.instance, state: 'reading' } })
-    const reading = this.get(id)?.message
+    this.patchMessage(id, view, { message: { instance: row.instance, state: 'reading' } })
+    const reading = this.messageIn(id, view)
     let message: JobHistoryMessage
     try {
       const result = await api({
@@ -563,10 +602,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
         ? { instance: row.instance, state: 'ready', text: result.value.message } : { instance: row.instance, state: 'failed' }
     } catch { message = { instance: row.instance, state: 'failed' } }
     const latest = this.get(id)
-    if (latest?.message !== reading || latest?.step !== row.instance || latest.jobId !== state.jobId
+    if (!latest || this.messageIn(id, view) !== reading || (view === 'flow' ? latest.flow?.row.instance : latest.step) !== row.instance || latest.jobId !== state.jobId
       || latest.stepsFor !== state.stepsFor || latest.stepsSource !== state.stepsSource || !this.hasCurrentRows(id)) return
     if (latest.steps.some(step => step.instance === row.instance && step.stepId === row.stepId && step.started === row.started && step.message === row.message))
-      this.patch(id, { message })
+      this.patchMessage(id, view, { message })
   }
 
   private put(id: string, state: JobHistoryState): void { this.publish({ documents: { ...this.getSnapshot().documents, [id]: state } }) }

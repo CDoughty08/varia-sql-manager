@@ -85,7 +85,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId, foc
     onDoubleClick={event => {
       if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin')) return
       if (windowId && workbench.gestures.matches('popout.returnToMain', event)) { adapter.editorGroups.moveToMainWindow(id); return }
-      if (item.canRename && adapter.tabRename && workbench.gestures.matches('documentTabs.rename', event)) adapter.tabRename.start(id)
+      if (item.canRename && adapter.tabRename && workbench.gestures.matches('documentTabs.rename', event)) adapter.tabRename.start(id, event.currentTarget.closest<HTMLElement>('.dv-tab'))
     }}>
     <div className={renaming ? 'tab-select tab-renaming' : 'tab-select'}>
       <Icon name={item.icon} className="tab-icon" label={item.iconLabel} />
@@ -112,9 +112,16 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId, foc
       aria-label={pinLabel}
       title={pinLabel}
       disabled={storeBusy || !!item.pinDisabled}
+      onMouseDown={event => {
+        const page = event.currentTarget.ownerDocument, active = page.activeElement
+        if (active && active !== page.body && !active.closest('.editor-groups .dv-tab')) event.preventDefault()
+      }}
       onClick={() => {
-        if (!adapter.setPinned(id, !item.pinned)) return
-        const scopeRoot = element.current?.closest<HTMLElement>('.editor-groups-root') ?? element.current?.ownerDocument ?? document
+        const page = element.current?.ownerDocument ?? document
+        const active = page.activeElement
+        const keepOnTab = !active || active === page.body || !!active.closest('.editor-groups .dv-tab')
+        if (!adapter.setPinned(id, !item.pinned) || !keepOnTab) return
+        const scopeRoot = element.current?.closest<HTMLElement>('.editor-groups-root') ?? page
         focusWhenDrawn(nextFrame, () => scopeRoot.querySelector<HTMLElement>(`.editor-groups .dv-tab [data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus(), { preserveUserInput: true })
       }}>
       <Icon name={item.pinned ? 'pinned' : 'pin'} />

@@ -17,6 +17,16 @@ function formatTimestamp(iso: string): string {
   return iso.replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace('Z', ' UTC')
 }
 
+/** The badge already identifies a single victim. Keep the full summary for multiple victims. */
+function listSummary(summary: string, victimSpid?: number): string {
+  if (victimSpid === undefined) return summary
+  const victim = `SPID ${victimSpid} (victim)`
+  if (summary === victim) return ''
+  if (summary.startsWith(victim + ' · ')) return summary.slice(victim.length + 3)
+  if (summary.startsWith(victim + ' vs ')) return `With ${summary.slice(victim.length + 4)}`
+  return summary
+}
+
 export default function RecentDeadlocksDocument({ documentId }: { readonly documentId: string }) {
   const { commands, deadlocks, connections, documents, files, notifications } = useWorkbench()
   const openXdl = useCallback(() => { void commands.execute('deadlocks.openFile', undefined, 'toolbar') }, [commands])
@@ -58,16 +68,6 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
       itemRefs.current.get(target.id)?.focus()
     }
   }, [deadlocks, documentId, entries, state])
-
-  const facts = useMemo(() => {
-    if (!state) return []
-    const items = [{ label: 'Server', value: connection?.server ?? state.server }]
-    if (state.listResult?.sourceUsed) {
-      const label = state.listResult.sourceUsed === 'both' ? 'ring_buffer + .xel' : state.listResult.sourceUsed === 'xel' ? 'Latest .xel' : 'ring_buffer'
-      items.push({ label: 'Source', value: label })
-    }
-    return items
-  }, [connection?.server, state])
 
   const detailResult = state?.detail?.result
   const parsedDetail = useMemo(() => {
@@ -192,13 +192,15 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
     return <div className="deadlock-recent-layout">
       <aside className="deadlock-recent-list" aria-label="Recent deadlocks">
         <div className="deadlock-recent-list-head">
-          <span>Recent Deadlocks ({entries.length}{state.listResult?.truncated ? '+' : ''})</span>
+          <span title={listResult?.sourceUsed === 'both' ? 'Read from the ring buffer and the latest .xel file' : undefined}>Events ({entries.length}{listResult?.truncated ? '+' : ''})</span>
         </div>
         <div className="deadlock-recent-items" role="listbox" aria-label="Deadlock events" onKeyDown={handleListKeyDown}>
           {entries.map((entry, index) => {
             const active = state.selectedId ? entry.id === state.selectedId : index === 0
+            const summary = listSummary(entry.summary, entry.victimSpid)
             return <button
               key={entry.id}
+              title={summary ? undefined : entry.summary}
               ref={el => { if (el) itemRefs.current.set(entry.id, el); else itemRefs.current.delete(entry.id) }}
               type="button"
               role="option"
@@ -207,10 +209,10 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
               className="deadlock-recent-item"
               onClick={() => void deadlocks.select(documentId, entry.id, entry)}>
               <div className="deadlock-recent-item-top">
-                <span className="deadlock-recent-time" title={formatTimestamp(entry.timestampUtc)}>{formatTimestamp(entry.timestampUtc)}</span>
+                <span className="deadlock-recent-time" title={entry.timestampUtc}>{formatTimestamp(entry.timestampUtc)}</span>
                 <StatusPill tone="neutral" size="small" icon={null} label={entry.source === 'xel' ? '.xel' : 'ring_buffer'} />
               </div>
-              <div className="deadlock-recent-summary" title={entry.summary}>{entry.summary}</div>
+              {summary && <div className="deadlock-recent-summary" title={entry.summary}>{summary}</div>}
               <div className="deadlock-recent-meta">
                 {entry.victimSpid !== undefined && <StatusPill tone="critical" size="small" icon="error" label={`Victim SPID ${entry.victimSpid}`} />}
                 {entry.database && <span title={entry.database}>{entry.database}</span>}
@@ -230,7 +232,6 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
           <DeadlockViewer
             graph={parsedDetail.graph}
             timestampUtc={detailResult.timestampUtc}
-            sourceLabel={detailResult.source === 'xel' ? 'system_health (.xel)' : 'system_health (ring_buffer)'}
             onOpenXml={detailResult.xml ? () => handleOpenXml(detailResult.xml!, detailResult.deadlockId) : undefined}
             onSaveXdl={detailResult.xml ? () => handleSaveXdl(detailResult.xml!, detailResult.deadlockId) : undefined}
           />
@@ -254,12 +255,13 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
     </div>
   }
 
+  const server = connection?.server || state.server
+  const label = connection?.displayName || server
   return <DocumentFrame
     id={`deadlocks-${documentId}`}
     title={recentDeadlocksTitle}
-    crumbs={[{ label: connection?.displayName || connection?.server || state.server }]}
+    crumbs={[{ label, title: label === server ? server : `${label}\n${server}` }]}
     tools={headerTools}
-    facts={facts}
     attributes={{ 'data-deadlocks-document': documentId }}
     body={<div className="document-body deadlock-recent-body">{renderBody()}</div>}
   />

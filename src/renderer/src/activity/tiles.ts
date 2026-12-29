@@ -17,11 +17,20 @@ const overviewIds: readonly string[] = (liveProbes[overviewProbe].series ?? []).
 /** A series' place in the overview's ring (the live catalogue's order), or -1. */
 export const seriesIndex = (id: string): number => overviewIds.indexOf(id)
 
-/** The newest sample's value of a series, times its scale (bytes a second as MB/s); NaN without one (a rate's first sample). */
-export function latestValue(ring: RingReader | undefined, id: string): number {
+/** A sample's value of a series, the newest's by default, times its scale (bytes a second as MB/s); NaN without one (a rate's first sample). */
+export function latestValue(ring: RingReader | undefined, id: string, sample = (ring?.length ?? 0) - 1): number {
   const index = seriesIndex(id)
-  if (!ring || ring.length === 0 || index < 0) return Number.NaN
-  return ring.value(ring.length - 1, index) * (seriesSpecs[id]?.scale ?? 1)
+  if (!ring || sample < 0 || index < 0) return Number.NaN
+  return ring.value(sample, index) * (seriesSpecs[id]?.scale ?? 1)
+}
+
+/** The sample a tile reads: the newest, or, when that has no value for the tile's own series (the baseline after a pause gives a
+ *  rate none), the last one that has (`held`). The whole tile reads the one sample, so no figure is older than its neighbour. */
+export function tileSample(ring: RingReader | undefined, series: string): { readonly sample: number; readonly held: boolean } {
+  const index = seriesIndex(series), newest = (ring?.length ?? 0) - 1
+  if (!ring || index < 0) return { sample: newest, held: false }
+  for (let sample = newest; sample >= 0; sample--) if (Number.isFinite(ring.value(sample, index))) return { sample, held: sample < newest }
+  return { sample: newest, held: false }
 }
 
 // A unit as it follows a number: "34 %", "12 ms", "950/s"; counts and tasks need no word.
@@ -73,6 +82,8 @@ export interface TileReading {
    *  `context` stays whole in the tooltip and the name. */
   readonly brief?: string
   readonly tone?: TileTone
+  /** The figures are an earlier sample's, as the newest has none (`tileSample`). They say nothing about now, so they never have a tone. */
+  readonly stale?: boolean
 }
 // The word each secondary figure has on a tile, after its number.
 const briefWords: Readonly<Record<string, string>> = {
@@ -94,14 +105,15 @@ export function tileBrief(tile: TileSpec, value: (id: string) => number): string
 }
 /** A tile as it reads now. */
 export function tileReading(tile: TileSpec, ring: RingReader | undefined, settings: Partial<SettingsValues>): TileReading {
-  const value = (id: string) => latestValue(ring, id)
+  const { sample, held } = tileSample(ring, tile.series)
+  const value = (id: string) => latestValue(ring, id, sample)
   const main = seriesSpecs[tile.series]!
   const secondary = tile.secondary.flatMap(id => {
     const spec = seriesSpecs[id]!, text = formatTileValue(value(id))
     return text === undefined ? [] : [`${spec.label} ${withUnit(text, unitText[spec.unit])}`]
   })
-  const brief = tileBrief(tile, value), reading = formatTileValue(value(tile.series)), tone = tileTone(tile, value, settings)
-  return { caption: tile.caption, unit: unitText[main.unit], ...drawnUnits[main.unit] ? { drawnUnit: drawnUnits[main.unit] } : {}, ...reading !== undefined ? { value: reading } : {}, ...secondary.length ? { context: secondary.join(' · ') } : {}, ...brief ? { brief } : {}, ...tone ? { tone } : {} }
+  const brief = tileBrief(tile, value), reading = formatTileValue(value(tile.series)), tone = held ? undefined : tileTone(tile, value, settings)
+  return { caption: tile.caption, unit: unitText[main.unit], ...drawnUnits[main.unit] ? { drawnUnit: drawnUnits[main.unit] } : {}, ...reading !== undefined ? { value: reading } : {}, ...secondary.length ? { context: secondary.join(' · ') } : {}, ...brief ? { brief } : {}, ...tone ? { tone } : {}, ...held ? { stale: true } : {} }
 }
 export const tileReadings = (ring: RingReader | undefined, settings: Partial<SettingsValues>): TileReading[] => tileSpecs.map(tile => tileReading(tile, ring, settings))
 

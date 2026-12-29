@@ -665,7 +665,7 @@
 }
 
 
-/* Outer docked Properties pane chrome (40px header, 36px object picker, flex grid body, fixed 28px footer) */
+/* Outer docked Properties pane chrome (40px header, 36px object picker, flex grid body, fixed 29px footer) */
 .ssis-properties-pane {
   display: flex;
   flex-direction: column;
@@ -755,7 +755,7 @@
 
 .ssis-props-footer {
   flex: none;
-  height: 28px;
+  height: 29px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -820,7 +820,9 @@
 
 @media (forced-colors: active) {
   .ssis-props-mod-dot { forced-color-adjust: none; background: CanvasText; }
-  :is(.ssis-props-sort-btn.is-active, .ssis-props-fx-btn.has-expr):is(*, :hover:not(:disabled)) {
+  .ssis-props-readonly { border-color: Canvas; }
+  .ssis-props-sort-btn.is-active:is(*, :hover:not(:disabled)),
+  .ssis-props-fx-btn.has-expr:is(*, :hover:not(:disabled)) {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;

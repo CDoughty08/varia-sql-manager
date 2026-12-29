@@ -11,6 +11,13 @@ export function shownProblems<P extends Problem>(problems: readonly P[], seen?: 
   if (seen?.saveTried || problems.every(problem => problem.required === undefined)) return problems
   return problems.filter(problem => problem.required === undefined || !!seen?.left?.includes(problem.required))
 }
+/** The Script drawer can open before a required field has been visited, when there is no error mark to point to yet. */
+export function scriptProblem(problems: readonly Problem[], seen?: RequiredSeen): string | undefined {
+  const errors = problems.filter(problem => problem.severity === 'error')
+  // The notifications matrix reports a limit for the whole alert, with no individual field to mark.
+  const shown = shownProblems(errors, seen)[0]
+  return shown && 'field' in shown ? 'Fix the marked fields first.' : errors[0]?.message
+}
 /** The shown problems that mark a tab: a new object nobody has touched has no warning on its tabs yet, though the page says it as a note. */
 export function markedProblems<P extends Problem>(shown: readonly P[], untouched: boolean): readonly P[] {
   return untouched ? shown.filter(problem => problem.severity === 'error') : shown

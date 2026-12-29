@@ -177,10 +177,27 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(f.documents.get(document.id)?.connectionId).toBe(uuid(60))
     await settled()
     expect(f.jobDocuments.get(document.id)).toMatchObject({ phase: 'ready', changes: 1, draft: { description: 'Mine', category: 'Database Maintenance' } })
-    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.reread('job'))
+    expect(documentToast(f.notifications, document.id)).toBe('Nightly load: Your unsaved changes were restored, and the job was read again.')
     expect(f.jobDocuments.get(document.id)?.restored).toBeUndefined()
     expect(f.documents.get(document.id)?.dirty).toBe(true)
     expect(f.jobDocuments.canSave(document.id)).toBe(true)
+  })
+  it('keeps the step picked in a reopened job when the reconnect reads the job again, also of two steps of one name', async () => {
+    const first = bench()
+    first.accept(uuid(50))
+    const id = first.jobDocuments.openJob(uuid(50), 'Nightly load')
+    await settled()
+    for (const _step of [1, 2]) first.jobDocuments.addStepOf(id)
+    const [, one, two] = first.jobDocuments.get(id)!.draft!.steps.steps.map(step => step.key) as [string, string, string]
+    for (const key of [one, two]) first.jobDocuments.updateStep(id, key, { name: 'Same' })
+    const state = first.documents.keepCustom(id)!, name = first.documents.get(id)!.name
+    const f = bench(), document = f.documents.reopenKept('agentJob', { name, state, targetId })
+    f.jobDocuments.selectStep(document.id, two)
+    f.accept(uuid(60))
+    f.targets.attachTarget(targetId, uuid(60))
+    await settled()
+    expect(f.jobDocuments.get(document.id)?.restored).toBeUndefined()
+    expect(f.jobDocuments.get(document.id)).toMatchObject({ phase: 'ready', step: two, stepPicked: true })
   })
   it('keeps saying a job is last session\'s when the server refuses to read it again, tries once per connection, and reads it on the next', async () => {
     const { state, name } = await keptJob()
@@ -266,7 +283,7 @@ describe('hot exit for SQL Server Agent documents', () => {
     await settled()
     expect(schedules()).toMatchObject({ phase: 'ready', drafts: draft })
     expect(schedules().restored).toBeUndefined()
-    expect(documentToast(f.notifications, document.id)).toContain(keptAgentText.reread('schedules'))
+    expect(documentToast(f.notifications, document.id)).toContain('Your unsaved changes were restored, and the schedules were read again.')
     expect(documentLoss(f.notifications, document.id)).toBeUndefined()
   })
   it('opens the compare when the job changed on the server since it was kept', async () => {
@@ -303,6 +320,7 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(job.source).toBeUndefined()
     expect(job.restored).toBeUndefined()
     expect(f.documents.get(document.id)).toMatchObject({ name: 'New Job', dirty: true })
+    expect(documentToast(f.notifications, document.id)).toContain('Your unsaved job was restored.')
   })
   it('takes a live connection at once when the target is already connected, and refuses a state that is not a job', async () => {
     const { state, name } = await keptJob()
@@ -577,6 +595,31 @@ const gridModel = (): AgentOperatorsModel => ({
 })
 
 describe('hot exit for the alert, operator and notifications documents', () => {
+  it('reports a restored new draft without claiming the object was read again', async () => {
+    const first = bench(), on = uuid(50)
+    const value = {
+      agentAlertDocument: { ...alertModel(), alert: undefined, notifications: [] }, agentOperatorDocument: { ...gridModel(), notifications: [] },
+      agentProxyDocument: { ...proxyModel(), proxy: undefined }, credentialDocument: { ...credentialModel(), credential: undefined }, elapsedMs: 1
+    }
+    first.api.describeObject.mockResolvedValue({ ok: true, value })
+    first.accept(on)
+    const alert = first.alertDocuments.openNew(on), operator = first.operatorDocuments.open(on, { kind: 'agent' })
+    const proxy = first.proxyDocuments.newProxy(on), credential = first.credentialDocuments.newCredential(on)
+    await settled()
+    first.alertDocuments.updateDraft(alert, draft => ({ ...draft, name: 'Disk' }))
+    first.operatorDocuments.updateDraft(operator, draft => ({ ...draft, name: 'On call' }))
+    first.proxyDocuments.updateDraft(proxy, { name: 'Reports' })
+    first.credentialDocuments.updateDraft(credential, { name: 'Writer' })
+    for (const [id, kind, noun] of [[alert, 'agentAlert', 'alert'], [operator, 'agentOperator', 'operator'], [proxy, 'agentProxy', 'proxy'], [credential, 'credential', 'credential']] as const) {
+      const next = bench()
+      next.api.describeObject.mockResolvedValue({ ok: true, value })
+      next.accept(uuid(60))
+      const name = first.documents.get(id)!.name, state = first.documents.keepCustom(id)!
+      const reopened = next.documents.reopenKept(kind, { name, state, targetId })
+      await settled()
+      expect(documentToast(next.notifications, reopened.id), name).toContain(`Your unsaved ${noun} was restored.`)
+    }
+  })
   it('puts a kept alert\'s changes on the alert as read now, saying when the server changed a field the user changed too', async () => {
     let current = alertModel()
     const describe = (f: ReturnType<typeof bench>) => f.api.describeObject.mockImplementation(async params => ({ ok: true, value: (params.dialog === 'agentAlert' ? { agentAlertDocument: current, elapsedMs: 1 } : { elapsedMs: 1 }) as ActionDescribeResult }))

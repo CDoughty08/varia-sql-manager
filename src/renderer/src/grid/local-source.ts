@@ -77,7 +77,8 @@ export class LocalSource implements GridSource {
   getWindow(first: number, count: number, o: WindowOptions = {}): Promise<RowWindow> { return Promise.resolve(this.window(first, count, o)) }
   peekWindow(first: number, count: number, o: WindowShape = {}): RowWindow { return this.window(first, count, o) }
   prefetch(): void {}
-  measure(first: number, count: number, colStart: number, colEnd: number): Promise<{ rows: number; widths: Uint16Array }> {
+  measure(first: number, count: number, colStart: number, colEnd: number): Promise<{ rows: number; widths: Uint16Array }> { return Promise.resolve(this.measureNow(first, count, colStart, colEnd)) }
+  measureNow(first: number, count: number, colStart: number, colEnd: number): { rows: number; widths: Uint16Array } {
     const columns = this.table.columns.length, start = clamp(colStart, 0, columns), end = clamp(colEnd, start, columns)
     const from = clamp(first, 0, this.snapshot.rowsAvailable), to = clamp(from + Math.max(0, count), from, this.snapshot.rowsAvailable)
     const widths = new Uint16Array(end - start), cap = g.measureCap
@@ -90,7 +91,7 @@ export class LocalSource implements GridSource {
         if (wide > widths[at]) widths[at] = wide
       }
     }
-    return Promise.resolve({ rows: to - from, widths })
+    return { rows: to - from, widths }
   }
   /** Rows [first, first + count) of columns [colStart, colEnd), cut at `maxCellChars` (flagged as a capped cell is). */
   private window(first: number, count: number, o: WindowShape): RowWindow {

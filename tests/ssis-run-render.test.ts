@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { windows } from '../src/renderer/src/core/windows'
 import { registerGridTarget } from '../src/renderer/src/grid/anchor'
 import type { GridViewOptions } from '../src/renderer/src/grid/GridView'
 import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
@@ -1249,12 +1250,12 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
   const stop = button(detail(), 'Stop Operation')
   expect(stop.disabled).toBe(false)
   expect(stop.classList.contains('danger')).toBe(true)
-  // Pause says whether this run is paused, which the list beside it is not.
+  // Pause says whether this run is paused, which the list beside it is not: by its words, so it is no pressed toggle too.
   const pause = () => [...host.querySelectorAll<HTMLButtonElement>('[data-command="ssis.pauseOperations"]')].map(verb => [!!verb.closest('.ssis-monitor-detail'), verb.textContent, verb.getAttribute('aria-pressed')])
-  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Pause', 'false']])
+  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Pause', null]])
   await act(async () => operations.executionHandle(id)!.setUserPaused(true))
   await act(async () => operations.focusPreview(id, false))
-  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Resume', 'true']])
+  expect(pause()).toEqual([[false, 'Pause', 'false'], [true, 'Resume', null]])
   await act(async () => operations.executionHandle(id)!.setUserPaused(false))
   // The list's header has the verb too: the question is beside the one that was pressed.
   const verbsDrawn = [...host.querySelectorAll<HTMLElement>('[data-command="ssis.stopOperation"]')]
@@ -1281,14 +1282,64 @@ it('heads a preview as the run\'s own page: its name once, the page\'s verbs on 
 })
 
 /** Draws Operations `width` px wide, and returns what makes it another. */
-function monitorWidth(width: number): (to: number) => Promise<void> {
+function monitorWidth(width: number, valueWidth = (_width: number) => 0): (to: number) => Promise<void> {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')!
-  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get(this: HTMLElement) { return this.classList.contains('ssis-monitor') ? width : 0 } })
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get(this: HTMLElement) { return this.classList.contains('ssis-monitor') ? width : this.classList.contains('tile-value') ? valueWidth(width) : 0 } })
   const resized = new Set<() => void>(), observer = globalThis.ResizeObserver
   globalThis.ResizeObserver = class { constructor(private readonly run: () => void) { resized.add(run) } observe() {} unobserve() {} disconnect() { resized.delete(this.run) } } as unknown as typeof ResizeObserver
   cleanups.push(() => { Object.defineProperty(HTMLElement.prototype, 'clientWidth', own); globalThis.ResizeObserver = observer })
   return async to => { width = to; await act(async () => { for (const run of [...resized]) run() }) }
 }
+
+it('keeps measuring both the preview breakpoint and the count width when Operations changes windows', async () => {
+  const { operations, host, mount } = setup()
+  monitorWidth(1039, () => 173)
+  await mount([operations.open('source', 'executions')])
+  const child = document.implementation.createHTMLDocument('Operations')
+  const observed = new Set<Element>()
+  class PopoutObserver {
+    private readonly elements = new Set<Element>()
+    observe(node: Element) { this.elements.add(node); observed.add(node) }
+    unobserve(node: Element) { this.elements.delete(node); observed.delete(node) }
+    disconnect() { for (const node of this.elements) observed.delete(node) }
+  }
+  const popout = Object.create(window, { ResizeObserver: { value: PopoutObserver }, document: { value: child } })
+  Object.defineProperty(child, 'defaultView', { configurable: true, value: popout })
+  const monitor = host.querySelector('.ssis-monitor')!, figure = host.querySelector('.tile-value')!
+  await act(async () => { child.body.appendChild(host); windows.adopted() })
+  expect(observed.has(monitor)).toBe(true)
+  expect(observed.has(figure)).toBe(true)
+  await act(async () => { document.createDocumentFragment().appendChild(host); windows.adopted() })
+  expect(observed.has(monitor)).toBe(false)
+  expect(observed.has(figure)).toBe(false)
+})
+
+it('shortens large counts in a split while naming the exact count', async () => {
+  const { operations, live, host, mount } = setup()
+  // A wider monitor can have a narrower list when the preview takes its place beside it.
+  const resize = monitorWidth(480, width => width < 600 ? 76 : width < 1040 ? 173 : width < 1200 ? 60 : width < 1360 ? 90 : 140)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  const handle = live.handles.at(-1) as FakeLiveHandle
+  await act(async () => {
+    handle.set({ status: 'live' })
+    handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'ssis.operations.list', costMs: 1, effectiveIntervalMs: 2000, metrics: [1, 2, 3, 1_000_001, 0] }] })
+  })
+  const succeeded = () => host.querySelector<HTMLButtonElement>('.ssis-tile[aria-label^="Succeeded:"]')!
+  expect(succeeded().textContent).toContain('1M')
+  expect(succeeded().getAttribute('aria-label')).toContain('1,000,001')
+  expect(succeeded().title).toContain('1,000,001')
+  await resize(1039)
+  expect(succeeded().textContent).toContain('1,000,001')
+  await resize(1040)
+  expect(succeeded().textContent).toContain('1M')
+  expect(succeeded().getAttribute('aria-label')).toContain('1,000,001')
+  expect(succeeded().title).toContain('1,000,001')
+  await resize(1200)
+  expect(succeeded().textContent).toContain('1M')
+  await resize(1400)
+  expect(succeeded().textContent).toContain('1,000,001')
+})
 
 it('gives a narrow tab\'s rows the room: filters fold behind a button, and the way back to the list shows only with a preview', async () => {
   const { operations, connections, api, live, host, mount } = setup()

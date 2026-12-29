@@ -505,6 +505,7 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       workbench.explorer.settle()
     })
     expect(header()).toEqual(['Reconnect All', 'Connect Object Explorer', 'Refresh', 'Collapse All'])
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Reconnect All"]')!.title).toContain('Servers you disconnected yourself stay disconnected.')
   })
 
   it('says a disconnected server\'s domain before its state, so hosts of one name in two domains are told apart', async () => {
@@ -520,6 +521,23 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
       ['db01', 'east.contoso.com · Disconnected'], ['db01', 'west.contoso.com · Disconnected']
     ])
     expect(rows[0].querySelector<HTMLElement>('.oe-label')!.dataset.name).toBe('db01.east.contoso.com')
+  })
+
+  it('tells a pinned lost server to wait for a backend that restarts by itself, and to restart one that gave up', async () => {
+    const harness = createExplorerHarness('win32'), { workbench, renderer } = harness
+    connectSql(workbench, 'pin-sql-1')
+    workbench.explorer.settle()
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); workbench.dispose() })
+    const draw = () => act(async () => { root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement(PinnedServerRow, { node: workbench.explorer.node(serverRowId(workbench, 'pin-sql-1'))!, edge: 'top', current: false, selected: false, active: false, color: undefined, menu: false, jump: () => {} }) })) })
+    await act(async () => { workbench.api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 } }) })
+    workbench.explorer.settle()
+    await draw()
+    expect(host.querySelector('button')!.title).toContain('The SQL backend stopped. It is restarting. Reconnect once it is ready.')
+    await act(async () => { workbench.api.push({ status: 'failed', reason: 'crashLoop', message: 'The SQL backend stopped repeatedly and was not restarted again.', details: '' }) })
+    expect(host.querySelector('button')!.title).toContain('The SQL backend stopped. Restart the SQL backend, then reconnect.')
+    await act(async () => { workbench.api.push(readyBackend(2)) })
+    expect(host.querySelector('button')!.title).toContain('Choose Reconnect')
   })
 
   it('marks a pinned server selected, in its look and its name, apart from the section above the rows', async () => {

@@ -118,7 +118,7 @@ export const EntryNoticeBars = memo(function EntryNoticeBars({ tabId, tab, entry
     ? (running
       ? 'Unavailable while the query runs.'
       : entryState === 'lost'
-        ? 'These results are no longer available because the SQL backend restarted.'
+        ? 'These results are no longer available because the SQL backend stopped.'
         : 'At least two complete in-memory server result sets are needed to rebuild Combined.')
     : undefined
   return <div className="multi-grid-notices">

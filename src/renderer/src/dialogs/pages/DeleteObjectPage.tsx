@@ -8,6 +8,7 @@ import type { ActionWarning, DeleteTarget } from '../../../../shared/actions/sch
 import { queryWindowsOn } from '../database-gone'
 import { canCloseConnections, canDropMappedUsers, closeDescription, dropMappedUsersNote, loginDeleteRefusal, rollbackNote, type DeleteDraft } from '../definitions'
 import type { PageProps } from '../ObjectDialog'
+import { staleSessions, unknownRun } from '../ObjectDialogService'
 import Icon from '../../Icon'
 import RunStatus from './RunStatus'
 import PropertyField from '../../kit/PropertyField'
@@ -30,15 +31,17 @@ export default function DeleteObjectPage({ open, editable }: PageProps) {
   const database = open.target.kind === 'database'
   const windows = database && open.target.name !== undefined ? queryWindowsOn(tabs, open.connectionId, open.target.name) : 0
   const failed = open.steps?.find(step => step.status === 'failed')
-  const status = open.phase === 'executing' ? 'In progress' : open.phase === 'failed' ? 'Error' : open.phase === 'stopped' ? 'Stopped' : open.phase === 'loading' && !model ? 'Loading' : ''
-  const message = open.phase === 'failed' ? failed?.message ?? open.error?.message ?? '' : ''
+  const stale = staleSessions(open)
+  const status = unknownRun(open) ? 'Unknown' : open.phase === 'disconnected' ? 'Disconnected'
+    : open.phase === 'executing' ? 'In progress' : open.phase === 'failed' ? 'Error' : open.phase === 'stopped' ? 'Stopped' : open.phase === 'loading' && !model ? 'Loading' : ''
+  const message = status === 'Error' ? failed?.message ?? open.error?.message ?? '' : ''
   const closable = !!model && canCloseConnections(model)
-  const blockers = database ? model?.blockers ?? [] : []
+  const blockers = database && !stale ? model?.blockers ?? [] : []
   const listed = model?.blockersTruncated && (model.sessions ?? 0) > blockers.length ? model.sessions! : blockers.length
-  const rollback = database && model ? rollbackNote(model, open) : ''
+  const rollback = database && model && !stale ? rollbackNote(model, open) : ''
   const usage = database && model ? [
     windows > 0 ? `${count(windows, 'query window uses', 'query windows use')} this database.` : '',
-    model.sessions ? `${count(model.sessions, 'session is', 'sessions are')} connected to it.` : ''
+    !stale && model.sessions ? `${count(model.sessions, 'session is', 'sessions are')} connected to it.` : ''
   ].filter(Boolean).join(' ') : ''
   const login = open.target.kind === 'login'
   // The rules' refusal leads (OK is greyed for it), then the backend's warnings, then Varia's own connections, whose pools' sessions

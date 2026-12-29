@@ -531,7 +531,7 @@ export class MenuService implements Disposable {
   /** Below the item (the editor's caret), kept within the widget that names it as its active item. */
   private keyboardAnchor(hit: TargetHit, widget?: Element): Anchor {
     const caret = hit.target.kind === 'editor' ? this.options.editorCaret?.() : undefined
-    if (caret) return { kind: 'below', rect: caret }
+    if (caret) return { kind: 'below', rect: caret, caret: true }
     const element = hit.anchor ?? hit.element
     let rect = element.getBoundingClientRect()
     // An overflow entry can dismiss its popover while resolving the target. Its visible invoker remains the anchor.

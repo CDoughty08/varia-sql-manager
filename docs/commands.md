@@ -1189,7 +1189,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `2_service` | S**t**op | `explorer.stopAgent` | `explorerActionStopAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `2_service` | R**e**start | `explorer.restartAgent` | `explorerActionRestartAgent != '' && explorerNode != 'background' && !explorerMultiSelected` |
 | `3_filter` | F**i**lter Settings… | `explorer.filter` | `explorerFolderFilterable` |
-| `3_filter` | Filter by **c**ategory › | Submenu: Object Explorer context menu › Filter by category | Windows, Linux only; `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost && !explorerMultiSelected` |
+| `3_filter` | Filter by **C**ategory › | Submenu: Object Explorer context menu › Filter by Category | Windows, Linux only; `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost && !explorerMultiSelected` |
 | `3_filter` | Filter by Category… | `explorer.filterJobsByCategory` | macOS only; `explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost && !explorerMultiSelected` |
 | `3_filter` | Remove Fi**l**ter | `explorer.removeFilter` | `explorerFolderFiltered` |
 | `4_tasks` | **T**asks › | Submenu: Object Explorer context menu › Tasks | `explorerNode == 'database' && !explorerServerLost` |
@@ -1246,7 +1246,7 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `1_restore` | **D**atabase… | `explorer.tasks.restoreDatabase` | `explorerActionRestore != '' && explorerNode != 'folder' && explorerNode != 'background' && !explorerMultiSelected` |
 | `1_restore` | **F**iles and Filegroups… | `explorer.tasks.restoreFiles` | `explorerActionRestoreFiles != '' && explorerNode != 'folder' && explorerNode != 'background' && !explorerMultiSelected` |
 
-#### Object Explorer context menu › Filter by category
+#### Object Explorer context menu › Filter by Category
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |

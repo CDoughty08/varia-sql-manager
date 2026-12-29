@@ -896,7 +896,7 @@ describe('QOL-12: Pinned Baselines & Cross-Tab Comparison', () => {
       return h
     })
     const lostOutcome = await f.compare.pinBaseline('t1', k1, 'Race Baseline')
-    expect(lostOutcome).toEqual({ error: 'The SQL backend restarted.' })
+    expect(lostOutcome).toEqual({ error: 'The SQL backend stopped.' })
     expect(f.compare.getSnapshot().baselines).toHaveLength(0)
     f.client.open = origOpen
 

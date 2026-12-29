@@ -58,10 +58,11 @@ export function deadlockCanvasColors(colors: Readonly<Record<string, string>>): 
   const surface = composite(hexColor(background), editorBg)
   const input = colors['input.background'] ?? background
   const hover = colors['list.hoverBackground'] ?? input
-  const cardFill = contrast(hexColor(input), surface) < 1.04 ? hover : input
+  const resourceFill = colors['tile.background'] ?? input
+  // Both card types have outlines even when zoomed out, so they can share the tile fill on Light.
+  const cardFill = contrast(hexColor(input), surface) < 1.04 ? resourceFill : input
   const card = opaqueHex(composite(hexColor(cardFill), surface))
   const headerBg = opaqueHex(composite(hexColor(colors['panelTitle.background'] ?? hover), surface))
-  const resourceFill = colors['tile.background'] ?? cardFill
   const resourceCard = opaqueHex(composite(hexColor(resourceFill), surface))
 
   const text = pick('foreground')
@@ -148,6 +149,7 @@ export interface DeadlockCanvasOptions {
   graph: DeadlockGraph
   layout: DeadlockLayout
   colors: DeadlockCanvasColors
+  forcedColors?: boolean
   selectedId?: string
   select(id: string): void
   cameraChanged(camera: Camera): void
@@ -299,9 +301,10 @@ export class DeadlockCanvas {
     this.host.invalidate()
   }
 
-  setColors(colors: DeadlockCanvasColors): void {
-    if (sameColors(this.options.colors, colors)) return
+  setColors(colors: DeadlockCanvasColors, forcedColors = false): void {
+    if (sameColors(this.options.colors, colors) && !!this.options.forcedColors === forcedColors) return
     this.options.colors = colors
+    this.options.forcedColors = forcedColors
     this.host.invalidate()
   }
 
@@ -397,13 +400,15 @@ export class DeadlockCanvas {
     }
 
     // 2. Draw directed Owner & Waiter edges with arrowheads and lock-mode pill badges
+    const forcedColors = !!this.options.forcedColors
     for (const item of layout.edges) {
       if (!intersects(item.bounds, view)) continue
       const isWaiter = item.edge.kind === 'waiter'
       const emphasized = !hasSelection || connectedEdgeIds.has(item.id)
       const strokeColor = isWaiter ? colors.waiterEdge : colors.ownerEdge
       const strokeWidth = emphasized ? (isWaiter ? 2.4 : 2.0) : 1.5
-      const alpha = emphasized ? 0.95 : 0.32
+      // Forced colors keep every edge at full strength; line width still distinguishes the selected process's arrows.
+      const alpha = forcedColors ? 1 : emphasized ? 0.95 : 0.32
 
       if (isWaiter) {
         // Dashed quadratic Bezier for Waiter edges so Waiter vs Owner is distinguishable even without colour!
@@ -436,10 +441,10 @@ export class DeadlockCanvas {
         const bx = item.labelPoint.x - badgeWidth / 2
         const by = item.labelPoint.y - badgeHeight / 2
         badgesGfx.roundRect(bx, by, badgeWidth, badgeHeight, 10)
-          .fill({ color: isWaiter ? colors.waiterBadgeBg : colors.ownerBadgeBg, alpha: emphasized ? 0.98 : 0.55 })
-          .stroke({ color: strokeColor, width: 1, alpha: emphasized ? 0.85 : 0.35 })
+          .fill({ color: isWaiter ? colors.waiterBadgeBg : colors.ownerBadgeBg, alpha: forcedColors ? 1 : emphasized ? 0.98 : 0.55 })
+          .stroke({ color: strokeColor, width: 1, alpha: forcedColors ? 1 : emphasized ? 0.85 : 0.35 })
 
-        putLabel(`edge:${item.id}`, badgeText, bx + 7, by + 3, this.pillStyle, isWaiter ? colors.waiterBadgeFg : colors.ownerBadgeFg, emphasized ? 1 : 0.55)
+        putLabel(`edge:${item.id}`, badgeText, bx + 7, by + 3, this.pillStyle, isWaiter ? colors.waiterBadgeFg : colors.ownerBadgeFg, forcedColors || emphasized ? 1 : 0.55)
       }
     }
 

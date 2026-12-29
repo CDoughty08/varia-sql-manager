@@ -14,6 +14,8 @@ import type { InspectorKpi } from '../kit/ObjectInspectorFrame'
 import type { RatioSegment } from '../kit/RatioBar'
 import { formatCount, plural } from '../results/status'
 
+export const bigQueryShowCreateLabel = 'Show CREATE Statement'
+
 /** Canonical tab ids for BigQuery Properties & Peek, in owner-agreed inspector order. */
 export const bigQueryPropertiesTabIds = ['overview', 'definition', 'storage', 'columns', 'parameters', 'labels', 'preview'] as const
 export type BigQueryPropertiesTabId = typeof bigQueryPropertiesTabIds[number]

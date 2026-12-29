@@ -38,8 +38,8 @@ described under [Dialog windows](#dialog-windows), which follow the same rules w
 (`popouts/popout-document.ts`, kept in sync by MutationObservers, so the theme, density, forced colors and zoom follow),
 and renders a `PopoutFrame` into it through a portal. The panel's host element (the same element Dockview showed) moves
 into the popout's slot, so its React state, grid and live subscriptions survive the move. The copied `<link>`s load a
-moment later. Until they have, the window stays transparent (150 ms at most) and no element in it may be taller than the
-window: an unstyled windowed list is as tall as all its rows, and a focus or a frame by then would have it draw every one.
+moment later. The window stays transparent until they and the icon font have (150 ms at most for both), and until the
+`<link>`s have, no element in it may be taller than the window: an unstyled windowed list is as tall as all its rows, and a focus or a frame by then would have it draw every one.
 
 Each window is a full citizen (`core/windows.ts`, `workbench.attachWindow`):
 
@@ -130,7 +130,7 @@ by adding a kind to `dialogWindowKinds` and wrapping their dialog in `DialogWind
 
 ## Layout
 
-The [SQL workspace layout](editor-groups.md#workspace-layouts) keeps Object Explorer's window ID, panel and
+The [SQL window layout](editor-groups.md#window-layouts) keeps Object Explorer's window ID, panel and
 bounds. Main scales the saved CSS-pixel size by the zoom and keeps the position, which is in screen DIPs, to place the
 window on the display. Once it has hidden the menu bar, whose height the page would otherwise gain at every restore, it
 sets the page's size again, and then the window's position. Until the user resizes it, a window is saved at the size it
@@ -165,7 +165,7 @@ is quarantined and the default place used; a file that cannot be read is never o
   Windows' and macOS's own while maximized, and on Linux, whose window manager may report a maximize's new size before or after
   its state, the bounds the window last had while normal, told apart from an early maximized size by whether the next
   change of bounds keeps the state and changes the size (the maximize's own resize).
-- **Popouts** reopen from the workspace layout, checked by `onDisplay` as above; this file holds only the main window.
+- **Popouts** reopen from the window layout, checked by `onDisplay` as above. This file holds only the main window.
 - A main window replaced after a lost renderer opens where its predecessor was. Smoke runs keep no place unless they
   set `VARIA_TEST_WINDOW_STATE=1`.
 

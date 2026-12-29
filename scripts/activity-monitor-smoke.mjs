@@ -10,8 +10,9 @@
 // probe fills the tiles, and Pause stops it.
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import {
-  backendReady, bufferPoolGrid, bufferPoolSurface, chartTable, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, tileCharts, tileValues, toolbarButton, seeToast
+  backendReady, bufferPoolGrid, bufferPoolSurface, chartTable, chartTooltip, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, tileCharts, tileValues, toolbarButton, seeToast
 } from './fixtures/ui.mjs'
+import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -260,7 +261,14 @@ try {
   await expect(tile('Blocked Sessions')).toHaveAccessibleName(/^Blocked Sessions: 0/)
   // View as table, from the chart's title row, gives several rows their room in the plot's place.
   const waitingChart = charts().locator(':scope > *').first()
-  await waitingChart.getByRole('button', { name: 'View as table', exact: true }).click()
+  const showTable = waitingChart.getByRole('button', { name: 'View as table', exact: true })
+  const plot = await box(waitingChart.getByRole('img'))
+  await page.mouse.move(plot.x + plot.width - 4, plot.y + plot.height / 2)
+  await expect(chartTooltip(waitingChart)).toBeVisible()
+  const reading = await box(chartTooltip(waitingChart))
+  expect(reading.x + reading.width).toBeLessThan((await box(showTable)).x)
+  expect(reading.y + reading.height).toBeLessThan(plot.y + 8)
+  await showTable.click()
   const waitingTable = chartTable(waitingChart)
   await expect.poll(async () => { const [grid, row] = await Promise.all([waitingTable.boundingBox(), gridCell(waitingTable, 0, 0).boundingBox()]); return Math.floor((grid.height - row.height) / row.height) }).toBeGreaterThanOrEqual(3)
   await waitingChart.getByRole('button', { name: 'View as chart', exact: true }).click()
@@ -284,17 +292,17 @@ try {
   step = 'pause'
   const pickerLeft = async () => (await box(monitor().getByLabel('Refresh interval', { exact: true }))).x, pickerBefore = await pickerLeft()
   await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
-  await expect(monitor().getByRole('button', { name: 'Pause', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(monitor().getByRole('button', { name: 'Resume', exact: true })).toBeVisible()
   await expect(livePill(monitor())).toHaveText('Paused')
   await expect.poll(async () => (await viewOf(id)).status).toBe('paused')
   // How old the figures are stays, and counts on.
   await expect(monitor().getByText(/^Updated \d+ s ago$/)).toBeVisible()
   await stays(id)
-  // The sample cost keeps its place, so the pickers keep theirs.
+  // The sample cost and Resume label reserve room, so the pickers keep their place.
   expect(await pickerLeft()).toBe(pickerBefore)
   // Refresh Now is not offered while paused.
   await expect(monitor().getByRole('button', { name: 'Refresh Now', exact: true })).toBeDisabled()
-  await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
+  await monitor().getByRole('button', { name: 'Resume', exact: true }).click()
   const resumed = (await frames(id)).ticks
   await expect.poll(async () => (await frames(id)).ticks).toBeGreaterThan(resumed + 1)
   await expect(livePill(monitor())).toHaveText('Live · every 2 s')
@@ -342,11 +350,11 @@ try {
   // A header sized to its name shows it whole where grids show no column types.
   await expect.poll(() => sessionsGrid.locator(gridPart.columnHeader).filter({ visible: true }).evaluateAll(headers => ({
     some: headers.length > 3, cut: headers.filter(header => !header.hasAttribute('aria-sort') && header.scrollWidth > header.clientWidth).map(header => header.textContent) }))).toEqual({ some: true, cut: [] })
-  // The view chip goes to the backend as args: Blocked leaves the session waiting on 57.
-  await filters.getByRole('button', { name: 'Blocked', exact: true }).click()
-  await expect(filters.getByRole('button', { name: 'Blocked', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  // The view segmented control goes to the backend as args: Blocked leaves the session waiting on 57.
+  await filters.getByRole('radio', { name: 'Blocked', exact: true }).click()
+  await expect(filters.getByRole('radio', { name: 'Blocked', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(monitor().getByText(/^1 session · 1 filter on/)).toBeVisible()
-  await filters.getByRole('button', { name: 'Blocked', exact: true }).click()
+  await filters.getByRole('radio', { name: 'All', exact: true }).click()
   // The Show chips are chips too: Varia's own shows the Object Explorer pool session.
   const showVaria = filters.getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name: "Varia's own", exact: true })
   await showVaria.click()
@@ -421,8 +429,9 @@ try {
   await expect(filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })).toBeFocused()
   // A chosen value the facets no longer list (Blocked leaves no BillingDb row) stays listed, ticked, so it can be taken
   // off; a press outside closes the popover unchanged.
-  await filters.getByRole('button', { name: 'Blocked', exact: true }).click()
+  await filters.getByRole('radio', { name: 'Blocked', exact: true }).click()
   await expect(monitor().getByText(/^0 sessions · 2 filters on/)).toBeVisible()
+  await expect(monitor().getByText('No sessions match the filters.', { exact: true })).toBeVisible()
   await columnHeader('Database').hover()
   await columnHeader('Database').locator(gridPart.funnelButton).click()
   await expect(funnel.getByRole('option', { name: 'BillingDb (0)', exact: true })).toBeChecked()
@@ -459,12 +468,12 @@ try {
   const filterBox = filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })
   await filters.evaluate(element => { element.style.width = '330px' })
   for (const view of ['Blocked', 'All']) {
-    const chip = filters.getByRole('button', { name: view, exact: true })
-    await chip.evaluate(element => element.click())
-    await expect(chip).toHaveAttribute('aria-pressed', 'true')
-    await expect(chip, `${view} in a 330 px pane`).toBeInViewport({ ratio: 0.995 })
+    const option = filters.getByRole('radio', { name: view, exact: true })
+    await option.evaluate(element => element.click())
+    await expect(option).toHaveAttribute('aria-checked', 'true')
+    await expect(option, `${view} in a 330 px pane`).toBeInViewport({ ratio: 0.995 })
   }
-  const allAt = () => box(filters.getByRole('button', { name: 'All', exact: true })), closed = await box(filterBox), chipAt = await allAt()
+  const allAt = () => box(filters.getByRole('radio', { name: 'All', exact: true })), closed = await box(filterBox), chipAt = await allAt()
   await filterBox.focus()
   await expect.poll(async () => (await box(filterBox)).width, 'the open filter box').toBeGreaterThan(closed.width * 3)
   expect(await allAt()).toEqual(chipAt)
@@ -583,8 +592,7 @@ try {
   await expect(monitor().getByText('5 files · warning at 20 ms, error at 50 ms', { exact: true })).toBeVisible(nextSample)
   // Paused, a view or a threshold setting changes the args at once; while the rows predate the filter, the status line
   // counts them and says they are updating. The settings reach an open monitor.
-  const pause = monitor().getByRole('button', { name: 'Pause', exact: true })
-  await pause.click()
+  await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
   await expect(livePill(monitor())).toHaveText('Paused')
   await fileTools.getByRole('radio', { name: 'Log', exact: true }).click()
   await expect(monitor().getByText('5 files · Log only · warning at 20 ms, error at 50 ms · updating…', { exact: true })).toBeVisible()
@@ -593,7 +601,7 @@ try {
   await expect(monitor().getByText('5 files · Log only · warning at 70 ms, error at 70 ms · updating…', { exact: true })).toBeVisible()
   await expect.poll(async () => (await calls('live.update')).some(call => JSON.stringify(call.params.args ?? {}).includes('"latencyWarningMs":70,"latencyErrorMs":50'))).toBe(true)
   // Resumed, the first sample has no interval: Log's rows without latencies or tones, and the line says when they come.
-  await pause.click()
+  await monitor().getByRole('button', { name: 'Resume', exact: true }).click()
   await expect(monitor().getByText('2 files · Log only · warning at 70 ms, error at 70 ms · latencies and tones from the next sample', { exact: true })).toBeVisible(nextSample)
   await expect(fileGrid.getByRole('gridcell', { name: '/var/opt/mssql/data/SalesDb.mdf', exact: true })).toHaveCount(0)
   await refreshNow.click()
@@ -781,23 +789,23 @@ try {
   // The first sample has no window: its rows go by total CPU. Query is the first column, in view at any width.
   const queryAt = row => recent.locator(gridCellSelector(row, 0))
   await expect(queryAt(0)).toHaveText(/^SELECT c\.CustomerId/)
-  const rankBy = monitor().getByRole('group', { name: 'Rank by', exact: true })
-  await expect(rankBy.getByRole('button', { name: 'CPU', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  const rankBy = monitor().getByRole('radiogroup', { name: 'Rank by', exact: true })
+  await expect(rankBy.getByRole('radio', { name: 'CPU', exact: true })).toHaveAttribute('aria-checked', 'true')
   // Refresh Now brings a sample with rates (the first has none, so every rate ties), still by CPU.
   const beforeRefresh = (await calls('live.update')).length
-  await rankBy.getByRole('button', { name: 'CPU', exact: true }).focus()
+  await rankBy.getByRole('radio', { name: 'CPU', exact: true }).focus()
   await page.keyboard.press('F5')
-  // The refresh is sent before the chip is pressed below, so it does not count as the chip's.
+  // The refresh is sent before the segment is chosen below, so it does not count as its own.
   await expect.poll(async () => (await calls('live.update')).slice(beforeRefresh).some(call => call.params.refresh === true)).toBe(true)
   // The top row's CPU rate (the third column) is blank in the first sample: it reads 96.5 only once a sample with rates is drawn.
   await expect(recent.locator(gridCellSelector(0, 2))).toHaveText('96.5')
   await expect(queryAt(0)).toHaveText(/^SELECT c\.CustomerId/)
   const rankUpdates = (await calls('live.update')).length
-  // A rank chip is the table's sort, sent to the probe, which re-sorts its last sample at once: most executions first, well
+  // A rank segment is the table's sort, sent to the probe, which re-sorts its last sample at once: most executions first, well
   // before the 30 s probe samples again, and with no refresh.
-  await rankBy.getByRole('button', { name: 'Executions', exact: true }).click()
-  await expect(rankBy.getByRole('button', { name: 'Executions', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await expect(rankBy.getByRole('button', { name: 'CPU', exact: true })).toHaveAttribute('aria-pressed', 'false')
+  await rankBy.getByRole('radio', { name: 'Executions', exact: true }).click()
+  await expect(rankBy.getByRole('radio', { name: 'Executions', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await expect(rankBy.getByRole('radio', { name: 'CPU', exact: true })).toHaveAttribute('aria-checked', 'false')
   await expect.poll(async () => (await queriesPatches()).map(probe => probe.sort).filter(Boolean).at(-1)).toEqual([{ column: 'executionsPerMinute', descending: true, table: 0 }])
   await expect(queryAt(0)).toHaveText(/^UPDATE dbo\.Invoices/)
   await expect(monitor().getByText('3 queries by query hash · Varia\'s own hidden', { exact: true })).toBeVisible()
@@ -860,6 +868,11 @@ try {
   await memTools.getByRole('radio', { name: 'Buffer Pool', exact: true }).click()
   await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'idle')
   await expect.poll(async () => (await memoryPatches()).at(-1)?.paused).toBe(true)
+  // What the page is for is read whole in a pane at its smallest.
+  const paneSplitter = monitor().getByRole('separator', { name: 'Resize the panes', exact: true })
+  await paneSplitter.press('Home')
+  await expect.poll(() => bufferPoolSurface(monitor()).evaluate(surface => surface.scrollHeight - surface.clientHeight), 'the Buffer Pool page fits the smallest pane').toBeLessThanOrEqual(0)
+  await paneSplitter.dblclick()
   expect(await calls('activity.bufferPoolSnapshot')).toEqual([])
   const captureSnapshot = memTools.getByRole('button', { name: 'Capture Buffer Pool Snapshot…', exact: true })
   const snapshotConfirm = page.getByRole('alertdialog', { name: 'Capture Buffer Pool Snapshot', exact: true })
@@ -878,6 +891,20 @@ try {
   await expect(bufferPoolGrid(monitor()).getByRole('gridcell', { name: 'SalesDb', exact: true })).toBeVisible()
   await expect(monitor().getByText(/400\.00 MB cached/)).toBeVisible()
   await firstTabs.getByRole('tab', { name: 'Sessions', exact: true }).click()
+  // So is what a filter that matches nothing says, with its button.
+  const sessionFilter = monitor().getByRole('searchbox', { name: 'Filter sessions', exact: true })
+  await sessionFilter.fill('matches nothing')
+  const noSessions = monitor().getByText('No sessions match the filters.', { exact: true })
+  await expect(noSessions).toBeVisible()
+  await paneSplitter.press('Home')
+  const clearEmpty = noSessions.locator('..').getByRole('button', { name: 'Clear filters', exact: true })
+  for (const shown of [noSessions, clearEmpty]) await expect.poll(() => shown.evaluate(element => {
+    const own = element.getBoundingClientRect(), rows = element.parentElement.parentElement.getBoundingClientRect()
+    return own.top >= rows.top && own.bottom <= rows.bottom
+  }), 'the empty Sessions list fits the smallest pane').toBe(true)
+  await paneSplitter.dblclick()
+  await clearEmpty.click()
+  await expect(sessionFilter).toHaveValue('')
   console.log(`TempDB, plan peek and buffer pool passed: View Cached Plan opened .sqlplan tab (large ~8.5 MiB plan opened in ${largePlanElapsedMs} ms), TempDB & Memory grids rendered, and Buffer Pool confirm/cancel/capture worked.`)
 
   step = 'panes'
@@ -1031,12 +1058,39 @@ try {
   await expect.poll(async () => (await handles()).length).toBe(1)
   console.log('Permission passed: the monitor opens, says which permission it needs, offers Retry, and Shift+Esc closes it.')
 
+  step = 'disconnected'
+  const leaving = 'disconnect-server.reporting.example.com', tilesTop = async () => Math.round((await box(monitor().getByRole('region', { name: 'Server overview', exact: true }))).y)
+  await connect(leaving)
+  await menu('activity.open')
+  await expect(tile('% Processor Time')).toHaveAccessibleName(/^% Processor Time: \d/, { timeout: 10000 })
+  await size(1024, 768)
+  const narrowTop = await tilesTop()
+  await size(1500, 960)
+  const wideTop = await tilesTop()
+  await chooseExplorerMenuItem(page, [leaving], 'Disconnect')
+  await page.getByRole('button', { name: 'Disconnect and Keep Tabs', exact: true }).click()
+  await expect(monitor().getByRole('button', { name: 'Reconnect…', exact: true })).toBeVisible()
+  // The server line stays, and says at its end what happened: the tiles are where they were.
+  await expect(monitor().getByText(leaving, { exact: true }).last()).toBeVisible()
+  expect(await tilesTop(), 'the tiles after a disconnect').toBe(wideTop)
+  await size(1024, 768)
+  expect(await tilesTop(), 'the tiles after a disconnect at 1024 px').toBe(narrowTop)
+  await size(1500, 960)
+  await monitor().getByRole('button', { name: '% Processor Time chart', exact: true }).focus()
+  await page.keyboard.press('Shift+Escape')
+  await expect(queryTabs().filter({ hasText: `Activity Monitor - ${leaving}` })).toHaveCount(0)
+  await expect.poll(async () => (await handles()).length).toBe(1)
+  console.log('Disconnect passed: the server line stays with Reconnect… at its end, and the tiles do not move.')
+
   step = 'backend lost'
   await queryTabs().filter({ hasText: 'Activity Monitor - activity-server' }).click()
+  const runningTop = await tilesTop()
   const lostGeneration = (await backendState()).generation
   await app.evaluate(() => globalThis.__variaTest.kill())
   await expect.poll(async () => (await viewOf(id)).status, { timeout: 30000 }).toBe('lost')
   await expect(livePill(monitor())).toHaveText('Stopped · backend unavailable')
+  await expect(monitor().getByRole('button', { name: 'Reconnect…', exact: true })).toBeVisible()
+  expect(await tilesTop(), 'the tiles after a backend loss').toBe(runningTop)
   await monitor().getByRole('tablist', { name: 'First pane', exact: true }).getByRole('tab', { name: 'Sessions', exact: true }).click()
   // What needs a running monitor is off, with the reason, and no count is left of the rows that went.
   for (const name of ['Pause', 'Refresh Now', 'Live Plan', 'Cached Plan']) {
@@ -1045,7 +1099,9 @@ try {
     await expect(control).toHaveAttribute('title', /Reconnect to the server first\./)
   }
   const lostPane = monitor().getByRole('region', { name: 'First pane', exact: true })
-  await expect(lostPane.getByText('No rows: the monitor stopped sampling.', { exact: true })).toBeVisible()
+  const stoppedNote = lostPane.getByText('No rows: the monitor stopped sampling.', { exact: true })
+  await expect(stoppedNote).toBeVisible()
+  await expect(stoppedNote).toHaveCSS('text-align', 'center')
   await expect(lostPane.getByText(/^\d+ sessions?\b/)).toHaveCount(0)
   await expect(lostPane.getByRole('grid')).toHaveCount(0)
   // At a pane's smallest the note has less room than it needs: none of it lies over the pane's status line.
@@ -1151,7 +1207,7 @@ try {
       await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
       await expect.poll(async () => (await viewOf(real.id)).status).toBe('paused')
       await stays(real.id, 2500)
-      await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
+      await monitor().getByRole('button', { name: 'Resume', exact: true }).click()
       await expect.poll(async () => (await viewOf(real.id)).status).toBe('live')
       await page.screenshot({ path: join('artifacts', 'activity-monitor-real.png') })
       console.log('Real server passed: the overview probe filled the tiles, and Pause stopped it.')

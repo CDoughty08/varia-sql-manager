@@ -1446,7 +1446,7 @@ export const commandCatalog = {
     menus: [{ menu: 'output.context', group: '0_session', order: 1, title: 'Details…', mnemonic: 'l', when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
   'activity.killProcess': {
-    title: 'Kill Process…', category: 'Activity Monitor', icon: 'debug-stop', keywords: ['kill', 'end', 'terminate', 'session', 'process', 'spid', 'rollback'], methods: ['activity.kill'],
+    title: 'Kill Process…', category: 'Activity Monitor', icon: 'circle-slash', keywords: ['kill', 'end', 'terminate', 'session', 'process', 'spid', 'rollback'], methods: ['activity.kill'],
     precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session you may end in Sessions, Blocking or Active Expensive Queries first.',
     menus: [{ menu: 'output.context', group: '0_session', order: 2, mnemonic: 'k', when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },

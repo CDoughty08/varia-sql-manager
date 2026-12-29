@@ -7,6 +7,7 @@ import type { SsisRecentView, SsisWorkspaceSnapshot } from '../src/shared/ssis-s
 import type { SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
+import { stylesheetRules } from './fixtures/css-rules'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import SolutionExplorerPane, { type SolutionExplorerProps } from '../src/renderer/src/ssis-studio/explorer/SolutionExplorerPane'
@@ -647,6 +648,62 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     // Closing Solution A via root close button passes 'sln-a'.
     act(() => { roots[0]!.querySelector<HTMLButtonElement>('button[aria-label="Close Finance Prod"]')!.click() })
     expect(onCloseSolution).toHaveBeenCalledWith('sln-a')
+  })
+
+  it('distinguishes a selected solution color from keyboard focus on the picker and presets', async () => {
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove() })
+    const onSave = vi.fn()
+    act(() => root.render(createElement(WorkbenchProvider, {
+      workbench: makeMockWorkbench('dark'),
+      children: createElement(SolutionAppearanceDialog, {
+        target: { solutionId: 'sln-a', name: 'Finance.sln', color: '#101010', favorite: false },
+        onSave, onClose: vi.fn()
+      })
+    })))
+    const picker = host.querySelector<HTMLInputElement>('#ssis-solution-color-custom')!
+    const red = host.querySelector<HTMLButtonElement>('[aria-label="Red solution color"]')!
+    const initial = host.querySelector<HTMLButtonElement>('[aria-label="Default solution color"]')!
+    const check = () => host.querySelector('.connect-swatches [data-icon="check"]')
+    const custom = () => {
+      expect(picker.getAttribute('aria-label')).toBe('Custom solution color, selected')
+      expect(host.querySelector('.connect-swatch-btn[aria-pressed="true"]')).toBeNull()
+      expect(check()?.parentElement).toBe(picker.parentElement)
+      expect(check()?.getAttribute('aria-hidden')).toBe('true')
+    }
+    expect(picker.matches('input.ui-field[type="color"]:not(:disabled)')).toBe(true)
+    custom()
+    red.focus()
+    expect(document.activeElement).toBe(red)
+    custom()
+    for (const preset of [red, initial]) {
+      act(() => preset.click())
+      picker.focus()
+      expect(document.activeElement).toBe(picker)
+      expect(check()?.parentElement).toBe(preset)
+      expect(picker.getAttribute('aria-label')).toBe('Custom solution color')
+      expect(host.querySelectorAll('.connect-swatches [data-icon="check"]')).toHaveLength(1)
+    }
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(picker, '#d946ef')
+      picker.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    custom()
+    expect(document.activeElement).toBe(picker)
+    await act(async () => { host.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(onSave).toHaveBeenCalledWith({ alias: null, color: '#d946ef', favorite: false })
+  })
+
+  it('keeps the native picker clickable and its check visible with forced colors', () => {
+    const rules = stylesheetRules()
+    const style = (selector: string, property: string, forced = false) => rules.find(rule => rule.selector === selector && rule.at.includes('@media (forced-colors: active)') === forced)
+      ?.declarations.find(declaration => declaration.property === property)?.value
+    // A faded picker changes the background against which the check's foreground was chosen.
+    expect(style('.custom-connection-color > input:disabled', 'opacity')).toBe('1')
+    expect(style('.custom-connection-color > [data-icon]', 'pointer-events')).toBe('none')
+    expect(style('.custom-connection-color > [data-icon]', 'position')).toBe('absolute')
+    expect(style('.custom-connection-color', 'forced-color-adjust', true)).toBe('none')
+    expect(style('.custom-connection-color > input', 'border-color', true)).toBe('CanvasText')
   })
 
   it('validates and saves alias, preset color, and favorite toggle in SolutionAppearanceDialog', async () => {

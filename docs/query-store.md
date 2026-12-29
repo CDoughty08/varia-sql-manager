@@ -8,7 +8,7 @@ Expanding a user database on SQL Server 2016+ / Azure SQL / Managed Instance sho
 
 - **Regressed Queries**
 - **Top Resource Consuming Queries**
-- **Tracked Queries**
+- **Tracked Queries**: its list has a box for a query ID or part of the SQL text, with **Find**.
 - **Queries With Forced Plans**
 - **Query Store Overview**
 
@@ -49,12 +49,12 @@ that open the other views.
 When you choose another query, the timeline, the plan actions and the plan before it stay, dimmed and unavailable, until its own arrive.
 When you choose another plan, the graph before it stays the same way until the new one is drawn.
 
-**Script** opens the docked **Script** drawer, and closes it again. The drawer takes the plan's room, leaving the list and the timeline where they are. It previews the exact T-SQL (`actions.script`). When the selection changes, the open
+**Script** opens the docked **Script** drawer, and closes it again. The drawer opens as high as its script needs, up to a third of the page, and the plan keeps its height and zoom, also over a switch to another tab: the page above the drawer scrolls. Drag the drawer's top edge (or use the arrow keys on it) to give it another height. It previews the exact T-SQL (`actions.script`). When the selection changes, the open
 drawer replaces the previous SQL with a **Force Plan** or **Unforce Plan** preview for the new plan.
 You can copy, save or open the script in a query window once the new preview is ready. After a plan
 change, scripts and further plan changes wait for updated details. If the refresh fails, choose **Refresh**.
-Use the arrows at either end of a crowded toolbar to reach additional filters or plan actions. The Query Store status and
-**Refresh** stay in view beside the filters.
+Use the arrows after the filters, or at either end of the plan actions, to reach what does not fit. **View**, the Query Store
+status and **Refresh** stay where they are when you choose another view.
 
 ## Native Pixi Plan Comparison
 

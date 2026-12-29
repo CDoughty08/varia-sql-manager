@@ -12,7 +12,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { chooseJamMoreAction, chooseJamSuspend, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, searchFieldOf, seeToast, toolbarOverlaps, liveGridView, gridColumnPlace } from './fixtures/ui.mjs'
+import { chooseJamMoreAction, chooseJamSuspend, chooseRecycle, closeDocumentButton, documentHeader, connectDialogWindow, fieldRingAndNote, documentFrame, documentTab, fleetServerChips, fleetToolbar, gridPart, gridTones, explorerLiveStatus, jamSuspendChip, jamSuspendDialog, jamSuspendPopover, jamTile, jamToolbar, liveGrid, liveGridSelector, menuItemNames, placesDuring, statusBar, statusChips, submitConnect, toolbarButton, waitingChips, documentTitle, searchFieldOf, seeToast, toasts, toolbarOverlaps, liveGridView, gridColumnPlace } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 
@@ -97,6 +97,7 @@ try {
   await expect(overview.getByRole('listitem', { name: 'Warning: 1 job notifies no one when it fails', exact: true })).toBeVisible()
   await expect(overview.getByRole('listitem', { name: 'Warning: Recommended alerts are missing', exact: true })).toBeVisible()
   await expect(overview.getByRole('listitem', { name: 'Note: 1 schedule is unused', exact: true })).toBeVisible()
+  await expect(overview.getByText('Live · every 1 min', { exact: true })).toBeVisible()
   await expect(overview.getByRole('heading', { name: 'Needs attention', exact: true })).toBeVisible()
   expect((await calls('live.subscribe')).find(call => call.source === 'agent.overview')).toMatchObject({ source: 'agent.overview', probes: [{ probe: 'agent.overview.read' }] })
   await page.screenshot({ path: 'artifacts/agent-overview-dark.png' })
@@ -443,7 +444,7 @@ try {
   await expect(categoryFunnel).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(categoryFunnel).toHaveCount(0)
-  // Object Explorer: Filter by category › (macOS: Filter by Category…) lists the categories with their job counts and filters the Jobs folder.
+  // Object Explorer: Filter by Category › (macOS: Filter by Category…) lists the categories with their job counts and filters the Jobs folder.
   const jobsPath = ['server-a', 'SQL Server Agent', 'Jobs']
   await expandExplorerPath(page, ...jobsPath)
   if (process.platform === 'darwin') {
@@ -451,7 +452,7 @@ try {
     await page.keyboard.type('ETL')
     await page.keyboard.press('Enter')
   } else {
-    await chooseExplorerMenuItem(page, jobsPath, ['Filter by category', 'ETL (2)'], 'menuitemradio')
+    await chooseExplorerMenuItem(page, jobsPath, ['Filter by Category', 'ETL (2)'], 'menuitemradio')
   }
   await expect.poll(async () => (await calls('explorer.children')).some(call => call.filter?.category?.op === 'equals' && call.filter.category.value === 'ETL')).toBe(true)
   // By role and name: the filtered listing and the folder's live job view may each render the row anew.
@@ -647,7 +648,13 @@ try {
   for (const name of wideNames) await expect(documentHeader(viewer()).getByRole('button', { name, exact: true })).toBeVisible()
   // The filters keep one row there, and the text filter is the widest box of the row.
   const filters = viewer().getByRole('toolbar', { name: 'History filters', exact: true })
-  const [textFilter, stepFilter] = [await searchFieldOf(filters.getByRole('searchbox', { name: 'Job, step or message contains', exact: true })).boundingBox(), await filters.getByRole('spinbutton', { name: 'Step', exact: true }).boundingBox()]
+  const logSearch = filters.getByRole('searchbox', { name: 'Job, step or message contains', exact: true })
+  const [textFilter, stepFilter] = [await searchFieldOf(logSearch).boundingBox(), await filters.getByRole('spinbutton', { name: 'Step', exact: true }).boundingBox()]
+  expect(await logSearch.evaluate(input => {
+    const context = input.ownerDocument.createElement('canvas').getContext('2d')
+    context.font = getComputedStyle(input).font
+    return context.measureText(input.placeholder).width <= input.clientWidth + 0.5
+  }), 'the narrow filter shows its full hint').toBe(true)
   expect(textFilter.y, 'the narrow filters stay on one row').toBe(stepFilter.y)
   expect(textFilter.width, 'the narrow text filter is wider than Step #').toBeGreaterThan(stepFilter.width)
   await resizeContent(app, page, ...fullSize)
@@ -681,7 +688,10 @@ try {
   const beforeChip = await startVerb().boundingBox()
   await suspendJobs.click()
   await expect(suspendDialog).toHaveCount(0)
-  await frame().getByRole('region', { name: 'Disable Jobs', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
+  const disabledJobs = frame().getByRole('region', { name: 'Disable Jobs', exact: true })
+  await expect(disabledJobs).toContainText('2 done')
+  expect(await toasts(page).filter({ hasText: 'Suspended 2 jobs' }).count()).toBe(0)
+  await disabledJobs.getByRole('button', { name: 'Close', exact: true }).click()
   const suspendChip = jamSuspendChip(frame(), 2)
   await expect(suspendChip).toBeVisible()
   expect((await startVerb().boundingBox()).x, 'the Suspended chip moves no verb').toBe(beforeChip.x)
@@ -700,9 +710,10 @@ try {
   await expect(restoreBtn).toBeEnabled()
   await restoreBtn.click()
   await expect(suspendChip).toHaveCount(0)
-  // Dismissed, since it lies over the end of the list's Close.
-  await seeToast(page, 'Restored 2 jobs')
-  await frame().getByRole('region', { name: 'Enable Jobs', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
+  const restoredJobs = frame().getByRole('region', { name: 'Enable Jobs', exact: true })
+  await expect(restoredJobs).toContainText('2 done')
+  expect(await toasts(page).filter({ hasText: 'Restored 2 jobs' }).count()).toBe(0)
+  await restoredJobs.getByRole('button', { name: 'Close', exact: true }).click()
   await expect.poll(async () => (await rows()).map(row => `${row.name}:${row.tone}`)).toEqual(['Nightly:none', 'Backup:none', 'Purge:muted'])
   console.log('Suspend & Restore passed: Suspended (2) chip appeared, Restore stayed disabled while filtered, Clear filters & re-check enabled Restore, and Purge remained disabled.')
 
