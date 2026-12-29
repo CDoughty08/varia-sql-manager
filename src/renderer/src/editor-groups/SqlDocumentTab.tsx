@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { IDockviewPanelHeaderProps } from 'dockview-react'
 import { targetServerName, type ConnectionTarget } from '../../../shared/connection-targets'
+import { pageTitleSeparator } from '../../../shared/page-title'
 import { environmentPreset, environmentTag } from '../../../shared/environments'
 import { ssisDocumentKinds } from '../../../shared/ssis/catalog'
 import { connectionPresets } from '../../../shared/theme/connection-colors'
@@ -50,10 +51,13 @@ export function tabTooltip(tab: QueryTab): string {
 const pageFirstKinds: readonly QueryTab['kind'][] = ['activityMonitor', 'deadlocks', 'queryStore', 'agentOverview', 'agentJobActivity', 'agentLogViewer', 'agentSchedules', 'agentOperators', 'ssisOperations', 'bigQueryJobs',
   'tableDesigner', 'databaseProperties', 'tableProperties', 'restoreDatabase', 'objectDiff', 'agentJob', 'agentJobDiff', 'agentAlert', 'agentOperator', 'agentProxy', 'credential', 'ssisCatalogProperties', ...ssisDocumentKinds]
 /** The tab name of a server's or an object's own page (monitoring, Agent, properties, a designer, a comparison) as its page and what the page is on
- *  ("Query Store", " - AppData · server"; "Diff:", " dbo.Orders"); undefined for any other name. */
+ *  ("Query Store", " - AppData - server"; "Diff:", " dbo.Orders"); undefined for any other name. */
 export function tabNameParts(tab: Pick<QueryTab, 'kind' | 'name'>): readonly [page: string, on: string] | undefined {
-  const page = pageFirstKinds.includes(tab.kind) ? /^[^·]+?(?= - |(?<=:) )/.exec(tab.name)?.[0] : undefined
-  return page === undefined ? undefined : [page, tab.name.slice(page.length)]
+  if (!pageFirstKinds.includes(tab.kind)) return undefined
+  const separator = tab.name.indexOf(pageTitleSeparator), colon = tab.name.indexOf(': ')
+  const end = colon > 0 && (separator < 0 || colon < separator) ? colon + 1 : separator
+  if (end <= 0 || tab.name.slice(0, end).includes('·')) return undefined
+  return [tab.name.slice(0, end), tab.name.slice(end)]
 }
 function TabName({ tab }: { readonly tab: QueryTab }) {
   const parts = tabNameParts(tab)

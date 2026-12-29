@@ -94,7 +94,7 @@ export default function GenericDocumentTab({ headerProps, adapter, windowId, foc
           {renaming && adapter.tabRename
             ? <TabRenameBox tabId={id} name={item.name} service={adapter.tabRename as TabRenameService} />
             : <>
-                <span className="tab-name">{item.name}</span>
+                <span className="tab-name">{item.tabLabel ?? item.name}</span>
                 {item.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}
                 {item.busy && <Icon name="loading" spin className="tab-running" label="Running" />}
               </>}

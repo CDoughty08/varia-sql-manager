@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react'
 import type { SsisRemoteWinFormsMode } from '../../../shared/ssis-studio/portability'
+import { pageTitle } from '../../../shared/page-title'
 import type {
   SsisRemoteWinFormsClipboardInput,
   SsisRemoteWinFormsClipboardResult,
@@ -696,9 +697,10 @@ export default function RemoteWinFormsModal({
             ? 'Completed'
             : 'Error'
 
+  const title = pageTitle('Remote WinForms Editor', session.targetName)
   return <DialogWindow
     kind="ssisRemoteWinForms"
-    title={`Remote WinForms Editor — ${session.targetName}`}
+    title={title}
     onClose={() => { void handleCancelAndClose() }}
   >
     <div
@@ -711,7 +713,7 @@ export default function RemoteWinFormsModal({
     >
       <DialogHeading
         id="ssis-rwf-title"
-        title={`Native WinForms: ${session.targetName}`}
+        title={title}
         icon="window"
         closeLabel="Close Remote WinForms Editor"
         disabled={cancelling}

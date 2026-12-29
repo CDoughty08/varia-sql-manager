@@ -294,6 +294,18 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
     expect(items.find(i => i.id === ovA.id)?.accentColor).toBe('#e11d48')
     expect(items.find(i => i.id === ovB.id)?.accentColor).toBe('#2563eb')
 
+    // Project tabs keep the full name for menus, overflow lists and tooltips, while the subtitle names the project.
+    for (const [doc, label] of [
+      [docs.openProjectParams('proj-a', 'FinanceETL', 'sln-a'), 'Project.params'],
+      [docs.openEnvMatrix('proj-a', 'FinanceETL', 'sln-a'), 'Env Matrix'],
+      [docs.openConnections('proj-a', 'FinanceETL', 'sln-a'), 'Connections']
+    ] as const) {
+      const item = adapter.get(doc.id)!
+      expect(item).toMatchObject({ tabLabel: label, subtitle: 'FinanceETL · Finance Prod', name: label + ' — FinanceETL' })
+      expect(item.tooltip).toContain(item.name)
+      expect(doc.name).toBe(item.name)
+    }
+
     // Activating docB syncs active solution to sln-b.
     docs.activate(docB.id)
     expect(setActiveSolution).toHaveBeenCalledWith('sln-b')

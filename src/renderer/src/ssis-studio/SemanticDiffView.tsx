@@ -2,6 +2,7 @@
 // + PixiJS Canvas Diff Overlay + Embedded Monaco Diff with 1-Click Language Override).
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
+import { gitDiffTitle } from '../../../shared/page-title'
 import type { SsisDataFlowComponentDto, SsisDataFlowComponentKind, SsisDataFlowPathDto, SsisDataFlowRole } from '../../../shared/ssis-studio/dataflow'
 import type {
   SsisBranchDiffListResult,
@@ -1276,14 +1277,15 @@ export default function SemanticDiffView({
     className={`ssis-diff-view${visible ? '' : ' is-hidden'}`}
     data-testid="ssis-semantic-diff-view"
     data-diff-visible={visible ? 'true' : 'false'}
-    aria-label="Semantic SSIS Git Diff"
+    role="region"
+    aria-label={gitDiffTitle}
     aria-hidden={visible ? undefined : true}
   >
     <div className="ssis-sdiff-header">
       <div className="ssis-diff-header-top">
-        <div className="ssis-diff-title" title={context?.currentBranch ? `Semantic SSIS Diff, on branch ${context.currentBranch}` : 'Semantic SSIS Diff'}>
+        <div className="ssis-diff-title" title={context?.currentBranch ? `${gitDiffTitle}, on branch ${context.currentBranch}` : gitDiffTitle}>
           <Icon name="git-compare" />
-          <strong>Semantic SSIS Diff</strong>
+          <strong>{gitDiffTitle}</strong>
           {context?.currentBranch && <span className="ssis-pill neutral ssis-diff-branch">{context.currentBranch}</span>}
           {diffResult?.hintsLoaded && <span className="ssis-pill info" title="Loaded .varia/component-hints.json (Layer 4)">Hints Active</span>}
           {diffResult?.wasEncrypted && <span className="ssis-pill warn" title="Sensitive values redacted"><Icon name="lock" />Secrets Redacted</span>}
@@ -1537,7 +1539,7 @@ export default function SemanticDiffView({
         </div> : <>
           <div className="ssis-diff-summary-bar">
             <div className="ssis-diff-summary-left">
-              <strong title={diffResult.relativePath || selectedFile?.relativePath}>{diffResult.relativePath || selectedFile?.relativePath || 'Semantic Diff'}</strong>
+              <strong title={diffResult.relativePath || selectedFile?.relativePath}>{diffResult.relativePath || selectedFile?.relativePath || gitDiffTitle}</strong>
               {(diffResult.beforeLabel || diffResult.afterLabel) && <span className="ssis-diff-sides-label" title={[diffResult.beforeLabel, diffResult.afterLabel].filter(Boolean).join(' → ')}>
                 <span>{diffResult.beforeLabel}</span>
                 <Icon name="arrow-right" />

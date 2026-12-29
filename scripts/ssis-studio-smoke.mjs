@@ -831,7 +831,7 @@ try {
   await expect(ctxMenu.getByRole('menuitem', { name: /Add Existing Package/ })).toBeVisible()
   await expect(ctxMenu.getByRole('menuitem', { name: /Import from SSISDB/ })).toBeVisible()
   await expect(ctxMenu.getByRole('menuitem', { name: 'Refresh', exact: true })).toBeVisible()
-  await expect(ctxMenu.getByRole('menuitem', { name: /Compare with Git HEAD/ })).toBeVisible()
+  await expect(ctxMenu.getByRole('menuitem', { name: 'Git Diff…', exact: true })).toBeVisible()
 
   // Create a new package via context menu, verify alphabetical placement, then delete it via package context menu.
   await ctxMenu.getByRole('menuitem', { name: /New SSIS Package/ }).click()
@@ -1059,6 +1059,7 @@ try {
   const exprWin = await dialogWindow(application, 'SSIS Expression Editor')
   const exprDialog = exprWin.getByRole('dialog', { name: 'SSIS Expression Editor' })
   await expect(exprDialog).toBeVisible()
+  if (exprWin !== page) await expect(exprWin).toHaveTitle(/^SSIS Expression Editor - User::BatchDate/)
   const exprInput = exprDialog.getByLabel('SSIS Expression Input', { exact: true })
   await exprInput.fill('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
   await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
@@ -1077,7 +1078,7 @@ try {
   await expect(connTray.getByRole('button', { name: 'WarehouseSql', exact: true })).toBeVisible()
   await connTray.getByRole('button', { name: 'WarehouseSql', exact: true }).click()
   const cmWin = await dialogWindow(application, /Edit Connection Manager/)
-  const cmDialog = cmWin.getByRole('dialog', { name: /Edit Connection Manager/ })
+  const cmDialog = cmWin.getByRole('dialog', { name: 'Edit Connection Manager - WarehouseSql', exact: true })
   await expect(cmDialog).toBeVisible()
   await expect(cmDialog.getByLabel('Name', { exact: true })).toHaveValue('WarehouseSql')
   await expect(cmDialog.getByLabel('Initial Catalog / Database', { exact: true })).toHaveValue('RetailDW')
@@ -1817,8 +1818,9 @@ try {
   await overviewTab.click()
   await expect(overview).toBeVisible()
   await overview.getByRole('button', { name: /Git Diff/ }).click()
-  const diffView = page.getByLabel('Semantic SSIS Git Diff')
+  const diffView = page.getByRole('region', { name: 'Git Diff', exact: true })
   await expect(diffView).toBeVisible()
+  await expect(diffView.getByText('Git Diff', { exact: true })).toBeVisible()
   await diffView.getByRole('radiogroup', { name: 'Diff comparison mode' }).getByRole('radio', { name: 'Local File', exact: true }).click()
   await application.evaluate((_e, beforePath) => {
     globalThis.__ssisOpenQueue = [beforePath]
@@ -1852,7 +1854,7 @@ try {
   await expect(overview).toBeVisible()
   await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0)
 
-  const diffTab = ssisDocumentTab(page, /Semantic Git Diff/).first()
+  const diffTab = ssisDocumentTab(page, 'Git Diff').first()
   await diffTab.click()
   await expect(diffView).toBeVisible()
   // The embedded editor fills its field again after it was laid out hidden.

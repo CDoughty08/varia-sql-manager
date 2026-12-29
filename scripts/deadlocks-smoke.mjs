@@ -106,6 +106,7 @@ try {
   await expect(page.getByRole('tree', { name: 'Object Explorer', exact: true })).toContainText('server-a')
 
   await runPaletteCommand(page, 'View Recent Deadlocks', 'View Recent Deadlocks…')
+  await expect(activeDocument(page)).toHaveAttribute('aria-label', 'Recent Deadlocks - server-a')
   await expect(deadlockEvents(page)).toBeVisible()
   await expect(deadlockEvents(page).getByRole('option').first()).toContainText('SPID 54')
   // Opened from the palette, the page takes the focus, on its list once the events are read.
@@ -147,7 +148,7 @@ try {
   await expect(zoom).toHaveText(manual)
 
   // Long login and database names must not push the timestamp or summary out of a split pane.
-  const region = page.getByRole('region', { name: 'Deadlock Graph Viewer', exact: true })
+  const region = page.getByRole('region', { name: 'Recent Deadlocks', exact: true })
   const event = deadlockEvents(page).getByRole('option').first()
   for (const width of [700, 500, 380]) {
     await region.evaluate((el, width) => { el.style.maxWidth = width + 'px' }, width)

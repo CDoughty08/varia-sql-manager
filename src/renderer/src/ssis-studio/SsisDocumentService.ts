@@ -1,5 +1,6 @@
 import type { ScriptLangDiagnosticItem, SsisScriptEditorSession, SsisScriptOpenInput, SsisScriptTierABuildOutcome } from '../../../shared/ssis-studio/script-lang'
 import { SnapshotStore } from '../core/store'
+import { gitDiffTitle } from '../../../shared/page-title'
 import type { Disposable } from '../core/types'
 import type { PackageDesignerSessionStore, PackageSubTab } from './canvas/PackageDesignerSessionStore'
 import type { SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
@@ -414,7 +415,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     return this.upsertDocument({
       id: ssisDiffDocId(diffId),
       kind: 'semanticDiff',
-      name: target?.name ?? 'Semantic Git Diff',
+      name: target?.name ?? gitDiffTitle,
       ...(target?.solutionId ? { solutionId: target.solutionId } : {}),
       ...(target?.projectId ? { projectId: target.projectId } : {}),
       ...(target?.packageId ? { packageId: target.packageId } : {}),

@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { grantStatement, serverStatePermission } from '../../../shared/activity/catalog'
 import { parseDeadlockXml } from '../../../shared/deadlocks/parser'
+import { recentDeadlocksTitle } from '../../../shared/page-title'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DocumentFrame from '../kit/DocumentFrame'
@@ -255,7 +256,7 @@ export default function RecentDeadlocksDocument({ documentId }: { readonly docum
 
   return <DocumentFrame
     id={`deadlocks-${documentId}`}
-    title="Deadlock Graph Viewer"
+    title={recentDeadlocksTitle}
     crumbs={[{ label: connection?.displayName || connection?.server || state.server }]}
     tools={headerTools}
     facts={facts}

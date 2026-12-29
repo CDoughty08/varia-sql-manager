@@ -146,6 +146,9 @@ Last Query, or results while focus is in the results pane):
   button go to the list's first and last tab, and the arrows, Home and End move through it. Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
+- **Tab names.** Monitoring tabs name the page first, followed by its target, as in **Query Store - Sales - server-a**.
+  In SSIS Studio, **Project.params**, **Env Matrix** and **Connections** show the project on the second line, before any solution alias.
+  The tooltip and tab lists keep the full name.
 - **Disconnected queries** show their connection's name (the server's when it has none), as the query and status bars do, and an
   unplugged icon in place of the session chip; the tab's tooltip and description say Disconnected. A preset environment
   such as PROD is never cut short there: a long name gives way. Database Properties, Table Properties, New Database and Restore
@@ -198,7 +201,7 @@ Last Query, or results while focus is in the results pane):
 
 - **OS editor popout windows.** SQL text documents (SQL queries, Multi-Server and Cross-Engine SELECT tabs, and XML/JSON/plan
   values) and SSIS Studio document tabs (`.dtsx` packages, C# scripts, `Project.params`, `Env Matrix`, `Connections`,
-  `Overview`, and `Semantic Diff`) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
+  `Overview`, and `Git Diff`) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
   tear-off drag past a window edge (docs/popout-windows.md), sharing the global 16-window editor popout cap; **Move Editor into Next/Previous Group** moves tabs across
   already-open groups and windows within the same workspace, **Move Editor Back into Main Window** (tab menu **Move Back into Main Window**)
   returns a single tab, and the **Move window back into main window** button at the right end of the window's top tab strip docks the entire window

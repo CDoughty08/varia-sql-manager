@@ -68,7 +68,7 @@ try {
   const regressedNode = await revealExplorerRow(page, server, 'Databases', 'AppData', 'Query Store', 'Regressed Queries')
   await regressedNode.dblclick()
 
-  const qsTab = documentTabs(page).getByRole('tab', { name: `Query Store - AppData · ${server}`, exact: true })
+  const qsTab = documentTabs(page).getByRole('tab', { name: `Query Store - AppData - ${server}`, exact: true })
   await expect(qsTab).toBeVisible()
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
   // The tab is too narrow for the whole name: the page's words are cut first, so the server still shows.
@@ -219,7 +219,7 @@ try {
   await expect(planActions.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
 
   // 6. Close tab and reopen Query Store Dashboard from the Command Palette (F1).
-  await closeDocumentButton(page, `Query Store - AppData · ${server}`).click()
+  await closeDocumentButton(page, `Query Store - AppData - ${server}`).click()
   await expect(qsTab).toHaveCount(0)
 
   await page.keyboard.press('F1')

@@ -3,6 +3,7 @@ import type { IDockviewPanelProps, IWatermarkPanelProps } from 'dockview-react'
 import { chordFromEvent } from '../../../shared/commands/keybindings'
 import { editorGroupLimits } from '../../../shared/editor-groups'
 import type { IconId } from '../../../shared/icons'
+import { gitDiffTitle } from '../../../shared/page-title'
 import type { SsisScriptNode, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import { isElement } from '../core/focus'
 import { windows } from '../core/windows'
@@ -97,6 +98,7 @@ function documentMeta(
   readonly icon: IconId
   readonly iconLabel: string
   readonly accentColor?: string
+  readonly tabLabel?: string
   readonly subtitle?: string
   readonly tooltip: string
 } {
@@ -112,6 +114,17 @@ function documentMeta(
     return `${solLabel} · ${sub}`
   }
   const withSolTip = (tip: string): string => (showSolLabel && solLabel && !tip.includes(solLabel) ? `${solLabel} — ${tip}` : tip)
+  const projectLabels = (fallback: string) => {
+    const separator = ' — ', split = doc.name.indexOf(separator)
+    const name = project?.name || (split > 0 ? doc.name.slice(split + separator.length) : undefined)
+    const subject = name || fallback
+    return {
+      tabLabel: name && split > 0 ? doc.name.slice(0, split) : doc.name,
+      // A long solution alias can otherwise push the only visible project name out of the tab.
+      subtitle: showSolLabel && solLabel && solLabel !== subject ? `${subject} · ${solLabel}` : subject,
+      tooltip: withSolTip(doc.name)
+    }
+  }
 
   switch (doc.kind) {
     case 'package': {
@@ -143,24 +156,21 @@ function documentMeta(
         icon: 'ssis-parameters',
         iconLabel: 'Project Parameters',
         ...(accentColor ? { accentColor } : {}),
-        subtitle: withSol(project?.name ?? 'Project.params'),
-        tooltip: withSolTip(doc.name)
+        ...projectLabels('Project.params')
       }
     case 'envMatrix':
       return {
         icon: 'ssis-environment',
         iconLabel: 'SSISDB Environment Matrix',
         ...(accentColor ? { accentColor } : {}),
-        subtitle: withSol(project?.name ?? 'SSISDB Environments'),
-        tooltip: withSolTip(doc.name)
+        ...projectLabels('SSISDB Environments')
       }
     case 'connections':
       return {
         icon: 'plug',
         iconLabel: 'Connection Managers',
         ...(accentColor ? { accentColor } : {}),
-        subtitle: withSol(project?.name ?? (owner.kind === 'standalone' ? 'Standalone' : 'Connections')),
-        tooltip: withSolTip(doc.name)
+        ...projectLabels(owner.kind === 'standalone' ? 'Standalone' : 'Connections')
       }
     case 'overview': {
       const icon: IconId = owner.kind === 'standalone' ? 'file-code' : owner.kind === 'project' ? 'ssis-package' : 'ssis-solution'
@@ -175,7 +185,7 @@ function documentMeta(
     case 'semanticDiff':
       return {
         icon: 'git-compare',
-        iconLabel: 'Semantic Git Diff',
+        iconLabel: gitDiffTitle,
         ...(accentColor ? { accentColor } : {}),
         subtitle: withSol(project?.name ?? 'Offline Diff'),
         tooltip: withSolTip(doc.name)
@@ -541,7 +551,7 @@ function SsisWatermark({ group, windowId, restored }: { readonly group?: IWaterm
         </button>}
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => shell.openSemanticDiff(workspace.solutionId ? { solutionId: workspace.solutionId } : undefined)}>
           <Icon name="git-compare" />
-          <span>Git Diff…</span>
+          <span>{gitDiffTitle}…</span>
         </button>
       </div>
     </section>}
@@ -607,6 +617,7 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
     return {
       id: doc.id,
       name: doc.name,
+      ...(meta.tabLabel ? { tabLabel: meta.tabLabel } : {}),
       dirty: doc.dirty,
       pinned: doc.pinned,
       icon: meta.icon,

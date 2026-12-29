@@ -193,7 +193,8 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     // Open two SSIS documents -> tab strip shows both with workspace tablistLabel & data-document-tab.
     await act(async () => {
       f.store.set({
-        documents: [makeDoc('pkg-1', 'Extract.dtsx', { accentColor: '#3b82f6' }), makeDoc('pkg-2', 'Load.dtsx')],
+        documents: [makeDoc('pkg-1', 'Extract.dtsx', { accentColor: '#3b82f6' }),
+          makeDoc('pkg-2', 'Env Matrix — SalesEtl', { tabLabel: 'Env Matrix', subtitle: 'SalesEtl' })],
         activeId: 'pkg-1'
       })
     })
@@ -204,6 +205,9 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(dvTabs).toHaveLength(2)
     for (const tab of dvTabs) expect(tab.dataset.documentTab).toBe('')
     expect(dvTabs[0].title).toBe('Extract.dtsx — Solution A')
+    expect(dvTabs[1].querySelector('.tab-name')?.textContent).toBe('Env Matrix')
+    expect(dvTabs[1].querySelector('.tab-metadata')?.textContent).toBe('SalesEtl')
+    expect(dvTabs[1].title).toContain('Env Matrix — SalesEtl')
     expect(dvTabs[0].getAttribute('aria-description')).toBe('Solution A package')
     expect(host.querySelector<HTMLElement>('[data-tab-id="pkg-1"]')?.style.getPropertyValue('--tab-accent')).toBe('#3b82f6')
 

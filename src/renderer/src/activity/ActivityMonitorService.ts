@@ -1,3 +1,4 @@
+import { pageTitle } from '../../../shared/page-title'
 import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../services/custom-document-targets'
 // The Activity Monitor documents (docs/activity-monitor.md): one per connection, each a renderer-only tab whose content
 // is one live subscription to the `activity` source. The service keeps each monitor's choices (interval, chart window,
@@ -187,7 +188,7 @@ export function splitRange(height?: number, floor: number = stackedPanes.pane): 
   return { minimum: Math.max(splitLimits.minimum, least), maximum: Math.min(splitLimits.maximum, Math.round((1 - least) * 100) / 100) }
 }
 const clampRatio = (ratio: number) => Number.isFinite(ratio) ? Math.round(Math.min(splitLimits.maximum, Math.max(splitLimits.minimum, ratio)) * 100) / 100 : splitLimits.default
-export const monitorTitle = (server: string) => `Activity Monitor - ${server}`
+export const monitorTitle = (server: string) => pageTitle('Activity Monitor', server)
 
 export interface ActivityMonitorServiceOptions extends CustomDocumentTargetOptions {
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'activate' | 'getSnapshot' | 'focusActive'>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { pageTitle } from '../../../shared/page-title'
 import {
   buildSsisConnectionString,
   classifySsisConnectionKind,
@@ -465,7 +466,7 @@ export default function ConnectionManagerEditor({
   const effectiveHasPassword = (!clearPassword && (hadStoredPassword || passwordInput.length > 0))
   const detectedKindLabel = connectionKindLabel(classifySsisConnectionKind(effectiveCreationName, computedConnectionString))
 
-  const headingTitle = mode === 'create' ? 'New Connection Manager' : `Edit Connection Manager — ${initialConnection?.name ?? ''}`
+  const headingTitle = mode === 'create' ? 'New Connection Manager' : pageTitle('Edit Connection Manager', initialConnection?.name ?? '')
 
   return <DialogWindow kind="ssisConnection" title={headingTitle} onClose={requestClose}>
     <form

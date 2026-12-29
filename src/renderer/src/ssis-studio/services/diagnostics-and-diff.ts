@@ -1,3 +1,4 @@
+import { gitDiffTitle } from '../../../../shared/page-title'
 import type { SsisLintPackageResult, SsisValidatePackageResult } from '../../../../shared/ssis-studio/diagnostics'
 import type {
   SsisBranchDiffListResult,
@@ -197,31 +198,31 @@ export class SsisDiagnosticsAndDiffController {
 
   async getDiffContext(input?: SsisDiffContextInput): Promise<SsisGitDiffContextResult> {
     const fn = this.host.api.ssisStudio?.getDiffContext
-    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
+    if (!fn) throw new Error(`${gitDiffTitle} bridge is unavailable.`)
     return unwrap(await fn(input))
   }
 
   async listBranchDiffFiles(input: SsisDiffListBranchFilesInput): Promise<SsisBranchDiffListResult> {
     const fn = this.host.api.ssisStudio?.listBranchDiffFiles
-    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
+    if (!fn) throw new Error(`${gitDiffTitle} bridge is unavailable.`)
     return unwrap(await fn(input))
   }
 
   async loadPrDiff(input: SsisDiffLoadPrInput): Promise<SsisPrDiffResolution> {
     const fn = this.host.api.ssisStudio?.loadPrDiff
-    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
+    if (!fn) throw new Error(`${gitDiffTitle} bridge is unavailable.`)
     return unwrap(await fn(input))
   }
 
   async pickDiffLocalFile(): Promise<SsisDiffPickedFile | null> {
     const fn = this.host.api.ssisStudio?.pickDiffLocalFile
-    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
+    if (!fn) throw new Error(`${gitDiffTitle} bridge is unavailable.`)
     return unwrap(await fn())
   }
 
   async computeSemanticDiff(input: SsisDiffCompareInput): Promise<SsisSemanticDiffResultDto> {
     const fn = this.host.api.ssisStudio?.computeSemanticDiff
-    if (!fn) throw new Error('Semantic SSIS Git Diff bridge is unavailable.')
+    if (!fn) throw new Error(`${gitDiffTitle} bridge is unavailable.`)
     return unwrap(await fn(input))
   }
 

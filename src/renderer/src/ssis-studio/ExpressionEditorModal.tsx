@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { pageTitle } from '../../../shared/page-title'
 import type { SsisExpressionEditorRequest, SsisExpressionRequestScope } from '../../../shared/ssis-studio/expression-hook'
 import { expressionOverrides, formatVariableToken, type SsisExpressionOverrides } from '../../../shared/ssis-studio/expression-overrides'
 import type { SsisExpressionScope } from '../../../shared/ssis-studio/expression-scope'
@@ -320,9 +321,7 @@ export default function ExpressionEditorModal({
     return { tone: 'ok', text: `Valid · ${activeResult.resultType}` }
   }, [activeResult, errorCount, evalTransportError, evaluating, expression, warningCount])
 
-  const windowTitle = request.propertyName
-    ? `SSIS Expression Editor — ${request.targetLabel} (${request.propertyName})`
-    : `SSIS Expression Editor — ${request.targetLabel}`
+  const windowTitle = pageTitle('SSIS Expression Editor', request.propertyName ? `${request.targetLabel} (${request.propertyName})` : request.targetLabel)
 
   return <DialogWindow
     kind="ssisExpression"

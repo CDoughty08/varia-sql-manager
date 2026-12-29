@@ -498,7 +498,7 @@ try {
     // It is not aria-disabled: Enter acts on it. Escape returns to it, still in view.
     expect(await capped.getAttribute('aria-disabled')).toBeNull()
     await capped.getByRole('button', { name: 'Filter…', exact: true }).click()
-    const cappedDialog = page.getByRole('dialog', { name: 'Filter Settings – Tables', exact: true })
+    const cappedDialog = page.getByRole('dialog', { name: 'Filter Settings - Tables', exact: true })
     await expect(cappedDialog).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(cappedDialog).toHaveCount(0)
@@ -577,7 +577,7 @@ try {
   await refreshTo('tables', ['server-a', 'Databases', 'AppData', 'Tables'], ['dbo.Orders', 'dbo.table1', 'dbo.table2'])
   await expect(filterButton('Filter Settings')).toBeEnabled()
   await filterButton('Filter Settings').click()
-  const filterDialog = page.getByRole('dialog', { name: 'Filter Settings – Tables', exact: true })
+  const filterDialog = page.getByRole('dialog', { name: 'Filter Settings - Tables', exact: true })
   await expect(filterDialog).toBeVisible()
   await expect(filterDialog.getByLabel('Name value', { exact: true })).toBeFocused()
   await page.keyboard.press('Escape')

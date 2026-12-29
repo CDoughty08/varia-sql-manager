@@ -1,6 +1,7 @@
 import type { Platform } from './keybindings'
 import type { MenuId } from './menus'
 import type { SettingKey } from '../settings/catalog'
+import { gitDiffTitle } from '../page-title.ts'
 import { actionCommandEntries, newDatabaseCommandEntries, propertiesCommandEntries, restoreCommandEntries, serverActionCommandEntries, tablePropertiesCommandEntries } from '../actions/catalog.ts'
 import { designerCommandEntries } from '../designer/catalog.ts'
 import { queryOutputWhen } from './scopes.ts'
@@ -2839,11 +2840,11 @@ export const commandCatalog = {
   // SSIS Studio Semantic Git Diff (docs/ssis-studio.md).
   'ssisStudio.compareGitDiff': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
-    title: 'Compare with Git HEAD / Branch / PR…', category: 'Integration Services', icon: 'git-compare',
+    title: gitDiffTitle + '…', category: 'Integration Services', icon: 'git-compare',
     keywords: ['ssis', 'git', 'diff', 'compare', 'branch', 'pr', 'pull', 'request', 'semantic', 'head'],
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    unavailableHint: 'Open an SSIS solution, project, or package to run Semantic Git Diff.',
-    menus: [{ menu: 'ssisExplorer.context', group: '4_diff', order: 1, title: 'Compare with Git HEAD / Branch / PR…', mnemonic: 'g', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') || ssisNodeKind == 'package' || ssisNodeKind == 'param' || ssisNodeKind == 'script'" }]
+    unavailableHint: 'Open an SSIS solution, project, or package to run Git Diff.',
+    menus: [{ menu: 'ssisExplorer.context', group: '4_diff', order: 1, mnemonic: 'g', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') || ssisNodeKind == 'package' || ssisNodeKind == 'param' || ssisNodeKind == 'script'" }]
   },
   // SSIS Studio Opt-in Blueprint Update Check & Semantic Diff Preview (PR 8D).
   'ssisStudio.checkBlueprintUpdates': {

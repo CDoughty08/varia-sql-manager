@@ -93,6 +93,7 @@ describe('RemoteWinFormsModal interactive fixes (P0-17)', () => {
       }))
 
       // 1. Canvas omits React width/height attributes
+      expect(host.querySelector('#ssis-rwf-title')?.textContent).toContain('Remote WinForms Editor - Vendor Task')
       const canvas = host.querySelector<HTMLCanvasElement>('[data-testid="ssis-rwf-canvas"]')!
       expect(canvas.hasAttribute('width')).toBe(false)
       expect(canvas.hasAttribute('height')).toBe(false)
