@@ -868,6 +868,15 @@ describe('forced colors', () => {
       expect([rest.get('background-color'), rest.get('color')], ancestor[0]).toEqual(['var(--varia-list-inactiveSelectionBackground)', 'var(--varia-list-inactiveSelectionForeground)'])
       expect([hover.get('background-color'), hover.get('color')], ancestor[0]).toEqual(['var(--varia-list-inactiveSelectionBackground)', 'var(--varia-list-inactiveSelectionForeground)'])
     }
+    // Under forced colors, enabled pressed icon buttons take Highlight/HighlightText while disabled pressed ones stay GrayText on transparent.
+    for (const ancestors of [[], [['.explorer-toolbar']]]) {
+      const enabled = computed(['button', '.icon-button', '[aria-pressed="true"]', ':not(:disabled)', ':not([aria-disabled="true"])'], true, ancestors)
+      expect([enabled.get('background-color'), enabled.get('color'), enabled.get('forced-color-adjust')]).toEqual(['Highlight', 'HighlightText', 'none'])
+      for (const dis of [':disabled', '[aria-disabled="true"]']) {
+        const disabled = computed(['button', '.icon-button', '[aria-pressed="true"]', dis], true, ancestors)
+        expect([disabled.get('background-color'), disabled.get('color'), disabled.get('opacity')], `${ancestors.flat().join(' ')} ${dis}`).toEqual(['transparent', 'GrayText', '1'])
+      }
+    }
   })
 
   it('marks what is selected or switched on with the system selection colors', () => {
@@ -897,7 +906,7 @@ describe('forced colors', () => {
   })
 
   it('draws the focus ring of a control filled with the selection color in the color of its text', () => {
-    const rings = ['.explorer-toolbar .icon-button[aria-pressed="true"]', '.chip.options-monaco-preview-toggle[aria-expanded="true"]', '.chip[aria-pressed="true"]', '.document-verb[aria-pressed="true"]',
+    const rings = ['.explorer-toolbar .icon-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"])', '.chip.options-monaco-preview-toggle[aria-expanded="true"]', '.chip[aria-pressed="true"]', '.document-verb[aria-pressed="true"]',
       '.segmented-option[aria-checked="true"]', '.tab-style-card.is-active', '.query-bar-action.query-lock-button', '.plan-tools .plan-missing-index-chip']
     const ring = (selector: string) => forced.filter(rule => rule.selector === `${selector}:focus-visible`).flatMap(({ declarations }) => declarations).filter(({ property }) => property.startsWith('outline') && property !== 'outline-offset').at(-1)?.value
     expect(rings.filter(selector => !/^(?:HighlightText|currentColor)$/.test(ring(selector) ?? ''))).toEqual([])

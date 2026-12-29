@@ -384,8 +384,8 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .explorer-toolbar .icon-button { color: var(--varia-objectExplorer-actionForeground); }
 .explorer-toolbar .icon-button[aria-pressed="true"], .explorer-toolbar .icon-button[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 @media (forced-colors: active) {
-  .explorer-toolbar .icon-button[aria-pressed="true"], .explorer-toolbar .icon-button[aria-pressed="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
-  .explorer-toolbar .icon-button[aria-pressed="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
+  .explorer-toolbar .icon-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]), .explorer-toolbar .icon-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]):hover { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; transition: none; }
+  .explorer-toolbar .icon-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]):focus-visible { outline-color: HighlightText; outline-offset: -3px; }
 }
 .explorer-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* Object Explorer's search row (SearchPanel's pane layout) and disconnected fallback bar: locked to --varia-bar so Row 2 aligns flush with QueryBar across the splitter. */
@@ -598,6 +598,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .explorer-row.has-chips > .oe-end .status-pill, .explorer-row.has-chips > .oe-end .oe-actions { pointer-events: auto; }
 /* The sublabel takes only the space the label leaves (basis 0), and drops out whole below 4em (or its text when shorter) so a narrow row never paints a stray '('. */
 .explorer-row:not(.server, .has-chips):has(> .oe-sublabel) { flex-wrap: wrap; align-content: flex-start; row-gap: 0; overflow: clip; }
+.explorer-row:not(.server, .has-chips):has(> .oe-sublabel) > .oe-label { flex: 1000 1 auto; width: calc-size(max-content, min(size, var(--oe-label-room))); min-width: 0; }
 .explorer-row:not(.server, .has-chips):has(> .oe-sublabel) > .explorer-rename { max-width: var(--oe-label-room); }
 .explorer-row:not(.server, .has-chips):has(> .oe-sublabel):has(> .oe-end > .oe-actions) { --oe-label-room: max(0px, 100cqw - var(--oe-indent, 0px) - 77px); padding-right: 30px; }
 .explorer-row:not(.server, .has-chips):has(> .oe-sublabel):has(> .oe-end > .oe-actions) > .oe-end { position: absolute; inset-block: 0; inset-inline-end: 6px; padding-left: 0; }
@@ -16377,7 +16378,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .inspector-tab-menu-item[aria-checked="true"],
     .inspector-tab-more[data-holds-selected],
     .object-dialog-pages > button[aria-current="page"],
-    .icon-button[aria-pressed="true"],
+    .icon-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]),
     .dependencies-row[aria-selected="true"],
     .quick-input-row.active,
     .qh-item.is-selected,
@@ -16404,7 +16405,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .options-theme-card[aria-checked="true"],
     .ssis-rhost-mode-card.is-selected
   ) {
-    &:is(*, :hover:not(:disabled)) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; }
+    &:is(*, :hover:not(:disabled)) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; transition: none; }
     /* Clear of the edge, where the page beside it has the ring's color. */
     &:focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
     /* What is inside inherits the opt-out, and with it the theme's own colours, which rules of any weight set. */
@@ -16414,6 +16415,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     /* It covers the icon under it in the fill of the button. */
     & .ssis-corner-count { background: Highlight; box-shadow: 0 0 0 1px Highlight; }
   }
+  .icon-button[aria-pressed="true"]:is(:disabled, [aria-disabled="true"]) { opacity: 1; color: GrayText; background: transparent; border-color: GrayText; transition: none; }
   .connection-list-row.selected .connect-live-dot { outline-color: HighlightText; }
   /* The buttons over the end of a row's name cover it in the row's fill. */
   .ssis-tree-row.is-selected { --ssis-row-background: Highlight; }

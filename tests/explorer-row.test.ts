@@ -587,6 +587,8 @@ describe('Object Explorer row styles', () => {
     expect(declared('.explorer-row.has-chips > .oe-sublabel', 'min-width')).toEqual(['0'])
     const subRow = '.explorer-row:not(.server, .has-chips):has(> .oe-sublabel)'
     expect([declared(subRow, 'flex-wrap'), declared(subRow, 'align-content'), declared(subRow, 'overflow')]).toEqual([['wrap'], ['flex-start'], ['clip']])
+    expect([declared(`${subRow} > .oe-label`, 'flex'), declared(`${subRow} > .oe-label`, 'width'), declared(`${subRow} > .oe-label`, 'min-width')])
+      .toEqual([['1000 1 auto'], ['calc-size(max-content, min(size, var(--oe-label-room)))'], ['0']])
     expect(declared('.explorer-row.column .oe-label', 'width')).toEqual(['calc-size(max-content, min(size, var(--oe-label-room)))'])
     expect(declared('.explorer-row:not(.server, .has-chips):has(> .oe-sublabel):has(> .oe-end > .oe-actions) > .oe-end', 'position')).toEqual(['absolute'])
   })

@@ -1049,6 +1049,23 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       expect(refresh).toHaveBeenCalledTimes(1)
       expect(document.activeElement).toBe(defHost.querySelector('[role="tab"][aria-selected="true"]'))
 
+      // UI-317: Vitals also omits the duplicate error when Dependencies or Rows fails alongside facts.
+      for (const tab of ['dependencies', 'rows'] as const) {
+        const failedTab = {
+          ...failedOverview,
+          tab,
+          dependencies: { status: 'error' as const, message: 'The read timed out.' },
+          rows: { status: 'error' as const, message: 'The read timed out.' }
+        }
+        const tabView = { ...baseView, getSnapshot: () => ({ open: failedTab }) } as never
+        const tabHost = mount(createElement(WorkbenchProvider, {
+          workbench,
+          children: createElement(PeekBody, { view: tabView, open: failedTab, idPrefix: `peek-ui317-${tab}` })
+        }))
+        expect(tabHost.querySelector('.inline-error')?.textContent).toContain('The read timed out.')
+        expect(tabHost.querySelector('.inspector-vitals-body')?.textContent ?? '').not.toContain('Properties could not be loaded.')
+      }
+
       // Standalone Properties error also renders InlineError.
       const propsHost = mount(createElement(Properties, { peek: failedOverview }))
       expect(propsHost.querySelector('.inline-error')?.textContent).toContain('The read timed out.')

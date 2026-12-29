@@ -404,6 +404,8 @@ function PeekVitals({ open, onFollow }: { readonly open: OpenPeek; readonly onFo
   if (open.facts.status === 'error') {
     const mainShowsError = open.tab === 'overview' || open.tab === 'storage' || open.tab === 'usage' || (isPeekKind(open.kind) && isPeekListTab(open.tab as PeekTab))
       || (open.tab === 'definition' && open.definition.status === 'error')
+      || (open.tab === 'dependencies' && open.dependencies?.status === 'error')
+      || (open.tab === 'rows' && open.rows?.status === 'error')
     return mainShowsError ? null : <div className="vitals-block"><p className="peek-note">Properties could not be loaded.</p></div>
   }
   const { meter, facts, notableFlags } = peekVitalsModel(open, onFollow)
