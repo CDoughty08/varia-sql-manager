@@ -1092,6 +1092,49 @@ static class SsisLinkedScriptChecks
         // Kind mismatch (linking scriptTask shared folder to scriptComponent) must be rejected.
         check(ExpectCoreError(() => ExternalizedScriptStore.LinkToSharedScript(solRoot, pkg2Path, pkg2, @"Package\DFT\EmailScript", "shared-scripts/CommonPollyTask"), SsisErrorCodes.ScriptFormatError),
             "LinkToSharedScript rejects linking a scriptTask shared script to a scriptComponent target");
+
+        // Variables can be chosen before there is a script: the task or component has them then, but no script project name.
+        var sharedComponentDir = Path.Combine(solRoot, "shared-scripts", "CountRows");
+        Directory.CreateDirectory(sharedComponentDir);
+        File.WriteAllText(Path.Combine(sharedComponentDir, "CountRows.cs"), "namespace Varia.SharedScripts { public sealed class CountRows { public void ProcessRow() { } } }", Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedComponentDir, SsisScriptManifest.FileName),
+            SsisScriptManifestSerializer.Write(new SsisScriptManifest { Kind = "scriptComponent", IsShared = true, VstaProjectName = null, TargetServerVersion = null }), Utf8NoBom);
+        (string Way, Action<DtsxPackage, string, string> Run)[] ways =
+        [
+            ("Linking a shared script", (pkg, id, shared) => ExternalizedScriptStore.LinkToSharedScript(solRoot, pkg2Path, pkg, id, shared)),
+            ("Creating its own script", (pkg, id, _) => ExternalizedScriptStore.EnsureExternalized(solRoot, pkg2Path, pkg, id)),
+        ];
+        foreach (var (way, run) in ways)
+        {
+            var task = new DtsxExecutable
+            {
+                ObjectName = "Unnamed",
+                DtsId = "{PROMO-TASK-3}",
+                RefId = @"Package\Unnamed",
+                CreationName = "Microsoft.ScriptTask",
+                ExecutableType = "Microsoft.ScriptTask",
+                RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData", new XElement("ScriptProject",
+                    new XAttribute("Language", "CSharp"), new XAttribute("ReadOnlyVariables", "User::Rows,User::Day"), new XAttribute("ReadWriteVariables", "User::Total"))),
+            };
+            var component = BuildSampleScriptComponent("SC_50505050505050505050505050505050", "InCol", "1", "OutCol", "2", "Unnamed");
+            foreach (var (name, value) in new[] { ("VSTAProjectName", ""), ("ReadOnlyVariables", "User::Rows,User::Day"), ("ReadWriteVariables", "User::Total") })
+            {
+                component.Properties.Single(p => p.Name == name).Value = value;
+            }
+            var flow = new DtsxExecutable { ObjectName = "DFT", DtsId = "{PROMO-DFT-3}", RefId = @"Package\DFT", CreationName = "Microsoft.Pipeline", ExecutableType = "Microsoft.Pipeline", DataFlow = new DtsxDataFlowPipeline() };
+            flow.DataFlow.Components.Add(component);
+            var pkg = new DtsxPackage { ObjectName = "PkgTwo", DtsId = "{20202020-2020-2020-2020-202020202020}" };
+            pkg.Executables.Add(task);
+            pkg.Executables.Add(flow);
+            run(pkg, task.DtsId, "shared-scripts/CommonPollyTask");
+            run(pkg, component.RefId, "shared-scripts/CountRows");
+            check(ScriptTaskProjectCodec.TryRead(task, out var st)
+                && st.ReadOnlyVariables.SequenceEqual(["User::Rows", "User::Day"]) && st.ReadWriteVariables.SequenceEqual(["User::Total"]),
+                way + " keeps the variables of a Script Task without a script project name");
+            check(ScriptComponentCodec.TryRead(component, out var sc)
+                && sc.ReadOnlyVariables.SequenceEqual(["User::Rows", "User::Day"]) && sc.ReadWriteVariables.SequenceEqual(["User::Total"]),
+                way + " keeps the variables of a Script Component without a script project name");
+        }
     }
 
     private static async Task RunRenamedComponentChecksAsync(Action<bool, string> check, string tempRoot, JsonSerializerOptions json)

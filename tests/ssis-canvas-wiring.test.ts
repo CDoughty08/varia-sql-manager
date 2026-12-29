@@ -521,7 +521,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     const shared = ['Audit', 'Clean'].map(name => ({ name, kind, sourcePath: `shared-scripts/${name}`, tier: 'tierA', usageSummary: 'Not used', usages: [] }))
     const project = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_linked" VSTAMajorVersion="17" VSTAMinorVersion="0" Language="CSharp" EntryPoint="Run" /></DTS:ObjectData>'
     /** A task or component without a script project, which only linking gives it. */
-    async function openEditor(linkFails = false, answer: Promise<unknown> = Promise.resolve(), linkedBefore = '', { guard, linking, saving, afterRead, sessions, dtsId = 'a', secondDtsId, line }: { readonly line?: SsisPrecedenceConstraintDto; readonly secondDtsId?: string; readonly guard?: ReturnType<typeof asking>; readonly linking?: Promise<void>; readonly afterRead?: () => Promise<void>; readonly sessions?: PackageDesignerSessionStore; readonly saving?: Promise<void>; readonly dtsId?: string } = {}) {
+    async function openEditor(linkFails = false, answer: Promise<unknown> = Promise.resolve(), linkedBefore = '', { guard, linking, saving, afterRead, sessions, dtsId = 'a', secondDtsId, line, variables }: { readonly line?: SsisPrecedenceConstraintDto; readonly variables?: string; readonly secondDtsId?: string; readonly guard?: ReturnType<typeof asking>; readonly linking?: Promise<void>; readonly afterRead?: () => Promise<void>; readonly sessions?: PackageDesignerSessionStore; readonly saving?: Promise<void>; readonly dtsId?: string } = {}) {
       const disk = { linked: linkedBefore, name: controlFlow ? 'Child' : 'a', dtsId, described: {}, others: [] as readonly string[], second: controlFlow ? 'Prepare' : 'b', secondDtsId, lines: line ? [line] : [] }
       // The version in the file last, after those that only Varia has written over since another program's change.
       let versions = ['1'.padStart(64, '0')], count = 1
@@ -533,8 +533,13 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       const save = (base: string | undefined, { description }: { readonly description?: string }) => { if (base) saves.push(versions.includes(base)); disk.described = description ? { description } : {}; write() }
       // The id of a task stays. That of a component is the RefId it was saved with.
       const refId = () => controlFlow ? `Package\\${disk.name}` : `${flowRef}\\${disk.name}`, savedId = () => controlFlow || disk.name === 'a' ? 'a' : refId()
-      const scriptTask = () => ({ ...task(disk.dtsId || refId(), disk.name, 'ScriptTask'), dtsId: disk.dtsId, ...(disk.linked ? { objectDataXml: project } : {}) })
-      const scriptComponent = () => ({ ...component('a', 'ScriptComponent'), id: savedId(), refId: refId(), name: disk.name, properties: disk.linked ? [{ name: 'VSTAProjectName', value: 'SC_linked', dataType: 'System.String' }] : [] })
+      // The link leaves the variables an item had without a script project.
+      const projectXml = () => (disk.linked ? project : project.replace(' Name="ST_linked"', '').replace('"Run"', '"Main"')).replace(' />', variables ? ` ReadOnlyVariables="${variables}" />` : ' />')
+      const scriptTask = () => ({ ...task(disk.dtsId || refId(), disk.name, 'ScriptTask'), dtsId: disk.dtsId, ...(disk.linked || variables ? { objectDataXml: projectXml() } : {}) })
+      const scriptComponent = () => ({ ...component('a', 'ScriptComponent'), id: savedId(), refId: refId(), name: disk.name, properties: [
+        ...(disk.linked || variables ? [{ name: 'VSTAProjectName', value: disk.linked ? 'SC_linked' : '', dataType: 'System.String' }] : []),
+        ...(variables ? [{ name: 'ReadOnlyVariables', value: variables, dataType: 'System.String' }] : [])
+      ] })
       const second = () => {
         if (!controlFlow) return { ...flow.components[1]!, ...disk.described, id: disk.second === 'b' ? 'b' : `${flowRef}\\${disk.second}`, refId: `${flowRef}\\${disk.second}`, name: disk.second }
         const given = disk.secondDtsId === undefined ? {} : { id: disk.secondDtsId || `Package\\${disk.second}`, dtsId: disk.secondDtsId }
@@ -607,6 +612,34 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       if (controlFlow) expect(applied()).toContain('EntryPoint="Run"')
       // The link is in the saved package, so nothing is left to save.
       expect([...unsaved]).toEqual([])
+    })
+
+    it.each([
+      ['nothing else', false, false], ['a description', true, false],
+      ['nothing else, while the canvas is changed', false, true], ['a description, while the canvas is changed', true, true]
+    ])('keeps the variables of an item without a script project when it is applied with %s', async (_name, described, meanwhile) => {
+      let link!: () => void
+      const { engine, properties, editor, choose, footer, linkSharedScript, applied } = await openEditor(false, undefined, '', { variables: 'User::Rows', linking: new Promise(resolve => { link = resolve }) })
+      await choose('shared-scripts/Clean')
+      if (described) await act(async () => {
+        const field = editor()!.querySelector<HTMLInputElement>(`input[aria-label="Script ${controlFlow ? 'Task' : 'Component'} Description"]`)!
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Typed')
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await footer('Apply')
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      const other = engine.items[1]!.id
+      if (meanwhile) act(() => {
+        if (controlFlow) properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: other, executableName: other }, 'exec:objectName', 'Sorted')
+        else properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: other, componentName: other }, 'dfComp:name', 'Sorted')
+      })
+      await act(async () => { link() })
+      await vi.waitFor(() => expect(editor()).toBeNull())
+      expect(applied()).toContain(controlFlow ? 'Name="ST_linked"' : 'SC_linked')
+      const { executable, component: comp } = engine.items[0] as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }
+      expect((executable ?? comp)!.description || '').toBe(described ? 'Typed' : '')
+      if (executable) expect(executable.objectDataXml).toContain('ReadOnlyVariables="User::Rows"')
+      else expect(comp!.properties!.find(property => property.name === 'ReadOnlyVariables')?.value).toBe('User::Rows')
     })
 
     it('shows the linked one that is not among the shared scripts any more, and can be another one', async () => {

@@ -177,18 +177,17 @@ const componentProperty = (component: SsisDataFlowComponentDto, name: string) =>
 export const componentScriptProject = (component: SsisDataFlowComponentDto): string => componentProperty(component, 'VSTAProjectName')?.value?.trim() ?? ''
 
 /**
- * Linking a shared script writes one thing into the item: a script project without variables, if it had none. Everything else that differs
- * between the item in the file before and after the link was saved by the user meanwhile, and Undo has to take that back.
+ * Linking a shared script writes one thing into the item: a script project, if it had none, around the variables the item already has. Everything
+ * else that differs between the item in the file before and after the link was saved by the user meanwhile, and Undo has to take that back.
  */
 export function takeLinkedTaskProject(live: SsisExecutableDto, before: SsisExecutableDto, linked: SsisExecutableDto): SsisExecutableDto {
   if (taskScriptProject(before) || taskScriptProject(live) || !taskScriptProject(linked)) return live
-  const [mine, was, project] = [live, before, linked].map(task => parseScriptTaskConfigResult(task.objectDataXml).config) as [ScriptTaskConfig, ScriptTaskConfig, ScriptTaskConfig]
-  const variables = (key: 'readOnlyVariables' | 'readWriteVariables') => same(mine[key], was[key]) ? [] : mine[key]
+  const [mine, project] = [live, linked].map(task => parseScriptTaskConfigResult(task.objectDataXml).config) as [ScriptTaskConfig, ScriptTaskConfig]
   const extra = mine.extraObjectDataChildren ?? project.extraObjectDataChildren
   return {
     ...live,
     objectDataXml: serializeScriptTaskConfig({
-      ...project, readOnlyVariables: variables('readOnlyVariables'), readWriteVariables: variables('readWriteVariables'), ...(extra ? { extraObjectDataChildren: extra } : {})
+      ...project, readOnlyVariables: mine.readOnlyVariables, readWriteVariables: mine.readWriteVariables, ...(extra ? { extraObjectDataChildren: extra } : {})
     })
   }
 }
@@ -197,11 +196,8 @@ const linkedProperties = ['SourceCode', 'BinaryCode', 'VSTAProjectName', 'Script
 
 export function takeLinkedComponentProject(live: SsisDataFlowComponentDto, before: SsisDataFlowComponentDto, linked: SsisDataFlowComponentDto): SsisDataFlowComponentDto {
   if (componentScriptProject(before) || componentScriptProject(live) || !componentScriptProject(linked)) return live
-  const written = (linked.properties ?? []).filter(property => linkedProperties.includes(property.name.toLowerCase())).map(property => {
-    if (!property.name.toLowerCase().endsWith('variables')) return property
-    const mine = componentProperty(live, property.name)
-    return mine && !same(mine.value, componentProperty(before, property.name)?.value) ? mine : { ...property, value: '' }
-  })
+  const written = (linked.properties ?? []).filter(property => linkedProperties.includes(property.name.toLowerCase())).map(property =>
+    property.name.toLowerCase().endsWith('variables') ? componentProperty(live, property.name) ?? { ...property, value: '' } : property)
   const names = new Set(written.map(property => property.name.toLowerCase()))
   return { ...live, properties: [...(live.properties ?? []).filter(property => !names.has(property.name.toLowerCase())), ...written] }
 }

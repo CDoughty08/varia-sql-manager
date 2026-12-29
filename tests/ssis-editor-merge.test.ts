@@ -164,6 +164,24 @@ describe('the script project that a link wrote', () => {
     expect(values(takeLinkedComponentProject(component({ Other: '2', ReadOnlyVariables: 'User::Later' }), before, linked))).toMatchObject({ Other: '2', VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Later' })
   })
 
+  it('keeps the variables the item had before the link, together with the editor\'s own changes', () => {
+    const unnamed = script(config(['User::Rows'])), opened = { ...unnamed }
+    const live = takeLinkedTaskProject(unnamed, unnamed, script(config(['User::Rows'], 'ST_1', 'Run')))
+    for (const updated of [opened, { ...opened, description: 'Typed' }]) {
+      const merged = mergeExecutableEdit(live, { base: unnamed, opened, updated })
+      expect(merged.description).toBe(updated.description)
+      expect(parseScriptTaskConfigResult(merged.objectDataXml).config).toMatchObject({ projectName: 'ST_1', entryPoint: 'Run', readOnlyVariables: ['User::Rows'] })
+    }
+
+    const comp = component({ VSTAProjectName: '', ReadOnlyVariables: 'User::Rows', ReadWriteVariables: 'User::Total' })
+    const taken = takeLinkedComponentProject(comp, comp, component({ VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Rows', ReadWriteVariables: 'User::Total' }))
+    for (const updated of [comp, { ...comp, description: 'Typed' }]) {
+      const merged = mergeComponentEdit(taken, { base: comp, opened: comp, updated })
+      expect(merged.description).toBe(updated.description)
+      expect(values(merged)).toEqual({ VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Rows', ReadWriteVariables: 'User::Total' })
+    }
+  })
+
   it('is nothing for an item that had one already, or when the file has none', () => {
     const had = script(config([], 'ST_0')), live = script()
     expect(takeLinkedTaskProject(live, had, had)).toBe(live)
