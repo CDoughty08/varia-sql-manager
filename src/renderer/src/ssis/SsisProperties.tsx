@@ -8,6 +8,7 @@ import InlineError, { type ErrorAction } from '../kit/InlineError'
 import { StaleBadge } from '../kit/LivePill'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
+import CatalogProblem from './CatalogProblem'
 import { ssisCrumbs, ssisFacts, ssisHeaderState, ssisSectionViews, truncatedNote } from './properties-view'
 import type { SsisPropertiesState } from './SsisPropertiesService'
 
@@ -55,12 +56,19 @@ export default function SsisProperties({ documentId }: { readonly documentId: st
       notice: state.catalogEditor?.scriptNotice
     }
   } : {}
+  const unreadProblem = state.error
+    ? <CatalogProblem message={state.error.message} code={state.error.code} details={state.error.details}
+        context={`Reading ${spec.title} on ${state.serverLabel}`} role={state.error.code === 'CANCELLED' ? 'status' : 'alert'}
+        actions={state.gone ? [close] : state.error.retryable && !state.disconnected ? [{ label: 'Retry', run: retry, disabled: state.loading }] : []} />
+    : state.disconnected && !state.gone
+      ? <CatalogProblem role="status" icon="plug" copy={false} message={`${state.serverLabel} is not connected. Connect to it again to refresh these properties.`} actions={[close]} />
+      : undefined
   return <DocumentFrame id={ssisFrameId(documentId)} title={displayText(title)} subtitle={spec.title} crumbs={ssisCrumbs(state)} state={stateView} verbs={verbs} facts={ssisFacts(state.model)}
     banner={state.model ? notice : undefined} attributes={{ 'data-ssis-document': documentId }}
     {...sections.length ? { sections, frame: state.frame, onFrame: frame => service.setFrame(documentId, frame) } : {}}
     {...scriptProp}>
-    {/* A first read retried keeps its failure (and Retry, which keeps focus) above the skeleton while it reads. */}
-    {state.loading ? <>{notice}<Skeleton rows={6} label={`Reading the ${spec.noun}`} /></> : notice}
+    {/* A first read retried keeps its failure (and Retry, which keeps focus) in place while it reads. */}
+    {state.loading && !state.error ? <Skeleton rows={6} label={`Reading the ${spec.noun}`} /> : unreadProblem}
   </DocumentFrame>
 }
 

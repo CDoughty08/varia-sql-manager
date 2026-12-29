@@ -230,7 +230,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     onDoubleClick={event => {
       if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin')) return
       if (windowId && workbench.gestures.matches('popout.returnToMain', event)) { workbench.editorGroups.moveToMainWindow(id); return }
-      if (workbench.gestures.matches('documentTabs.rename', event)) workbench.tabRename.start(id)
+      if (workbench.gestures.matches('documentTabs.rename', event)) workbench.tabRename.start(id, event.currentTarget.closest<HTMLElement>('.dv-tab'))
     }}>
     <div className={renaming ? 'tab-select tab-renaming' : 'tab-select'}>
       <Icon name={tabIcon} className="tab-icon" label={tabIconLabel} />
@@ -257,9 +257,16 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
       {tab.dirty && <span className="dirty-dot" role="img" aria-label="Unsaved changes" />}
     </div>
     {isTextDocument(tab) && <button type="button" className="tab-pin" tabIndex={-1} aria-label={pin} title={pin} disabled={busy || workbench.documents.isFilling(id)}
+      onMouseDown={event => {
+        const page = event.currentTarget.ownerDocument, active = page.activeElement
+        if (active && active !== page.body && !active.closest('.editor-groups .dv-tab')) event.preventDefault()
+      }}
       onClick={() => {
-        if (!workbench.documents.setPinned(id, !tab.pinned)) return
-        const scopeRoot = element.current?.closest<HTMLElement>('.editor-groups-root') ?? element.current?.ownerDocument ?? document
+        const page = element.current?.ownerDocument ?? document
+        const active = page.activeElement
+        const keepOnTab = !active || active === page.body || !!active.closest('.editor-groups .dv-tab')
+        if (!workbench.documents.setPinned(id, !tab.pinned) || !keepOnTab) return
+        const scopeRoot = element.current?.closest<HTMLElement>('.editor-groups-root') ?? page
         focusWhenDrawn(nextFrame, () => scopeRoot.querySelector<HTMLElement>(`.editor-groups .dv-tab [data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus(), { preserveUserInput: true })
       }}>
       <Icon name={tab.pinned ? 'pinned' : 'pin'} />

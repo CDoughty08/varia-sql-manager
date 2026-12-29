@@ -90,8 +90,9 @@ export interface ReferencesEditor {
   readonly removing?: number
   /** The list's active row, as its reference's id. */
   readonly selected?: number
+  /** Bumps after adding a reference so the grid selects and reveals the new row once the project is read back. */
+  readonly selectAdded?: { readonly id: number; readonly seq: number }
   readonly writing?: { readonly requestId: string; readonly text: string }
-  readonly notice?: { readonly tone: 'success' | 'error'; readonly text: string; readonly code?: string }
 }
 export const idleReferences: ReferencesEditor = { adding: false, opened: 0, filter: '' }
 /** Why the References section cannot change anything on this connection, or undefined when it can: SSISDB on a box server
@@ -137,6 +138,9 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
   private readonly unsubscribe: (() => void)[]
   /** Each document's read in flight, so Close, a disconnect and dispose can cancel it. */
   private readonly requests = new Map<string, string>()
+  /** A newly added reference waiting for the post-write describe so its row can be selected. */
+  private readonly addedReferences = new Map<string, ReferenceChoice>()
+  private addedReferenceSeq = 0
   private readonly targetBindings: CustomDocumentTargets
   private disposed = false
 
@@ -203,7 +207,24 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     if (!current || this.options.documents.get(id)?.connectionId !== state.connectionId || !this.targetBindings.matchesConnection(id, state.connectionId) || !this.live(state.connectionId)) return
     const model = result.ok ? result.value.model : undefined
     if (model && model.view === view) {
-      this.patch(id, { loading: false, model: model as SsisPropertiesModel, error: undefined, gone: false, loadedAt: this.now() })
+      let referencesPatch: Partial<SsisPropertiesState> = {}
+      const addedChoice = model.view === 'project' ? this.addedReferences.get(id) : undefined
+      if (addedChoice && model.view === 'project') {
+        this.addedReferences.delete(id)
+        const envLower = addedChoice.environment.toLowerCase(), folderLower = addedChoice.folder.toLowerCase()
+        const match = model.references.find(ref =>
+          ref.type === addedChoice.type
+          && ref.environment.toLowerCase() === envLower
+          && (addedChoice.type === 'R' || (ref.folder ?? '').toLowerCase() === folderLower))
+        if (match) {
+          referencesPatch = { references: { ...current.references, selected: match.id, selectAdded: { id: match.id, seq: ++this.addedReferenceSeq } } }
+        } else if (current.references.selectAdded !== undefined) {
+          referencesPatch = { references: { ...current.references, selectAdded: undefined } }
+        }
+      } else if (current.references.selectAdded !== undefined) {
+        referencesPatch = { references: { ...current.references, selectAdded: undefined } }
+      }
+      this.patch(id, { loading: false, model: model as SsisPropertiesModel, error: undefined, gone: false, loadedAt: this.now(), ...referencesPatch })
       return
     }
     const error: SsisPropertiesError = result.ok
@@ -232,7 +253,7 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
   }
   /** Add reference: opens the panel (and closes the Remove question). One already open keeps its filter and choice, and takes focus again. */
   openAddReference(id: string): void {
-    if (this.canEditReferences(id)) this.editReferences(id, editor => ({ ...editor, adding: true, opened: editor.opened + 1, removing: undefined, notice: undefined, ...editor.adding ? {} : { filter: '', choice: undefined } }))
+    if (this.canEditReferences(id)) this.editReferences(id, editor => ({ ...editor, adding: true, opened: editor.opened + 1, removing: undefined, ...editor.adding ? {} : { filter: '', choice: undefined } }))
   }
   /** Cancel, Escape: closes the Add panel and the Remove question. */
   closeReferencePanels(id: string): void { this.editReferences(id, editor => ({ ...editor, adding: false, removing: undefined, choice: undefined, filter: '' })) }
@@ -246,13 +267,16 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
   }
   chooseReference(id: string, choice: ReferenceChoice | undefined): void { this.editReferences(id, editor => ({ ...editor, choice })) }
   selectReference(id: string, referenceId: number | undefined): void { if (this.get(id)?.references.selected !== referenceId) this.editReferences(id, editor => ({ ...editor, selected: referenceId })) }
-  dismissReferenceNotice(id: string): void { this.editReferences(id, editor => ({ ...editor, notice: undefined })) }
+  /** Clears the one-shot added-reference selection intent after the grid consumes it so later remounts never jump back. */
+  consumeAddedReference(id: string, seq: number): void {
+    if (this.get(id)?.references.selectAdded?.seq === seq) this.editReferences(id, editor => ({ ...editor, selectAdded: undefined }))
+  }
   /** Remove: asks first, in the section, about the selected reference (or the one named). */
   askRemoveReference(id: string, referenceId?: number): void {
     const state = this.get(id), model = state?.model
     const target = referenceId ?? state?.references.selected
     if (!this.canEditReferences(id) || model?.view !== 'project' || !model.references.some(reference => reference.id === target)) return
-    this.editReferences(id, editor => ({ ...editor, adding: false, opened: editor.opened + 1, choice: undefined, removing: target, selected: target, notice: undefined }))
+    this.editReferences(id, editor => ({ ...editor, adding: false, opened: editor.opened + 1, choice: undefined, removing: target, selected: target }))
   }
   /** Whether Remove applies: a reference is selected and a write can start. */
   canRemoveReference(id: string | undefined): boolean {
@@ -264,7 +288,7 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     const state = this.get(id), model = state?.model, choice = state?.references.choice
     if (!state || model?.view !== 'project' || !choice || !this.canEditReferences(id) || alreadyReferenced(model, choice)) return
     await this.writeReference(id, { verb: 'addReference', folder: model.folder, project: model.name, type: choice.type, environmentFolder: choice.folder, environment: choice.environment },
-      `Add the reference to ${referenceName(choice)}`)
+      `Add the reference to ${referenceName(choice)}`, choice)
   }
   /** Remove's confirm. */
   async confirmRemoveReference(id: string): Promise<void> {
@@ -273,10 +297,10 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     if (!state || model?.view !== 'project' || !reference || !this.canEditReferences(id)) return
     await this.writeReference(id, { verb: 'removeReference', folder: model.folder, project: model.name, referenceId: reference.id }, `Remove the reference to ${referenceName(reference)}`)
   }
-  private async writeReference(id: string, action: SsisAction, text: string): Promise<void> {
+  private async writeReference(id: string, action: SsisAction, text: string, addedChoice?: ReferenceChoice): Promise<void> {
     const state = this.get(id)!
     const requestId = this.newId()
-    this.editReferences(id, editor => ({ ...editor, adding: false, removing: undefined, choice: undefined, filter: '', notice: undefined, writing: { requestId, text } }))
+    this.editReferences(id, editor => ({ ...editor, adding: false, removing: undefined, choice: undefined, filter: '', selectAdded: undefined, writing: { requestId, text } }))
     let result: Awaited<ReturnType<VariaApi['executeSsis']>>
     try { result = await this.options.api.executeSsis({ connectionId: state.connectionId, requestId, action }) }
     catch (failure) { result = { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
@@ -284,10 +308,15 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     if (this.disposed || this.get(id)?.references.writing?.requestId !== requestId) return
     const failed = result.ok ? result.value.error : { code: result.code ?? 'BACKEND_ERROR', message: result.error }
     const done: SsisExecuteResult | undefined = result.ok && !result.value.error ? result.value : undefined
-    this.editReferences(id, editor => ({
-      ...editor, writing: undefined,
-      notice: done ? { tone: 'success', text: `${text}: done.` } : { tone: 'error', text: failed?.message ?? 'The SSIS Catalog sent no answer.', ...failed?.code ? { code: failed.code } : {} }
-    }))
+    if (done && addedChoice) this.addedReferences.set(id, addedChoice)
+    else this.addedReferences.delete(id)
+    this.editReferences(id, editor => ({ ...editor, writing: undefined }))
+    const toastMessage = done ? `${text}: done.` : failed?.message ?? 'The SSIS Catalog sent no answer.'
+    this.options.notify?.({
+      severity: done ? 'success' : failed?.code === 'CANCELLED' ? 'warning' : 'error',
+      key: 'ssis.catalog.action',
+      message: toastMessage
+    })
     // Done or not, the list shows what the catalog holds now: a read that started during the write may have missed it, so it gives
     // way to a new one.
     const now = this.get(id)
@@ -471,6 +500,7 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     const writeId = this.requests.get(writeRequestKey(id))
     if (writeId) { this.requests.delete(writeRequestKey(id)); toCancel.push(writeId) }
     if (toCancel.length > 0) this.cancel(toCancel)
+    this.addedReferences.delete(id)
     this.targetBindings.forget(id)
     const { [id]: _closed, ...rest } = this.getSnapshot().documents
     this.publish({ documents: rest })

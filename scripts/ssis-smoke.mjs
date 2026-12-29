@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerRow, explorerTree } from './fixtures/explorer-tree.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
-import { backendReady, closeDocumentButton, connectDialogWindow, documentCrumbs, documentFactValues, documentFrame, documentHeader, documentBanner, documentStaleBadge, documentState, documentSubtitle, documentTab, documentTabs, frameSection, gridCell, gridPart, localGrid, localGridFrame, menuItemNames, part, quickInputRows, sectionColumn, sectionList, selectOpenDocument, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, closeDocumentButton, connectDialogWindow, documentCrumbs, documentFactValues, documentFrame, documentHeader, documentBanner, documentStaleBadge, documentState, documentSubtitle, documentTab, documentTabs, frameSection, gridCell, gridPart, localGrid, localGridFrame, menuItemNames, part, quickInputRows, sectionColumn, sectionList, seeToast, selectOpenDocument, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 // The SSIS Catalog's properties documents against the fake backend (tests/fixtures/backend.mjs, workbench mode), through
@@ -175,7 +175,7 @@ try {
   await addPanel.getByRole('button', { name: 'Add reference', exact: true }).click()
   await expect(referenceList).toHaveAttribute('aria-label', 'References, 2 rows, 5 columns')
   expect(await rowText(referenceList, 1, 2)).toEqual(['Prod', 'Shared'])
-  await expect(loads.getByRole('status').filter({ hasText: 'Add the reference to Shared\\Prod: done.' })).toBeVisible()
+  await seeToast(page, 'Add the reference to Shared\\Prod: done.')
   expect((await lines('calls.jsonl')).filter(call => call.method === 'ssis.execute').map(call => call.params.action)).toEqual([
     { verb: 'addReference', folder: 'Finance', project: 'Loads', type: 'A', environmentFolder: 'Shared', environment: 'Prod' }])
   await gridCell(referenceList, 1, 0).click()
@@ -319,7 +319,7 @@ try {
   // A form that opens once a slow read ends leaves the keys with the palette opened meanwhile.
   await writeFile(join(control, 'hold', 'ssis.describe'), '')
   await chooseExplorerMenuItem(page, catalog, 'New Folder…')
-  await expect(tab('Catalog Properties - SSISDB')).toHaveAttribute('aria-selected', 'true')
+  await expect(tab('Catalog Properties - server-a')).toHaveAttribute('aria-selected', 'true')
   await page.keyboard.press('F1')
   await expect(quickInputRows(page).first()).toBeVisible()
   await rm(join(control, 'hold', 'ssis.describe'))
@@ -328,18 +328,18 @@ try {
   await expect(quickInputRows(page).first()).toBeVisible()
   expect(await focusIn('SSISDB')).toBe(false)
   await page.keyboard.press('Escape')
-  await closeDocumentButton(page, 'Catalog Properties - SSISDB').click()
+  await closeDocumentButton(page, 'Catalog Properties - server-a').click()
   // Its Properties take focus once that read ends, as the other pages do, when the user is still where they opened it.
   await writeFile(join(control, 'hold', 'ssis.describe'), '')
   await chooseExplorerMenuItem(page, catalog, 'Properties')
-  await expect(tab('Catalog Properties - SSISDB')).toHaveAttribute('aria-selected', 'true')
+  await expect(tab('Catalog Properties - server-a')).toHaveAttribute('aria-selected', 'true')
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   expect(await focusIn('SSISDB')).toBe(false)
   await rm(join(control, 'hold', 'ssis.describe'))
   await expect.poll(() => focusIn('SSISDB')).toBe(true)
   await expect(frame('SSISDB').getByRole('button', { name: 'New folder…', exact: true })).toBeEnabled()
   await opensFocused(catalog, 'New Folder…', 'SSISDB', 'New folder')
-  await closeDocumentButton(page, 'Catalog Properties - SSISDB').click()
+  await closeDocumentButton(page, 'Catalog Properties - server-a').click()
   console.log('SSIS checks: Enter on a package and a double-click on an environment open their Properties.')
 
   // 4. Each tab keeps its section across switches, and its lists their sort; opening the folder again shows its tab and

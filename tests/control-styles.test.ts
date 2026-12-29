@@ -154,6 +154,10 @@ describe('shared control styles', () => {
     for (const title of ['.pane-title', '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child']) expect([value(title, 'overflow'), value(title, 'text-overflow')], title).toEqual(['hidden', 'ellipsis'])
     // A flex item keeps its text's width unless told otherwise.
     expect([value('.pane-title', 'min-width'), value('.ssis-props-header-lines', 'min-width'), value('.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-title:last-child', 'min-width')]).toEqual(['0', '0', '0'])
+    // Under a tab that names the panel its header's title goes, and keeps its room so that no button moves.
+    const tabbed = ':is(.popout-window, .dock-pane[data-pane-tabbed])'
+    expect(value(`${tabbed} .pane-header > .pane-title`, 'visibility')).toBe('hidden')
+    expect(value(`${tabbed} .ssis-props-header-lines > .pane-title`, 'display')).toBe('none')
   })
 
   it('gives the buttons of a squeezed Solution Explorer a row of their own, so its search box keeps room for text', () => {
@@ -1165,7 +1169,7 @@ describe('forced colors', () => {
 
   it('keeps each Cross-Engine pane\'s servers on one row, so both editors start level', () => {
     expect([value('.cross-engine-chips', 'flex-wrap'), value('.cross-engine-chips', 'flex'), value('.cross-engine-add-btn', 'flex')]).toEqual([undefined, '1 1 0', 'none'])
-    // The widths CrossEngineEditor counts with.
-    expect([value('.cross-engine-chip', 'min-width'), value('.cross-engine-chip:not([data-live])', 'min-width')]).toEqual(['104px', '184px'])
+    // CrossEngineEditor alone decides each chip's width.
+    expect([value('.cross-engine-chip', 'min-width'), value('.cross-engine-chip:not([data-live])', 'min-width')]).toEqual(['0', undefined])
   })
 })

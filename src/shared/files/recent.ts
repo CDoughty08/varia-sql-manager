@@ -47,6 +47,51 @@ export function shortenPath(path: string, max: number = recentFilesLimits.labelC
   return name.slice(0, start) + '…' + end
 }
 
+/** The folder part of a file path, without the file name ("C:\\a\\b\\file.sql" -> "C:\\a\\b", "/a/file.sql" -> "/a"). */
+export function parentDirectory(path: string): string {
+  const index = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
+  if (index < 0) return ''
+  if (index === 0) return path[0]
+  if (index === 2 && path[1] === ':') return path.slice(0, 3)
+  return path.slice(0, index)
+}
+
+/** Folder segments of a file path as search keywords (most specific first, bounded for QuickInput's keyword cap). */
+export function pathFolderKeywords(path: string, limit = 16): string[] {
+  const dir = parentDirectory(path)
+  if (!dir) return []
+  const parts = dir.split(/[\\/]+/).filter(Boolean)
+  const seen = new Set<string>(), keywords: string[] = []
+  for (let index = parts.length - 1; index >= 0 && keywords.length < limit; index--) {
+    const part = parts[index]
+    const key = part.toLowerCase()
+    if (!seen.has(key)) { seen.add(key); keywords.push(part) }
+  }
+  return keywords
+}
+
+/**
+ * The shortest trailing folder suffix that tells `path` apart from `peers` (other open files with the same name).
+ * Returns the immediate parent folder when that already differs, or climbs until the suffix is unique.
+ */
+export function distinguishingFolder(path: string, peers: readonly string[], max = 48): string | undefined {
+  const dir = parentDirectory(path)
+  if (!dir) return undefined
+  const separator = path.includes('\\') ? '\\' : '/'
+  const parts = dir.split(/[\\/]+/).filter(Boolean)
+  if (!parts.length) return dir
+  const peerParts = peers
+    .filter(other => other && other.toLowerCase() !== path.toLowerCase())
+    .map(other => parentDirectory(other).split(/[\\/]+/).filter(Boolean))
+  let depth = 1
+  const tailKey = (list: readonly string[], count: number) => list.slice(-count).map(part => part.toLowerCase()).join('/')
+  while (depth < parts.length && peerParts.some(other => other.length >= depth && tailKey(other, depth) === tailKey(parts, depth))) {
+    depth++
+  }
+  const suffix = parts.slice(-depth).join(separator)
+  return shortenPath(suffix, max)
+}
+
 export type RecentMenuItem =
   | { readonly kind: 'file'; readonly id: string; readonly label: string; readonly mnemonic?: string }
   | { readonly kind: 'empty'; readonly label: string }
