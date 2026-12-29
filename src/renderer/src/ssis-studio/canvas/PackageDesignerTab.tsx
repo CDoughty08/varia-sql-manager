@@ -734,7 +734,7 @@ export default function PackageDesignerTab({
     scopeMutationGenRef.current += 1
     const edited = historyRef.current
     // Changes may be saved while the package is read, and then what was read does not have them even if nothing is unsaved by the end.
-    const before = edited?.current, unsaved = edited?.isLogicalDirty || edited?.isLayoutDirty
+    const before = edited?.current, savedAs = edited?.saved, unsaved = edited?.isLogicalDirty || edited?.isLayoutDirty
     const loaded = await ssisStudio.loadPackageGraph(packageId)
     if (!mountedRef.current) return
     const outside = linked && await ssisStudio.packageChangedOutside(packageId, durableStore ? durableStore.get(packageId)?.graphMeta?.fileSha256 : fileSha256Ref.current)
@@ -745,11 +745,12 @@ export default function PackageDesignerTab({
       refId: (edited && findExecutableAnywhere(edited.saved, linked.task.id)?.executable.refId) ?? linked.saved.refId
     })
     if (linked && edited && edited === historyRef.current && (!outside || unsaved || edited.current !== before)) {
-      // The canvas and its Undo stay. It gets only what the link wrote into the task, and the DTSID that saving gave a task without
-      // one. It also stays based on the version it was read from: the link counts as Varia's own write on top of that, and a change of
+      // The canvas and its Undo stay. It gets only what the link wrote into the task, and the DTSIDs that saving gave what had
+      // none. It also stays based on the version it was read from: the link counts as Varia's own write on top of that, and a change of
       // another program, which the canvas does not have, makes the next save ask.
       const { task, saved } = linked
       const base = { ...saved, id: task.id, dtsId: task.dtsId }
+      if (savedAs) edited.takeSavedIds(loaded, savedAs)
       if (written) edited.updateExecutableInPlace(task.id, item => mergeExecutableEdit(item, { base, opened: base, updated: { ...written, id: task.id } }))
       setModel(edited.current)
       setRevisionTick(t => t + 1)
@@ -1809,10 +1810,11 @@ export default function PackageDesignerTab({
     }
   }, [selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
 
-  const handleLinkSharedScriptTask = useCallback(async (sharedSourcePath: string): Promise<SsisExecutableDto> => {
+  const handleLinkSharedScriptTask = useCallback(async (sharedSourcePath: string, isOpen: () => boolean): Promise<SsisExecutableDto> => {
     const edited = editedTaskRef.current
-    // Nothing is saved for a task that is not there to take the script.
+    // Nothing is saved for a task that is not there to take the script, and nothing is linked once its editor was closed.
     const task = (): SsisExecutableDto => {
+      if (!isOpen()) throw new Error('The editor was closed before the script was linked.')
       const found = edited && historyRef.current && findExecutableAnywhere(historyRef.current.current, edited.id)?.executable
       if (!found) throw new Error('This task is no longer on the canvas. Undo its deletion there to link the script.')
       return found
@@ -1826,8 +1828,12 @@ export default function PackageDesignerTab({
     // The canvas may have been changed since that save, so only the file says what the link starts from. It has the task under the name
     // it was saved with, which another task can have on the canvas by now.
     const asSaved = () => edited && historyRef.current ? findExecutableAnywhere(historyRef.current.saved, edited.id)?.executable : undefined
-    const wanted = asSaved()
+    const wanted = asSaved(), history = historyRef.current, savedAs = history?.saved
     const file = await ssisStudio.loadPackageGraph(packageId)
+    if (history && savedAs) {
+      history.takeSavedIds(file, savedAs)
+      if (historyRef.current === history) setModel(history.current)
+    }
     const before = task(), savedTask = wanted && wanted.refId === asSaved()?.refId ? findSavedExecutable(file, wanted) : undefined
     if (!savedTask) throw new Error('This task was not found in the saved package, so nothing was linked. Try again to link the script.')
     await ssisStudio.linkSharedScript({

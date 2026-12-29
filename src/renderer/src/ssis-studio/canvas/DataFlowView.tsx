@@ -1949,11 +1949,13 @@ export default function DataFlowView({
   }, [model, selectedComponents, followComponent, leaveEditor, handleEditScriptComponent])
 
   /** Links the script in the component that the open editor shows. The user may have switched to another Data Flow meanwhile. */
-  const handleLinkSharedScriptComponent = useCallback(async (sharedSourcePath: string): Promise<SsisDataFlowComponentDto> => {
-    const taskId = editorTaskIdRef.current
-    // Nothing is saved for a component that is not there to take the script.
+  const handleLinkSharedScriptComponent = useCallback(async (sharedSourcePath: string, isOpen: () => boolean): Promise<SsisDataFlowComponentDto> => {
+    // The editor of another component can be open by the time the package is saved.
+    const taskId = editorTaskIdRef.current, edited = editedComponentRef.current
+    // Nothing is saved for a component that is not there to take the script, and nothing is linked once its editor was closed.
     const component = (): SsisDataFlowComponentDto => {
-      const item = editedComponentRef.current?.live()
+      if (!isOpen()) throw new Error('The editor was closed before the script was linked.')
+      const item = edited?.live()
       if (item) return item
       throw new Error(taskId && !taskSessionsRef.current.has(taskId) && dataFlowTasksRef.current.some(task => task.id === taskId)
         ? 'The Data Flow of this component is not loaded. Show it on the canvas to link the script.'
@@ -1964,6 +1966,7 @@ export default function DataFlowView({
     if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
       const pkgOk = await onEnsurePackageSavedRef.current()
       if (!pkgOk) throw new Error('Could not save package changes before linking shared script.')
+      component()
     }
     if (taskId && taskSessionsRef.current.get(taskId)?.history.isLogicalDirty) {
       const dfOk = await saveTaskSession(taskId)
@@ -2013,7 +2016,7 @@ export default function DataFlowView({
     setRevisionTick(t => t + 1)
     // Without a name: the editor applies a new one only after this.
     setRefreshNotice({ kind: 'ok', text: `Linked the Script Component to shared script ${sharedSourcePath}.` })
-    return editedComponentRef.current?.live() ?? before
+    return edited?.live() ?? before
   }, [ofOpenTask, saveTaskSession, ssisStudio, packageGraph.projectId, packageGraph.packageId, readAuthoritativeSidecar])
 
   const handleOpenPromoteScriptComp = useCallback((targetCompId?: string) => {

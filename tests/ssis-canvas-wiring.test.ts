@@ -529,7 +529,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       const changeOutside = () => { versions = [next()]; disk.others = ['z'] }
       const packageChangedOutside = async (_id: string, held: string | undefined) => !held || !versions.includes(held)
       /** For each save that names a version, whether it names one that the backend lets it write over without asking. */
-      const saves: boolean[] = []
+      const saves: boolean[] = [], sentIds: (readonly (string | undefined)[])[] = []
       const save = (base: string | undefined, { description }: { readonly description?: string }) => { if (base) saves.push(versions.includes(base)); disk.described = description ? { description } : {}; write() }
       // The id of a task stays. That of a component is the RefId it was saved with.
       const refId = () => controlFlow ? `Package\\${disk.name}` : `${flowRef}\\${disk.name}`, savedId = () => controlFlow || disk.name === 'a' ? 'a' : refId()
@@ -560,7 +560,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
         loadPackageGraph: async () => { const read = graph(); if (disk.linked) await afterRead?.(); return read },
         loadDataFlow: async ({ taskId }: { taskId: string }) => { const read = { ...flow, taskId, ...version(), components: taskId === flowId ? [scriptComponent(), second(), ...disk.others.map(name => component(name, 'Sort'))] : [flow.components[1]!] }; if (disk.linked) await afterRead?.(); return read },
         linkSharedScript, ensureScriptExternalized, openScript, registerDirtyDocument, packageChangedOutside,
-        savePackageGraph: async ({ executables, baseSha256 }: { executables: readonly { readonly objectName: string; readonly description?: string }[]; baseSha256?: string }) => { await saving; disk.name = executables[0]!.objectName; disk.dtsId ||= '{given}'; disk.second = executables[1]!.objectName; if (disk.secondDtsId === '') disk.secondDtsId = '{second}'; save(baseSha256, executables[1]!); return { ...graph(), ...version() } },
+        savePackageGraph: async ({ executables, baseSha256 }: { executables: readonly { readonly objectName: string; readonly description?: string; readonly dtsId?: string }[]; baseSha256?: string }) => { sentIds.push(executables.map(item => item.dtsId)); await saving; disk.name = executables[0]!.objectName; disk.dtsId ||= '{given}'; disk.second = executables[1]!.objectName; if (disk.secondDtsId === '') disk.secondDtsId = '{second}'; save(baseSha256, executables[1]!); return { ...graph(), ...version() } },
         saveDataFlow: async ({ components, baseSha256 }: { components: readonly { readonly name: string; readonly description?: string }[]; baseSha256?: string }) => { await saving; disk.name = components[0]!.name; disk.second = components[1]!.name; save(baseSha256, components[1]!); return { dataFlow: { ...flow, ...version(), components: [scriptComponent(), second()] } } },
         ...guard?.studio
       } })
@@ -590,7 +590,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
         const item = engine.items[0] as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }
         return item.executable?.objectDataXml ?? item.component?.properties?.find(property => property.name === 'VSTAProjectName')?.value
       }
-      return { ...designerView, editor, open, rename, source, choose, footer, applied, linkSharedScript, openScript, ensureScriptExternalized, unsaved, changeOutside, saves }
+      return { ...designerView, editor, open, rename, source, choose, footer, applied, linkSharedScript, openScript, ensureScriptExternalized, unsaved, changeOutside, saves, sentIds }
     }
 
     it('is linked by Apply, and what the link wrote stays', async () => {
@@ -798,7 +798,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     ] as const)('goes to its own task without a DTSID when another one takes its name while %s', async (_when, when) => {
       let go!: () => void
       const held = new Promise<void>(resolve => { go = resolve }), guard = asking('save')
-      const { host, engine, properties, editor, choose, applied, linkSharedScript } = await openEditor(false, undefined, '', { guard, dtsId: '', secondDtsId: '', ...(when === 'save' ? { saving: held } : { linking: held }) })
+      const { host, engine, properties, editor, choose, applied, linkSharedScript, sentIds } = await openEditor(false, undefined, '', { guard, dtsId: '', secondDtsId: '', ...(when === 'save' ? { saving: held } : { linking: held }) })
       const ids = engine.items.map(item => item.id) as [string, string]
       const set = (id: string, property: string, value: string) => act(() => { properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: id, executableName: id }, property, value) })
       if (when === 'save') set(ids[1], 'exec:delayValidation', 'True')
@@ -825,6 +825,66 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(linkSharedScript).toHaveBeenCalledWith(expect.objectContaining({ targetId: when === 'save' ? '{given}' : ids[0] }))
       expect(applied()).toContain('ST_linked')
       expect(engine.items.map(item => { const { objectName, description } = (item as unknown as { executable: SsisExecutableDto }).executable; return [item.id, objectName, description] })).toEqual([[ids[0], 'Prepare', 'Typed'], [ids[1], 'Child', undefined]])
+      // Once a save has given them DTSIDs, the next one names both tasks by them: by its name each would be taken for the other. Also after Undo.
+      const saved = when === 'save' || when === 'savedLink'
+      const savePackage = async () => { await act(async () => { await guard.dirty.dirtyCloseGuard.saveDocument(guard.ids().find(id => id.startsWith('pkg:'))!) }); return sentIds.at(-1) }
+      if (when === 'other') return
+      expect(await savePackage()).toEqual(saved ? ['{given}', '{second}'] : ['', ''])
+      if (!saved) return
+      await act(async () => { canvas.undo!() })
+      expect(await savePackage()).toEqual(['{given}', '{second}'])
+    })
+
+    it.each(['stays closed', 'gives way to that of another item'])('is not linked anywhere once its editor is closed while the package is saved for it, and %s', async then => {
+      let save!: () => void
+      const { engine, properties, editor, choose, footer, press, linkSharedScript, applied, sentIds, saves } = await openEditor(false, undefined, '', { saving: new Promise(resolve => { save = resolve }) })
+      act(() => {
+        if (controlFlow) properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: 'b', executableName: 'b' }, 'exec:description', 'Unsaved')
+        else properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 'b', componentName: 'b' }, 'dfComp:description', 'Unsaved')
+      })
+      await choose('shared-scripts/Clean')
+      await footer('Apply')
+      if (controlFlow) expect(sentIds).toHaveLength(1)
+      await act(async () => { editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      await press('Discard & Close')
+      expect(editor()).toBeNull()
+      const opens = then !== 'stays closed'
+      if (opens) await act(async () => { if (controlFlow) engine.options.onDoubleClickNode('b'); else engine.options.dataFlow!.onDoubleClickComponent('b') })
+      await act(async () => { save() })
+      await vi.waitFor(() => expect(saves).toHaveLength(1))
+      await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+      expect(linkSharedScript).not.toHaveBeenCalled()
+      expect(applied()).toBeUndefined()
+      expect(editor() !== null).toBe(opens)
+    })
+
+    it('is linked in its own item when its editor is closed and another one opened while it is linked', async () => {
+      let link!: () => void
+      const { engine, editor, choose, footer, press, linkSharedScript, applied } = await openEditor(false, undefined, '', { linking: new Promise(resolve => { link = resolve }) })
+      await choose('shared-scripts/Clean')
+      await footer('Apply')
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      await act(async () => { editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      await press('Discard & Close')
+      await act(async () => { if (controlFlow) engine.options.onDoubleClickNode('b'); else engine.options.dataFlow!.onDoubleClickComponent('b') })
+      await act(async () => { link() })
+      await vi.waitFor(() => expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked'))
+      expect(linkSharedScript).toHaveBeenCalledWith(expect.objectContaining({ targetId: controlFlow ? 'a' : `${flowRef}\\a` }))
+      expect(JSON.stringify(engine.items[1])).not.toMatch(/S[TC]_linked/)
+      expect(editor()).not.toBeNull()
+    })
+
+    it.each(['Apply', 'Apply & Edit Script…', 'Save'])('no longer shows why it could not be linked once %s is refused for a taken name', async how => {
+      const guard = asking(), { editor, rename, choose, footer } = await openEditor(true, undefined, '', { guard })
+      await choose('shared-scripts/Clean')
+      await footer('Apply')
+      expect(editor()!.textContent).toContain('The shared script is gone.')
+      await rename(controlFlow ? 'Prepare' : 'b')
+      expect(editor()!.textContent).toContain('The shared script is gone.')
+      if (how === 'Save') await act(async () => { expect(await guard.dirty.dirtyCloseGuard.saveDocument(guard.ids()[0]!)).toBe(false) })
+      else await footer(how)
+      expect(editor()!.textContent).not.toContain('The shared script is gone.')
+      expect(editor()!.textContent).toContain('already exists in this scope.')
     })
 
     it('is linked and renamed by one save, which keeps what the canvas changed meanwhile, and Undo leaves it linked', async () => {

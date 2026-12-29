@@ -3,7 +3,8 @@ import { openExpressionEditor, type SsisExpressionEditorRequest, type SsisExpres
 
 export type SsisEditorApplyHandler = () => Promise<boolean> | boolean
 
-export type SsisEditorApplyRegistrar = (handler: SsisEditorApplyHandler, opened: unknown) => () => void
+/** `onAttempt` runs before a save asks the editor to apply, also when an invalid field then refuses that before `handler` runs. */
+export type SsisEditorApplyRegistrar = (handler: SsisEditorApplyHandler, opened: unknown, onAttempt?: () => void) => () => void
 
 export const SsisEditorApplyContext = createContext<SsisEditorApplyRegistrar | null>(null)
 
@@ -13,15 +14,17 @@ export const SsisEditorApplyContext = createContext<SsisEditorApplyRegistrar | n
  * as clicking Apply Changes. `build` gives the item as the editor would apply it; what it gives before the first edit
  * tells the user's changes from the item's other settings (`editor-merge.ts`).
  */
-export function useRegisterSsisEditorApply<T>(handler: SsisEditorApplyHandler, build: () => T): void {
+export function useRegisterSsisEditorApply<T>(handler: SsisEditorApplyHandler, build: () => T, onAttempt?: () => void): void {
   const register = useContext(SsisEditorApplyContext)
   const handlerRef = useRef(handler)
   handlerRef.current = handler
+  const attemptRef = useRef(onAttempt)
+  attemptRef.current = onAttempt
   const [opened] = useState(build)
 
   useEffect(() => {
     if (!register) return
-    return register(() => handlerRef.current(), opened)
+    return register(() => handlerRef.current(), opened, () => attemptRef.current?.())
   }, [register, opened])
 }
 

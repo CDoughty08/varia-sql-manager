@@ -2743,6 +2743,24 @@ function mapExecutables(model: PackageDesignerModel, change: (exec: SsisExecutab
   return { ...model, executables: each(model.executables), eventHandlers: model.eventHandlers.map(handler => ({ ...handler, executables: each(handler.executables) })) }
 }
 
+type SavedItem = Pick<SsisExecutableDto, 'id' | 'refId' | 'dtsId'>
+
+/** Changes every task, constraint and event handler of the model. */
+function mapItems(model: PackageDesignerModel, change: <T extends SavedItem>(item: T) => T): PackageDesignerModel {
+  type Scope = Pick<PackageDesignerModel, 'executables' | 'precedenceConstraints' | 'eventHandlers'>
+  const inner = ({ executables, precedenceConstraints }: Omit<Scope, 'eventHandlers'>) => ({
+    executables: executables.map(exec => change({ ...exec, ...scope(exec) })), precedenceConstraints: precedenceConstraints.map(change)
+  })
+  const scope = (item: Scope): Scope => ({ ...inner(item), eventHandlers: item.eventHandlers.map(handler => change({ ...handler, ...inner(handler) })) })
+  return { ...model, ...scope(model) }
+}
+
+function savedItems(model: PackageDesignerModel): readonly SavedItem[] {
+  const items: SavedItem[] = []
+  mapItems(model, item => { items.push({ id: item.id, refId: item.refId, dtsId: item.dtsId ?? '' }); return item })
+  return items
+}
+
 /** The model with empty settings, rather than none known, for those of the given tasks that had none yet. */
 function withoutSettings(model: PackageDesignerModel, ids: ReadonlySet<string>): PackageDesignerModel {
   return mapExecutables(model, exec => ids.has(exec.id) && exec.objectDataXml === undefined ? { ...exec, objectDataXml: '' } : exec)
@@ -2823,6 +2841,27 @@ export class ControlFlowHistory {
     const change = (model: PackageDesignerModel) => mapExecutables(model, exec => exec.id === id ? update(exec) : exec)
     for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: change(entry.model) }
     this.savedModel = change(this.savedModel)
+  }
+
+  /**
+   * Takes over the DTSIDs that saving gave the tasks, constraints and event handlers without one. The next save finds each of them in
+   * the file by that: by the RefId it would find another one, if that had the name before. `asked` is what was saved when the
+   * reading of `file` began, as an item with another name in a save since then cannot be told by its RefId.
+   */
+  takeSavedIds(file: PackageDesignerModel, asked: PackageDesignerModel): void {
+    const now = new Map(savedItems(this.savedModel).map(item => [item.id, item]))
+    const known = new Set([...now.values()].map(item => item.dtsId.toLowerCase()))
+    const inFile = new Map<string, SavedItem | null>()
+    for (const item of savedItems(file)) if (item.refId) inFile.set(item.refId, inFile.has(item.refId) ? null : item)
+    const given = new Map<string, string>()
+    for (const { id, refId, dtsId } of savedItems(asked)) {
+      const found = !dtsId && now.get(id)?.dtsId === '' && now.get(id)?.refId === refId ? inFile.get(refId)?.dtsId : undefined
+      if (found && !known.has(found.toLowerCase())) given.set(id, found)
+    }
+    if (given.size === 0) return
+    const take = <T extends SavedItem>(item: T): T => item.dtsId || !given.has(item.id) ? item : { ...item, dtsId: given.get(item.id)! }
+    for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: mapItems(entry.model, take) }
+    this.savedModel = mapItems(this.savedModel, take)
   }
 
   /** What the file was read as or last saved with: the names there can differ from those on the canvas, the ids here cannot. */

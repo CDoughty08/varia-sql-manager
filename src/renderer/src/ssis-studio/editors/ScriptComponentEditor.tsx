@@ -63,7 +63,7 @@ export interface ScriptComponentEditorProps {
   readonly mayApply?: () => boolean
   readonly onApplyAndEditScript?: (updated: SsisDataFlowComponentDto, opts: SsisEditScriptRequest) => Promise<ScriptEditorOutcome>
   /** Links the script in the package and returns the component as it is afterwards. */
-  readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<SsisDataFlowComponentDto>
+  readonly onLinkSharedScript?: (sharedSourcePath: string, isOpen: () => boolean) => Promise<SsisDataFlowComponentDto>
   readonly onPromoteScript?: () => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -200,7 +200,7 @@ export default function ScriptComponentEditor({
     linkedPath: isLinked ? inspected?.sourcePath : undefined,
     isVisualBasic,
     onLink: onLinkSharedScript && (async sharedSourcePath => {
-      const linked = await onLinkSharedScript(sharedSourcePath)
+      const linked = await onLinkSharedScript(sharedSourcePath, () => aliveRef.current)
       linkedIdRef.current = linked.id
       return linked
     }),
@@ -546,12 +546,16 @@ export default function ScriptComponentEditor({
     return false
   }
 
+  /** What an earlier attempt failed on may be settled by now, also when this one is refused for something else. */
+  const startAttempt = () => setActionError('')
+
   const handleApplyOnly = async (): Promise<boolean> => {
-    if (runs.busy() || !mayApply() || refuseRef.current()) return false
+    if (runs.busy()) return false
+    startAttempt()
+    if (!mayApply() || refuseRef.current()) return false
     return await runs.run(async () => {
       const linksFirst = chosenScript.pending
       setActionBusy(true)
-      setActionError('')
       try {
         if (!await prepareApply()) return 'failed'
         const applied = onApply(latestRef.current.build()) !== false
@@ -569,15 +573,16 @@ export default function ScriptComponentEditor({
   }
   const applyRef = useRef(handleApplyOnly)
   applyRef.current = handleApplyOnly
-  useRegisterSsisEditorApply(() => runs.settle(() => applyRef.current()), buildUpdatedComponent)
+  useRegisterSsisEditorApply(() => runs.settle(() => applyRef.current()), buildUpdatedComponent, startAttempt)
 
   const handleApplyAndEdit = async () => {
-    if (runs.busy() || isVisualBasic || !onApplyAndEditScript || !mayApply() || refuseRef.current()) return
+    if (runs.busy() || isVisualBasic || !onApplyAndEditScript) return
+    startAttempt()
+    if (!mayApply() || refuseRef.current()) return
     await runs.run(async () => {
       const linksFirst = chosenScript.pending
       let outcome: ScriptEditorOutcome = 'failed'
       setActionBusy(true)
-      setActionError('')
       try {
         if (await prepareApply()) {
           const latest = latestRef.current

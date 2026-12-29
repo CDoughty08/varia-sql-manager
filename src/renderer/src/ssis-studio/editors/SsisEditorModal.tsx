@@ -110,8 +110,8 @@ export interface SsisEditorModalProps {
   readonly hasConnectedPaths?: boolean
   readonly initialScriptTier?: SsisScriptTier
   readonly onEditScript?: (opts: SsisEditScriptRequest) => Promise<void> | void
-  readonly onLinkSharedTaskScript?: (sharedSourcePath: string) => Promise<SsisExecutableDto>
-  readonly onLinkSharedComponentScript?: (sharedSourcePath: string) => Promise<SsisDataFlowComponentDto>
+  readonly onLinkSharedTaskScript?: (sharedSourcePath: string, isOpen: () => boolean) => Promise<SsisExecutableDto>
+  readonly onLinkSharedComponentScript?: (sharedSourcePath: string, isOpen: () => boolean) => Promise<SsisDataFlowComponentDto>
   readonly onPromoteScript?: () => void
   readonly onExtractProtectedScript?: () => Promise<boolean>
 }
@@ -200,6 +200,7 @@ export default function SsisEditorModal({
   const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
   const applyHandlerRef = useRef<SsisEditorApplyHandler | null>(null)
+  const onAttemptRef = useRef<(() => void) | undefined>(undefined)
   const openedRef = useRef<unknown>(undefined)
   const appliedRef = useRef(false)
   const expressionRef = useRef<{ readonly control: SsisExpressionEditorControl; changed: boolean } | null>(null)
@@ -214,8 +215,9 @@ export default function SsisEditorModal({
     dispose(): void
   } | null>(null)
 
-  const registerApply = useCallback<SsisEditorApplyRegistrar>((handler, opened) => {
+  const registerApply = useCallback<SsisEditorApplyRegistrar>((handler, opened, onAttempt) => {
     applyHandlerRef.current = handler
+    onAttemptRef.current = onAttempt
     openedRef.current = opened
     return () => {
       if (applyHandlerRef.current === handler) applyHandlerRef.current = null
@@ -427,6 +429,7 @@ export default function SsisEditorModal({
   }
 
   const applyFromCloseGuard = async (): Promise<boolean> => {
+    flushSync(() => onAttemptRef.current?.())
     if (waitsForExpression() || showInvalidField()) return false
     commitFocusedField()
     if (showInvalidField()) return false

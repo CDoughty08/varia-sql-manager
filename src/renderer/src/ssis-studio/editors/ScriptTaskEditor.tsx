@@ -44,7 +44,7 @@ export interface ScriptTaskEditorProps {
   readonly mayApply?: () => boolean
   readonly onApplyAndEditScript?: (updated: SsisExecutableDto, opts: SsisEditScriptRequest) => Promise<ScriptEditorOutcome>
   /** Links the script in the package and returns the task as it is afterwards. */
-  readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<SsisExecutableDto>
+  readonly onLinkSharedScript?: (sharedSourcePath: string, isOpen: () => boolean) => Promise<SsisExecutableDto>
   readonly onPromoteScript?: () => void
   readonly onExtractProtectedScript?: () => Promise<boolean>
   readonly onCancel: () => void
@@ -237,7 +237,7 @@ export default function ScriptTaskEditor({
     linkedPath: isLinked ? inspected?.sourcePath : undefined,
     isVisualBasic,
     onLink: onLinkSharedScript && (async sharedSourcePath => {
-      const linked = await onLinkSharedScript(sharedSourcePath)
+      const linked = await onLinkSharedScript(sharedSourcePath, () => aliveRef.current)
       linkedIdRef.current = linked.dtsId || linked.refId || linked.id
       return linked
     }),
@@ -429,12 +429,16 @@ export default function ScriptTaskEditor({
     return false
   }
 
+  /** What an earlier attempt failed on may be settled by now, also when this one is refused for something else. */
+  const startAttempt = () => setActionError('')
+
   const handleApplyOnly = async (): Promise<boolean> => {
-    if (runs.busy() || !mayApply() || refuseRef.current()) return false
+    if (runs.busy()) return false
+    startAttempt()
+    if (!mayApply() || refuseRef.current()) return false
     return await runs.run(async () => {
       const linksFirst = chosenScript.pending
       setActionBusy(true)
-      setActionError('')
       try {
         if (!await prepareApply()) return 'failed'
         const applied = onApply(latestRef.current.build()) !== false
@@ -452,15 +456,16 @@ export default function ScriptTaskEditor({
   }
   const applyRef = useRef(handleApplyOnly)
   applyRef.current = handleApplyOnly
-  useRegisterSsisEditorApply(() => runs.settle(() => applyRef.current()), buildUpdatedExecutable)
+  useRegisterSsisEditorApply(() => runs.settle(() => applyRef.current()), buildUpdatedExecutable, startAttempt)
 
   const handleApplyAndEdit = async () => {
-    if (runs.busy() || isVisualBasic || !onApplyAndEditScript || !mayApply() || refuseRef.current()) return
+    if (runs.busy() || isVisualBasic || !onApplyAndEditScript) return
+    startAttempt()
+    if (!mayApply() || refuseRef.current()) return
     await runs.run(async () => {
       const linksFirst = chosenScript.pending
       let outcome: ScriptEditorOutcome = 'failed'
       setActionBusy(true)
-      setActionError('')
       try {
         if (await prepareApply()) {
           const latest = latestRef.current
