@@ -873,6 +873,8 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       Element.prototype.scrollIntoView = origScroll
     }
     const rules = stylesheetRules()
+    expect(rules.some(r => r.selector === '.options-description-status > .options-error' && r.declarations.some(d => d.property === 'color' && d.value === 'var(--varia-inputValidation-errorForeground)') && r.declarations.some(d => d.property === 'font-size' && d.value === 'var(--varia-size-sm)'))).toBe(true)
+    expect(rules.some(r => r.selector === '.connect-error' && r.declarations.some(d => d.property === 'background' && d.value === 'var(--varia-inputValidation-errorBackground)'))).toBe(true)
     expect(rules.some(r => r.selector === '.options-overlay-alert' && r.declarations.some(d => d.property === 'position' && d.value === 'absolute') && r.declarations.some(d => d.property === 'left' && d.value === 'var(--varia-space-4)'))).toBe(true)
     expect(rules.some(r => r.selector === '.options-overlay-alert[data-tone="error"]' && r.declarations.some(d => d.property === 'background' && d.value === 'var(--varia-banner-errorBackground)') && r.declarations.some(d => d.property === 'color' && d.value === 'var(--varia-banner-errorForeground)'))).toBe(true)
     expect(rules.some(r => r.selector === '.shortcuts-page[data-has-alert] .shortcuts-mouse-wrap, .shortcuts-page[data-has-alert] .shortcuts-table' && r.declarations.some(d => d.property === 'padding-bottom'))).toBe(true)
