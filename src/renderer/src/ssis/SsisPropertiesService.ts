@@ -64,7 +64,7 @@ export interface CatalogWriteNotice {
   readonly partialCloneTarget?: { readonly folder: string; readonly environment: string }
 }
 export interface CatalogWriteEditor {
-  readonly writing?: { readonly requestId: string; readonly text: string; readonly stopping?: boolean }
+  readonly writing?: { readonly requestId: string; readonly verb: SsisAction['verb']; readonly text: string; readonly stopping?: boolean }
   readonly notice?: CatalogWriteNotice
   readonly pendingPanel?: CatalogEditorPanelIntent
   readonly scriptAction?: SsisAction
@@ -391,7 +391,7 @@ export class SsisPropertiesService extends SnapshotStore<SsisPropertiesSnapshot>
     const requestId = this.newId()
     const writeKey = writeRequestKey(id)
     this.requests.set(writeKey, requestId)
-    this.editCatalog(id, editor => ({ ...editor, writing: { requestId, text }, notice: undefined }))
+    this.editCatalog(id, editor => ({ ...editor, writing: { requestId, verb: action.verb, text }, notice: undefined }))
     let result: Awaited<ReturnType<VariaApi['executeSsis']>>
     try { result = await this.options.api.executeSsis({ connectionId: state.connectionId, requestId, action }) }
     catch (failure) { result = { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }

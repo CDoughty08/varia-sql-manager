@@ -37,7 +37,7 @@ import { probePillStatus } from '../live/status'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { gridTarget } from '../grid/anchor'
 import { gridLimits } from '../grid/constants'
-import { formatCount } from '../results/status'
+import { compactCount, formatCount } from '../results/status'
 import {
   canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filterCount, filtered, filterRunMessages, firstWorkingControl, focusOperations, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
   type SsisArrival, type SsisOperationsFilters, type SsisOperationsState, type SsisStepFrom, type TextFilter
@@ -336,14 +336,16 @@ function ListPage({ documentId, state, compact, back }: { readonly documentId: s
         {operationTiles.map((tile, index) => {
           const count = state.counts?.[index]
           const value = count === null || count === undefined ? undefined : formatCount(count)
+          const drawn = compact && count != null && count >= 100_000 ? compactCount(count) : value
           const clock = readAt?.slice(0, 5)
           const context = tile.lastHours ? clock ? `${tile.lastHours} h to ${clock}` : `Last ${tile.lastHours} hours` : clock ? `As of ${clock}` : 'Now'
           const pressed = tilePressed(state.filters, tile), tone = tile.series === 'failed24h' ? failureTone(count) : {}
+          const hint = readAt ? `Read at ${readAt}, before ${state.label} was disconnected` : pressed ? 'Show every status' : `Show only ${tile.label.toLowerCase()} operations`
           return <button key={tile.series} type="button" className="ssis-tile" disabled={!connected} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context, ...tone })}
-            title={readAt ? `Read at ${readAt}, before ${state.label} was disconnected` : pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
+            title={drawn === value ? hint : `${tile.label}: ${value} · ${hint}`} onMouseDown={preventBlur}
             // A narrow tab's fields are out of sight: what still waits in one is not this press's to apply.
             onClick={() => { if (compact) service.update(documentId, filters => toggleTile(filters, tile)); else updateWithDrafts(filters => toggleTile(filters, tile)) }}>
-            <Tile caption={tile.label} value={value} context={context} {...tone} />
+            <Tile caption={tile.label} value={drawn} context={context} {...tone} />
           </button>
         })}
       </div>}

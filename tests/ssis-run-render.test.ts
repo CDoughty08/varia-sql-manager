@@ -1290,6 +1290,24 @@ function monitorWidth(width: number): (to: number) => Promise<void> {
   return async to => { width = to; await act(async () => { for (const run of [...resized]) run() }) }
 }
 
+it('shortens large counts in a split while naming the exact count', async () => {
+  const { operations, live, host, mount } = setup()
+  const resize = monitorWidth(480)
+  const id = operations.open('source', 'operations')
+  await mount([id])
+  const handle = live.handles.at(-1) as FakeLiveHandle
+  await act(async () => {
+    handle.set({ status: 'live' })
+    handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1, samples: [{ probe: 'ssis.operations.list', costMs: 1, effectiveIntervalMs: 2000, metrics: [1, 2, 3, 1_000_001, 0] }] })
+  })
+  const succeeded = () => host.querySelector<HTMLButtonElement>('.ssis-tile[aria-label^="Succeeded:"]')!
+  expect(succeeded().textContent).toContain('1M')
+  expect(succeeded().getAttribute('aria-label')).toContain('1,000,001')
+  expect(succeeded().title).toContain('1,000,001')
+  await resize(1400)
+  expect(succeeded().textContent).toContain('1,000,001')
+})
+
 it('gives a narrow tab\'s rows the room: filters fold behind a button, and the way back to the list shows only with a preview', async () => {
   const { operations, connections, api, live, host, mount } = setup()
   document.body.append(host)

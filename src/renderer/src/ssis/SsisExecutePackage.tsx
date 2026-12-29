@@ -23,6 +23,7 @@ import Skeleton from '../kit/Skeleton'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
 import SearchField from '../kit/SearchField'
+import { useFocusNext } from '../kit/held-focus'
 import TabLabel from '../kit/TabLabel'
 import { formatCount } from '../results/status'
 import { freshEnterOnly } from './CatalogPanel'
@@ -297,6 +298,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
   useRevealField(root, { reveal, onRevealed }, false, () => {})
   // A new override's row comes last, which may be below what the table shows.
   const adding = useRef(false)
+  const addOverride = useRef<HTMLButtonElement>(null), focusNext = useFocusNext()
   useEffect(() => {
     if (!adding.current) return
     adding.current = false
@@ -372,10 +374,10 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
       </div>}
     </section>
 
-    <section className="ssis-exec-section" aria-label="Property overrides">
+    <section className="ssis-exec-section" aria-label="Property overrides" {...freshEnterOnly}>
       <div className="ssis-exec-section-head">
         <h3 className="properties-group-title">Property overrides</h3>
-        <button type="button" className="ssis-tool" disabled={state.executing || draft.propertyOverrides.length >= ssisLimits.executePropertyOverrides}
+        <button type="button" ref={addOverride} className="ssis-tool" disabled={state.executing || draft.propertyOverrides.length >= ssisLimits.executePropertyOverrides}
           onClick={() => { adding.current = true; service.addPropertyOverride(state.id) }}>
           <Icon name="add" />Add override
         </button>
@@ -393,7 +395,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
               </tr>
             </thead>
             <tbody>
-              {draft.propertyOverrides.map(row => {
+              {draft.propertyOverrides.map((row, index) => {
                 const needsSecret = state.pendingPresetPropertySecretIds.includes(row.id)
                 return <tr key={row.id} data-missing={needsSecret ? true : undefined}>
                 <td>
@@ -413,7 +415,12 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
                     onChange={event => service.updatePropertyOverride(state.id, row.id, { sensitive: event.target.checked })} />
                 </td>
                 <td data-wrap="never">
-                  <button type="button" className="ssis-tool" disabled={state.executing} onClick={() => service.removePropertyOverride(state.id, row.id)}>
+                  <button type="button" className="ssis-tool" disabled={state.executing} onClick={event => {
+                    // At the row limit, Add override becomes available only after the removal is drawn.
+                    if (event.currentTarget === event.currentTarget.ownerDocument.activeElement)
+                      focusNext(() => root.current?.querySelectorAll<HTMLButtonElement>('.ssis-exec-table tbody button')[index] ?? addOverride.current)
+                    service.removePropertyOverride(state.id, row.id)
+                  }}>
                     <Icon name="trash" />Remove
                   </button>
                 </td>

@@ -11,6 +11,7 @@ import CreateCatalogDialog from '../src/renderer/src/ssis/CreateCatalogDialog'
 import { createCatalogMessages } from '../src/renderer/src/ssis/CreateCatalogService'
 import { settle } from './fixtures/settle'
 import { expectStopped } from './fixtures/stopped'
+import { stylesheetRules } from './fixtures/css-rules'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -143,6 +144,13 @@ describe('Create Catalog refusing a password', () => {
     expect(alert()).toBeNull()
     expect(invalid()).toEqual([null, null])
     expect(vi.mocked(fixture.api.executeSsis)).not.toHaveBeenCalled()
+  })
+
+  it('aligns each file label with the first line of its path', async () => {
+    await openDialog(true)
+    const selector = '.create-catalog-files'
+    expect([...document.querySelectorAll(`${selector} dt + dd`)].map(path => path.textContent)).toEqual(['b.bak', 'd.mdf', 'l.ldf'])
+    expect(stylesheetRules().find(rule => rule.selector === selector)?.declarations).toContainEqual({ property: 'align-items', value: 'baseline' })
   })
 
   // So a refusal is only ever about a password: there is no OK to refuse until CLR integration is agreed to.

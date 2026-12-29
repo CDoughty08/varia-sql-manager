@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Legend, RunHistoryChart, shouldPlaceRunCardBelow } from '../src/renderer/src/ssis/RunHistory'
+import { Legend, RunHistoryChart, RunHistoryTiles, shouldPlaceRunCardBelow } from '../src/renderer/src/ssis/RunHistory'
 import { runHistory, type RunHistory } from '../src/renderer/src/ssis/run-page'
 import { stylesheetRules } from './fixtures/css-rules'
 
@@ -48,6 +48,14 @@ it('writes nothing over the bars: This run, and the numbers of the runs picked t
   // The outline is at most 2px and at most 15% of a bar, whose width is the plot's over their number: a thin bar still shows its colour.
   expect(css('.ssis-history-plot > .ssis-history-bar[data-compare-selected]')['box-shadow']).toBe('inset 0 0 0 min(2px, 15cqi / var(--ssis-history-bars)) var(--varia-foreground)')
   expect(document.querySelector('.ssis-history-chart')!.getAttribute('style')).toContain('--ssis-history-bars:3')
+})
+
+it('keeps the Median tile caption short and names the duration for assistive technology', () => {
+  const history = runHistory([{ id: 1, status: 7, started: '2026-12-10T01:00:00Z', ended: '2026-12-10T01:01:00Z' }], 1)
+  document.body.innerHTML = renderToStaticMarkup(createElement(RunHistoryTiles, { history }))
+  const median = document.querySelector('[aria-label^="Median:"]')!
+  expect(median.querySelector('.tile-context')!.textContent).toBe('of the succeeded runs')
+  expect(median.getAttribute('aria-label')).toContain('usual duration of the succeeded runs')
 })
 
 it('names the median in the legend with its value, and not at all while no run succeeded', () => {

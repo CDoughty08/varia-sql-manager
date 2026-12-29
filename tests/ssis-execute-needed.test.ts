@@ -285,6 +285,19 @@ describe('Execute Package missing values', () => {
     expect(reset().disabled).toBe(true)
   })
 
+  it('hands focus to the next Remove or Add override, without a held Enter pressing it', async () => {
+    const { fixture, documentId, container } = await open()
+    act(() => { fixture.ssisExecute.setActiveTab(documentId, 'advanced') })
+    const add = [...container.querySelectorAll('button')].find(item => item.textContent === 'Add override')!
+    for (let count = 0; count < 3; count++) act(() => { add.click() })
+    const [first, middle, last] = [...container.querySelectorAll('button')].filter(button => button.textContent === 'Remove')
+    for (const [button, next] of [[middle, last], [last, add], [first, add]]) {
+      act(() => { button.focus(); button.click() })
+      expect(document.activeElement).toBe(next)
+      expect(next.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))).toBe(false)
+    }
+  })
+
   it('goes to the row Add override adds, which a full table would show only once scrolled', async () => {
     const { fixture, documentId, container } = await open()
     act(() => { fixture.ssisExecute.setActiveTab(documentId, 'advanced') })
