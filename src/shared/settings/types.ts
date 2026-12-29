@@ -5,6 +5,17 @@ import type { ProviderId } from '../providers'
 /** When a changed value takes effect; the description pane says so for anything but 'immediately'. */
 export type SettingApplies = 'immediately' | 'nextExecution' | 'newConnections'
 
+/**
+ * When a setting row on the same page is enabled:
+ * - a boolean setting key (greyed while False);
+ * - an enum setting key with the values that enable it;
+ * - a set of per-use route keys with a default key (greyed unless at least one route resolves to `value`).
+ */
+export type SettingEnableRule =
+  | string
+  | { readonly key: string; readonly values: readonly string[] }
+  | { readonly defaultKey: string; readonly routes: readonly string[]; readonly value: string }
+
 interface SettingBase {
   /** A dotted id: `^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*){1,4}$`, at most 96 characters. */
   readonly key: string
@@ -24,8 +35,8 @@ interface SettingBase {
   readonly platforms?: readonly Platform[]
   /** A boolean setting on the same page: the row is greyed while it is True. */
   readonly disabledWhen?: string
-  /** A boolean setting on the same page: the row is greyed while it is False. */
-  readonly enabledBy?: string
+  /** When the row is enabled by another setting (or route group) on the same page; greyed otherwise. */
+  readonly enabledBy?: SettingEnableRule
   /** Validated, persisted and documented, but not rendered or searched in Options (a menu toggle with no row of its own). */
   readonly hidden?: true
   /** The default is 'immediately'. */

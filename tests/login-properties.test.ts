@@ -471,6 +471,32 @@ describe('Login Properties in the object dialog service', () => {
     await done
     expect(quiet.notify).not.toHaveBeenCalled()
   })
+
+  it('switches back to General and marks the password field when Login Properties fails with PASSWORD_POLICY from another page (UI-143)', async () => {
+    const run = setup({ lock: { locked: false } })
+    await run.open()
+    run.dialogs.setSecret('password', 'Weak')
+    run.dialogs.setSecret('confirm', 'Weak')
+    run.dialogs.setPage('securables')
+    expect(run.dialogs.current?.page).toBe('securables')
+    const ok = run.dialogs.ok()
+    run.execute.resolve({
+      ok: true,
+      value: {
+        steps: [{ status: 'failed', title: loginPasswordStepTitle, message: 'Password validation failed.' }],
+        messages: [],
+        elapsedMs: 1,
+        error: { code: 'PASSWORD_POLICY', message: 'Password validation failed.', retryable: true }
+      }
+    })
+    await ok
+    expect(run.dialogs.current).toMatchObject({
+      phase: 'failed',
+      page: 'general',
+      problemField: 'new-login-password',
+      error: { code: 'PASSWORD_POLICY' }
+    })
+  })
 })
 
 describe('Login Properties pages', () => {

@@ -295,6 +295,23 @@ describe('New Database as a document', () => {
     act(() => newDatabase.setOwner(id, 'dba'))
     expect(outcome()).toBeNull()
   })
+  it('explains why OK is disabled in its tooltip on open and when another section has a blocking problem (UI-144)', async () => {
+    const fixture = opened(), { newDatabase, id, state } = fixture
+    const page = mount(fixture)
+    await act(async () => { await settled() })
+    const ok = () => page.querySelector<HTMLButtonElement>('[data-command="newDatabase.ok"]')!
+    expect(ok().disabled).toBe(true)
+    expect(ok().title).toContain('Enter a database name.')
+    // With a valid name, OK is enabled and has no disabled reason appended.
+    act(() => newDatabase.setName(id, 'Sales'))
+    expect(ok().disabled).toBe(false)
+    expect(ok().title).toBe('OK')
+    // A blocking problem in Options (outside General) disables OK and explains why in its tooltip.
+    act(() => newDatabase.setOptions(id, { options: { ...state().options, targetRecoveryTimeSeconds: '999999' }, scoped: state().scoped }))
+    expect(ok().disabled).toBe(true)
+    expect(ok().title).not.toBe('OK')
+    expect(ok().title).toContain('OK\n')
+  })
   it('opens a tab on master at once, reads model in master, and starts from model\'s files in the default folders', async () => {
     const { newDatabase, documents, id, state, api } = opened()
     expect(documents.active).toMatchObject({ id, kind: 'newDatabase', name: 'New Database', dirty: false, connectionId: 'c1', database: 'master' })

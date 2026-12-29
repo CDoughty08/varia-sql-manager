@@ -476,7 +476,7 @@ export function PinnedServerRow({ node, edge, current, active, color, environmen
     data-selected={selected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     role={menu ? 'menuitem' : undefined} tabIndex={menu ? -1 : undefined}
     aria-label={name} title={clip([rowTooltip(node), ...tooltipFacts].filter(Boolean).join('\n'))} onMouseDown={handleMouseDown} onClick={handleClick} onKeyDown={handleKeyDown}>
-    <ServerBandContent node={node} twistie={<span className="oe-twistie"><Icon name={edge === 'top' ? 'chevron-up' : 'chevron-down'} /></span>}
+    <ServerBandContent node={node} twistie={<span className="oe-twistie"><Icon name={edge === 'top' ? 'arrow-up' : 'arrow-down'} /></span>}
       sublabel={sublabel} active={active} environment={environment} tag={tag} chips={status?.chips}
       multiSelected={multiSelected} inMultiSelect={inMultiSelect} incompatible={incompatible} lockedProvider={lockedProvider} />
   </button>

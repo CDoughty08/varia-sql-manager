@@ -62,7 +62,7 @@ export interface ExplorerSnapshot {
   readonly reveal?: number
 }
 /** How fresh the listing that shows a row is: the node it is a child of (or itself, expanded), for the pane's footer. */
-export interface ListingFreshness { readonly label: string; readonly updatedAt: number; readonly staleSince?: number }
+export interface ListingFreshness { readonly label: string; readonly updatedAt: number; readonly staleSince?: number; readonly serverName?: TreeNode['serverName'] }
 /**
  * The Object Explorer context keys (state scope), from the selected node; the Script As keys come from `scriptMenuState`
  * the object action keys from `actionMenuState`, and the SSIS verb keys from `ssisVerbMenuState`.
@@ -1292,7 +1292,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     let node = rowId === undefined ? undefined : this.nodes.get(rowOwner(rowId))
     if (node && rowId! > 0 && !(node.expanded && node.updatedAt !== undefined) && node.parent) node = this.nodes.get(node.parent)
     if (!node || node.updatedAt === undefined || !this.attached(node)) return undefined
-    return { label: node.label, updatedAt: node.updatedAt, ...(node.staleSince !== undefined ? { staleSince: node.staleSince } : {}) }
+    return {
+      label: node.label,
+      updatedAt: node.updatedAt,
+      ...(node.staleSince !== undefined ? { staleSince: node.staleSince } : {}),
+      ...(node.kind === 'server' && node.serverName ? { serverName: node.serverName } : {})
+    }
   }
 
   /** The node whose label is an inline Rename box. */

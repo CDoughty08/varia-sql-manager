@@ -939,4 +939,33 @@ describe('The Schedules grid', () => {
     expect(toolbarDelete.disabled).toBe(true)
     expect(document.activeElement).toBe(host.querySelector('.agent-schedules-row[aria-current]'))
   })
+
+  it('offers Retry beside Copy details on an initial Schedules read failure and reloads on click (UI-317)', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    fixture.api.describeObject
+      .mockResolvedValueOnce({ ok: false, code: 'TIMEOUT', error: 'The schedules read timed out.' } as never)
+      .mockResolvedValueOnce({ ok: true, value: { agentSchedules: model, elapsedMs: 1 } as ActionDescribeResult })
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    await settle()
+
+    const inline = host.querySelector('.inline-error')!
+    expect(inline).not.toBeNull()
+    expect(inline.textContent).toContain('The schedules read timed out.')
+    const buttons = [...inline.querySelectorAll<HTMLButtonElement>('button')]
+    expect(buttons.map(btn => btn.textContent)).toEqual(['Retry', 'Copy details'])
+    await act(async () => { buttons[0]!.click() })
+    await settle()
+    expect(host.querySelector('.inline-error')).toBeNull()
+    expect(host.querySelectorAll('table.agent-table tbody tr')).toHaveLength(1)
+  })
 })
