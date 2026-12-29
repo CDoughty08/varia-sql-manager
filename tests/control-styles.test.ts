@@ -1096,7 +1096,9 @@ describe('forced colors', () => {
     ] as const) {
       const style = computed(action, true, [list])
       expect([style.get('opacity'), style.get('color'), style.get('background-color'), style.get('outline-color')], list.join('') + ' ' + action.join('')).toEqual(['1', 'GrayText', 'Canvas', '1px solid Highlight'])
+      expect(computed(['.column-filter-count'], true, [list, action]).get('color'), `${list.join('')} count`).toBe('GrayText')
     }
+    expect(computed(['.column-filter-count'], true, [['.column-filter-actionlist', ':not([aria-disabled="true"])', ':focus'], ['.column-filter-action', '.active', ':not([aria-disabled])']]).get('color')).toBe('HighlightText')
     // Disabled .ssis-props-fx-btn.has-expr in ssis-properties.css stays GrayText instead of Highlight.
     const propsForced = cssRules(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')).filter(({ at }) => at.includes('@media (forced-colors: active)'))
     expect(propsForced.some(({ selector }) => selector.includes('.ssis-props-fx-btn.has-expr:not(:disabled)'))).toBe(true)

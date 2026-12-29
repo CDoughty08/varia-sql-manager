@@ -16510,6 +16510,10 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
   .qs-btn[aria-pressed="true"]:disabled,
   .ssis-deploy-browse-btn.is-open:disabled,
   .ssis-script-ed-mode-card.is-active:disabled { opacity: 1; color: GrayText; background: transparent; border-color: GrayText; transition: none; }
+  .column-filter-actionlist:not([aria-disabled="true"]):focus .column-filter-action.active:not([aria-disabled]) .column-filter-count { color: HighlightText; }
+  .column-filter-actionlist[aria-disabled="true"] .column-filter-count,
+  .column-filter-actionlist[aria-disabled="true"] .column-filter-actionhead,
+  .column-filter-action[aria-disabled] .column-filter-count { color: GrayText; }
   .column-filter-actionlist:focus .column-filter-action.active[aria-disabled],
   .column-filter-actionlist[aria-disabled="true"]:focus .column-filter-action.active { background: Canvas; color: GrayText; opacity: 1; outline: 1px solid Highlight; outline-offset: -1px; }
   .notification-bell[aria-disabled="true"], .notification-bell[aria-disabled="true"] .codicon { opacity: 1; color: GrayText; }
