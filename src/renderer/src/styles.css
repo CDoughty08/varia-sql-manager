@@ -1674,6 +1674,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-bar-action.plan-menu-trigger[aria-expanded="true"]:not([data-active]) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); border-color: var(--varia-descriptionForeground); transition: none; }
 .query-bar-action.plan-menu-trigger[data-active] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); font-weight: 500; transition: none; }
 .query-bar-action.plan-menu-trigger[data-active]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); }
+button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-bar-action[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
 /* Its longest words hold the label's width, so turning a plan on or off moves nothing after the button. */
 .plan-menu-label { display: inline-grid; justify-items: start; white-space: nowrap; }
 .plan-menu-label > span, .plan-menu-label::before, .plan-menu-label::after { grid-area: 1 / 1; }
@@ -1755,7 +1756,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The tag shrinks inside its wrapper, so a long label ends in an ellipsis rather than running under the server list. */
 .environment-tag[data-place="query"] { flex: 0 1 auto; }
 /* Only focus draws the select's individual outline. Its shrink weight lets it give way before the environment tag. */
-.query-connection select.ui-field { flex: 0 1000 auto; min-width: 64px; max-width: 220px; border-block-width: 0; text-overflow: ellipsis; }
+.query-connection select.ui-field { flex: 0 1000 auto; field-sizing: content; min-width: 64px; max-width: 220px; border-block-width: 0; text-overflow: ellipsis; }
 .query-connection select.ui-field:not(:focus-visible) { outline: none; }
 .query-connection select.ui-field:focus-visible { position: relative; z-index: 1; }
 @container (max-width: 960px) {
@@ -2207,8 +2208,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .cell-preview-eol { flex: none; padding: 0 5px; border-radius: var(--varia-radius-sm); background: var(--varia-resultsGrid-headerSelectionBackground); color: var(--varia-resultsGrid-headerSelectionForeground); font-family: var(--varia-font-mono); font-weight: 600; font-size: var(--varia-size-xs); }
 .cell-preview-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
 /* As wide as its longest choice, so the bar wraps the same for every cell. */
-.cell-preview-lang { width: 112px; height: 20px; padding: 0 5px; font-size: var(--varia-size-xs); }
-.cell-preview-copy { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+.cell-preview-lang { width: 112px; height: var(--varia-control); padding: 0 5px; font-size: var(--varia-size-xs); }
+.cell-preview-copy { display: inline-flex; align-items: center; gap: 4px; height: var(--varia-control); padding: 0 7px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
 .cell-preview-copy:hover:not(:disabled) { background: var(--varia-list-hoverBackground); }
 .state-chip-trigger.cell-preview-chip { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; }
 .state-chip-trigger.cell-preview-chip[data-tone="warning"], .state-chip-trigger.cell-preview-chip[data-tone="warning"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
@@ -3863,6 +3864,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 /* Twelve 24px rows. */
 .quick-input-list { max-height: 288px; overflow-y: auto; overflow-x: hidden; margin-bottom: 4px; }
 .quick-input-row { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; line-height: 16px; white-space: nowrap; cursor: pointer; }
+.quick-input-row .environment-tag[data-place="list"] { margin-left: 0; }
 .quick-input-row:hover { background: var(--varia-list-hoverBackground); }
 /* $accent falls just below 4.5:1 on the Light hover fill, so matches (still bold) and the group label take the row's color there. */
 .quick-input-row:hover .quick-input-hl, .quick-input-row:hover .quick-input-group { color: inherit; }
@@ -4942,6 +4944,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .document-nav-item[aria-current="location"], .document-nav-item[aria-current="location"]:hover:not(:disabled) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); box-shadow: inset 2px 0 0 var(--varia-panelTitle-activeBorder); transition: none; }
 .document-nav-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .document-nav-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+[data-help-guide] .document-nav-item { height: auto; min-height: var(--varia-row); padding-block: var(--varia-space-1); }
+[data-help-guide] .document-nav-title { white-space: normal; line-height: var(--varia-line-sm); }
 .document-nav-item > .codicon-error { color: var(--varia-errorForeground); }
 .document-section { padding-top: var(--varia-space-3); }
 .document-section + .document-section { margin-top: var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); }
@@ -5026,6 +5030,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   @media (forced-colors: none) { .document-nav::-webkit-scrollbar { width: 5px; height: 5px; } }
   @media (forced-colors: active) { .document-nav { scrollbar-width: thin; } }
   .document-nav-item[aria-current="location"], .document-nav-item[aria-current="location"]:hover:not(:disabled) { box-shadow: inset 0 -2px 0 var(--varia-panelTitle-activeBorder); }
+  [data-help-guide] .document-nav-item { padding-block: 0; }
+  [data-help-guide] .document-nav-title { white-space: nowrap; }
   .document-actions { flex: 0 1 auto; margin-left: 0; }
   /* While they run, New Database and Restore have Stop in place of two verbs. The verbs' row is always their own, so that one less
      never takes a row from the header and moves the form. */
@@ -7411,17 +7417,20 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .cross-engine-panes[data-layout="vertical"] > .cross-engine-pane + .cross-engine-pane { border-top: 1px solid var(--varia-editorGroup-border); }
 .cross-engine-pane-header { display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); min-height: 28px; padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .cross-engine-pane.is-active > .cross-engine-pane-header { box-shadow: inset 0 -1px 0 var(--varia-focusBorder); }
-/* One row in both panes, whatever each holds: names shorten down to these widths, then chips fold into +N (visibleTargetChips). */
+/* One row in both panes, whatever each holds: TargetChips gives each chip its width (fitTargetChips), and the ones with no room fold into +N (visibleTargetChips). */
 .cross-engine-chips { display: flex; flex: 1 1 0; align-items: center; gap: var(--varia-space-1); min-width: 0; }
-.cross-engine-chip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 104px; max-width: 240px; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
-/* Keeps the word Disconnected whole beside a readable start of the name. */
-.cross-engine-chip:not([data-live]) { min-width: 184px; }
+.cross-engine-chip { position: relative; display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
 .cross-engine-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.cross-engine-chip-db { flex-shrink: 99; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
+.cross-engine-chip-db { flex-shrink: 10000; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
+/* Left out for want of room, but still read out after its server's name. */
+.cross-engine-chip[data-hide-db] .cross-engine-chip-db { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* TargetChips reads each part's full width before it shares the row's room. */
+.cross-engine-chips[data-measuring] .cross-engine-chip, .cross-engine-chips[data-measuring] .cross-engine-chip-name, .cross-engine-chips[data-measuring] .cross-engine-chip-db { flex: none; }
 .cross-engine-chip-offline { flex: none; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
 .cross-engine-chip-remove { display: inline-flex; flex: none; align-items: center; justify-content: center; margin-inline-start: auto; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); }
 .cross-engine-chip-remove:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .cross-engine-add-btn { display: inline-flex; flex: none; align-items: center; height: 20px; padding: 0 var(--varia-space-2); border: 1px dashed var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); font-weight: 500; white-space: nowrap; }
+.cross-engine-add-btn.is-compact { width: 22px; justify-content: center; padding: 0; }
 .cross-engine-add-btn:hover:not(:disabled) { border-style: solid; border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .cross-engine-more-btn { border-style: solid; padding: 0 var(--varia-space-1); font-variant-numeric: tabular-nums; }
 .cross-engine-add-btn.is-empty { border-style: solid; border-color: var(--varia-warningForeground); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
@@ -7467,7 +7476,8 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .multi-exec-mode-desc { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .multi-exec-mode-caveat { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .multi-exec-options { display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-1); }
-.multi-exec-options .checkbox-label { font-size: var(--varia-size-sm); color: var(--varia-foreground); cursor: pointer; }
+.multi-exec-options .checkbox-label { font-size: var(--varia-size-sm); color: var(--varia-foreground); }
+.multi-exec-options .checkbox-label:not(:has(input:disabled)) { cursor: pointer; }
 .multi-exec-cost { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-panel-background); }
 .multi-exec-cost-head { display: flex; flex: none; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); }
 .multi-exec-cost-summary { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
@@ -15181,24 +15191,30 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 }
 
 /* QOL-02: Environment-Aware Safety Guardrails & Read-Only Lock */
-.query-bar-action.query-lock-button[data-locked] {
-  background: var(--varia-statusPill-infoBackground);
-  color: var(--varia-statusPill-infoForeground);
-  border-color: var(--varia-button-border);
+button.ui-button.query-bar-action.query-lock-button[data-locked],
+button.ui-button.query-bar-action.query-lock-button[data-locked]:hover:not(:disabled) {
+  background: var(--varia-chip-activeBackground);
+  color: var(--varia-chip-activeForeground);
+  border-color: var(--varia-chip-activeBorder);
+  transition: none;
 }
-.query-bar-action.query-lock-button[data-blocked] {
+button.ui-button.query-bar-action.query-lock-button[data-blocked],
+button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:disabled) {
   background: var(--varia-statusPill-criticalBackground);
   color: var(--varia-statusPill-criticalForeground);
   border-color: var(--varia-notificationsError-border);
+  transition: none;
 }
 @media (forced-colors: active) {
-  .query-bar-action.query-lock-button[data-locked] {
+  button.ui-button.query-bar-action.query-lock-button[data-locked],
+  button.ui-button.query-bar-action.query-lock-button[data-locked]:hover:not(:disabled) {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
     border-color: CanvasText;
   }
-  .query-bar-action.query-lock-button[data-blocked] {
+  button.ui-button.query-bar-action.query-lock-button[data-blocked],
+  button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:disabled) {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;

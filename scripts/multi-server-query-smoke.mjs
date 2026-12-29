@@ -9,7 +9,7 @@ import { resolve } from 'node:path'
 import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
-  anyResultGrid, backendReady, connectDialogWindow, crossEngineBar, crossEngineGuardStrip, crossEnginePane,
+  anyResultGrid, backendReady, connectDialogWindow, crossEngineBar, crossEngineChips, crossEngineGuardStrip, crossEnginePane,
   expectEditorShown, explorerMultiBar, explorerTree, part, editorTextbox, gridCell, messages, messagesFilterBar, outputPane, outputPosition, multiExecuteDialog, multiRunSummary, multiTargetPopover,
   multiTargetTrigger, outputView, placesDuring, queryBarButton, quickInputBox, resultTab, serverTypeChoice, submitConnect, toolbarButton,
   queryCostPrompt
@@ -386,6 +386,20 @@ try {
   const bqPane = crossEnginePane(page, 'bigquery')
   await expect(sqlPane).toBeVisible()
   await expect(bqPane).toBeVisible()
+  // A server name shows whole before any database gets room, and a database is readable or left out.
+  let databasesLeftOut = 0
+  for (const width of [1360, 1200, 1100, 1024]) {
+    await resizeContent(application, page, width, 860)
+    for (const pane of [sqlPane, bqPane]) {
+      await expect.poll(async () => {
+        const chips = await crossEngineChips(pane)
+        return chips.length > 0 && !(chips.some(chip => chip.cut) && chips.some(chip => chip.database)) && chips.every(chip => !chip.databaseCut || chip.database >= 40)
+      }, { message: `target chips at ${width} px` }).toBe(true)
+      databasesLeftOut += (await crossEngineChips(pane)).filter(chip => !chip.database).length
+    }
+  }
+  expect(databasesLeftOut).toBeGreaterThan(0)
+  await resizeContent(application, page, 1360, 860)
   await setEditorValue('SELECT TOP 5 1 AS Id;', sqlPane)
   await setEditorValue('SELECT 1 AS Id LIMIT 5;', bqPane)
 
