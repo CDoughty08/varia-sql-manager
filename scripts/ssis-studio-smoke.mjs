@@ -36,6 +36,7 @@ import {
   ssisExplorerHeader,
   ssisPane,
   ssisPaneMenuButton,
+  ssisClosePaneButton,
   ssisPaneTab,
   ssisTreeFit,
   statusBar,
@@ -1101,8 +1102,17 @@ try {
     return !!box && box.width > 100 && box.height > 100
   }, { timeout: 20_000 }).toBe(true)
 
+  // Beside Find in Solution the pane's tab says what it is, so the bar names the package only.
+  await expect(ssisPaneTab(page, 'variables')).toBeVisible()
+  for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: false, name: true }), `Variables toolbar under its tab at ${width} px`).toEqual(overviewVarsBar[index])
+  // Alone again it has no tab, and says so itself.
+  await ssisPaneTab(page, 'search').click()
+  await ssisClosePaneButton(page, 'search').click()
+  await expect(ssisPaneTab(page, 'variables')).toBeHidden()
   for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: true, name: false }), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
   for (const width of [540, 332]) await varsBarAt(width, { title: false, name: false })
+  await nativeLayout('ssisWindow.search')
+  await ssisPaneTab(page, 'variables').click()
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
   // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas + interactive Column Lineage trace.

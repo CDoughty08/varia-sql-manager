@@ -7,13 +7,17 @@ import { mainDocument, windows } from './windows'
 /** Where focus was before a menu or the quick input took it, and how to return there; the DOM version is `domFocusAdapter`. */
 export interface FocusAdapter { capture(): unknown; restore(target: unknown): void }
 
-let givingBack = false
-/** Whether the focus that arrives now is given back by a menu, the quick input or a dialog that closed: the user moved it nowhere. */
-export const focusGivenBack = (): boolean => givingBack
-function giveBack(focus: () => void): void {
-  const outer = givingBack
+let givingBack = false, arrivedLate: Event | undefined
+/** Whether this `focusin` is focus that a menu, the quick input or a dialog gives back as it closes: the user moved it nowhere. */
+export const focusGivenBack = (event: Event): boolean => givingBack || event === arrivedLate
+function giveBack(element: HTMLElement, options?: FocusOptions): void {
+  const outer = givingBack, doc = element.ownerDocument
   givingBack = true
-  try { focus() } finally { givingBack = outer }
+  try { element.focus(options) } finally { givingBack = outer }
+  if (doc.hasFocus?.() !== false || doc.activeElement !== element) return
+  // A window the OS has not focused yet sends its `focusin` when it is: that one, unless the user or another focus comes first.
+  const input = windows.inputRevision
+  doc.addEventListener('focusin', event => { if (event.target === element && input === windows.inputRevision) arrivedLate = event }, { capture: true, once: true })
 }
 
 /**
@@ -44,7 +48,7 @@ export function domFocusAdapter(
         const open = topModalOf(target.ownerDocument) ?? mainModal ?? openModal()
         if (modal ? modal === open : !open) {
           focusWindowOf(target)
-          giveBack(() => target.focus({ preventScroll: true }))
+          giveBack(target, { preventScroll: true })
           if (target.ownerDocument.activeElement === target) return
         }
       }
@@ -179,7 +183,7 @@ export function returnFocusTo(element: HTMLElement | null | undefined, main: Win
   const apply = () => {
     if (!element.isConnected || view?.closed) return
     if (raise && view && view !== main) view.focus()
-    giveBack(() => element.focus())
+    giveBack(element)
   }
   if (element.closest('[inert]')) afterModalUninerts(doc, element, apply)
   else apply()
