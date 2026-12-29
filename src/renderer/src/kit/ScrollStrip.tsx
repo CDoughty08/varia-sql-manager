@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
-import { scrollRow } from './Chip'
+import { useScrollRow } from './Chip'
 import { revealSelectedTabOffset, stepScrollDelta, stripClipState } from './object-inspector'
 
 interface ScrollStripProps {
@@ -72,6 +72,8 @@ export default function ScrollStrip({ label, className, children, end, role = 't
     if (!row.contains(row.ownerDocument.activeElement) || now[0]?.getAttribute('role') === 'tab') reveal()
   })
 
+  useScrollRow(viewport, !!chosen)
+
   const arrow = (direction: -1 | 1) => {
     const left = direction === -1
     const title = `Scroll ${label} ${left ? 'left' : 'right'}`
@@ -91,7 +93,7 @@ export default function ScrollStrip({ label, className, children, end, role = 't
   const pinnedControls = end && <div ref={pinned} className="scroll-strip-end">{end}</div>
   return <div ref={strip} role={role} aria-label={label} className={`scroll-strip ${className}`}>
     {clip.overflow && arrows === 'around' && arrow(-1)}
-    <div ref={viewport} className="scroll-strip-viewport" onScroll={measure} onWheel={chosen ? scrollRow : undefined}
+    <div ref={viewport} className="scroll-strip-viewport" onScroll={measure}
       data-clip-start={clip.start || undefined} data-clip-end={clip.end || undefined}>
       <div ref={content} className="scroll-strip-content">{children}</div>
     </div>

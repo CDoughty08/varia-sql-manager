@@ -248,7 +248,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     }
   })
 
-  it('mounts no in-flow catalog write feedback or InlineError above toolbars/grids in SsisEnvironmentEditor.tsx (including SsisFolderActions and SsisParameterBindings)', () => {
+  it('mounts no in-flow catalog write feedback or InlineError above toolbars/grids in SsisEnvironmentEditor.tsx and SsisReferences.tsx', () => {
     const src = read('src', 'renderer', 'src', 'ssis', 'SsisEnvironmentEditor.tsx')
     expect(src).not.toContain('InlineError')
     expect(src).not.toContain('CatalogEditorFeedback')
@@ -262,6 +262,12 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
       const between = sliceBetween(src, start, end, label)
       expect(between, `${label}: nothing in-flow above toolbar`).not.toMatch(/role="alert"|role="status"|InlineError|ssis-notice|StepResultsList/)
     }
+    const refs = read('src', 'renderer', 'src', 'ssis', 'SsisReferences.tsx')
+    expect(refs).not.toContain('InlineError')
+    expect(refs).not.toMatch(/className="[^"]*ssis-notice/)
+    expect(refs).toContain('<CatalogWriteStatus')
+    const refsAbove = sliceBetween(refs, 'return <div className="ssis-references">', 'role="toolbar"', 'SsisReferences')
+    expect(refsAbove, 'SsisReferences: nothing in-flow above toolbar').not.toMatch(/role="alert"|role="status"|InlineError|ssis-notice/)
   })
 
   it('mounts no question, stop or read problem in flow above the tiles, history or grids in SsisOperations.tsx', () => {
@@ -275,8 +281,8 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
       ['className="ssis-page ssis-run"', '<div className="ssis-run-summary">', 'a run'],
       ['<PackageRunHistory', '<GrownGrid', 'a package']
     ] as const) expect(sliceBetween(src, start, end, 'SsisOperations.tsx').replace(/<CatalogProblem [^>]*>/, ''), `${label}: nothing in flow above its grid`).not.toMatch(above)
-    // A read problem fills a page only while the page has nothing else to show.
-    expect(src.match(/\{!model && problem\}/g)).toHaveLength(1)
+    // A read problem fills a page (centered via CatalogProblem) only while the page has nothing else to show.
+    expect(src.match(/<ReadProblem \{\.\.\.problemProps\} centered \/>/g)).toHaveLength(3)
     // A run's live controls grey when it ends instead of leaving the header.
     expect(src).toMatch(/\.\.\.wasLive \? \[\{ command: 'ssis\.stopOperation'/)
     const css = read('src', 'renderer', 'src', 'styles.css')
@@ -286,7 +292,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
 
   it('surfaces loaded preset secret/environment notices via StateChipPopover rather than an in-flow banner in SsisExecutePackage.tsx', () => {
     const src = read('src', 'renderer', 'src', 'ssis', 'SsisExecutePackage.tsx')
-    const banner = sliceBetween(src, 'const banner = <>', 'const frame: FrameState', 'SsisExecutePackage.tsx banner')
+    const banner = sliceBetween(src, 'const banner = model ? <>', 'const frame: FrameState', 'SsisExecutePackage.tsx banner')
     expect(banner).not.toContain('missingPresetSecretCount')
     expect(banner).not.toContain('Loaded preset omitted')
     // Typing the last required value must not take a bar away above the field: the header's chip says it instead.

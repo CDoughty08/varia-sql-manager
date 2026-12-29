@@ -117,10 +117,11 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
       if (!this.changed(existing.id)) this.refresh(existing.id)
       return existing.id
     }
-    const document = this.options.documents.openCustom(this.kind, catalogPropertiesTabName(displayText(target.name)), connection.id, catalogDatabase)
+    const serverLabel = connection.displayName || connection.server
+    const document = this.options.documents.openCustom(this.kind, catalogPropertiesTabName(displayText(serverLabel)), connection.id, catalogDatabase)
     this.targetBindings.bind(document.id, connection.id)
     this.put({
-      id: document.id, target, connectionId: connection.id, server: connection.server, serverLabel: connection.displayName || connection.server, phase: 'loading',
+      id: document.id, target, connectionId: connection.id, server: connection.server, serverLabel, phase: 'loading',
       disconnected: false, edits: 0, frame: initialFrameState(catalogPropertySections)
     })
     void this.describe(document.id)
@@ -338,10 +339,20 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     this.publish({ documents: rest })
   }
 
+  private syncLabel(state: CatalogPropertiesState, connection: LiveConnection | undefined): void {
+    if (!connection) return
+    const nextLabel = connection.displayName || connection.server
+    if (nextLabel === state.serverLabel) return
+    this.patch(state.id, { server: connection.server, serverLabel: nextLabel })
+    this.options.documents.update(state.id, { name: catalogPropertiesTabName(displayText(nextLabel)) })
+  }
+
   /** A disconnect keeps the model and draft; once its own connection is back, a document without changes reads again. */
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().documents)) {
-      const disconnected = !this.live(state.connectionId) || !this.targetBindings.matchesConnection(state.id, state.connectionId) || this.options.documents.get(state.id)?.connectionId !== state.connectionId
+      const connection = this.live(state.connectionId)
+      const disconnected = !connection || !this.targetBindings.matchesConnection(state.id, state.connectionId) || this.options.documents.get(state.id)?.connectionId !== state.connectionId
+      if (!disconnected) this.syncLabel(state, connection)
       if (state.disconnected === disconnected) continue
       this.patch(state.id, { disconnected })
       // As Database Properties: a request in flight is cancelled; a lost Apply's outcome is unknown, and a lost read leaves the last one.
@@ -362,7 +373,9 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
         continue
       }
       if (connectionId === state.connectionId) {
-        const live = !!this.live(connectionId)
+        const connection = this.live(connectionId)
+        const live = !!connection
+        if (live) this.syncLabel(state, connection)
         if (state.disconnected && live) {
           this.patch(state.id, { disconnected: false })
           if (!this.changed(state.id)) this.refresh(state.id)
@@ -386,13 +399,17 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
         : state.phase === 'loading'
           ? { phase: (state.model ? 'ready' : 'loadFailed') as CatalogPropertiesPhase }
           : {}
+      const nextLabel = connection ? (connection.displayName || connection.server) : undefined
       this.patch(state.id, {
         connectionId,
         disconnected: !connection,
-        ...(connection ? { server: connection.server, serverLabel: connection.displayName || connection.server } : {}),
+        ...(connection ? { server: connection.server, serverLabel: nextLabel! } : {}),
         ...(folderId ? { creatingFolderBusy: undefined } : {}),
         ...phaseReset
       })
+      if (nextLabel && nextLabel !== state.serverLabel) {
+        this.options.documents.update(state.id, { name: catalogPropertiesTabName(displayText(nextLabel)) })
+      }
       if (connection && !this.changed(state.id)) this.refresh(state.id)
     }
   }

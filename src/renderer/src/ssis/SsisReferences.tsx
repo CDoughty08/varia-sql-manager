@@ -5,12 +5,12 @@ import type { SsisProjectModel } from '../../../shared/ssis/schema.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { GrownGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
-import InlineError from '../kit/InlineError'
 import SearchField from '../kit/SearchField'
 import type { LiveRowActions } from '../menus/targets'
 import type { GridViewState } from '../results/ResultsService'
 import { formatCount } from '../results/status'
 import { CatalogQuestion, freshEnterOnly, usePanelFocus } from './CatalogPanel'
+import { CatalogWriteStatus } from './SsisEnvironmentEditor'
 import { alreadyReferenced, bindingName, environmentKey, lostByRemoving, referenceName, referenceTree, sameChoice, suppliedBy, suppliedByReference, unsupplied, type ReferenceChoice } from './references'
 import { idleReferences } from './SsisPropertiesService'
 
@@ -92,12 +92,9 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     wasOpen.current = open
     wasRemoving.current = editor.removing !== undefined
   }, [open, canEdit, editor.removing])
+  const rowKeys = useMemo(() => model.references.map(reference => String(reference.id)), [model.references])
+  const selectRow = useMemo(() => editor.selectAdded ? { key: String(editor.selectAdded.id), seq: editor.selectAdded.seq } : undefined, [editor.selectAdded])
   return <div className="ssis-references">
-    {editor.writing && <div className="ssis-notice" role="status"><Icon name="loading" spin /><span className="ssis-notice-text">{editor.writing.text}…</span></div>}
-    {editor.notice?.tone === 'success' && <div className="ssis-notice" role="status"><Icon name="check" /><span className="ssis-notice-text">{editor.notice.text}</span>
-      <button type="button" aria-label="Dismiss notice" onClick={() => service.dismissReferenceNotice(documentId)}><Icon name="close" /></button></div>}
-    {editor.notice?.tone === 'error' && <InlineError message={editor.notice.text} code={editor.notice.code} context={`Changing the references of ${model.name}`}
-      actions={[{ label: 'Dismiss', run: () => service.dismissReferenceNotice(documentId) }]} />}
     {model.bindings.length > 0 && <p className="ssis-references-summary">
       <span>{referencesText.bound(model.bindings.length, model.truncated)}</span>
       {model.truncated ? <span>{referencesText.partial}</span>
@@ -107,13 +104,14 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
     <div className="ssis-references-bar" role="toolbar" aria-label="References" tabIndex={-1} ref={barRef} {...freshEnterOnly}>
       <button type="button" ref={addRef} disabled={!canEdit} onClick={() => service.openAddReference(documentId)}><Icon name="add" />{referencesText.add}</button>
       <button type="button" ref={removeRef} className="danger" disabled={!canEdit || selected === undefined} onClick={() => service.askRemoveReference(documentId)}><Icon name="trash" />{referencesText.remove}</button>
-      {readOnly && <span className="ssis-properties-note">{readOnly}</span>}
+      <CatalogWriteStatus documentId={documentId} writing={editor.writing} canWrite={canEdit} readOnly={readOnly} stoppable={false} />
     </div>
     {editor.adding && <AddPanel documentId={documentId} model={model} />}
     {editor.removing !== undefined && <RemoveQuestion documentId={documentId} model={model} referenceId={editor.removing} />}
     {model.references.length === 0 ? <p className="ssis-properties-note">{referencesText.empty}</p>
       : <div className="ssis-properties-grid">
         <GrownGrid table={table} label="References" preset="page" fit maxRows={Infinity} suggestedName={`${displayText(model.name)}-References`} state={gridState} rows={rows}
+          rowKeys={rowKeys} selectRow={selectRow} onSelectRowConsumed={seq => service.consumeAddedReference(documentId, seq)}
           onActiveRow={row => service.selectReference(documentId, row === undefined ? undefined : model.references[row]?.id)} />
       </div>}
   </div>

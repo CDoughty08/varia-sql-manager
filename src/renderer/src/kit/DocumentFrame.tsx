@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { menuTitle } from '../../../shared/commands/menus'
@@ -10,7 +10,7 @@ import { useCommandsEnabled, useCommandsToggled, useKeybindingsRevision } from '
 import { observeResize } from '../core/windows'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import { pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
+import { frameLimits, pendingReveal, restoredSection, revealBy, scrolledTo, sectionKey, sectionLabel, selectSection, setScriptOpen, spySection, toggleSection, resizeScript, verbTooltip, type FrameState, type SectionInfo } from './document-frame'
 import { useHeldFocus } from './held-focus'
 import ScriptDrawer, { type ScriptDrawerProps } from './ScriptDrawer'
 import { PillTooltips } from './StatusPill'
@@ -338,7 +338,7 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
   // (the effect below), which counts as chosen so the end of the scroll keeps it marked.
   // A section the owner showed before it was listed (a job's History while the job loads) is scrolled to once it is.
   const restored = useRef(restoredSection(frame, sections) ?? pendingReveal(frame, sections)).current
-  const restoring = useRef(restored !== undefined)
+  const holding = useRef(restored !== undefined)
   const chosen = useRef<string | undefined>(restored)
   const reveal = useRef<string | undefined>(restored)
   const pending = useRef<(() => void) | undefined>(undefined)
@@ -347,7 +347,7 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
   const revealed = useRef(frame.reveal)
   if (frame.reveal !== revealed.current) {
     revealed.current = frame.reveal
-    restoring.current = false
+    holding.current = true
     chosen.current = frame.section
     reveal.current = frame.section
   }
@@ -357,7 +357,7 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
     wasBrief.current = brief
     const marked = brief ? undefined : restoredSection(frame, sections)
     if (marked) {
-      restoring.current = false
+      holding.current = true
       chosen.current = marked
       reveal.current = marked
     }
@@ -372,7 +372,7 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
     if (element) column.scrollTop = topOf(target, element)
   })
   const choose = (section: string) => {
-    restoring.current = false
+    holding.current = true
     chosen.current = section
     const element = content.current?.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, section))}`)
     // An open section scrolls now; a collapsed one once it has opened (the render that opens it runs the effect above).
@@ -381,10 +381,22 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
     onFrame(selectSection(frame, sections, section))
   }
   const scrollInput = () => {
-    if (!restoring.current) return
-    restoring.current = false
+    if (!holding.current && chosen.current === undefined && reveal.current === undefined) return
+    holding.current = false
     chosen.current = undefined
     reveal.current = undefined
+  }
+  const interactiveControl = 'button, input, select, textarea, a[href], label, [role="button"], [role="option"], [role="combobox"], [role="listbox"], [role="grid"], [role="row"], [role="gridcell"], [role="tab"], [role="checkbox"], [role="switch"]'
+  const insideChosenControl = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || chosen.current === undefined) return false
+    const target = event.target as HTMLElement | null
+    if (!target || target === content.current) return false
+    const section = target.closest<HTMLElement>('section[data-section]')?.dataset.section
+    return section === chosen.current && !!target.closest(interactiveControl)
+  }
+  const onSectionFocus = (event: FocusEvent<HTMLDivElement>) => {
+    const section = (event.target as HTMLElement).closest<HTMLElement>('section[data-section]')?.dataset.section
+    if (section && chosen.current !== undefined && section !== chosen.current) scrollInput()
   }
   const scrollKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
@@ -405,19 +417,35 @@ export function DocumentSections({ id, title, lead, sections, brief = false, fra
       if (brief) return
       const tops = sections.map(section => column.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, section.id))}`)?.offsetTop ?? 0)
       const chosenIndex = chosen.current === undefined ? undefined : sections.findIndex(section => section.id === chosen.current)
-      const index = spySection(tops, column, chosenIndex)
-      // Only remount restoration survives layout changes until scroll input; ordinary choices keep the original rule.
-      if (!restoring.current && column.scrollTop + column.clientHeight < column.scrollHeight - 1) chosen.current = undefined
+      const index = spySection(tops, column, chosenIndex, holding.current)
+      if (holding.current && index !== chosenIndex) {
+        holding.current = false
+        chosen.current = undefined
+      } else if (!holding.current && column.scrollTop + column.clientHeight < column.scrollHeight - 1) {
+        chosen.current = undefined
+      }
       if (index >= 0) onFrame(scrolledTo(frame, sections[index].id))
     })
   }
-  // SectionNav handles Tab into the content and stops propagation, so release restoration before that transfer.
-  return <div className="document-body" onKeyDownCapture={event => { if (!event.defaultPrevented && event.key === 'Tab') scrollInput() }}>
+  return <div className="document-body" onKeyDownCapture={event => {
+    if (event.defaultPrevented || event.key !== 'Tab') return
+    const target = event.target as HTMLElement | null
+    if (chosen.current !== undefined) {
+      if (target?.closest<HTMLElement>('section[data-section]')?.dataset.section === chosen.current) return
+      if (target?.closest('.document-nav')) {
+        const column = content.current
+        const sectionEl = column?.querySelector<HTMLElement>(`#${CSS.escape(sectionDomId(id, chosen.current))}`)
+        if (column && sectionEl && sectionEl.offsetTop > column.scrollTop + frameLimits.spyOffset) return
+      }
+    }
+    scrollInput()
+  }}>
     {sections.length > 1 && <SectionNav id={id} sections={sections} current={frame.section} onChoose={choose} />}
     {/* A tab stop of its own, so PageDown, PageUp and Space page through a section taller than the view; the list's keys
         only go from heading to heading. */}
     <div className="document-content document-sections" ref={content} onScroll={scrolled} onWheel={scrollInput} onTouchMove={scrollInput}
-      onPointerDownCapture={scrollInput}
+      onPointerDownCapture={event => { if (!insideChosenControl(event)) scrollInput() }}
+      onFocusCapture={onSectionFocus}
       onKeyDown={scrollKey}
       role="region" aria-label={`${title} sections`} tabIndex={0}>
       {lead}

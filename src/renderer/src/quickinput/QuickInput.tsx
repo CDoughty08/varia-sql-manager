@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { environmentTag } from '../../../shared/environments'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import Keybinding from '../Keybinding'
 import { windows } from '../core/windows'
@@ -34,7 +36,8 @@ function Highlighted({ text, ranges }: { text: string; ranges: readonly MatchRan
 }
 
 // A disabled row says so through aria-disabled; its hint is announced when it is accepted.
-const accessibleName = ({ item, group }: QuickInputRow): string => item.ariaLabel ?? [item.label, item.description, item.keybinding?.aria, group].filter(Boolean).join(', ')
+const accessibleName = ({ item, group }: QuickInputRow): string =>
+  item.ariaLabel ?? [item.label, environmentTag(item.environment)?.description, item.description, item.keybinding?.aria, group].filter(Boolean).join(', ')
 
 /** The quick input widget, rendered once at the root of the app; it shows whatever picker `QuickInputService` holds. */
 const liveAnchorDocument = (anchor: QuickInputView['anchor']): Document | undefined => {
@@ -158,6 +161,7 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
       }}>
       {icons && <span className="quick-input-icon" aria-hidden="true">{item.icon && <Icon name={item.icon} />}</span>}
       <span className="quick-input-label"><Highlighted text={item.label} ranges={row.ranges} /></span>
+      {item.environment && <EnvironmentTag environment={item.environment} place="list" about={item.label} />}
       {item.description && <span className="quick-input-description"><Highlighted text={item.description} ranges={row.descriptionRanges} /></span>}
       <span className="quick-input-end">
         {item.keybinding && <Keybinding label={item.keybinding} />}

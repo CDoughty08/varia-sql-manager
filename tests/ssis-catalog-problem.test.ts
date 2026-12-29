@@ -9,6 +9,7 @@ import CatalogProperties from '../src/renderer/src/ssis/CatalogProperties'
 import { catalogPropertiesMessages, type CatalogPropertiesState } from '../src/renderer/src/ssis/CatalogPropertiesService'
 import CreateCatalogDialog from '../src/renderer/src/ssis/CreateCatalogDialog'
 import { createCatalogMessages } from '../src/renderer/src/ssis/CreateCatalogService'
+import SsisProperties from '../src/renderer/src/ssis/SsisProperties'
 import { settle } from './fixtures/settle'
 import { expectStopped } from './fixtures/stopped'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -96,6 +97,32 @@ describe('Catalog Properties that cannot be read', () => {
     const { problem } = await failed({ code: 'CANCELLED', message: 'The read was stopped.', retryable: true })
     expect(problem.querySelector('[role="status"]')?.textContent).toBe('The read was stopped.')
     expectStopped(problem.innerHTML, 'The read was stopped.')
+  })
+
+  it('uses the same centered CatalogProblem when an SSIS Properties page fails its initial load, and keeps the banner when a prior model is shown', async () => {
+    const fixture = connected()
+    const message = 'The package Daily.dtsx no longer exists in the SSIS Catalog.'
+    fixture.api.describeSsis.mockResolvedValueOnce({ ok: true, value: { error: { code: 'NOT_FOUND', message, retryable: false }, elapsedMs: 1 } })
+    const documentId = fixture.ssisProperties.open({ id: 7, connectionId: 'c1', ref: { type: 'object', object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'Loads', name: 'Daily.dtsx' } }, kind: 'ssisPackage', label: 'Daily.dtsx', lost: false })
+    const container = mount(fixture, createElement(SsisProperties, { documentId }))
+    await settled()
+    expect(container.querySelector('.document-banner')).toBeNull()
+    const problem = container.querySelector('.ssis-catalog-problem')!
+    expect(problem).not.toBeNull()
+    expect(problem.textContent).toContain(message)
+    expect([...problem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Close', 'Copy details'])
+
+    // Disconnected initial load renders a neutral centered status (plug icon, no error icon or Copy details).
+    const offFixture = connected()
+    offFixture.api.describeSsis.mockReturnValue(new Promise(() => {}))
+    const offId = offFixture.ssisProperties.open({ id: 8, connectionId: 'c1', ref: { type: 'object', object: { kind: 'ssisPackage', ssisFolder: 'Finance', ssisProject: 'Loads', name: 'Daily.dtsx' } }, kind: 'ssisPackage', label: 'Daily.dtsx', lost: false })
+    const offContainer = mount(offFixture, createElement(SsisProperties, { documentId: offId }))
+    act(() => { offFixture.connections.remove('c1') })
+    const offProblem = offContainer.querySelector('.ssis-catalog-problem')!
+    expect(offProblem.querySelector('.inline-error')?.hasAttribute('data-state')).toBe(true)
+    expect(offProblem.querySelector('[data-icon="plug"]')).not.toBeNull()
+    expect(offProblem.querySelector('[data-icon="error"]')).toBeNull()
+    expect([...offProblem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Close'])
   })
 })
 
