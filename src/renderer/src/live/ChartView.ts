@@ -89,6 +89,8 @@ export interface ChartViewOptions {
   readonly canvas: HTMLCanvasElement
   /** A positioned element around the canvas: it gets the tooltip and the crosshair's announcement. */
   readonly root: HTMLElement
+  /** Bounds of the first button at the right end of a card's title row, in viewport coordinates. */
+  readonly headerActions?: () => Pick<DOMRect, 'left' | 'top' | 'bottom'> | undefined
   /** The probe's history; undefined until the view opens. */
   readonly ring: () => RingReader | undefined
   readonly title: string
@@ -1154,22 +1156,32 @@ export class ChartView implements Disposable {
     // A tooltip wider than the plot wraps between its parts (each part's own spaces do not break), one series a line.
     this.tipText.nodeValue = this.describe(ring, layout, index).split(' · ').map(part => part.replaceAll(' ', '\u00a0')).join(' · ')
     this.tip.hidden = false
-    // Over the plot, or under it, so it covers no point being read; where something would cut it off on both sides, inside the
-    // plot at its top. Beside the crosshair on whichever side has room, else against the plot's right edge. It is measured
-    // at the plot's left, where the whole plot's width is open to it.
-    const plot = layout.right - layout.left, gap = 8
+    this.placeTip(layout, left)
+  }
+
+  /** Measure at the plot's left, where the whole width is open. Keep the reading above the plot or, if clipped, below it. */
+  private placeTip(layout: Layout, x: number): void {
+    const plot = layout.right - layout.left, gap = 8, clear = 5
     this.tip.style.maxWidth = `${plot}px`
     this.tip.style.left = `${this.canvas.offsetLeft + layout.left}px`
-    const width = Math.min(this.tip.offsetWidth, plot)
-    const beside = left + gap + width <= layout.right ? left + gap : left - gap - width >= layout.left ? left - gap - width : Math.max(layout.left, layout.right - width)
-    this.tip.style.left = `${this.canvas.offsetLeft + beside}px`
-    this.tip.style.top = `${this.canvas.offsetTop + this.tipTop(layout, this.tip.offsetHeight)}px`
-  }
-  /** Where a tooltip this tall goes, from the canvas's top: clear of the plot by a dot's radius where it can be. */
-  private tipTop(layout: Layout, height: number): number {
-    const clear = 5, over = layout.top - clear - height, under = layout.bottom + clear
-    const room = this.env.room(this.canvas)
-    return over >= -room.over ? over : under + height <= this.canvas.clientHeight + room.under ? under : layout.top + 2
+    const width = Math.min(this.tip.offsetWidth, plot), height = this.tip.offsetHeight
+    const room = this.env.room(this.canvas), under = layout.bottom + clear
+    let over = layout.top - clear - height, right = layout.right
+    const actions = this.o.headerActions?.()
+    if (actions) {
+      const canvas = this.canvas.getBoundingClientRect()
+      // A legend can already separate the tooltip from the buttons. A wide reading on a narrow card goes above both.
+      if (canvas.top + over < actions.bottom + clear) {
+        const edge = actions.left - canvas.left - gap
+        if (edge - layout.left >= width) right = Math.min(right, edge)
+        else over = actions.top - canvas.top - clear - height
+      }
+    }
+    const top = over >= -room.over ? over : under + height <= this.canvas.clientHeight + room.under ? under : layout.top + 2
+    const last = (top === over ? right : layout.right) - width
+    const beside = x + gap <= last ? x + gap : x - gap - width >= layout.left ? x - gap - width : last
+    this.tip.style.left = `${this.canvas.offsetLeft + Math.min(beside, last)}px`
+    this.tip.style.top = `${this.canvas.offsetTop + top}px`
   }
 
   private hideTip(): void { if (!this.tip.hidden) this.tip.hidden = true }

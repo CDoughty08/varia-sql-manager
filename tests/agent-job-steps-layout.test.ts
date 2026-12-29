@@ -96,6 +96,27 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
     expect(rules.find(rule => rule.selector.includes('.agent-step-edit .field-note:has(> .codicon)'))?.declarations).toContainEqual({ property: 'align-items', value: 'flex-start' })
   })
 
+  it('keeps Flow outcomes level with the first line even when the Loop tag wraps', () => {
+    const icon = '.agent-flow-facts dd > span:has(> [data-icon])'
+    expect(valueOf('.agent-flow-facts', 'line-height')).toBe('var(--varia-line-sm)')
+    expect(valueOf(icon, 'height')).toBe('1lh')
+    expect(valueOf(icon, 'vertical-align')).toBe('top')
+    expect(valueOf('.agent-job-steps-fill .agent-step-ok, .agent-job-steps-fill .agent-step-bad', 'align-items')).toBe('center')
+  })
+
+  it('gives each row of Type choices the same height, leaving room between wrapped rows', () => {
+    const group = '.agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented'
+    // A long option under More must wrap the menu below the group before it squeezes out the choices.
+    expect(valueOf(group, 'flex-basis')).toBe('max-content')
+    expect(valueOf('.agent-job-steps-fill .varia-split-main .agent-step-type-pick > select.property-input', 'max-width')).toBe('100%')
+    expect(valueOf(group, 'row-gap')).toBe('var(--varia-space-0)')
+    expect(valueOf(group + ' > .segmented-option', 'min-height')).toBe('calc(var(--varia-control) - 4px)')
+    for (const [width, basis] of [[440, 'calc(50% - 1px)'], [300, '100%']] as const) {
+      const rule = rules.find(r => r.selector === group + ' > .segmented-option' && r.at.includes(`@container step-edit (max-width: ${width}px)`))
+      expect(rule?.declarations).toContainEqual({ property: 'flex-basis', value: basis })
+    }
+  })
+
   it('never lets the command be shorter than its header, editor and note, which the footer would then cover', () => {
     const command = '.agent-job-steps-fill .varia-split-main .agent-step-command'
     expect([valueOf(command, 'flex'), valueOf(command, 'min-height')]).toEqual(['1 0 185px', 'max-content'])
@@ -168,7 +189,7 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
         { id: 2, name: 'Load warehouse', subsystem: 'SSIS', command: '', flags: 0, cmdexecSuccessCode: 0, onSuccessAction: 4, onSuccessStepId: 3, onFailAction: 2, onFailStepId: 0, server: '', databaseName: '', databaseUserName: '', retryAttempts: 0, retryInterval: 0, osRunPriority: 0, outputFileName: '', proxyId: 0 },
         { id: 3, name: 'Cleanup archive', subsystem: 'PowerShell', command: 'Write-Output 1', flags: 32, cmdexecSuccessCode: 0, onSuccessAction: 1, onSuccessStepId: 0, onFailAction: 4, onFailStepId: 1, server: '', databaseName: '', databaseUserName: '', retryAttempts: 0, retryInterval: 0, osRunPriority: 0, outputFileName: '', proxyId: 0 }
       ],
-      alertsEditable: true, mail: { checked: false, sysadmin: true }, subsystems: ['TSQL', 'SSIS', 'PowerShell', 'CmdExec']
+      alertsEditable: true, mail: { checked: false, sysadmin: true }, subsystems: ['TSQL', 'SSIS', 'PowerShell', 'CmdExec', 'ANALYSISCOMMAND']
     }
     fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: jobModel, elapsedMs: 1 } as ActionDescribeResult }))
     const id = fixture.jobDocuments.openJob('c1', 'Mixed steps')
@@ -191,6 +212,11 @@ describe('JobSteps balanced 3-column step cards (CSS + DOM contract)', () => {
       }))
     })
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+
+    const more = host.querySelector('select[aria-label="More step types"]')!
+    expect(more.textContent).toContain('SQL Server Analysis Services Command')
+    expect(styleOf(more.parentElement!, 'flex-wrap')).toBe('wrap')
+    expect(styleOf(more, 'max-width')).toBe('100%')
 
     const cards = Array.from(host.querySelectorAll<HTMLElement>('.agent-step-item'))
     expect(cards).toHaveLength(3)

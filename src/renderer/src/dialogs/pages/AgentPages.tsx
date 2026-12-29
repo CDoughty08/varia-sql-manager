@@ -37,9 +37,11 @@ export function AgentServicePage({ open }: PageProps) {
   const model = open.model as AgentServiceFacts | undefined
   if (!model) return <p className="field-note">{open.phase === 'loading' ? 'Loading…' : ''}</p>
   const action = open.dialog as AgentServiceAction
+  const done = open.phase === 'succeeded'
+  const state = done && model.state === (action === 'stopAgent' ? 'running' : 'stopped') ? (action === 'stopAgent' ? 'stopped' : 'running') : model.state
   return <div className="agent-service">
-    <p>{agentDialogText.confirm(action, displayText(model.service), displayText(model.machine))}</p>
-    <FactGrid className="agent-props-facts" facts={[{ id: 'state', label: 'Current state', value: agentDialogText.state(model.state), copyable: false }]} />
-    {action !== 'startAgent' && <p className="field-note">{action === 'stopAgent' ? agentDialogText.stopNote : agentDialogText.restartNote}</p>}
+    <p>{done ? agentDialogText.outcome(action, displayText(model.service), displayText(model.machine)) : agentDialogText.confirm(action, displayText(model.service), displayText(model.machine))}</p>
+    <FactGrid className="agent-props-facts" facts={[{ id: 'state', label: 'Current state', value: agentDialogText.state(state), copyable: false }]} />
+    {!done && action !== 'startAgent' && <p className="field-note">{action === 'stopAgent' ? agentDialogText.stopNote : agentDialogText.restartNote}</p>}
   </div>
 }

@@ -26,7 +26,7 @@ export function documentInput(document: { id: string; name: string; dirty: boole
   return Object.freeze({ label: document.name, xml,
     source: Object.freeze({ key: document.id, revision, label: document.name, read: async () => xml }),
     document: Object.freeze({ id: document.id, revision, file: document.file?.path, dirty: document.dirty }),
-    provenance: `Document · ${document.file?.path ?? document.name} · revision ${revision}${document.dirty ? ' · Unsaved edits included' : ''} · Capture type, estimation mode and execution status unavailable` })
+    provenance: `Document · ${document.file?.path ?? document.name} · revision ${revision}${document.dirty ? ' · Unsaved edits included' : ''}` })
 }
 
 export interface ComparisonChoice { readonly id: string; readonly label: string; readonly detail: string }

@@ -427,6 +427,15 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
 
   // --- Script ----------------------------------------------------------------------------------------------------------
 
+  scriptBlocked(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state?.model || !state.draft || !this.connectionOf(id)) return noScriptNotice
+    const built = tableRequest(state.target, state.model, state.draft)
+    if (!built) return noScriptNotice
+    if ('problem' in built) return built.problem
+    if (!this.live(id)) return tablePropertiesMessages.disconnected
+    return undefined
+  }
   async deliver(id: string, destination: ScriptDestination): Promise<void> {
     const token = ++this.nextDeliver
     this.delivers.set(id, token)

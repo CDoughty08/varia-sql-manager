@@ -47,7 +47,7 @@ const { parseLayout } = createWorkspaceLayoutSchema({
   popoutPaneIds,
   paneTitles,
   maxFileBytes: maxLayoutFileBytes,
-  errorPrefix: 'Invalid or unsupported workspace layout',
+  errorPrefix: 'Invalid or unsupported window layout',
   minPopoutSize: { width: popoutLimits.minWidth, height: popoutLimits.minHeight }
 })
 
@@ -122,7 +122,7 @@ export function migrateLayoutV1(value: unknown): unknown {
   const group = (data: unknown) => {
     const item = data as { views?: unknown; activeView?: unknown } | undefined
     if (!item || typeof item !== 'object' || !Array.isArray(item.views)) return
-    if (item.views.some(id => !legacyPaneIds.has(id))) throw new Error('Invalid or unsupported workspace layout: a version 1 layout names an unknown panel.')
+    if (item.views.some(id => !legacyPaneIds.has(id))) throw new Error('Invalid or unsupported window layout: a version 1 layout names an unknown panel.')
     item.views = item.views.flatMap(id => id === 'output' ? [...legacyOutputs] : [id])
     if (item.activeView === 'output') item.activeView = 'results'
   }

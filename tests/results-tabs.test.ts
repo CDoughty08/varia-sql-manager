@@ -219,9 +219,10 @@ describe('results as tabs', () => {
     const small = tabsNeed({ ...tab, settled })
     expect(small).toBeLessThan(g.resultTabsHeight + floor)
     expect(small).toBeGreaterThan(g.resultTabsHeight)
-    // The strip's divider stops before an empty result's row of tabs would fold away, as it does in the room it needs.
+    // A completed empty result now has as much room for its message as a one-row set has for its row and summary.
     settled.set(`${tab.sets[0].descriptor.generation}:${tab.sets[0].descriptor.resultId}`, { rows: 0, strip: false })
-    expect(tabsFold(tabsNeed({ ...tab, settled }), scrollbarSize(), false)).toBe('none')
+    expect(tabsNeed({ ...tab, settled })).toBe(small)
+    expect(tabsFold(tabsNeed({ ...tab, settled }), scrollbarSize(), false)).toBeUndefined()
     const empty = tabsLeast({ ...tab, settled })
     expect(tabsFold(empty, scrollbarSize(), false)).toBeUndefined()
     // A comparison shows its toolbar over the same rows.
@@ -1169,6 +1170,8 @@ describe('named results as tabs', () => {
     expect(all('.rt-tab').map(element => element.dataset.named ?? null)).toEqual(['true', null, 'true', null])
     // The name is the tab's text alone: the tab's widest is a theme metric and the text ends in an ellipsis there.
     expect(all('.rt-tab .rt-name')[0].textContent).toBe(long)
+    expect(all('.rt-tab .rt-name')[0].classList.contains('tab-label')).toBe(true)
+    expect(all('.rt-tab .rt-name')[0].getAttribute('data-label')).toBe(long)
     expect(all('.rt-tab .rt-name')[0].children).toHaveLength(0)
     // A named result's tab and close button are named with its number too, for a screen reader; others as before.
     expect(resultTabs().map(button => button.getAttribute('aria-label'))).toEqual([`${long}, Result 1`, null, 'Totals, Result 3', `Differences: ${long} → Result 2`])

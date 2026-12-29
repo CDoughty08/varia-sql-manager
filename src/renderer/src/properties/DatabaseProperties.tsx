@@ -236,8 +236,9 @@ export default function DatabaseProperties({ documentId }: { documentId: string 
     {!state.error && state.notice && <p className="document-status" role="status"><Icon name="pass" />{state.notice}</p>}
     {model && !model.readOnlyReason && state.offline && <p className="document-status"><Icon name="lock" />{propertiesMessages.offline}</p>}
   </>
+  const scriptBlocked = properties.scriptBlocked(state.id)
   return <FieldHints resetKey={state.frame.section}><DocumentFrame id={`properties-${state.id}`} title={state.label} subtitle="Database Properties" crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Databases' }]}
     state={<DocumentState progress={phaseLabel} readOnly={readOnly} room="Normal" awaited={!pill && !disconnected}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={propertiesMessages.disconnected}>{pill && <StatusPill tone={pill.tone} label={pill.label} size="small" />}</ServerState></DocumentState>} verbs={verbs} banner={banner} sections={sections} frame={state.frame}
     onFrame={frame => properties.setFrame(state.id, frame)} attributes={{ 'data-properties': state.id }}
-    script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void properties.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
+    script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void properties.deliver(state.id, destination) }} hint={<FieldHintStrip />} /></FieldHints>
 }

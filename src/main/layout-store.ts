@@ -29,7 +29,7 @@ export class LayoutStore<TLayout, TState> {
   constructor(private path: string, private readonly options: LayoutStoreOptions<TLayout, TState>) {
     this.maxFileBytes = this.options.maxFileBytes ?? maxLayoutFileBytes
     this.maxStateBytes = this.options.maxStateBytes ?? maxLayoutStateBytes
-    this.invalidStateWarning = this.options.invalidStateWarning ?? 'Saved layout preferences were invalid. The original file was preserved; the default workspace has been restored.'
+    this.invalidStateWarning = this.options.invalidStateWarning ?? 'Saved layout preferences were invalid. The original file was preserved. The default window layout has been restored.'
     this.invalidFileError = this.options.invalidFileError ?? 'Invalid or unsupported Varia layout file.'
     this.refused = this.options.pathsRefused ?? profilePathsRefused(this.options.smokeProfile ?? null)
   }

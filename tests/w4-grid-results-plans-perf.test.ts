@@ -432,7 +432,11 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     expect(scrollReads).toBe(0)
   })
 
-  it('M19: ResultsTabs dismisses +1 overflow button immediately when all tabs fit within strip.clientWidth + overflowWidth', async () => {
+  it.each([
+    // The 45px button gives back one 2px gap, plus 4px before and 8px after it only with inline facts.
+    { compact: true, fit: 400 - 45 - 2 - 4 - 8 },
+    { compact: false, fit: 400 - 45 - 2 }
+  ])('M19: ResultsTabs dismisses +1 as soon as every tab fits (compact: $compact)', async ({ compact, fit }) => {
     const roCallbacks: (() => void)[] = []
     const origRO = globalThis.ResizeObserver
     class FakeRO {
@@ -449,6 +453,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     f.results.begin(tab.id, 'q-tabs')
     for (const s of sets) f.resultClient.emit('q-tabs', { type: 'resultSet.opened', descriptor: s })
     await f.results.finish(tab.id, 'q-tabs', { summary: summaryOf(sets) })
+    if (!compact) f.results.addSet(tab.id, descriptor(5, { index: 0, kind: 'pivot', rowsRead: 5, rowsStored: 5, rowsAvailable: 5 }), 'Pivot of Result 1', ['1:1'])
 
     const host = document.createElement('div')
     document.body.append(host)
@@ -461,8 +466,9 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
       }))
     })
     const strip = host.querySelector<HTMLDivElement>('.rt-strip')!
-    let stripWidth = 340
+    let stripWidth = fit - 1
     let stripScrollLeft = 0
+    Object.defineProperty(strip, 'offsetLeft', { configurable: true, value: 4 })
     Object.defineProperty(strip, 'clientWidth', { configurable: true, get: () => stripWidth })
     Object.defineProperty(strip, 'scrollWidth', { configurable: true, get: () => 400 })
     Object.defineProperty(strip, 'scrollLeft', { configurable: true, get: () => stripScrollLeft, set: v => { stripScrollLeft = v } })
@@ -477,10 +483,15 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     expect(overflow).not.toBeNull()
     expect(overflow!.textContent).toContain('+1')
 
-    // Give .rt-overflow its ~45px footprint. Now widen pane by 20px so stripWidth = 360px:
-    // 360 + 45 = 405 >= 400 -> ALL 4 tabs fit without +1! Previously +1 stayed trapped until stripWidth >= 400.
+    // Give all three siblings their positions in the row. One pixel short, the button must remain.
     Object.defineProperty(overflow!, 'offsetWidth', { configurable: true, get: () => 45 })
-    stripWidth = 360
+    Object.defineProperty(overflow!, 'offsetLeft', { configurable: true, get: () => strip.offsetLeft + stripWidth + 2 + (compact ? 4 : 0) })
+    const facts = host.querySelector<HTMLElement>('.rt-inline-right')
+    expect(!!facts).toBe(compact)
+    if (facts) Object.defineProperty(facts, 'offsetLeft', { configurable: true, get: () => overflow!.offsetLeft + overflow!.offsetWidth + 2 + 8 })
+    await act(async () => { for (const cb of roCallbacks) cb() })
+    expect(host.querySelector('.rt-overflow')).toBe(overflow)
+    stripWidth = fit
     await act(async () => { for (const cb of roCallbacks) cb() })
     expect(host.querySelector('.rt-overflow')).toBeNull()
     expect(strip.parentElement!.hasAttribute('data-clip-end')).toBe(false)

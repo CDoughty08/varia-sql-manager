@@ -99,6 +99,15 @@ try {
   await expect(anyResultGrid(page)).toHaveCount(1)
   await expect(resultGrid(resultTabPanel(page), 'Result 1', 'table')).toHaveCount(1)
   await expect(resultTabPanel(page)).toHaveAttribute('aria-labelledby', await resultTab(page, 'Result 1').getAttribute('id'))
+  // The hover fills the inactive tab, including the area behind Close. Neither label paints over its tab.
+  const inactiveTab = resultTab(page, 'Result 2'), selectedTab = resultTab(page, 'Result 1')
+  const tabFill = tab => tab.evaluate(button => getComputedStyle(button.parentElement).backgroundColor)
+  await selectedTab.hover()
+  await expect(selectedTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  const restingFill = await tabFill(inactiveTab)
+  await inactiveTab.hover()
+  await expect.poll(() => tabFill(inactiveTab)).not.toBe(restingFill)
+  await expect(inactiveTab).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   console.log('Grouped results checks: the results toolbar\'s Tabs shows one result at a time under a row of result tabs, with one grid mounted.')
 
   // 2. Switching keeps each view's state: a cell selected in Result 1 is still selected after Result 2 was shown.
@@ -200,6 +209,10 @@ try {
   // row picked and puts the focus on its tab, scrolled into view. Escape gives the focus back to the button.
   await expect(resultsOverflow(page)).toBeVisible()
   await expect(resultsOverflow(page)).toHaveText(/^\+\d+$/)
+  // Leave at least 8px between the overflow button and the row count in the compact bar.
+  const spaceBeforeFacts = await resultsOverflow(page).evaluate(button =>
+    button.nextElementSibling.getBoundingClientRect().left - button.getBoundingClientRect().right)
+  expect(spaceBeforeFacts).toBeGreaterThanOrEqual(8)
   const hiddenCount = Number((await resultsOverflow(page).textContent()).slice(1))
   expect(hiddenCount).toBeGreaterThan(0)
   expect(hiddenCount).toBeLessThan(30)
@@ -479,7 +492,8 @@ try {
   await expect(builder.getByRole('combobox', { name: 'Column group', exact: true })).toBeInViewport({ ratio: 1 })
   // The named results again, with a Pivot: Build Pivot stays whole in the short pane too.
   await builder.getByRole('combobox', { name: 'Column group', exact: true }).selectOption({ label: '(None)' })
-  await run(longNamed)
+  // Extra lines keep a vertical editor scrollbar beside the divider when we move output to the right.
+  await run(longNamed + '\n'.repeat(80))
   await builder.getByRole('combobox', { name: 'Add row group', exact: true }).selectOption({ index: 1 })
   await build()
   await expect(viewTabs(page).getByRole('tab')).toHaveCount(2)
@@ -523,6 +537,14 @@ try {
   await popoutWidth(900)
   await outputPosition(popout).click()
   await expect(outputSash(popout)).toHaveAttribute('aria-orientation', 'vertical')
+  // The toolbar reaches the divider, but both pixels to either side still take a drag.
+  const splitBox = await outputSash(popout).boundingBox()
+  await popout.mouse.move(splitBox.x - 5, splitBox.y + splitBox.height / 2)
+  await expect.poll(() => outputSash(popout).evaluate(sash => {
+    const box = sash.getBoundingClientRect(), y = box.top + box.height / 2
+    return box.width === 1 && box.right === sash.nextElementSibling.getBoundingClientRect().left &&
+      [-1.5, 2.5].every(dx => document.elementFromPoint(box.left + dx, y) === sash)
+  })).toBe(true)
   // A non-round split can produce a 399.98px CSS box that offsetWidth reports as 400.
   // Use exactly 1,000px for the two surfaces and measure CSS widths at the actual container breakpoints.
   const available = () => outputSash(popout).evaluate(sash => sash.parentElement.clientWidth - sash.offsetWidth)

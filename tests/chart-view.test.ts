@@ -715,6 +715,42 @@ describe('ChartView', () => {
     // Cut off on both sides, it stays inside.
     expect(top({ over: 0, under: 0 })).toBe(17)
   })
+  it('keeps the newest readings above the plot and clear of the title row buttons', () => {
+    const actions = { left: 280, top: -26, bottom: 0 }
+    const { canvas, env, root, view } = chart({ ringValue: ringOf(61, 1, index => index), width: 400, labels: 'axes', headerActions: () => actions })
+    env.around = { over: 80, under: 0 }
+    env.flush()
+    const tip = root.children[0] as FakeElement
+    for (const clientX of [396, 370, 330]) {
+      canvas.listeners.get('pointermove')!({ clientX })
+      env.flush()
+      expect(Number.parseFloat(tip.style.left) + tip.offsetWidth).toBeLessThan(actions.left)
+      expect(Number.parseFloat(tip.style.top) + tip.offsetHeight).toBeLessThan(8)
+    }
+    // A narrow card has too little room beside its buttons. Keep the full reading above them.
+    canvas.clientWidth = 200
+    actions.left = 90
+    env.size!()
+    view.key({ key: 'End', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false })
+    env.flush()
+    expect(Number.parseFloat(tip.style.top) + tip.offsetHeight).toBeLessThan(actions.top)
+    expect(Number.parseFloat(tip.style.left) + tip.offsetWidth).toBeLessThanOrEqual(canvas.clientWidth)
+  })
+  it('uses the full width over a legend until a wrapped reading reaches the header controls', () => {
+    const series: ChartSeries[] = [{ index: 0, label: 'Read', color: 'charts.blue' }, { index: 1, label: 'Write', color: 'charts.orange' }]
+    const { canvas, env, root } = chart({ ringValue: ringOf(61, 2, index => index), series, labels: 'axes', headerActions: () => ({ left: 280, top: -48, bottom: -22 }) })
+    env.around = { over: 80, under: 0 }
+    env.flush()
+    const tip = root.children[0] as FakeElement
+    canvas.listeners.get('pointermove')!({ clientX: 396 })
+    env.flush()
+    expect(Number.parseFloat(tip.style.left)).toBeGreaterThan(280)
+    tip.offsetHeight = 40
+    canvas.listeners.get('pointermove')!({ clientX: 370 })
+    env.flush()
+    expect(Number.parseFloat(tip.style.left) + tip.offsetWidth).toBeLessThan(280)
+    expect(Number.parseFloat(tip.style.top) + tip.offsetHeight).toBeLessThan(8)
+  })
   it('keeps a tooltip wider than a narrow plot inside the plot, on both sides', () => {
     // The fake tooltip is 80 px wide; this plot runs from 1 px to 55 px.
     const ring = ringOf(61, 1, index => index)

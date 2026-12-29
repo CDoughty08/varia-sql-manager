@@ -4,6 +4,8 @@ import {
   type AgentPropertiesDraft, type AgentPropertiesModel, type AgentPurgeUnit
 } from '../../../../shared/actions/agent-properties.ts'
 import { agentLimits } from '../../../../shared/agent/catalog.ts'
+import { jobNameEnds } from '../../../../shared/agent/job-name.ts'
+import MiddleEllipsis from '../../kit/MiddleEllipsis'
 import { displayText } from '../../../../shared/explorer/refs.ts'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -70,21 +72,30 @@ function RetentionTable({ model, draft }: { readonly model: AgentPropertiesModel
   if (!history.jobs.length) return <p className="field-note">No job has history on this server yet.</p>
   const { now, after } = retentionLimits(model, draft)
   const kept = history.jobs.map(job => ({ job, now: keptFor(job, history, now), after: after && keptFor(job, history, after) }))
-  const tighter = kept.some(row => (row.after ?? row.now).server)
-  const limit = after?.maxRows ?? now.maxRows
   return <section className="agent-props-section agent-retention" aria-labelledby="agent-retention-caption">
     <h3 className="agent-eyebrow" id="agent-retention-caption">What this keeps <span className="field-note">(rates from the last {agentLimits.retentionDays} days)</span></h3>
     <table className="agent-table agent-retention-table" aria-labelledby="agent-retention-caption">
-      <thead><tr><th scope="col">Job</th><th scope="col" className="num">Rows written</th><th scope="col" className="num">Kept now</th>{after && <th scope="col" className="num">Kept after OK</th>}</tr></thead>
+      <colgroup><col /><col className="agent-retention-rate" /><col className="agent-retention-kept" /><col className="agent-retention-kept" /></colgroup>
+      <thead><tr><th scope="col">Job</th><th scope="col" className="num">Rows written</th><th scope="col" className="num">Kept now</th><th scope="col" className="num">Kept after OK</th></tr></thead>
       <tbody>{kept.map(row => <tr key={row.job.name}>
-        <td title={displayText(row.job.name)}>{displayText(row.job.name)}</td><td className="num">{rateText(row.job.recent)}</td>
+        <td title={displayText(row.job.name)}><MiddleEllipsis {...jobNameEnds(displayText(row.job.name))} spoken /></td><td className="num">{rateText(row.job.recent)}</td>
         <td className={row.now.server ? 'num agent-retention-server' : 'num'} data-tone={row.now.server ? 'warning' : undefined}>{row.now.text}</td>
-        {after && <td className={row.after?.server ? 'num agent-retention-server' : 'num'} data-tone={row.after?.server ? 'warning' : row.now.server && !row.after?.server ? 'success' : undefined}>{row.after?.text}</td>}
+        <td className={row.after?.server ? 'num agent-retention-server' : 'num'} data-tone={row.after?.server ? 'warning' : row.after && row.now.server && !row.after.server ? 'success' : undefined}>{row.after ? row.after.text : '—'}</td>
       </tr>)}</tbody>
     </table>
     {history.jobsTruncated && <p className="field-note">Only the {count(history.jobs.length)} jobs with the most history are listed.</p>}
-    {tighter && limit !== -1 && <ul className="object-dialog-warnings" aria-label="Notes"><li><Icon name="warning" /><span>{agentPropertiesText.serverTighter(limit)}</span></li></ul>}
   </section>
+}
+
+/** Placed below Delete old history now so switching the size limit leaves the Delete history button and table columns in place. */
+function RetentionWarning({ model, draft }: { readonly model: AgentPropertiesModel; readonly draft: AgentPropertiesDraft }) {
+  const history = model.history
+  if (!history?.jobs.length) return null
+  const { now, after } = retentionLimits(model, draft)
+  const tighter = history.jobs.some(job => keptFor(job, history, after ?? now).server)
+  const limit = after?.maxRows ?? now.maxRows
+  if (!tighter || limit === -1) return null
+  return <ul className="object-dialog-warnings" aria-label="Notes"><li><Icon name="warning" /><span>{agentPropertiesText.serverTighter(limit)}</span></li></ul>
 }
 
 /** History's Delete old history now: the cut-off from the server's clock, about how many rows go, and the inline confirmation, which sends the
@@ -177,5 +188,6 @@ export function AgentHistoryPage({ open, editable }: PageProps) {
     </section>
     <RetentionTable model={model} draft={draft} />
     <PurgeSection open={open} model={model} draft={draft} editable={editable} />
+    <RetentionWarning model={model} draft={draft} />
   </div>
 }

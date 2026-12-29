@@ -13,7 +13,7 @@ import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { databaseLook } from './fixtures/saved-index.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath, explorerMenuItems, explorerRow } from './fixtures/explorer-tree.mjs'
-import { backendReady, connectDialogWindow, documentFrame, editorText, editorTextbox, explorerSearchBox, explorerSearchHits, explorerSearchIndexLine, gridCell, objectSearchBox, objectSearchHits, objectSearchIndexLines, outputStatus, placesDuring, queryStatus, quickInput, resultGrid, serverTypeChoice, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, documentFrame, editorText, editorTextbox, explorerSearchBox, explorerSearchHits, explorerSearchIndexLine, gridCell, objectSearchBox, objectSearchHits, objectSearchIndexLines, outputStatus, part, placesDuring, queryStatus, quickInput, resultGrid, serverTypeChoice, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir(resolve('artifacts', 'review-screenshots', 'pr-4'), { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-explorer-profile-'))
@@ -54,6 +54,25 @@ try {
 
   // The connection lists its billing project, the project its dataset, the dataset its six folders and their objects.
   await expandExplorerPath(page, ...datasetPath)
+  // A region that cannot fit beside a long dataset name drops below the clipped row, leaving no sliver.
+  const datasetRow = await explorerRow(page, ...datasetPath)
+  expect(await datasetRow.evaluate((row, part) => {
+    const name = row.querySelector(part.explorerLabel), region = row.querySelector(part.explorerSublabel)
+    const label = [...name.childNodes], location = [...region.childNodes], width = row.style.width
+    try {
+      name.textContent = 'marketing_attribution_and_campaigns_by_country'
+      region.textContent = 'europe-west4'
+      row.style.width = '46em'
+      const fits = region.getBoundingClientRect().top < row.getBoundingClientRect().bottom && region.scrollWidth <= region.clientWidth
+      row.style.width = '18em'
+      const hidden = region.getBoundingClientRect().top >= row.getBoundingClientRect().bottom && getComputedStyle(row).overflowY === 'clip'
+      return { fits, hidden }
+    } finally {
+      name.replaceChildren(...label)
+      region.replaceChildren(...location)
+      row.style.width = width
+    }
+  }, part)).toEqual({ fits: true, hidden: true })
   for (const folder of ['Tables', 'Views', 'Materialized Views', 'External Tables', 'Routines', 'Models']) await explorerRow(page, ...datasetPath, folder)
   await expandExplorerPath(page, ...datasetPath, 'Tables')
   await explorerRow(page, ...datasetPath, 'Tables', 'orders')

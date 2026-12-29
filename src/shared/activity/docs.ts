@@ -194,7 +194,7 @@ export function renderActivityMonitorDocs(): string {
     'are expanded on first open. An expanded chart draws the tile\'s value and its secondary',
     'series that share its unit, with axes, a crosshair shared by the charts and, in its title row, "View as table" (then "View as chart"): up to 60 samples spread',
     `across its window, newest first, in a results grid in the plot's place that follows each sample and copies as a result does (${copyKeys['output.copyWithHeaders'].other}`,
-    `with headers, ${copyKeys['output.copyWithHeaders'].darwin} on macOS). A tile`,
+    `with headers, ${copyKeys['output.copyWithHeaders'].darwin} on macOS). The tooltip leaves the chart buttons in view even at the newest point. A tile`,
     'past a threshold is outlined in its tone with a glyph, and the crossing is announced once. Without the server-state',
     'permission the document still opens: it says which permission it needs (VIEW SERVER PERFORMANCE STATE from SQL Server',
     '2022, VIEW SERVER STATE before it and on Managed Instance), offers **Copy GRANT statement** when it knows the login',
@@ -256,7 +256,7 @@ export function renderActivityMonitorDocs(): string {
       return [code(probe), spec.kind, spec.tables.map(code).join(', ') || '—', seconds(spec.defaultIntervalMs), seconds(spec.minIntervalMs), seconds(spec.floorMs), seconds(spec.budgetMs) + (spec.maxdop1 ? ', MAXDOP 1' : ''), spec.minGapMs ? seconds(spec.minGapMs) : '—', spec.filterMode === 'memory' ? 'In memory' : '—']
     })),
     '',
-    `The monitor has one interval: ${activityIntervalsSeconds.map(value => `${value} s`).join(', ')} (default ${seconds(overview.defaultIntervalMs)}). Each probe uses it raised`,
+    `Choose a refresh interval of ${activityIntervalsSeconds.map(value => value === 60 ? '1 min' : `${value} s`).join(', ')} (default ${seconds(overview.defaultIntervalMs)}). Each probe uses it raised`,
     `to its "At least" value; query statistics use their own setting (${queries.min} to ${queries.max} s, default ${queries.default} s), because reading the plan cache`,
     'costs more. Longer intervals are left out: the charts keep history. When a probe\'s sample costs more',
     `than ${number(overview.maxDutyCycle * 100)} % of its interval ${activityLoadGuard.slowSamples} times in a row, its interval doubles (up to ${seconds(overview.maxIntervalMs)}) and the header says so; it steps back`,

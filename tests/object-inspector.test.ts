@@ -289,6 +289,86 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     vi.unstubAllGlobals()
   })
 
+  it('yields Vitals into an overlay below vitalsOverlayWidth without mutating vitalsOpen', () => {
+    const observers: (() => void)[] = []
+    class StubResizeObserver {
+      constructor(cb: () => void) { observers.push(cb) }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', StubResizeObserver)
+    const onOpen = vi.fn()
+    const el = mount(createElement(ObjectInspectorFrameView, {
+      id: 'insp', title: 'Nightly', surface: 'full', tabs: makeTabs(2), activeTab: 'sec-1', onSelectTab: () => {},
+      vitals: createElement('div', null, 'Vitals body'), vitalsOpen: true, vitalsOverlayWidth: 900, onVitalsOpenChange: onOpen
+    }))
+    const split = el.querySelector<HTMLElement>('.inspector-split')!
+    Object.defineProperty(split, 'clientWidth', { configurable: true, value: 780 })
+    act(() => { observers.forEach(cb => cb()) })
+    // Inline rail and sash hide so the tab gets full width; toggle stays visible and opens Vitals as an overlay.
+    expect(el.querySelector('.inspector-vitals-rail')).toBeNull()
+    expect(el.querySelector('.inspector-vitals-sash')).toBeNull()
+    const toggle = el.querySelector<HTMLButtonElement>('.inspector-vitals-toggle')!
+    expect(toggle).not.toBeNull()
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(toggle.getAttribute('aria-label')).toBe('Show Vitals panel')
+    expect(onOpen).not.toHaveBeenCalled()
+
+    act(() => { toggle.click() })
+    const overlay = el.querySelector<HTMLElement>('.inspector-vitals-overlay')!
+    expect(overlay).not.toBeNull()
+    expect(overlay.textContent).toContain('Vitals body')
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(onOpen).not.toHaveBeenCalled()
+
+    // Escape closes the overlay and returns focus to the toggle.
+    act(() => { overlay.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(el.querySelector('.inspector-vitals-overlay')).toBeNull()
+    expect(document.activeElement).toBe(toggle)
+
+    // Widening back above vitalsOverlayWidth restores docked Vitals.
+    Object.defineProperty(split, 'clientWidth', { configurable: true, value: 1020 })
+    act(() => { observers.forEach(cb => cb()) })
+    expect(el.querySelector('.inspector-vitals-rail:not(.inspector-vitals-overlay)')).not.toBeNull()
+    expect(el.querySelector('.inspector-vitals-sash')).not.toBeNull()
+    vi.unstubAllGlobals()
+  })
+
+  it('closes the Vitals overlay when a link in it is followed or another tab is chosen, with the focus on that tab', () => {
+    const observers: (() => void)[] = []
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { observers.push(cb) } observe() {} disconnect() {} })
+    const Host = () => {
+      const [tab, setTab] = useState('sec-1')
+      const link = (id: string) => createElement('button', { type: 'button', id: 'to-' + id, 'data-vitals-link': '', onClick: () => setTab(id) }, id)
+      return createElement(ObjectInspectorFrameView, {
+        id: 'insp', title: 'Nightly', surface: 'full', tabs: makeTabs(3), activeTab: tab, onSelectTab: setTab,
+        vitals: createElement('div', null, link('sec-1'), link('sec-2'), createElement('button', { type: 'button', id: 'plain' }, 'Copy')), vitalsOverlayWidth: 900
+      })
+    }
+    const el = mount(createElement(Host))
+    Object.defineProperty(el.querySelector('.inspector-split')!, 'clientWidth', { configurable: true, value: 780 })
+    act(() => { observers.forEach(cb => cb()) })
+    const overlay = () => el.querySelector('.inspector-vitals-overlay')
+    const show = () => { act(() => { el.querySelector<HTMLButtonElement>('.inspector-vitals-toggle')!.click() }) }
+    const press = (id: string) => { const button = el.querySelector<HTMLButtonElement>('#' + id)!; act(() => { button.focus(); button.click() }) }
+    const focused = () => (document.activeElement as HTMLElement).dataset.inspectorTab
+    show()
+    press('plain')
+    expect(overlay()).not.toBeNull()
+    press('to-sec-2')
+    expect(overlay()).toBeNull()
+    expect(focused()).toBe('sec-2')
+    // Also a link to the page under it.
+    show()
+    press('to-sec-2')
+    expect(overlay()).toBeNull()
+    expect(focused()).toBe('sec-2')
+    show()
+    act(() => { el.querySelector<HTMLButtonElement>('[role="tab"][data-inspector-tab="sec-3"]')!.click() })
+    expect(overlay()).toBeNull()
+    vi.unstubAllGlobals()
+  })
+
   it('uses roving tabindex where arrows move focus without selecting lazy tabs, and Enter/Space selects', () => {
     const onSelectTab = vi.fn()
     const el = mount(createElement(ObjectInspectorFrameView, {
@@ -860,7 +940,8 @@ describe('FactGrid, CapabilityChips, RatioBar and FieldHintStrip clearing', () =
     expect(decls('.inspector-pane-flow').find(d => d.property === 'overflow-y')?.value).toBe('auto')
     expect(decls('.inspector-pane-flow').find(d => d.property === 'overflow-x')?.value).toBe('hidden')
     expect(decls('.inspector-pane-fill').find(d => d.property === 'overflow')?.value).toBe('hidden')
-    expect(decls('.inspector-pane-flow .property-field').find(d => d.property === 'grid-template-columns')?.value).toBe('minmax(156px, 28%) minmax(0, 1fr)')
+    expect(decls('.inspector-pane-flow .property-field').find(d => d.property === 'grid-template-columns')?.value).toBe('minmax(156px, min(28%, 220px)) minmax(0, 1fr)')
+    expect(decls('.fact-grid').find(d => d.property === 'grid-template-columns')?.value).toBe('minmax(156px, min(28%, 220px)) minmax(0, 1fr)')
     expect(decls('.inspector-pane-flow .property-field').find(d => d.property === 'column-gap')?.value).toBe('0')
     expect(decls('.varia-sash').find(d => d.property === 'touch-action')?.value).toBe('none')
     // A problem's mark reads on a hovered tab and on every state of its row in the hidden tabs' menu, in every theme.

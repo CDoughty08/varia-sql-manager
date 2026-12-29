@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { killOutcomes, liveColumnId } from '../src/shared/activity/catalog'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import type { ToastInput } from '../src/renderer/src/core/notifications'
 import type { ActivityDetailsResult } from '../src/shared/activity/schema'
 import type { ApiResult } from '../src/shared/contracts'
@@ -52,6 +53,10 @@ describe('session rows', () => {
 })
 
 describe('Kill Process', () => {
+  it('distinguishes ending a session from stopping its Agent job in the same menu', () => {
+    expect(commandDescriptor('activity.killProcess').icon).toBe('circle-slash')
+    expect(commandDescriptor('activity.stopJob').icon).toBe('debug-stop')
+  })
   it('is offered for user sessions, refused without ALTER ANY CONNECTION, and never for Varia\'s own pools', () => {
     expect(killOffer(session57, 1)).toEqual({ allowed: true })
     // Until the first sessions sample says, the backend's own check (denied) decides.

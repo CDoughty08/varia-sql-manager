@@ -140,11 +140,11 @@ export function agentContribution({ commands, jobActivity, fleetJobActivity, sus
     when: (args?: CommandArgs) => { const id = jobOf(args); return !!id && when(id) },
     run: async (args?: CommandArgs) => { const id = jobOf(args); if (id && when(id)) await run(id, args) }
   })
-  // A Steps › Flow step menu's step (right-click selected it), else the job document's selected step (Enter and Delete on the graph).
+  // A Steps › Flow step menu's step (right-click selected it), else the step the job document's list or graph stands on (Enter and Delete on the graph).
   const stepOf = (args?: CommandArgs): { readonly id: string; readonly key: string } | undefined => {
     const menu = agentStepOf(args)
     if (menu) return jobDocuments.get(menu.tabId)?.draft?.steps.steps.some(step => step.key === menu.key) ? { id: menu.tabId, key: menu.key } : undefined
-    const id = jobOf(args), key = id ? jobDocuments.selectedStep(id)?.key : undefined
+    const id = jobOf(args), key = id ? jobDocuments.flowStep(id)?.key : undefined
     return id && key ? { id, key } : undefined
   }
   const onStep = (when: (id: string, key: string, args?: CommandArgs) => boolean, run: (id: string, key: string, args?: CommandArgs) => unknown) => ({

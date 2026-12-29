@@ -150,10 +150,11 @@ export default function CredentialDocument({ documentId }: { documentId: string 
     {failure && <InlineError message={failure.message} code={failure.code} context={`Credential ${name} on ${state.server}`} actions={recovery} />}
   </>
   const header = { title: name, subtitle: model?.credential || saved ? 'Credential Properties' : 'New Credential', crumbs: [{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'Security' }, { label: 'Credentials' }] }
+  const scriptBlocked = credentialDocuments.scriptBlocked(state.id)
   return <FieldHints resetKey={activeTab}><ObjectInspectorFrame id={`credential-${state.id}`} surface="full" {...header} state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'credential', live)} keptTarget={{ documentId, server: state.server, noun: 'credential', isLive: () => credentialDocuments.live(documentId) }} />} verbs={verbs} banner={banner}
     tabs={tabs} activeTab={activeTab} onSelectTab={id => credentialDocuments.setFrame(state.id, selectSection(state.frame, visibleSections, id))}
     attributes={{ 'data-credential': state.id }}
-    script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void credentialDocuments.deliver(state.id, destination) }}
+    script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void credentialDocuments.deliver(state.id, destination) }}
     scriptOpen={state.frame.scriptOpen} scriptSize={state.frame.scriptSize}
     onScriptToggle={() => credentialDocuments.setFrame(state.id, setScriptOpen(state.frame, !state.frame.scriptOpen))}
     onScriptResize={size => credentialDocuments.setFrame(state.id, resizeScript(state.frame, size))}

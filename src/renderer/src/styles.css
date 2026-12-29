@@ -159,8 +159,10 @@ html, body { overflow: clip; }
   .menu { border-color: CanvasText; }
   /* Forced colors draw the transparent outlines that leave room for a theme's selection border as CanvasText boxes. */
   .menu-item, .title-bar-menus button { outline: none; }
-  .menu-item[data-active], .title-bar-menus button[aria-expanded="true"], .title-bar-menus button:focus-visible, .title-bar-menus button[data-menubar-focused] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
-  .menu-item[aria-disabled="true"] { color: GrayText; }
+  .menu-item[data-active], .title-bar-menus button[aria-expanded="true"], .title-bar-menus button[aria-expanded="true"]:hover,
+  .title-bar-menus button:focus-visible, .title-bar-menus button:focus-visible:hover,
+  .title-bar-menus button[data-menubar-focused], .title-bar-menus button[data-menubar-focused]:hover { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .menu-item[aria-disabled="true"], .menu-item[aria-disabled="true"] .menu-keybinding { color: GrayText; }
   /* A focused disabled item keeps GrayText legible on Canvas, with an outline for the focus. */
   .menu-item[data-active][aria-disabled="true"] { background: Canvas; color: GrayText; outline: 1px solid Highlight; outline-offset: -1px; }
   .menu-separator { background: CanvasText; forced-color-adjust: none; }
@@ -176,7 +178,7 @@ html, body { overflow: clip; }
 @media (forced-colors: active) {
   .status-dot, .connect-live-dot, .rt-dot, .ssis-port-dot, .ssis-port-tier-dot, .ssis-port-mig-changed-dot, .ssis-env-dot, .ssis-favorite-open-dot, .ssis-tab-dirty-dot, .ssis-appearance-preview-dot, .ssis-df-lineage-hud-dot, .ssis-cmp-bar { forced-color-adjust: none; }
 }
-.toolbar-divider { height: 20px; width: 1px; background: var(--varia-toolbar-separatorBackground); margin: 0 5px; }
+.toolbar-divider { height: 20px; width: 0; border-left: 1px solid var(--varia-toolbar-separatorBackground); margin: 0 5px; }
 .execute:not(.primary) { color: var(--varia-successForeground); }
 kbd { padding: 0 4px; color: var(--varia-keybindingLabel-foreground); font: var(--varia-size-xs)/14px var(--varia-font-ui); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); }
 select, input, textarea.property-input { background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-input-foreground); padding: 7px 9px; font-size: var(--varia-size-sm); line-height: 16px; }
@@ -558,6 +560,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .oe-icon { position: relative; flex: none; width: 16px; height: 16px; display: grid; place-items: center; color: var(--varia-objectExplorer-objectIconForeground); }
 .oe-icon.folder { color: var(--varia-objectExplorer-folderIconForeground); }
 .oe-icon .oe-badge { position: absolute; right: -3px; bottom: -3px; font-size: var(--varia-glyph-badge); line-height: var(--varia-glyph-badge); width: var(--varia-glyph-badge); height: var(--varia-glyph-badge); border-radius: 50%; background: var(--varia-sideBar-background); }
+.oe-icon .oe-badge[data-badge="lost"] { right: 0; }
 .oe-badge[data-badge="disabled"], .oe-badge[data-badge="error"] { color: var(--varia-errorForeground); }
 .oe-badge[data-badge="unavailable"], .oe-badge[data-badge="lost"] { color: var(--varia-descriptionForeground); }
 .oe-badge[data-badge="noAccess"] { color: var(--varia-warningForeground); }
@@ -1702,7 +1705,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .query-readonly-pill { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; height: 22px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; white-space: nowrap; }
 .query-connection[data-multi-server] { padding-inline-start: 0; background: transparent; }
 .query-connection[data-multi-server]::before, .query-connection[data-multi-server]::after { display: none; }
-.query-bar-sep { width: 1px; height: 16px; flex-shrink: 0; background: var(--varia-toolbar-separatorBackground); margin: 0 var(--varia-space-0); }
+.query-bar-sep { width: 0; height: 16px; flex-shrink: 0; border-left: 1px solid var(--varia-toolbar-separatorBackground); margin: 0 var(--varia-space-0); }
 .query-bar-action.plan-menu-trigger { border-color: var(--varia-button-border); }
 .query-bar-action.plan-menu-trigger:hover:not(:disabled) { border-color: var(--varia-descriptionForeground); }
 .query-bar-action.plan-menu-trigger[aria-expanded="true"]:not([data-active]) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); border-color: var(--varia-descriptionForeground); transition: none; }
@@ -1784,7 +1787,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .query-connection:has(> select:first-child) { padding-inline-start: 0; }
 /* The connection colour as the history list draws it, a short bar at the pill's start. */
 .query-connection .connection-swatch { height: 14px; }
-.query-connection-divider { width: 1px; height: 14px; flex: none; background: var(--varia-toolbar-separatorBackground); }
+.query-connection-divider { width: 0; height: 14px; flex: none; border-left: 1px solid var(--varia-toolbar-separatorBackground); }
 .query-connection-icon { color: var(--varia-icon-foreground); }
 .query-bar-environment { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; }
 /* The tag shrinks inside its wrapper, so a long label ends in an ellipsis rather than running under the server list. */
@@ -1960,10 +1963,13 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .output-sash:is(:focus-visible, :hover, :active) { background-color: var(--varia-sash-hoverBorder); background-image: none; outline: none; }
 .output-sash[aria-disabled="true"] { cursor: default; }
 @container query-document (width < 400px) { .query-split { --output-min: calc(2 * var(--varia-bar)); } }
-@container query-document (width >= 485px) {
-  .query-split[data-position="right"] { flex-direction: row; }
+@container query-document (width >= 481px) {
+  .query-split[data-position="right"] { flex-direction: row; --sash: 1px; }
   .query-split[data-position="right"] > .query-output-slot { flex-basis: clamp(240px, calc((100% - var(--sash)) * var(--right)), calc(100% - var(--sash) - 240px)); }
-  .query-split[data-position="right"] > .output-sash:not([aria-disabled="true"]) { cursor: col-resize; background-size: 1px 100%; }
+  /* Measure only the line in outputGeometry. The grab area sits above Monaco's scrollbar (z-index 11). */
+  .query-split[data-position="right"] > .output-sash { position: relative; z-index: 12; background-size: 1px 100%; }
+  .query-split[data-position="right"] > .output-sash:not([aria-disabled="true"]) { cursor: col-resize; }
+  .query-split[data-position="right"] > .output-sash::before { content: ''; position: absolute; inset: 0 -2px; background-color: inherit; }
 }
 .output-indicator { position: relative; }
 .output-indicator[data-unread]::after { content: ''; position: absolute; border-radius: 50%; width: 6px; height: 6px; right: 1px; top: 1px; background: var(--varia-focusBorder); }
@@ -2006,7 +2012,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 /* The results toolbar, in the Results head after its views: calm borderless icon groups and progressive disclosure triggers. */
 /* The toolbar folds its groups as space gives way to the other controls. The clip margin keeps a focused button's ring. */
 .results-toolbar { display: flex; flex-shrink: 1; align-items: center; gap: 4px; min-width: 0; padding-left: 8px; border-left: 1px solid var(--varia-toolbar-separatorBackground); overflow: clip; overflow-clip-margin: 2px; }
-.results-divider { flex: none; width: 1px; height: 16px; margin: 0 2px; background: var(--varia-toolbar-separatorBackground); }
+.results-divider { flex: none; width: 0; height: 16px; margin: 0 2px; border-left: 1px solid var(--varia-toolbar-separatorBackground); }
 .results-segments { display: inline-flex; flex-shrink: 0; gap: 1px; padding: 1px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); }
 .results-segments button { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: var(--varia-radius-sm); color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); }
 .results-segments button.results-icon-toggle { padding: 0 4px; }
@@ -2077,11 +2083,11 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .results-search > .results-search-nav { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 20px; height: 18px; padding: 0; border-radius: var(--varia-radius-sm); }
 .results-search > button:disabled { opacity: 0.4; }
 .results-search button:focus-visible { outline-offset: -1px; }
-.results-search-sep { flex: none; width: 1px; height: 14px; margin: 0 1px; background: var(--varia-toolbar-separatorBackground); }
+.results-search-sep { flex: none; width: 0; height: 14px; margin: 0 1px; border-left: 1px solid var(--varia-toolbar-separatorBackground); }
 .results-search .results-segments { gap: 1px; }
 .results-search .results-segments button { justify-content: center; width: 22px; height: 18px; padding: 0; }
 @media (forced-colors: active) {
-  .results-search-sep { background: CanvasText; forced-color-adjust: none; }
+  .results-search-sep { border-color: CanvasText; forced-color-adjust: none; }
   .results-search > button:disabled { color: GrayText; opacity: 1; }
 }
 .results-toolbar[data-fold~="export"] .results-export, .results-toolbar[data-fold~="layout"] .results-layout { display: none; }
@@ -2207,7 +2213,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .middle-ellipsis { display: flex; min-width: 0; white-space: pre; }
 .middle-ellipsis > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .middle-ellipsis > span:first-child { flex: 0 1000000 auto; min-width: calc-size(max-content, min(size, 1.25em)); }
-.middle-ellipsis > span:last-child { flex: 0 1 auto; }
+.middle-ellipsis > span:last-child { display: flex; justify-content: flex-end; flex: 0 1 auto; text-overflow: clip; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A window's query-prompt live region (promptStatusOf) is the body's last child: placed at its static position, below the
    app, it would make the page 1px taller than the window and scroll it. */
@@ -2288,7 +2294,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
   .cell-preview-eol { border: 1px solid ButtonBorder; }
   .state-chip-trigger.cell-preview-chip { border: 1px solid CanvasText; }
 }
-.profile-head { container: profile-head / inline-size; display: flex; flex-shrink: 0; align-items: center; gap: 8px; height: 26px; padding: 0 4px 0 8px; border-bottom: 1px solid var(--varia-panel-border); }
+.profile-head { container: profile-head / inline-size; display: flex; flex-shrink: 0; align-items: center; gap: 8px; height: 28px; padding: 0 4px 0 8px; border-bottom: 1px solid var(--varia-panel-border); }
 @container profile-head (max-width: 230px) { .column-profile .profile-title { display: none; } }
 @container profile-head (max-width: 300px) { .cell-preview-panel .profile-title { display: none; } }
 .profile-title { font-weight: 600; color: var(--varia-descriptionForeground); white-space: nowrap; }
@@ -2399,15 +2405,18 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
    A selected comparison's tab keeps its whole name and its Close button (--rt-selected-room: its width) before the facts
    too. Only the overflow button and its filters have theirs first (--rt-beside); in less, the name is cut, never the button. */
 .rt-results { --rt-beside: 4px; }
-.rt-results:has(> .rt-overflow) { --rt-beside: 60px; }
-.rt-results:has(.rs-filters) { --rt-beside: 140px; }
+.rt-results:has(> .rt-overflow + .rt-inline-right) { --rt-inline-gap: var(--varia-space-2); }
+.rt-results:has(> .rt-overflow) { --rt-beside: calc(60px + var(--rt-inline-gap, 0px)); }
+.rt-results:has(.rs-filters) { --rt-beside: calc(140px + var(--rt-inline-gap, 0px)); }
 .rt-strip { position: relative; display: flex; flex: 0 1e6 auto; align-items: flex-end; gap: 2px; min-width: max(min(40%, var(--varia-resultTab)), min(var(--rt-selected-room, 0px), 100% - var(--rt-beside))); height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .rt-strip::-webkit-scrollbar { display: none; }
 .rt-results[data-clip-start] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-end] .rt-strip { mask-image: linear-gradient(to left, transparent, CanvasText var(--varia-space-4)); }
 .rt-results[data-clip-start][data-clip-end] .rt-strip { mask-image: linear-gradient(to right, transparent, CanvasText var(--varia-space-4), CanvasText calc(100% - var(--varia-space-4)), transparent); }
 .rt-tab { display: flex; flex: none; align-items: center; height: 24px; box-sizing: border-box; padding-right: 2px; border: 1px solid transparent; border-bottom: 0; border-radius: var(--varia-radius-sm); border-bottom-left-radius: 0; border-bottom-right-radius: 0; color: var(--varia-panelTitle-inactiveForeground); }
+.rt-tab:not([data-selected]):hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease); }
 .rt-tab[data-selected] { background: var(--varia-panel-background); border-color: var(--varia-panel-border); color: var(--varia-foreground); box-shadow: inset 0 2px 0 var(--varia-panelTitle-activeBorder); transition: none; }
+.rt-tab > [role="tab"]:hover:not(:disabled) { background: transparent; color: inherit; transition: none; }
 .rt-tab > [role="tab"] { display: inline-flex; align-items: center; gap: 5px; min-width: 0; height: 22px; padding: 0 4px 0 8px; color: inherit; font-size: var(--varia-size-sm); white-space: nowrap; }
 .rt-tab[data-selected] > [role="tab"] { font-weight: 600; }
 /* A tab that shows a name the query gave ends it in an ellipsis at its widest (--varia-resultTab); its tooltip has it
@@ -2419,11 +2428,13 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .rt-tab[data-comparison][data-selected] { max-width: 100%; }
 .rt-tab[data-comparison][data-selected]:not(:only-child) { max-width: calc(100% - var(--varia-space-4)); }
 .rt-tab[data-comparison][data-selected]:not(:first-child, :last-child) { max-width: calc(100% - 2 * var(--varia-space-4)); }
-.rt-tab .rt-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Keep the label in a block so ellipsis applies to the text, with the bold width reserved below it. */
+.rt-tab .rt-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rt-tab > [role="tab"] > .codicon, .rt-tab > .rt-close { flex: none; }
 .rt-overflow { display: inline-flex; flex: none; align-items: center; gap: 2px; align-self: center; height: 20px; margin: 0 0 3px auto; padding: 0 2px 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-panelTitle-inactiveForeground); font-size: var(--varia-size-xs); font-variant-numeric: tabular-nums; }
 .rt-root[data-compact] .rt-overflow { margin: 0 0 3px 4px; }
 .rt-inline-right { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; align-self: center; min-width: 0; margin: 0 2px 2px auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; }
+.rt-overflow + .rt-inline-right { margin-left: var(--rt-inline-gap); }
 /* Against Save, so a fact left out leaves its room beside the tabs and not between the count and Save. */
 .rt-inline-right .rt-facts { flex: 0 1 auto; justify-content: flex-end; }
 .rt-inline-right > .result-about { justify-content: flex-end; }
@@ -2465,6 +2476,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .rt-close, .rt-save { flex: none; }
 .rt-close { height: 18px; color: inherit; opacity: .75; }
 .rt-close:hover:not(:disabled) { opacity: 1; }
+.rt-tab > .rt-close:hover:not(:disabled) { background: var(--varia-toolbar-hoverBackground); color: inherit; }
 .rt-tab > [role="tab"]:focus-visible, .rt-view > [role="tab"]:focus-visible, .rt-stmt-tab:focus-visible, .rt-stmt-select:focus-visible, .rt-close:focus-visible, .rt-save:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .rt-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 /* A short pane folds the rows of tabs (tabsFold): side by side in one row, without the facts; or none, the grid alone. */
@@ -2553,8 +2565,10 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .column-filter { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3); overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .column-filter-head { display: flex; align-items: center; gap: var(--varia-space-2); }
 .column-filter-head h2 { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); font-weight: 600; }
-.column-filter select { max-width: 100%; }
+.column-filter select { max-width: 100%; text-overflow: ellipsis; }
 .column-filter-actions, .column-filter-condition { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
+.column-filter-condition.range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.column-filter-condition.range > select:first-child { grid-column: 1 / -1; }
 .column-filter-gap { flex: 1 1 auto; }
 /* One height while the values load, are listed or do not match; a remembered size gives it the room left instead. */
 .column-filter-body { flex: 0 1 264px; display: flex; gap: var(--varia-space-2); min-height: 0; }
@@ -2574,7 +2588,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .column-filter.sized .column-filter-body { flex: 1 1 0; }
 /* The resize grip at the corner away from the column: two short diagonal strokes, like a window's size grip. */
 .column-filter-grip { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; cursor: nwse-resize; touch-action: none; opacity: 0.7;
-  background: linear-gradient(135deg, transparent 0 55%, var(--varia-descriptionForeground) 55% 62%, transparent 62% 75%, var(--varia-descriptionForeground) 75% 82%, transparent 82%); }
+  background: linear-gradient(135deg, transparent 0 55%, var(--varia-descriptionForeground) 55% 62%, transparent 62% 75%, var(--varia-descriptionForeground) 75% 82%, transparent 82%) 0 0 / 9px 9px no-repeat; }
 .column-filter-grip:hover { opacity: 1; }
 .column-filter-grip.start { right: auto; left: 0; cursor: nesw-resize; transform: scaleX(-1); }
 .column-filter-grip.top { bottom: auto; top: 0; cursor: nesw-resize; transform: scaleY(-1); }
@@ -2969,6 +2983,13 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .live-grid-new-rows:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .rg-overlay { position: absolute; inset: 22px 0 0; z-index: 4; display: grid; place-items: center; padding: 16px; text-align: center; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); background: var(--varia-resultsGrid-background); }
 .rg-overlay[data-empty] { pointer-events: none; }
+/* Follow the grid, excluding the header and the frame's toolbar, notices and selection summary. */
+.rg-frame:has(> .rg-empty-result) { anchor-scope: --rg-empty-grid; }
+.rg:has(+ .rg-empty-result) { anchor-name: --rg-empty-grid; }
+.rg-empty-result { position: absolute; position-anchor: --rg-empty-grid; inset: calc(anchor(top) + 22px) anchor(right) anchor(bottom) anchor(left); display: flex; flex-wrap: wrap; align-content: center; align-items: center; justify-content: center; gap: var(--varia-space-1) var(--varia-space-2); overflow: clip; pointer-events: none; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); text-align: center; }
+.rg[data-rg-wide] + .rg-empty-result { margin-bottom: var(--rg-scrollbar); }
+.rg-empty-result span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rg-empty-result button { pointer-events: auto; }
 @media (forced-colors: active) {
   /* Forced colors drop the selection's backgrounds; the system's selection colors show which cells Copy takes. */
   .rg-c.is-sel, .rg:focus-within .rg-c.is-sel, .rg:not(:focus-within) .rg-c.is-sel, .rg:not(:focus-within) .rg-c.is-sel.is-null { background: Highlight; color: HighlightText; forced-color-adjust: none; }
@@ -3057,7 +3078,7 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .messages-strip { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; min-height: 0; max-height: 40%; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
 /* While a query runs again the line stays, with nothing to open yet: it keeps the focus and takes no press. */
 .messages-strip-toggle[aria-disabled="true"]:hover:not(:disabled) { background: none; color: var(--varia-descriptionForeground); cursor: default; }
-.messages-strip-toggle { display: flex; flex-shrink: 0; align-items: center; gap: 2px; height: 26px; box-sizing: border-box; padding: 0 8px 0 2px; border-radius: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: left; white-space: nowrap; }
+.messages-strip-toggle { display: flex; flex-shrink: 0; align-items: center; gap: 2px; height: 28px; box-sizing: border-box; padding: 0 8px 0 2px; border-radius: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: left; white-space: nowrap; }
 /* Over the strip's top border, as a drawer's divider is over its side, so opening the strip moves nothing for it. */
 .messages-strip > .messages-strip-sash { position: absolute; top: -1px; left: 0; right: 0; }
 /* A closed strip shows the first error, so it can be read whatever the pane's height. */
@@ -3262,7 +3283,8 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .client-statistics-tools label { display: flex; align-items: center; gap: var(--varia-space-2); }
 .client-statistics p { color: var(--varia-descriptionForeground); margin: var(--varia-space-2) 0; }
 .memory-status { display: flex; align-items: center; margin-left: var(--varia-space-2); }
-.memory-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-2); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
+.memory-status::before { content: ''; width: 0; height: 12px; margin-right: var(--varia-space-2); border-left: 1px solid var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
+.editor-status:empty + .memory-status::before { visibility: hidden; }
 /* Discard results after execution (DiscardStatus): shown only while it is on, as plain as the memory control beside it. */
 .discard-status { display: flex; margin-left: var(--varia-space-2); }
 .discard-status-button { display: flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); color: inherit; font-size: inherit; border: 0; background: transparent; cursor: pointer; }
@@ -3415,6 +3437,11 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .update-status > button, .update-status > span { display: flex; align-items: center; gap: 4px; padding: 0 var(--varia-space-2); }
 .update-status > button { height: 20px; color: inherit; border: 0; font-size: var(--varia-size-xs); line-height: 14px; cursor: pointer; }
 .update-status .codicon { font-size: var(--varia-glyph-sm); }
+/* The text grows into the space before the editor facts. Keep the action and its name in a narrow bar. */
+@media (max-width: 860px) {
+  .update-status > :is(button, span) > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .update-status > button, .update-status > span { padding-inline: var(--varia-space-1); }
+}
 
 .connection-modal.layout-dialog { width: min(560px, calc(100vw - 40px)); }
 .layout-dialog label { display: block; color: var(--varia-dialog-labelForeground); margin: var(--varia-space-4) 0 var(--varia-space-2); }
@@ -3476,12 +3503,15 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .status-bar.query-popout-footer > .status-environment + .query-status { margin-left: 8px; }
 .status-bar.query-popout-footer > .editor-status { margin-right: 0; }
 .editor-status-group { display: flex; align-items: center; gap: var(--varia-space-2); flex-shrink: 0; }
-.editor-status-group + .editor-status-group::before { content: ''; width: 1px; height: 12px; background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
+.editor-status-group + .editor-status-group::before { content: ''; width: 0; height: 12px; border-left: 1px solid var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 /* The file group sets gap: 0 for its dot separators, so its group separator keeps its own space. */
 .editor-status-group.editor-status-file::before { margin-right: var(--varia-space-2); }
-.editor-status-position { display: flex; gap: 8px; }
+.editor-status-coordinates { display: flex; gap: 8px; }
+.editor-status-coordinates[aria-hidden="true"] { visibility: hidden; }
 .editor-status-action { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); font-size: inherit; line-height: inherit; color: inherit; border: 0; }
 .editor-status-action:focus-visible { outline-offset: -2px; }
+.editor-status-position { display: inline-grid; justify-items: start; }
+.editor-status-position > span { grid-area: 1 / 1; }
 /* Beside a separator, a button's own padding reaches into the gap, so its text stands as far from the line as plain text does. */
 .editor-status-mode { margin-right: calc(-1 * var(--varia-space-1)); }
 .editor-status-size-warning, .editor-status-sql { margin: 0 calc(-1 * var(--varia-space-1)); }
@@ -3528,6 +3558,8 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 @media (max-width: 520px) { .status-bar > .ssis-status-segment:has(+ .ssis-status-solution) > .ssis-status-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); } }
 @media (max-width: 620px) { .status-bar:not(.query-popout-footer) .editor-status-size-warning > [data-icon] + span { display: none; } }
 @media (max-width: 560px) {
+  /* Give the server room beside the transaction chip before folding the line and column. */
+  .status-bar:not(.query-popout-footer) > .status-scripting:empty { margin: 0 4px; padding: 0; }
   .status-bar:not(.query-popout-footer) .editor-status-mode[aria-pressed="false"], .status-bar:not(.query-popout-footer) .query-status-server + .query-status-login, .status-bar:not(.query-popout-footer) .query-status-server + .query-status-login + .status-spid-room { display: none; }
   .status-bar:not(.query-popout-footer) .query-status-server { min-width: 0; }
   .status-bar:not(.query-popout-footer) .query-status-server + .query-status-login + .status-spid-room + .query-status-segment::before { content: '·'; }
@@ -3656,7 +3688,9 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .notification-bell[data-tone="warning"] .codicon { color: var(--varia-warningForeground); }
 .notification-bell[data-tone="success"] .codicon { color: var(--varia-successForeground); }
 .notification-bell[aria-disabled="true"] { cursor: default; }
-.notification-bell[aria-disabled="true"] .codicon { opacity: 0.55; }
+.notification-bell[aria-disabled="true"]:hover { background: transparent; }
+.notification-bell[aria-disabled="true"] .codicon { opacity: 0.55; padding: var(--varia-space-1); margin: calc(-1 * var(--varia-space-1)); border-radius: var(--varia-radius-sm); }
+.notification-bell[aria-disabled="true"]:hover .codicon { background: var(--varia-button-secondaryHoverBackground); }
 /* The count has its badge's room in every state, so hiding the notifications moves nothing. */
 .notification-bell-count { box-sizing: border-box; min-width: calc(2ch + 2 * var(--varia-space-1)); height: 16px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); font-variant-numeric: tabular-nums; font-weight: 600; line-height: 16px; text-align: center; }
 .notification-bell[aria-pressed="false"] .notification-bell-count { background: var(--varia-badge-background); color: var(--varia-badge-foreground); }
@@ -4680,7 +4714,10 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 /* Only the room the header has left over, whatever the progress says: an idle header keeps its whole path, and nothing moves as
    progress comes and goes. Without room for the pill the spinner stands alone in the gap before the controls. */
 .document-progress { container: document-progress / inline-size; position: relative; display: flex; flex: 1 1 0; align-self: center; min-width: 0; height: 20px; margin-inline-start: calc(-1 * var(--varia-space-2)); }
-.document-progress > .status-pill { flex: 0 1 auto; margin-inline-start: var(--varia-space-2); }
+.document-crumbs ~ .document-progress, .document-crumbs ~ .document-state-room:has(> .document-progress) { margin-inline-end: calc(-1 * var(--document-path-gap, 0px)); }
+.document-progress > .status-pill { flex: none; margin-inline-start: var(--varia-space-2); }
+/* The words are whole or left out: they have their width only where the slot holds the pill's margin, paddings, border and glyph besides them. */
+.document-progress > .status-pill > .status-pill-label { flex: none; margin-inline-start: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; width: calc-size(max-content, clamp(0px, (100cqi - 3 * var(--varia-space-2) - var(--varia-glyph-sm) - 2px - size) * 9999, size)); }
 /* In the place of the state it waits for, with what the header has left over as well. */
 .document-state-room:has(> .document-progress) { flex-grow: 1; }
 .document-state-room > .document-progress { flex: none; align-self: stretch; }
@@ -4860,7 +4897,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-bulk-lines > li[data-state="unconfirmed"] { flex-wrap: wrap; }
 .agent-bulk-lines > li[data-state="unconfirmed"] .agent-bulk-message { flex-basis: 30ch; white-space: normal; overflow-wrap: anywhere; }
 .agent-job-status, .agent-stopped-status { display: flex; align-items: center; gap: var(--varia-space-1); margin-left: var(--varia-space-2); white-space: nowrap; min-width: 0; }
-.agent-job-status::before, .agent-stopped-status::before { content: ''; width: 1px; height: 12px; margin-right: var(--varia-space-1); background: var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
+.agent-job-status::before, .agent-stopped-status::before { content: ''; width: 0; height: 12px; margin-right: var(--varia-space-1); border-left: 1px solid var(--varia-statusBar-separatorForeground); opacity: 0.35; flex-shrink: 0; }
 .agent-job-status .codicon, .agent-stopped-status .codicon { font-size: var(--varia-glyph-sm); }
 .agent-job-status .icon { font-size: var(--varia-glyph-sm); }
 .agent-job-status button, .agent-stopped-status button { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 20px; padding: 0 var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; font-size: inherit; line-height: inherit; cursor: pointer; }
@@ -4948,6 +4985,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-step-parse { font-size: var(--varia-size-sm); }
 .agent-step-parse p, .agent-step-parse li { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; }
 .agent-step-parse ul { margin: 0; padding: 0; list-style: none; }
+.agent-step-parse-inline { flex: 1 1 0; min-width: 0; overflow: hidden; display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.agent-step-parse-inline > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-step-more { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-step-fold { display: inline-flex; align-items: center; gap: var(--varia-space-1); align-self: flex-start; max-width: 100%; background: transparent; border-color: transparent; padding-left: 0; }
 .agent-step-summary { margin-left: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -5003,7 +5042,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-steps-view .segmented-option { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-flow { display: flex; flex-direction: column; gap: var(--varia-space-2); min-width: 0; container: agent-flow / inline-size; }
 .agent-flow-toolbar { display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
-.agent-flow-sep { width: 1px; align-self: stretch; margin: var(--varia-space-0) var(--varia-space-1); background: var(--varia-panel-border); }
+.agent-flow-sep { width: 0; align-self: stretch; margin: var(--varia-space-0) var(--varia-space-1); border-left: 1px solid var(--varia-panel-border); }
 .agent-flow-spacer { flex: 1; }
 .agent-flow-toolbar .agent-flow-type { width: auto; }
 .agent-flow-body { display: grid; grid-template-columns: minmax(0, 1fr) auto var(--agent-flow-side-width, 380px); height: clamp(360px, calc(100vh - 280px), 760px); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); overflow: hidden; }
@@ -5017,7 +5056,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-flow-item { position: absolute; pointer-events: none; opacity: 0; }
 .agent-flow-drop { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .agent-flow-failed { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); padding: var(--varia-space-4); text-align: center; }
-.agent-flow-side { display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; padding: var(--varia-space-3); overflow: auto; }
+.agent-flow-side { display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: auto; }
+.agent-flow-side-inner { display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; padding: var(--varia-space-3); }
 /* A pane too narrow for the graph beside its panel (a split editor): the panel goes under the graph, which keeps a usable height. */
 @container agent-flow (max-width: 760px) {
   .agent-flow-body, .agent-flow-body[data-wide] { grid-template-columns: minmax(0, 1fr); grid-template-rows: clamp(280px, 50vh, 520px) auto; height: auto; }
@@ -5037,15 +5077,18 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-flow-sec .field-note { margin: 0; }
 .agent-flow-name { display: flex; align-items: center; gap: var(--varia-space-2); margin: 0; font-weight: 600; }
 .agent-flow-no { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; border: 1px solid var(--varia-panel-border); border-radius: 50%; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: normal; }
-.agent-flow-facts { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: var(--varia-space-1) var(--varia-space-3); margin: 0; font-size: var(--varia-size-sm); }
+.agent-flow-facts { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: var(--varia-space-1) var(--varia-space-3); margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-flow-fact { display: contents; }
+/* Keep each mark centered on the first line when a target or its Loop tag wraps. */
+.agent-flow-facts dd > span:has(> [data-icon]) { height: 1lh; vertical-align: top; }
 .agent-flow-facts dt { color: var(--varia-descriptionForeground); }
 .agent-flow-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.agent-flow-check { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: var(--varia-space-0) var(--varia-space-2); align-items: center; padding: var(--varia-space-2) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
+.agent-flow-check { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: var(--varia-space-0) var(--varia-space-2); align-items: start; padding: var(--varia-space-2) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
 .agent-flow-check:last-child { border-bottom: 0; }
-.agent-flow-check > .icon { grid-row: 1 / span 2; align-self: start; color: var(--varia-warningForeground); }
-.agent-flow-check[data-tone="ok"] > .icon { color: var(--varia-successForeground); }
-.agent-flow-check > button { grid-row: 1 / span 2; grid-column: 3; }
+.agent-flow-check > [data-icon] { grid-row: 1 / span 2; align-self: start; margin-top: 2px; color: var(--varia-warningForeground); }
+.agent-flow-check[data-tone="ok"] > [data-icon] { color: var(--varia-successForeground); }
+.agent-flow-check[data-tone="error"] > [data-icon] { color: var(--varia-errorForeground); }
+.agent-flow-check > button { grid-column: 2; justify-self: start; margin-top: var(--varia-space-1); border-color: var(--varia-button-border); }
 .agent-flow-check-title { grid-column: 2; }
 .agent-flow-check-detail { grid-column: 2; color: var(--varia-descriptionForeground); }
 .agent-flow-legend { display: grid; grid-template-columns: 1fr 1fr; gap: var(--varia-space-1) var(--varia-space-3); margin: 0; padding: 0; list-style: none; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
@@ -5063,6 +5106,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-flow-show .segmented-option { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-flow-run { width: 100%; max-width: none; }
 .agent-flow-passes { width: 100%; font-size: var(--varia-size-sm); }
+/* The line is a shadow alone, which stays with the stuck header; a border there would draw it twice. */
+.agent-table.agent-flow-passes thead th { border-bottom: 0; box-shadow: inset 0 -1px 0 var(--varia-panel-border); }
 .agent-flow-passes tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .agent-flow-agent-message { display: block; margin-top: var(--varia-space-1); font-size: var(--varia-size-xs); }
 .agent-flow-running { color: var(--varia-focusBorder); }
@@ -5215,7 +5260,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .property-field-control { display: flex; align-items: center; min-width: 0; }
 .property-field-note, .property-field-error { grid-column: 2 / -1; margin: var(--varia-space-0) 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
 /* In a document's sections a field shares the fact grid's columns and label, so facts and fields under one another read as one list. */
-:where(.document-sections) .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 360px); column-gap: 0; }
+:where(.document-sections) .property-field { grid-template-columns: minmax(156px, min(28%, 220px)) minmax(0, 360px); column-gap: 0; }
 :where(.document-sections) .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* A sections column too narrow for a label beside its control stacks each label over its control. */
 @container document-sections (max-width: 540px) {
@@ -5475,7 +5520,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .toast-clear-all:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
 .toast-clear-all:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .toast-clear-all .codicon, .toast-more .codicon { font-size: var(--varia-glyph-sm); }
-.toast-more { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin: 0; padding: 2px var(--varia-space-2); pointer-events: auto; border-radius: var(--varia-radius-sm); background: var(--varia-notifications-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.toast-more { display: inline-flex; align-items: center; gap: var(--varia-space-1); margin: 0; padding: 2px var(--varia-space-2); pointer-events: auto; border: 1px solid var(--varia-notifications-border); border-radius: var(--varia-radius-sm); background: var(--varia-notifications-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .toast-more-icon { color: var(--varia-notificationsErrorIcon-foreground); }
 @media (forced-colors: active) {
   /* A toast keeps its outline, and its glyph says the severity as its role's label does. */
@@ -5550,7 +5595,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 /* Each group keeps to one line. A wrapping row breaks by its items' basis before anything shrinks, so the filter box starts
    small and grows to the right (its auto margin). */
 .activity-pane-tools > .chip-group { flex-wrap: nowrap; }
-.activity-tools-separator { flex: none; width: 1px; height: var(--varia-space-4); background: var(--varia-panel-border); }
+.activity-tools-separator { flex: none; width: 0; height: var(--varia-space-4); border-left: 1px solid var(--varia-panel-border); }
 .activity-tools-spacer { flex: 1 1 0; }
 .activity-tool { display: inline-flex; flex: none; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); }
 .activity-tool.icon-only { justify-content: center; width: var(--varia-control); padding: 0; }
@@ -5606,6 +5651,7 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .activity-pane-live { display: contents; }
 .activity-pane-grid[data-stale] .activity-pane-rows { opacity: 0.6; }
 .activity-pane-loading { position: absolute; inset: 0; z-index: 4; padding: var(--varia-space-2); background: var(--varia-resultsGrid-background); }
+.activity-pane-loading.activity-note { text-align: center; padding: var(--varia-space-4) var(--varia-space-3); }
 .activity-pane-empty { position: absolute; inset: var(--varia-row) 0 auto; z-index: 3; padding: var(--varia-space-4) var(--varia-space-3); text-align: center; pointer-events: none; }
 /* A button beside the message is whole in a pane at its smallest, which has room for the grid's header and one row. */
 div.activity-pane-empty { display: flex; align-items: center; justify-content: center; gap: var(--varia-space-3); inset: min(var(--varia-row), 100% - var(--varia-control)) 0 0; max-height: calc(var(--varia-control) + 2 * var(--varia-space-1)); padding-block: 0; }
@@ -6217,7 +6263,8 @@ button.help-ssis-filter-chip[aria-pressed="true"] { background: var(--varia-chip
 .agent-table thead th { position: sticky; top: 0; z-index: 1; height: var(--varia-row); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; text-align: left; white-space: nowrap; }
 .agent-table tbody td, .agent-table tbody th { height: var(--varia-row); padding: var(--varia-space-0) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); font-weight: normal; text-align: left; vertical-align: middle; }
 .agent-table tbody tr:last-child td, .agent-table tbody tr:last-child th { border-bottom: 0; }
-.agent-table .num { text-align: right; font-family: var(--varia-font-mono); font-variant-numeric: tabular-nums; }
+.agent-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.agent-table tbody .num { font-family: var(--varia-font-mono); }
 .agent-table tbody tr:hover { background: var(--varia-list-hoverBackground); }
 .agent-table tbody tr[aria-selected="true"], .agent-table tbody tr[data-selected] { transition: none; background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .agent-table tbody tr[data-removed] { opacity: 0.6; text-decoration: line-through; }
@@ -6600,7 +6647,9 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .varia-sash:not([aria-disabled="true"]):hover::after { left: 1px; width: 3px; background: var(--varia-sash-hoverBorder); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
 .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after { left: 1px; width: 3px; background: var(--varia-sash-hoverBorder); transition: none; }
 .varia-sash[aria-orientation="horizontal"]:not([aria-disabled="true"]):hover::after, .varia-sash[aria-orientation="horizontal"][data-dragging]::after, .varia-sash[aria-orientation="horizontal"]:focus-visible::after { top: 1px; left: 0; width: auto; height: 3px; }
+.inspector-split { position: relative; }
 .inspector-vitals-rail { flex: 0 0 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--varia-sideBar-background); }
+.inspector-vitals-overlay { position: absolute; top: 0; right: 0; bottom: 0; z-index: 12; width: min(var(--inspector-vitals-width, 272px), calc(100% - 24px)); border-left: 1px solid var(--varia-panel-border); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); }
 .inspector-vitals-head { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); height: var(--varia-bar); padding: 0 var(--varia-space-2) 0 var(--varia-space-4); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); color: var(--varia-sideBarTitle-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; }
 .inspector-vitals-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-vitals-close { flex: none; }
@@ -6613,7 +6662,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
   .inspector-vitals-rail, .inspector-vitals-sash, .inspector-vitals-toggle { display: none; }
 }
 /* Unified FactGrid: flush 16 px left alignment, label rail matched with editable PropertyField. */
-.fact-grid { display: grid; grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.fact-grid { display: grid; grid-template-columns: minmax(156px, min(28%, 220px)) minmax(0, 1fr); margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .fact-grid.compact { grid-template-columns: minmax(84px, 38%) minmax(0, 1fr); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 /* A label and its value share a baseline; a value that wraps keeps the label on its first line. */
 .fact-grid-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
@@ -6644,7 +6693,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .fact-grid-copy.copied { color: var(--varia-successForeground); transition: none; }
 .fact-grid-copy > .codicon { font-size: var(--varia-glyph-sm); }
 /* Align editable PropertyField rows on FactGrid's exact label rail and match Options / toolbar control sizing. */
-.inspector-pane-flow .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
+.inspector-pane-flow .property-field { grid-template-columns: minmax(156px, min(28%, 220px)) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
 .inspector-pane-flow .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .inspector-pane-flow .property-field-control > .property-input, .inspector-pane-flow .property-field-control > select { width: min(100%, 240px); }
 .inspector-pane-flow .property-field-control > select, .inspector-pane-flow select.property-input { height: var(--varia-control); min-width: 0; padding: 0; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -6795,13 +6844,13 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .agent-timeline-row[data-disabled] .agent-timeline-title { color: var(--varia-descriptionForeground); }
 .agent-timeline-head { position: sticky; top: 0; z-index: 3; height: var(--varia-row); color: var(--varia-descriptionForeground); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
 .agent-timeline-name { display: flex; flex: 0 0 340px; align-items: center; gap: var(--varia-space-1); min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; white-space: nowrap; border-right: 1px solid var(--varia-panel-border); }
-.agent-timeline-title { overflow: hidden; text-overflow: ellipsis; }
-.agent-timeline-label { margin-left: auto; padding-left: var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.agent-timeline-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.agent-timeline-label { flex: 0 1e6 auto; min-width: 0; margin-left: auto; padding-left: var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .agent-timeline-lane { position: relative; flex: 1; min-width: 0; overflow: hidden; }
 .agent-timeline-lane:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .agent-timeline-tick { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; padding-left: var(--varia-space-1); white-space: nowrap; border-left: 1px solid var(--varia-panel-border); font-variant-numeric: tabular-nums; }
 .agent-timeline-midnight { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--varia-descriptionForeground); }
-.agent-timeline-bar { position: absolute; top: 25%; height: 50%; min-width: 2px; box-sizing: border-box; border-radius: var(--varia-radius-sm); background: var(--varia-charts-blue); opacity: 0.75; }
+.agent-timeline-bar { position: absolute; top: 25%; height: 50%; min-width: 2px; box-sizing: border-box; border-radius: var(--varia-radius-sm); background: var(--varia-charts-succeeded); opacity: 0.75; }
 .agent-timeline-bar[data-overlap] { z-index: 1; background: var(--varia-warningForeground); opacity: 1; }
 .agent-timeline-bar[data-off] { opacity: 1; background: transparent; border: 1px dashed var(--varia-descriptionForeground); }
 .agent-timeline-bar[data-active] { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; z-index: 2; }
@@ -6972,7 +7021,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-history-legend i[data-outcome="succeeded"], .ssis-history-plot > .ssis-history-bar[data-outcome="succeeded"] { background: var(--varia-charts-succeeded); }
 .ssis-history-legend i[data-outcome="failed"], .ssis-history-plot > .ssis-history-bar[data-outcome="failed"] { background: var(--varia-errorForeground); }
 .ssis-history-legend i[data-outcome="canceled"], .ssis-history-plot > .ssis-history-bar[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
-.ssis-history-legend i[data-outcome="running"], .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-warningForeground) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-warningForeground); }
+.ssis-history-legend i[data-outcome="running"], .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-charts-succeeded) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-charts-succeeded); }
 .ssis-history-legend .ssis-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); border-radius: 0; vertical-align: 2px; }
 .ssis-history-legend .ssis-history-key-band { background: var(--varia-charts-succeeded); opacity: .3; }
 .ssis-history-legend .ssis-history-key-warnings { width: 4px; height: 4px; border-radius: var(--varia-radius-pill); background: var(--varia-warningForeground); vertical-align: 1px; }
@@ -7018,7 +7067,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-history-card-head { display: flex; align-items: center; gap: var(--varia-space-2); margin-bottom: var(--varia-space-1); font-weight: 600; }
 .ssis-history-card-status { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); font-size: var(--varia-size-xs); }
 .ssis-history-card-status[data-outcome="failed"] { color: var(--varia-errorForeground); }
-.ssis-history-card-status[data-outcome="running"] { color: var(--varia-warningForeground); }
+.ssis-history-card-status[data-outcome="running"] { color: var(--varia-statusPill-runningForeground); }
 .ssis-history-card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 var(--varia-space-3); margin: 0; }
 .ssis-history-card dl > div { display: contents; }
 .ssis-history-card dt { color: var(--varia-descriptionForeground); }
@@ -7872,6 +7921,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-row > span:first-child { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .agent-job-steps-fill .varia-split-main .agent-step-inline,
 .agent-job-steps-fill .varia-split-main .segmented { flex-wrap: wrap; max-width: 100%; }
+/* Each row gets the space inside a single control's border and padding. */
+.agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented { flex-basis: max-content; row-gap: var(--varia-space-0); }
+.agent-job-steps-fill .varia-split-main .agent-step-type-pick > select.property-input { max-width: 100%; }
+.agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { min-height: calc(var(--varia-control) - 4px); }
 .agent-job-steps-fill .varia-split-main .agent-step-command { flex: 1 0 185px; min-height: max-content; }
 .agent-job-steps-fill .varia-split-main .agent-step-command-head { flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-2); }
 .agent-job-steps-fill .varia-split-main .agent-step-editor { flex: 1; height: auto; min-height: 110px; resize: none; }
@@ -7886,6 +7939,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-step-edit .agent-step-foot-targets > .agent-step-row > label.agent-step-foot-ok { color: var(--varia-successForeground); }
 .agent-step-edit .agent-step-foot-targets > .agent-step-row > label.agent-step-foot-bad { color: var(--varia-errorForeground); }
 @container step-edit (max-width: 440px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-tools { flex-wrap: nowrap; }
+  .agent-job-steps-fill .varia-split-main .agent-step-tools > button { position: relative; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; }
+  .agent-job-steps-fill .varia-split-main .agent-step-tools .agent-step-tool-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: calc(50% - 1px); }
   .agent-job-steps-fill .varia-split-main .agent-ssis-foot { display: none; }
   /* The path needs the room: the status keeps its icon (and its name for screen readers and on hover). */
@@ -7927,7 +7983,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-schedules-fill .agent-schedule-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .agent-job-schedules-fill .agent-job-schedules-main { container-type: inline-size; container-name: job-schedules-main; overflow-y: auto; scrollbar-gutter: stable; padding: var(--varia-space-3) var(--varia-space-4); }
 .agent-job-schedules-main > .agent-schedule-detail:has(> .empty-state) { height: 100%; }
-.agent-job-schedules-main .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
+.agent-job-schedules-main .property-field { grid-template-columns: minmax(156px, min(28%, 220px)) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
 .agent-job-schedules-main .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 @container job-schedules-main (max-width: 440px) {
   .agent-job-schedules-main .property-field { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
@@ -8047,7 +8103,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-jobs-toolbar-end .agent-bulk-count { flex: 1 1 0; min-width: 10ch; margin: 0 var(--varia-space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-jobs-toolbar[data-stacked] { flex-wrap: wrap; }
 .agent-jobs-toolbar[data-stacked] .agent-jobs-toolbar-end { flex-basis: 100%; min-width: 0; }
-.agent-jobs-toolbar-sep { flex: none; width: 1px; height: var(--varia-space-4); background: var(--varia-panel-border); }
+.agent-jobs-toolbar-sep { flex: none; width: 0; height: var(--varia-space-4); border-left: 1px solid var(--varia-panel-border); }
 .agent-jobs-toolbar .activity-tool { border-color: var(--varia-button-border); background: transparent; color: var(--varia-foreground); }
 .agent-jobs-toolbar .activity-tool:hover:not(:disabled) { border-color: var(--varia-descriptionForeground); background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), border-color var(--varia-motion-fast) var(--varia-motion-ease); }
 .agent-jobs-toolbar .activity-tool[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-chip-activeBorder); transition: none; }
@@ -8431,6 +8487,7 @@ button.agent-operators-head[aria-pressed="true"] { background: var(--varia-list-
 button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
 .agent-alert-method:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .agent-alert-chip > button[aria-label^="Remove"] { padding: 0; min-width: 20px; min-height: 20px; }
+.agent-alert-chip > button[aria-label^="Remove"]:disabled, .agent-proxy-chip > button:disabled { color: var(--varia-disabledForeground); }
 .agent-alert-chips { width: min(100%, 420px); }
 .agent-alert-chip-list:empty { display: none; }
 .agent-alert-add { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); flex: 1 1 250px; min-width: 0; max-width: 100%; }
@@ -8467,6 +8524,14 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .agent-properties .agent-purge-row select.ui-field { height: var(--ui-control-height); min-width: 92px; }
 .agent-properties .agent-purge-row > button { min-height: var(--varia-control); padding: 0 var(--varia-space-2); border-color: var(--varia-button-border); }
 .agent-retention td.agent-retention-server { font-style: normal; }
+/* Set widths, so that switching the size limit moves no column: the longest rate, and the longest time with "(the log's size)". The cells are words, so they
+   are not mono, which would leave the job's name no room. */
+.agent-retention-table { table-layout: fixed; }
+.agent-retention-table tbody .num { font-family: inherit; white-space: nowrap; }
+.agent-retention-table .agent-retention-rate { width: calc(21ch + 2 * var(--varia-space-2)); }
+.agent-retention-table .agent-retention-kept { width: calc(27ch + 2 * var(--varia-space-2)); }
+/* A name from right to left that does not fit keeps its first words, as any name does: its line goes its own way, the column stays left. */
+.agent-retention-table td:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
 .agent-retention-table td[data-tone="warning"] { color: var(--varia-warningForeground); }
 .agent-retention-table td[data-tone="success"] { color: var(--varia-successForeground); }
 .agent-properties .ratio-bar { margin: 0; }
@@ -8482,7 +8547,8 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 /* ============================================================================
    Lossless Dual Workspace Switcher & SSIS Studio Empty Start Surface (Calm Pro)
    ============================================================================ */
-.title-bar-switcher-sep { width: 1px; height: 16px; background: var(--varia-toolbar-separatorBackground); margin: 0 var(--varia-space-1); flex: none; }
+.title-bar-switcher-sep { width: 0; height: 16px; border-left: 1px solid var(--varia-toolbar-separatorBackground); margin: 0 var(--varia-space-1); flex: none; }
+.title-bar-menus + .workspace-switcher { margin-left: var(--varia-space-2); }
 .title-bar[data-platform="darwin"] .title-bar-left { flex: 0 1 auto; min-width: 0; }
 .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher="true"] .title-bar-caption { flex: 0 1 180px; }
 .workspace-switcher { display: inline-flex; align-items: center; gap: var(--varia-space-0); padding: var(--varia-space-0); background: var(--varia-input-background); border: 1px solid var(--varia-editorGroup-border); border-radius: var(--varia-radius-sm); flex-shrink: 0; -webkit-app-region: no-drag; }
@@ -8510,6 +8576,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
   .title-bar-brand { width: 22px; }
   .title-bar-menus button { padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); }
   .title-bar-switcher-sep { margin: 0 var(--varia-space-0); }
+  .title-bar-menus + .workspace-switcher { margin-left: var(--varia-space-1); }
   .workspace-switch-btn { padding: 0 5px; gap: var(--varia-space-1); font-size: var(--varia-size-xs); }
 }
 
@@ -8536,7 +8603,10 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 
 /* macOS has its menus outside the window, so the same parts fit in a narrower title bar. The document's name, which its tab
    has too, goes before it is cut to nothing. The widths leave out the room of the window's buttons. Without the switcher the name alone gives all the room needed. */
-@container title-bar (max-width: 559px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] .title-bar-caption { display: none; } }
+@container title-bar (max-width: 559px) {
+  .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] .title-bar-caption { display: none; }
+  .title-bar-switcher-sep { display: none; }
+}
 @container title-bar (max-width: 489px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="1"] { display: none; } }
 @container title-bar (max-width: 419px) { .title-bar[data-platform="darwin"] .title-bar-left[data-has-switcher] ~ .title-bar-actions [data-fold="2"] { display: none; } }
 @container title-bar (max-width: 369px) {
@@ -8827,6 +8897,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .status-bar > .backend-status + .ssis-status-segment,
 .status-bar > .ssis-status-segment + .ssis-status-segment,
 .status-bar > .status-scripting:not(:empty) + .ssis-status-product,
+.status-bar > .update-status + .ssis-status-product,
 .status-bar > .index-status + .ssis-status-product,
 .status-bar > .watching-status + .ssis-status-product,
 .status-bar > .agent-stopped-status + .ssis-status-product,
@@ -8849,7 +8920,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-sub-tab-count { font-size: var(--varia-size-xs); line-height: 15px; padding: 0 5px; border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
 .ssis-sub-tab-count[data-room] { min-width: calc(2ch + 10px); min-height: 15px; text-align: center; }
 .ssis-sub-tab-count[data-room="empty"] { visibility: hidden; }
-.ssis-bar-sep { width: 1px; height: 16px; background: var(--varia-toolbar-separatorBackground); margin: 0 4px; flex: none; }
+.ssis-bar-sep { width: 0; height: 16px; border-left: 1px solid var(--varia-toolbar-separatorBackground); margin: 0 4px; flex: none; }
 /* Its whole group is folded into More actions. */
 .ssis-bar-sep:has(+ [data-overflowed]) { display: none; }
 .ssis-bar-spacer { flex: 1; min-width: 8px; }
@@ -8994,7 +9065,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-hud-btn:hover { background: var(--varia-list-hoverBackground); }
 .ssis-hud-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); }
 .ssis-hud-zoom-pct { min-width: 44px; font-variant-numeric: tabular-nums; font-weight: 600; }
-.ssis-hud-sep { width: 1px; height: 14px; background: var(--varia-toolbar-separatorBackground); margin: 0 2px; }
+.ssis-hud-sep { width: 0; height: 14px; border-left: 1px solid var(--varia-toolbar-separatorBackground); margin: 0 2px; }
 
 /* Interactive <canvas> Minimap */
 .ssis-minimap { position: absolute; right: 10px; bottom: 10px; z-index: 4; padding: 6px; border-radius: var(--varia-radius-lg); background: var(--varia-menu-background); border: 1px solid var(--varia-editorWidget-border); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); display: flex; flex-direction: column; gap: 4px; }
@@ -9201,7 +9272,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-variables-dock .ssis-dock-title-group > * + :where(.ssis-dock-title), .ssis-variables-dock .ssis-dock-title-group > * + :where(.ssis-pill) { margin-left: calc(var(--varia-space-1) - var(--varia-space-2)); }
 .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name { min-width: 48px; }
 .ssis-dock-bar:not(:has([data-overflow-item]:not([data-overflowed]))) .ssis-dock-title-group > .ssis-dock-pkg-name { flex-shrink: 1; }
-.ssis-toolbar-sep { width: 1px; height: 18px; background: var(--varia-toolbar-separatorBackground); flex: none; }
+.ssis-toolbar-sep { width: 0; height: 18px; border-left: 1px solid var(--varia-toolbar-separatorBackground); flex: none; }
 .ssis-toolbar-grow { flex: 1; min-width: 6px; }
 .ssis-vars-filters { display: contents; }
 .ssis-toolbar-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; flex: none; }
@@ -15988,7 +16059,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
 .deadlock-canvas-pane { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-panel-background); }
 .deadlock-node-strip { height: auto; min-height: var(--varia-bar); background: var(--varia-editor-background); }
 .deadlock-node-options { display: flex; align-items: center; gap: var(--varia-space-1); }
-.deadlock-node-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; padding: var(--varia-space-0) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-pill); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); cursor: pointer; max-width: 240px; }
+.deadlock-node-chip { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; height: 24px; padding: var(--varia-space-0) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-pill); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); cursor: pointer; max-width: 240px; }
 .deadlock-node-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .deadlock-node-chip:hover { background: var(--varia-list-hoverBackground); }
 button.deadlock-node-chip[aria-selected="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
@@ -16102,7 +16173,7 @@ button.deadlock-recent-item[aria-selected="true"] { border-color: var(--varia-fo
 .agent-job-history-legend i[data-outcome="failed"], .agent-step-track > i[data-outcome="failed"] { background: var(--varia-errorForeground); }
 .agent-job-history-legend i[data-outcome="retry"], .agent-step-track > i[data-outcome="retry"] { background: var(--varia-charts-orange); }
 .agent-job-history-legend i[data-outcome="canceled"], .agent-step-track > i[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
-.agent-job-history-legend i[data-outcome="running"], .agent-step-track > i[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-charts-yellow) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-charts-yellow); }
+.agent-job-history-legend i[data-outcome="running"], .agent-step-track > i[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-charts-succeeded) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-charts-succeeded); }
 .agent-job-history-legend i[data-outcome="unknown"], .agent-step-track > i[data-outcome="unknown"] { background: none; box-shadow: inset 0 0 0 1px var(--varia-descriptionForeground); }
 .agent-job-history-legend .agent-job-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-charts-foreground); border-radius: 0; }
 .agent-job-history-legend .agent-job-history-key-band { background: var(--varia-charts-succeeded); opacity: .28; }
@@ -16134,7 +16205,8 @@ button.deadlock-recent-item[aria-selected="true"] { border-color: var(--varia-fo
 .agent-job-history-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); margin-bottom: var(--varia-space-1); font-weight: 600; font-variant-numeric: tabular-nums; }
 .agent-job-history-card-status { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); font-size: var(--varia-size-xs); }
 .agent-job-history-card-status[data-outcome="failed"] { color: var(--varia-errorForeground); }
-.agent-job-history-card-status[data-outcome="retry"], .agent-job-history-card-status[data-outcome="running"], .agent-job-history-card-status[data-outcome="unknown"] { color: var(--varia-warningForeground); }
+.agent-job-history-card-status[data-outcome="retry"], .agent-job-history-card-status[data-outcome="unknown"] { color: var(--varia-warningForeground); }
+.agent-job-history-card-status[data-outcome="running"] { color: var(--varia-statusPill-runningForeground); }
 .agent-job-history-card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 var(--varia-space-3); margin: 0; }
 .agent-job-history-card dl > div { display: contents; }
 .agent-job-history-card dt { color: var(--varia-descriptionForeground); }
@@ -16177,7 +16249,7 @@ button.deadlock-recent-item[aria-selected="true"] { border-color: var(--varia-fo
 .agent-job-diff-step-list { list-style: none; margin: 0; padding: var(--varia-space-1); display: flex; flex-direction: column; gap: 2px; }
 .agent-job-diff-step-btn { width: 100%; display: flex; flex-direction: column; gap: 3px; text-align: left; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); cursor: pointer; font-size: var(--varia-size-sm); }
 .agent-job-diff-step-btn:hover { background: var(--varia-list-hoverBackground); }
-button.agent-job-diff-step-btn[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+button.agent-job-diff-step-btn[aria-pressed="true"], .agent-job-diff-step-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .agent-job-diff-step-btn[aria-pressed="true"] .field-note { color: var(--varia-list-activeSelectionForeground); }
 .agent-job-diff-step-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-job-diff-step-meta { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; font-size: var(--varia-size-xs); }

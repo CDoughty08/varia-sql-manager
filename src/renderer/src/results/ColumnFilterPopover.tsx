@@ -520,10 +520,10 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.defaultPrevented) { event.preventDefault(); void apply() }
   }
 
-  const valueSelect = (label: string, value: DistinctValue | undefined, set: (value: DistinctValue | undefined) => void) => {
+  const valueSelect = (label: string, value: DistinctValue | undefined, set: (value: DistinctValue | undefined) => void, placeholder = 'Choose a value…') => {
     const options = [...value && !choices?.values.some(choice => choice.group === value.group) ? [value] : [], ...choices?.values ?? []]
     return <select className="ui-field" aria-label={label} value={value?.group ?? ''} onChange={event => { setError(undefined); set(options.find(choice => String(choice.group) === event.target.value)) }}>
-      <option value="">Choose a value…</option>
+      <option value="">{placeholder}</option>
       {options.map(choice => <option key={choice.group} value={choice.group}>{shown(choice)}</option>)}
     </select>
   }
@@ -775,12 +775,16 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     </div>
     {/* One line that is always there: what went wrong, else the last counts known, which stay while the next are read. */}
     {error || readError ? <p className="column-filter-note error" role="alert">{error ?? readError}</p> : <p className="column-filter-note">{note}</p>}
-    <div className="column-filter-condition">
+    <div className={'column-filter-condition' + (condition === 'between' ? ' range' : '')}>
       <select className="ui-field" aria-label="Condition" value={condition} onChange={event => { setError(undefined); setCondition(event.target.value as Condition) }}>
         {offered.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
       {(condition === 'equals' || condition === 'notEquals') && valueSelect('Value', first, setFirst)}
-      {condition === 'between' && <>{valueSelect('Lowest value', first, setFirst)}{valueSelect('Highest value', second, setSecond)}</>}
+      {condition === 'between' && <>
+        {valueSelect('Lowest value', first, setFirst, 'Lowest value…')}
+        <span>and</span>
+        {valueSelect('Highest value', second, setSecond, 'Highest value…')}
+      </>}
     </div>
     {choosing && choiceNote.current && <p className="column-filter-note column-filter-choices" style={cut ? undefined : { visibility: 'hidden' }}>{choiceNote.current}</p>}
     {ranged && choosing && <p className="column-filter-note">The column's range limits the values listed. Clear filter to choose others.</p>}

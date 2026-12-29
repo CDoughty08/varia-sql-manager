@@ -37,7 +37,7 @@ export interface QueryContextInput {
   readonly lastServer?: string
   readonly database: string
   readonly connections: readonly LiveConnection[]
-  /** The databases listed for the document's connection, when it is live. */
+  /** The connection's cached databases, retained during disconnect in case it fails. */
   readonly databases: readonly DatabaseInfo[]
   /** A query document: a value opened from the results or a table designer keeps its own server and database. */
   readonly query: boolean
@@ -83,7 +83,9 @@ export function queryContextModel({ connectionId, targetId, target, lastServer, 
       disabled: value === connection ? !live : !isLiveConnection(value)
     }))]
   if (!connection && presentation.server) servers.push({ id: serverValue, label: presentation.label, shortLabel: currentShortLabel, disabled: true })
-  const listed = live ? databases.map(value => value.name) : []
+  // Keep the cached options in the disabled picker until the server label changes.
+  const disconnecting = connection?.lifecycle?.state === 'disconnecting' && !presentation.disconnected
+  const listed = live || disconnecting ? databases.map(value => value.name) : []
   const datasets = (connection?.providerId ?? connection?.options.provider) === 'bigquery'
   const choices = listed.includes(database) ? listed : [database, ...listed]
   return {

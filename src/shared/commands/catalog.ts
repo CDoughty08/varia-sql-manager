@@ -1445,7 +1445,7 @@ export const commandCatalog = {
     menus: [{ menu: 'output.context', group: '0_session', order: 1, title: 'Details…', mnemonic: 'l', when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
   'activity.killProcess': {
-    title: 'Kill Process…', category: 'Activity Monitor', icon: 'debug-stop', keywords: ['kill', 'end', 'terminate', 'session', 'process', 'spid', 'rollback'], methods: ['activity.kill'],
+    title: 'Kill Process…', category: 'Activity Monitor', icon: 'circle-slash', keywords: ['kill', 'end', 'terminate', 'session', 'process', 'spid', 'rollback'], methods: ['activity.kill'],
     precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session you may end in Sessions, Blocking or Active Expensive Queries first.',
     menus: [{ menu: 'output.context', group: '0_session', order: 2, mnemonic: 'k', when: "outputView == 'live' && outputLiveRows == 'session'" }]
   },
@@ -1726,7 +1726,7 @@ export const commandCatalog = {
     menus: [{ menu: 'output.columnsMenu', group: '1_pin', order: 3, mnemonic: 'a', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }]
   },
   'output.hideColumn': {
-    title: 'Hide Column', category: 'Query', icon: 'eye', keywords: ['hide', 'column', 'visibility', 'grid'], palette: false, providers: both,
+    title: 'Hide Column', category: 'Query', icon: 'eye-closed', keywords: ['hide', 'column', 'visibility', 'grid'], palette: false, providers: both,
     menus: [{ menu: 'output.columnsMenu', group: '2_visibility', order: 1, mnemonic: 'h', when: "outputView == 'grid' && !outputGridBare && !resultsGridTransposed" }]
   },
   'output.showAllColumns': {

@@ -410,7 +410,7 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
       }
     })
     const stepRows = [
-      { stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:30:00', stepDuration: '00:01:30', stepRetries: '0', stepMessage: 'The job succeeded.', stepInstance: '100', stepJobId: jobId, stepTone: '' },
+      { stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:30:00', stepDuration: '00:01:30', stepRetries: '0', stepMessage: runRows[0]!.runMessage, stepInstance: '100', stepJobId: jobId, stepTone: '' },
       { stepId: '1', stepName: 'Extract', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:30:00', stepDuration: '00:00:25', stepRetries: '0', stepMessage: 'Extract ok', stepInstance: '101', stepJobId: jobId, stepTone: '' },
       { stepId: '2', stepName: 'Transform', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:30:25', stepDuration: '00:00:50', stepRetries: '0', stepMessage: 'Transform ok', stepInstance: '102', stepJobId: jobId, stepTone: '' },
       { stepId: '3', stepName: 'Load SSIS', stepOutcome: 'Succeeded', stepStarted: '2026-11-25 02:31:15', stepDuration: '00:00:15', stepRetries: '0', stepMessage: 'Package execution on IS Server succeeded. Execution ID: 42001, Execution Status:7.', stepInstance: '103', stepJobId: jobId, stepTone: '' }
@@ -462,6 +462,9 @@ describe('QOL-20 JobHistory UI rendering & interactions', () => {
     expect([...jobHost.querySelectorAll<HTMLElement>('.inspector-vitals-body dd')].find(value => value.textContent!.startsWith('00:01:30'))!.title).toBe(usualTimeHint)
     const historyCount = () => jobHost.querySelector('[data-inspector-tab="history"] .inspector-tab-count')!.textContent
     expect(historyCount()).toBe('25')
+
+    const fields = host.querySelectorAll('.agent-job-history-detail-meta > span')
+    expect(fields[fields.length - 1]?.textContent).toBe('Schedule 1 (Nightly)')
 
     // Verify step breakdown rendered
     expect(host.textContent).toContain('Per-step duration breakdown')

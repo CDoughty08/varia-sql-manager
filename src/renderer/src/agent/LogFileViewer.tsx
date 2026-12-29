@@ -128,9 +128,10 @@ const toneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
 const detailsHeading = (step: HistoryStep | undefined): string => !step ? 'Message' : step.stepId === '0' ? 'Job outcome' : `Step ${step.stepId}: ${step.name}`
 
 /** The text filter (the job's name, a step name or a message, and the error logs' messages): sent when typing pauses, on Enter, or on leaving it; Escape clears it. */
-function TextBox({ id, value, clearSeq, onCommit, onDraft }: {
+function TextBox({ id, value, placeholder, clearSeq, onCommit, onDraft }: {
   readonly id: string
   readonly value: string
+  readonly placeholder: string
   readonly clearSeq: number
   readonly onCommit: (text: string) => void
   readonly onDraft: (drafting: boolean) => void
@@ -152,7 +153,7 @@ function TextBox({ id, value, clearSeq, onCommit, onDraft }: {
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
   }
-  return <SearchField id={`lfv-${id}-text`} className="activity-filter-box" label="Job, step or message contains" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; error logs match their messages"
+  return <SearchField id={`lfv-${id}-text`} className="activity-filter-box" label="Job, step or message contains" spellCheck={false} placeholder={placeholder} title="Keeps runs whose job name, a step name or a message contains this text. Error logs match their messages."
     value={draft} maxLength={agentLimits.searchChars} onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }
 
@@ -283,8 +284,8 @@ function Sources({ documentId, state, jobsAwaited, railRef, onFocusCapture, onBl
       {state.note && <p className="lfv-note" role="status">{state.note}</p>}
     </div>
     {(maxRows !== undefined || perJob !== undefined) && <p className="lfv-rail-foot" role="note" title={retentionTitle}>
-      Retention: <span className="agent-mono">{maxRows === undefined || maxRows < 0 ? 'unlimited' : `${formatCount(maxRows)} rows`}</span>
-      {perJob !== undefined && maxRows !== undefined && maxRows >= 0 ? <> · <span className="agent-mono">{formatCount(perJob)}</span>/job</> : null}
+      Retention: {maxRows === undefined || maxRows < 0 ? 'unlimited' : `${formatCount(maxRows)} rows`}
+      {perJob !== undefined && maxRows !== undefined && maxRows >= 0 ? ` · ${formatCount(perJob)}/job` : null}
     </p>}
   </div>
 }
@@ -878,7 +879,8 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
           <option value="">Outcome: All</option>
           {historyOutcomes.map(outcome => <option key={outcome} value={outcome}>{historyOutcomeLabels[outcome]}</option>)}
         </select>
-        <TextBox id={documentId} value={state.text} clearSeq={clearSeq} onCommit={text => service.setText(documentId, text)} onDraft={setTextDrafting} />
+        <TextBox id={documentId} value={state.text} placeholder={none ? 'Filter logs' : anyErrorLogs ? 'Filter text' : 'Filter runs'}
+          clearSeq={clearSeq} onCommit={text => service.setText(documentId, text)} onDraft={setTextDrafting} />
         <StepBox value={state.step} clearSeq={clearSeq} disabled={none} onCommit={step => service.setStep(documentId, step)} onDraft={setStepDrafting} />
         <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0 && !drafting}
           onMouseDown={event => event.preventDefault()}

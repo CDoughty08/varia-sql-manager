@@ -302,6 +302,20 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     expect(container.querySelector('.deadlock-inspector')?.textContent).toContain('OrderService')
     expect(container.querySelector('.deadlock-parse-error')).toBeNull()
 
+    // The event and breadcrumb already identify this graph. Copy Summary still includes the full timestamp.
+    expect(container.querySelector('.document-crumbs')?.textContent).toContain(connectionInfo(connId).server)
+    expect(container.querySelector('.document-facts')).toBeNull()
+    expect(container.querySelector('.deadlock-recent-item')?.textContent).toContain('2026-12-13 10:15:01 UTC')
+    expect(container.querySelector('.deadlock-recent-time')?.getAttribute('title')).toBe(sampleEntry.timestampUtc)
+    expect(container.querySelector('.deadlock-recent-item')?.textContent).toContain('ring_buffer')
+    expect(container.querySelector('.deadlock-toolbar-summary')!.textContent).not.toMatch(/ring_buffer|2026-12-13/)
+    vi.stubGlobal('varia', fixture.api)
+    try {
+      const copy = [...container.querySelectorAll('button')].find(button => button.textContent === 'Copy Summary')!
+      await act(async () => { copy.click() })
+      expect(fixture.api.writeClipboardText).toHaveBeenCalledWith(expect.stringContaining(`Timestamp (UTC): ${sampleEntry.timestampUtc}`))
+    } finally { vi.unstubAllGlobals() }
+
     // Failed Refresh #1: envelope error (!response.ok, BUSY) -> keeps list + graph, emits error toast, no InlineError.
     await act(async () => {
       await fixture.deadlocks.refresh(tabId)
@@ -600,7 +614,12 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
       // 1. Busy server: ring_buffer truncated="1" cleanly supplemented from .xel with >limit pagination (truncated: true, coverageLost: false) -> info tone ("Ring Buffer Supplemented")
       {
         state: 'ok',
-        entries: [sampleEntry],
+        entries: [
+          sampleEntry,
+          { ...sampleEntry, id: 'rb:1111222233334445', processCount: 1, summary: 'SPID 54 (victim) · SalesDb.dbo.Orders' },
+          { ...sampleEntry, id: 'rb:1111222233334446', processCount: 1, resourceCount: 0, summary: 'SPID 54 (victim)' },
+          { ...sampleEntry, id: 'rb:1111222233334447', summary: 'SPID 54, SPID 61 (victim) · SalesDb.dbo.Orders' }
+        ],
         sourceUsed: 'both',
         ringBufferTruncated: true,
         truncated: true,
@@ -676,6 +695,11 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     // The list names the victim with the badge the viewer uses.
     const victim = container.querySelector('.deadlock-recent-item .status-pill[data-tone="critical"]')!
     expect(victim.textContent).toBe('Victim SPID 54')
+    const items = [...container.querySelectorAll('.deadlock-recent-item')]
+    expect(items.map(item => item.querySelector('.deadlock-recent-summary')?.textContent)).toEqual([
+      'With SPID 61 · SalesDb.dbo.Orders (PK_Orders)', 'SalesDb.dbo.Orders', undefined, 'SPID 54, SPID 61 (victim) · SalesDb.dbo.Orders'
+    ])
+    expect(items[2]!.getAttribute('title')).toBe('SPID 54 (victim)')
     expect(victim.querySelector('.codicon-error')).not.toBeNull()
 
     await act(async () => { await fixture.deadlocks.refresh(tabId) })

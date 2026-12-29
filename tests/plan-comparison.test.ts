@@ -219,7 +219,7 @@ describe('immutable comparison inputs', () => {
     xml = '<changed/>'; revision++; source.dirty = false; source.file.path = 'saved.sqlplan'
     expect(await input.source.read(new AbortController().signal)).toBe('<original/>')
     expect(input.document).toEqual({ id: 'doc', revision: 3, file: 'plan.sqlplan', dirty: true })
-    expect(input.provenance).toContain('Capture type, estimation mode and execution status unavailable')
+    expect(input.provenance).toBe('Document · plan.sqlplan · revision 3 · Unsaved edits included')
     expect(input.provenance).toContain('Unsaved edits included')
   })
   it('keeps actual/estimate/session/outcome and incomplete/truncated provenance after history removal', async () => {

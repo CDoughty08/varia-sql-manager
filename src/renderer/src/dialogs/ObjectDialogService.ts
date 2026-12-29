@@ -525,7 +525,8 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
       this.secrets.clear()
       this.cancelLookup()
       // SQL Server's informational messages (a database left SINGLE_USER) stay readable in a dialog that stays open.
-      if (definition.keepOpen) this.update(open, { phase: 'succeeded', steps: value.steps, ...(value.messages.length ? { notice: value.messages.join(' ') } : {}) })
+      const agentModel = value.agentService && open.model && 'service' in open.model && 'state' in open.model ? { ...open.model, state: value.agentService } : undefined
+      if (definition.keepOpen) this.update(open, { phase: 'succeeded', steps: value.steps, ...(agentModel ? { model: agentModel } : {}), ...(value.messages.length ? { notice: value.messages.join(' ') } : {}) })
       else { this.cancelExtra(); this.publish({}) }
       try { definition.afterSuccess(this.effectsOf(open), sent, { target: open.target, label: open.label }, open.model, context) } catch (failure) { onUnexpectedError(failure) }
       this.reconcileChanged(open, open.model, value.steps)
@@ -556,7 +557,8 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const unknown = lost || (value?.error?.code === 'CONNECTION_LOST' && value.steps.some(step => step.status === 'failed'))
     // The model as it is now: a read after a page's own run (readAgain) may have landed while OK ran.
     const known = (this.current?.id === open.id ? this.current.model : undefined) ?? open.model
-    const model = spent?.patch.model ?? definition.afterFailure?.(known, failure) ?? known
+    const withAgentState = value?.agentService && known && 'service' in known && 'state' in known ? { ...known, state: value.agentService } : known
+    const model = spent?.patch.model ?? definition.afterFailure?.(withAgentState, failure) ?? withAgentState
     const said = withNote(failure)
     const passwordProblem = failure.code === 'PASSWORD_POLICY' && definition.secrets && !spent
       ? { page: 'general' as PageId, problemField: 'new-login-password' } : {}

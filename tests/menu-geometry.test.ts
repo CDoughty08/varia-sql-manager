@@ -8,6 +8,20 @@ const inside = (placement: { x: number; y: number; maxHeight: number }, size: { 
   placement.x >= m && placement.y >= m && placement.x + size.width <= viewport.width - m && placement.y + Math.min(size.height, placement.maxHeight) <= viewport.height - m
 
 describe('menu placement', () => {
+  it('shifts a keyboard menu over the caret only when that fits every command', () => {
+    const viewport = { width: 1440, height: 900 }, size = { width: 355, height: 623 }
+    const anchor = { kind: 'below', rect: rect(100, 294, 1, 18), caret: true } as const
+    expect(placeScrollingMenu(anchor, size, viewport, undefined, () => { throw new Error('unexpected scroll') }))
+      .toEqual({ x: 100, y: 273, maxHeight: 623 })
+    expect(placeMenu({ ...anchor, caret: false }, size, viewport)).toMatchObject({ y: 312, maxHeight: 584 })
+    expect(placeMenu(anchor, small, viewport).y).toBe(312)
+    expect(placeMenu({ ...anchor, rect: rect(100, 700, 1, 18) }, size, viewport).y).toBe(77)
+    const controls = rect(1296, 0, 144, 39)
+    const right = { ...anchor, rect: rect(1400, 294, 1, 18) }, tall = { ...size, height: 870 }
+    expect(placeMenu(right, tall, viewport, controls)).toEqual({ x: 941, y: 26, maxHeight: 870 })
+    expect(placeMenu(right, tall, viewport, { ...controls, left: 340 }))
+      .toMatchObject({ y: 312, maxHeight: 584 })
+  })
   it('keeps a flipped query menu above the press after moving clear of the window buttons', () => {
     const viewport = { width: 1024, height: 700 }, avoid = rect(880, 0, 144, 39)
     const press = { kind: 'point', x: 980, y: 656 } as const
