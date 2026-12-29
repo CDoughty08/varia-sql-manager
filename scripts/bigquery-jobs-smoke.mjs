@@ -651,7 +651,7 @@ try {
   await outputView(page, /^Messages/).click()
   const jobCard = page.getByRole('region', { name: /^BigQuery job / }), jobsBar = page.getByRole('button', { name: /^BigQuery job\b/ })
   await jobCard.getByRole('button', { name: 'Job details' }).click()
-  await expect(jobCard.getByText('User', { exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(jobCard.locator('dl dt').first()).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
   await jobCard.getByRole('button', { name: 'Hide job details' }).click()
   await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
