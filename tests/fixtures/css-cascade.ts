@@ -53,6 +53,15 @@ function compoundApplies(compound: string, simple: readonly string[]): boolean {
   const tokens = compound.match(/:not\([^)]*\)|\[[^\]]*\]|::?[\w-]+|[.#][\w-]+|^[a-z][\w-]*|^\*/gi) ?? []
   return tokens.join('') === compound && tokens.every(token => token === '*' || simple.includes(token))
 }
+const negations = [...new Set(rules.flatMap(({ selector }) => selector.match(/:not\([^()]*\)/g) ?? []))]
+/** An element with every `:not()` of styles.css that holds for it, so that `computed` follows the rules that exclude other states too. */
+export const withNegations = (simple: readonly string[]): string[] =>
+  [...simple, ...negations.filter(negation => !simple.includes(negation) && !selectorParts(negation.slice(5, -1)).some(inner => compoundApplies(inner, simple)))]
+/** A selector's compounds from the outermost down, each as its simple selectors; undefined when it holds more than those. */
+export function selectorPath(selector: string): string[][] | undefined {
+  const path = (selector.match(/(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+/g) ?? []).map(compound => ({ compound, tokens: compound.match(/:not\([^)]*\)|\[[^\]]*\]|::?[\w-]+|[.#][\w-]+|^[a-z][\w-]*/gi) ?? [] }))
+  return /[+~]/.test(selector.replace(/\[[^\]]*\]/g, '')) || path.some(({ compound, tokens }) => tokens.join('') !== compound) ? undefined : path.map(({ tokens }) => [...tokens])
+}
 /** Whether a selector applies to the last element of a path from the outermost named ancestor down, each the parent of the next. */
 function applies(selector: string, path: ReadonlyArray<readonly string[]>): boolean {
   const steps = selector.match(/\s*[>+~]\s*|\s+|(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+/g) ?? []
@@ -65,6 +74,12 @@ function applies(selector: string, path: ReadonlyArray<readonly string[]>): bool
   }
   return steps.length > 0 && from(steps.length - 1, path.length - 1)
 }
+/** Each rule's selectors with their alternatives and specificity, read once for every element asked about. */
+const selectors = rules.map(rule => selectorParts(rule.selector).map(part => {
+  const alternatives = selectorAlternatives(part)
+  // `:is()` counts as its most specific argument, whichever one applies.
+  return { alternatives, rank: alternatives.map(specificity).sort(compare).at(-1)! }
+}))
 /**
  * The cascade for one element: the declarations of every rule in styles.css whose selector is made only of the given simple
  * selectors (so `button:hover:not(:disabled)` applies to a hovered chip, `.dock-empty button` does not) and those of the
@@ -75,11 +90,8 @@ export function computed(simple: readonly string[], forcedColors = false, ancest
   const winners = new Map<string, { value: string; rank: [number, number, number]; order: number }>()
   rules.forEach((rule, order) => {
     if (rule.at.length && !(forcedColors && rule.at.join(' ') === forced)) return
-    for (const part of selectorParts(rule.selector)) {
-      const alternatives = selectorAlternatives(part)
+    for (const { alternatives, rank } of selectors[order]!) {
       if (!alternatives.some(alternative => applies(alternative, [...ancestors, simple]))) continue
-      // `:is()` counts as its most specific argument, whichever one applies.
-      const rank = alternatives.map(specificity).sort(compare).at(-1)!
       for (const { property, value } of rule.declarations) {
         const name = colorProperty[property] ?? property, current = winners.get(name)
         if (!current || compare(rank, current.rank) > 0 || (compare(rank, current.rank) === 0 && order >= current.order)) winners.set(name, { value, rank, order })

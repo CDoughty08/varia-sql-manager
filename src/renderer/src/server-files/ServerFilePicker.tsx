@@ -129,8 +129,9 @@ function PickerDialog({ open, service }: { open: OpenServerFilePicker; service: 
 
   return <SubDialog title={open.title} className="server-file-picker" initialFocus={treeId} okDisabled={!open.separator || !!open.busy || (!open.fileName && !open.selected && !open.disconnected)}
     onOk={() => { void service.ok() }} onCancel={() => service.cancel()} status={<span className="server-files-status" role="status">{open.refreshingSlow && <><Icon name="loading" spin />{' '}</>}{pickerStatus(open)}</span>}>
-    <div className="server-files-banner"><Icon name="info" /><span>{pickerMessages.banner(open.server)}</span></div>
-    {open.error && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.error.message}</span></div>}
+    {open.error
+      ? <div className="server-files-banner is-error" role="alert"><Icon name="error" /><span title={open.error.message}>{open.error.message}</span></div>
+      : <div className="server-files-banner"><Icon name="info" /><span title={pickerMessages.banner(open.server)}>{pickerMessages.banner(open.server)}</span></div>}
     <span className="server-files-label" id={`${id}-label`}>{pickerTreeLabel(open.purpose)}</span>
     {/* Locate Folder lists folders, which have no size or time: only a drive's free space shows. */}
     <div className={open.purpose === 'folder' ? 'server-files-table folders' : 'server-files-table'}>

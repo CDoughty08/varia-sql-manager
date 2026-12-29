@@ -10,10 +10,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { resizeContent } from './fixtures/window-resize.mjs'
+import { sizeOutput } from './fixtures/results-pane.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputPosition, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputPane, outputPosition, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
   placesDuring, queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, seeToast, statusBar, serverTypeChoice, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -399,6 +400,27 @@ try {
   const details = frame().getByRole('region', { name: 'Job details', exact: true })
   await expect(details.getByLabel('SQL', { exact: true })).toContainText('DECLARE x INT64 DEFAULT 1;')
   await expect(details).toContainText('Statements (2)')
+  await expect(frame().getByRole('button', { name: 'Details', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  // The rarer actions are under More, each greyed where it does not apply; Escape gives More the focus back.
+  const moreActions = details.getByRole('button', { name: 'More job actions', exact: true })
+  await moreActions.click()
+  await expect(menu.getByRole('menuitem', { name: 'Re-run…', exact: true })).toBeEnabled()
+  await expect(menu.getByRole('menuitem', { name: 'Cancel Job…', exact: true })).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(moreActions).toBeFocused()
+  // In the smallest window's narrow pane a statement's SQL has a line of its own under its type; in a wide pane they share one.
+  const sqlBelowType = () => details.getByRole('listitem').first().evaluate(item => {
+    const top = text => [...item.querySelectorAll('*')].find(element => !element.children.length && element.textContent === text).getBoundingClientRect().top
+    return top('DECLARE x INT64 DEFAULT 1') - top('DECLARE') > 8
+  })
+  const detailsSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1024, 700)
+  await expect.poll(sqlBelowType).toBe(true)
+  await details.evaluate(pane => { pane.style.flex = 'none'; pane.style.width = '600px' })
+  await expect.poll(sqlBelowType).toBe(false)
+  await details.evaluate(pane => { pane.style.flex = pane.style.width = '' })
+  await resizeContent(app, page, ...detailsSize)
   await details.getByRole('button', { name: 'Show statements in grid', exact: true }).click()
   await expect.poll(async () => (await rows()).map(row => row.job)).toEqual(['varia_running', '▾ script_1', '↳ script_1_a', '↳ script_1_b', 'failed_1', 'cancelled_1'])
   const childListings = listings().filter(request => request.query.get('parentJobId') === 'script_1')
@@ -495,6 +517,16 @@ try {
   await expect(firstChildBtn).toBeFocused({ timeout: 15000 })
   const childSelectBtn = page.getByRole('button', { name: /SELECT\s+SELECT x/ })
   await expect(childSelectBtn).toBeVisible({ timeout: 15000 })
+  // Every statement's SQL starts at one position, also beside a much longer type.
+  const sqlStarts = () => Promise.all([firstChildBtn.getByText('DECLARE x INT64 DEFAULT 1', { exact: true }), childSelectBtn.getByText('SELECT x', { exact: true })].map(async sql => Math.round((await sql.boundingBox()).x)))
+  const typed = await firstChildBtn.getByText('DECLARE', { exact: true }).elementHandle(), shortStarts = await sqlStarts()
+  await typed.evaluate(type => { type.firstChild.nodeValue = 'CREATE_TABLE_AS_SELECT' })
+  const longStarts = await page.getByRole('button', { name: /CREATE_TABLE_AS_SELECT\s+DECLARE x/ }).getByText('DECLARE x INT64 DEFAULT 1', { exact: true }).boundingBox()
+  const besideLong = await childSelectBtn.getByText('SELECT x', { exact: true }).boundingBox()
+  await typed.evaluate(type => { type.firstChild.nodeValue = 'DECLARE' })
+  expect(shortStarts[0]).toBe(shortStarts[1])
+  expect(longStarts.x).toBeGreaterThan(shortStarts[0])
+  expect(Math.round(longStarts.x)).toBe(Math.round(besideLong.x))
   await childSelectBtn.focus()
   await childSelectBtn.click()
   const inspector = page.getByRole('complementary', { name: 'Stage inspector', exact: true })
@@ -651,11 +683,30 @@ try {
   await outputView(page, /^Messages/).click()
   const jobCard = page.getByRole('region', { name: /^BigQuery job / }), jobsBar = page.getByRole('button', { name: /^BigQuery job\b/ })
   await jobCard.getByRole('button', { name: 'Job details' }).click()
-  await expect(jobCard.getByText('Job ID', { exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(jobCard.locator('dl dt').first()).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
-  await jobCard.getByRole('button', { name: 'Hide job info' }).click()
+  await jobCard.getByRole('button', { name: 'Hide job details' }).click()
   await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
+  // At the default 1440x900 height (262 px output pane), short facts come first so at least two rows of facts fit in view on open.
+  await resizeContent(app, page, 1440, 900)
+  const outputBefore = Math.round((await outputPane(page).boundingBox()).height)
+  if (outputBefore < 262) await sizeOutput(page, 262)
+  await jobCard.getByRole('button', { name: 'Job details' }).click()
+  await expect.poll(async () => jobCard.evaluate(card => {
+    const view = card.parentElement.getBoundingClientRect()
+    const head = card.firstElementChild.getBoundingClientRect()
+    const top = Math.max(view.top, head.bottom)
+    const tops = new Set()
+    for (const fact of card.querySelectorAll('dl > div')) {
+      const box = fact.getBoundingClientRect()
+      if (box.top >= top - 1 && box.bottom <= view.bottom + 1) tops.add(Math.round(box.top))
+    }
+    return tops.size
+  })).toBeGreaterThanOrEqual(2)
+  await jobCard.getByRole('button', { name: 'Hide job details' }).click()
+  if (outputBefore < 262) await sizeOutput(page, outputBefore)
+  await resizeContent(app, page, 1024, 700)
   // Beside the query the card is at its narrowest: its buttons take another row, and none leaves it.
   await outputPosition(page).click()
   await expect.poll(async () => (await jobCard.boundingBox())?.width ?? 0).toBeLessThan(480)
@@ -675,6 +726,14 @@ try {
   await resultsToolsMenu(page).getByRole('menuitem', { name: 'Save Results to BigQuery Table…', exact: true }).click()
   const saveDialog = page.getByRole('dialog', { name: 'Save Results to BigQuery Table', exact: true })
   await expect(saveDialog).toBeVisible({ timeout: 15000 })
+  // A reason under a field takes a line that is already there: the dialog keeps its place and size.
+  const saveBox = await saveDialog.boundingBox(), billing = await saveDialog.getByLabel('Project', { exact: true }).inputValue()
+  for (const [field, bad, reason] of [['Table', 'bad name!', /^Use only letters, digits, underscores/], ['Dataset', 'bad-set', /^Use only letters, digits and/], ['Project', 'BAD', /^Use 6 to 30/]]) {
+    await saveDialog.getByLabel(field, { exact: true }).fill(bad)
+    await expect(saveDialog.getByRole('alert').filter({ hasText: reason })).toBeVisible()
+  }
+  expect(await saveDialog.boundingBox()).toEqual(saveBox)
+  await saveDialog.getByLabel('Project', { exact: true }).fill(billing)
   await saveDialog.getByLabel('Dataset', { exact: true }).fill('sales')
   await saveDialog.getByLabel('Table', { exact: true }).fill('saved_orders')
   await saveDialog.getByLabel('Write mode', { exact: true }).selectOption('WRITE_TRUNCATE')
@@ -708,8 +767,12 @@ try {
   await expect(profilePanel).toBeVisible({ timeout: 15000 })
   const runProfileBtn = profilePanel.getByRole('button', { name: 'Run Profile', exact: true })
   await expect(runProfileBtn).toBeEnabled({ timeout: 20000 })
-  await runProfileBtn.click()
+  // Held Enter repeats: the profile starts once, and the Stop its button turned into is not pressed.
+  await runProfileBtn.focus()
+  for (let press = 0; press < 3; press++) await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
   const profileJobId = await profileStarted.promise
+  await expect(profilePanel.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled()
   await outputView(page, /^Messages/).click()
   expect(requests.some(r => r.method === 'POST' && r.path.endsWith(`/jobs/${profileJobId}/cancel`))).toBe(false)
   profileGate.resolve()
