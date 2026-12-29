@@ -19,9 +19,10 @@ export const popoutStylesFallbackMs = 150
 /**
  * Holds a popout's elements to its height until the cloned `<link>`s have loaded. A windowed list without its style sheet is
  * as tall as all its rows, so a focus or a frame that laid it out by then made it draw every one of them, which froze
- * every window (the page has one thread for all of them).
+ * every window (the page has one thread for all of them). styles.css sets `--popout-styled`, so the hold ends in the style
+ * pass that applies it: a frame before the link's `load` would otherwise clamp a restored scroll position.
  */
-export const unstyledBounds = '* { max-height: 100vh !important; }'
+export const unstyledBounds = '@container not style(--popout-styled: 1) { * { max-height: 100vh !important; } }'
 
 /** Current page zoom factor (e.g. 1.0 at 100%, 1.2 at +1 level). */
 export function pageZoomFactor(): number {

@@ -1727,7 +1727,8 @@ try {
     expect(await objectSearchSelected(page).evaluate(button => getComputedStyle(button.parentElement).outlineStyle)).toBe('solid')
     await page.emulateMedia({ forcedColors: null })
     // A reveal from the tab raises a popout that holds Object Explorer only while that window is hidden (raising it takes focus).
-    // The tree has over 10,000 rows here. Laid out before the window's style sheet loads, it once drew them all and froze every window.
+    // The tree's thousands of rows are what this needs. Laid out before the window's style sheet loads, it once drew them all and froze every window.
+    expect(await explorerTree(page).evaluate(tree => tree.scrollHeight), 'the height of all rows').toBeGreaterThan(100_000)
     await explorerTree(page).evaluate(tree => {
       const count = () => { globalThis.mostMovedRows = Math.max(globalThis.mostMovedRows, tree.querySelectorAll('[role="treeitem"]').length) }
       globalThis.mostMovedRows = 0

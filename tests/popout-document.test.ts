@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { popoutStylesFallbackMs, preparePopoutDocument, unstyledBounds } from '../src/renderer/src/popouts/popout-document'
 
@@ -93,6 +94,30 @@ describe('preparePopoutDocument (H23 FOUC guard & head MutationObserver filterin
     expect(bounded()).toBe(true)
     second.dispatchEvent(new Event('load'))
     expect(bounded()).toBe(false)
+  })
+
+  it('takes the hold away with the frame, and holds nothing where the stylesheet is there already', () => {
+    const main = document.implementation.createHTMLDocument('Main')
+    const link = main.createElement('link')
+    link.setAttribute('rel', 'stylesheet')
+    main.head.append(link)
+    const child = makeChildWindow()
+    const prepared = preparePopoutDocument(child, main, 'Object Explorer')
+    expect(child.document.head.querySelector('style')?.textContent).toBe(unstyledBounds)
+    prepared.dispose()
+    expect(child.document.head.querySelector('style')).toBeNull()
+
+    const loaded = makeChildWindow(), importNode = loaded.document.importNode.bind(loaded.document)
+    loaded.document.importNode = ((node: Node, deep?: boolean) => Object.defineProperty(importNode(node, deep), 'sheet', { value: {} })) as Document['importNode']
+    const ready = preparePopoutDocument(loaded, main, 'Object Explorer')
+    cleanups.push(() => ready.dispose())
+    expect(loaded.document.head.querySelector('style')).toBeNull()
+    expect(loaded.document.documentElement.style.opacity).toBe('')
+  })
+
+  it('has the page\'s own style sheet end the hold', () => {
+    expect(unstyledBounds).toContain('not style(--popout-styled: 1)')
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^:root \{ --popout-styled: 1; \}$/m)
   })
 
   it('frees its elements when a stylesheet still loading leaves the main window', async () => {
