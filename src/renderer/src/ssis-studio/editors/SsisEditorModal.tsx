@@ -21,6 +21,7 @@ import DialogFooter from '../../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../../popouts/DialogWindow'
 import { trapFocus } from '../../trap-focus'
 import { ssisEditorDirtyDocPrefix } from '../services/changed-files'
+import type { ScriptEditorOutcome } from './script-editor-runs'
 import ConditionalSplitEditor from './ConditionalSplitEditor'
 import ConstraintEditor from './ConstraintEditor'
 import DerivedColumnEditor from './DerivedColumnEditor'
@@ -517,8 +518,8 @@ export default function SsisEditorModal({
     return appliedRef.current
   }
   const mayApplyScript = () => !waitsForExpression()
-  const applyAndEditScript = async (updated: EditorItem, apply: () => ApplyResult, edit: () => Promise<void> | void) => {
-    if (!handOver(apply)) return
+  const applyAndEditScript = async (updated: EditorItem, apply: () => ApplyResult, edit: () => Promise<void> | void): Promise<ScriptEditorOutcome> => {
+    if (!handOver(apply)) return 'failed'
     // The editor stays open when the script cannot be opened. Its next changes are those made since now.
     openedRef.current = updated
     appliedItemRef.current = { from: itemOf(given), item: updated }
@@ -526,7 +527,12 @@ export default function SsisEditorModal({
     flushSync(clearDirtyState)
     await edit()
     // The window may show another item by now, or hold what was typed since.
-    if (mountedRef.current && shownRef.current?.formKey === formKey && !shownRef.current.dirty) forceClose()
+    if (mountedRef.current && shownRef.current?.formKey === formKey) {
+      if (shownRef.current.dirty) return 'open'
+      forceClose()
+    }
+    appliedRef.current = true
+    return 'applied'
   }
   const opened = <T,>() => openedRef.current as T
 

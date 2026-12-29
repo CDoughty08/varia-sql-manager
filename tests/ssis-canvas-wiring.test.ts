@@ -709,6 +709,51 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(guard.ids()).toHaveLength(1)
     })
 
+    it.each(['Apply', 'Link', 'Apply & Edit Script…'])('lets a save and a close wait while %s links it, and then go on', async how => {
+      let link!: () => void
+      const guard = asking('save'), { engine, editor, rename, choose, footer, press, applied, linkSharedScript, openScript } = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }) })
+      await choose('shared-scripts/Clean')
+      await rename('Renamed')
+      const [id] = guard.ids()
+      if (how === 'Link') await press(controlFlow ? 'Link Shared Script' : 'Link')
+      else await footer(how)
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      const ended = vi.fn()
+      let save!: Promise<boolean>, close!: Promise<boolean>
+      await act(async () => {
+        save = guard.dirty.dirtyCloseGuard.saveDocument(id!)
+        close = guard.dirty.confirmPackageEditorsDirty(packageId)
+        void save.then(ended)
+        void close.then(ended)
+      })
+      expect(guard.asked).toHaveLength(1)
+      expect(ended).not.toHaveBeenCalled()
+      await act(async () => { link(); expect(await Promise.all([save, close])).toEqual([true, true]) })
+      expect(editor()).toBeNull()
+      expect(linkSharedScript).toHaveBeenCalledTimes(1)
+      const { executable, component: comp } = engine.items[0] as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }
+      expect(executable?.objectName ?? comp?.name).toBe('Renamed')
+      expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
+      expect(openScript).toHaveBeenCalledTimes(how === 'Apply & Edit Script…' ? 1 : 0)
+    })
+
+    it.each(['Apply', 'Link', 'Apply & Edit Script…'])('stops the save that waits while %s cannot link it, and says why', async how => {
+      let link!: () => void
+      const guard = asking(), { editor, rename, choose, footer, press, applied, linkSharedScript } = await openEditor(true, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }) })
+      await choose('shared-scripts/Clean')
+      await rename('Renamed')
+      if (how === 'Link') await press(controlFlow ? 'Link Shared Script' : 'Link')
+      else await footer(how)
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      let save!: Promise<boolean>
+      await act(async () => { save = guard.dirty.dirtyCloseGuard.saveDocument(guard.ids()[0]!) })
+      await act(async () => { link(); expect(await save).toBe(false) })
+      expect(editor()!.textContent).toContain('The shared script is gone.')
+      expect(linkSharedScript).toHaveBeenCalledTimes(1)
+      expect(applied()).toBeUndefined()
+      expect(guard.ids()).toHaveLength(1)
+    })
+
     it('is linked and renamed by one save, which keeps what the canvas changed meanwhile, and Undo leaves it linked', async () => {
       let link!: () => void
       const guard = asking('save'), { host, engine, properties, editor, rename, choose, applied } = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }) })

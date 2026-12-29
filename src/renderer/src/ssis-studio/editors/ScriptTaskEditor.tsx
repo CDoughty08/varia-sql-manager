@@ -23,6 +23,7 @@ import SearchField from '../../kit/SearchField'
 import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 import { useChosenSharedScript } from './chosen-shared-script'
+import { useScriptEditorRuns, type ScriptEditorOutcome } from './script-editor-runs'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
 import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
@@ -41,7 +42,7 @@ export interface ScriptTaskEditorProps {
   readonly onApply: (updated: SsisExecutableDto) => boolean | void
   /** Asked before anything is written; false when something else has to be finished first. */
   readonly mayApply?: () => boolean
-  readonly onApplyAndEditScript?: (updated: SsisExecutableDto, opts: SsisEditScriptRequest) => Promise<void> | void
+  readonly onApplyAndEditScript?: (updated: SsisExecutableDto, opts: SsisEditScriptRequest) => Promise<ScriptEditorOutcome>
   /** Links the script in the package and returns the task as it is afterwards. */
   readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<SsisExecutableDto>
   readonly onPromoteScript?: () => void
@@ -133,6 +134,7 @@ export default function ScriptTaskEditor({
   const [extractBusy, setExtractBusy] = useState(false)
   const [extractedNow, setExtractedNow] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
+  const runs = useScriptEditorRuns()
   const [actionError, setActionError] = useState('')
   const [actionNotice, setActionNotice] = useState('')
 
@@ -422,68 +424,78 @@ export default function ScriptTaskEditor({
   }
 
   const handleApplyOnly = async (): Promise<boolean> => {
-    if (actionBusy || linkingBusy || !mayApply() || refuseRef.current()) return false
-    const linksFirst = chosenScript.pending
-    setActionBusy(true)
-    setActionError('')
-    try {
-      if (!await prepareApply()) return false
-      const applied = onApply(latestRef.current.build()) !== false
-      if (!applied && linksFirst) void refreshInspection()
-      return applied
-    } catch (err) {
-      if (aliveRef.current) {
-        setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
+    if (runs.busy() || !mayApply() || refuseRef.current()) return false
+    return await runs.run(async () => {
+      const linksFirst = chosenScript.pending
+      setActionBusy(true)
+      setActionError('')
+      try {
+        if (!await prepareApply()) return 'failed'
+        const applied = onApply(latestRef.current.build()) !== false
+        if (!applied && linksFirst) void refreshInspection()
+        return applied ? 'applied' : 'failed'
+      } catch (err) {
+        if (aliveRef.current) {
+          setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
+        }
+        return 'failed'
+      } finally {
+        if (aliveRef.current) setActionBusy(false)
       }
-      return false
-    } finally {
-      if (aliveRef.current) setActionBusy(false)
-    }
+    }) === 'applied'
   }
-  useRegisterSsisEditorApply(handleApplyOnly, buildUpdatedExecutable)
+  const applyRef = useRef(handleApplyOnly)
+  applyRef.current = handleApplyOnly
+  useRegisterSsisEditorApply(() => runs.settle(() => applyRef.current()), buildUpdatedExecutable)
 
   const handleApplyAndEdit = async () => {
-    if (actionBusy || linkingBusy || isVisualBasic || !onApplyAndEditScript || !mayApply() || refuseRef.current()) return
-    const linksFirst = chosenScript.pending
-    setActionBusy(true)
-    setActionError('')
-    try {
-      if (!await prepareApply()) return
-      const latest = latestRef.current
-      // A shared script has its own tier and references.
-      await onApplyAndEditScript(latest.build(), linksFirst ? {} : {
-        tier: latest.tier,
-        initialPackages: latest.packages,
-        initialSharedLibraries: latest.sharedLibraries
-      })
-    } catch (err) {
-      if (!aliveRef.current) return
-      setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
-    } finally {
-      if (aliveRef.current) {
-        setActionBusy(false)
-        // The editor can stay open after the script was linked.
-        if (linksFirst) void refreshInspection()
+    if (runs.busy() || isVisualBasic || !onApplyAndEditScript || !mayApply() || refuseRef.current()) return
+    await runs.run(async () => {
+      const linksFirst = chosenScript.pending
+      let outcome: ScriptEditorOutcome = 'failed'
+      setActionBusy(true)
+      setActionError('')
+      try {
+        if (await prepareApply()) {
+          const latest = latestRef.current
+          // A shared script has its own tier and references.
+          outcome = await onApplyAndEditScript(latest.build(), linksFirst ? {} : {
+            tier: latest.tier,
+            initialPackages: latest.packages,
+            initialSharedLibraries: latest.sharedLibraries
+          })
+        }
+      } catch (err) {
+        if (aliveRef.current) setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
       }
-    }
+      // The editor can stay open after the script was linked.
+      if (aliveRef.current && linksFirst && outcome !== 'applied') await refreshInspection()
+      // Drawn at once, as a save that waited goes on with it.
+      if (aliveRef.current) flushSync(() => setActionBusy(false))
+      return outcome
+    })
   }
 
   const handleLinkShared = async () => {
-    if (!onLinkSharedScript || !selectedSharedPath || linkingBusy || actionBusy) return
-    setLinkingBusy(true)
-    setActionError('')
-    setActionNotice('')
-    try {
-      await chosenScript.link()
-      if (!aliveRef.current) return
-      setActionNotice(`Linked to ${selectedSharedPath}.`)
-      await refreshInspection()
-    } catch (err) {
-      if (!aliveRef.current) return
-      setActionError(err instanceof Error ? err.message : 'Could not link shared script.')
-    } finally {
-      if (aliveRef.current) setLinkingBusy(false)
-    }
+    if (!onLinkSharedScript || !selectedSharedPath || runs.busy()) return
+    await runs.run(async () => {
+      setLinkingBusy(true)
+      setActionError('')
+      setActionNotice('')
+      try {
+        await chosenScript.link()
+        if (!aliveRef.current) return 'failed'
+        setActionNotice(`Linked to ${selectedSharedPath}.`)
+        await refreshInspection()
+        return 'open'
+      } catch (err) {
+        if (!aliveRef.current) return 'failed'
+        setActionError(err instanceof Error ? err.message : 'Could not link shared script.')
+        return 'failed'
+      } finally {
+        if (aliveRef.current) flushSync(() => setLinkingBusy(false))
+      }
+    })
   }
 
   const handleExtractProtected = async () => {
