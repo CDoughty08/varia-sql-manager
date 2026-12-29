@@ -16,7 +16,7 @@ export const crossEngineGuardOwner = 'varia-cross-engine-guard'
 export const crossEngineGuardDebounceMs = 150
 /** Container width (px) at or below which Dual-Dialect Split auto-stacks Transact-SQL above GoogleSQL. */
 export const crossEngineStackBreakpointPx = 680
-/** The least a target chip shrinks to (`min-width` in styles.css), wider for one that says it is disconnected. */
+/** The least a target chip with a longer name shrinks to, wider for one that keeps the word Disconnected whole beside its name. */
 const chipMin = 104, offlineChipMin = 184
 /** Comfortable width for a chip showing both server and database before shortening "+ Add / Change" to an icon button. */
 const comfyChip = 168, comfyOfflineChip = 228
@@ -54,6 +54,8 @@ export function visibleTargetChips(offline: readonly boolean[], width: number): 
 export interface TargetChipSize { readonly name: number; readonly database: number; readonly rest: number; readonly offline: boolean }
 export interface TargetChipFit { readonly width: number; readonly database: boolean }
 
+const sum = (widths: readonly number[]) => widths.reduce((all, width) => all + width, 0)
+
 /** The most `size` can be, from `from` to `to`, while `total` stays within `room`. `total` grows with it. */
 function largestWithin(from: number, to: number, room: number, total: (size: number) => number): number {
   let low = from, high = to
@@ -65,27 +67,42 @@ function largestWithin(from: number, to: number, room: number, total: (size: num
   return low
 }
 
+/** Shares `room` between parts that want their `whole` width and must get their `least`: the widest shorten to one width, and no pixel is left over. */
+function shareRoom(whole: readonly number[], least: readonly number[], room: number): number[] {
+  const at = (size: number) => whole.map((width, index) => Math.max(least[index]!, Math.min(width, size)))
+  const widths = at(largestWithin(0, Math.max(0, ...whole), room, size => sum(at(size))))
+  let spare = room - sum(widths)
+  return widths.map((width, index) => width < whole[index]! && spare-- > 0 ? width + 1 : width)
+}
+
 /**
  * Shares a row's `room` between its chips. Server names come first: a database shows only once every name is whole, and only where
- * it can be read (whole, or `targetChipMinDbWidth` of it). With too little room for the names, the longest give way first.
+ * it can be read (whole, or `targetChipMinDbWidth` of it). With too little room for the names, the longest give way first; with too
+ * little for the databases, the ones that need least are whole first.
  */
 export function fitTargetChips(chips: readonly TargetChipSize[], room: number): readonly TargetChipFit[] {
-  const sum = (widths: readonly number[]) => widths.reduce((all, width) => all + width, 0)
-  const least = chips.map(chip => chip.offline ? offlineChipMin : chipMin)
-  const bare = chips.map((chip, index) => Math.max(least[index]!, Math.ceil(chip.name + chip.rest)))
+  const bare = chips.map(chip => Math.ceil(chip.name + chip.rest))
   if (sum(bare) > room) {
-    const at = (size: number) => bare.map((width, index) => Math.max(least[index]!, Math.min(width, size)))
-    return at(largestWithin(0, Math.max(...bare), room, size => sum(at(size)))).map(width => ({ width, database: false }))
+    // A chip never needs more than its whole name, so a short one leaves its room to the others.
+    const least = chips.map((chip, index) => Math.min(bare[index]!, chip.offline ? offlineChipMin : chipMin))
+    return shareRoom(bare, least, room).map(width => ({ width, database: false }))
   }
-  const shown = chips.map(() => false)
-  const at = (size: number) => chips.map((chip, index) => shown[index]
-    ? Math.max(least[index]!, Math.ceil(chip.name + chip.rest + chipGap + Math.min(chip.database, size))) : bare[index]!)
-  for (const index of chips.keys()) {
-    shown[index] = true
-    if (sum(at(targetChipMinDbWidth)) > room) shown[index] = false
+  const spare = room - sum(bare)
+  /** What a chip grows by to show `size` px of its database. */
+  const growth = (index: number, size: number) => Math.ceil(chips[index]!.name + chips[index]!.rest + chipGap + Math.min(chips[index]!.database, size)) - bare[index]!
+  const least = chips.map(() => 0), whole = chips.map(() => 0)
+  const grow = (index: number, to: number) => {
+    if (sum(least) - least[index]! + to > spare) return false
+    least[index] = to
+    return true
   }
-  const widest = Math.ceil(Math.max(targetChipMinDbWidth, ...chips.map(chip => chip.database)))
-  return at(largestWithin(targetChipMinDbWidth, widest, room, size => sum(at(size)))).map((width, index) => ({ width, database: shown[index]! }))
+  const shown = chips.map((_, index) => grow(index, growth(index, targetChipMinDbWidth)))
+  const byNeed = [...chips.keys()].filter(index => shown[index]).sort((a, b) => chips[a]!.database - chips[b]!.database)
+  for (const index of byNeed) {
+    whole[index] = growth(index, Infinity)
+    grow(index, whole[index]!)
+  }
+  return shareRoom(whole, least, spare).map((width, index) => ({ width: bare[index]! + width, database: shown[index]! }))
 }
 
 export interface CrossEngineViolation extends ReadOnlyViolation {
@@ -688,7 +705,7 @@ function TargetChips({ items, emptyLabel, locked, starting, accent, onRemove, on
     const chips = element.querySelectorAll<HTMLElement>('.cross-engine-chip')
     const widthOf = (part: Element | null) => part?.getBoundingClientRect().width ?? 0
     element.dataset.measuring = ''
-    for (const chip of chips) { delete chip.dataset.hideDb; chip.style.width = ''; chip.style.minWidth = '0' }
+    for (const chip of chips) { delete chip.dataset.hideDb; chip.style.width = '' }
     const sizes = [...chips].map((chip): TargetChipSize => {
       const name = widthOf(chip.querySelector('.cross-engine-chip-name')), database = widthOf(chip.querySelector('.cross-engine-chip-db'))
       return { name, database, rest: widthOf(chip) - name - database - chipGap, offline: !('live' in chip.dataset) }
@@ -698,7 +715,6 @@ function TargetChips({ items, emptyLabel, locked, starting, accent, onRemove, on
     for (const button of element.querySelectorAll(':scope > button')) room -= Math.ceil(widthOf(button))
     fitTargetChips(sizes, room).forEach((fit, index) => {
       const chip = chips[index]!
-      chip.style.minWidth = ''
       chip.style.width = `${fit.width}px`
       if (!fit.database) chip.dataset.hideDb = ''
     })

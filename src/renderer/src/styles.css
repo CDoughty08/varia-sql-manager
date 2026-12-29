@@ -7384,14 +7384,13 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .cross-engine-panes[data-layout="vertical"] > .cross-engine-pane + .cross-engine-pane { border-top: 1px solid var(--varia-editorGroup-border); }
 .cross-engine-pane-header { display: flex; flex: none; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); min-height: 28px; padding: var(--varia-space-1) var(--varia-space-2); background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .cross-engine-pane.is-active > .cross-engine-pane-header { box-shadow: inset 0 -1px 0 var(--varia-focusBorder); }
-/* One row in both panes, whatever each holds: names shorten down to these widths, then chips fold into +N (visibleTargetChips). */
+/* One row in both panes, whatever each holds: TargetChips gives each chip its width (fitTargetChips), and the ones with no room fold into +N (visibleTargetChips). */
 .cross-engine-chips { display: flex; flex: 1 1 0; align-items: center; gap: var(--varia-space-1); min-width: 0; }
-.cross-engine-chip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 104px; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
-/* Keeps the word Disconnected whole beside a readable start of the name. */
-.cross-engine-chip:not([data-live]) { min-width: 184px; }
+.cross-engine-chip { position: relative; display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 0; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
 .cross-engine-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .cross-engine-chip-db { flex-shrink: 10000; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
-.cross-engine-chip[data-hide-db] .cross-engine-chip-db { display: none; }
+/* Left out for want of room, but still read out after its server's name. */
+.cross-engine-chip[data-hide-db] .cross-engine-chip-db { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* TargetChips reads each part's full width before it shares the row's room. */
 .cross-engine-chips[data-measuring] .cross-engine-chip, .cross-engine-chips[data-measuring] .cross-engine-chip-name, .cross-engine-chips[data-measuring] .cross-engine-chip-db { flex: none; }
 .cross-engine-chip-offline { flex: none; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }

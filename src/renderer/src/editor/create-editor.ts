@@ -266,19 +266,28 @@ export function makeMatchFindRoom(monaco: Workbench['monaco'], instance: editor.
     if (match && uncover(match, scrollType)) return
     if (instance.getScrollTop() >= paddingTop - top) setRoom(top)
   }
-  let queued = false, fresh = false, disposed = false, boxSize: Disposable | undefined
-  /** Places once more after this task, before the next paint: by then Monaco has laid out the box and a new model has its scroll position. */
-  const placeLater = () => {
+  let queued = false, fresh = false, byFind = false, disposed = false, boxSize: Disposable | undefined, boxHeight = 0
+  /** Whether the match's row starts above the editor's top edge. */
+  const partlyAbove = (match: IRange) =>
+    (instance.getScrolledVisiblePosition({ lineNumber: match.startLineNumber, column: match.startColumn })?.top ?? 0) < 0
+  /** Places once more after this task, before the next paint: by then Monaco has laid out the box and a new model has its scroll position.
+   *  `find` says that Find itself changed. After any other change, a match the user scrolled partly out of view stays there. */
+  const placeLater = (find = false) => {
+    byFind ||= find
     if (queued) return
     queued = true
     queueMicrotask(() => {
       queued = false
       if (disposed) return
       const widget = instance.getDomNode()?.querySelector('.find-widget')
-      if (widget) boxSize ??= observeResize(widget, placeLater)
-      const first = fresh
-      fresh = false
-      place(selectedMatch(), ScrollType.Immediate, first)
+      if (widget) {
+        // A narrower editor narrows the box too: only another height is Find's own change.
+        boxSize ??= observeResize(widget, () => placeLater(findBox().height !== boxHeight))
+        boxHeight = findBox().height
+      }
+      const first = fresh, match = selectedMatch(), keep = !byFind && match && partlyAbove(match)
+      fresh = byFind = false
+      place(keep ? undefined : match, ScrollType.Immediate, first)
     })
   }
   const reveal = instance.revealRangeInCenterIfOutsideViewport
@@ -300,7 +309,7 @@ export function makeMatchFindRoom(monaco: Workbench['monaco'], instance: editor.
   let shown = instance.getModel()
   const subscriptions = [
     // Moving to another match reveals it, above.
-    state.onFindReplaceStateChange(event => { if (event.isRevealed || event.isReplaceRevealed) placeLater() }),
+    state.onFindReplaceStateChange(event => { if (event.isRevealed || event.isReplaceRevealed) placeLater(true) }),
     instance.onDidChangeModel(() => {
       if (shown) rooms.set(shown, paddingTop)
       shown = instance.getModel()

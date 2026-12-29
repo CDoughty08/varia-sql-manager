@@ -27,7 +27,7 @@
 - **Run button moving in the multi-server Execute dialog:** It now stays in place when you switch between Coordinated Transaction and Fire and Forget.
 - **"No rollback" missing from Sequential rollout:** The label in the multi-server Execute dialog now says it.
 - **Internal codes in multi-server errors:** The card of a failed server now shows only the server's message.
-- **Server names cut on Cross-Engine targets:** A server name now shows whole before any database gets room, and a database that could not be read is left out. The tooltip has both.
+- **Server names cut on Cross-Engine targets:** A server name now shows whole before any database gets room, and a database that could not be read is left out. The tooltip has both, and screen readers still read the database.
 - **Little room for Cross-Engine targets in a narrow pane:** Add / Change is now an icon button when the row is tight.
 - **Files with the same name in Go to Query:** Open files that share a name now show the folder that tells them apart.
 - **Long folder paths in Open Recent File:** Paths are now shortened, and you can still search for every folder in them.

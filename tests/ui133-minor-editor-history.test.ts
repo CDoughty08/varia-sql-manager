@@ -810,6 +810,36 @@ describe('UI-187 & UI-188: Query editor Find padding and top-line hover placemen
     expect([f.offset(100), f.padding()]).toEqual([0, 16])
   })
 
+  it('UI-187: leaves a match the user scrolled partly away where it is on a resize or a tab switch', async () => {
+    const f = await findFixture(underBox)
+    const other = f.monaco.editor.createModel('SELECT 1', 'plaintext')
+    cleanups.push(() => other.dispose())
+    await f.open()
+    f.type('ibis')
+    const scrollAway = () => f.instance.setScrollTop(f.instance.getTopForLineNumber(1) + 11, f.monaco.editor.ScrollType.Immediate)
+    scrollAway()
+    expect(f.offset(1)).toBe(-11)
+    for (const width of [900, 1000]) {
+      f.instance.layout({ width, height: 400 })
+      await Promise.resolve()
+      expect(f.offset(1)).toBe(-11)
+    }
+    const saved = f.instance.saveViewState()
+    f.instance.setModel(other)
+    await Promise.resolve()
+    f.instance.setModel(f.model)
+    f.instance.restoreViewState(saved)
+    await Promise.resolve()
+    expect(f.offset(1)).toBe(-11)
+    // Find itself still brings it out: a taller box, and opening.
+    await f.open({}, true)
+    expect(f.offset(1)).toBe(68)
+    await f.close()
+    scrollAway()
+    await f.open()
+    expect(f.offset(1)).toBeGreaterThanOrEqual(39)
+  })
+
   it('UI-187: leaves the text alone for a match beside the Find box, one line or several', async () => {
     const f = await findFixture(besideBox)
     await f.open()
@@ -928,6 +958,26 @@ describe('UI-206: Cross-Engine target chips give server names the room before da
     expect(fit([chip(420, 90), chip(60, 84)], 400).map(one => one.nameCut)).toEqual([true, false])
   })
 
+  it('gives the room a short name does not need to a longer one', () => {
+    // 129 + 107 + 53 + 98 px: every name fits whole in 387 px.
+    const row = [chip(81, 52), chip(59, 84), chip(5, 38), chip(50, 76)]
+    expect(fit(row, 387).map(one => one.width)).toEqual([129, 107, 53, 98])
+    expect(fit(row, 386).map(one => one.nameCut)).toEqual([true, false, false, false])
+    // No pixel is left over beside a name that is cut.
+    expect(fit([chip(102, 50), chip(102, 50)], 299).map(one => one.width)).toEqual([150, 149])
+  })
+
+  it('shows whole the databases that need least, and leaves no pixel unused beside a cut one', () => {
+    // 57 px for the first is all it needs; the other is cut either way.
+    const pair = [chip(90, 57), chip(100, 98)], names = 138 + 148 + 8
+    expect(fit(pair, names + 113).map(one => one.database)).toEqual([57, 56])
+    expect(fit(pair, names + 97).map(one => one.database)).toEqual([57, 40])
+    expect(fit([...pair].reverse(), names + 97).map(one => one.database)).toEqual([40, 57])
+    // Neither fits whole beside a readable other: both shorten alike.
+    expect(fit(pair, names + 96).map(one => one.database)).toEqual([48, 48])
+    for (let room = names + 80; room < names + 155; room++) expect(fit(pair, room).reduce((all, one) => all + one.width, 0)).toBe(room)
+  })
+
   it('draws the chips at the widths it worked out from their full size', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
@@ -970,7 +1020,13 @@ describe('UI-206: Cross-Engine target chips give server names the room before da
     expect(visibleTargetChips([false, false, false], 465)).toBe(3)
     expect(cssValue('.cross-engine-chip', 'max-width')).toBeUndefined()
     expect(cssValue('.cross-engine-chip-db', 'flex-shrink')).toBe('10000')
-    expect(cssValue('.cross-engine-chip[data-hide-db] .cross-engine-chip-db', 'display')).toBe('none')
+    // Nothing in the stylesheet holds a chip wider than that.
+    expect(cssValue('.cross-engine-chip', 'min-width')).toBe('0')
+    // A database left out is not drawn but still read out.
+    const left = host.querySelector('.cross-engine-chip[data-hide-db] .cross-engine-chip-db')!
+    expect(left.textContent).toBe('· SalesReporting')
+    expect(left.closest('[aria-hidden]')).toBeNull()
+    expect(['display', 'visibility', 'position', 'clip-path'].map(property => cssValue('.cross-engine-chip[data-hide-db] .cross-engine-chip-db', property))).toEqual([undefined, undefined, 'absolute', 'inset(50%)'])
   })
 })
 
