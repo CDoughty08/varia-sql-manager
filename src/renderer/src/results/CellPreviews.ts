@@ -42,6 +42,7 @@ export interface PreviewViewState {
 }
 interface SavedView {
   readonly queryId: string
+  readonly entry: EntryKey
   readonly key: string
   readonly state: PreviewViewState
 }
@@ -191,6 +192,7 @@ export class CellPreviews {
   }
 
   release(tabId: string, entry: EntryKey, base: ResultHandle): void {
+    if (this.views.get(tabId)?.entry === entry) this.views.delete(tabId)
     const session = this.sessions.get(tabId)
     if (!session) return
     const { pinned, options } = session.state
@@ -206,9 +208,11 @@ export class CellPreviews {
     this.notify(tabId)
   }
 
-  /** Keeps the preview editor's scroll and view state across hide/show and tab switches without retaining cell text. */
-  saveViewState(tabId: string, queryId: string, key: string, state: PreviewViewState): void {
-    this.views.set(tabId, { queryId, key, state })
+  /** Keeps the preview editor's scroll and view state across hide/show and tab switches without retaining cell text.
+   *  An editor also goes away after its tab closed or its result was released: nothing comes back to that position. */
+  saveViewState(tabId: string, queryId: string, entry: EntryKey, key: string, state: PreviewViewState): void {
+    if (this.current && !this.current(tabId, queryId, entry)) return
+    this.views.set(tabId, { queryId, entry, key, state })
   }
 
   getViewState(tabId: string, queryId: string, key: string): PreviewViewState | undefined {

@@ -11,7 +11,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import CrossEngineEditor, { isTargetRowTight, targetChipMinDbWidth, visibleTargetChips } from '../src/renderer/src/CrossEngineEditor'
 import { MultiExecuteDialogModal } from '../src/renderer/src/dialogs/MultiExecuteDialog'
 import * as editorModule from '../src/renderer/src/editor/create-editor'
-import { makeMatchFindRoom } from '../src/renderer/src/editor/create-editor'
+import { createQueryEditor } from '../src/renderer/src/editor/create-editor'
 import { placeFunctionHelp } from '../src/renderer/src/editor/function-help'
 import { gridLimits } from '../src/renderer/src/grid/constants'
 import QueryHistoryPanel from '../src/renderer/src/history/QueryHistoryPanel'
@@ -20,7 +20,7 @@ import MultiTargetPopover from '../src/renderer/src/MultiTargetPopover'
 import RetainedPlans from '../src/renderer/src/plans/RetainedPlans'
 import QueryBar from '../src/renderer/src/QueryBar'
 import QuickInput from '../src/renderer/src/quickinput/QuickInput'
-import { isUnwrappablePreviewText, wordWrapUnavailableReason } from '../src/renderer/src/results/cell-preview'
+import { formatPreviewContent, isUnwrappablePreviewText, wordWrapUnavailableReason } from '../src/renderer/src/results/cell-preview'
 import CellPreviewPanel from '../src/renderer/src/results/CellPreviewPanel'
 import { CellPreviews } from '../src/renderer/src/results/CellPreviews'
 import ColumnProfilePanel from '../src/renderer/src/results/ColumnProfilePanel'
@@ -30,6 +30,7 @@ import type { TabResults } from '../src/renderer/src/results/ResultsService'
 import { serverItems } from '../src/renderer/src/contributions/query'
 import type { MultiExecuteDialogRequest } from '../src/renderer/src/services/multi-execute'
 import { stylesheetRules } from './fixtures/css-rules'
+import { loadMonaco } from './fixtures/monaco-runtime'
 import { computed } from './fixtures/css-cascade'
 import { classifyStatements } from '../src/shared/multi-query'
 import { connectionInfo, connectionOptions, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -116,6 +117,8 @@ describe('UI-139: Cell Preview and Column Profile preserve scroll position on hi
   it('saves and restores Cell Preview viewState on hide/show for small and chunk-filled large values, and clears on cell change', async () => {
     const previews = new CellPreviews()
     let scrollTop = 0, scrollLeft = 0
+    let onScroll: ((event: { scrollTopChanged: boolean; scrollLeftChanged: boolean }) => void) | undefined
+    let onCursor: (() => void) | undefined
     const restoredViews: unknown[] = []
     let savedCursor = { lineNumber: 17, column: 3 }
     let modelValue = ''
@@ -134,6 +137,8 @@ describe('UI-139: Cell Preview and Column Profile preserve scroll position on hi
         setScrollLeft: vi.fn((v: number) => { scrollLeft = v }),
         saveViewState: vi.fn(() => ({ cursorState: [savedCursor], viewState: { scrollTop, scrollLeft } })),
         restoreViewState: vi.fn((state: unknown) => { restoredViews.push(state) }),
+        onDidScrollChange: vi.fn((fn: NonNullable<typeof onScroll>) => { onScroll = fn; return { dispose: () => { onScroll = undefined } } }),
+        onDidChangeCursorPosition: vi.fn((fn: () => void) => { onCursor = fn; return { dispose: () => { onCursor = undefined } } }),
         getAction: vi.fn(() => undefined)
       } as never,
       contains: () => false,
@@ -245,8 +250,44 @@ describe('UI-139: Cell Preview and Column Profile preserve scroll position on hi
     // Once fill finishes, saved scrollTop 640 is restored.
     expect(scrollTop).toBe(640)
     expect(restoredViews).toHaveLength(2)
+    expect(onScroll).toBeUndefined()
+
+    // Growing content is no scroll, but a user who scrolls or places the caret during the fill stays there.
+    for (const move of [() => { scrollTop = 96; onScroll!({ scrollTopChanged: true, scrollLeftChanged: false }) }, () => onCursor!()]) {
+      scrollTop = 640
+      await render(false)
+      await render(true)
+      onScroll!({ scrollTopChanged: false, scrollLeftChanged: false })
+      move()
+      const at = scrollTop
+      await act(async () => { while (rafQueue.length) rafQueue.shift()!() })
+      expect(scrollTop).toBe(at)
+      expect(restoredViews).toHaveLength(2)
+      expect(onScroll).toBeUndefined()
+      expect(onCursor).toBeUndefined()
+    }
     expect(createSpy).toHaveBeenCalled()
     expect(activeOptions).toBeDefined()
+  })
+
+  it('keeps no Cell Preview position for a closed tab, a released result or an older run', () => {
+    const live = new Set(['e1', 'e2'])
+    const handle = {} as ResultHandle
+    const previews = new CellPreviews((_tabId, queryId, entry) => queryId === 'q1' && live.has(entry) ? handle : undefined)
+    const view = { viewState: null, scrollTop: 288, scrollLeft: 0 }
+    previews.saveViewState('t1', 'q0', 'e1', 'k', view)
+    expect(previews.getViewState('t1', 'q0', 'k')).toBeUndefined()
+    previews.saveViewState('t1', 'q1', 'e1', 'k', view)
+    expect(previews.getViewState('t1', 'q1', 'k')).toBe(view)
+    previews.release('t1', 'e2', handle)
+    expect(previews.getViewState('t1', 'q1', 'k')).toBe(view)
+    previews.release('t1', 'e1', handle)
+    expect(previews.getViewState('t1', 'q1', 'k')).toBeUndefined()
+    // The panel unmounts after its results were released, and its editor then saves once more.
+    live.clear()
+    previews.clear('t1')
+    previews.saveViewState('t1', 'q1', 'e1', 'k', view)
+    expect(previews.getViewState('t1', 'q1', 'k')).toBeUndefined()
   })
 
   it('preserves Column Profile scrollTop when leaving Results and returning for the same result', async () => {
@@ -449,8 +490,13 @@ describe('UI-163: Word Wrap in Cell Preview disables for large single-line value
     expect(isUnwrappablePreviewText(huge)).toBe(true)
     expect(isUnwrappablePreviewText('a'.repeat(gridLimits.documentBracketChars))).toBe(false)
     expect(isUnwrappablePreviewText('short\n' + 'a'.repeat(gridLimits.documentBracketChars))).toBe(false)
-    expect(wordWrapUnavailableReason(false)).toBe('This value is too long to wrap.')
-    expect(wordWrapUnavailableReason(true)).toBe('This value is too long to wrap. Choose Pretty to break it into lines.')
+    expect(wordWrapUnavailableReason(undefined)).toBe('This value is too long to wrap.')
+    // An element's text stays on one line in Pretty too, so Pretty is no way out.
+    const pretty = formatPreviewContent(huge, 'xml', false)
+    expect(pretty.formatted).toBe(true)
+    expect(wordWrapUnavailableReason(pretty.text)).toBe('This value is too long to wrap.')
+    const items = formatPreviewContent('<r>' + '<i>a</i>'.repeat(gridLimits.documentBracketChars / 8) + '</r>', 'xml', false)
+    expect(wordWrapUnavailableReason(items.text)).toBe('This value is too long to wrap. Choose Pretty to break it into lines.')
   })
 
   it('disables Word Wrap with aria-pressed=false and keeps stored preference for the next cell', async () => {
@@ -606,16 +652,22 @@ describe('UI-157, UI-181, UI-189, UI-315: Query History & Plan History', () => {
     // UI-181: Reset in the filter row moves focus to search input.
     await act(async () => { fixture.queryHistory.setFilter({ pinnedOnly: true }); await Promise.resolve() })
     const rowReset = [...host.querySelectorAll<HTMLButtonElement>('.qh-filters button')].find(b => b.textContent?.trim() === 'Reset')!
+    // In a narrow pane the row is scrolled to Reset, with the field off its left end.
+    const strip = searchInput.closest<HTMLElement>('.scroll-strip-viewport')!
+    strip.scrollLeft = 300
     await act(async () => { rowReset.focus(); rowReset.click(); await Promise.resolve() })
     expect(document.activeElement).toBe(searchInput)
+    expect(strip.scrollLeft).toBe(0)
 
     // UI-181: Resume Recording in EmptyState moves focus to search input.
     fake.entries.length = 0
     await act(async () => { await fixture.queryHistory.refresh() })
     await vi.waitFor(() => expect([...host.querySelectorAll('.empty-state button')].some(b => b.textContent?.trim() === 'Resume Recording')).toBe(true))
     const emptyResume = [...host.querySelectorAll<HTMLButtonElement>('.empty-state button')].find(b => b.textContent?.trim() === 'Resume Recording')!
+    strip.scrollLeft = 300
     await act(async () => { emptyResume.focus(); emptyResume.click(); await Promise.resolve() })
     expect(document.activeElement).toBe(searchInput)
+    expect(strip.scrollLeft).toBe(0)
   })
 
   it('UI-181: moves focus to Left comparison input on Compare plans and back to Compare plans on Close comparison', async () => {
@@ -641,64 +693,115 @@ describe('UI-157, UI-181, UI-189, UI-315: Query History & Plan History', () => {
 })
 
 describe('UI-187 & UI-188: Query editor Find padding and top-line hover placement', () => {
-  it('UI-187: adds Find top padding only when the current match lies under the Find box and removes it on close', () => {
-    let listener!: (event: { readonly isRevealed: boolean; readonly isReplaceRevealed?: boolean; readonly currentMatch?: boolean }) => void
-    const findState = {
-      isRevealed: false,
-      isReplaceRevealed: false,
-      currentMatch: null as { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number } | null,
-      onFindReplaceStateChange: (fn: typeof listener) => { listener = fn; return { dispose() {} } }
+  /** A real Monaco query editor, 1000 x 400 px, whose Find box covers x 550 to 1000 of the first 33 px. */
+  async function findFixture(first: string, smoothScrolling = false) {
+    const { monaco } = await loadMonaco()
+    const container = document.body.appendChild(document.createElement('div'))
+    const model = monaco.editor.createModel([first, ...Array.from({ length: 200 }, (_, index) => `line ${index + 2}`)].join('\n'), 'plaintext')
+    const editorOptions = { monacoOptions: () => ({}), bindEditor: () => ({ dispose() {} }) }
+    const { instance, dispose } = createQueryEditor({ monaco, editorOptions, panes: {} } as never, container, { inEditorPane: false })
+    cleanups.push(() => { dispose(); model.dispose(); container.remove() })
+    // happy-dom has no canvas for the overview ruler.
+    instance.updateOptions({ automaticLayout: false, overviewRulerLanes: 0, smoothScrolling, wordWrap: 'off' })
+    instance.setModel(model)
+    instance.layout({ width: 1000, height: 400 })
+    // happy-dom measures no text: 8 px a character, and as Monaco does, the text's left edge for a line it does not draw.
+    const measure = instance.getScrolledVisiblePosition.bind(instance)
+    instance.getScrolledVisiblePosition = position => {
+      const at = measure(position)
+      return at && { ...at, left: 60 + (at.top + at.height > 0 && at.top < 400 ? (position.column - 1) * 8 : 0) }
     }
-    let paddingTop = 16
-    let scrollTop = 0
-    const editorDom = document.createElement('div')
-    const widgetDom = document.createElement('div')
-    widgetDom.className = 'find-widget'
-    editorDom.appendChild(widgetDom)
-    editorDom.getBoundingClientRect = () => ({ left: 0, right: 1000, top: 120, bottom: 720, width: 1000, height: 600 }) as DOMRect
-    widgetDom.getBoundingClientRect = () => ({ left: 560, right: 980, top: 120, bottom: 153, width: 420, height: 33 }) as DOMRect
-    const reveal = vi.fn()
-    const instance = {
-      getContribution: () => ({ getState: () => findState }),
-      getDomNode: () => editorDom,
-      getLayoutInfo: () => ({ width: 1000, height: 600, contentWidth: 940, horizontalScrollbarHeight: 12 }),
-      getOption: () => 18,
-      getScrollWidth: () => 940,
-      getScrollTop: () => scrollTop,
-      setScrollTop: vi.fn((v: number) => { scrollTop = v }),
-      hasPendingScrollAnimation: () => false,
-      getTopForPosition: (line: number) => paddingTop + (line - 1) * 18,
-      getScrolledVisiblePosition: (pos: { lineNumber: number; column: number }) => ({
-        top: paddingTop + (pos.lineNumber - 1) * 18 - scrollTop,
-        left: pos.column * 8,
-        height: 18
-      }),
-      updateOptions: vi.fn((opts: { padding?: { top?: number } }) => { if (opts.padding?.top !== undefined) paddingTop = opts.padding.top }),
-      revealRangeInCenterIfOutsideViewport: reveal
+    const find = instance.getContribution('editor.contrib.findController') as unknown as {
+      start(options: object, state?: object): Promise<void>; closeFindWidget(): void; moveToNextMatch(): boolean
+      getState(): { readonly matchesCount: number; readonly currentMatch: unknown; change(state: object, moveCursor: boolean): void }
     }
-    const monaco = { editor: { ScrollType: { Immediate: 1 }, EditorOption: { lineHeight: 67 } } }
-    const room = makeMatchFindRoom(monaco as never, instance as never, 16)!
+    const lineHeight = instance.getOption(monaco.editor.EditorOption.lineHeight)
+    return {
+      instance, find, lineHeight, monaco,
+      open: (state: object = {}, forceRevealReplace = false) => find.start({ forceRevealReplace, seedSearchStringFromSelection: 'none', shouldFocus: 0, shouldAnimate: false, updateSearchScope: false, loop: true }, state),
+      type: (searchString: string, isRegex = false) => find.getState().change({ searchString, isRegex }, true),
+      padding: () => instance.getTopForLineNumber(1),
+      offset: (line: number) => instance.getTopForLineNumber(line) - instance.getScrollTop()
+    }
+  }
+  const underBox = ' '.repeat(90) + 'ibis', besideBox = 'SELECT 1 AS ibis'
 
-    // Opening Find with no match leaves padding at 16 (no shift).
-    findState.isRevealed = true
-    listener({ isRevealed: true })
-    expect(paddingTop).toBe(16)
+  it('UI-187: moves the text down only for a match behind the Find box, and back when Find closes', async () => {
+    const f = await findFixture(underBox)
+    await f.open()
+    expect(f.padding()).toBe(16)
+    f.type('no such text')
+    expect(f.find.getState().matchesCount).toBe(0)
+    f.find.moveToNextMatch()
+    expect(f.padding()).toBe(16)
+    f.type('ibis')
+    expect(f.offset(1)).toBe(39)
+    f.find.closeFindWidget()
+    expect(f.offset(1)).toBe(16)
+    // The match is still selected, so opening Find again hides it again.
+    await f.open()
+    expect(f.offset(1)).toBe(39)
+    // Replace makes the box taller.
+    await f.open({}, true)
+    expect(f.offset(1)).toBe(68)
+    f.find.closeFindWidget()
+    expect(f.offset(1)).toBe(16)
+  })
 
-    // Match on line 1 left of the Find box (columns 1..10 -> x 8..80 < boxLeft 560) leaves padding at 16.
-    findState.currentMatch = { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 10 }
-    listener({ isRevealed: false, currentMatch: true })
-    expect(paddingTop).toBe(16)
+  it('UI-187: leaves the text alone for a match beside the Find box, one line or several', async () => {
+    const f = await findFixture(besideBox)
+    await f.open()
+    f.type('ibis')
+    expect(f.find.getState().currentMatch).toBeTruthy()
+    expect(f.padding()).toBe(16)
+    f.type('ibis\\n', true)
+    expect(f.instance.getSelection()).toMatchObject({ startLineNumber: 1, endLineNumber: 2 })
+    expect(f.padding()).toBe(16)
+    // A match over two lines that does start behind the box.
+    const g = await findFixture(underBox)
+    await g.open()
+    g.type('ibis\\n', true)
+    expect(g.offset(1)).toBe(39)
+  })
 
-    // Match on line 1 under the Find box (columns 80..95 -> x 640..760 inside 560..980) adds top padding clear of box (33 + 6 = 39).
-    findState.currentMatch = { startLineNumber: 1, startColumn: 80, endLineNumber: 1, endColumn: 95 }
-    listener({ isRevealed: false, currentMatch: true })
-    expect(paddingTop).toBeGreaterThanOrEqual(39)
+  it.each([[besideBox, 'ibis', false], [underBox, 'ibis', false], [besideBox, 'ibis\\n', true], [underBox, 'ibis\\n', true]] as const)(
+    'UI-187: keeps a scrolled query where it is when Find opens again (%s, %s)', async (first, search, isRegex) => {
+      const f = await findFixture(first)
+      await f.open()
+      f.type(search, isRegex)
+      f.find.closeFindWidget()
+      f.instance.setPosition({ lineNumber: 150, column: 1 })
+      for (const line of [2, 150]) {
+        const top = f.instance.getTopForLineNumber(line)
+        f.instance.setScrollTop(top)
+        for (const replace of [false, true]) {
+          await f.open({}, replace)
+          expect(f.find.getState().currentMatch).toMatchObject({ startLineNumber: 1 })
+          expect(f.instance.getScrollTop()).toBe(top)
+          expect(f.padding()).toBe(16)
+          f.find.closeFindWidget()
+          expect(f.instance.getScrollTop()).toBe(top)
+        }
+      }
+      // The old match still selected, but scrolled away.
+      f.instance.setSelection(isRegex ? { startLineNumber: 1, startColumn: first.indexOf('ibis') + 1, endLineNumber: 2, endColumn: 1 }
+        : { startLineNumber: 1, startColumn: first.indexOf('ibis') + 1, endLineNumber: 1, endColumn: first.length + 1 })
+      await f.open()
+      expect(f.offset(150)).toBe(0)
+    })
 
-    // Closing Find restores padding to 16.
-    findState.isRevealed = false
-    listener({ isRevealed: true })
-    expect(paddingTop).toBe(16)
-    room.dispose()
+  it.each([false, true])('UI-187: shows a first-line match that Find comes back to from far below (smooth scrolling %s)', async smooth => {
+    const f = await findFixture(underBox, smooth)
+    f.instance.setPosition({ lineNumber: 150, column: 1 })
+    f.instance.setScrollTop(f.instance.getTopForLineNumber(150), f.monaco.editor.ScrollType.Immediate)
+    await f.open()
+    f.type('ibis')
+    expect(f.offset(1)).toBe(39)
+    // Closing Find while scrolled keeps the lines in view where they are.
+    f.instance.setScrollTop(f.instance.getTopForLineNumber(100), f.monaco.editor.ScrollType.Immediate)
+    f.find.closeFindWidget()
+    expect(f.padding()).toBe(16)
+    expect(f.offset(100)).toBe(0)
   })
 
   it('UI-188: moves hover card below on scroll when its line nears the top of the editor', () => {

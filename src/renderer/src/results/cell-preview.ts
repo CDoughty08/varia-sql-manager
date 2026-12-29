@@ -129,9 +129,9 @@ export function isUnwrappablePreviewText(text: string): boolean {
   return text.length > g.documentBracketChars && !text.slice(0, g.documentFirstChunk).includes('\n')
 }
 
-/** Tooltip explaining why Word Wrap is disabled for a large single-line value. */
-export function wordWrapUnavailableReason(canFormat: boolean): string {
-  return canFormat
+/** Tooltip explaining why Word Wrap is disabled for a large single-line value. Pretty helps only where its text (`pretty`) has early line breaks. */
+export function wordWrapUnavailableReason(pretty: string | undefined): string {
+  return pretty !== undefined && !isUnwrappablePreviewText(pretty)
     ? 'This value is too long to wrap. Choose Pretty to break it into lines.'
     : 'This value is too long to wrap.'
 }

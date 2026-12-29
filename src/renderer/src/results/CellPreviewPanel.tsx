@@ -242,7 +242,7 @@ function usePreviewEditor(enabled: boolean, previews: CellPreviews, tabId: strin
     return () => adopted.dispose()
   }, [])
 
-  const localOptionsRef = useRef({ wordWrap: true, showWhitespace: false, displayText: '', resolvedLang: 'plaintext' as ResolvedPreviewLanguage, editorVisible: false, viewKey: '' })
+  const localOptionsRef = useRef({ wordWrap: true, showWhitespace: false, displayText: '', resolvedLang: 'plaintext' as ResolvedPreviewLanguage, editorVisible: false, entryKey: undefined as EntryKey | undefined, viewKey: '' })
 
   const cancelFill = useCallback(() => {
     fillCancelRef.current?.()
@@ -298,6 +298,13 @@ function usePreviewEditor(enabled: boolean, previews: CellPreviews, tabId: strin
     fillDoneRef.current = false
     let at = first
     let cancelled = false
+    // The user may scroll or put the caret somewhere before the rest is here: the saved position must not take them back.
+    let moved = false
+    const watches = saved ? [
+      instance.onDidScrollChange?.(event => { if (event.scrollTopChanged || event.scrollLeftChanged) moved = true }),
+      instance.onDidChangeCursorPosition?.(() => { moved = true })
+    ] : []
+    const unwatch = () => { for (const watch of watches.splice(0)) watch?.dispose() }
     let rafId: number | undefined
     const view = doc.defaultView
     const schedule = (fn: () => void) => {
@@ -305,6 +312,7 @@ function usePreviewEditor(enabled: boolean, previews: CellPreviews, tabId: strin
     }
     const cancel = () => {
       cancelled = true
+      unwatch()
       if (rafId !== undefined) {
         if (view && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(rafId)
         else cancelAnimationFrame(rafId)
@@ -322,7 +330,8 @@ function usePreviewEditor(enabled: boolean, previews: CellPreviews, tabId: strin
       if (at < text.length) { schedule(step); return }
       fillDoneRef.current = true
       if (fillCancelRef.current === cancel) fillCancelRef.current = undefined
-      if (saved && localOptionsRef.current.viewKey === viewKey) restorePreviewView(instance, saved)
+      unwatch()
+      if (saved && !moved && localOptionsRef.current.viewKey === viewKey) restorePreviewView(instance, saved)
     }
     schedule(step)
   }, [cancelFill, workbench.monaco, workbench.editorOptions, previews, tabId, queryId])
@@ -362,8 +371,8 @@ function usePreviewEditor(enabled: boolean, previews: CellPreviews, tabId: strin
     editorRef.current = created
     return () => {
       const cur = localOptionsRef.current
-      if (cur.editorVisible && cur.viewKey && fillDoneRef.current && lastTextRef.current !== undefined) {
-        previews.saveViewState(tabId, queryId, cur.viewKey, {
+      if (cur.editorVisible && cur.entryKey !== undefined && cur.viewKey && fillDoneRef.current && lastTextRef.current !== undefined) {
+        previews.saveViewState(tabId, queryId, cur.entryKey, cur.viewKey, {
           viewState: created.instance.saveViewState?.() ?? null,
           scrollTop: created.instance.getScrollTop?.() ?? 0,
           scrollLeft: created.instance.getScrollLeft?.() ?? 0
@@ -572,7 +581,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
   const viewKey = cellKey ? `${cellKey}|${showingPretty ? 'pretty' : 'raw'}|${resolvedLang}` : ''
 
   // Keep latest local options accessible so recreating Monaco or global EditorOptionsService updates never clobber them.
-  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible, viewKey }
+  localOptionsRef.current = { wordWrap, showWhitespace, displayText, resolvedLang, editorVisible, entryKey: entry?.key, viewKey }
 
   // Sync text chunk-by-chunk while visible; pause background fills if the panel or Results pane hides so active tabs stay responsive.
   useEffect(() => {
@@ -734,7 +743,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
           <option value="sql">SQL</option>
           <option value="plaintext">Plain Text</option>
         </select>
-        <button type="button" className="icon-button" aria-label="Word Wrap" title={wrapDisabled ? wordWrapUnavailableReason(canFormat) : 'Toggle Word Wrap'} aria-pressed={wrapDisabled ? false : wordWrap} disabled={wrapDisabled}
+        <button type="button" className="icon-button" aria-label="Word Wrap" title={wrapDisabled ? wordWrapUnavailableReason(canFormat ? pretty.text : undefined) : 'Toggle Word Wrap'} aria-pressed={wrapDisabled ? false : wordWrap} disabled={wrapDisabled}
           onClick={() => change({ wordWrap: !wordWrap })}><Icon name="word-wrap" /></button>
         <button type="button" className="icon-button" aria-label="Show White Space" title="Show White Space" aria-pressed={showWhitespace}
           onClick={() => change({ showWhitespace: !showWhitespace })}><Icon name="whitespace" /></button>
