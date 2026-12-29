@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { IconId } from '../../../../shared/icons'
-import { isNode } from '../../core/focus'
-import { watchCovered } from '../../core/windows'
+import { isNode, ssisDocumentOf } from '../../core/focus'
+import { observeResize, watchCovered } from '../../core/windows'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 
@@ -144,6 +144,9 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     doc.addEventListener('pointerdown', onPointerDown, true)
     doc.addEventListener('focusin', onFocusIn, true)
     const covered = watchCovered(triggerRef.current, () => setOpen(false))
+    // Another document in front takes the trigger off the page, and the menu would stay over it.
+    const trigger = triggerRef.current
+    const sized = trigger ? observeResize(trigger, () => { if (trigger.getClientRects().length === 0) setOpen(false) }) : undefined
     const menuController = workbench?.menus?.controller
     const unsubMenus = menuController?.subscribe(() => {
       const view = menuController.view
@@ -153,6 +156,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
       doc.removeEventListener('pointerdown', onPointerDown, true)
       doc.removeEventListener('focusin', onFocusIn, true)
       covered.dispose()
+      sized?.dispose()
       unsubMenus?.()
     }
   }, [open, workbench])
@@ -193,6 +197,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
         role="menu"
         tabIndex={-1}
         aria-label="More actions"
+        data-ssis-doc-owner={ssisDocumentOf(triggerRef.current)}
         data-ssis-follower-menu={followerMenu ? '' : undefined}
         style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
         onPointerDown={event => { event.stopPropagation() }}

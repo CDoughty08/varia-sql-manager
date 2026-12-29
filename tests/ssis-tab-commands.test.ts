@@ -12,6 +12,7 @@ import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import WorkbenchEditorArea from '../src/renderer/src/editor-groups/WorkbenchEditorArea'
+import CanvasSelectionOverflow from '../src/renderer/src/ssis-studio/canvas/CanvasSelectionOverflow'
 import ConnectionManagersTray from '../src/renderer/src/ssis-studio/ConnectionManagersTray'
 import { createSsisTabAdapter, SsisShellActionsContext, type SsisShellActions } from '../src/renderer/src/ssis-studio/SsisDocumentPanels'
 import { workbenchFixture } from './fixtures/workbench'
@@ -208,6 +209,77 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     await run('document.next')
     expect(fx.ssisDocuments.getSnapshot().activeId).toBe(second.id)
     expect(document.activeElement).toBe(property)
+  })
+
+  it('takes the keyboard along from what a package has open in the page\'s body, and closes its menus', async () => {
+    const fx = workbenchFixture({ platform: 'win32' })
+    cleanups.push(fx.dispose)
+    fx.workspace.switchTo('ssis')
+    const saved = (y: number) => ({ x: 60, y, width: 228, height: 64 })
+    const graph = (packageId: string) => ({
+      packageId, packageName: packageId, relativePath: `${packageId}.dtsx`, dtsId: `{${packageId}}`, refId: 'Package', protectionLevel: 'DontSaveSensitive',
+      packageProperties: { objectName: packageId, dtsId: `{${packageId}}`, protectionLevel: 'DontSaveSensitive', delayValidation: false, disableEventHandlers: false, propertyExpressions: [] },
+      executables: [], precedenceConstraints: [], eventHandlers: [],
+      layout: { schemaVersion: 1, packageName: packageId, seededFromDesignTime: false, controlFlow: { nodes: { Package: saved(80) }, annotations: [] }, dataFlows: {}, eventHandlers: {} }
+    }) as never
+    vi.spyOn(fx.ssisStudio, 'loadPackageGraph').mockImplementation(async id => graph(id))
+    const studio = fx.ssisStudio.getSnapshot()
+    const paused = { ...studio, executionsByPackage: { 'pkg-1': { runId: 'run-1', status: 'paused', ssisHostPid: 4242, nodeStatuses: {}, logs: [] } } } as unknown as typeof studio
+    vi.spyOn(fx.ssisStudio, 'getSnapshot').mockReturnValue(paused)
+    const [first, second] = ['pkg-1', 'pkg-2'].map(id => fx.ssisDocuments.openPackage({ id, name: `${id}.dtsx` }))
+    const wb = { ...fx, theme: { getSnapshot: () => fx.theme.state, subscribe: () => () => {}, accent: (color?: string) => color } } as unknown as Workbench
+    const { host, root } = mountHost()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(SsisShellActionsContext.Provider, { value: stubShellActions() }, createElement(WorkbenchEditorArea, { adapter: createSsisTabAdapter(wb) }))
+      }))
+    })
+    const panel = (id: string) => host.querySelector<HTMLElement>(`[data-ssis-doc-panel="${CSS.escape(id)}"]`)
+    const show = (id: string) => act(async () => { fx.ssisDocuments.activate(id) })
+    const targetMenu = () => document.body.querySelector<HTMLElement>('[data-testid="ssis-target-selector-menu"]')
+    const openTargets = async () => {
+      const button = panel(first.id)!.querySelector<HTMLButtonElement>('[data-testid="ssis-target-selector-btn"]')!
+      button.getBoundingClientRect = () => new DOMRect(300, 80, 140, 26)
+      await act(async () => { button.click() })
+      expect(targetMenu()).not.toBeNull()
+    }
+    const next = async () => {
+      await act(async () => { await fx.commands.execute('document.next', undefined, 'keybinding') })
+      expect(fx.ssisDocuments.getSnapshot().activeId).toBe(second.id)
+      expect(panel(second.id)!.contains(document.activeElement)).toBe(true)
+    }
+    await show(first.id)
+    await vi.waitFor(() => expect(panel(first.id)?.querySelector('[data-testid="ssis-target-selector-btn"]')).toBeTruthy())
+
+    // Shown some other way than from the keyboard, which moves no focus, another package still closes the menu.
+    await openTargets()
+    await show(second.id)
+    expect(targetMenu()).toBeNull()
+
+    await show(first.id)
+    await openTargets()
+    targetMenu()!.querySelector<HTMLElement>('[role="menuitemradio"]')!.focus()
+    await next()
+    expect(targetMenu()).toBeNull()
+
+    await show(first.id)
+    const resume = [...document.body.querySelectorAll<HTMLButtonElement>('.ssis-attach-banner button')].find(button => button.textContent?.includes('Resume'))!
+    resume.focus()
+    expect(document.activeElement).toBe(resume)
+    await next()
+    expect(document.body.querySelector('.ssis-attach-banner')).toBeNull()
+
+    await show(first.id)
+    // A bar draws this menu only once it lacks the room for its tools.
+    const bar = panel(first.id)!.appendChild(document.createElement('div')), barRoot = createRoot(bar)
+    cleanups.push(() => { act(() => { barRoot.unmount() }) })
+    act(() => { barRoot.render(createElement(CanvasSelectionOverflow, { selectionKey: 'bar', items: [{ id: 'delete', label: 'Delete', onSelect: vi.fn() }] })) })
+    await act(async () => { bar.querySelector('button')!.click() })
+    const more = document.body.querySelector('.ssis-selection-overflow')!
+    expect(more.contains(document.activeElement)).toBe(true)
+    await next()
+    expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
   })
 
   it('gives the shown document the keyboard when a tab\'s menu closes and nothing had it before the right-click', async () => {

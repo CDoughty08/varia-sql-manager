@@ -64,6 +64,11 @@ export function isNode(value: unknown): value is Node {
   return !!value && typeof value === 'object' && typeof (value as Node).nodeType === 'number' && typeof (value as Node).contains === 'function'
 }
 
+/** The SSIS document `trigger` is in, for `data-ssis-doc-owner` on what it opens in the page's body: the keyboard there is that document's. */
+export function ssisDocumentOf(trigger: Element | null): string | undefined {
+  return trigger?.closest('[data-ssis-doc-panel]')?.getAttribute('data-ssis-doc-panel') ?? undefined
+}
+
 /** An HTML element of any of the workbench's windows: a popout's elements are not the main window's `HTMLElement`s. */
 export function isElement(value: unknown): value is HTMLElement {
   if (typeof HTMLElement !== 'undefined' && value instanceof HTMLElement) return true

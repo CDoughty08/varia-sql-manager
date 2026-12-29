@@ -35,9 +35,10 @@ function clearanceOf(doc: Document): Clearance {
 
 /**
  * While `open`, the toasts of the popover's window stay clear of it. For popovers that open above the status bar, and with `docked` for a
- * question docked in a document, which its panes and their scrolling place.
+ * question docked in a document, which its panes and their scrolling place. `owner` is what the popover is drawn in: in another one it is
+ * another element.
  */
-export function useToastClearance(ref: RefObject<HTMLElement | null>, open: boolean, placement: Placement = 'window'): void {
+export function useToastClearance(ref: RefObject<HTMLElement | null>, open: boolean, placement: Placement = 'window', owner?: unknown): void {
   useLayoutEffect(() => {
     const popover = ref.current
     if (!open || !popover) return
@@ -59,7 +60,7 @@ export function useToastClearance(ref: RefObject<HTMLElement | null>, open: bool
     join()
     const adoption = windows.onDidAdopt(join)
     return () => { adoption.dispose(); leave() }
-  }, [ref, open, placement])
+  }, [ref, open, placement, owner])
 }
 
 /** A popover's code moved it: a move at its own size, which no observer sees. */
