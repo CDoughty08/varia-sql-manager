@@ -1,6 +1,7 @@
 import type { ApiResult, DocumentKind, OpenFileKind, OpenedFiles, OpenSqlFile, OpenSsisLaunchFile, SqlFile, VariaApi } from '../../../shared/contracts'
 import { lineEndingLabel } from '../../../shared/files/encoding'
 import { parseCrossEngineSql } from '../../../shared/multi-query'
+import type { ProviderId } from '../../../shared/providers'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { documentInfo, type QueryDocument } from '../documents'
@@ -113,10 +114,10 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     catch (error) { this.reportError(error instanceof Error ? error.message : 'The file operation failed.') }
   }
   /** A new query holding `sql` on the active query's connection, or on `connectionId` (`null` for disconnected) and `database`. */
-  newFile(connectionId?: string | null, database?: string, sql = ''): boolean {
+  newFile(connectionId?: string | null, database?: string, sql = '', provider?: ProviderId): boolean {
     if (!this.canRun()) return false
     this.clearError()
-    this.documents.newQuery(sql, undefined, connectionId, database)
+    this.documents.newQuery(sql, undefined, connectionId, database, false, provider)
     return true
   }
   private async releaseUnclaimed(files: readonly SqlFile[]): Promise<void> {
@@ -145,7 +146,10 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
             this.documents.openMultiQuery({
               mode: 'cross', targets: [], name: file.name, sql: file.content, crossView: 'split', unsaved: false, file: registeredFile(file), eol: file.eol
             })
-          } else this.documents.create(file.name, file.content, target?.database || this.documents.defaultDatabase(target?.connectionId), target?.connectionId, false, registeredFile(file), file.eol)
+          } else {
+            const provider = this.documents.inheritedProvider(target)
+            this.documents.create(file.name, file.content, this.documents.inheritedDatabase(target, target?.connectionId, provider), target?.connectionId, false, registeredFile(file), file.eol, provider)
+          }
           opened = true
           if (file.mixedEol) mixed.push(`Line endings in ${file.name} were mixed; it will be saved with ${lineEndingLabel(file.eol)} line endings.`)
         }

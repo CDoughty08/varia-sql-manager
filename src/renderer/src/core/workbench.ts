@@ -592,6 +592,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const documents = new DocumentService((text, uri, language) => monaco.editor.createModel(text, language, monaco.Uri.parse(uri)), api, events, callback => { frame(callback) },
     { ...settingsDocumentOptions(() => settings.getSnapshot().values), newLineEnding: platformLineEnding(platform), server: id => connections.get(id)?.server, target: id => targets.targetForConnection(id),
       provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
+      database: id => connections.get(id)?.database,
       isLive: id => connections.isLive(id),
       setLanguage: (model, language) => switchModelLanguage(monaco, model, language),
       providerChanged: document => notifications.notify(providerSwitchToast(document)),
