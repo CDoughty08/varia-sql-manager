@@ -311,16 +311,24 @@ describe('ResultsSearchService', () => {
     service.setText('t1', 'ID', true)
     expect(searches).toHaveLength(0)
     expect(search()).toMatchObject({ mode: 'columns', total: 2, columns: 5, current: 0, revealEntry: 'e1' })
+    expect(searchCount(search(), String)).toBe('1 of 2')
+    expect(searchCountTitle(search(), '1 of 2', String)).toBe('2 of 5 columns')
     expect([...search().marks.get('e1')!.columns!]).toEqual([1, 0, 0])
     expect(search().marks.get('e1')!.currentColumn).toBe(0)
     service.step('t1', 1)
+    expect(searchCount(search(), String)).toBe('2 of 2')
     expect(search().marks.get('e2')).toMatchObject({ currentColumn: 0 })
     expect(search().revealEntry).toBe('e2')
     service.setText('t1', 'cree', true)
     expect([...search().marks.get('e1')!.columns!]).toEqual([0, 1, 0])
-    // The pressed Columns button says what is counted, so the box keeps its room for the text; the tooltip has it whole.
-    expect(searchCount(search(), String)).toBe('1 of 5')
-    expect(searchCountTitle(search(), '1 of 5', String)).toBe('1 of 5 columns')
+    // Position in matching columns in the box; matching of all columns in the tooltip.
+    expect(searchCount(search(), String)).toBe('1 of 1')
+    expect(searchCountTitle(search(), '1 of 1', String)).toBe('1 of 5 columns')
+    // No match in any grid: says "No matches" and leaves every grid unfaded.
+    service.setText('t1', 'zzz', true)
+    expect(searchCount(search(), String)).toBe('No matches')
+    expect(searchCountTitle(search(), 'No matches', String)).toBe('0 of 5 columns')
+    expect(search().marks.size).toBe(0)
   })
 
   it('searches again when a grid shows other rows, keeping its place; a newer text stops the running search', async () => {
@@ -638,7 +646,9 @@ describe('ResultsSearchService', () => {
     service.clear('t1')
     expect(search().announcement).toBe('')
     expect(searchAnnouncement({ text: 'x', mode: 'values', status: 'failed', total: 0, current: -1, columns: 0, partial: false, error: 'Lost.' }, String)).toBe('Search failed: Lost.')
-    expect(searchAnnouncement({ text: 'x', mode: 'columns', status: 'done', total: 2, current: 0, columns: 7, partial: false }, String)).toBe('2 of 7 columns')
+    expect(searchAnnouncement({ text: 'x', mode: 'columns', status: 'done', total: 2, current: 0, columns: 7, partial: false }, String)).toBe('1 of 2 columns')
+    expect(searchAnnouncement({ text: 'x', mode: 'columns', status: 'done', total: 2, current: 1, columns: 7, partial: false }, String)).toBe('2 of 2 columns')
+    expect(searchAnnouncement({ text: 'x', mode: 'columns', status: 'done', total: 0, current: -1, columns: 7, partial: false }, String)).toBe('No matches')
   })
 
   it('says a new search\'s count even when it is the same as the last search\'s', async () => {
@@ -764,7 +774,9 @@ describe('ResultsSearchService', () => {
     expect([...search().marks.get('e1')!.columns!]).toEqual([0, 1, 0, 0, 0, 0])
     for (const text of ['tone', 'row', 'change']) {
       service.setText('t1', text, true)
-      expect(searchCount(search(), String), text).toBe('0 of 2')
+      expect(searchCount(search(), String), text).toBe('No matches')
+      expect(searchCountTitle(search(), 'No matches', String), text).toBe('0 of 2 columns')
+      expect(search().marks.size, text).toBe(0)
     }
   })
 })
@@ -845,6 +857,17 @@ describe('both mode (column names and cell values)', () => {
     service.step('t1', 1)
     expect(search()).toMatchObject({ current: 0, revealEntry: 'e1' })
     expect(search().marks.get('e1')!.currentColumn).toBe(0)
+  })
+
+  it('does not dim columns in both mode once finished with no match in any grid', async () => {
+    const { service, set, show, answerAll, search } = fixture()
+    show([set(0, ['OrderId', 'Name'], []), set(1, ['Amount'], [])])
+    service.setMode('t1', 'both')
+    service.setText('t1', 'zzz', true)
+    await answerAll()
+    expect(search()).toMatchObject({ status: 'done', total: 0 })
+    expect(searchCount(search(), String)).toBe('No matches')
+    expect(search().marks.size).toBe(0)
   })
 
   it('keeps columns with cell matches beyond maxMatches undimmed and fetches subsequent runs when stepping in both mode', async () => {

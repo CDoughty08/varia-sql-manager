@@ -14,7 +14,7 @@ import type { SsisExecutionMessage, SsisExecutionModel } from '../../../shared/s
 import type { StatusTone } from '../../../shared/theme/tones'
 import type { CommandId } from '../core/types'
 import { findInWindows } from '../core/focus'
-import { windows } from '../core/windows'
+import { observeResize, windows } from '../core/windows'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { GrownGrid, LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
@@ -37,7 +37,8 @@ import { probePillStatus } from '../live/status'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { gridTarget } from '../grid/anchor'
 import { gridLimits } from '../grid/constants'
-import { formatCount } from '../results/status'
+import { typeScale } from '../../../shared/theme/metrics'
+import { compactCount, formatCount } from '../results/status'
 import {
   canFilterRunLocally, emptyDetail, executionIntervals, executionLiveProbe, filterBounds, filterCount, filtered, filterRunMessages, firstWorkingControl, focusOperations, operationsProbe, operationsText, tilePressed, toggleKind, toggleStatus, toggleTile, withText,
   type SsisArrival, type SsisOperationsFilters, type SsisOperationsState, type SsisStepFrom, type TextFilter
@@ -263,6 +264,17 @@ function ListPage({ documentId, state, compact, back }: { readonly documentId: s
   /** Whether a press on the list opens its menu, and so previews nothing behind it: a right press, or Control+click on macOS. */
   const opensMenu = (event: MouseEvent) => event.button === 2 || (event.button === 0 && workbench.gestures.matches('grid.secondaryClick', event))
   const connected = service.connected(documentId), page = useRef<HTMLDivElement>(null)
+  // The preview can narrow the list as the monitor grows. All five tiles have the same space for their figures.
+  const [countRoom, setCountRoom] = useState(Infinity)
+  const measureCounts = useCallback((row: HTMLDivElement | null) => {
+    const figure = row?.querySelector<HTMLElement>('.tile-value')
+    if (!figure) return
+    // Allow for wide tabular digits in the platform font. Group separators use the same allowance.
+    const digit = Math.ceil(typeScale.xl.size * 0.7)
+    const measure = () => { if (figure.clientWidth) setCountRoom(Math.floor(figure.clientWidth / digit)) }
+    measure()
+    return observeResize(figure, measure).dispose
+  }, [])
   // The tiles and filters stop with the connection, and the popover closes with its button: focus on one goes to the list, not nowhere.
   useLayoutEffect(() => {
     if (connected) return
@@ -332,18 +344,20 @@ function ListPage({ documentId, state, compact, back }: { readonly documentId: s
     </span>}
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-ssis-operations': documentId }}>
     <div ref={page} className="ssis-operations">
-      {!end && <div className="ssis-tiles" role="group" aria-label="Operation counts">
+      {!end && <div ref={measureCounts} className="ssis-tiles" role="group" aria-label="Operation counts">
         {operationTiles.map((tile, index) => {
           const count = state.counts?.[index]
           const value = count === null || count === undefined ? undefined : formatCount(count)
+          const drawn = count != null && value && value.length > countRoom ? compactCount(count) : value
           const clock = readAt?.slice(0, 5)
           const context = tile.lastHours ? clock ? `${tile.lastHours} h to ${clock}` : `Last ${tile.lastHours} hours` : clock ? `As of ${clock}` : 'Now'
           const pressed = tilePressed(state.filters, tile), tone = tile.series === 'failed24h' ? failureTone(count) : {}
+          const hint = readAt ? `Read at ${readAt}, before ${state.label} was disconnected` : pressed ? 'Show every status' : `Show only ${tile.label.toLowerCase()} operations`
           return <button key={tile.series} type="button" className="ssis-tile" disabled={!connected} aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context, ...tone })}
-            title={readAt ? `Read at ${readAt}, before ${state.label} was disconnected` : pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
+            title={drawn === value ? hint : `${tile.label}: ${value} · ${hint}`} onMouseDown={preventBlur}
             // A narrow tab's fields are out of sight: what still waits in one is not this press's to apply.
             onClick={() => { if (compact) service.update(documentId, filters => toggleTile(filters, tile)); else updateWithDrafts(filters => toggleTile(filters, tile)) }}>
-            <Tile caption={tile.label} value={value} context={context} {...tone} />
+            <Tile caption={tile.label} value={drawn} context={context} {...tone} />
           </button>
         })}
       </div>}
@@ -1072,7 +1086,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
       { command: 'ssis.openRunBeside' as const, args: { tabId: documentId }, label: 'Open beside', ...own('ssis.openRunBeside', still) }
     ],
     ...wasLive ? [{ command: 'ssis.stopOperation' as const, args: { tabId: documentId }, label: 'Stop Operation', emphasis: 'danger' as const, ...own('ssis.stopOperation', !operations.stoppable(documentId, true)) }] : [],
-    ...wasLive ? [{ command: 'ssis.pauseOperations' as const, args: { tabId: documentId }, label: paused ? 'Resume' : 'Pause', pressed: paused, ...own('ssis.pauseOperations', locked || !operations.pausable(documentId, true)) }] : [],
+    ...wasLive ? [{ command: 'ssis.pauseOperations' as const, args: { tabId: documentId }, label: paused ? 'Resume' : 'Pause', labelSaysState: true, ...own('ssis.pauseOperations', locked || !operations.pausable(documentId, true)) }] : [],
     { command: 'ssis.refreshOperations', args: { tabId: documentId }, label: 'Refresh', ...own('ssis.refreshOperations', still || !!next?.loading) }
   ]
   const previewEnd = previewed && <PreviewEnd previewed={previewed} locked={locked} />
@@ -1411,12 +1425,10 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
   const [compact, setCompact] = useState(false)
   useLayoutEffect(() => {
     const node = root.current
-    if (!node || typeof ResizeObserver === 'undefined') return
+    if (!node) return
     const resize = () => { if (node.clientWidth > 0) setCompact(node.clientWidth < 1040) }
-    const observer = new ResizeObserver(resize)
-    observer.observe(node)
     resize()
-    return () => observer.disconnect()
+    return observeResize(node, resize).dispose
   }, [])
   const owned = operations.shadowed(id)
   // A run open in its own tab must not replace the list in a narrow group (for example after Open beside).

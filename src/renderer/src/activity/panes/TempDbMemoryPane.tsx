@@ -189,18 +189,13 @@ function MemoryLiveView({ table, state, handle, snapshot }: {
 
 function BufferPoolView({ state }: { readonly state: MonitorState }) {
   const { activity } = useWorkbench()
-  const why = activity.offlineReason(state.id)
   const panel = state.bufferPool
   const table = useMemo(() => bufferPoolTable(panel.result?.databases ?? []), [panel.result])
 
   return <>
     <div className="activity-pane-grid" data-activity-buffer-pool={panel.status}>
-      {panel.status === 'idle' && <EmptyState icon="database" title="Buffer Pool Snapshot (Manual One-Shot)"
-        detail="Reading sys.dm_os_buffer_descriptors scans all buffer pool pages and can briefly contend on large-RAM servers, so Varia never polls it on a live timer. Run a bounded one-shot snapshot with OPTION (MAXDOP 1) only when you need it."
-        actions={[{ label: captureBufferPool, disabled: !!why, title: why, run: () => activity.askBufferPoolSnapshot(state.id) }]} />}
-      {panel.status === 'loading' && <EmptyState icon="loading" title="Capturing Buffer Pool Snapshot…"
-        detail={`Scanning sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) (at most ${bufferPoolBudgetSeconds} s)…`}
-        actions={[{ label: 'Cancel', run: () => activity.cancelBufferPoolSnapshot(state.id) }]} />}
+      {panel.status === 'idle' && <EmptyState title="Buffer Pool" detail="Capture a snapshot to see cached pages by database." />}
+      {panel.status === 'loading' && <EmptyState title="Capturing Buffer Pool Snapshot…" detail={`This takes at most ${bufferPoolBudgetSeconds} s.`} />}
       {panel.status === 'failed' && <div className="activity-pane-notice">
         <InlineError message={panel.error ?? 'Buffer pool snapshot could not be captured.'}
           actions={[
