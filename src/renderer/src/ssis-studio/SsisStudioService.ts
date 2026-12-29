@@ -258,7 +258,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const current = this.getSnapshot()
     const reconciled = reconcileWorkspaceApply(current, workspace, this.api.platform, {
       tombstonedViewers: this.execReducer.tombstonedViewers,
-      tombstonedRunPackages: this.execReducer.tombstonedRunPackages,
+      rememberRunPackageTombstone: (runId, pkgId) => this.execReducer.rememberRunPackageTombstone(runId, pkgId),
       lintGenByPackage: this.diagDiffCtrl.lintGenByPackage,
       validateGenByPackage: this.diagDiffCtrl.validateGenByPackage,
       portabilityGenByPackage: this.executionCtrl.portabilityGenByPackage,
@@ -541,6 +541,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   controlDataViewer(input: SsisDataViewerControlInput) { return this.executionCtrl.controlDataViewer(input) }
   detachActiveDataViewers(packageId: string) { this.executionCtrl.detachActiveDataViewers(packageId) }
   scrubDataViewers(packageId: string, viewerId?: string) { this.executionCtrl.scrubDataViewers(packageId, viewerId) }
+  dataViewersClosed(packageId: string) { return this.executionCtrl.dataViewersClosed(packageId) }
   exportDataViewer(input: SsisDataViewerExportInput) { return this.executionCtrl.exportDataViewer(input) }
   clearExecutionOutput(packageId: string) { this.executionCtrl.clearExecutionOutput(packageId) }
   listPerfRuns(input: SsisPerfListRunsInput) { return this.executionCtrl.listPerfRuns(input) }
