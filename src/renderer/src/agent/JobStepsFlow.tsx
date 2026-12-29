@@ -167,7 +167,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const run = useFlowRun(state, model, draft.steps, flow, service)
   // Keep Run view's graph selection and step passes table in lockstep: opening a run aligns the graph to its chosen row,
   // and selecting a step in the graph jumps the table to that step's last pass without clobbering an explicit pass click.
-  const historyView = service.history.get(state.id)
+  const historyView = service.history?.getSnapshot?.().documents[state.id]
   const lastRunKey = run?.overlay === 'last' && run.run && !run.reading ? `${historyRunKeyText(run.run.key)}:${historyView?.stepsFor ?? ''}` : undefined
   const runSyncedKey = useRef<string | undefined>(undefined)
   const runSyncedStep = useRef<number>(selected)

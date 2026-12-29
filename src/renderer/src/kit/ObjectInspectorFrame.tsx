@@ -408,19 +408,8 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
       if (vitalsOverlayRef.current?.contains(target) || vitalsToggleRef.current?.contains(target)) return
       setOverlayOpen(false)
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      setOverlayOpen(false)
-      vitalsToggleRef.current?.focus({ preventScroll: true })
-    }
     doc.addEventListener('pointerdown', onPointerDown, true)
-    doc.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      doc.removeEventListener('pointerdown', onPointerDown, true)
-      doc.removeEventListener('keydown', onKeyDown, true)
-    }
+    return () => doc.removeEventListener('pointerdown', onPointerDown, true)
   }, [showOverlay])
   const toggleVitals = () => {
     if (overlayMode) setOverlayOpen(open => !open)
@@ -429,6 +418,15 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   const hideOverlay = () => {
     setOverlayOpen(false)
     vitalsToggleRef.current?.focus({ preventScroll: true })
+  }
+  const handleRootKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (showOverlay && event.key === 'Escape' && !event.defaultPrevented) {
+      event.preventDefault()
+      event.stopPropagation()
+      hideOverlay()
+      return
+    }
+    onKeyDown?.(event)
   }
   const vitalsToggle = vitals && (onVitalsOpenChange || overlayMode) && !narrow ? (
     <button ref={vitalsToggleRef} type="button" className="document-verb inspector-vitals-toggle" aria-pressed={vitalsVisible}
@@ -446,7 +444,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
     tabIndex={tabIndex} style={style}
     data-document-frame={id} data-object-inspector={shortcutScope ? id : undefined} data-inspector-surface={surface}
     data-mod-held={showShortcutCues || undefined} {...attributes}
-    onFocusCapture={handleRootFocus} onBlurCapture={handleRootBlur} onKeyDown={onKeyDown}>
+    onFocusCapture={handleRootFocus} onBlurCapture={handleRootBlur} onKeyDown={handleRootKeyDown}>
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={headerTools} verbs={verbs} />
     {surface === 'full' && kpis.length > 0 && <dl className="inspector-kpi-strip" aria-label="Key metrics">
       {kpis.map(kpi => (
