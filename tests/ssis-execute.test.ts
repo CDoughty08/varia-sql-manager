@@ -565,6 +565,12 @@ describe('Execute Package single-use launch', () => {
     service.refresh(id)
     await vi.waitFor(() => expect(service.get(id)?.error).toBeDefined())
     expect(service.canExecute(id)).toBe(false)
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    const staleMarkup = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SsisExecutePackageView, { documentId: id })
+    }))
+    expect(staleMarkup).toMatch(/<span class="stale-badge" data-stale="">.*<span>Stale since \d\d:\d\d:\d\d<\/span><\/span>/)
+    expect(staleMarkup).not.toContain('>Failed<')
     fixture.api.describeSsis.mockResolvedValueOnce({ ok: true, value: {
       model: { ...model, references: model.references.slice(0, 1) }, elapsedMs: 1
     } })
@@ -579,6 +585,35 @@ describe('Execute Package single-use launch', () => {
     expect(fixture.api.saveSsisExecutePreset).not.toHaveBeenCalled()
     service.updateDraft(id, { referenceId: 10 })
     expect(service.canExecute(id)).toBe(true)
+    fixture.dispose()
+  })
+
+  it('shows warning Not loaded when Execute Package initial read fails, and keeps critical Start failed for execute errors', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const timedOut = 'The SQL backend did not answer within 50 seconds'
+    fixture.api.describeSsis.mockResolvedValueOnce({ ok: false, code: 'TIMEOUT', error: timedOut })
+    const service = fixture.ssisExecute
+    const id = service.open({ connectionId: 'c1', folder: 'Finance', project: 'Loads', package: 'Daily.dtsx' })
+    await vi.waitFor(() => expect(service.get(id)?.error).toBeDefined())
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    const notLoadedMarkup = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SsisExecutePackageView, { documentId: id })
+    }))
+    expect(notLoadedMarkup).toMatch(new RegExp(`<span class="status-pill" data-tone="warning" title="${timedOut}">.*?<span class="status-pill-label">Not loaded</span></span>`))
+    expect(notLoadedMarkup).not.toContain('>Failed<')
+
+    // Once loaded, a definite start refusal still shows critical Start failed.
+    fixture.api.describeSsis.mockResolvedValueOnce({ ok: true, value: { model: { ...sampleModel(), projectParameters: [], packageParameters: [] }, elapsedMs: 1 } })
+    service.refresh(id)
+    await vi.waitFor(() => expect(service.get(id)?.model).toBeDefined())
+    fixture.api.executeSsis.mockResolvedValueOnce({ ok: true, value: { steps: [], elapsedMs: 1, startDisposition: 'notStarted', error: { code: 'PERMISSION_DENIED', message: 'Access denied.', retryable: false } } })
+    await service.execute(id)
+    const startFailedMarkup = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench, children: createElement(SsisExecutePackageView, { documentId: id })
+    }))
+    expect(startFailedMarkup).toMatch(/<span class="status-pill" data-tone="critical" title="Access denied\.">.*?<span class="status-pill-label">Start failed<\/span><\/span>/)
     fixture.dispose()
   })
 

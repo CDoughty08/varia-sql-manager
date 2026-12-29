@@ -102,6 +102,9 @@ public sealed record DataFlowLineageGraph(
 /// Data Conversion, Multicast, Row Count, Script Component), and Destinations — tracking
 /// column renames/aliases, data type/length changes, Error Output branches, cycle detection,
 /// and broken/dangling <c>lineageId</c> diagnostics.
+/// Which columns a card shows, in what order, and which a path carries is also worked out by the canvas
+/// (src/renderer/src/ssis-studio/canvas/column-flow.ts), so that a save does not change a card's height. Change both
+/// together: tests/fixtures/ssis/column-flow.json holds them to the same columns.
 /// </summary>
 public static class DataFlowLineageEngine
 {

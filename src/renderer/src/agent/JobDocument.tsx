@@ -651,7 +651,7 @@ export default function JobDocument({ documentId }: { documentId: string }) {
       id={frameId}
       {...header}
       surface="full"
-      state={<DocumentState progress={phaseLabel} readOnly={readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'job', live)} room={stateRoom}>{model && <LiveState state={state} />}</DocumentState>}
+      state={<DocumentState progress={phaseLabel} readOnly={readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'job', live)} keptTarget={{ documentId, server: state.server, noun: 'job', isLive: () => jobDocuments.live(documentId) }} room={stateRoom}>{model && <LiveState state={state} />}</DocumentState>}
       tools={<StartTools state={state} service={jobDocuments} />}
       verbs={verbs}
       kpis={kpis}

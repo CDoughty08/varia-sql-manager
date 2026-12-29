@@ -4,6 +4,14 @@
  * (`src/main/popout-windows.ts`). docs/popout-windows.md describes the design.
  */
 export const popoutWindowName = /^varia-popout-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** The largest page zoom Chromium allows (500 %). */
+export const maxPageZoom = 5
+/**
+ * The least CSS-pixel length a window with a minimum of `minimum` screen DIPs has at page zoom `zoom`: zoomed in, fewer CSS
+ * pixels fill it. Zoomed out it stays `minimum`, and main raises the window to its minimum. The page and main each compute
+ * it, so the small addend keeps a rounding difference between their zoom factors from giving two answers.
+ */
+export const minimumCssLength = (minimum: number, zoom: number): number => zoom > 1 ? Math.floor(minimum / zoom + 1e-6) : minimum
 export const popoutLimits = {
   /** Popout windows open at once; there are fewer panels that can pop out than this. */
   maxWindows: 16,

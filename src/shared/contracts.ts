@@ -26,7 +26,7 @@ import type { ResolvedTheme, ThemePreferencePatch, ThemePreview, ThemeState } fr
 import type { CommandId, RendererRole } from './commands/catalog'
 import type { ContextMenuCommand, ContextMenuRequest, MenuState } from './commands/menus'
 import type { MenuStyle } from './menu-style'
-import type { ErrorCode, ErrorReason } from './ipc/wire/protocol'
+import type { ErrorCode, ErrorReason, RefusedField } from './ipc/wire/protocol'
 import type { SsisChangedFileRef, SsisCheckPackageFilesInput, SsisFileOverwriteAnswer, SsisPackageFileCheck, SsisPackageReloadPrompt } from './ssis-studio/package-files'
 import type { AuthenticationMode, BigQueryAuthenticationMode } from './auth'
 import type { ProviderId } from './providers'
@@ -1499,8 +1499,9 @@ export type BackendMethod = keyof BackendMethods
 /** Facts about a failed connection for the Connect dialog: SQL Server's error number, state and class (level), the
  *  server that answered (at most 256 characters), and `reason` 'certificate' when the server's TLS certificate was not
  *  trusted. `exception` comes only with BACKEND_ERROR: the unexpected exception's types and HRESULTs (at most 512
- *  characters), for Copy details. Never the connection string, the password, or an exception's message. */
-export interface ErrorDetails { number?: number; state?: number; class?: number; server?: string; reason?: ErrorReason; exception?: string }
+ *  characters), for Copy details. `row` (from 1) and `field` say which row of an SSIS Studio save was refused, and what
+ *  of it. Never the connection string, the password, or an exception's message. */
+export interface ErrorDetails { number?: number; state?: number; class?: number; server?: string; reason?: ErrorReason; exception?: string; row?: number; field?: RefusedField }
 /** Backend failures carry a code (docs/ipc.md); the message is always a complete sentence to show as is.
  *  `passwordForgotten`: SQL Server rejected the remembered password main filled in, so main forgot it. */
 export type ApiResult<T> = { ok: true; value: T } | { ok: false; error: string; code?: ErrorCode; details?: ErrorDetails; passwordForgotten?: true; credentialRejected?: true; connectionFailure?: ConnectionFailureReason }

@@ -1,6 +1,6 @@
 // Calm Pro native Data Flow Conditional Split Editor (PR 3C-1).
 // Ordered conditional split branches with evaluation order up/down, live PR 2B fx ExpressionEditorModal, and Default Output Name.
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
   applyConditionalSplitConfig,
@@ -10,13 +10,16 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import type { SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { uniqueName } from './unique-name'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConditionalSplitEditorProps {
   readonly component: SsisDataFlowComponentDto
   readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
   readonly projectId?: string
   readonly packageId: string
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -27,12 +30,13 @@ export default function ConditionalSplitEditor({
   upstreamColumns,
   projectId,
   packageId,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
 }: ConditionalSplitEditorProps) {
   const openExpression = useExpressionOpener()
-  const [config, setConfig] = useState<ConditionalSplitConfig>(() => parseConditionalSplitConfig(component))
+  const [config, setConfig] = useItemState<ConditionalSplitConfig>(() => parseConditionalSplitConfig(component))
 
   const exprVars = useMemo<readonly SsisExpressionVariableRef[]>(
     () => upstreamColumns.map(col => ({
@@ -45,10 +49,9 @@ export default function ConditionalSplitEditor({
 
   const addBranch = () => {
     onDirtyChange?.(true)
-    const idx = config.branches.length + 1
     const next: ConditionalSplitBranch = {
       id: `cs-${crypto.randomUUID()}`,
-      outputName: `Case ${idx}`,
+      outputName: uniqueName('Case ', config.branches.length + 1, [...config.branches.map(branch => branch.outputName), config.defaultOutputName]),
       condition: ''
     }
     setConfig(prev => ({ ...prev, branches: [...prev.branches, next] }))
@@ -97,25 +100,20 @@ export default function ConditionalSplitEditor({
     }
   }
 
+  const nameCheck = useObjectNameCheck(config.name, nameProblem)
   const buildUpdated = () => applyConditionalSplitConfig(component, config)
-  const handleSave = () => { onApply(buildUpdated()) }
-  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
       <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Transform Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Conditional Split Name"
-              maxLength={260}
-              value={config.name}
-              onChange={event => setConfig(prev => ({ ...prev, name: event.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Transform Name" ariaLabel="Conditional Split Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Default Output Name</span>
             <input

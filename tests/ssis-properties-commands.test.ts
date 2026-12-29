@@ -42,6 +42,22 @@ function visibleMenuIds(menu: 'ssisCanvas.context' | 'ssisExplorer.context', tar
     .map(entry => entry.id)
 }
 
+describe('the arrow keys of an SSIS canvas', () => {
+  it('step and move in the direction of their name', async () => {
+    const commands = new CommandService({ state: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true, ssisCanvasFocus: true }), workspace: () => 'ssis' })
+    const contribution = ssisStudioContribution({ commands, ssisStudio: { getSnapshot: () => ({}), subscribe: () => () => {} } as unknown as SsisStudioService, ssisDocuments: {} as SsisDocumentService })
+    cleanups.push(() => contribution.dispose())
+    const nudgeSelection = vi.fn(), selectBeside = vi.fn()
+    cleanups.push(registerSsisCanvasController({ packageId: 'pkg-1', nudgeSelection, selectBeside } as unknown as SsisCanvasCommandHandler))
+    const target: SsisCanvasTarget = { kind: 'ssisCanvas', packageId: 'pkg-1', scopeKey: 'Package', targetKind: 'canvas' }
+    for (const id of ['ssisCanvas.selectNext', 'ssisCanvas.selectPrevious'] as const) await commands.execute(id, { target }, 'keybinding')
+    expect(selectBeside.mock.calls).toEqual([[1], [-1]])
+    for (const id of ['ssisCanvas.nudgeUp', 'ssisCanvas.nudgeRight', 'ssisCanvas.nudgeDownLarge', 'ssisCanvas.nudgeLeftLarge'] as const) await commands.execute(id, { target }, 'keybinding')
+    await commands.execute('ssisCanvas.nudgeLeft', { target, repeat: true }, 'keybinding')
+    expect(nudgeSelection.mock.calls).toEqual([[0, -8, undefined], [8, 0, undefined], [0, 32, undefined], [-32, 0, undefined], [-8, 0, true]])
+  })
+})
+
 describe('SSIS Studio unified Properties commands & keybindings', () => {
   it('binds F4 and Alt+Enter to ssisWindow.properties only in SSIS Studio and keeps Alt+Enter out of editors and text inputs', () => {
     for (const platform of platforms) {

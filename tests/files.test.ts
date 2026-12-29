@@ -24,7 +24,15 @@ function fixture(extraOptions: Pick<FileServiceOptions, 'beforeSave' | 'reviewUn
   recentFiles?: RecentFile[]
   pickRecent?: (options: unknown) => Promise<{ id: string } | undefined>
 } = {}) {
-  const doc = documentFixture()
+  const extraConnections = new Map<string, LiveConnection>([
+    ['server-b', { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' }]
+  ])
+  const liveConnections: LiveConnection[] = []
+  const connections = {
+    get: (id: string) => liveConnections.find(connection => connection.id === id) ?? extraConnections.get(id),
+    live: () => liveConnections
+  }
+  const doc = documentFixture({ database: id => connections.get(id)?.database, provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined } })
   const api = {
     ...doc.api,
     openSqlFiles: vi.fn<VariaApi['openSqlFiles']>(async () => ({ ok: true, value: { files: [], errors: [] } })),
@@ -48,14 +56,6 @@ function fixture(extraOptions: Pick<FileServiceOptions, 'beforeSave' | 'reviewUn
   const explorer: { panel: '' | 'explorer'; target?: { connectionId: string; database?: string }; workspace: WorkspaceId } = { panel: '', workspace: 'sql' }
   const context = { get: () => contextRecord('win32', { activePanel: explorer.panel, activeWorkspace: explorer.workspace }) }
   const commands = new CommandService({ state: () => context.get() })
-  const extraConnections = new Map<string, LiveConnection>([
-    ['server-b', { ...connectionInfo('server-b'), options: connectionOptions, database: 'sales' }]
-  ])
-  const liveConnections: LiveConnection[] = []
-  const connections = {
-    get: (id: string) => liveConnections.find(connection => connection.id === id) ?? extraConnections.get(id),
-    live: () => liveConnections
-  }
   const groups = { groups: [] as EditorGroupSnapshot['groups'], activeGroup: '' }
   const recent = initialRecent ?? []
   const recentStore = { getSnapshot: () => recent as readonly RecentFile[], subscribe: () => () => {} }

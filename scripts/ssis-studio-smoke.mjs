@@ -44,6 +44,7 @@ import {
   toolbarEdges,
   toolbarReach,
   toolbarAction,
+  toasts,
   toolboxRowFaults,
   widestGap
 } from './fixtures/ui.mjs'
@@ -979,6 +980,72 @@ try {
   await varsPane.evaluate(node => { node.style.width = '830px' })
   // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
   await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
+  // A wrong value, its refused save and the next key leave the grid as it is: no wider, and the field where it was.
+  const threshold = varsGrid.getByLabel('Value for RowThreshold', { exact: true })
+  const varsLayout = async () => ({ y: (await threshold.boundingBox()).y, overflow: await varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth) })
+  const varsBefore = await varsLayout(), varsRefusal = toasts(page).filter({ hasText: 'Cannot save package variables' })
+  await threshold.fill('abc')
+  await expect(varsGrid.getByText('Value is not a valid Int32 (DT_I4).', { exact: true })).toBeVisible()
+  expect(await varsLayout()).toEqual(varsBefore)
+  await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(varsRefusal).toBeVisible()
+  await expect(threshold).toBeFocused()
+  expect(await varsLayout()).toEqual(varsBefore)
+  await threshold.press('End')
+  await threshold.press('d')
+  await expect(varsRefusal).toHaveCount(0)
+  expect(await varsLayout()).toEqual(varsBefore)
+  // The message about a name lies over the grid while the name has the focus.
+  await varsGrid.getByLabel('Variable name BatchDate', { exact: true }).fill('a::b')
+  await expect(varsGrid.getByRole('alert')).toHaveText('Variable name cannot contain [ ] :: or control characters.')
+  expect(await varsLayout()).toEqual(varsBefore)
+  await varsGrid.getByLabel('Variable name a::b', { exact: true }).fill('BatchDate')
+  await expect(varsGrid.getByRole('alert')).toHaveCount(0)
+  // In a pane two rows high the message moves nothing either, stays whole and leaves its field in sight, in the first row and in the last.
+  for (let added = 0; added < 2; added++) await varsBar.getByRole('button', { name: 'Add Variable', exact: true }).click()
+  const varsNames = varsGrid.getByLabel(/^Variable name /)
+  await expect(varsNames).toHaveCount(4)
+  await varsGrid.evaluate(node => { Object.assign(node.parentElement.style, { flex: 'none', height: '91px' }) })
+  const varsScroll = () => varsGrid.evaluate(node => ({ top: node.parentElement.scrollTop, height: node.parentElement.scrollHeight }))
+  // How far the focused field is clear of the sticky header and of the lower edge.
+  const varsRoom = () => varsGrid.evaluate(node => {
+    const field = document.activeElement.getBoundingClientRect(), view = node.parentElement.getBoundingClientRect()
+    return Math.min(field.top - node.querySelector('thead th').getBoundingClientRect().bottom, view.top + node.parentElement.clientHeight - field.bottom)
+  })
+  for (const name of [varsNames.first(), varsNames.last()]) {
+    await name.focus()
+    const before = await varsScroll(), old = await name.inputValue()
+    await name.press('End')
+    await name.press(']')
+    await expect(varsGrid.getByRole('alert')).toBeInViewport({ ratio: 1 })
+    expect(await varsScroll()).toEqual(before)
+    expect(await varsRoom()).toBeGreaterThanOrEqual(-1)
+    await name.fill(old)
+    await expect(varsGrid.getByRole('alert')).toHaveCount(0)
+  }
+  // A refused drop-down that lies under the sticky header is brought out from there.
+  await varsGrid.getByLabel('Data type for BatchDate', { exact: true }).selectOption({ label: 'Boolean' })
+  await varsGrid.evaluate(node => { node.parentElement.scrollTop = 28 })
+  await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(varsGrid.getByLabel('Value for BatchDate', { exact: true })).toBeFocused()
+  await expect.poll(varsRoom).toBeGreaterThanOrEqual(-1)
+  await varsGrid.getByLabel('Data type for BatchDate', { exact: true }).selectOption({ label: 'String' })
+  await expect(varsRefusal).toHaveCount(0)
+  for (let left = 3; left >= 2; left--) {
+    await varsGrid.getByRole('button', { name: /^Delete variable / }).last().click()
+    await expect(varsNames).toHaveCount(left)
+  }
+  await varsGrid.evaluate(node => { node.parentElement.removeAttribute('style') })
+  // Refused behind another tab, the save has its field focused once the pane is in front, over the press on its tab.
+  await nativeLayout('ssisWindow.search')
+  await expect(threshold).toBeHidden()
+  await nativeLayout('file.saveAll')
+  await expect(varsRefusal).toBeVisible()
+  await ssisPaneTab(page, 'variables').click()
+  await expect(threshold).toBeFocused()
+  await threshold.fill('500')
+  await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(varsBar.getByRole('button', { name: 'Saved', exact: true })).toBeVisible()
   // Narrower than its columns need, the grid scrolls instead of cutting a date or the text of a button.
   await varsPane.evaluate(node => { node.style.width = '540px' })
   await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBeGreaterThan(200)
@@ -1516,8 +1583,44 @@ try {
   await targetMenu.getByRole('menuitemradio', { name: /Local \(\.NET Cross-Platform\)/ }).click()
   await expect(cpTargetBtn).toHaveAttribute('aria-label', /Local \(\.NET Cross-Platform\)/)
 
+  // Pause at Start: the pinned pause popover hides over SQL Workbench and other package tabs and returns with its controls intact.
+  const pauseToggle = cpRunBar.getByRole('button', { name: 'Pause at Start', exact: true })
+  await pauseToggle.click()
+  await expect(pauseToggle).toHaveAttribute('aria-pressed', 'true')
   await cpRunBar.getByRole('button', { name: 'Run Package', exact: true }).click()
+  const pausePopover = page.getByRole('status', { name: 'Paused at Start — Waiting for Debugger' })
+  await expect(pausePopover).toBeVisible({ timeout: 30_000 })
+  const pausedBoxBefore = await pausePopover.boundingBox()
+  expect(pausedBoxBefore && (pausedBoxBefore.x > 40 || pausedBoxBefore.y > 60)).toBe(true)
+
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(sqlTab).toHaveAttribute('aria-selected', 'true')
+  await expect(pausePopover).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
+  await expect(pausePopover).toBeVisible()
+
+  // From the open target menu, the next tab closes both and has the keyboard.
+  await cpTargetBtn.click()
+  await expect(targetMenu.locator(':focus')).toHaveCount(1)
+  await page.keyboard.press('Control+Tab')
+  await expect(page.getByRole('toolbar', { name: /CrossPlatformDemo.*designer toolbar/ })).toBeHidden()
+  await expect(targetMenu).toHaveCount(0)
+  await expect(pausePopover).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true)
+  await ssisDocumentTab(page, /LoadSales\.dtsx/).first().click()
+  await expect(page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })).toBeVisible()
+  await expect(pausePopover).toHaveCount(0)
+  await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().click()
+  await expect(page.getByRole('toolbar', { name: /CrossPlatformDemo.*designer toolbar/ })).toBeVisible()
+  await expect(pausePopover).toBeVisible()
+  const pausedBoxAfter = await pausePopover.boundingBox()
+  expect(pausedBoxAfter && Math.abs(pausedBoxAfter.x - pausedBoxBefore.x) <= 4 && Math.abs(pausedBoxAfter.y - pausedBoxBefore.y) <= 4).toBe(true)
+
+  await pausePopover.getByRole('button', { name: 'Resume', exact: true }).click()
   await expect(cpRunBar.getByRole('status')).toHaveText('Succeeded', { timeout: 30_000 })
+  await pauseToggle.click()
+  await expect(pauseToggle).toHaveAttribute('aria-pressed', 'false')
 
   const outputDock = page.getByRole('region', { name: 'Build & Execution Output' })
   await expect(outputDock).toBeVisible()
@@ -1552,7 +1655,25 @@ try {
   }
   // Persisted Timeline dock height carries across package tab switches.
   expect(Math.abs((await cpTimeline.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(4)
-  console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')
+  // UI-003: Closing Data Viewers or closing & reopening a package tab during an active run must not freeze its status.
+  const cpToolbar = page.getByRole('toolbar', { name: /CrossPlatformDemo.*designer toolbar/ })
+  await clickToolbarAction(cpRunBar, 'Pause at Start')
+  await cpRunBar.getByRole('button', { name: 'Run Package', exact: true }).click()
+  await expect(cpRunBar.getByRole('status')).toHaveText('Paused', { timeout: 30_000 })
+  await clickToolbarAction(cpToolbar, /Data Viewers/)
+  const cpDvPanel = page.getByRole('region', { name: 'Live Data Viewers', exact: true })
+  await expect(cpDvPanel).toBeVisible()
+  await cpDvPanel.getByRole('button', { name: 'Close Data Viewers', exact: true }).click()
+  await expect(cpDvPanel).toBeHidden()
+  await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().getByRole('button', { name: /^Close / }).click()
+  await expect(ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/)).toHaveCount(0)
+  await cpPkgItem.dblclick()
+  await expect(cpToolbar).toBeVisible({ timeout: 20_000 })
+  await expect(cpRunBar.getByRole('status')).toHaveText('Paused', { timeout: 10_000 })
+  await cpRunBar.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(cpRunBar.getByRole('status')).toHaveText('Canceled', { timeout: 15_000 })
+  await expect(cpRunBar.getByRole('button', { name: 'Run Package', exact: true })).toBeEnabled()
+  console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt + tab close/reopen Stop) verified.')
   await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().getByRole('button', { name: /^Close / }).click()
   await expect(ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/)).toHaveCount(0)
 
