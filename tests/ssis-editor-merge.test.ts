@@ -14,7 +14,7 @@ import {
 } from '../src/shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { applyExecutablePropertyChange } from '../src/shared/ssis-studio/properties'
-import { DataFlowHistory, renameDataFlowComponent, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { DataFlowHistory, renameDataFlowComponent, type DataFlowComponentIdentity, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import { mergeComponentEdit, mergeConstraintEdit, mergeExecutableEdit } from '../src/renderer/src/ssis-studio/editors/editor-merge'
 
 const task = (more: Partial<SsisExecutableDto> = {}): SsisExecutableDto => ({
@@ -139,39 +139,76 @@ describe('what an editor changed, over an item that changed meanwhile', () => {
   })
 })
 
-describe('the id of a component across saves', () => {
+describe('a component across saves', () => {
   const component = (id: string, name = id): SsisDataFlowComponentDto => ({
     id, refId: `T\\${name}`, name, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort', inputs: [], outputs: [], columns: []
   })
   const model = (...components: SsisDataFlowComponentDto[]): DataFlowModelState => ({ components, paths: [], layout: { nodes: {}, annotations: [] } })
+  /** Like the backend, which knows a component by its RefId. */
+  const save = (history: DataFlowHistory) => {
+    const sent = history.current.components, components = sent.map(comp => ({ ...comp, id: comp.refId }))
+    history.markLogicalSaved()
+    history.adoptSavedIds(sent, components)
+    history.replaceCanonicalModelInPlace({ components })
+  }
+  const found = (history: DataFlowHistory, identity: DataFlowComponentIdentity) => {
+    const comp = history.componentOf(identity)
+    return comp && [comp.id, comp.name]
+  }
 
-  it('follows a renamed one through a save, its undo and a new name of the task', () => {
-    const history = new DataFlowHistory(model(component('T\\A', 'A')))
-    const opened = history.ids
+  it('is followed through a new name, a save, its undo and a new name of the task', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A'))), opened = history.identityOf('T\\A')
     history.pushLogical(model(component('T\\A', 'B')))
-    history.replaceCanonicalModelInPlace({ components: [component('T\\B', 'B')] })
-    const saved = history.ids
-    expect(history.currentId('T\\A', opened)).toBe('T\\B')
-    expect(history.currentId('T\\B', saved)).toBe('T\\B')
+    save(history)
+    expect(found(history, opened)).toEqual(['T\\B', 'B'])
+    expect(history.identityOf('T\\B')).toBe(opened)
     history.undo()
     // The package has it under the new name now, so what Undo brings back is still that one.
-    expect(history.current.components.map(comp => [comp.id, comp.name])).toEqual([['T\\B', 'A']])
-    expect(history.currentId('T\\A', opened)).toBe('T\\B')
-    expect(history.currentId('T\\B', saved)).toBe('T\\B')
+    expect(found(history, opened)).toEqual(['T\\B', 'A'])
     history.redo()
     history.rekeyTaskRefIdInPlace('T', 'U')
-    expect(history.currentId('U\\A', opened)).toBe('U\\B')
+    expect(found(history, opened)).toEqual(['U\\B', 'B'])
+    expect(history.packageId(opened)).toBe('U\\B')
   })
 
-  it('does not take a new component under the old name for it', () => {
-    const history = new DataFlowHistory(model(component('T\\A', 'A')))
-    const opened = history.ids
+  it('is not taken for a new one under its old name', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A'))), opened = history.identityOf('T\\A')
     history.pushLogical(model(component('T\\A', 'B')))
-    history.replaceCanonicalModelInPlace({ components: [component('T\\B', 'B')] })
+    save(history)
     history.pushLogical(model(component('T\\B', 'B'), component('T\\A', 'A')))
-    expect(history.currentId('T\\A', opened)).toBe('T\\B')
-    const later = history.ids
+    expect(found(history, opened)).toEqual(['T\\B', 'B'])
+    const added = history.identityOf('T\\A')
     history.undo(); history.undo()
-    expect(history.current.components.map(comp => comp.id)).not.toContain(history.currentId('T\\A', later))
+    expect(history.componentOf(added)).toBeUndefined()
+  })
+
+  it.each([['and another one got its name', true], ['', false]])('is not found once it was deleted %s, also not in a new one with its id, until Undo brings it back', (_, renamed) => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A'), component('T\\B', 'B'))), opened = history.identityOf('T\\B'), other = history.identityOf('T\\A')
+    history.pushLogical(model(component('T\\A', 'A')))
+    if (renamed) history.pushLogical(model(component('T\\A', 'B')))
+    save(history)
+    expect(history.componentOf(opened)).toBeUndefined()
+    const free = renamed ? 'A' : 'B'
+    history.pushLogical(model(...history.current.components, component(`T\\${free}`, free)))
+    expect(history.current.components).toHaveLength(2)
+    expect(history.componentOf(opened)).toBeUndefined()
+    expect(history.componentOf(other)).toBe(history.current.components[0])
+    // Nor when the package is read again with the new one in it.
+    save(history)
+    expect(history.packageId(opened)).toBeUndefined()
+    expect(history.packageId(other)).toBe(history.current.components[0]!.id)
+    while (history.canUndo) history.undo()
+    expect(history.componentOf(opened)?.name).toBe('B')
+    expect(history.componentOf(other)?.name).toBe('A')
+  })
+
+  it('alone gets what is changed in every snapshot, not an earlier one with its id', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A')))
+    history.pushLogical(model())
+    history.pushLogical(model(component('T\\A', 'A')))
+    history.updateComponentInPlace(history.identityOf('T\\A'), comp => ({ ...comp, description: 'Linked' }))
+    expect(history.current.components[0]!.description).toBe('Linked')
+    history.undo(); history.undo()
+    expect(history.current.components[0]!.description).toBeUndefined()
   })
 })

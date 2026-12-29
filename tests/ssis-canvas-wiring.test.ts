@@ -2253,6 +2253,39 @@ describe('an open editor with changes', () => {
     }
   })
 
+  it.each([
+    ['another one took its name', true, false], ['another one took its name and the package was read again', true, true], ['the package was read again', false, true], ['nothing else happened', false, false]
+  ])('of a deleted component is not applied to a new one with its id, after %s', async (_, renamed, reread) => {
+    const guard = asking('save', 'discard'), ref = (name: string) => `${flowRef}\\${name}`
+    let names = ['Sort', 'Sort 1']
+    const onDisk = () => ({ ...flow, components: names.map(name => ({ ...component(name, 'Sort'), id: ref(name) })) })
+    const saveDataFlow = vi.fn(async ({ components }: { components: readonly { readonly name: string }[] }) => { names = components.map(item => item.name); return { dataFlow: onDisk() } })
+    const { host, properties, changeStudio } = await mountDesigner('Data Flow', nightly, 2, { bind: guard.bind, studio: { ...guard.studio, saveDataFlow, loadDataFlow: async () => onDisk() } })
+    const save = () => act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save Data Flow pipeline"]')!.click() })
+    const shown = () => engines.at(-1)!.items.map(item => (item as unknown as { component: SsisDataFlowComponentDto }).component)
+    const target = renamed ? 'Sort 1' : 'Sort'
+    await edit(host, ref(target))
+    await act(async () => { canvas(host).deleteSelection!(ref(target)) })
+    if (renamed) act(() => { properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: ref('Sort'), componentName: 'Sort' }, 'dfComp:name', 'Sort 1') })
+    await save()
+    expect(names).toEqual(['Sort 1'])
+    if (reread) {
+      changeStudio({ packageReloadSeqByPackage: { [packageId]: 1 } })
+      await act(async () => {})
+    }
+    await act(async () => { host.querySelector('[data-ssis-df-toolbox-kind="Sort"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(shown().map(item => item.id)).toEqual([ref('Sort 1'), ref('Sort')])
+
+    await type('Meant for the deleted one')
+    await act(async () => { expect(await guard.dirty.confirmPackageEditorsDirty(packageId)).toBe(false) })
+    expect(editors()[0]!.querySelector('[role="alert"]')?.textContent).toContain('This component is no longer on the canvas.')
+    expect(shown().map(item => item.name)).toEqual(['Sort 1', 'Sort'])
+    // Opening the new one does not bring forward the editor of the deleted one.
+    await edit(host, ref('Sort'))
+    expect(guard.asked).toHaveLength(2)
+    expect(nameField().value).toBe('Sort')
+  })
+
   it.each(['Control Flow', 'Data Flow'] as const)('in the %s can take back what it applied when the script could not be opened', async designer => {
     const guard = asking()
     let fails = true

@@ -840,6 +840,8 @@ export default function DataFlowView({
       ...(loaded.fileSha256 ? { fileSha256: loaded.fileSha256 } : {})
     }
     taskSessionsRef.current.set(loaded.taskId, sess)
+    // An open editor finds its component in what was read, before a new one on the canvas can take the id.
+    editedComponentRef.current?.live()
     return sess
   }, [mergeTaskLayoutIntoSidecar, ofOpenTask, readAuthoritativeSidecar])
 
@@ -1035,6 +1037,7 @@ export default function DataFlowView({
           unsavedNewTask: true
         }
         taskSessionsRef.current.set(resolvedTaskId, newSession)
+        editedComponentRef.current?.live()
         activateSession(resolvedTaskId, newSession)
         setLoadError('')
         setLoadErrorCode('')
@@ -1718,25 +1721,27 @@ export default function DataFlowView({
     const comp = liveModel.components.find(c => c.id === id)
     if (!comp) return
     const key = `comp:${comp.id || comp.refId}`
-    const edited = editedComponentRef.current
-    if (!leaveEditor({ kind: 'component', id: comp.id, forceGeneric }, forceGeneric ? undefined : edited?.live()?.id === comp.id ? edited.key : key)) return
+    const edited = editedComponentRef.current, shown = edited?.live()?.id === comp.id
+    // The editor of a deleted component is not the one of a new component that has its id.
+    if (!leaveEditor({ kind: 'component', id: comp.id, forceGeneric }, forceGeneric ? undefined : shown ? edited?.key : edited?.key === key ? undefined : key)) return
     const owningTaskId = currentSessionTaskIdRef.current ?? undefined
     const owningTaskRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || ''
     editorTaskIdRef.current = owningTaskId
     // Renaming the Data Flow Task meanwhile gave its components other ids, and so does saving a renamed component.
     const now = (item: SsisDataFlowComponentDto) =>
       rekeyDataFlowComponentForTaskRename(item, owningTaskRefId, (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId)
-    let known = { id: comp.id, history: historyRef.current, ids: historyRef.current?.ids ?? 0, taskRefId: owningTaskRefId }
+    const owningSession = () => owningTaskId ? taskSessionsRef.current.get(owningTaskId) : undefined
+    let known = { identity: historyRef.current?.identityOf(comp.id), history: historyRef.current, session: owningSession() }
     const live = () => {
-      const session = owningTaskId ? taskSessionsRef.current.get(owningTaskId) : undefined
+      const session = owningSession()
       const history = owningTaskId ? session?.history : historyRef.current
       if (!history) return undefined
-      const taskRefId = session?.taskMeta.taskRefId || known.taskRefId
-      const renamed = remapTaskRefId(known.id, known.taskRefId, taskRefId)
-      const id = known.history ? known.history.currentId(renamed, known.ids) : renamed
-      // Read again from the file, the Data Flow has a history of its own, which later renames are looked up in.
-      if (history !== known.history) known = { id, history, ids: history.ids, taskRefId }
-      return history.current.components.find(item => item.id === id)
+      // Read again from the file, the Data Flow has a history of its own, where only the id says which component it is.
+      if (history !== known.history) {
+        const id = known.history ? known.identity && known.history.packageId(known.identity) : comp.id
+        known = { identity: id === undefined ? undefined : history.identityOf(remapTaskRefId(id, known.session?.taskMeta.taskRefId ?? '', session?.taskMeta.taskRefId ?? '')), history, session }
+      }
+      return known.identity && history.componentOf(known.identity)
     }
     editedComponentRef.current = { key, live }
     let base = comp
@@ -1928,6 +1933,7 @@ export default function DataFlowView({
     // the file, which has the component under its id.
     const file = await readFile()
     const before = component(), hist = taskId ? taskSessionsRef.current.get(taskId)?.history : undefined
+    const target = hist?.identityOf(before.id)
     const shown = ofOpenTask(file).components, place = shown.findIndex(comp => comp.id === before.id)
     const saved = file.components[place >= 0 ? place : shown.findIndex(comp => comp.refId === before.refId)]
     if (!saved) throw new Error('This component is not in the saved package. Save the package and try again to link the script.')
@@ -1938,7 +1944,7 @@ export default function DataFlowView({
       sharedSourcePath,
       cleanGitMode: !readAuthoritativeSidecar().seededFromDesignTime
     })
-    if (!mountedRef.current || !hist || !taskId) return before
+    if (!mountedRef.current || !hist || !target || !taskId) return before
     // The link writes a script project into a component without one, so the editor goes on from the component that is in the package now.
     const revision = hist.logicalRevision, unsaved = hist.isLogicalDirty
     const written = await readFile(), loaded = ofOpenTask(written)
@@ -1947,7 +1953,7 @@ export default function DataFlowView({
     if (!mountedRef.current || !sess || sess.history !== hist) return before
     const linked = findSavedComponent(written.components, saved)
     // Undo does not take the link back, and what was changed on the canvas since the save stays.
-    if (linked) hist.updateComponentInPlace(before.id, item => mergeComponentEdit(item, { base: saved, opened: saved, updated: linked }))
+    if (linked) hist.updateComponentInPlace(target, item => mergeComponentEdit(item, { base: saved, opened: saved, updated: linked }))
     // An edit that was saved while the package was read is not in what was read.
     if (!unsaved && hist.logicalRevision === revision) {
       hist.replaceCanonicalModelInPlace({ components: loaded.components, paths: loaded.paths, tracesByLineageId: loaded.tracesByLineageId, diagnostics: loaded.diagnostics })
