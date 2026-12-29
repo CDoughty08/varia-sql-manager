@@ -395,7 +395,7 @@ the login may see in each. SQLAgentUserRole may read both tables; `sysjobs_view`
 
 - **Filter.** Job Activity Monitor's **Category** button opens the Category column's funnel (as Alt+Down there does) and
   shows the category filtered on. The Jobs folder's filter has a Category property (Equals, Contains, Does not contain),
-  and its menu's **Filter by category ›** lists All categories and each category with its job count, the filtered one
+  and its menu's **Filter by Category ›** lists All categories and each category with its job count, the filtered one
   checked. Choosing one sets the Equals filter and keeps the folder's other filters; All categories removes it. A
   Contains or Does not contain filter checks no item. On macOS, whose native menus cannot list items when they open, the
   menu has **Filter by Category…**, a picker with the same choices.

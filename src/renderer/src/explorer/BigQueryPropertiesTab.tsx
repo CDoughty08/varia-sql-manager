@@ -35,7 +35,7 @@ import type { LiveConnection } from '../services/connections'
 import { settingsDocumentOptions } from '../services/documents'
 import {
   allStructPaths, awaitedBigQueryKpis, bigQueryCapabilities, bigQueryHeaderPills, bigQueryKpis, bigQueryLifecycleFacts,
-  bigQueryOverviewFacts, bigQueryStorageFacts, bigQueryVitalsStorageFacts, countSchemaStats, flatColumnsToLocalTable,
+  bigQueryOverviewFacts, bigQueryShowCreateLabel, bigQueryStorageFacts, bigQueryVitalsStorageFacts, countSchemaStats, flatColumnsToLocalTable,
   flattenSchemaRows, formatBigQuerySubtitle, hasColumnsTab, hasDefinitionTab, hasParametersTab, isBigQueryTabAvailable,
   routineArgumentsToLocalTable, schemaRowsToLocalTable, storageRatioSegments, storageLeads, supportsPreviewTab,
   type BigQueryPropertiesTabId
@@ -326,14 +326,14 @@ function DefinitionPane({ controller, connection, live, inEditorPane, beforeOpen
             </div>
             : ddl?.status === 'error'
               ? <div className="bq-props-center">
-                <InlineError message={ddl.message} context={`Load DDL - ${view.project}.${view.dataset}.${view.name}`}
+                <InlineError message={ddl.message} context={`${bigQueryShowCreateLabel} - ${view.project}.${view.dataset}.${view.name}`}
                   actions={live ? [{ label: 'Retry', run: () => controller.loadDdl() }] : []} />
               </div>
               : <div className="bq-props-center">
                 <EmptyState icon="file-code" title="Load CREATE statement on demand"
                   detail={emptyDetail}
                   actions={[{
-                    label: 'Load DDL',
+                    label: bigQueryShowCreateLabel,
                     primary: true,
                     disabled: !controller.canLoadDdl(),
                     run: () => controller.loadDdl()

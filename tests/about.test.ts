@@ -30,7 +30,7 @@ describe('About update presentation', () => {
       { ...base, status: 'downloading', version: '0.9.0', received: 42, total: 100 },
       { ...base, status: 'preparing', version: '0.9.0' }
     ] satisfies UpdateState[]) {
-      expect(aboutUpdate(state, 'win32')).toMatchObject({ busy: true })
+      expect(aboutUpdate(state, 'win32').busyLabel).toBeTruthy()
       expect(aboutUpdate(state, 'win32').action).toBeUndefined()
     }
     expect(aboutUpdate({ ...base, status: 'downloading', version: '0.9.0', received: 200, total: 100 }, 'win32').percent).toBe(100)

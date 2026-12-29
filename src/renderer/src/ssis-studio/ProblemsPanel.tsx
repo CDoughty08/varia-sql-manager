@@ -2,10 +2,12 @@
 // alongside explicit on-demand live COM Validate Package diagnostics (PR 7G).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
 import { useId, useMemo, useState } from 'react'
-import type {
-  SsisDiagnosticItem,
-  SsisDiagnosticSeverity,
-  SsisDiagnosticSource
+import {
+  ssisDiagnosticsLimits,
+  ssisDiagnosticSources,
+  type SsisDiagnosticItem,
+  type SsisDiagnosticSeverity,
+  type SsisDiagnosticSource
 } from '../../../shared/ssis-studio/diagnostics'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
@@ -116,7 +118,8 @@ export default function ProblemsPanel({
     })
   }, [combined, severityFilter, sourceFilter, search])
 
-  const counted = (value: string, name: string, count: number) => ({ value, label: `${name} ${count}`, widest: `${name} 999` })
+  const maxProblems = ssisDiagnosticsLimits.maxDiagnostics * ssisDiagnosticSources.length
+  const counted = (value: string, name: string, count: number) => ({ value, label: `${name} ${count}`, widest: `${name} ${maxProblems}` })
   const severities = [
     counted('all', 'All', counts.total),
     counted('error', 'Errors', counts.errors),

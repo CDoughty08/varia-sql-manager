@@ -301,6 +301,13 @@ describe('shared control styles', () => {
     const bar = rules.find(({ selector, at }) => selector === '::-webkit-scrollbar' && at.some(rule => rule.includes('forced-colors: none')))!.declarations.find(({ property }) => property === 'width')!.value
     expect([value('.object-dialog-page', 'padding'), bar, spaceScale[2] + parseInt(bar)]).toEqual(['4px var(--varia-space-2) 10px var(--varia-space-4)', '8px', spaceScale[4]])
   })
+  it('draws one object dialog separator and keeps the server file focus ring clear of its sticky headings', () => {
+    expect(value('.connection-heading', 'border-bottom')).toBe('1px solid var(--varia-dialog-separatorBackground)')
+    expect(value('.object-dialog-body', 'border-top')).toBeUndefined()
+    const table = '.server-files-table:has(.server-files-tree:focus-visible)'
+    expect([value(table, 'outline'), value(table, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-1px'])
+    expect(value('.server-files-tree:focus-visible', 'outline')).toBeUndefined()
+  })
   it('dims a footer button that waits, and marks a field to correct in high contrast too', () => {
     const forced = (selector: string) => rules.filter(rule => rule.selector === selector && rule.at.some(at => at.includes('forced-colors: active'))).flatMap(rule => rule.declarations).map(({ property, value: set }) => `${property}: ${set}`)
     const waiting = '.dialog-footer button[aria-disabled="true"]'
@@ -446,7 +453,7 @@ describe('shared control styles', () => {
     const [shared, ...others] = offsets.filter(({ inside }) => !inside).map(({ selector }) => selector)
     expect(shared).toMatch(/^input:where\(\[type="checkbox"\], \[type="radio"\], \[type="range"\]\):focus-visible, summary:focus-visible,/)
     expect(others.map(selector => selector.replace(':focus-visible', ''))).toEqual(['.ui-button.primary', '.bq-job-btn-primary', '.quick-input-message-link', '.live-chart-canvas', '.agent-step-edit', '.property-value',
-      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.agent-job-history-canvas'])
+      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.ssis-eh-bar > .ssis-eh-create', '.agent-job-history-canvas'])
     // An offset on the control itself would move the ring without naming it.
     const unnamed = base.filter(({ selector, declarations }) => !selector.includes(':focus') && declarations.some(({ property }) => property === 'outline-offset') && !declarations.some(({ property }) => property === 'outline'))
     expect(unnamed.map(({ selector }) => selector).filter(selector => !selector.endsWith('[data-menu-target]'))).toEqual([])
@@ -455,6 +462,23 @@ describe('shared control styles', () => {
     expect(thin.map(({ selector }) => selector)).toEqual([])
     // The breadcrumb cuts long names off, but not the ring outside its links.
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
+  })
+
+  it('keeps the Peek ring on and outside the card border, clear of its tab and grid backgrounds', () => {
+    for (const selector of ['.peek-card:focus-visible', '.inspector-frame.peek-card:focus-visible']) {
+      expect([value(selector, 'outline'), value(selector, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-1px'])
+    }
+  })
+
+  it('distinguishes the Changed mark from the property name and uses dialog separators only inside dialogs', () => {
+    expect(value('.property-field-label', 'gap')).toBe('var(--varia-space-2)')
+    expect(value('.property-field-changed', 'color')).toBe('var(--varia-infoForeground)')
+    expect(value('.connection-modal .fact-grid-row', 'border-bottom-color')).toBe('var(--varia-dialog-separatorBackground)')
+    expect(value('.fact-grid-row', 'border-bottom')).toBe('1px solid var(--varia-sideBarSectionHeader-border)')
+  })
+
+  it('rounds the Search options popover like other popovers', () => {
+    expect(value('.object-search-popover', 'border-radius')).toBe('var(--varia-radius-lg)')
   })
 
   it('draws the ring on a focused SSIS canvas, whose menu mark does not replace it', () => {
@@ -600,6 +624,20 @@ describe('shared control styles', () => {
     expect(value('body', 'accent-color')).toBe('var(--varia-button-background)')
     // It inherits: a copy could only differ.
     expect(allRules.filter(({ selector, declarations }) => selector !== 'body' && declarations.some(({ property }) => property === 'accent-color')).map(({ selector }) => selector)).toEqual([])
+  })
+
+  it('shows the input fill and border on empty check boxes and radio buttons without replacing native states or switches', () => {
+    const field = 'select, input, textarea.property-input'
+    expect([value(field, 'background'), value(field, 'border')]).toEqual(['var(--varia-input-background)', '1px solid var(--varia-input-border)'])
+    // Chromium reports the field colors even while its native control paints over them. Only the empty state opts out.
+    const empty = 'input:where([type="checkbox"]:not(:indeterminate), [type="radio"]):where(:enabled:not(:checked, [aria-disabled="true"], .switch))'
+    const paint = rules.find(rule => rule.selector === empty)!
+    expect(paint?.at).toEqual(['@media (forced-colors: none) and (prefers-contrast: no-preference)'])
+    expect(Object.fromEntries(paint.declarations.map(({ property, value }) => [property, value]))).toMatchObject({ appearance: 'none', padding: '0', width: '13px', height: '13px' })
+    // The 14 and 16 px controls still set their own size. The dialog's text padding would stretch a radio button to 18 px.
+    expect(specificity(empty)).toEqual(specificity('input'))
+    expect(base.some(rule => rule.selector.startsWith('.connection-modal input:not([type="checkbox"])') && rule.selector.includes('[type="radio"]'))).toBe(true)
+    expect(rules.find(rule => rule.selector === 'input:where([type="radio"])')?.declarations).toContainEqual({ property: 'border-radius', value: '50%' })
   })
 
   it('styles links once: a link keeps its color and stays unfilled while hovered', () => {

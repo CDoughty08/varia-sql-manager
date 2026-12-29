@@ -529,10 +529,10 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     act(() => { (rows[0] as HTMLButtonElement).click() })
     expect(onJump).toHaveBeenCalledWith(sampleValidate[0])
 
-    // Narrow toolbars replace the segments with lists. Both use the same counts, with room for three digits.
+    // Narrow toolbars replace the segments with lists. Both use the same counts, with room for both sources at their limits.
     for (const [label, options, widest] of [
-      ['Problem severity', ['All 3', 'Errors 1', 'Warnings 1', 'Info 1'], 'Warnings 999'],
-      ['Problem source', ['All Sources', 'Linter 2', 'Validate 1'], 'Validate 999']
+      ['Problem severity', ['All 3', 'Errors 1', 'Warnings 1', 'Info 1'], 'Warnings 4000'],
+      ['Problem source', ['All Sources', 'Linter 2', 'Validate 1'], 'Validate 2000']
     ] as const) {
       const list = el.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
       expect([...list.options].map(option => option.textContent)).toEqual(options)
@@ -576,6 +576,37 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     answer({ ok: true, value: { supported: true, packageId: 'p', diagnostics: sampleLinter, truncated: false, status: 'failure', mode: 'full', elapsedMs: 1, ranAt: 1 } })
     await running
     expect(snapshot.diagnosticsByPackage.p).toMatchObject({ validating: false, validationDiagnostics: [], validationStatus: 'idle' })
+  })
+
+  it('keeps both narrow Problems filters the same width when a count reaches 1,000', () => {
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const render = (count: number) => act(() => { root.render(createElement(ProblemsPanel, {
+      packageName: 'LargePkg',
+      linterDiagnostics: [],
+      validationDiagnostics: Array.from({ length: count }, (_, i) => ({ ...sampleValidate[0], severity: 'warning' as const, message: 'Warning ' + i })),
+      linting: false,
+      validating: false,
+      onRefreshLint: () => {},
+      onValidatePackage: () => {},
+      canJumpToDiagnostic: () => false,
+      onJumpToDiagnostic: () => {}
+    })) })
+    const lists = () => [...host.querySelectorAll<HTMLSelectElement>('select[aria-label^="Problem "]')]
+    try {
+      render(1)
+      // Keep the rows filtered out while the toolbar counts every warning.
+      act(() => { host.querySelector<HTMLButtonElement>('[role="radio"][data-value="error"]')!.click() })
+      render(999)
+      const widths = lists().map(list => list.style.width)
+      expect(widths).toHaveLength(2)
+      render(1000)
+      expect(lists().map(list => list.style.width)).toEqual(widths)
+      expect(lists()[0].textContent).toContain('Warnings 1000')
+      expect(lists()[1].textContent).toContain('Validate 1000')
+    } finally {
+      act(() => { root.unmount() })
+    }
   })
 
   it('disables Validate in Restricted Mode while keeping Re-lint active in ProblemsPanel', () => {

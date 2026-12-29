@@ -134,7 +134,7 @@ describe('Detach Database (D3b)', () => {
     expect(fixture.api.writeClipboardText).toHaveBeenLastCalledWith('D:\\Data\\AppData.mdf\nD:\\Data\\AppData_log.ldf')
     // The dialog's own Copy paths says so in its message bar.
     await fixture.dialogs.copyPaths()
-    expect(fixture.dialogs.current?.notice).toBe('Copied 2 paths.')
+    expect(fixture.dialogs.current?.copyNotice).toBe('Copied 2 paths.')
   })
 
   it('leaves the database\'s documents alone when sp_detach_db failed or was stopped', async () => {
