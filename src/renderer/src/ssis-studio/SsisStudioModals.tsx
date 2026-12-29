@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
+import { registerExpressionEditorHook, type SsisExpressionEditorOwner, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { SsisEvaluateExpressionInput } from '../../../shared/ssis-studio/expressions'
 import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
 import { focusToReturn, returnFocusTo } from '../core/focus'
@@ -119,6 +119,9 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
   const [exprModalState, setExprModalState] = useState<{
     readonly request: SsisExpressionEditorRequest
     readonly resolve: (result: SsisExpressionEditorResult) => void
+    readonly owner?: SsisExpressionEditorOwner
+    readonly seq: number
+    readonly raise: number
   } | null>(null)
   const loadExpressionScope = useCallback((request: SsisExpressionEditorRequest) => {
     const open = request.packageId ? ssisDocuments?.properties.liveSource(liveSourceKeyForPackage(request.packageId)) : undefined
@@ -126,14 +129,37 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
   }, [ssisStudio, ssisDocuments])
   const evaluateExpression = useCallback((input: SsisEvaluateExpressionInput) => ssisStudio.evaluateExpression(input), [ssisStudio])
   const exprModalStateRef = useRef(exprModalState)
-  exprModalStateRef.current = exprModalState
+  const exprChangedRef = useRef(false)
+  const showExpression = useCallback((next: typeof exprModalState) => {
+    exprModalStateRef.current = next
+    setExprModalState(next)
+  }, [])
+  const closeExpression = useCallback((expression?: string) => {
+    const current = exprModalStateRef.current
+    if (!current) return
+    showExpression(null)
+    current.resolve(expression === undefined ? { accepted: false, expression: current.request.initialExpression } : { accepted: true, expression })
+  }, [showExpression])
 
   useEffect(() => {
-    const disposeHook = registerExpressionEditorHook(request => new Promise<SsisExpressionEditorResult>(resolve => {
-      setExprModalState(prev => {
-        prev?.resolve({ accepted: false, expression: prev.request.initialExpression })
-        return { request, resolve }
-      })
+    let seq = 0
+    const raise = () => {
+      const current = exprModalStateRef.current
+      if (current) showExpression({ ...current, raise: current.raise + 1 })
+    }
+    const disposeHook = registerExpressionEditorHook((request, owner) => new Promise<SsisExpressionEditorResult>(resolve => {
+      // One expression is edited at a time, and text typed in it does not make way for the next one.
+      if (exprModalStateRef.current && exprChangedRef.current) {
+        raise()
+        resolve({ accepted: false, expression: request.initialExpression })
+        return
+      }
+      closeExpression()
+      const mine = ++seq
+      const whileOpen = (act: () => void) => () => { if (exprModalStateRef.current?.seq === mine) act() }
+      exprChangedRef.current = false
+      showExpression({ request, resolve, owner, seq: mine, raise: 0 })
+      owner?.opened({ raise: whileOpen(raise), close: whileOpen(closeExpression) })
     }))
     return () => {
       disposeHook()
@@ -143,7 +169,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
         pending.resolve({ accepted: false, expression: pending.request.initialExpression })
       }
     }
-  }, [])
+  }, [closeExpression, showExpression])
 
   const allProjects = allProjectsOf(workspaces)
   const unlockProject = unlockModalProjectId
@@ -287,19 +313,17 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       />
     })()}
     {exprModalState && <ExpressionEditorModal
+      key={exprModalState.seq}
       request={exprModalState.request}
       loadScope={loadExpressionScope}
       evaluate={evaluateExpression}
-      onApply={nextExpression => {
-        const current = exprModalState
-        setExprModalState(null)
-        current.resolve({ accepted: true, expression: nextExpression })
+      raise={exprModalState.raise}
+      onEdited={changed => {
+        exprChangedRef.current = changed
+        exprModalState.owner?.edited(changed)
       }}
-      onCancel={() => {
-        const current = exprModalState
-        setExprModalState(null)
-        current.resolve({ accepted: false, expression: current.request.initialExpression })
-      }}
+      onApply={closeExpression}
+      onCancel={() => closeExpression()}
     />}
     {winFormsSession && <WinFormsOverlayPortal
       session={winFormsSession}

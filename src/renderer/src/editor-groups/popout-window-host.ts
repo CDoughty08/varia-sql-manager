@@ -155,6 +155,8 @@ export interface BuildPopoutRecordOptions {
   readonly dipBounds: EditorPopoutBounds
   readonly pendingInit: NonNullable<EditorPopoutRecord['pendingInit']>
   readonly suppressInitialFocus?: boolean
+  /** Whether to keep the window when the user closes it, to ask about something first. */
+  readonly holdsClose: () => boolean
   /** Gives the keyboard to what a window restored behind the active one shows, once the user first comes to it. */
   readonly onFirstFocus?: () => void
   readonly onClosed: () => void
@@ -179,6 +181,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     try { target.removeEventListener('focus', onInitialFocus) } catch {}
     try { target.removeEventListener('pointerdown', clearSuppress, true) } catch {}
   }
+  const beforeUnload = (event: BeforeUnloadEvent) => { if (options.holdsClose()) event.preventDefault() }
   const first = suppressInitialFocus && options.onFirstFocus ? firstFocus(target, options.onFirstFocus) : undefined
   const resized = () => { record.bounds = measureWindowBounds(record) }
   const record: EditorPopoutRecord = {
@@ -198,6 +201,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     title: frame.setTitle,
     dispose: () => {
       if (focusTimer !== undefined) { clearTimeout(focusTimer); focusTimer = undefined }
+      try { target.removeEventListener('beforeunload', beforeUnload) } catch {}
       try { target.removeEventListener('pagehide', options.onClosed) } catch {}
       try { target.removeEventListener('resize', resized) } catch {}
       if (suppressInitialFocus) {
@@ -210,6 +214,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
       frame.dispose()
     }
   }
+  target.addEventListener('beforeunload', beforeUnload)
   target.addEventListener('pagehide', options.onClosed)
   target.addEventListener('resize', resized)
   if (suppressInitialFocus) {

@@ -1033,13 +1033,14 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     })
     const workbench = { platform: 'linux', attachWindow: () => ({ dispose: vi.fn() }), dialogWindows: true } as unknown as Workbench
     /** Opens Options, runs `during` once it has settled, closes it, and returns the bounds it opened with in screen DIPs. */
-    const session = async (zoom: number, during?: (dip: typeof current.dip) => void) => {
+    const session = async (zoom: number, during?: (dip: typeof current.dip, raise: (request: number) => Promise<void>, child: typeof current.child) => unknown) => {
       state.zoom = zoom
       const host = document.createElement('div'), root = createRoot(host)
-      await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(DialogWindow, { kind: 'options', onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) }) })) })
+      const render = (raise?: number) => act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(DialogWindow, { kind: 'options', raise, onClose: vi.fn(), children: createElement('form', { role: 'dialog' }) }) })) })
+      await render()
       const opened = { ...current.dip }
       await act(async () => { vi.advanceTimersByTime(1100) })
-      during?.(current.dip)
+      await during?.(current.dip, render, current.child)
       await act(async () => { vi.advanceTimersByTime(1100) })
       act(() => { root.unmount() })
       return opened
@@ -1090,6 +1091,22 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     await other.session(1, dip => { other.state.zoom = 1.2; Object.assign(dip, { x: 700, y: 300 }) })
     expect(saved()).toEqual({ x: 700, y: 300, width: 960, height: 700 })
     expect(await other.session(1.2)).toEqual({ x: 700, y: 200, width: 1152, height: 840 })
+  })
+  it('keeps its bounds when it is raised while open, at a zoom or after one', async () => {
+    const { state, requests, session } = desktop()
+    const placed = { x: 700, y: 150, width: 1200, height: 840 }
+    await session(1.2, async (dip, raise, child) => {
+      Object.assign(dip, placed)
+      await raise(1)
+      state.zoom = 1
+      await raise(2)
+      expect(child.focus).toHaveBeenCalledTimes(2)
+      expect(dip).toEqual(placed)
+      state.zoom = 1.2
+    })
+    expect(requests).toHaveLength(1)
+    expect(saved()).toEqual({ x: 700, y: 150, width: 1000, height: 700, zoom: 1.2 })
+    expect(await session(1.2)).toEqual(placed)
   })
   it('remembers the work area of the display it is on', async () => {
     const { session } = desktop({ screen: { availLeft: 1920, availTop: 0, availWidth: 2560, availHeight: 1400 } })

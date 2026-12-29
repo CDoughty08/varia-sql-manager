@@ -146,6 +146,11 @@ export interface TabDocumentAdapter {
   keepsActiveDocument?(target: Element, event?: Event): boolean
   contextMenuTarget(id: string, popout: boolean): MenuTarget | null
   onStripDoubleClick?(groupId: string): void
+  /**
+   * Asks about edits that moving `ids` to another window would drop, and resolves to whether to go on; undefined when there
+   * are none. With `gone` the window has closed already, so nothing can be refused: the edits are applied without asking.
+   */
+  confirmMoveToWindow?(ids: readonly string[], gone?: boolean): Promise<boolean> | undefined
   /** Runs before documents move across OS windows (e.g. detaching SQL Monaco view states before unmount). */
   onBeforeMoveToWindow?(ids: readonly string[]): void
   /** Runs when a popout window is closing (e.g. SQL closing a Go To Line dialog anchored in that popout). */
