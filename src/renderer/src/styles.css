@@ -2069,9 +2069,17 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .run-outcome > strong, .run-summary > .run-fact { position: absolute; width: 1px; height: 1px; overflow: clip; clip-path: inset(50%); }
 }
 @container results-panel (width < 800px) {
-  .output-views .badge { display: none; }
-  .output-toolbar > .output-views button { padding-inline: 4px; }
+  .output-views .badge:not(.error-count) { display: none; }
+  .output-toolbar > .output-views button { position: relative; padding-inline: 4px; }
+  /* Keep the error mark visible without shifting tab labels when it appears. */
+  .output-views .badge.error-count { position: absolute; top: 1px; right: 1px; min-width: 0; width: 6px; height: 6px; padding: 0; overflow: hidden; text-indent: 100%; background: var(--varia-errorForeground); color: transparent; pointer-events: none; }
   .output-toolbar > .job-notice { display: none; }
+}
+@media (forced-colors: active) {
+  @container results-panel (width < 800px) {
+    .output-views .badge.error-count { forced-color-adjust: none; background: CanvasText; color: transparent; }
+    .output-views button.active .badge.error-count { background-color: HighlightText !important; color: transparent !important; }
+  }
 }
 @container results-panel (width < 600px) {
   .output-toolbar > .output-views > button { min-width: 0; gap: 0; padding-inline: 4px; }
@@ -2330,6 +2338,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
    whole. An unnamed result's tab is as wide as its words, as before, and so is a comparison's, whose sides are shortened
    in the middle instead: only a strip narrower than the selected one, clear of the fades beside it, cuts its name. */
 .rt-tab[data-named] { max-width: var(--varia-resultTab); }
+.rt-tab[data-selected] { max-width: 100%; }
+.rt-tab[data-named][data-selected] { max-width: min(var(--varia-resultTab), 100%); }
 .rt-tab[data-comparison][data-selected] { max-width: 100%; }
 .rt-tab[data-comparison][data-selected]:not(:only-child) { max-width: calc(100% - var(--varia-space-4)); }
 .rt-tab[data-comparison][data-selected]:not(:first-child, :last-child) { max-width: calc(100% - 2 * var(--varia-space-4)); }
@@ -2412,6 +2422,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
+/* While the first width measurement is under way, keep headers and cells hidden in place so columns paint once at fitted widths. */
+.rg[data-measuring] .rg-ch, .rg[data-measuring] .rg-head-pin, .rg[data-measuring] .rg-rows { visibility: hidden; }
 .rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .rg-corner { position: sticky; left: 0; top: 0; z-index: 3; flex: none; width: var(--rg-rhw); }
 .rg-head-pin { position: sticky; left: var(--rg-rhw); top: 0; z-index: 3; flex: none; width: var(--rg-pinw, 0px); height: 22px; box-sizing: border-box; }
@@ -9820,7 +9832,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-corner-count.is-dot { top: 1px; }
 .ssis-corner-count > .ssis-sub-tab-count { min-width: 14px; padding: 0 3px; line-height: 13px; text-align: center; }
 .ssis-dock-tab:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
-.ssis-dock-tab.is-active { background: var(--varia-editor-background); color: var(--varia-foreground); border-color: var(--varia-panel-border); font-weight: 600; }
+.ssis-dock-tab.is-active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); border-color: transparent; font-weight: 600; transition: none; }
 .ssis-problems-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ssis-problem-config-pill { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 6px; }
 .ssis-problems-banners { flex: none; display: flex; flex-direction: column; gap: 1px; border-bottom: 1px solid var(--varia-panel-border); }
@@ -12383,8 +12395,8 @@ button.ssis-exec-follow-btn.is-following:hover:not(:disabled) {
   transition: none;
 }
 button.ssis-dock-tab.is-active:hover:not(:disabled) {
-  background: var(--varia-editor-background);
-  color: var(--varia-foreground);
+  background: var(--varia-list-inactiveSelectionBackground);
+  color: var(--varia-panelTitle-activeForeground);
   transition: none;
 }
 .ssis-gantt-ruler-row {

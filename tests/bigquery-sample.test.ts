@@ -103,6 +103,9 @@ describe('the windowed strip\'s offers', () => {
     expect(loadingState({ stopping: true })).toBe('stopping')
     expect(loadingState({ stopping: false, kind: 'sample' })).toBe('sample')
     expect(loadingState({ stopping: true, kind: 'rerun' })).toBe('rerunStopping')
+    expect(loadingState({ stopping: false, kind: 'rerun', pending: true })).toBe('')
+    expect(windowedText).toContain('sorting and filtering run in BigQuery')
+    expect(windowedText).not.toMatch(/Load it into memory to sort/)
     expect(loadingText('sample', { rowsAvailable: 0 })).toBe('Loading a sample from BigQuery into a new result…')
     expect(loadingText('sampleStopping', { rowsAvailable: 0 })).toBe('Stopping the sample.')
     expect(loadingText('rerun', { rowsAvailable: 0 })).toBe('Running the query again in BigQuery: the result is replaced when it finishes.')
@@ -139,14 +142,18 @@ describe('remote views of a sample and a rerun', () => {
     await f.remote.sample('t1', f.source, 100, 'random', new AbortController().signal)
     expect(f.asked).toEqual([{ resultId: 1, generation: 1, kind: 'sample', rows: 100, method: 'random' }])
   })
-  it('estimates a rerun, and runs nothing when its prompt is declined', async () => {
+  it('estimates a rerun, invokes onStart only after approval, and runs nothing when its prompt is declined', async () => {
     const f = views()
-    await f.remote.rerun('t1', f.source, new AbortController().signal)
+    const onStart = vi.fn()
+    await f.remote.rerun('t1', f.source, new AbortController().signal, onStart)
     expect(f.asked).toEqual([{ resultId: 1, generation: 1, kind: 'rerun' }])
+    expect(onStart).toHaveBeenCalledOnce()
     expect(f.api.remoteQuery).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'rerun' }))
     const declined = new RemoteViews({ api: f.api, client: fakeResultClient(), estimate: async () => undefined })
+    const declinedStart = vi.fn()
     f.api.remoteQuery.mockClear()
-    await expect(declined.rerun('t1', f.source, new AbortController().signal)).rejects.toBeInstanceOf(RemoteDeclined)
+    await expect(declined.rerun('t1', f.source, new AbortController().signal, declinedStart)).rejects.toBeInstanceOf(RemoteDeclined)
+    expect(declinedStart).not.toHaveBeenCalled()
     expect(f.api.remoteQuery).not.toHaveBeenCalled()
   })
 })
@@ -160,9 +167,10 @@ function serviceFixture(o: { total?: number, name?: string } = {}) {
   const signals: AbortSignal[] = []
   const answers: ReturnType<typeof settle<ResultDescriptor>>[] = []
   const answer = (signal: AbortSignal) => { signals.push(signal); const next = settle<ResultDescriptor>(); answers.push(next); return next.promise }
+  const starts: (() => void)[] = []
   const remote = {
     sample: vi.fn<RemoteViews['sample']>(async (_tabId, _source, _rows, _method, signal) => answer(signal)),
-    rerun: vi.fn<RemoteViews['rerun']>(async (_tabId, _source, signal) => answer(signal))
+    rerun: vi.fn<RemoteViews['rerun']>(async (_tabId, _source, signal, onStart) => { if (onStart) starts.push(onStart); return answer(signal) })
   }
   const service = new ResultsService({ client, api, events, frame: callback => callback(), timers: timers.timers, remote: remote as unknown as RemoteViews, memory: () => ({ usedBytes: 1_000, globalBytes: 1_000_000 }) })
   const total = o.total ?? 52_341_118
@@ -170,7 +178,7 @@ function serviceFixture(o: { total?: number, name?: string } = {}) {
   service.finish('t1', 'q1', { summary: summaryOf([{ ...windowed(1, total), ...o.name ? { name: o.name } : {} }, descriptor(2, { index: 1, columns })]) })
   const key = service.getSnapshot().t1!.sets[0].key
   const tab = () => service.getSnapshot().t1!
-  return { client, service, remote, key, tab, api, signals, answers, timers }
+  return { client, service, remote, key, tab, api, signals, answers, starts, timers }
 }
 
 describe('Load sample in the results service', () => {
@@ -314,7 +322,11 @@ describe('Re-run in the results service', () => {
     const old = f.tab().sets[0]
     const running = f.service.rerun('t1', f.key)
     await vi.waitFor(() => expect(f.remote.rerun).toHaveBeenCalled())
-    expect(f.tab().loads?.get(f.key)).toEqual(expect.objectContaining({ kind: 'rerun' }))
+    // While waiting on the cost prompt, the rerun stays pending so running progress is not shown prematurely.
+    expect(f.tab().loads?.get(f.key)).toEqual(expect.objectContaining({ kind: 'rerun', pending: true }))
+    f.starts[0]()
+    expect(f.tab().loads?.get(f.key)).toEqual(expect.objectContaining({ kind: 'rerun', pending: false }))
+    expect(typeof f.tab().loads?.get(f.key)?.startedAt).toBe('number')
     f.answers[0].resolve(windowed(70, 5_000))
     expect(await running).toBeUndefined()
     const replaced = f.tab().sets[0]

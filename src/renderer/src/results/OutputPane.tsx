@@ -38,7 +38,7 @@ import { usePulse } from './usePulse'
 import type { EndedRun, OutputViewName, PanelRequest, ResultJob, TabResults } from './ResultsService'
 import { hasMultiSummary, isSummaryActive } from './ResultsService'
 import { aggregateBytesProcessed, multiOutcomeInfo } from './MultiRunSummary'
-import { formatCount, formatDuration, formatElapsed, isRunError, messagesSummary, multiRowsText, plural, runSummary, endedAt, type RunSummary } from './status'
+import { cancelingLabel, formatCount, formatDuration, formatElapsed, isRunError, messagesSummary, multiRowsText, plural, runSummary, endedAt, type RunSummary } from './status'
 import { processedFact } from '../../../shared/bigquery/cost'
 
 interface Props { tabId: string; name: string; axis: 'below' | 'right'; cross: boolean; activate(): void }
@@ -73,9 +73,9 @@ export function summaryRoom(tab: EndedRun & Pick<TabResults, 'heldRun'>): Summar
   return rooms.reduce((most, room) => room.join('').length > most.join('').length ? room : most, usualRoom)
 }
 /** The run summary in its room, drawn unseen (styles.css). */
-function RunStatus({ tab, starting, words }: { tab: TabResults; starting: boolean; words?: RunWords }) {
+function RunStatus({ tab, starting, statusOverride, words }: { tab: TabResults; starting: boolean; statusOverride?: TabResults['status']; words?: RunWords }) {
   const [room, rows] = summaryRoom(tab)
-  return <span className="output-status run-status" data-status={tab.status} data-run-starting={starting ? '' : undefined} data-tone={words?.tone} title={words?.sentence} data-room={room} data-room-rows={rows}>
+  return <span className="output-status run-status" data-status={statusOverride ?? tab.status} data-run-starting={starting ? '' : undefined} data-tone={words?.tone} title={words?.sentence} data-room={room} data-room-rows={rows}>
     <span className="run-summary">
       {words && <><span className="run-outcome"><Icon name={words.icon} spin={words.icon === 'loading'} /><strong>{words.outcome}</strong></span>{words.facts.map((fact, index) => <span key={index} className="run-fact"> · {fact}</span>)}</>}
     </span>
@@ -90,26 +90,31 @@ function RunSummaryView({ tabId, tab }: { tabId: string; tab: TabResults }) {
   const { settings } = useWorkbench()
   const prices = useServiceSelector(settings, snapshot => snapshot.values['queryExecution.bigQuery.showCost'] !== 'bytes')
   const canceling = useCanceling(tabId, tab.queryId)
+  const rerunning = tab.status !== 'running' && tab.loads ? [...tab.loads.values()].find(load => load.kind === 'rerun' && !load.pending) : undefined
+  const isRunning = tab.status === 'running' || !!rerunning
   const starting = useOutputStarting(tabId) && tab.status === 'running'
-  const now = useTicker(tab.status === 'running', 1000, tab.startedAt)
-  const elapsedMs = tab.status === 'running' ? now - tab.startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? tab.parseSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
+  const startedAt = rerunning?.startedAt ?? tab.startedAt
+  const now = useTicker(isRunning, 1000, startedAt)
+  const elapsedMs = isRunning ? now - startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? tab.parseSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   const say = (): RunWords => {
     if (!hasMultiSummary(tab)) return runSummary({
-      status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
-      bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly, canceling
+      status: rerunning ? 'running' : tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
+      bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly, canceling: rerunning ? rerunning.stopping : canceling
     })
-    const outcome = multiOutcomeInfo(tab, canceling)
+    const outcome = rerunning
+      ? { label: rerunning.stopping ? cancelingLabel : 'Executing', tone: 'running' as const, icon: 'loading' as IconId }
+      : multiOutcomeInfo(tab, canceling)
     const tone = outcome.tone === 'ok' ? 'success' : outcome.tone === 'warn' ? 'warning' : outcome.tone === 'err' ? 'error' : 'running'
     const bytes = aggregateBytesProcessed(tab.multi!.targets)
     const facts = multiCounts(tab)
     if (bytes !== undefined) facts.push(processedFact(bytes, prices))
-    facts.push(tab.status === 'running' ? formatElapsed(elapsedMs) : formatDuration(elapsedMs))
-    const time = tab.status === 'running' ? '' : endedAt(tab.multiSummary?.completedAt)
+    facts.push(isRunning ? formatElapsed(elapsedMs) : formatDuration(elapsedMs))
+    const time = isRunning ? '' : endedAt(tab.multiSummary?.completedAt)
     if (time) facts.push(time)
     return { tone, sentence: [outcome.label, ...facts].join(' · '), icon: outcome.icon, outcome: outcome.label, facts }
   }
   const words = useSaidBefore(tabId, starting, say())
-  return <RunStatus tab={tab} starting={starting} words={words} />
+  return <RunStatus tab={tab} starting={starting} statusOverride={rerunning ? 'running' : undefined} words={words} />
 }
 
 /** Subscribe at the document, so a virtualized comparison and a collapsed output can still speak.
@@ -243,7 +248,8 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
   const { results, output } = useWorkbench()
   const id = useId(), errorId = id + 'error'
   const summary = messagesSummary(tab.messages)
-  const open = tab.strip && (tab.stripChosen || fits)
+  const holding = !!tab.heldStrip && tab.status === 'running' && tab.messages.length === 0
+  const open = !holding && tab.strip && (tab.stripChosen || fits)
   const chosen = useServiceSelector(output, () => output.get(tabId).stripHeight)
   const [dragged, setDragged] = useState<number>()
   const wanted = dragged ?? chosen
@@ -277,10 +283,11 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
       disabled={!room || room.most <= g.messagesStripOpen} step={16} shiftStep={48} endToMax revertOnCancel
       title="Drag to resize · Double-click to size automatically"
       onDragPreview={setDragged} onCommit={next => output.setStripHeight(tabId, next)} onReset={() => output.setStripHeight(tabId, undefined)} />}
-    <button ref={toggle} type="button" className="messages-strip-toggle" aria-label={summary.label} aria-describedby={!open && summary.firstError ? errorId : undefined} aria-expanded={open} aria-controls={open ? id : undefined}
-      title={!open && summary.firstError ? summary.firstError : undefined} onClick={() => results.setStrip(tabId, !open)}>
+    <button ref={toggle} type="button" className="messages-strip-toggle" aria-label={holding ? 'Messages, running' : summary.label} aria-describedby={!open && summary.firstError ? errorId : undefined} aria-expanded={open} aria-controls={open ? id : undefined}
+      disabled={holding} title={!open && summary.firstError ? summary.firstError : undefined} onClick={() => { if (!holding) results.setStrip(tabId, !open) }}>
       <Icon name={open ? 'chevron-down' : 'chevron-right'} /><span className="messages-strip-name">Messages</span>
-      <span className="messages-strip-facts"> · {formatCount(summary.count)} · <span className={summary.errors > 0 ? 'messages-strip-errors' : undefined}>{summary.errorText}</span></span>
+      {holding ? <span className="messages-strip-facts"> · running</span>
+        : <span className="messages-strip-facts"> · {formatCount(summary.count)} · <span className={summary.errors > 0 ? 'messages-strip-errors' : undefined}>{summary.errorText}</span></span>}
       {!open && summary.firstError && <span id={errorId} className="messages-strip-error">{summary.firstError}</span>}
     </button>
     {open && <StripMessages id={id} tabId={tabId} tab={tab} firstError visible={visible} name={name} />}
@@ -454,6 +461,21 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   const [opened, setOpened] = useState(false)
   const open = opened && notice
   const popup = useRef<HTMLDivElement>(null)
+  // If the progress button or its popover unmounts while holding keyboard focus (e.g. a sort finishes),
+  // move focus back to the shown output instead of letting it fall to the page body.
+  const hadNoticeFocus = useRef(false)
+  if (!notice) {
+    const active = tools.current?.ownerDocument.activeElement
+    if (active && (active === trigger.current || popup.current?.contains(active))) hadNoticeFocus.current = true
+  } else {
+    hadNoticeFocus.current = false
+  }
+  useLayoutEffect(() => {
+    if (notice || !hadNoticeFocus.current) return
+    hadNoticeFocus.current = false
+    const doc = tools.current?.ownerDocument, active = doc?.activeElement
+    if (doc && (!active || active === doc.body)) focusOutput(workbench, tabId)
+  }, [notice, workbench, tabId])
   const id = useId()
   useLayoutEffect(() => {
     const root = tools.current?.closest('[data-output-panel]')
@@ -606,7 +628,8 @@ function OutputPane(props: Props) {
   // The strip line shows once there is something to read beyond row counts (or the user opened the strip); it opens itself
   // only when the stack keeps room for its sets at their floors.
   const stripSummary = tab ? messagesSummary(tab.messages) : undefined
-  const showStrip = !!tab && hasSets && messages > 0 && (stripSummary!.readable || tab.strip)
+  const stripHeld = !!tab?.heldStrip && tab.status === 'running'
+  const showStrip = !!tab && hasSets && (messages > 0 && (stripSummary!.readable || tab.strip) || stripHeld)
   const [summaryOpen, setSummaryOpen] = useState(false)
   const comparisonNotices = useComparisonNotices(tab?.sets ?? noSets)
   let need = 0, least = 0

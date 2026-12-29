@@ -692,36 +692,43 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     const sets = this.results.getSnapshot()[tabId]?.sets ?? []
     const shown = new Set(sets.map(set => set.key))
     const revealEntry = tab.revealKey !== undefined && shown.has(tab.revealKey) ? tab.revealKey : undefined
+    const total = this.total(tab)
     if (tab.mode === 'columns' && tab.text) {
-      const active = this.locateColumn(tab)
-      for (const set of sets) {
-        const columns = new Uint8Array(set.descriptor.columns.length)
-        for (const column of tab.names.get(set.key) ?? []) columns[column] = 1
-        marks.set(set.key, active?.key === set.key ? { columns, currentColumn: active.column } : { columns })
+      if (total > 0) {
+        const active = this.locateColumn(tab)
+        for (const set of sets) {
+          const columns = new Uint8Array(set.descriptor.columns.length)
+          for (const column of tab.names.get(set.key) ?? []) columns[column] = 1
+          marks.set(set.key, active?.key === set.key ? { columns, currentColumn: active.column } : { columns })
+        }
       }
     } else if (tab.mode === 'both' && tab.text) {
       const active = this.locateMatch(tab)
       const byKey = new Map(tab.grids.map(grid => [grid.key, grid]))
+      const dim = total > 0 || tab.status === 'searching'
       for (const set of sets) {
         const grid = byKey.get(set.key)
         if (grid) { partial ||= !grid.complete; approximate ||= grid.approximate }
         // In both mode: 1 = column name matched, 2 = kept (has cell matches, or cells still searching/skipped), 0 = dimmed.
-        const columns = new Uint8Array(set.descriptor.columns.length)
-        if (grid) {
-          for (const column of grid.matchedColumns) if (column < columns.length) columns[column] = 2
-        } else {
-          columns.fill(2)
+        // Once finished with no match in any grid, omit column marks so nothing is faded.
+        const columns = dim ? new Uint8Array(set.descriptor.columns.length) : undefined
+        if (columns) {
+          if (grid) {
+            for (const column of grid.matchedColumns) if (column < columns.length) columns[column] = 2
+          } else {
+            columns.fill(2)
+          }
+          for (const column of tab.names.get(set.key) ?? []) if (column < columns.length) columns[column] = 1
         }
-        for (const column of tab.names.get(set.key) ?? []) if (column < columns.length) columns[column] = 1
         const currentColumn = active?.kind === 'column' && active.key === set.key ? active.column : undefined
-        let mark: GridMarks = currentColumn === undefined ? { columns } : { columns, currentColumn }
+        let mark: GridMarks = columns ? (currentColumn === undefined ? { columns } : { columns, currentColumn }) : {}
         if (grid && grid.rows.length > 0) {
           const cells = this.cellsOf(grid)
           const at = active?.kind === 'cell' && active.grid === grid ? active.local - grid.first : -1
           const current = at >= 0 && at < grid.rows.length ? { row: grid.rows[at], column: grid.columns[at] } : undefined
           mark = { ...mark, handle: grid.handle, cells, ...current ? { current } : {} }
         }
-        marks.set(set.key, mark)
+        if (mark.columns || mark.cells) marks.set(set.key, mark)
       }
     } else if (tab.text) {
       const active = this.locate(tab)
@@ -738,7 +745,7 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     const columnHits = tab.mode === 'values' ? 0 : this.columnHitsOf(tab)
     const cellHits = tab.mode === 'columns' ? 0 : this.cellHitsOf(tab)
     tab.published = {
-      text: tab.text, mode: tab.mode, status: tab.status, total: this.total(tab), current: tab.current, columns: tab.columnCount, columnHits, cellHits, partial, approximate,
+      text: tab.text, mode: tab.mode, status: tab.status, total, current: tab.current, columns: tab.columnCount, columnHits, cellHits, partial, approximate,
       ...tab.error ? { error: tab.error } : {}, ...tab.skipped && tab.mode !== 'columns' ? { skipped: true } : {}, marks, reveal: tab.reveal, ...revealEntry === undefined ? {} : { revealEntry }, revealSelect: tab.revealSelect, focus: tab.focus,
       announcement: tab.announcement
     }
@@ -811,7 +818,10 @@ export const skippedText = 'A result windowed in BigQuery was not searched'
 function searchAnnouncementOf(search: Pick<TabSearch, 'text' | 'mode' | 'status' | 'total' | 'current' | 'columns' | 'partial' | 'error' | 'skipped'> & Partial<Pick<TabSearch, 'columnHits' | 'cellHits'>>, format: (n: number) => string): string {
   if (!search.text || search.status === 'searching') return ''
   if (search.status === 'failed') return search.error ? `Search failed: ${search.error}` : 'Search failed'
-  if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)} columns`
+  if (search.mode === 'columns') {
+    if (search.total === 0) return 'No matches'
+    return `${search.current >= 0 ? format(search.current + 1) : '–'} of ${format(search.total)} ${search.total === 1 ? 'column' : 'columns'}`
+  }
   if (search.total === 0) return 'No matches'
   const more = search.partial || !!search.error ? '+' : ''
   const base = `${search.current >= 0 ? format(search.current + 1) : '–'} of ${format(search.total)}${more} matches`
@@ -825,12 +835,10 @@ function searchAnnouncementOf(search: Pick<TabSearch, 'text' | 'mode' | 'status'
   return base
 }
 
-/** The search box's count: "3 of 1,204" (values or both), "2 of 40" (columns, which its
- *  pressed button and the tooltip say), "No matches", or nothing before a search. The position keeps every digit however
- *  `format` shortens the total, so each step is seen. */
+/** The search box's count: "3 of 1,204", "No matches", or nothing before a search. The position keeps every digit
+ *  however `format` shortens the total, so each step is seen. */
 export function searchCount(search: TabSearch, format: (n: number) => string): string {
   if (!search.text) return ''
-  if (search.mode === 'columns') return `${format(search.total)} of ${format(search.columns)}`
   if (search.status === 'failed') return 'Search failed'
   // A windowed result left unsearched may hold matches: "No matches+" says the count is not the whole story.
   if (search.total === 0) return search.status === 'searching' ? 'Searching…' : search.skipped || !!search.error ? 'No matches+' : 'No matches'
@@ -838,7 +846,8 @@ export function searchCount(search: TabSearch, format: (n: number) => string): s
   return `${search.current >= 0 ? formatCount(search.current + 1) : '–'} of ${format(search.total)}${more}`
 }
 
-/** The tooltip for the search box's count: includes the column/cell breakdown in both mode and any error or skipped note. */
+/** The tooltip for the search box's count: includes the column/cell breakdown in both mode, matching of total columns in
+ *  columns mode, and any error or skipped note. */
 export function searchCountTitle(search: TabSearch, count: string, format: (n: number) => string): string | undefined {
   if (search.status === 'failed') return search.error || count || undefined
   if (!count) return undefined
@@ -853,6 +862,6 @@ export function searchCountTitle(search: TabSearch, count: string, format: (n: n
       : search.error
         ? `${count} (cell search failed: ${search.error.replace(/\.$/, '')})`
         : count
-    : search.mode === 'columns' ? `${count} columns` : count
+    : search.mode === 'columns' ? `${format(search.total)} of ${format(search.columns)} ${search.columns === 1 ? 'column' : 'columns'}` : count
   return search.skipped ? `${base}. ${skippedText}` : base
 }

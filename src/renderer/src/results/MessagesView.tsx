@@ -698,7 +698,10 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
       const layout = instance.getLayoutInfo?.()
       const height = layout?.height ?? 0
       // Appending lines changes scrollHeight without a scroll by the reader.
-      if (event.scrollTopChanged !== false) atBottom.current = event.scrollTop + height >= event.scrollHeight - 6
+      if (event.scrollTopChanged !== false) {
+        atBottom.current = event.scrollTop + height >= event.scrollHeight - 6
+        if (!latestRef.current.firstError && !atBottom.current && shownError.current === -1) shownError.current = 0
+      }
       syncVisibleWidgets(!!event.scrollLeftChanged)
     })
     const onLayout = instance.onDidLayoutChange?.(() => {
@@ -947,9 +950,11 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
       atBottom.current = tab.status === 'running'
       shownError.current = -1
     }
-    if (firstError && doc.firstErrorLine !== undefined) {
-      if (shownError.current !== doc.firstErrorLine) {
+    const jumpToError = (firstError || tab.status !== 'running') && doc.firstErrorLine !== undefined
+    if (jumpToError) {
+      if (shownError.current !== doc.firstErrorLine && (firstError || shownError.current === -1)) {
         shownError.current = doc.firstErrorLine
+        atBottom.current = false
         // At the very top: the line is the error's heading, and the strip is only a few lines tall for the text under it.
         const top = instance.getTopForLineNumber?.(doc.firstErrorLine)
         if (top !== undefined) instance.setScrollTop?.(top)
@@ -975,10 +980,11 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
     if (hasMonaco || !visible) return
     const element = logElementRef.current
     if (!element) return
-    const error = firstError ? filtered.findIndex(item => isRunError(item.entry)) : -1
+    const error = (firstError || tab.status !== 'running') ? filtered.findIndex(item => isRunError(item.entry)) : -1
     if (error >= 0) {
-      if (shownError.current === error) return
+      if (shownError.current === error || (!firstError && shownError.current !== -1)) return
       shownError.current = error
+      atBottom.current = false
       const line = element.children[error]
       if (line) element.scrollTop += line.getBoundingClientRect().top - element.getBoundingClientRect().top - element.clientTop
       return

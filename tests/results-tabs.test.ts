@@ -13,7 +13,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ResultGridProps } from '../src/renderer/src/grid/ResultGrid'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
 import { scrollbarSize } from '../src/renderer/src/grid/ResultsStack'
-import ResultsTabs, { groupView, selectedEntry, tabsFold, tabsLeast, tabsNeed, tabWindow, topItems } from '../src/renderer/src/grid/ResultsTabs'
+import ResultsTabs, { groupView, measureStripLayout, selectedEntry, tabsFold, tabsLeast, tabsNeed, tabWindow, topItems } from '../src/renderer/src/grid/ResultsTabs'
 import { comparisonSideChars, comparisonTabLabel, filterRows, jumpResult, pickerRequests, pickerRows, pickerScroll, pickerSummary, pickerWindow, shortenDistinct, shortenMiddle, stackReveals, stepResult, stepView } from '../src/renderer/src/grid/result-picker'
 import { pickerRowHeight, pickerRowsShown } from '../src/renderer/src/grid/ResultsPicker'
 import { minGridHeight, revealLeft } from '../src/renderer/src/grid/stack'
@@ -1312,5 +1312,41 @@ describe('a comparison\'s tab label', () => {
     expect(Array.from(right).length).toBeLessThanOrEqual(comparisonSideChars)
     expect(left).toContain('🚀')
     expect(right).toContain('🔥')
+  })
+})
+
+describe('measureStripLayout in a narrow strip (UI-190)', () => {
+  it('keeps an 87 px selected tab whole in an 89 px strip with 1 hidden and no fade over it', () => {
+    const row = document.createElement('div')
+    const strip = document.createElement('div')
+    row.append(strip)
+    const tab1 = document.createElement('div')
+    tab1.className = 'rt-tab'
+    const tab2 = document.createElement('div')
+    tab2.className = 'rt-tab'
+    tab2.setAttribute('data-selected', '')
+    strip.append(tab1, tab2)
+    Object.defineProperty(strip, 'clientWidth', { value: 89, configurable: true })
+    Object.defineProperty(strip, 'scrollWidth', { value: 176, configurable: true })
+    Object.defineProperty(tab1, 'offsetLeft', { value: 0, configurable: true })
+    Object.defineProperty(tab1, 'offsetWidth', { value: 87, configurable: true })
+    Object.defineProperty(tab2, 'offsetLeft', { value: 89, configurable: true })
+    Object.defineProperty(tab2, 'offsetWidth', { value: 87, configurable: true })
+    strip.scrollLeft = 0
+
+    const hidden = measureStripLayout(strip, 2, true)
+    expect(hidden).toBe(1)
+    expect(strip.scrollLeft).toBe(87)
+    expect(row.hasAttribute('data-clip-start')).toBe(false)
+    expect(row.hasAttribute('data-clip-end')).toBe(false)
+
+    // With Result 1 selected in the same 89 px strip, Result 1 stays whole with no end fade over its close button.
+    tab2.removeAttribute('data-selected')
+    tab1.setAttribute('data-selected', '')
+    const hiddenFirst = measureStripLayout(strip, 2, true)
+    expect(hiddenFirst).toBe(1)
+    expect(strip.scrollLeft).toBe(0)
+    expect(row.hasAttribute('data-clip-start')).toBe(false)
+    expect(row.hasAttribute('data-clip-end')).toBe(false)
   })
 })

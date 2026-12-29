@@ -41,6 +41,17 @@ export async function checkClientStatistics(page, expect, run, live, app) {
     expect(Number(copied.row('Bytes received')[0].replaceAll(',', ''))).toBeGreaterThan(0)
   } else expect(copied.row('Bytes sent')).toContain('Unavailable')
   if (!live) {
+    // UI-192: Definition stretches to fill the grid's width, and the outer pane does not scroll at default height.
+    await expect.poll(async () => {
+      const defBox = await header('Definition').boundingBox()
+      const gridBox = await table.boundingBox()
+      return defBox && gridBox ? Math.abs(defBox.x + defBox.width - (gridBox.x + gridBox.width)) : Infinity
+    }).toBeLessThan(24)
+    const outerScrolls = await outputPane(page).getByRole('tabpanel').evaluate(panel => {
+      const stats = panel.firstElementChild
+      return stats ? stats.scrollHeight > stats.clientHeight + 1 : false
+    })
+    expect(outerScrolls).toBe(false)
     // At the output's default height only the grid scrolls: the notes line below it is in view.
     const height = (await outputPane(page).boundingBox()).height
     const title = 'Measurement scope, comparison rules and unavailable timings'

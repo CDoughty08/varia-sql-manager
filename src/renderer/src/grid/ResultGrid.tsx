@@ -69,7 +69,7 @@ export function diffSidesOf(info: Pick<CompareInfo, 'left' | 'right' | 'leftNumb
 }
 
 const lostText = 'These results are no longer available because the SQL backend restarted.'
-export const windowedText = 'This result is windowed in BigQuery: rows are read as you scroll. Load it into memory to sort, filter, search or pivot it.'
+export const windowedText = 'This result is windowed in BigQuery: rows are read as you scroll, and sorting and filtering run in BigQuery. Load it into memory to search or pivot it.'
 /** A windowed result too large for the result memory free now: Load into memory is not offered until there is room, and
  *  a sample is offered instead. */
 export const windowedFullText = 'This result is windowed in BigQuery: rows are read as you scroll. It is too large to load into the result memory free now; load a sample, or close other results to make room.'
@@ -85,8 +85,8 @@ export const plainHighlightNote = (o: { readonly pivoted?: Pick<PivotInfo, 'part
 /** What runs over a windowed result, as its strip shows it: a load into memory (`loading`), a sample (`sample`) or a re-run
  *  (`rerun`), each with its stopping state, or nothing (''). */
 export type LoadingState = '' | 'loading' | 'stopping' | 'sample' | 'sampleStopping' | 'rerun' | 'rerunStopping'
-export function loadingState(load: { readonly stopping: boolean; readonly kind?: 'sample' | 'rerun' } | undefined): LoadingState {
-  if (!load) return ''
+export function loadingState(load: { readonly stopping: boolean; readonly kind?: 'sample' | 'rerun'; readonly pending?: boolean } | undefined): LoadingState {
+  if (!load || load.pending) return ''
   if (!load.kind) return load.stopping ? 'stopping' : 'loading'
   return load.stopping ? `${load.kind}Stopping` : load.kind
 }
@@ -573,7 +573,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const stopTitle = loading === 'sample' ? 'Stop the sample: no new result is made' : loading === 'rerun' ? 'Stop running the query again: the result stays as it was' : 'Stop loading: the result stays windowed in BigQuery'
   const stopLoad = () => { if (loadStatus && current()) results.stopLoad(tabId, key, loadStatus) }
   const load = offer === 'stop' ? { label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: stopLoad }
-    : offer === 'load' ? { label: 'Load into memory', icon: commandDescriptor('output.loadIntoMemory').icon, title: 'Read every row of this result into result memory, so it can be sorted, filtered, searched and pivoted',
+    : offer === 'load' ? { label: 'Load into memory', icon: commandDescriptor('output.loadIntoMemory').icon, title: 'Read every row of this result into result memory, so it can be searched and pivoted (sorting and filtering already run in BigQuery)',
       run: () => void commands.execute('output.loadIntoMemory', gridArgs, 'toolbar') }
     : offer === 'sample' ? { label: 'Load sample…', icon: commandDescriptor('output.loadSample').icon, title: 'Read some of this result\'s rows into a new result in memory, where Pivot, Compare and Column Profile work',
       run: () => void commands.execute('output.loadSample', gridArgs, 'toolbar') }

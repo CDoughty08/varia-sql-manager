@@ -298,9 +298,9 @@ describe('a comparison\'s toolbar', () => {
     view.draw({ context: -1 })
     const count = view.toolbar().querySelector<HTMLElement>('.rg-compare-count')!
     expect(count.previousElementSibling!.getAttribute('aria-label')).toBe('Differences')
-    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', ' (hidden)'])
-    view.draw({ context: 0 })
-    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged (hidden)', undefined])
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', ' (1 hidden)'])
+    view.draw({ context: 0, storedRows: 3 })
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged (1 hidden)', undefined])
     // The pressed choice is bold, and each keeps the room for it.
     for (const name of ['All rows', 'Changes only', 'One row', 'Two rows']) expect(view.button(name)!.querySelector<HTMLElement>('.tab-label')!.dataset.label).toBe(name)
   })

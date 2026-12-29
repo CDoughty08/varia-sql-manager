@@ -578,9 +578,11 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   const selectedRows = selectedCount(selection)
   // The counts last read stay while a search's are pending, so the line does not come and go with every key.
   const known = useRef('')
-  if (summary && total !== undefined) known.current = needle ? `${formatCount(total)} of ${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')} match.`
-    : `${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')} in ${formatCount(summary.rows)} ${plural(summary.rows, 'row')}.`
-  const note = !summary ? '' : [known.current, `${formatCount(ticks.checked)} ticked${selectedRows > 1 ? `, ${formatCount(selectedRows)} selected` : ''}.`,
+  if (summary && total !== undefined) known.current = needle
+    ? `${formatCount(total)} of ${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')}${showNull ? ' and NULL' : ''} match.`
+    : `${formatCount(summary.distinct)} ${plural(summary.distinct, 'value')}${summary.nulls > 0 ? ' and NULL' : ''} in ${formatCount(summary.rows)} ${plural(summary.rows, 'row')}.`
+  const tickedCount = ticks.checked + (summary && summary.nulls > 0 && ticks.nullChecked ? 1 : 0)
+  const note = !summary ? '' : [known.current, `${formatCount(tickedCount)} ticked${selectedRows > 1 ? `, ${formatCount(selectedRows)} selected` : ''}.`,
     summary.complete ? '' : 'Values in rows still arriving will be shown.', summary.approximate ? 'Long values were compared by their first characters.' : '', sourceNote ?? ''].filter(Boolean).join(' ')
   const empty = !!summary && total === 0 && !showNull
   // Equals and Between offer one window of the values. The note that says so keeps its place, unseen, while a search leaves

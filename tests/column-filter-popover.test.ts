@@ -29,24 +29,31 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function fixture(o: { owner?: HTMLElement; hold?: boolean; fails?: Error; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void } = {}) {
-  const ticks = new Array<boolean>(distinct).fill(true)
+function fixture(o: { owner?: HTMLElement; hold?: boolean; fails?: Error; anchor?: DOMRect; size?: { width: number; height: number }; onResized?(size: { width: number; height: number }): void; distinctCount?: number; nulls?: number; rows?: number } = {}) {
+  const count = o.distinctCount ?? distinct
+  const nulls = o.nulls ?? 0
+  const rows = o.rows ?? count
+  const ticks = new Array<boolean>(count).fill(true)
+  let nullsChecked = true
   const reads: Read[] = [], tickRequests: Tick[] = []
   let hold = o.hold ?? false
   const answer = (o: Read['o']): ResultsDistinctReadResult => {
     const values: DistinctValue[] = []
-    for (let group = o.offset; group < Math.min(distinct, o.offset + o.count); group++) values.push({ group, row: group, text: 'v' + String(group).padStart(5, '0'), count: 1, checked: ticks[group]! })
-    return { total: distinct, offset: o.offset, values, checked: ticks.filter(Boolean).length, nullsChecked: true }
+    for (let group = o.offset; group < Math.min(count, o.offset + o.count); group++) values.push({ group, row: group, text: 'v' + String(group).padStart(5, '0'), count: 1, checked: ticks[group]! })
+    return { total: count, offset: o.offset, values, checked: ticks.filter(Boolean).length, nullsChecked }
   }
   const list: DistinctList = {
     generation: 1, resultId: 3, snapshotId: 7, column: 0,
-    summary: { snapshotId: 7, rows: distinct, complete: true, nulls: 0, distinct, approximate: false, checked: distinct, nullsChecked: true },
+    summary: { snapshotId: 7, rows, complete: true, nulls, distinct: count, approximate: false, checked: count, nullsChecked },
     read: vi.fn((o: Read['o']) => new Promise<ResultsDistinctReadResult>((resolve, reject) => {
       const read = { o, resolve: () => resolve(answer(o)), reject }
       reads.push(read)
       if (!hold) read.resolve()
     })),
-    tick: vi.fn(() => new Promise<ResultsDistinctTickResult>((resolve, reject) => { tickRequests.push({ resolve, reject }) })),
+    tick: vi.fn((req) => new Promise<ResultsDistinctTickResult>((resolve, reject) => {
+      if (req.nulls !== undefined) nullsChecked = req.nulls
+      tickRequests.push({ resolve, reject })
+    })),
     close: vi.fn(async () => undefined)
   }
   const results = { columnValues: vi.fn(async () => { if (o.fails) throw o.fails; return list }), applyColumnFilter: vi.fn(() => true), sortOf: () => undefined }
@@ -752,5 +759,20 @@ describe('column filter popover', () => {
       expect(tickCalls(view)).toEqual([{ checked: false, all: true }, { checked: true, all: true, search: '  v00' }])
       view.unmount()
     } finally { vi.useRealTimers() }
+  })
+
+  it('counts NULL consistently in the summary sentence and ticked count when the column has NULLs', async () => {
+    const view = fixture({ distinctCount: 67, nulls: 33, rows: 100 })
+    await view.settle()
+    const foot = () => view.dialog().querySelector('.column-filter-body + .column-filter-note')?.textContent
+    expect(actionNames(view)).toEqual(['Tick all (68)', 'Untick all (68)', 'Invert ticks'])
+    expect(foot()).toBe('67 values and NULL in 100 rows. 68 ticked.')
+    // Unticking NULL reduces the ticked count by 1 so both counts stay in agreement.
+    const nullRow = view.checkboxes()[0]
+    click(nullRow)
+    await act(async () => { view.tickRequests.shift()?.resolve({ checked: 67, nullsChecked: false }); await Promise.resolve() })
+    await view.settle()
+    expect(foot()).toBe('67 values and NULL in 100 rows. 67 ticked.')
+    view.unmount()
   })
 })
