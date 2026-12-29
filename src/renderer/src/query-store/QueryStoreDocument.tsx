@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   queryStoreLimits,
   queryStoreMetricSpecs,
@@ -142,6 +142,32 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
   const [errorPopoverOpen, setErrorPopoverOpen] = useState(false)
   const [truncationPopoverOpen, setTruncationPopoverOpen] = useState(false)
+  const planWrap = useRef<HTMLDivElement>(null)
+  const lastPlanHeight = useRef<number | undefined>(undefined)
+  const wasScriptOpen = useRef(false)
+  const [lockedPlanHeight, setLockedPlanHeight] = useState<number>()
+  const scriptOpen = Boolean(doc?.script.open)
+  // Remember the plan viewer's height while the Script drawer is closed so opening Script keeps the plan's size and zoom.
+  useLayoutEffect(() => {
+    const justOpened = scriptOpen && !wasScriptOpen.current
+    wasScriptOpen.current = scriptOpen
+    if (scriptOpen) {
+      if (justOpened && lastPlanHeight.current) setLockedPlanHeight(lastPlanHeight.current)
+      return
+    }
+    setLockedPlanHeight(undefined)
+    const el = planWrap.current
+    if (!el) return
+    const record = () => { if (el.clientHeight > 0) lastPlanHeight.current = el.clientHeight }
+    record()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(record) : undefined
+    observer?.observe(el)
+    return () => observer?.disconnect()
+  }, [scriptOpen, doc?.view, doc?.selectedQueryId])
+  // Release the height lock if the user resizes the list or chart while the drawer is open.
+  useEffect(() => {
+    setLockedPlanHeight(undefined)
+  }, [sections.list.size, sections.chart.size])
   const selectedPlan = useMemo(() => doc?.detail?.plans.find(p => p.planId === doc.selectedPlanId), [doc?.detail, doc?.selectedPlanId])
   const [confirmAction, setConfirmAction] = useState<PlanActionTarget | undefined>()
 
@@ -351,23 +377,6 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
               </label>
             </>
           )}
-
-          {doc.view === 'tracked' && (
-            <form
-              className="qs-search-form"
-              onSubmit={e => { e.preventDefault(); queryStore.submitTrackedSearch(documentId) }}
-            >
-              <SearchField
-                className="qs-search-field"
-                label="Query ID or SQL text"
-                placeholder="Query ID or SQL text…"
-                maxLength={queryStoreLimits.maxSearchChars}
-                value={doc.searchText}
-                onChange={text => queryStore.setSearchText(documentId, text)}
-              />
-              <button type="submit" className="qs-btn">Find</button>
-            </form>
-          )}
         </div>
       </ScrollStrip>
 
@@ -466,7 +475,25 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
             {/* Ranked queries pane using virtual GridView (LocalGrid) */}
             <section className="qs-ranked-pane" aria-label="Ranked queries" style={{ height: sections.list.size }}>
               <div className="qs-pane-head">
-                <span className="qs-pane-title">{queryStoreViewSpecs[doc.view].label}</span>
+                <div className="qs-pane-head-left">
+                  <span className="qs-pane-title">{queryStoreViewSpecs[doc.view].label}</span>
+                  {doc.view === 'tracked' && (
+                    <form
+                      className="qs-search-form"
+                      onSubmit={e => { e.preventDefault(); queryStore.submitTrackedSearch(documentId) }}
+                    >
+                      <SearchField
+                        className="qs-search-field"
+                        label="Query ID or SQL text"
+                        placeholder="Query ID or SQL text…"
+                        maxLength={queryStoreLimits.maxSearchChars}
+                        value={doc.searchText}
+                        onChange={text => queryStore.setSearchText(documentId, text)}
+                      />
+                      <button type="submit" className="qs-btn">Find</button>
+                    </form>
+                  )}
+                </div>
                 <div className="qs-plan-bar-actions">
                   {primaryError && doc.rows.length > 0 && (
                     <StateChipPopover
@@ -717,7 +744,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                   />}
 
                   {/* Embedded native Pixi PlanViewer */}
-                  <div className="qs-plan-viewer-wrap">
+                  <div ref={planWrap} className="qs-plan-viewer-wrap" style={lockedPlanHeight ? { minHeight: lockedPlanHeight } : undefined}>
                     {doc.planXmlError ? (
                       <div className="qs-empty-surface">
                         <InlineError message={doc.planXmlError.message} code={doc.planXmlError.code}
@@ -755,6 +782,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
         id={documentId}
         open={doc.script.open}
         size={doc.script.size}
+        autoSize={doc.script.autoSize}
         content={doc.script.content}
         notice={doc.script.notice}
         onToggle={() => queryStore.toggleScriptDrawer(documentId)}

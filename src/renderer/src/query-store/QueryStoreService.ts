@@ -48,6 +48,8 @@ export const queryStoreFocus = (root: ParentNode | null | undefined): HTMLElemen
 export interface QueryStoreScriptState {
   readonly open: boolean
   readonly size: number
+  /** Fits the drawer to its script lines (up to a cap) until the user drags or resizes it. */
+  readonly autoSize?: boolean
   readonly action?: QueryStoreAction
   readonly queryId?: number
   readonly planId?: number
@@ -184,7 +186,7 @@ function defaultScriptState(previous?: QueryStoreScriptState, awaitingPlanRefres
   const message = awaitingPlanRefresh
     ? 'Plan changed. A successful refresh is required to preview its T-SQL.'
     : 'Select a query and plan to preview its T-SQL here, or use Script to reopen this drawer.'
-  return { open: previous?.open ?? false, size: previous?.size ?? 0.28, content: { state: 'idle', message } }
+  return { open: previous?.open ?? false, size: previous?.size ?? 0.28, autoSize: previous?.autoSize ?? true, content: { state: 'idle', message } }
 }
 
 /** Builds a QueryStorePlanActionRequest routed strictly through ActionService (actions.script / actions.execute). */
@@ -1194,7 +1196,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const doc = this.docs.get(documentId)
     if (!doc) return
     const clamped = Math.max(0.15, Math.min(0.6, size))
-    this.updateDoc(documentId, { script: { ...doc.script, size: clamped } })
+    this.updateDoc(documentId, { script: { ...doc.script, size: clamped, autoSize: false } })
   }
 
   async previewActionScript(documentId: string, action: QueryStoreAction, queryId: number, planId: number): Promise<void> {

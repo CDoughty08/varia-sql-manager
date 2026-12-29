@@ -1,7 +1,8 @@
-import { useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EmptyState from '../kit/EmptyState'
 import { formatDateClock } from '../kit/format'
+import StateChipPopover from '../kit/StateChipPopover'
 import Summary from '../kit/Summary'
 import { runStatusWords } from '../results/status'
 import { documentOwner } from '../live/LiveService'
@@ -36,6 +37,15 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
   const { retainedPlans, planHistory, documents, files, planPreparation, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), busy = useServiceSnapshot(documents).busy
   const { selected, picks } = useServiceSnapshot(planHistory)
+  const [confirmClearAll, setConfirmClearAll] = useState(false)
+  const selectRef = useRef<HTMLSelectElement>(null)
+  const compareButton = useRef<HTMLButtonElement>(null)
+  const clearAllButton = useRef<HTMLButtonElement>(null)
+  const confirmTextId = useId()
+  const pinnedCount = history.entries.filter(item => item.pinned).length
+  useEffect(() => {
+    if (confirmClearAll && pinnedCount === 0) setConfirmClearAll(false)
+  }, [confirmClearAll, pinnedCount])
   const entry = history.entries.find(entry => entry.id === selected) ?? history.entries[0]
   const entryConnectionId = useOptionalSelector(connections, list => {
     const id = entry?.context.connectionId
@@ -53,21 +63,47 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
     documents.openText({ name, text: entry.xml, kind: 'sqlplan' })
     documents.focusActive()
   }
+  const clearUnpinned = () => {
+    retainedPlans.clear()
+    if (pinnedCount > 0) selectRef.current?.focus({ preventScroll: true })
+    else compareButton.current?.focus({ preventScroll: true })
+  }
+  const removeCurrent = () => {
+    if (!entry) return
+    const lastEntry = history.entries.length <= 1
+    retainedPlans.remove(entry.id)
+    if (lastEntry) compareButton.current?.focus({ preventScroll: true })
+  }
+  const clearAll = () => {
+    setConfirmClearAll(false)
+    retainedPlans.clear(true)
+    compareButton.current?.focus({ preventScroll: true })
+  }
   if (picks) return <PlanComparison active={active} close={() => planHistory.endComparison()} />
   return <section className="retained-plans" aria-label="Retained plans" data-retained-plans="">
     <div className="retained-plan-controls">
-      <label>Snapshot <select className="ui-field" aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => planHistory.select(event.target.value)}>
+      <label>Snapshot <select ref={selectRef} className="ui-field" aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => planHistory.select(event.target.value)}>
         {!entry && <option value="">No retained plans</option>}
         {history.entries.map(item => <option key={item.id} value={item.id}>{description(item)}</option>)}
       </select></label>
-      <button type="button" disabled={!entry} aria-label={entry?.pinned ? 'Unpin snapshot' : 'Pin snapshot'} aria-pressed={entry?.pinned ?? false} onClick={() => entry && retainedPlans.pin(entry.id, !entry.pinned)}>{entry?.pinned ? 'Unpin' : 'Pin'}</button>
-      <button type="button" disabled={!entry || busy} aria-label="Open snapshot document" onClick={() => open()}>Open</button>
-      <button type="button" disabled={!entry || busy} aria-label="Save plan as…" onClick={() => open(true)}>Save as…</button>
-      <button type="button" onClick={() => planHistory.beginComparison()}>Compare plans</button>
-      <button type="button" disabled={!entry} aria-label="Remove snapshot" onClick={() => entry && retainedPlans.remove(entry.id)}>Remove</button>
-      <button type="button" disabled={!history.pending && !history.entries.some(entry => !entry.pinned)} onClick={() => retainedPlans.clear()}>Clear unpinned</button>
-      <button type="button" disabled={!history.pending && !history.entries.length} onClick={() => retainedPlans.clear(true)}>Clear all snapshots</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={!entry} aria-label={entry?.pinned ? 'Unpin snapshot' : 'Pin snapshot'} aria-pressed={entry?.pinned ?? false} onClick={() => entry && retainedPlans.pin(entry.id, !entry.pinned)}>{entry?.pinned ? 'Unpin' : 'Pin'}</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={!entry || busy} aria-label="Open snapshot document" onClick={() => open()}>Open</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={!entry || busy} aria-label="Save plan as…" onClick={() => open(true)}>Save as…</button>
+      <button ref={compareButton} type="button" className="ui-button" data-control-variant="secondary" onClick={() => planHistory.beginComparison()}>Compare plans</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={!entry} aria-label="Remove snapshot" onClick={removeCurrent}>Remove</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={!history.pending && !history.entries.some(entry => !entry.pinned)} onClick={clearUnpinned}>Clear unpinned</button>
+      <button ref={clearAllButton} type="button" className="ui-button" data-control-variant="secondary" disabled={!history.pending && !history.entries.length} aria-haspopup={pinnedCount > 0 ? 'dialog' : undefined} onClick={() => { if (pinnedCount > 0) setConfirmClearAll(true); else clearAll() }}>Clear all snapshots</button>
     </div>
+    {confirmClearAll && pinnedCount > 0 && <StateChipPopover open anchor={() => clearAllButton.current} onOpenChange={open => { if (!open) setConfirmClearAll(false) }} tone="warning" placement="below" align="end" autoFocusPopover
+      popoverRole="alertdialog" popoverAriaLabel="Clear all snapshots" popoverAriaDescribedBy={confirmTextId}>
+      {dismiss => <div className="qs-confirm-popover">
+        <p id={confirmTextId}>Clear all {history.entries.length} {history.entries.length === 1 ? 'snapshot' : 'snapshots'}, including {pinnedCount} pinned {pinnedCount === 1 ? 'plan' : 'plans'}? Snapshots exist only in memory and cannot be recovered.</p>
+        <div className="qs-confirm-actions">
+          <button type="button" className="ui-button danger" onClick={clearAll}>Clear all snapshots</button>
+          <button type="button" className="ui-button" data-control-variant="secondary" data-autofocus="" onClick={dismiss}>Cancel</button>
+        </div>
+      </div>}
+    </StateChipPopover>}
     <div className="retained-plan-budget">{history.entries.length} / {retainedPlanLimits.entries} snapshots · {size(history.bytes)} / {size(retainedPlanLimits.bytes)} · In memory for this window; save XML to persist.
       {history.pending > 0 && <span> · Copying {history.pending} execution(s)…</span>}</div>
     {history.notice && <div className="retained-plan-notice" role="status">{history.notice}</div>}

@@ -29,6 +29,8 @@ export interface ScriptDrawerProps {
   readonly open: boolean
   /** The open drawer's share of the document's height. */
   readonly size: number
+  /** Size the open drawer to its script lines (up to a cap) until the user resizes it. */
+  readonly autoSize?: boolean
   readonly content: ScriptContent
   readonly onToggle: () => void
   readonly onResize: (size: number) => void
@@ -42,7 +44,7 @@ export interface ScriptDrawerProps {
  * A live, read-only preview of what the document would run, docked under it (U1 D2): its bar stays when it is closed,
  * so the script is one click or key away, and it never runs anything. Long scripts show their first lines.
  */
-export default function ScriptDrawer({ id, open, size, content, onToggle, onResize, onDeliver, notice }: ScriptDrawerProps) {
+export default function ScriptDrawer({ id, open, size, autoSize, content, onToggle, onResize, onDeliver, notice }: ScriptDrawerProps) {
   const text = content.state === 'ready' ? content.text : ''
   const preview = useMemo(() => scriptPreview(text), [text])
   const ready = content.state === 'ready' && preview.lines > 0
@@ -67,12 +69,19 @@ export default function ScriptDrawer({ id, open, size, content, onToggle, onResi
     for (const type of dragEnds) target.addEventListener(type, end)
   }
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
-    const next = scriptSizeKey(size, event.key)
+    let base = size
+    if (autoSize) {
+      const drawer = event.currentTarget.closest('.document-script')?.getBoundingClientRect()
+      const frame = event.currentTarget.closest('.document-frame')?.getBoundingClientRect()
+      if (drawer && frame && frame.height > 0) base = drawer.height / frame.height
+    }
+    const next = scriptSizeKey(base, event.key)
     if (next === undefined) return
     event.preventDefault()
     onResize(next)
   }
-  return <section className="document-script" aria-labelledby={headId} data-open={open ? '' : undefined} style={open ? { flexBasis: `${size * 100}%` } : undefined}>
+  const autoLines = autoSize ? Math.min(Math.max(preview.lines, 1), 10) : undefined
+  return <section className="document-script" aria-labelledby={headId} data-open={open ? '' : undefined} data-auto-size={open && autoSize ? '' : undefined} style={open && !autoSize ? { flexBasis: `${size * 100}%` } : undefined}>
     {open && <div className="document-script-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize Script" tabIndex={0}
       aria-valuenow={Math.round(size * 100)} aria-valuemin={Math.round(frameLimits.scriptMinimum * 100)} aria-valuemax={Math.round(frameLimits.scriptMaximum * 100)} onPointerDown={drag} onKeyDown={key} />}
     <div className="document-script-head">
@@ -88,12 +97,13 @@ export default function ScriptDrawer({ id, open, size, content, onToggle, onResi
     </div>
     {open && <div className="document-script-body" id={bodyId}>
       {content.state === 'idle' && <p className="document-script-empty">{content.message}</p>}
-      {content.state === 'loading' && <Skeleton rows={4} label="Scripting" />}
+      {content.state === 'loading' && <Skeleton rows={autoSize ? 2 : 4} label="Scripting" />}
       {/* A preview that fails while someone edits says so where it is, without interrupting them. */}
       {content.state === 'failed' && <InlineError {...content.error} role="status" />}
       {content.state === 'ready' && (preview.lines > 0
         // A read-only text box: the caret, Shift+arrows, Ctrl+A and Ctrl+C work inside it, and the keys treat it as text.
-        ? <textarea className="document-script-text" readOnly aria-label="Script text" spellCheck={false} wrap="off" value={preview.text} />
+        ? <textarea className="document-script-text" readOnly aria-label="Script text" spellCheck={false} wrap="off" rows={autoLines}
+          style={autoLines !== undefined ? { height: `calc(${autoLines} * var(--varia-line-sm) + 2 * var(--varia-space-2) + 10px)` } : undefined} value={preview.text} />
         : <p className="document-script-empty">The script is empty.</p>)}
       {note && <p className="document-script-note">{note}</p>}
     </div>}

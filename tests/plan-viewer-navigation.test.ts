@@ -141,7 +141,7 @@ it('reveals a host-linked selection in the virtual outline and the graph without
     await act(async () => { await vi.advanceTimersByTimeAsync(150) })
   } finally { vi.useRealTimers() }
   // Operator 9 and 90 to 99 match; the selected Operator 99 is the eleventh row, just below the viewport.
-  expect(host.querySelector('[role="status"].plan-outline-summary')?.textContent).toContain('11 matching')
+  expect(host.querySelector('[role="status"].plan-outline-summary')?.textContent).toContain('11 matches')
   expect(tree.scrollTop).toBe(0)
   await act(async () => { if (!settings.values['queryResults.plan.outline']) button(host, 'Outline').click() })
 })

@@ -7,6 +7,7 @@ import {
   activityIntervalsSeconds, activityPanes, chartWindowsMinutes, grantStatement, paneSpecs, pendingPaneNote, pendingPanes, probeSpecs, serverStatePermission, seriesSpecs, tileSpecs,
   type ActivityPane
 } from '../../../shared/activity/catalog'
+import type { IconId } from '../../../shared/icons'
 import type { LiveProbeId } from '../../../shared/live/catalog'
 import { chartSeriesColors } from '../../../shared/theme/charts'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -106,10 +107,12 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
   const link = useMemo(() => new ChartLink(), [handle])
   const stopped = activity.stoppedReason(documentId), paused = state?.paused
   const verbs = useMemo(() => [
-    { command: 'activity.togglePause' as const, args: { tabId: documentId }, reason: stopped },
+    { command: 'activity.togglePause' as const, args: { tabId: documentId }, label: paused ? 'Resume' : 'Pause', icon: (paused ? 'play' : 'debug-pause') as IconId, reserve: 'Resume', reason: stopped },
     { command: 'activity.refresh' as const, args: { tabId: documentId }, reason: stopped ?? (paused ? 'Resume sampling first.' : undefined) },
     { command: 'activity.toggleSplit' as const, args: { tabId: documentId } }
   ] as const, [documentId, stopped, paused])
+  const liveFacts = monitorFacts(connection)
+  if (liveFacts.length > 0) activity.rememberServerFacts?.(documentId, liveFacts)
   // The way the last Tab went, for the focus it puts under the Details flyout: that one focus, and never a click's.
   const tabbed = useRef<-1 | 0 | 1>(0)
   if (!state || !handle || !snapshot) return null
@@ -126,9 +129,13 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
   const server = connection?.displayName || connection?.server || state.server
   const ring = handle.ring(overviewProbe)
   const readings = tileReadings(ring, settings)
+  const offline = !connection || snapshot.status === 'lost' || snapshot.ended?.ended === 'disconnected'
+  const savedFacts = activity.serverFacts?.(documentId) ?? []
+  const headerFacts = liveFacts.length > 0 ? liveFacts : savedFacts.length > 0 ? savedFacts : state.server ? [{ label: 'Server', value: state.server }] : []
   return <DocumentFrame id={`activity-${documentId}`} title="Activity Monitor" crumbs={[{ label: server, title: connection ? `${connection.server} · ${connection.serverVersion}` : state.server }]}
     state={<ActivityStateBadge documentId={documentId} snapshot={snapshot} shown={shown} />} onKeyDown={keyDown}
-    tools={<HeaderTools state={state} snapshot={snapshot} shown={shown} />} verbs={verbs} facts={monitorFacts(connection)} attributes={{ 'data-activity-monitor': documentId }}
+    tools={<HeaderTools state={state} snapshot={snapshot} shown={shown} />} verbs={verbs} facts={headerFacts}
+    attributes={{ 'data-activity-monitor': documentId, ...offline ? { 'data-activity-disconnected': '' } : {} }}
     // The Details flyout lies over the monitor's right side, so nothing under it changes size; the rest stays usable (nonmodal).
     body={<div className="document-body activity-layout" onPointerDownCapture={() => { tabbed.current = 0 }} onFocus={event => {
       const way = tabbed.current
@@ -190,19 +197,19 @@ function Banner({ snapshot, documentId, login, version, edition }: { readonly sn
   // Every banner is the kit's InlineError with the same class, so all of them have the same inset in the same box.
   switch (notice?.kind) {
     case undefined: return null
-    case 'lost': return <InlineError className="activity-banner" message={notice.message ?? 'The SQL backend stopped, so the monitor stopped with it.'} code={notice.code}
+    case 'lost': return <InlineError className="activity-banner" inline message={notice.message ?? 'The SQL backend stopped, so the monitor stopped with it.'} code={notice.code}
       actions={[reconnect]} />
-    case 'disconnected': return <InlineError className="activity-banner" role="status" copy={false} icon="debug-disconnect" message="The server was disconnected. Reconnect to it to continue monitoring." actions={[reconnect]} />
-    case 'ended': return <InlineError className="activity-banner" message={notice.message} code={notice.code} actions={[retry]} />
+    case 'disconnected': return <InlineError className="activity-banner" inline role="status" copy={false} icon="debug-disconnect" message="The server was disconnected. Reconnect to it to continue monitoring." actions={[reconnect]} />
+    case 'ended': return <InlineError className="activity-banner" inline message={notice.message} code={notice.code} actions={[retry]} />
     case 'permission': {
       const major = version ? Number.parseInt(version, 10) : undefined, permission = serverStatePermission(Number.isFinite(major) ? major : undefined, edition)
       const copy: ErrorAction[] = login ? [{ label: 'Copy GRANT statement', run: () => { void window.varia.writeClipboardText(grantStatement(login, major, edition)).then(result => setCopied(result.ok), () => setCopied(false)) } }] : []
-      return <InlineError className="activity-banner" role="status" code="PERMISSION_DENIED" message={`Activity Monitor needs ${permission} to show server activity and other sessions.`} actions={[...copy, retry]}>
+      return <InlineError className="activity-banner" inline role="status" code="PERMISSION_DENIED" message={`Activity Monitor needs ${permission} to show server activity and other sessions.`} actions={[...copy, retry]}>
         {copied !== undefined && <p className="activity-note" role="status">{copied ? 'GRANT statement copied. Varia never runs it.' : 'The statement could not be copied.'}</p>}
       </InlineError>
     }
     // A server the monitor does not cover: nothing a Retry could change.
-    case 'unavailable': return <InlineError className="activity-banner" role="status" copy={false} message={notice.message} />
+    case 'unavailable': return <InlineError className="activity-banner" inline role="status" copy={false} message={notice.message} />
   }
 }
 
@@ -225,7 +232,7 @@ function Tiles({ documentId, connectionId, server, state, handle, readings, snap
       const hasDeadlocks = tile.secondary.includes('deadlocks') && !!connectionId
       // The caption and figures may be cut in a narrow tile, so the tooltip says the whole tile, as its name does.
       return <div key={tile.caption} className="activity-tile" title={tileName({ ...reading, context })} data-expanded={expanded ? '' : undefined} data-has-deadlocks={hasDeadlocks ? '' : undefined} onClick={event => { if (!(event.target as Element).closest('button')) activity.toggleTile(documentId, index) }}>
-        <Tile caption={reading.caption} value={reading.value} unit={reading.unit} drawnUnit={reading.drawnUnit} context={context} brief={missing ?? reading.brief} tone={reading.tone}>
+        <Tile caption={reading.caption} value={reading.value} unit={reading.unit} drawnUnit={reading.drawnUnit} context={context} brief={missing ?? reading.brief} tone={reading.tone} reserveContext stale={reading.stale}>
           <Sparkline handle={handle} series={tile.series} title={tile.caption} windowMinutes={state.windowMinutes} />
         </Tile>
         {hasDeadlocks && (

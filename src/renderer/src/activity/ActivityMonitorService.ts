@@ -255,6 +255,8 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   private readonly factsStore = new (class extends SnapshotStore<ActivityFactsSnapshot> { set(value: ActivityFactsSnapshot) { this.publish(value) } clear() { this.clearListeners() } })({ byMonitor: {} })
   /** Each monitor's tile tones as last shown, so a view remounted by a tab switch never repeats a crossing already said. */
   private readonly tones = new Map<string, readonly (TileTone | undefined)[]>()
+  /** Each monitor's last known server facts, kept dimmed across disconnect/backend loss and tab switches. */
+  private readonly lastServerFacts = new Map<string, readonly { readonly label: string; readonly value: string }[]>()
   private readonly registration: Disposable
   private readonly connectionsSubscription?: () => void
   private readonly contextStore = new (class extends SnapshotStore<ActivityContextState> { set(value: ActivityContextState) { this.publish(value) } clear() { this.clearListeners() } })({ byDocument: {} })
@@ -289,6 +291,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   /** Facets and status values per monitor: a store of its own, so a sample that changes neither redraws nothing. */
   get facts(): ExternalStore<ActivityFactsSnapshot> { return this.factsStore }
   factsOf(id: string): MonitorFacts { return this.factsStore.getSnapshot().byMonitor[id] ?? noFacts }
+  rememberServerFacts(id: string, facts: readonly { readonly label: string; readonly value: string }[]): void {
+    if (facts.length > 0) this.lastServerFacts.set(id, facts)
+  }
+  serverFacts(id: string): readonly { readonly label: string; readonly value: string }[] {
+    return this.lastServerFacts.get(id) ?? []
+  }
   /** A pane grid's scroll, widths and selection, kept across tab switches and pane changes. */
   gridState(id: string, pane: ActivityPane | ActivityTable): LiveGridState {
     const key = id + '/' + pane
@@ -866,6 +874,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     const handle = this.handles.get(id)
     this.handles.delete(id)
     this.tones.delete(id)
+    this.lastServerFacts.delete(id)
     this.ticks.get(id)?.dispose()
     this.ticks.delete(id)
     for (const key of [...this.gridStates.keys()]) if (key.startsWith(id + '/')) this.gridStates.delete(key)

@@ -184,15 +184,21 @@ try {
   await expect(cmpTab).toHaveCount(0)
   await expect(qsTab).toHaveAttribute('aria-selected', 'true')
 
-  // The filters a view adds take no room from the server's name, so the View list stays where it was just used.
+  // The filters a view adds take no room from the server's name, so the View list stays where it was just used,
+  // and Tracked Queries places its search box and Find button at the top of its list where both stay fully in view.
   const viewList = controls.getByLabel('Query Store view', { exact: true })
   const source = controls.getByTitle(`${server} / AppData`, { exact: true })
+  const rankedPane = page.getByRole('region', { name: 'Ranked queries', exact: true })
   for (const width of [1280, 1600]) {
     await resizeContent(app, page, width, 960)
     const offsets = []
-    for (const [view, last] of [['overview', viewList], ['regressed', controls.getByLabel('Statistic', { exact: true })], ['tracked', controls.getByRole('button', { name: 'Find', exact: true })]]) {
+    for (const [view, last] of [['overview', viewList], ['regressed', controls.getByLabel('Statistic', { exact: true })], ['tracked', rankedPane.getByRole('button', { name: 'Find', exact: true })]]) {
       await viewList.selectOption(view)
       await expect(last).toBeVisible()
+      if (view === 'tracked') {
+        await expect(rankedPane.getByRole('searchbox', { name: 'Query ID or SQL text', exact: true })).toBeInViewport({ ratio: 1 })
+        await expect(last).toBeInViewport({ ratio: 1 })
+      }
       // From the name's start: the arrows of a row that scrolls are not part of this.
       offsets.push(await source.evaluate((badge, select) => Math.round(select.getBoundingClientRect().left - badge.getBoundingClientRect().left), await viewList.elementHandle()))
     }
@@ -202,19 +208,18 @@ try {
   // Exercise the same overflow affordance with mixed filters and actions at the minimum window size.
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
   await controls.getByLabel('Query Store view', { exact: true }).selectOption('tracked')
-  // Status and Refresh stay in view beside the filters that scroll.
+  // Status and Refresh stay in view; Tracked Queries search box and Find stay visible in the list header.
   const pinned = [controls.getByRole('button', { name: /^Query Store status/ }), controls.getByRole('button', { name: 'Refresh', exact: true })]
-  for (const [toolbar, last] of [[controls, 'Find'], [planActions, 'Script']]) {
-    const right = toolbar.getByRole('button', { name: /Scroll .* right$/ })
-    const left = toolbar.getByRole('button', { name: /Scroll .* left$/ })
-    await expect(right).toBeEnabled()
-    await expect(left).toBeDisabled()
-    for (const control of pinned) await expect(control).toBeInViewport({ ratio: 1 })
-    await right.click()
-    await expect(left).toBeEnabled()
-    if (await right.isEnabled()) await right.click()
-    await expect(toolbar.getByRole('button', { name: last, exact: true })).toBeInViewport({ ratio: 1 })
-  }
+  for (const control of pinned) await expect(control).toBeInViewport({ ratio: 1 })
+  await expect(rankedPane.getByRole('button', { name: 'Find', exact: true })).toBeInViewport({ ratio: 1 })
+  const right = planActions.getByRole('button', { name: /Scroll .* right$/ })
+  const left = planActions.getByRole('button', { name: /Scroll .* left$/ })
+  await expect(right).toBeEnabled()
+  await expect(left).toBeDisabled()
+  await right.click()
+  await expect(left).toBeEnabled()
+  if (await right.isEnabled()) await right.click()
+  await expect(planActions.getByRole('button', { name: 'Script', exact: true })).toBeInViewport({ ratio: 1 })
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 960))
   await expect(planActions.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
 

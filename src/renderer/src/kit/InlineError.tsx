@@ -23,6 +23,8 @@ interface Props extends ErrorReport {
   readonly role?: 'alert' | 'status'
   /** `warning` for a run the person stopped, which is no failure. */
   readonly tone?: 'error' | 'warning'
+  /** Places actions on the same line as the message so the banner stays one line high. */
+  readonly inline?: boolean
   readonly className?: string
   /** Main's clipboard API by default: the page never touches the clipboard itself. */
   readonly writeClipboard?: Clipboard
@@ -33,12 +35,12 @@ interface Props extends ErrorReport {
 const mainClipboard: Clipboard = text => typeof window !== 'undefined' && window.varia ? window.varia.writeClipboardText(text) : Promise.resolve({ ok: false })
 
 /** An error where it happened: a glyph, the sentence, what to do, and Copy details with the code for a report. */
-export default function InlineError({ actions = [], copy = true, icon, role = 'alert', tone = 'error', className, writeClipboard = mainClipboard, note, children, ...report }: Props) {
+export default function InlineError({ actions = [], copy = true, icon, role = 'alert', tone = 'error', inline, className, writeClipboard = mainClipboard, note, children, ...report }: Props) {
   // Which details the last copy took, so an error that replaces this one offers its own copy again.
   const [copied, setCopied] = useState<CopyRecord>()
   const text = errorDetailsText(report)
   const copyDetails = () => { void copyText(writeClipboard, text).then(setCopied) }
-  return <div className={className ? `inline-error ${className}` : 'inline-error'} data-state={icon ? '' : undefined} data-tone={tone === 'warning' ? tone : undefined}>
+  return <div className={className ? `inline-error ${className}` : 'inline-error'} data-state={icon ? '' : undefined} data-tone={tone === 'warning' ? tone : undefined} data-inline={inline ? '' : undefined}>
     <Icon name={icon ?? (tone === 'warning' ? 'stop-circle' : 'error')} />
     <div className="inline-error-body">
       {/* Only the sentence is the live region: the copy outcome below is a status of its own, announced once. */}

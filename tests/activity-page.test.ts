@@ -145,7 +145,8 @@ describe('Activity Monitor page', () => {
     const answers: ((value: Awaited<ReturnType<typeof fx.api.activityBufferPoolSnapshot>>) => void)[] = []
     fx.api.activityBufferPoolSnapshot.mockImplementation(() => new Promise(resolve => { answers.push(resolve) }))
     const start = () => act(async () => { void fx.activity.captureBufferPoolSnapshot(fx.documentId) })
-    press('Capture Buffer Pool Snapshot…')
+    act(() => own().focus())
+    expect(document.activeElement).toBe(own())
     await start()
     expect([document.activeElement, own().textContent]).toEqual([own(), 'Cancel Snapshot'])
     const cancel = press('Cancel')
@@ -356,10 +357,10 @@ describe('Activity Monitor page', () => {
     expect(details.querySelector('.activity-details-foot')!.textContent).toBe('Read at 14:05:00 in 12 ms')
     const needing = () => [...['View live plan', 'View cached plan', 'Refresh details'].map(name => details.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!), ...details.querySelectorAll<HTMLButtonElement>('.activity-details-load button'),
       ...[...fx.host.querySelectorAll<HTMLButtonElement>('[data-activity-grid="tempdbMemory"] button')].filter(button => button.textContent === 'Capture Buffer Pool Snapshot…')]
-    expect(needing().map(button => button.disabled)).toEqual([false, false, false, false, false, false])
+    expect(needing().map(button => button.disabled)).toEqual([false, false, false, false, false])
     await act(async () => { fx.connections.remove('c1') })
     await fx.show({ ...fx.liveViews.last.handle.getSnapshot(), status: 'ended', ended: { ended: 'disconnected', ticks: 1, elapsedMs: 1 } })
-    expect(needing()).toHaveLength(6)
+    expect(needing()).toHaveLength(5)
     for (const button of needing()) expect([button.disabled, button.title.includes('Reconnect to the server first.')], button.ariaLabel ?? button.textContent!).toEqual([true, true])
   })
 

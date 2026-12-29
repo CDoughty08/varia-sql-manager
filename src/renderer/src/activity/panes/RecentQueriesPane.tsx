@@ -3,10 +3,12 @@
 // cache only while this pane shows (ActivityMonitorService pauses it otherwise), at its own interval. A rank chip is the
 // table's sort key, sent as the probe's sort, which the header shows too: the backend re-sorts the last sample in memory at
 // once (no SQL) and sorts every later one the same way.
+import { useId } from 'react'
 import { queryToggles, rankChips, tableSpecs, type RankChip } from '../../../../shared/activity/catalog'
 import type { LiveSort } from '../../../../shared/live/schema'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import { Chip, ChipGroup } from '../../kit/Chip'
+import Segmented from '../../kit/Segmented'
 import { LiveGridPane } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount } from '../../results/status'
@@ -92,15 +94,15 @@ export default function RecentQueriesPane({ state, handle, snapshot }: {
   }
   const showVaria = state.queries.showVaria
   const own: OwnQueries = { shown: showVaria, pending: usePendingFilter(String(showVaria), current?.descriptor.resultId, handle.argsState?.(probe)) }
+  const rankId = useId()
   const rank = (chip: RankChip) => {
     if (pressed === chip) return
     handle.setProbe(probe, { sort: rankSort(chip) })
   }
   return <div className="activity-pane-content" data-activity-grid="recentQueries">
-    <PaneTools label="Recent Expensive Queries ranking and filter" chosen='[aria-label="Rank by"] [aria-pressed="true"]'>
-      <ChipGroup label="Rank by" dense>
-        {ranks.map(chip => <Chip key={chip} label={rankChips[chip].title} title={`Rank by ${caption(rankChips[chip].column)}, highest first`} pressed={pressed === chip} onToggle={() => rank(chip)} />)}
-      </ChipGroup>
+    <PaneTools label="Recent Expensive Queries ranking and filter">
+      <Segmented id={rankId} label="Rank by" value={pressed ?? ''} onChange={chip => rank(chip as RankChip)}
+        segments={ranks.map(chip => ({ value: chip, label: rankChips[chip].title, title: `Rank by ${caption(rankChips[chip].column)}, highest first` }))} />
       <span className="activity-tools-separator" aria-hidden="true" />
       <ChipGroup label="Show" dense>
         <Chip label={queryToggles.showVaria.label} title={queryToggles.showVaria.note} pressed={showVaria} onToggle={() => activity.setQueriesFilter(state.id, { showVaria: !showVaria })} />

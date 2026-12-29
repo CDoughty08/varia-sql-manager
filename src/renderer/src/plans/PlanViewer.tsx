@@ -950,16 +950,22 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         <SearchField inputRef={filterInput} className="plan-outline-search" label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
-          <span className="plan-outline-summary" role="status">{counted(shown.length, appliedQuery.trim() || warningsOnly ? 'matching operator' : 'operator')}{ranking !== 'plan' ? ' available' : ''}</span>
+          <span className="plan-outline-summary" role="status">{appliedQuery.trim() || warningsOnly ? counted(shown.length, 'match', 'matches') : counted(shown.length, 'operator')}{ranking !== 'plan' ? ' available' : ''}</span>
         </div>
         <div className="plan-outline-actions">
-          <select className="plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>
+          <select className="ui-field plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>
             <option value="plan">Plan order</option><option value="cost">Estimated cost · optimizer</option><option value="cpu">CPU · summed threads</option><option value="elapsed">Elapsed · max thread</option><option value="rows">Row-estimate discrepancy</option>
           </select></div>
-        <PlanOperatorTree shown={shown} selected={selected} branches={branches} collapsed={collapsed} ranking={ranking}
-          operatorCosts={operatorCosts} allNodes={allNodes} statements={content.statements} marks={marks} labelId={labelId}
-          outline={outline} topology={topology} treeRef={tree} outlineScrollRef={outlineScroll} revealRef={reveal}
-          scrollApiRef={outlineScrollApi} outlineMenu={outlineMenu} rowMenu={rowMenu} onChoose={stableChoose} onNavigate={stableNavigate} onCopy={copyOperator} />
+        <div className="plan-outline-list">
+          <PlanOperatorTree shown={shown} selected={selected} branches={branches} collapsed={collapsed} ranking={ranking}
+            operatorCosts={operatorCosts} allNodes={allNodes} statements={content.statements} marks={marks} labelId={labelId}
+            outline={outline} topology={topology} treeRef={tree} outlineScrollRef={outlineScroll} revealRef={reveal}
+            scrollApiRef={outlineScrollApi} outlineMenu={outlineMenu} rowMenu={rowMenu} onChoose={stableChoose} onNavigate={stableNavigate} onCopy={copyOperator} />
+          {shown.length === 0 && filterActive && allNodes.size > 0 && <div className="plan-outline-empty">
+            <p>No operators match.</p>
+            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { clearFilter(); filterInput.current?.focus({ preventScroll: true }) }}>Clear filters</button>
+          </div>}
+        </div>
       </aside>
       {outline && <PlanPaneSizer name="outline" value={outlineShown} minimum={120} room={bodyWidth} defaultWidth={220} resize={setOutlineWidth} commit={value => void settings.choose('queryResults.plan.outlineWidth', value)} />}
       <div className="plan-canvas-shell">

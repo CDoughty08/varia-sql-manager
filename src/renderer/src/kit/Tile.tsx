@@ -21,6 +21,10 @@ interface Props {
   readonly toneText?: string
   /** The value counts failures, so its figure is drawn in the error colour too. */
   readonly failed?: boolean
+  /** Reserve one line for the context slot even before a sample supplies it, so tiles keep one height from the first frame. */
+  readonly reserveContext?: boolean
+  /** The figure is carried over from an earlier sample while waiting for a fresh rate, so draw it dimmed. */
+  readonly stale?: boolean
   /** The sparkline or chart slot (L4's ChartView). */
   readonly children?: ReactNode
 }
@@ -39,14 +43,14 @@ export const failureTone = (count: number | null | undefined): Pick<Props, 'tone
 
 /** A metric tile: caption, headline value and unit, a context line and a chart slot, outlined in its tone past a threshold. */
 export default function Tile(props: Props) {
-  const { caption, value, unit, drawnUnit = unit, context, brief = context, tone, failed, children } = props
-  return <div className="tile" role="group" aria-label={tileName(props)} data-tone={tone} data-failed={failed || undefined}>
+  const { caption, value, unit, drawnUnit = unit, context, brief = context, tone, failed, reserveContext, stale, children } = props
+  return <div className="tile" role="group" aria-label={tileName(props)} data-tone={tone} data-failed={failed || undefined} data-stale={stale || undefined}>
     <div className="tile-caption" aria-hidden="true">
       {tone && <Icon name={toneGlyphs[tone]} />}
       <span className="tile-caption-text">{caption}</span>
     </div>
     <p className="tile-value" aria-hidden="true">{value ?? '—'}{value !== undefined && drawnUnit && <span className="tile-unit">{drawnUnit}</span>}</p>
-    {brief && <div className="tile-context" aria-hidden="true">{brief}</div>}
+    {(brief || reserveContext) && <div className="tile-context" aria-hidden="true">{brief ?? '\u00A0'}</div>}
     {children && <div className="tile-chart">{children}</div>}
   </div>
 }

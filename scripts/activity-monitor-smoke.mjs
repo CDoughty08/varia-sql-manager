@@ -284,17 +284,17 @@ try {
   step = 'pause'
   const pickerLeft = async () => (await box(monitor().getByLabel('Refresh interval', { exact: true }))).x, pickerBefore = await pickerLeft()
   await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
-  await expect(monitor().getByRole('button', { name: 'Pause', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(monitor().getByRole('button', { name: 'Resume', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(livePill(monitor())).toHaveText('Paused')
   await expect.poll(async () => (await viewOf(id)).status).toBe('paused')
   // How old the figures are stays, and counts on.
   await expect(monitor().getByText(/^Updated \d+ s ago$/)).toBeVisible()
   await stays(id)
-  // The sample cost keeps its place, so the pickers keep theirs.
+  // The sample cost and Resume label reserve room, so the pickers keep their place.
   expect(await pickerLeft()).toBe(pickerBefore)
   // Refresh Now is not offered while paused.
   await expect(monitor().getByRole('button', { name: 'Refresh Now', exact: true })).toBeDisabled()
-  await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
+  await monitor().getByRole('button', { name: 'Resume', exact: true }).click()
   const resumed = (await frames(id)).ticks
   await expect.poll(async () => (await frames(id)).ticks).toBeGreaterThan(resumed + 1)
   await expect(livePill(monitor())).toHaveText('Live · every 2 s')
@@ -342,11 +342,11 @@ try {
   // A header sized to its name shows it whole where grids show no column types.
   await expect.poll(() => sessionsGrid.locator(gridPart.columnHeader).filter({ visible: true }).evaluateAll(headers => ({
     some: headers.length > 3, cut: headers.filter(header => !header.hasAttribute('aria-sort') && header.scrollWidth > header.clientWidth).map(header => header.textContent) }))).toEqual({ some: true, cut: [] })
-  // The view chip goes to the backend as args: Blocked leaves the session waiting on 57.
-  await filters.getByRole('button', { name: 'Blocked', exact: true }).click()
-  await expect(filters.getByRole('button', { name: 'Blocked', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  // The view segmented control goes to the backend as args: Blocked leaves the session waiting on 57.
+  await filters.getByRole('radio', { name: 'Blocked', exact: true }).click()
+  await expect(filters.getByRole('radio', { name: 'Blocked', exact: true })).toHaveAttribute('aria-checked', 'true')
   await expect(monitor().getByText(/^1 session · 1 filter on/)).toBeVisible()
-  await filters.getByRole('button', { name: 'Blocked', exact: true }).click()
+  await filters.getByRole('radio', { name: 'All', exact: true }).click()
   // The Show chips are chips too: Varia's own shows the Object Explorer pool session.
   const showVaria = filters.getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name: "Varia's own", exact: true })
   await showVaria.click()
@@ -421,8 +421,9 @@ try {
   await expect(filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })).toBeFocused()
   // A chosen value the facets no longer list (Blocked leaves no BillingDb row) stays listed, ticked, so it can be taken
   // off; a press outside closes the popover unchanged.
-  await filters.getByRole('button', { name: 'Blocked', exact: true }).click()
+  await filters.getByRole('radio', { name: 'Blocked', exact: true }).click()
   await expect(monitor().getByText(/^0 sessions · 2 filters on/)).toBeVisible()
+  await expect(monitor().getByText('No sessions match the filters.', { exact: true })).toBeVisible()
   await columnHeader('Database').hover()
   await columnHeader('Database').locator(gridPart.funnelButton).click()
   await expect(funnel.getByRole('option', { name: 'BillingDb (0)', exact: true })).toBeChecked()
@@ -459,12 +460,12 @@ try {
   const filterBox = filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })
   await filters.evaluate(element => { element.style.width = '330px' })
   for (const view of ['Blocked', 'All']) {
-    const chip = filters.getByRole('button', { name: view, exact: true })
-    await chip.evaluate(element => element.click())
-    await expect(chip).toHaveAttribute('aria-pressed', 'true')
-    await expect(chip, `${view} in a 330 px pane`).toBeInViewport({ ratio: 0.995 })
+    const option = filters.getByRole('radio', { name: view, exact: true })
+    await option.evaluate(element => element.click())
+    await expect(option).toHaveAttribute('aria-checked', 'true')
+    await expect(option, `${view} in a 330 px pane`).toBeInViewport({ ratio: 0.995 })
   }
-  const allAt = () => box(filters.getByRole('button', { name: 'All', exact: true })), closed = await box(filterBox), chipAt = await allAt()
+  const allAt = () => box(filters.getByRole('radio', { name: 'All', exact: true })), closed = await box(filterBox), chipAt = await allAt()
   await filterBox.focus()
   await expect.poll(async () => (await box(filterBox)).width, 'the open filter box').toBeGreaterThan(closed.width * 3)
   expect(await allAt()).toEqual(chipAt)
@@ -781,23 +782,23 @@ try {
   // The first sample has no window: its rows go by total CPU. Query is the first column, in view at any width.
   const queryAt = row => recent.locator(gridCellSelector(row, 0))
   await expect(queryAt(0)).toHaveText(/^SELECT c\.CustomerId/)
-  const rankBy = monitor().getByRole('group', { name: 'Rank by', exact: true })
-  await expect(rankBy.getByRole('button', { name: 'CPU', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  const rankBy = monitor().getByRole('radiogroup', { name: 'Rank by', exact: true })
+  await expect(rankBy.getByRole('radio', { name: 'CPU', exact: true })).toHaveAttribute('aria-checked', 'true')
   // Refresh Now brings a sample with rates (the first has none, so every rate ties), still by CPU.
   const beforeRefresh = (await calls('live.update')).length
-  await rankBy.getByRole('button', { name: 'CPU', exact: true }).focus()
+  await rankBy.getByRole('radio', { name: 'CPU', exact: true }).focus()
   await page.keyboard.press('F5')
-  // The refresh is sent before the chip is pressed below, so it does not count as the chip's.
+  // The refresh is sent before the segment is chosen below, so it does not count as its own.
   await expect.poll(async () => (await calls('live.update')).slice(beforeRefresh).some(call => call.params.refresh === true)).toBe(true)
   // The top row's CPU rate (the third column) is blank in the first sample: it reads 96.5 only once a sample with rates is drawn.
   await expect(recent.locator(gridCellSelector(0, 2))).toHaveText('96.5')
   await expect(queryAt(0)).toHaveText(/^SELECT c\.CustomerId/)
   const rankUpdates = (await calls('live.update')).length
-  // A rank chip is the table's sort, sent to the probe, which re-sorts its last sample at once: most executions first, well
+  // A rank segment is the table's sort, sent to the probe, which re-sorts its last sample at once: most executions first, well
   // before the 30 s probe samples again, and with no refresh.
-  await rankBy.getByRole('button', { name: 'Executions', exact: true }).click()
-  await expect(rankBy.getByRole('button', { name: 'Executions', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await expect(rankBy.getByRole('button', { name: 'CPU', exact: true })).toHaveAttribute('aria-pressed', 'false')
+  await rankBy.getByRole('radio', { name: 'Executions', exact: true }).click()
+  await expect(rankBy.getByRole('radio', { name: 'Executions', exact: true })).toHaveAttribute('aria-checked', 'true')
+  await expect(rankBy.getByRole('radio', { name: 'CPU', exact: true })).toHaveAttribute('aria-checked', 'false')
   await expect.poll(async () => (await queriesPatches()).map(probe => probe.sort).filter(Boolean).at(-1)).toEqual([{ column: 'executionsPerMinute', descending: true, table: 0 }])
   await expect(queryAt(0)).toHaveText(/^UPDATE dbo\.Invoices/)
   await expect(monitor().getByText('3 queries by query hash · Varia\'s own hidden', { exact: true })).toBeVisible()

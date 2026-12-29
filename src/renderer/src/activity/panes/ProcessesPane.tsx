@@ -2,14 +2,15 @@
 // in the results grid (LiveGridPane mounts ResultGrid's shell: no React per row), with its header's sort buttons and funnels
 // (ColumnFilterPopover over the sessions facets) and Query Output's menu. Its toolbar and the funnels set the monitor's sessions filter (view chip, Show chips, filter box, column value filters), which
 // ActivityMonitorService sends as the source's args; the backend filters (and sorts) the sample in memory.
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { activityLimits, sessionToggles, tableSpecs, viewChipNotes, viewChipTitles, viewChips } from '../../../../shared/activity/catalog'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { activityLimits, sessionToggles, tableSpecs, viewChipNotes, viewChipTitles, viewChips, type ViewChip } from '../../../../shared/activity/catalog'
 import type { ActivityColumnFilter } from '../../../../shared/activity/schema'
 import type { LiveTone } from '../../../../shared/live/catalog'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import { Chip, ChipGroup } from '../../kit/Chip'
 import SearchField from '../../kit/SearchField'
+import Segmented from '../../kit/Segmented'
 import { LiveGridPane, type LiveFilters } from '../../live/LiveGridPane'
 import type { LiveHandle, LiveSnapshot } from '../../live/LiveService'
 import { formatCount, plural } from '../../results/status'
@@ -71,27 +72,31 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
     clear: () => set({ columnFilters: [] }),
     maxValues: activityLimits.columnFilterValues
   }
+  const viewId = useId()
+  const clearFilters = () => { setClearSeq(seq => seq + 1); activity.clearProcessesFilter(state.id) }
+  const filteredEmpty = table?.descriptor.rowsAvailable === 0 && !problem && activeFilters(filter) > 0
   return <div ref={pane} className="activity-pane-content" data-activity-grid="processes" onFocus={sessionRows.onFocus}>
-    <PaneTools label="Sessions filters" chosen={'[aria-label="View"] [aria-pressed="true"]'} end={<>
+    <PaneTools label="Sessions filters" end={<>
       <FilterBox id={state.id} value={filter.text} clearSeq={clearSeq} onCommit={text => set({ text })} onDraft={setDrafting} />
       <button type="button" className="activity-tool icon-only" disabled={activeFilters(filter) === 0 && !drafting}
         onMouseDown={event => event.preventDefault()}
-        onClick={() => { setClearSeq(seq => seq + 1); activity.clearProcessesFilter(state.id) }}
+        onClick={clearFilters}
         aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters">
         <Icon name="clear-all" />
       </button>
       <PlanTools state={state} rows={sessionRows} />
     </>}>
-      <ChipGroup label="View" dense>
-        {viewChips.map(view => <Chip key={view} label={viewChipTitles[view]} title={viewChipNotes[view]} pressed={filter.view === view} onToggle={() => set({ view: filter.view === view ? 'all' : view })} />)}
-      </ChipGroup>
+      <Segmented id={viewId} label="View" value={filter.view} onChange={view => set({ view: view as ViewChip })}
+        segments={viewChips.map(view => ({ value: view, label: viewChipTitles[view], title: viewChipNotes[view] }))} />
       <span className="activity-tools-separator" aria-hidden="true" />
       <ChipGroup label="Show" dense>
         <Chip label={sessionToggles.showSystem.label} title={sessionToggles.showSystem.note} pressed={filter.showSystem} onToggle={() => set({ showSystem: !filter.showSystem })} />
         <Chip label={sessionToggles.showVaria.label} title={sessionToggles.showVaria.note} pressed={filter.showVaria} onToggle={() => set({ showVaria: !filter.showVaria })} />
       </ChipGroup>
     </PaneTools>
-    <PaneState problem={problem} hasRows={!!table} waiting={waiting}>
+    <PaneState problem={problem} hasRows={!!table} waiting={waiting}
+      empty={filteredEmpty ? 'No sessions match the filters.' : undefined}
+      emptyAction={filteredEmpty ? { label: 'Clear filters', run: clearFilters } : undefined}>
       <LiveGridPane pickedRows identity={sessionIdentity('sessions')} live={handle} probe={probe} table={0} label="Sessions" toneLabel={processesToneLabel} state={activity.gridState(state.id, 'processes')} filters={filters} onFind={find}
         onGrid={sessionRows.onGrid} rows={sessionRows.rows} onOpenLink={sessionRows.onOpenLink} />
     </PaneState>
