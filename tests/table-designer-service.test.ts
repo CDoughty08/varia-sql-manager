@@ -15,7 +15,7 @@ import type { ConnectionAuthentication } from '../src/shared/connection-targets'
 import type { RestoredSession } from '../src/shared/contracts'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { designerContribution } from '../src/renderer/src/contributions/designer'
-import { selectorPress, TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
+import { cellPress, selectorPress, TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
 import { columnGroups } from '../src/renderer/src/designer/TableDesigner'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { tempTableMessage } from '../src/shared/designer/schema'
@@ -614,6 +614,22 @@ describe('table designer', () => {
     expect(selectorPress(press(2), 'win32', false)).toBe('single')
     expect(selectorPress(press(1), 'win32', false)).toBeUndefined()
   })
+  it('classifies a press on a grid cell so secondary click keeps a selected row and primary click always moves', () => {
+    const press = (button: number, ctrlKey = false) => ({ button, ctrlKey })
+    expect(cellPress(press(0), 'win32', true)).toBe('move')
+    expect(cellPress(press(0), 'win32', false)).toBe('move')
+    expect(cellPress(press(0, true), 'win32', true)).toBe('move')
+    expect(cellPress(press(0, true), 'linux', true)).toBe('move')
+    expect(cellPress(press(2), 'win32', true)).toBe('moveKeepingSelection')
+    expect(cellPress(press(2), 'win32', false)).toBe('move')
+    expect(cellPress(press(1), 'win32', false)).toBeUndefined()
+    // macOS: Control+click is a secondary click, keeping selection on a selected row and moving on an unselected one.
+    expect(cellPress(press(0, true), 'darwin', true)).toBe('moveKeepingSelection')
+    expect(cellPress(press(0, true), 'darwin', false)).toBe('move')
+    expect(cellPress(press(2), 'darwin', true)).toBe('moveKeepingSelection')
+    expect(cellPress(press(2), 'darwin', false)).toBe('move')
+    expect(cellPress(press(0), 'darwin', true)).toBe('move')
+  })
   it('turns the text-only commands off while a designer is active, and the editor keys with them', async () => {
     const { context, designers, id, commands } = designer()
     await settled()
@@ -873,6 +889,174 @@ describe('table designer', () => {
     // Moving to the empty placeholder row flips rowSelected from true to false -> 1 publish.
     designers.setCurrent(id, 5, 'name')
     expect(publishes).toBe(1)
+  })
+  it('recovers a Table Designer draft after a crash when the server was added since last clean quit, refusing silent cross-login rebind and supporting explicit rebind', async () => {
+    const oldTargetId = '00000000-0000-4000-8000-000000000201'
+    const newTargetId = '00000000-0000-4000-8000-000000000202'
+    const diffTargetId = '00000000-0000-4000-8000-000000000203'
+    const handle1 = '00000000-0000-4000-8000-000000000211'
+    const handle2 = '00000000-0000-4000-8000-000000000212'
+    const handle3 = '00000000-0000-4000-8000-000000000213'
+
+    const f1 = workbenchFixture()
+    cleanups.push(() => f1.dispose())
+    f1.api.describeObject.mockImplementation(async params => ({ ok: true, value: params.dialog === 'tableDesigner' ? { tableDesigner: { ...model, database: params.target.name ?? '' }, elapsedMs: 1 } : { elapsedMs: 1 } }))
+    const attempt1 = f1.connections.beginConnect(connectionOptions, 1, oldTargetId)!
+    expect(f1.connections.accept({ ...connectionInfo(handle1, 1), server: connectionOptions.server, login: 'sa' }, connectionOptions, oldTargetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } }, attempt1).status).toBe('accepted')
+    const openId = f1.designers.open(tables(handle1))
+    await settled()
+    f1.designers.setCell(openId, 0, 'name', 'CustomerId')
+    f1.designers.setCell(openId, 0, 'type', 'int')
+    await f1.recovery.flush()
+    const written = f1.api.writeRecovery.mock.calls.map(([record]) => record).find(record => record.kind === 'tableDesigner')!
+    expect(written.targetId).toBe(oldTargetId)
+    expect(written.target).toMatchObject({
+      options: { server: connectionOptions.server, authentication: 'sql', username: connectionOptions.username },
+      expectedPrincipal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' }
+    })
+
+    // 1. Exact target match on a fresh workspace without oldTargetId -> automatically attaches & refreshes metadata.
+    const f2 = workbenchFixture()
+    cleanups.push(() => f2.dispose())
+    f2.api.describeObject.mockImplementation(async params => ({ ok: true, value: params.dialog === 'tableDesigner' ? { tableDesigner: { ...model, schemas: ['dbo', 'sales', 'reporting'], database: params.target.name ?? '' }, elapsedMs: 1 } : { elapsedMs: 1 } }))
+    f2.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'tableDesigner', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    f2.api.texts.set(written.id, { text: written.text, kind: 'tableDesigner', eol: 'lf', targetId: written.targetId, target: written.target })
+    await f2.recovery.recover([written.id])
+    const doc2 = f2.documents.getSnapshot().documents.find(doc => doc.kind === 'tableDesigner')!
+    expect(f2.designers.canSubmit(doc2.id)).toBe(false)
+    expect(f2.designers.get(doc2.id)?.restored).toBe(true)
+
+    const attempt2 = f2.connections.beginConnect(connectionOptions, 1, newTargetId)!
+    expect(f2.connections.accept({ ...connectionInfo(handle2, 1), server: connectionOptions.server, login: 'sa' }, connectionOptions, newTargetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } }, attempt2).status).toBe('accepted')
+    f2.targets.rememberConnection(handle2, newTargetId)
+    f2.targets.attachTarget(newTargetId, handle2, true)
+    await settled()
+    expect(f2.designers.live(doc2.id)).toBe(true)
+    expect(f2.designers.canSubmit(doc2.id)).toBe(true)
+    expect(f2.designers.get(doc2.id)?.restored).toBeUndefined()
+    expect(f2.designers.get(doc2.id)?.notice).toBeUndefined()
+    expect(f2.designers.get(doc2.id)?.model?.schemas).toEqual(['dbo', 'sales', 'reporting'])
+    expect(f2.designers.get(doc2.id)?.rows[0]?.name).toBe('CustomerId')
+
+    // 2. Different login on the same server -> must NOT silently rebind; explicit rebind attaches and refreshes.
+    const f3 = workbenchFixture()
+    cleanups.push(() => f3.dispose())
+    f3.api.describeObject.mockImplementation(async params => ({ ok: true, value: params.dialog === 'tableDesigner' ? { tableDesigner: { ...model, database: params.target.name ?? '' }, elapsedMs: 1 } : { elapsedMs: 1 } }))
+    f3.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'tableDesigner', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    f3.api.texts.set(written.id, { text: written.text, kind: 'tableDesigner', eol: 'lf', targetId: written.targetId, target: written.target })
+    await f3.recovery.recover([written.id])
+    const doc3 = f3.documents.getSnapshot().documents.find(doc => doc.kind === 'tableDesigner')!
+    const diffOptions = { ...connectionOptions, username: 'appuser' }
+    const attempt3 = f3.connections.beginConnect(diffOptions, 1, diffTargetId)!
+    expect(f3.connections.accept({ ...connectionInfo(handle3, 1), server: diffOptions.server, login: 'appuser' }, diffOptions, diffTargetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'appuser' } }, attempt3).status).toBe('accepted')
+    f3.targets.rememberConnection(handle3, diffTargetId)
+    f3.targets.attachTarget(diffTargetId, handle3, true)
+    await settled()
+    expect(f3.designers.live(doc3.id)).toBe(false)
+    expect(f3.designers.get(doc3.id)?.restored).toBe(true)
+
+    expect(f3.targets.rebindKeptDocument(doc3.id, handle3)).toBe(true)
+    await settled()
+    expect(f3.designers.live(doc3.id)).toBe(true)
+    expect(f3.designers.canSubmit(doc3.id)).toBe(true)
+    expect(f3.designers.get(doc3.id)?.restored).toBeUndefined()
+    expect(f3.designers.get(doc3.id)?.rows[0]?.name).toBe('CustomerId')
+  })
+  it('clears row selection in setCurrent (also on the already-current cell) so Delete Column and Set Primary Key act on the current row (UI-005)', async () => {
+    const { designers, commands, id, state, api } = designer()
+    await settled()
+    for (const name of ['OrderId', 'CustomerName', 'Notes']) designers.setCell(id, state().rows.length, 'name', name)
+
+    // Select row 0, set current to row 2, delete: row 2 (Notes) is gone, not row 0.
+    designers.select(id, 0)
+    expect(state().selected).toEqual([state().rows[0].key])
+    designers.setCurrent(id, 2, 'name')
+    expect(state().selected).toEqual([])
+    expect(state().anchor).toBeUndefined()
+    expect(state().current).toEqual({ row: 2, column: 'name' })
+    designers.deleteColumns(id)
+    expect(state().rows.map(row => row.name)).toEqual(['OrderId', 'CustomerName'])
+
+    // Re-add Notes, make OrderId primary key, select row 0, then move to row 2: Set Primary Key targets row 2, and context flips from Remove to Set.
+    designers.setCell(id, 2, 'name', 'Notes')
+    designers.select(id, 0)
+    designers.setPrimaryKey(id)
+    expect(commands.isEnabled('tableDesigner.removePrimaryKey')).toBe(true)
+    designers.setCurrent(id, 2, 'name')
+    expect(commands.isEnabled('tableDesigner.removePrimaryKey')).toBe(false)
+    expect(commands.isEnabled('tableDesigner.setPrimaryKey')).toBe(true)
+    designers.setPrimaryKey(id)
+    expect(state().primaryKey).toEqual([state().rows[2].key])
+
+    // Calling setCurrent on the cell that is already current still clears selection and anchor.
+    designers.select(id, 0)
+    expect(state().current).toEqual({ row: 0, column: 'name' })
+    expect(state().selected).toEqual([state().rows[0].key])
+    expect(state().anchor).toBe(state().rows[0].key)
+    designers.setCurrent(id, 0, 'name')
+    expect(state().selected).toEqual([])
+    expect(state().anchor).toBeUndefined()
+    // Shift-clicking row 2 afterwards does not resurrect row 0 as anchor, and sets row 2 as the new anchor for later range clicks.
+    designers.select(id, 2, 'range')
+    expect(state().selected).toEqual([state().rows[2].key])
+    expect(state().anchor).toBe(state().rows[2].key)
+    designers.select(id, 0, 'range')
+    expect(state().selected).toEqual(state().rows.map(row => row.key))
+
+    // Moving to the empty placeholder row clears selection and disables row commands.
+    designers.setCurrent(id, 3, 'name')
+    expect(state().selected).toEqual([])
+    expect(commands.isEnabled('tableDesigner.deleteColumn')).toBe(false)
+    designers.deleteColumns(id)
+    expect(state().rows.map(row => row.name)).toEqual(['OrderId', 'CustomerName', 'Notes'])
+
+    // Refusing Save on a problem column clears stale selection when jumping to that column.
+    designers.setCell(id, 2, 'type', 'bogus_type')
+    designers.select(id, 0)
+    expect(await designers.save(id)).toBe(false)
+    expect(state().current).toEqual({ row: 2, column: 'type' })
+    expect(state().selected).toEqual([])
+    expect(state().anchor).toBeUndefined()
+
+    // Preflight column error from the backend also clears stale selection when jumping to that column.
+    designers.setCell(id, 2, 'type', 'int')
+    designers.select(id, 0)
+    api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'NAME_IN_USE', message: 'The column name Notes is used twice.', retryable: false, column: 2 } } })
+    const saving = designers.save(id)
+    designers.answerName(id, 'Orders')
+    expect(await saving).toBe(false)
+    expect(state().current).toEqual({ row: 2, column: 'name' })
+    expect(state().selected).toEqual([])
+    expect(state().anchor).toBeUndefined()
+  })
+  it('starts a new range after the empty row, Delete Column or Save ended the selection (UI-005)', async () => {
+    const { designers, id, state } = designer()
+    await settled()
+    for (const name of ['OrderId', 'CustomerName', 'Notes', 'Total']) { designers.setCell(id, state().rows.length, 'name', name); designers.setCell(id, state().rows.length - 1, 'type', 'int') }
+    const names = () => state().rows.filter(row => state().selected.includes(row.key)).map(row => row.name)
+
+    // A click on the empty row's selector.
+    designers.select(id, 0)
+    designers.select(id, state().rows.length)
+    designers.select(id, 2, 'range')
+    expect(names()).toEqual(['Notes'])
+
+    // Delete Column, when the last row toggled is one that stays.
+    designers.select(id, 0)
+    designers.select(id, 3, 'toggle')
+    designers.select(id, 3, 'toggle')
+    designers.deleteColumns(id)
+    expect(state().rows.map(row => row.name)).toEqual(['CustomerName', 'Notes', 'Total'])
+    designers.select(id, 0, 'range')
+    expect(names()).toEqual(['CustomerName'])
+
+    // A successful Save.
+    const saving = designers.save(id)
+    designers.answerName(id, 'Orders')
+    expect(await saving).toBe(true)
+    expect(names()).toEqual([])
+    designers.select(id, 2, 'range')
+    expect(names()).toEqual(['Total'])
   })
 })
 

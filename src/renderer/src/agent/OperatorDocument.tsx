@@ -195,7 +195,7 @@ export default function OperatorDocument({ documentId }: { documentId: string })
   const pill = !model ? null : !model.operator ? <StatusPill tone="neutral" label="Not saved yet" /> : <StatusPill tone={model.operator.enabled ? 'success' : 'neutral'} label={model.operator.enabled ? 'Enabled' : 'Disabled'} />
   return <FieldHints resetKey={state.frame.section}><ObjectInspectorFrame id={`agent-operator-${state.id}`} surface="full" title={name} subtitle={model?.operator || saved ? 'Operator Properties' : 'New Operator'}
     crumbs={[{ label: state.server, title: state.login ? `${state.server} (${state.login})` : state.server }, { label: 'SQL Server Agent' }, { label: 'Operators' }]}
-    state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'operator', live)} room="Enabled">{pill}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
+    state={<DocumentState progress={phaseLabel} readOnly={model?.readOnly} unread={unreadNotice(state)} live={live} kept={keptNotice(state, 'operator', live)} keptTarget={{ documentId, server: state.server, noun: 'operator', isLive: () => operatorDocuments.live(documentId) }} room="Enabled">{pill}</DocumentState>} verbs={verbs} banner={banner} tabs={tabs} activeTab={state.frame.section}
     onSelectTab={id => operatorDocuments.setFrame(state.id, selectSection(state.frame, operatorSections, id))}
     attributes={{ 'data-agent-operator': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, onDeliver: destination => void operatorDocuments.deliver(state.id, destination) }}

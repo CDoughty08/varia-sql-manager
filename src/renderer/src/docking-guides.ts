@@ -20,7 +20,7 @@ export interface CrossWindowDragHost {
   dragLeaveWindow(targetWindowName?: string): void
   /** Commits a drop on `targetWindowName` at its CSS client point (Cases 1–3). */
   dropOnWindow(targetWindowName: string, ids: readonly string[], activeId: string | undefined, clientX: number, clientY: number): void
-  /** Tears off `ids` onto empty desktop (Case 4); `at` is in CSS pixels, or undefined on Wayland / timeout fallback. */
+  /** Tears off `ids` onto empty desktop (Case 4); `at` is in screen DIPs, or undefined on Wayland / timeout fallback. */
   tearOff(ids: readonly string[], activeId: string | undefined, at?: { readonly x: number; readonly y: number }): void
 }
 
@@ -545,8 +545,7 @@ export class DockingGuides implements PositionResolver {
         cross.dropOnWindow(dest.name, sourceIds, activeId, client.x, client.y)
         return
       }
-      const scale = Number.isFinite(sourceRect.zoomFactor) && sourceRect.zoomFactor > 0 ? sourceRect.zoomFactor : 1
-      cross.tearOff(sourceIds, activeId, { x: Math.round(dip.x / scale), y: Math.round(dip.y / scale) })
+      cross.tearOff(sourceIds, activeId, { x: Math.round(dip.x), y: Math.round(dip.y) })
     } catch (error) {
       this.failed(error)
     } finally {

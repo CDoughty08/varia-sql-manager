@@ -19,7 +19,9 @@ import {
 } from '../src/main/ssis-studio/dataflow'
 import {
   DataFlowHistory,
+  addDataFlowComponentFromToolbox,
   applyPropagationSnapshotToModel,
+  rekeyDataFlowComponentIds,
   renameDataFlowComponent,
   type DataFlowModelState
 } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
@@ -366,6 +368,22 @@ describe('SSIS Studio Downstream Schema Propagation (PR 7A)', () => {
     expect(redone).not.toBeNull()
     expect(redone!.components[0]?.columns[0]?.formattedType).toBe('wstr(200)')
     expect(redone!.diagnostics).toHaveLength(0)
+  })
+
+  it('leaves a component renamed before the snapshot the id the package has it under', () => {
+    const flow = ['Email', 'Load'].reduce((state, name) => {
+      const { state: next, created } = addDataFlowComponentFromToolbox(state, 'Sort', { x: 0, y: 0 }, 'Package\\DFT')
+      const renamed = renameDataFlowComponent(next, created.id, name)
+      return rekeyDataFlowComponentIds(renamed, [[created.id, `Package\\DFT\\${name}`]])
+    }, { components: [], paths: [], layout: { nodes: {}, annotations: [] } } as DataFlowModelState)
+    const renamed = renameDataFlowComponent(flow, 'Package\\DFT\\Email', 'Clean')
+    const answer = (names: readonly string[]) => ({ components: names.map(name => ({ ...renamed.components[0]!, id: `Package\\DFT\\${name}`, refId: `Package\\DFT\\${name}`, name })), paths: [], tracesByLineageId: {}, diagnostics: [{ code: 'X', severity: 'info' as const, message: '', componentId: 'Package\\DFT\\Clean' }] })
+    const ids = (state: DataFlowModelState) => state.components.map(({ id, name }) => [name, id.split('\\').at(-1)])
+    const next = applyPropagationSnapshotToModel(renamed, answer(['Clean', 'Load']))
+    expect(ids(next)).toEqual([['Clean', 'Email'], ['Load', 'Load']])
+    expect(next.diagnostics![0]!.componentId).toBe('Package\\DFT\\Email')
+    // A blueprint can bring a component with the name that is free now.
+    expect(ids(applyPropagationSnapshotToModel(renamed, answer(['Clean', 'Load', 'Email'])))).toEqual([['Clean', 'Email'], ['Load', 'Load'], ['Email', 'Clean']])
   })
 
   it('auto-selects only safe changes by default, groups per hop, and renders banner & drawer with zero inline <svg>', () => {

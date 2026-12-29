@@ -20,6 +20,7 @@ import { gesturesFor } from '../core/gestures'
 import type { ExplorerMenuNode } from '../menus/targets'
 import type { LiveConnection } from '../services/connections'
 import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
+import { liveConnectionOn, liveTargetConnection } from '../agent/kept-documents'
 import type { QueryDocument } from '../documents'
 
 /** A grid row: the column's name, the Data Type cell's text and the type it names (undefined while the text names none,
@@ -217,18 +218,22 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   }
   /** A primary key or identity column never allows nulls, so its Allow Nulls is greyed. */
   nullsLocked(state: DesignerState, row: DesignerRow): boolean { return state.primaryKey.includes(row.key) || !!row.identity }
-  setCurrent(id: string, row: number, column: DesignerColumn): void {
+  /** Moves the current cell and ends any earlier row selection, also when the cell is already current. keepSelection
+   *  leaves the selected rows alone, for a press that opens the menu on one of them. */
+  setCurrent(id: string, row: number, column: DesignerColumn, keepSelection = false): void {
     const state = this.get(id)
     if (!state) return
     const index = Math.max(0, Math.min(row, state.rows.length))
-    if (state.current.row !== index || state.current.column !== column) this.patch(id, { current: { row: index, column } })
+    const clear = !keepSelection && (state.selected.length > 0 || state.anchor !== undefined)
+    if (state.current.row === index && state.current.column === column && !clear) return
+    this.patch(id, { current: { row: index, column }, ...clear ? { selected: [], anchor: undefined } : {} })
   }
   /** A click on a row selector: one row, Ctrl/⌘ toggles it, Shift extends from the last one chosen. */
   select(id: string, rowIndex: number, mode: 'single' | 'toggle' | 'range' = 'single'): void {
     const state = this.get(id)
     if (!state) return
     const row = state.rows[rowIndex]
-    if (!row) { this.patch(id, { selected: [], current: { row: state.rows.length, column: state.current.column } }); return }
+    if (!row) { this.patch(id, { selected: [], anchor: undefined, current: { row: state.rows.length, column: state.current.column } }); return }
     const anchorIndex = state.rows.findIndex(item => item.key === state.anchor)
     let selected: number[]
     if (mode === 'toggle') selected = state.selected.includes(row.key) ? state.selected.filter(key => key !== row.key) : [...state.selected, row.key]
@@ -236,7 +241,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       const [from, to] = anchorIndex < rowIndex ? [anchorIndex, rowIndex] : [rowIndex, anchorIndex]
       selected = state.rows.slice(from, to + 1).map(item => item.key)
     } else selected = [row.key]
-    this.patch(id, { selected, anchor: mode === 'range' ? state.anchor : row.key, current: { row: rowIndex, column: state.current.column } })
+    this.patch(id, { selected, anchor: mode === 'range' && anchorIndex >= 0 ? state.anchor : row.key, current: { row: rowIndex, column: state.current.column } })
   }
   /** The rows selected, else the current row: what the key and column commands act on. */
   private targets(state: DesignerState): DesignerRow[] {
@@ -275,7 +280,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     const gone = new Set(this.targets(state).map(row => row.key))
     if (!gone.size) return
     const rows = state.rows.filter(row => !gone.has(row.key))
-    this.edit(id, { rows, primaryKey: state.primaryKey.filter(key => !gone.has(key)), selected: [], current: { row: Math.min(state.current.row, rows.length), column: state.current.column } })
+    this.edit(id, { rows, primaryKey: state.primaryKey.filter(key => !gone.has(key)), selected: [], anchor: undefined, current: { row: Math.min(state.current.row, rows.length), column: state.current.column } })
   }
   /** Column Properties: (Name), Allow Nulls, Data Type, Length, Precision, Scale, (Is Identity), Identity Increment and Seed. */
   setColumnProperty(id: string, rowIndex: number, property: 'name' | 'allowNulls' | 'dataType' | 'length' | 'precision' | 'scale' | 'isIdentity' | 'identityIncrement' | 'identitySeed', value: string): void {
@@ -401,7 +406,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined
     if (value && !value.error) {
       const label = `${design.schema}.${design.name}`
-      this.patch(id, { phase: 'saved', dirty: false, error: undefined, notice: designerStrings.savedDetail(label), selected: [] })
+      this.patch(id, { phase: 'saved', dirty: false, error: undefined, notice: designerStrings.savedDetail(label), selected: [], anchor: undefined })
       this.options.notices.notify({ severity: 'success', key: designerNoticeKey(id), message: designerStrings.saved(label) })
       this.options.documents.setDirty(id, false)
       const folderNodeId = this.resolveFolderNodeId(connectionId, state, design.schema)
@@ -418,7 +423,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     // The preflight's refusal of a column (a name the catalog collation finds used twice) makes its name cell current.
     const row = value?.error?.column === undefined ? -1 : state.rows.indexOf(TableDesignerService.columnRows(state)[value.error.column])
     this.show(id)
-    this.patch(id, { phase: 'ready', error: message, ...row >= 0 ? { current: { row, column: 'name' as const } } : {} }, failureReport(result, designerStrings.savingContext))
+    this.patch(id, { phase: 'ready', error: message, ...row >= 0 ? { current: { row, column: 'name' as const }, selected: [], anchor: undefined } : {} }, failureReport(result, designerStrings.savingContext))
     if (row >= 0) this.options.focus?.(id)
     return false
   }
@@ -431,7 +436,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     if (!first) return true
     const column: DesignerColumn = first.property === 'dataType' || first.property === 'identity' ? 'type' : first.property === 'allowNulls' ? 'nulls' : 'name'
     this.show(id)
-    this.patch(id, { error: first.message, ...first.row !== undefined ? { current: { row: first.row, column } } : {}, ...first.property === 'tableName' || first.property === 'schema' ? { propertiesVisible: true } : {} })
+    this.patch(id, { error: first.message, ...first.row !== undefined ? { current: { row: first.row, column }, selected: [], anchor: undefined } : {}, ...first.property === 'tableName' || first.property === 'schema' ? { propertiesVisible: true } : {} })
     this.options.focus?.(id)
     return false
   }
@@ -523,6 +528,19 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  rebindKeptTarget(id: string, connectionId: string, targetId: string): boolean {
+    const state = this.get(id)
+    if (this.disposed || !state?.restored || this.live(id)) return false
+    const connection = liveTargetConnection(this.options.connections, this.options.targetIdOf, connectionId, targetId)
+    if (!connection) return false
+    this.targetBindings.bindTarget(id, targetId)
+    this.rereadOn.delete(id)
+    if (state.server !== connection.server) {
+      this.patch(id, { server: connection.server, notice: keptDesignerText.restored(connection.server) })
+      this.caption(id)
+    }
+    return true
+  }
   /** Hot exit and AutoRecover: keeps a dirty editable table design as bounded JSON (no secrets). */
   keep(id: string): string | undefined {
     const state = this.get(id)
@@ -568,11 +586,13 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       }
     })
     const primaryKey = decoded.primaryKey.map(index => rows[index]?.key).filter((key): key is number => key !== undefined)
-    const document = this.options.documents.openKeptCustom('tableDesigner', designerCaption(decoded.server, decoded.database, decoded.schema, decoded.name), decoded.database, kept.targetId)
+    const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
+    const server = live ? live.server : decoded.server
+    const document = this.options.documents.openKeptCustom('tableDesigner', designerCaption(server, decoded.database, decoded.schema, decoded.name), decoded.database, kept.targetId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     const state: DesignerState = {
       id: document.id,
-      server: decoded.server,
+      server,
       database: decoded.database,
       phase: 'ready',
       ...decoded.model ? { model: decoded.model } : {},
@@ -586,7 +606,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       current: { row: 0, column: 'name' },
       revision: 1,
       dirty: true,
-      notice: keptDesignerText.restored(decoded.server),
+      notice: keptDesignerText.restored(server),
       propertiesVisible: decoded.propertiesVisible ?? false,
       identityExpanded: decoded.identityExpanded ?? true,
       order: decoded.order ?? 'categorized',
@@ -595,10 +615,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     }
     this.put(state)
     this.options.documents.setDirty(document.id, true)
-    const liveConnection = kept.targetId
-      ? this.options.connections.getSnapshot().find(connection => !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected') && this.options.targetIdOf?.(connection.id) === kept.targetId)
-      : undefined
-    if (liveConnection) this.options.documents.update(document.id, { connectionId: liveConnection.id })
+    if (live) this.options.documents.update(document.id, { connectionId: live.id })
     return document
   }
   attachesOnReconnect(id: string): boolean { return !!this.get(id)?.restored }
@@ -729,7 +746,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       ?? state.folderNodeId
   }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
-  private live(id: string): boolean {
+  live(id: string): boolean {
     const connectionId = this.connectionOf(id)
     return this.targetBindings.matchesConnection(id, connectionId) && this.options.connections.getSnapshot().some(connection => connection.id === connectionId && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected'))
   }
@@ -809,6 +826,15 @@ export function selectorPress(event: { readonly button: number; readonly ctrlKey
   if (press === 'secondary') return 'single'
   const gestures = gesturesFor(platform)
   return gestures.matches('grid.extendSelection', event) ? 'range' : gestures.matches('grid.addToSelection', event) ? 'toggle' : 'single'
+}
+
+/** What a press on a grid cell does: a primary press moves to the cell (ending any row selection); a secondary press
+ *  on a selected row also moves there but keeps the selection: in the designer menu Delete Column and Set Primary Key act
+ *  on the selected rows, and Insert Column on the current one. */
+export function cellPress(event: { readonly button: number; readonly ctrlKey: boolean }, platform: Platform, selected: boolean): 'move' | 'moveKeepingSelection' | undefined {
+  const press = pressButton(event, platform)
+  if (!press) return undefined
+  return press === 'secondary' && selected ? 'moveKeepingSelection' : 'move'
 }
 
 /** Whether a type takes each parameter, for Column Properties' Length, Precision and Scale rows. */

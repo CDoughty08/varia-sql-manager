@@ -1,5 +1,6 @@
 import type { ApiResult, RecoveredDocument, RecoveryEntry, SqlFile, VariaApi } from '../../../shared/contracts'
-import { recoveryLimits, type MultiTargetRecoveryEntry } from '../../../shared/files/recovery'
+import { findMatchingLiveSqlServerTarget } from '../../../shared/connection-targets'
+import { recoveryLimits, recoveryTargetOf, type MultiTargetRecoveryEntry, type RecoveryTarget } from '../../../shared/files/recovery'
 import { isKeptCustomKind, keptCustomMaxChars } from '../../../shared/files/session'
 import { keptAgentText } from '../../../shared/agent/kept'
 import { keptDesignerText } from '../../../shared/designer/kept'
@@ -8,6 +9,7 @@ import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
 import { isCustomKind, type QueryDocument } from '../documents'
+import type { ConnectionTargetService } from './connection-targets'
 import type { DocumentService } from './documents'
 import type { FileService } from './files'
 
@@ -21,12 +23,42 @@ export interface RecoveryServiceOptions {
   readonly settings: ExternalStore<{ readonly values: SettingsValues }>
   /** The server a connection is to, as the Recover dialog names it. */
   readonly server?: (connectionId: string) => string | undefined
+  /** Non-secret SQL Server target registration kept alongside `targetId` for kept custom documents. */
+  readonly target?: (targetId: string) => RecoveryTarget | undefined
+  /** Resolves a recovered custom document's target against already-live targets (exact destination + verified account only). */
+  readonly matchTarget?: (targetId: string, target: RecoveryTarget) => string | undefined
+  /** Registers a recovered custom document's non-secret target offline after reopening, if not already in the workspace. */
+  readonly registerTarget?: (targetId: string, target: RecoveryTarget) => void
   /** A banner warning; AutoRecover reports its first failure in a session and keeps going. */
   readonly warn: (message: string) => void
   readonly timers?: Timers
   readonly newId?: () => string
   /** A recovered BigQuery query's jobs, to re-attach to once it connects (QueryService.restoreJobs). */
   readonly restoredJobs?: (tabId: string, jobs: NonNullable<RecoveredDocument['jobs']>) => void
+}
+/** Shared non-secret target callbacks wiring `RecoveryService` to `ConnectionTargetService`. */
+export function recoveryTargetBindings(
+  connectionTargets: Pick<ConnectionTargetService, 'get' | 'getSnapshot' | 'add'>
+): Pick<RecoveryServiceOptions, 'target' | 'matchTarget' | 'registerTarget'> {
+  return {
+    target: targetId => recoveryTargetOf(connectionTargets.get(targetId)),
+    matchTarget: (targetId, target) => {
+      if (connectionTargets.get(targetId)?.lifecycle.state === 'connected') return targetId
+      return findMatchingLiveSqlServerTarget(connectionTargets.getSnapshot(), target)?.id
+    },
+    registerTarget: (targetId, target) => {
+      if (connectionTargets.get(targetId)) return
+      connectionTargets.add({
+        id: targetId,
+        options: target.options,
+        details: target.details ?? { autoReconnect: 'inherit' },
+        inExplorer: false,
+        resumeWanted: false,
+        ...target.profileId ? { profileId: target.profileId } : {},
+        ...target.expectedPrincipal ? { expectedPrincipal: target.expectedPrincipal } : {}
+      })
+    }
+  }
 }
 /** When a copy was saved, as the Recover dialog says it: "just now", "5 minutes ago", "yesterday", "3 days ago". */
 export function savedAgo(savedAt: string, now: number = Date.now()): string {
@@ -39,7 +71,7 @@ export function savedAgo(savedAt: string, now: number = Date.now()): string {
   return format.format(Math.round(seconds / 86_400), 'day')
 }
 /** A query's record, and the combined edit revision, engine, displayed metadata, and multi-target signature it holds (none until a write succeeded). */
-interface Kept { readonly id: string; version?: number; provider?: string; jobKey?: string; name?: string; fileId?: string; eol?: 'lf' | 'crlf'; server?: string; database?: string; state?: string; targetId?: string; multiSignature?: string }
+interface Kept { readonly id: string; version?: number; provider?: string; jobKey?: string; name?: string; fileId?: string; eol?: 'lf' | 'crlf'; server?: string; database?: string; state?: string; targetId?: string; targetSignature?: string; multiSignature?: string }
 const minuteMs = 60_000
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 const failed = (error: unknown) => error instanceof Error ? error.message : 'The operation failed.'
@@ -194,20 +226,23 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
     // A document with no durable target could never connect again once recovered, so it is not copied.
     if (!document || !isKeptCustomKind(document.kind) || state === undefined || state.length > keptCustomMaxChars(document.kind) || !document.targetId) return
     const current = this.kept.get(tabId), targetId = document.targetId
+    const target = this.options.target?.(targetId)
+    const targetSignature = target ? JSON.stringify(target) : undefined
     const name = document.name.slice(0, recoveryLimits.nameChars)
     const rawServer = document.connectionId ? this.options.server?.(document.connectionId) : undefined
     const server = rawServer ? rawServer.slice(0, recoveryLimits.serverChars) : undefined
     const database = document.database ? document.database.slice(0, recoveryLimits.databaseChars) : undefined
-    if (current?.state === state && current.targetId === targetId && current.name === name && current.server === server && current.database === database) return
+    if (current?.state === state && current.targetId === targetId && current.targetSignature === targetSignature && current.name === name && current.server === server && current.database === database) return
     const kept: Kept = current ?? { id: this.options.newId?.() ?? crypto.randomUUID() }
     this.kept.set(tabId, kept)
     try {
       unwrap(await this.options.api.writeRecovery({
         id: kept.id, name, kind: document.kind, eol: 'lf', ...server ? { server } : {},
-        ...database ? { database } : {}, ...targetId ? { targetId } : {}, text: state
+        ...database ? { database } : {}, ...targetId ? { targetId } : {}, ...target ? { target } : {}, text: state
       }))
       kept.state = state
       kept.targetId = targetId
+      kept.targetSignature = targetSignature
       kept.name = name
       kept.server = server
       kept.database = database
@@ -271,8 +306,10 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
           // A kept custom document's copy reopens through its own service, on the target it was kept with.
           if (isKeptCustomKind(taken.kind)) {
             const text = taken.kind === 'tableDesigner' ? keptDesignerText : keptAgentText
+            const targetId = taken.targetId && taken.target ? this.options.matchTarget?.(taken.targetId, taken.target) ?? taken.targetId : taken.targetId
             let reopened
-            try { reopened = this.options.documents.reopenKept(taken.kind, { name: taken.name, state: taken.text, ...taken.targetId ? { targetId: taken.targetId } : {} }) } catch { problems.push(text.unreadable(taken.name)); continue }
+            try { reopened = this.options.documents.reopenKept(taken.kind, { name: taken.name, state: taken.text, ...targetId ? { targetId } : {} }) } catch { problems.push(text.unreadable(taken.name)); continue }
+            if (taken.targetId && taken.target && targetId === taken.targetId) this.options.registerTarget?.(taken.targetId, taken.target)
             this.kept.set(reopened.id, { id })
             continue
           }

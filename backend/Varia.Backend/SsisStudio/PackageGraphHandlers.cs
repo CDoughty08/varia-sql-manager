@@ -6,6 +6,7 @@ using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.DataFlow;
+using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Backend.SsisStudio;
 
@@ -1261,6 +1262,24 @@ internal static class PackageGraphMapper
 
         WriteTextAtomic(canonicalRoot, safePath, freshJson);
     }
+
+    /// <summary>Lets the script links of tasks and components that this save renamed follow them in the layout sidecar.</summary>
+    public static void MoveScriptBindings(string canonicalRoot, string sidecarPath, ScriptBindingTracker scripts)
+    {
+        var info = new FileInfo(SsisPathGuard.ResolveContainedPath(canonicalRoot, sidecarPath));
+        if (!info.Exists || info.Length > VariaLayoutSerializer.MaxSidecarBytes) return;
+        VariaLayoutSidecar sidecar;
+        try
+        {
+            sidecar = VariaLayoutSerializer.ParseJson(SsisAtomicFile.ReadAllTextShared(info.FullName));
+        }
+        catch (SsisCoreException)
+        {
+            // A sidecar that cannot be read links nothing, and the package is saved without it all the same.
+            return;
+        }
+        if (scripts.MoveBindings(sidecar)) WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
+    }
 }
 
 internal sealed class LoadPackageGraphHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
@@ -1358,9 +1377,7 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
-        var sidecarPath = args.Layout is not null
-            ? VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg)
-            : null;
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
         PackageFileGuard.RequireUnchanged(resolvedPkg, args.BaseSha256);
 
@@ -1370,6 +1387,8 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
             resolvedPkg,
             args.SolutionSessionId,
             args.ProjectKey);
+
+        var scripts = new ScriptBindingTracker(package);
 
         if (args.PackageProperties is not null)
         {
@@ -1418,12 +1437,13 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
         }
 
         PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, xml);
+        PackageGraphMapper.MoveScriptBindings(canonicalRoot, sidecarPath, scripts);
 
         var layoutSaved = false;
         if (args.Layout is not null)
         {
             var sidecar = PackageGraphMapper.FromLayoutDto(args.Layout);
-            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath!, sidecar);
+            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
             layoutSaved = true;
         }
 

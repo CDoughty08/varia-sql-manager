@@ -479,6 +479,28 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
   })
 
+  it('closes CanvasSelectionOverflow when another document in front takes its trigger off the page', () => {
+    const watching: { run: () => void; targets: Element[] }[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      readonly targets: Element[] = []
+      constructor(run: () => void) { watching.push({ run, targets: this.targets }) }
+      observe(target: Element) { this.targets.push(target) }
+      disconnect() { this.targets.length = 0 }
+    })
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); vi.unstubAllGlobals() })
+    act(() => { root.render(createElement(CanvasSelectionOverflow, { selectionKey: 'cf:n1', items: [{ id: 'del', label: 'Delete', onSelect: vi.fn() }] })) })
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
+    const rects = vi.spyOn(trigger, 'getClientRects').mockReturnValue([new DOMRect(500, 90, 28, 26)] as unknown as DOMRectList)
+    const laidOut = () => act(() => { for (const { run, targets } of [...watching]) if (targets.includes(trigger)) run() })
+    act(() => { trigger.click() })
+    laidOut()
+    expect(document.body.querySelector('.ssis-selection-overflow')).not.toBeNull()
+    rects.mockReturnValue([] as unknown as DOMRectList)
+    laidOut()
+    expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
+  })
+
   it('settles deferred menu blur-bailout when focus moves elsewhere or menu closes without restoring focus, but stays open when menu restores focus', async () => {
     const host = document.createElement('div')
     const titleMenus = document.createElement('div')

@@ -500,7 +500,7 @@ internal sealed class ProtocolHost
             {
                 writer.WriteString("details");
                 writer.WriteMapHeader((details.Number is null ? 0 : 1) + (details.State is null ? 0 : 1) + (details.Class is null ? 0 : 1) + (details.Server is null ? 0 : 1)
-                    + (details.Reason is null ? 0 : 1) + (details.Exception is null ? 0 : 1));
+                    + (details.Reason is null ? 0 : 1) + (details.Exception is null ? 0 : 1) + (details.Row is null ? 0 : 1) + (details.Field is null ? 0 : 1));
                 if (details.Number is { } number) { writer.WriteString("number"); writer.WriteInt64(number); }
                 if (details.State is { } state) { writer.WriteString("state"); writer.WriteInt64(state); }
                 if (details.Class is { } level) { writer.WriteString("class"); writer.WriteInt64(level); }
@@ -515,6 +515,8 @@ internal sealed class ProtocolHost
                     writer.WriteString("exception");
                     writer.WriteString(exception.Length > ErrorDetailsLimits.MaxExceptionLength ? exception[..ErrorDetailsLimits.MaxExceptionLength] : exception);
                 }
+                if (details.Row is { } row) { writer.WriteString("row"); writer.WriteInt64(row); }
+                if (details.Field is { } field) { writer.WriteString("field"); writer.WriteString(field); }
             }
         });
 

@@ -2,53 +2,9 @@ import { z } from 'zod'
 import { boundedRecord } from '../zod-bounds.ts'
 import { ssisProtectionLevels, ssisStudioLimits, type SsisProtectionLevel } from './contracts.ts'
 import { ssisFileSha256Schema } from './package-files.ts'
+import { MAX_SSIS_NAME_CHARS, validateSsisDesignValue, validateSsisName } from './variable-validation.ts'
 
-// ============================================================================
-// SSIS Data Type Catalogs (Project.params TypeCodes & .dtsx VARENUM Codes)
-// ============================================================================
-
-export interface SsisDataTypeOption {
-  readonly code: number
-  readonly name: string
-  readonly ssisType: string
-}
-
-/** System.TypeCode values used in Project.params <SSIS:Property SSIS:Name="DataType">. */
-export const ssisProjectParamTypes: readonly SsisDataTypeOption[] = [
-  { code: 18, name: 'String', ssisType: 'DT_WSTR(4000)' },
-  { code: 9, name: 'Int32', ssisType: 'DT_I4' },
-  { code: 11, name: 'Int64', ssisType: 'DT_I8' },
-  { code: 7, name: 'Int16', ssisType: 'DT_I2' },
-  { code: 3, name: 'Boolean', ssisType: 'DT_BOOL' },
-  { code: 16, name: 'DateTime', ssisType: 'DT_DBTIMESTAMP' },
-  { code: 15, name: 'Decimal', ssisType: 'DT_DECIMAL(4)' },
-  { code: 14, name: 'Double', ssisType: 'DT_R8' },
-  { code: 13, name: 'Single', ssisType: 'DT_R4' },
-  { code: 6, name: 'Byte', ssisType: 'DT_UI1' },
-  { code: 5, name: 'SByte', ssisType: 'DT_I1' },
-  { code: 8, name: 'UInt16', ssisType: 'DT_UI2' },
-  { code: 10, name: 'UInt32', ssisType: 'DT_UI4' },
-  { code: 12, name: 'UInt64', ssisType: 'DT_UI8' }
-] as const
-
-/** OLE Automation VARENUM values used in .dtsx <DTS:VariableValue DTS:DataType="...">. */
-export const ssisVariableTypes: readonly SsisDataTypeOption[] = [
-  { code: 8, name: 'String', ssisType: 'DT_WSTR(4000)' },
-  { code: 3, name: 'Int32', ssisType: 'DT_I4' },
-  { code: 20, name: 'Int64', ssisType: 'DT_I8' },
-  { code: 2, name: 'Int16', ssisType: 'DT_I2' },
-  { code: 11, name: 'Boolean', ssisType: 'DT_BOOL' },
-  { code: 7, name: 'DateTime', ssisType: 'DT_DBTIMESTAMP' },
-  { code: 14, name: 'Decimal', ssisType: 'DT_DECIMAL(4)' },
-  { code: 5, name: 'Double', ssisType: 'DT_R8' },
-  { code: 4, name: 'Single', ssisType: 'DT_R4' },
-  { code: 17, name: 'Byte', ssisType: 'DT_UI1' },
-  { code: 16, name: 'SByte', ssisType: 'DT_I1' },
-  { code: 18, name: 'UInt16', ssisType: 'DT_UI2' },
-  { code: 19, name: 'UInt32', ssisType: 'DT_UI4' },
-  { code: 21, name: 'UInt64', ssisType: 'DT_UI8' },
-  { code: 13, name: 'Object', ssisType: 'DT_UNKNOWN' }
-] as const
+export { ssisProjectParamTypes, ssisVariableTypes, type SsisDataTypeOption } from './data-types.ts'
 
 export const ssisExpressionLimits = {
   maxExpressionChars: 4_000,
@@ -56,7 +12,9 @@ export const ssisExpressionLimits = {
   maxParentScopes: 128,
   maxOverrides: 128,
   maxOverrideKeyChars: 260,
-  maxOverrideValueChars: 4_096,
+  maxOverrideValueChars: 65_536,
+  /** All values together, so that they fit in one request. */
+  maxOverrideChars: 1_000_000,
   maxDesignValueChars: 65_536
 } as const
 
@@ -202,6 +160,10 @@ export interface SsisExpressionOverrideInput {
   readonly value?: string
   readonly dataType?: string
   readonly isNull?: boolean
+  /** The variable is evaluated from this, with `value` as its design value, as a saved one is. */
+  readonly expression?: string
+  /** The variable is masked, as a saved sensitive one is; it has no value here. */
+  readonly sensitive?: true
 }
 
 export interface SsisEvaluateExpressionInput {
@@ -212,6 +174,8 @@ export interface SsisEvaluateExpressionInput {
   readonly parentScopeIds?: readonly string[]
   readonly expression: string
   readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+  /** Variables of the saved package, as `User::Name`, that the open one no longer has where the expression stands. */
+  readonly removedVariables?: readonly string[]
   /** Accepts `@[User::X] = ...`, which only some expressions may do. */
   readonly allowAssignment?: boolean
   readonly requestId?: string
@@ -310,6 +274,7 @@ export interface SsisStudioExpressionMainMethods {
       readonly scopeId?: string
       readonly parentScopeIds?: readonly string[]
       readonly overrides?: Readonly<Record<string, SsisExpressionOverrideInput>>
+      readonly removedVariables?: readonly string[]
       readonly allowAssignment?: boolean
     }
     result: SsisEvaluateExpressionResult
@@ -321,8 +286,13 @@ export interface SsisStudioExpressionMainMethods {
 // ============================================================================
 
 const opaqueId = z.uuid()
-const ssisIdentifier = z.string().trim().min(1).max(ssisStudioLimits.maxNameChars)
+const ssisIdentifier = z.string().trim().min(1).max(MAX_SSIS_NAME_CHARS)
   .refine(name => !name.includes('\0'), 'Name contains an invalid NUL character.')
+const ssisReferableName = ssisIdentifier.superRefine((name, ctx) => {
+  // An empty one is refused above.
+  const message = name && validateSsisName(name, 'Name')
+  if (message) ctx.addIssue({ code: 'custom', message })
+})
 const validProjectParamTypeCodes = new Set([1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18])
 const validVariableTypeCodes = new Set([2, 3, 4, 5, 6, 7, 8, 11, 13, 14, 16, 17, 18, 19, 20, 21, 72])
 
@@ -333,7 +303,7 @@ export const ssisGetProjectParamsSchema = z.object({
 
 export const ssisProjectParamSaveItemSchema = z.object({
   id: z.string().max(128).optional(),
-  name: ssisIdentifier,
+  name: ssisReferableName,
   previousName: z.string().max(ssisStudioLimits.maxNameChars).optional(),
   dataType: z.number().int().refine(code => validProjectParamTypeCodes.has(code), 'Unsupported SSIS project parameter dataType code.'),
   sensitive: z.boolean(),
@@ -344,7 +314,11 @@ export const ssisProjectParamSaveItemSchema = z.object({
 }).strict().refine(
   item => !(item.sensitive && item.value !== undefined && item.value.length > 0),
   'Sensitive parameter values must be updated via setSecret, never saveProjectParams.'
-)
+).superRefine((item, ctx) => {
+  if (item.sensitive) return
+  const valueError = validateSsisDesignValue(item.value, 'projectParam', item.dataType)
+  if (valueError) ctx.addIssue({ code: 'custom', path: ['value'], message: valueError })
+})
 
 export const ssisSaveProjectParamsSchema = z.object({
   projectId: opaqueId,
@@ -367,8 +341,9 @@ export const ssisVariableSaveItemSchema = z.object({
     name: z.string().max(ssisStudioLimits.maxNameChars)
   }).strict().optional(),
   scopeId: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  // The pane shows a namespace but cannot change it: the backend refuses a new one that breaks a reference and keeps the file's own.
   namespace: ssisIdentifier.refine(ns => ns.toLowerCase() !== 'system', 'System:: variables are read-only.'),
-  name: ssisIdentifier,
+  name: ssisReferableName,
   dataType: z.number().int().refine(code => validVariableTypeCodes.has(code), 'Unsupported SSIS variable VARENUM dataType code.'),
   value: z.string().max(ssisExpressionLimits.maxDesignValueChars).optional(),
   sensitive: z.boolean(),
@@ -380,7 +355,11 @@ export const ssisVariableSaveItemSchema = z.object({
 }).strict().refine(
   item => !(item.sensitive && item.value !== undefined && item.value.length > 0),
   'Sensitive variable values must be updated via setSecret, never savePackageVariables.'
-)
+).superRefine((item, ctx) => {
+  if (item.sensitive || (item.evaluateAsExpression && item.expression.trim().length > 0)) return
+  const valueError = validateSsisDesignValue(item.value, 'variable', item.dataType)
+  if (valueError) ctx.addIssue({ code: 'custom', path: ['value'], message: valueError })
+})
 
 export const ssisSavePackageVariablesSchema = z.object({
   projectId: opaqueId.optional(),
@@ -393,8 +372,13 @@ export const ssisSavePackageVariablesSchema = z.object({
 export const ssisExpressionOverrideSchema = z.object({
   value: z.string().max(ssisExpressionLimits.maxOverrideValueChars).optional(),
   dataType: z.string().max(64).optional(),
-  isNull: z.boolean().optional()
-}).strict()
+  isNull: z.boolean().optional(),
+  expression: z.string().min(1).max(ssisExpressionLimits.maxExpressionChars).optional(),
+  sensitive: z.literal(true).optional()
+}).strict().refine(
+  item => !item.sensitive || (item.value === undefined && item.expression === undefined),
+  'A sensitive variable is evaluated without a value.'
+)
 
 export const ssisEvaluateExpressionSchema = z.object({
   projectId: opaqueId.optional(),
@@ -403,6 +387,7 @@ export const ssisEvaluateExpressionSchema = z.object({
   parentScopeIds: z.array(z.string().min(1).max(ssisStudioLimits.maxPathChars)).max(ssisExpressionLimits.maxParentScopes).optional(),
   expression: z.string().max(ssisExpressionLimits.maxExpressionChars),
   overrides: boundedRecord(z.record(z.string().min(1).max(ssisExpressionLimits.maxOverrideKeyChars), ssisExpressionOverrideSchema), ssisExpressionLimits.maxOverrides, 'Too many overrides.').optional(),
+  removedVariables: z.array(z.string().min(1).max(ssisExpressionLimits.maxOverrideKeyChars)).max(ssisExpressionLimits.maxVariablesPerPackage).optional(),
   allowAssignment: z.boolean().optional(),
   requestId: opaqueId.optional()
 }).strict()
