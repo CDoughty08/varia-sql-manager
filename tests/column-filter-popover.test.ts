@@ -15,6 +15,7 @@ import type { DistinctList } from '../src/renderer/src/results/ResultClient'
 import { scrollCap } from '../src/renderer/src/grid/scroll'
 import { rowAtTop } from '../src/renderer/src/results/column-filter'
 import { gesturesFor } from '../src/renderer/src/core/gestures'
+import { stylesheetRules } from './fixtures/css-rules'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -477,7 +478,12 @@ describe('column filter popover', () => {
     await view.settle()
     const alert = view.dialog().querySelector('.column-filter-values [role="alert"]')
     expect(alert?.textContent).toBe('The result was closed.')
-    expect(view.dialog().querySelector('.column-filter-values [role="status"]')).toBeNull()
+    expect(view.dialog().querySelector('.column-filter-values')!.textContent).not.toContain('Listing values')
+    // The shared error, over the empty list in the place of the notes said there, so nothing moves.
+    const place = alert!.closest('.column-filter-empty')!
+    expect(place.querySelector('.inline-error [data-icon="error"]')).not.toBeNull()
+    expect([...place.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Copy details'])
+    expect(stylesheetRules().find(rule => rule.selector === '.column-filter-empty')?.declarations).toContainEqual({ property: 'position', value: 'absolute' })
     view.unmount()
   })
 

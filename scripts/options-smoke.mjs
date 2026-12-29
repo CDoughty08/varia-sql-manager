@@ -191,6 +191,12 @@ try {
   await expect(optionsDescription(dialog())).toHaveCount(0)
   await dialog().getByRole('radio', { name: 'Mouse', exact: true }).click()
   expect(await controlShape(dialog().getByRole('combobox', { name: /: modifier$/ }).first())).toEqual(denseControl)
+  // The Mouse view scrolls in one place: its rows' hidden texts do not stretch the page around it into a second, blank one.
+  expect(await dialog().getByRole('combobox', { name: /: modifier$/ }).first().evaluate(element => {
+    let scrollers = 0
+    for (let at = element.parentElement; at; at = at.parentElement) if (/auto|scroll/.test(getComputedStyle(at).overflowY) && at.scrollHeight > at.clientHeight + 1) scrollers++
+    return scrollers
+  })).toBe(1)
   // The inspector keeps its height: neither a locked command nor a recorded key (free or taken) resizes the table.
   await dialog().getByRole('radio', { name: 'All', exact: true }).click()
   const tableHeight = () => shortcutsTable(dialog()).evaluate(element => element.parentElement.getBoundingClientRect().height)

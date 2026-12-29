@@ -100,8 +100,7 @@ function DependenciesForm({ open }: { open: OpenDependencies }) {
         const selectedFacts: FactItem[] = [
           { id: 'name', label: 'Name', value: selectedName, content: <bdi>{selectedName}</bdi>, copyValue: selectedName, mono: true },
           { id: 'type', label: 'Type', value: selected.type },
-          { id: 'dependencyType', label: 'Dependency type', value: selected.dependencyType ?? '' },
-          ...selected.leaf ? [{ id: 'note', label: 'Note', value: dependencyLeafWords[selected.leaf] }] : []
+          { id: 'dependencyType', label: 'Dependency type', value: selected.dependencyType ?? '' }
         ]
         return <section className="property-section dependencies-selected" aria-label="Selected object">
           <h3 className="peek-group">Selected object</h3>
@@ -125,6 +124,7 @@ interface TreeRowProps { readonly dialog: number; readonly lost: boolean; readon
 const TreeRow = memo(function TreeRow({ dialog, lost, node, index, count, selected }: TreeRowProps) {
   const { dependencies } = useWorkbench()
   const indent = { paddingInlineStart: `calc(${node.depth} * var(--varia-space-4) + var(--varia-space-1))` }
+  const statusIndent = { paddingInlineStart: `calc(${node.depth + 1} * var(--varia-space-4) + var(--varia-space-1) + 20px)` }
   const expandable = !node.leaf
   const note = node.leaf ? dependencyLeafWords[node.leaf] : node.id === 0 ? undefined : node.type
   const status = levelStatus(node)
@@ -141,12 +141,12 @@ const TreeRow = memo(function TreeRow({ dialog, lost, node, index, count, select
       <bdi className="peek-item-name">{displayText(node.label)}</bdi>
       {note && <span className="peek-item-note">{note}</span>}
     </div>
-    {pending && <div className="dependencies-status" role="status" style={indent}><Icon name="loading" className="object-dialog-spinner" /> Loading dependencies…</div>}
-    {failed && <div className="dependencies-status error" role="alert" style={indent}>{node.error}{' '}
+    {pending && <div className="dependencies-status" role="status" style={statusIndent}><Icon name="loading" className="object-dialog-spinner" /> Loading dependencies…</div>}
+    {failed && <div className="dependencies-status error" role="alert" style={statusIndent}><Icon name="error" /><span>{node.error}</span>
       {/* The button goes with the error row: focus the tree first, so Escape and Tab stay in the dialog. */}
-      {!lost && <button type="button" className="peek-action" onClick={event => { event.currentTarget.closest<HTMLElement>('[role="tree"]')?.focus(); dependencies.retry(node.id) }}>Retry</button>}</div>}
-    {empty && <div className="dependencies-status" style={indent}>No dependencies.</div>}
-    {cut && <div className="dependencies-status" style={indent}>{cut === 'level'
+      {!lost && <button type="button" className="dependencies-retry" onClick={event => { event.currentTarget.closest<HTMLElement>('[role="tree"]')?.focus(); dependencies.retry(node.id) }}>Retry</button>}</div>}
+    {empty && <div className="dependencies-status" style={statusIndent}>No dependencies.</div>}
+    {cut && <div className="dependencies-status" style={statusIndent}>{cut === 'level'
       ? `There are more than ${dependencyLimits.perLevel.toLocaleString('en-US')}; only those are listed.`
       : `The tree holds at most ${dependencyLimits.nodes.toLocaleString('en-US')} objects; open View Dependencies on a deeper object to see more.`}</div>}
   </>

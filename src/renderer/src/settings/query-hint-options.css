@@ -41,7 +41,7 @@
 .options-hint-preview th { color: var(--varia-foreground); font-weight: 500; }
 .options-hint-preview thead { background: var(--varia-editorWidget-background); }
 .options-hint-preview strong { color: var(--varia-list-highlightForeground); font-weight: 600; }
-.options-hint-conflict { max-height: 25vh; overflow: auto; border-top: 1px solid var(--varia-panel-border); }
+.options-hint-conflict { padding-block: 0; }
 .options-hint-conflict div { flex: 1; min-width: 40%; }
 .options-hint-conflict ul { margin: 0; padding-inline-start: var(--varia-space-4); }
 .options-hint-effective { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }

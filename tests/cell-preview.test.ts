@@ -326,6 +326,16 @@ describe('CellPreviewPanel remounts', () => {
     expect(unread.prettyTitle()).toBe('The value could not be read for formatting')
   })
 
+  it('says that a value could not be read in the shared error, with its details to copy', async () => {
+    const panel = previewFixture()
+    panel.render(true)
+    await panel.unread(0)
+    const error = document.querySelector('.cell-preview-empty > .inline-error')!
+    expect(error.querySelector('[role="status"]')?.textContent).toBe('This value could not be read.')
+    expect(error.querySelector('[data-icon="error"]')).not.toBeNull()
+    expect([...error.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Copy details'])
+  })
+
   it('restores the frozen value and options across a sort, then unpins to the latest selection', async () => {
     const panel = previewFixture()
     panel.render(true)

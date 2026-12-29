@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { ApiResult } from '../../../../shared/contracts'
 import type { CommandId } from '../../../../shared/commands/catalog'
@@ -48,6 +48,11 @@ interface Props {
   readonly onOpenPage?: (page: string) => void
   /** Says in the dialog's footer what an action here did. */
   readonly onStatus?: (text: string) => void
+  /** Switches to the Mouse view, scrolls this clashing gesture's row into view and focuses it, then says so: a request holds once. */
+  readonly revealGesture?: string
+  readonly onGestureRevealed?: () => void
+  /** Floating save/conflict alert anchored inside the Shortcuts page so it never shifts the table or depends on rail width. */
+  readonly overlayAlert?: ReactNode
 }
 
 const chipTitles: Readonly<Record<ChipToken, string>> = { modified: 'Modified', conflicts: 'Conflicts', unbound: 'Unbound' }
@@ -81,7 +86,7 @@ type SheetState =
  * Record Keys; the table lists every command with its shortcuts, and the inspector below edits the selected one.
  * Every change is staged in `draft` until OK.
  */
-export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked, onOpenPage, onStatus }: Props) {
+export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked, onOpenPage, onStatus, revealGesture, onGestureRevealed, overlayAlert }: Props) {
   const [view, setView] = useState<ShortcutsView>('all')
   const [query, setQuery] = useState('')
   const [recording, setRecording] = useState(false)
@@ -94,6 +99,28 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   const [showNotices, setShowNotices] = useState(false)
   const [busy, setBusy] = useState(false)
   const [pinned, setPinned] = useState<{ readonly command: CommandId; readonly query: string }>()
+  const pageRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!revealGesture) return
+    if (view !== 'mouse') {
+      setView('mouse')
+      setRecording(false)
+      setRecord([])
+      setQuery('')
+      return
+    }
+    const row = pageRef.current?.querySelector<HTMLElement>(`tr[data-gesture="${CSS.escape(revealGesture)}"]`)
+    if (!row && query) {
+      setQuery('')
+      return
+    }
+    onGestureRevealed?.()
+    // The control, not its row: in a low window a row is taller than the room above the message.
+    const control = row?.querySelector<HTMLElement>('select') ?? row
+    control?.scrollIntoView?.({ block: 'center' })
+    control?.focus({ preventScroll: true })
+  }, [revealGesture, onGestureRevealed, view, query])
 
   const effective = useMemo(() => effectiveRules(platform, draft), [platform, draft])
   const rows = useMemo(() => commandRows(draft, platform, effective), [draft, platform, effective])
@@ -189,7 +216,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   const reset = resetAllCounts(draft, platform)
   const staged = stagedChanges(draft, stored)
 
-  return <div className="shortcuts-page">
+  return <div ref={pageRef} className="shortcuts-page" data-has-alert={overlayAlert ? 'true' : undefined}>
     <div className="shortcuts-head">
       <div ref={viewGroup} className="shortcuts-head-main">
         <h4 className="shortcuts-title">Keyboard and mouse shortcuts</h4>
@@ -242,7 +269,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
       </>}
     </div>
     {view === 'mouse'
-      ? <MouseView draft={draft} onChange={onChange} platform={platform} search={query} onOpenPage={onOpenPage} multiCursorModifier={linked?.multiCursorModifier} />
+      ? <div className="shortcuts-mouse-wrap"><MouseView draft={draft} onChange={onChange} platform={platform} search={query} onOpenPage={onOpenPage} multiCursorModifier={linked?.multiCursorModifier} /></div>
       : <>
         <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={showMouse}
           selected={current ? selectionOf(current) : undefined}
@@ -253,6 +280,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
         {current && <Inspector key={current.row.id} row={current.row} draft={draft} platform={platform} onChange={editCurrent} capture={capture} />}
       </>}
     <span className="visually-hidden" role="status">{staged ? `${plural(staged, 'shortcut change')} staged` : ''}</span>
+    {overlayAlert}
     {sheet?.kind === 'resetAll' && <Sheet title="Reset all shortcuts?" fallback="shortcuts-scheme" onCancel={() => setSheet(undefined)}>
       <p>This removes your {plural(reset.here, 'change')} on {platformTitles[platform]} and restores the defaults.{reset.gestures ? ' Mouse gestures reset too.' : ''}{reset.elsewhere && !sheet.everywhere ? ` ${plural(reset.elsewhere, 'entry', 'entries')} for other platforms stay in the file.` : ''}</p>
       {reset.elsewhere > 0 && <label className="shortcuts-check"><input type="checkbox" checked={sheet.everywhere} onChange={event => setSheet({ kind: 'resetAll', everywhere: event.target.checked })} />Also remove entries for other platforms</label>}
