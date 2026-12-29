@@ -1190,6 +1190,19 @@ internal static class SsisExpressionChecks
                 [new("{F2222222-1111-1111-1111-111111111111}", "CipherPort", null, 9, true, false, null, false, "edited")]), json), json, CancellationToken.None);
             check(cipherSaved.Parameters.Single() is { Name: "CipherPort", Description: "edited" } && !CipherCached(),
                 "saveProjectParams neither checks nor keeps a value that is still encrypted");
+            var cipherReloaded = (SsisStudioProjectParamsResult)await dispatcher.DispatchAsync("ssisStudio.getProjectParams", JsonSerializer.SerializeToElement(new SsisStudioGetProjectParamsArgs(
+                cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid), json), json, CancellationToken.None);
+            check(!cipherSaved.Parameters.Single().HasValue && !cipherReloaded.Parameters.Single().HasValue,
+                "saveProjectParams says, as a reload does, that an encrypted value it dropped is gone");
+
+            // A secret set in this session is not written either, but it is kept, and the answer says so.
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                cleanCreated.SolutionSessionId, cleanCreated.ProjectGuid, "projectParam", "Project.params", "CipherPort", "1433"), json), json, CancellationToken.None);
+            var keptSaved = (SsisStudioProjectParamsResult)await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid, "DontSaveSensitive",
+                [new("{F2222222-1111-1111-1111-111111111111}", "CipherPort", null, 9, true, false, null, false, "edited")]), json), json, CancellationToken.None);
+            check(keptSaved.Parameters.Single().HasValue && CipherCached() && !File.ReadAllText(cleanParamsPath).Contains("1433", StringComparison.Ordinal),
+                "saveProjectParams under DontSaveSensitive still says that a secret kept for the session has a value");
 
             // UserKey (DPAPI) ciphertext has only the Encrypted mark. The save is refused for the protection, not for the value.
             var userKeyDoc = new ProjectParamsDocument();
@@ -1246,9 +1259,10 @@ internal static class SsisExpressionChecks
                 };
                 File.WriteAllText(cleanPkgPath, DtsxSerializer.Write(userKeyPkg, DtsxSaveMode.CleanGit, stripSensitive: false));
                 RequestException? userKeyVarError = null;
+                SsisStudioPackageVariablesResult? userKeyVarSaved = null;
                 try
                 {
-                    await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                    userKeyVarSaved = (SsisStudioPackageVariablesResult)await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
                         cleanCreated.SolutionSessionId, cleanDir, cleanPkgPath, cleanCreated.ProjectPath, cleanCreated.ProjectGuid,
                         [new("{D6666666-1111-1111-1111-111111111111}", "Package", "User", "UserKeyPort", 3, null, true, false, false, false, false, "")]), json), json, CancellationToken.None);
                 }
@@ -1260,6 +1274,10 @@ internal static class SsisExpressionChecks
                         ? userKeyVarError is { Code: SsisCryptoErrorCodes.UnsupportedProtectionLevel } && userKeyVarError.Message.Contains("DPAPI UserKey", StringComparison.Ordinal)
                         : userKeyVarError is null,
                     $"savePackageVariables does not judge UserKey ciphertext as an Int32 under {level}");
+                if (!refused)
+                    check(userKeyVarSaved?.Variables.Single(v => v.Name == "UserKeyPort") is { HasValue: false, EvaluatedPreview: "(empty)" }
+                        && !File.ReadAllText(cleanPkgPath).Contains("U1lOVEhFVElDX0RQQVBJ", StringComparison.Ordinal),
+                        "savePackageVariables says that an encrypted value it dropped is gone");
             }
 
             // 7. The names and design values the editors take (tests/ssis-expressions-ui.test.ts, tests/ssis-values.test.ts)

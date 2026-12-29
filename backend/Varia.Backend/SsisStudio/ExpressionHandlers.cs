@@ -1005,6 +1005,8 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
             state.SetSecret(args.SolutionSessionId, args.ProjectKey, "projectParam", "Project.params", param.Name, param.Value!);
         }
 
+        // The answer says what a reload would: a value neither written nor kept above, such as ciphertext, is gone.
+        if (stripSensitive) updatedDoc.StripSensitive();
         var result = SsisStudioExpressionHelpers.BuildRedactedParamsResult(
             state, args.SolutionSessionId, args.ProjectKey, project, updatedDoc, nextNeedsPassword, locked: false);
         return result;
@@ -1349,6 +1351,8 @@ internal sealed class SavePackageVariablesHandler(SsisStudioWorkspaceState state
 
         SsisStudioExpressionHelpers.WriteUtf8Atomic(resolvedPkg, xml);
 
+        // As for Project.params: only a secret set in this session outlives a save that leaves the values out of the file.
+        if (stripSensitiveVars) package.StripSensitive();
         var result = SsisStudioExpressionHelpers.BuildPackageVariablesResult(
             state, args.SolutionSessionId, args.ProjectKey, package, projectParams);
         return result with { FileSha256 = SsisFileRevisions.HashText(xml) };
