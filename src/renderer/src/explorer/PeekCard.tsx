@@ -19,6 +19,7 @@ import Icon from '../Icon'
 import CapabilityChips from '../kit/CapabilityChips'
 import type { Crumb, HeaderVerb, Verb } from '../kit/DocumentFrame'
 import FactGrid from '../kit/FactGrid'
+import InlineError from '../kit/InlineError'
 import ObjectInspectorFrame, { ObjectInspectorFrameView, type InspectorTab } from '../kit/ObjectInspectorFrame'
 import type { InspectorSurface } from '../kit/object-inspector'
 import RatioBar from '../kit/RatioBar'
@@ -48,12 +49,17 @@ export function usePeekView(): PeekView {
   return view
 }
 
+const focusActivePeekTab = (from: HTMLElement | null) =>
+  from?.closest('[data-object-inspector], .peek-view')?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
+
 /**
  * The definition in Peek's editor: the query editor (`createQueryEditor`), read-only, so Tools › Options, Find and the SQL
  * language features reach it as they reach a query. The view's editor moves into this slot while Definition shows.
  */
 function Definition({ part, editor, open, fallbackText }: { part: PeekPart<PeekDefinition>; editor: PeekEditor | undefined; open: OpenPeek; fallbackText?: string }) {
+  const view = usePeekView()
   const slot = useRef<HTMLDivElement>(null)
+  const retryButton = useRef<HTMLButtonElement>(null)
   const isFallback = fallbackText !== undefined && (part.status === 'error' || (part.status === 'ready' && part.value.text === undefined))
   const text = part.status === 'ready' ? (part.value.text ?? fallbackText) : part.status === 'error' ? fallbackText : undefined
   const object = open.node.ref.type === 'object' ? open.node.ref.object : undefined
@@ -67,7 +73,15 @@ function Definition({ part, editor, open, fallbackText }: { part: PeekPart<PeekD
   if (text !== undefined) {
     return isFallback && !editor ? <pre className="peek-expression-fill"><code>{text}</code></pre> : <div ref={slot} className="peek-editor" />
   }
-  if (part.status === 'error') return <p className="peek-note error" role="alert">{part.message}</p>
+  if (part.status === 'error') {
+    const name = peekName(open)
+    return <InlineError message={part.message} {...name ? { context: name } : {}} actions={[{
+      label: 'Retry',
+      disabled: !view.connected,
+      buttonRef: retryButton,
+      run: () => { focusActivePeekTab(retryButton.current); view.refresh() }
+    }]} />
+  }
   return <p className="peek-note">{peekMessages.noDefinition}</p>
 }
 
@@ -164,9 +178,23 @@ export function PropertiesPane({ peek }: { peek: OpenPeek }) {
 
 /** All subtype-matching fact groups for `peek`, rendered via `FactGrid` with refused-group notices where applicable. */
 export function Properties({ peek }: { peek: OpenPeek }) {
+  const view = useContext(PeekViewContext)
+  const retryButton = useRef<HTMLButtonElement>(null)
   const { facts } = peek
   if (facts.status === 'loading') return <p className="peek-note" role="status">Loading properties…</p>
-  if (facts.status === 'error') return <p className="peek-note error" role="alert">{facts.message}</p>
+  if (facts.status === 'error') {
+    const name = peekName(peek)
+    return <InlineError message={facts.message} {...name ? { context: name } : {}} actions={view ? [{
+      label: 'Retry',
+      disabled: !view.connected,
+      buttonRef: retryButton,
+      run: () => {
+        focusActivePeekTab(retryButton.current)
+        const open = view.getSnapshot().open
+        if (open) view.selectTab(open.tab)
+      }
+    }] : []} />
+  }
   return <div className="peek-overview">
     {visiblePeekGroups(peek).map(group => {
       if (group.refused && peek.refused?.includes(group.id)) return <section key={group.id} className="peek-section" aria-label={group.title}>
@@ -190,14 +218,23 @@ export function Properties({ peek }: { peek: OpenPeek }) {
 /** A tab's part that is still loading or failed, in Peek's words, with Retry for a failed read; nothing once it is ready. */
 function Pending({ part, loading }: { part: PeekPart<unknown> | undefined; loading: string }) {
   const view = usePeekView()
+  const retryButton = useRef<HTMLButtonElement>(null)
   if (!part || part.status === 'loading') return <p className="peek-note" role="status">{loading}</p>
-  if (part.status === 'error') return <div className="peek-note error" role="alert">{part.message}
-    <button type="button" className="peek-action" disabled={!view.connected} onClick={event => {
-      // The button goes away as the read starts again: focus moves to the shown tab, so it stays in the view and Esc reaches it.
-      event.currentTarget.closest('[data-object-inspector], .peek-view')?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
-      const open = view.getSnapshot().open
-      if (open) view.selectTab(open.tab)
-    }}>Retry</button></div>
+  if (part.status === 'error') {
+    const open = view.getSnapshot().open
+    const name = open ? peekName(open) : ''
+    return <InlineError message={part.message} {...name ? { context: name } : {}} actions={[{
+      label: 'Retry',
+      disabled: !view.connected,
+      buttonRef: retryButton,
+      run: () => {
+        // The button goes away as the read starts again: focus moves to the shown tab, so it stays in the view and Esc reaches it.
+        focusActivePeekTab(retryButton.current)
+        const current = view.getSnapshot().open
+        if (current) view.selectTab(current.tab)
+      }
+    }]} />
+  }
   return null
 }
 
@@ -364,7 +401,11 @@ function UsageTab({ open }: { readonly open: OpenPeek }) {
 /** Right Vitals rail body: flat RatioBar (where applicable), compact At a Glance FactGrid, and notable capability chips. */
 function PeekVitals({ open, onFollow }: { readonly open: OpenPeek; readonly onFollow?: (target: ObjectRef, label: string) => void }) {
   if (open.facts.status === 'loading') return <div className="vitals-block"><p className="peek-note">Loading…</p></div>
-  if (open.facts.status === 'error') return <div className="vitals-block"><p className="peek-note error">{open.facts.message}</p></div>
+  if (open.facts.status === 'error') {
+    const mainShowsError = open.tab === 'overview' || open.tab === 'storage' || open.tab === 'usage' || (isPeekKind(open.kind) && isPeekListTab(open.tab as PeekTab))
+      || (open.tab === 'definition' && open.definition.status === 'error')
+    return mainShowsError ? null : <div className="vitals-block"><p className="peek-note">Properties could not be loaded.</p></div>
+  }
   const { meter, facts, notableFlags } = peekVitalsModel(open, onFollow)
   return <PeekFactMenuScope className="peek-vitals-scope">
     {meter && <div className="vitals-block">
@@ -395,7 +436,7 @@ function DependencyList({ title, items, truncated, follow, canFollow }: { title:
     <h3 className="peek-section-title">{title}{items.length > 0 && <span className="peek-section-count">{items.length}{truncated ? '+' : ''}</span>}</h3>
     {items.length === 0 ? <p className="peek-note">{peekMessages.noDependencies}</p> : <ul className="peek-dep-list">{items.map((dependency, index) => {
       const icon = <ExplorerIcon name={dependency.kind ? kindSpecs[dependency.kind].icon : 'references'} />
-      const note = dependency.foreignKey ? 'Foreign key' : dependency.kind ? kindSpecs[dependency.kind].title : undefined
+      const note = [dependency.kind ? kindSpecs[dependency.kind].title : undefined, dependency.foreignKey ? 'Foreign key' : undefined].filter(Boolean).join(' · ') || undefined
       const body = <>{icon}<bdi className="peek-item-name">{dependencyName(dependency)}</bdi>{note && <span className="peek-item-note">{note}</span>}</>
       return <li key={index} className="peek-dep-item">{canFollow(dependency)
         ? <button type="button" className="peek-follow" aria-label={`Peek ${dependencyName(dependency)}`} title={`Peek ${dependencyName(dependency)}`} onClick={() => follow(dependency)}>{body}</button>

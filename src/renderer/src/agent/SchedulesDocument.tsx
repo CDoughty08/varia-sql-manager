@@ -262,7 +262,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
       </>}
       <span className="field-note agent-schedules-time">Times are server time</span>
     </div>
-    {failure && <InlineError message={failure.message} code={failure.code} context={`Schedules on ${state.server}`} />}
+    {failure && <InlineError message={failure.message} code={failure.code} context={`Schedules on ${state.server}`} actions={[{ label: 'Retry', disabled: !service.canRefresh(documentId), run: () => service.refresh(documentId) }]} />}
     {model?.truncated && <p className="field-note">{schedulesText.truncated}</p>}
     {state.phase === 'loading' && !model ? <Skeleton /> : model && timeline && timelineRead ? <SchedulesTimeline documentId={documentId} model={timelineRead} span={state.span ?? 'day'}
       onSpan={span => service.setSpan(documentId, span)} onOpenJob={name => service.openJob(documentId, name)} onOpenSchedule={id => service.openSchedule(documentId, id)} />

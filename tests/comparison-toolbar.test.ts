@@ -17,6 +17,7 @@ import { ResultError } from '../src/renderer/src/results/ResultClient'
 import { CompareService, compareSources, fallbackText, type CompareInfo } from '../src/renderer/src/results/CompareService'
 import { DerivedJobs } from '../src/renderer/src/results/derived-jobs'
 import { ResultsService, setKey } from '../src/renderer/src/results/ResultsService'
+import { selectorAlternatives } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
 import { manualTimers } from './fixtures/workbench'
@@ -76,7 +77,7 @@ describe('a comparison\'s toolbar', () => {
     for (const kind of ['added', 'removed', 'changed']) expect(kept(`chip-${kind}`), kind).toEqual([expect.stringMatching(/^[\d,]+$/), kind])
     const rules = stylesheetRules()
     for (const selector of ['.rg-compare-exact[aria-pressed="true"]', '.rg-compare-chip[aria-pressed="true"]', '.tab-label::after']) {
-      expect(rules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).findLast(item => item.property === 'font-weight')?.value, selector).toBe('600')
+      expect(rules.filter(rule => selectorAlternatives(rule.selector).includes(selector) && !rule.at.length).flatMap(rule => rule.declarations).findLast(item => item.property === 'font-weight')?.value, selector).toBe('600')
     }
   })
   it('links its sides, swaps them, and changes the layout and Exact text in place', async () => {

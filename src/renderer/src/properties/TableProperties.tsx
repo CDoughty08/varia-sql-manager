@@ -251,7 +251,7 @@ function DependencyGroup({ title, items, truncated, connected, onOpen }: {
       ? <p className="field-note">{peekMessages.noDependencies}</p>
       : <ul className="table-inspector-dep-list">{items.map((dependency, index) => {
         const icon = <ExplorerIcon name={dependency.kind ? kindSpecs[dependency.kind].icon : 'references'} />
-        const note = dependency.foreignKey ? 'Foreign key' : dependency.kind ? kindSpecs[dependency.kind].title : undefined
+        const note = [dependency.kind ? kindSpecs[dependency.kind].title : undefined, dependency.foreignKey ? 'Foreign key' : undefined].filter(Boolean).join(' · ') || undefined
         const name = dependencyName(dependency)
         const body = <>{icon}<bdi className="table-inspector-dep-name">{name}</bdi>{note && <span className="table-inspector-dep-kind">{note}</span>}</>
         return <li key={`${name}-${index}`} className="table-inspector-dep-item">

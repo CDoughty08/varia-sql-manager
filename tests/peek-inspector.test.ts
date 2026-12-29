@@ -16,7 +16,7 @@ import {
   peekHeroKpis, peekKeySummaryModel, peekOverviewModel, peekParentTarget, peekRatioMeter, peekStatePills,
   peekStorageModel, peekTabCount, peekUsageModel, peekVitalsModel
 } from '../src/renderer/src/explorer/peek-inspector'
-import PeekCard, { cardStops, PeekBody, propertiesMenu } from '../src/renderer/src/explorer/PeekCard'
+import PeekCard, { cardStops, PeekBody, Properties, propertiesMenu } from '../src/renderer/src/explorer/PeekCard'
 import { PeekService, type OpenPeek } from '../src/renderer/src/explorer/PeekService'
 import PeekTabView from '../src/renderer/src/explorer/PeekTab'
 import { PeekTabService } from '../src/renderer/src/explorer/PeekTabService'
@@ -972,6 +972,87 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       if (origInnerWidth) Object.defineProperty(window, 'innerWidth', origInnerWidth)
       globalThis.ResizeObserver = OriginalResizeObserver
       tree.remove()
+      act(() => { peek.dispose() })
+      fixture.dispose()
+    }
+  })
+
+  it('shows object type plus Foreign key in Dependencies notes and uses InlineError without repeating failures in Vitals (UI-195, UI-317)', async () => {
+    const { workbench, fixture, peek } = setupWorkbench({ schema: 'dbo' })
+    const selectTab = vi.fn(), refresh = vi.fn()
+    const open = makeOpen('table', {
+      tab: 'dependencies',
+      facts: { status: 'ready', value: { schema: 'dbo' } },
+      dependencies: {
+        status: 'ready',
+        value: {
+          uses: [{ name: 'Customers', schema: 'dbo', kind: 'table', foreignKey: true }],
+          usesTruncated: false,
+          usedBy: [{ name: 'GetOrders', schema: 'dbo', kind: 'procedure' }],
+          usedByTruncated: false
+        }
+      }
+    })
+    const baseView = {
+      connected: true,
+      getSnapshot: () => ({ open }),
+      subscribe: () => () => {},
+      selectTab,
+      refresh,
+      canFollow: () => true,
+      follow: vi.fn(),
+      followObject: vi.fn(),
+      copyDefinition: vi.fn(async () => {})
+    }
+    try {
+      const host = mount(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(PeekBody, { view: baseView as never, open, idPrefix: 'peek-ui195' })
+      }))
+      const notes = [...host.querySelectorAll('.peek-item-note')].map(el => el.textContent)
+      expect(notes).toEqual(['Table · Foreign key', 'Stored Procedure'])
+
+      // UI-317: Overview read failure uses InlineError with Retry and Copy details, and Vitals does not duplicate it.
+      const failedOverview = makeOpen('table', {
+        tab: 'overview',
+        facts: { status: 'error', message: 'The read timed out.' },
+        definition: { status: 'error', message: 'The read timed out.' }
+      })
+      const failedView = { ...baseView, getSnapshot: () => ({ open: failedOverview }) } as never
+      const errHost = mount(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(PeekBody, { view: failedView, open: failedOverview, idPrefix: 'peek-ui317' })
+      }))
+      const inline = errHost.querySelector('.inline-error')!
+      expect(inline).not.toBeNull()
+      expect(inline.textContent).toContain('The read timed out.')
+      const buttons = [...inline.querySelectorAll('button')].map(btn => btn.textContent)
+      expect(buttons).toEqual(['Retry', 'Copy details'])
+      // Vitals omits the duplicate error while the main pane shows it.
+      const vitalsBody = errHost.querySelector('.inspector-vitals-body')
+      expect(vitalsBody?.textContent ?? '').not.toContain('The read timed out.')
+      await act(async () => { inline.querySelector<HTMLButtonElement>('button')!.click() })
+      expect(selectTab).toHaveBeenCalledWith('overview')
+      expect(document.activeElement).toBe(errHost.querySelector('[role="tab"][aria-selected="true"]'))
+
+      // UI-317: Definition tab read failure uses InlineError with Retry calling refresh() and keeping focus on the tab.
+      const failedDef = { ...failedOverview, tab: 'definition' as const }
+      const defView = { ...baseView, getSnapshot: () => ({ open: failedDef }) } as never
+      const defHost = mount(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(PeekBody, { view: defView, open: failedDef, idPrefix: 'peek-ui317-def' })
+      }))
+      const defInline = defHost.querySelector('.inline-error')!
+      expect(defInline).not.toBeNull()
+      expect([...defInline.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Retry', 'Copy details'])
+      await act(async () => { defInline.querySelector<HTMLButtonElement>('button')!.click() })
+      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(document.activeElement).toBe(defHost.querySelector('[role="tab"][aria-selected="true"]'))
+
+      // Standalone Properties error also renders InlineError.
+      const propsHost = mount(createElement(Properties, { peek: failedOverview }))
+      expect(propsHost.querySelector('.inline-error')?.textContent).toContain('The read timed out.')
+    } finally {
       act(() => { peek.dispose() })
       fixture.dispose()
     }

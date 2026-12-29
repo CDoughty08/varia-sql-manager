@@ -801,13 +801,77 @@ describe('forced colors', () => {
     expect([...new Set(drawn.filter(selector => !stateOf(selector).some(state => marked.has(state) || shownOtherwise.has(state))))]).toEqual([])
   })
 
-  it('fills a side panel\'s toggle that is on, as the toolbars do', () => {
-    const pressed = ':is(.profile-head, .cell-preview-actions) .icon-button[aria-pressed="true"]', toolbar = '.table-designer-toolbar .icon-button[aria-pressed="true"]'
-    for (const property of ['background', 'color']) expect([value(pressed, property), !!value(toolbar, property)], property).toEqual([value(toolbar, property), true])
+  it('keeps the selected fill of every pressed or selected button under the pointer, including shared icon toggles', () => {
+    const generic = specificity('button:hover:not(:disabled)')
+    const tsx = globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n')
+    const toggleButtons = new Set([...tsx.matchAll(/<button\b(?:[^>]|=>)*?aria-(?:pressed|selected)=/g)].flatMap(match => {
+      const cls = /className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/.exec(match[0])
+      return (cls?.[1] ?? cls?.[2] ?? '').match(/[a-zA-Z][\w-]+/g) ?? []
+    }))
+    const hasBg = (declarations: readonly { property: string; value: string }[]) =>
+      declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value !== 'transparent' && value !== 'none')
+    const hoverTargets = new Set(allRules.filter(({ at, declarations }) => !at.length && hasBg(declarations))
+      .flatMap(({ selector }) => selectorAlternatives(selector).map(part => part.trim()))
+      .filter(selector => selector.includes(':hover')))
+    const missing: string[] = []
+    let checked = 0
+    for (const rule of allRules) {
+      if (rule.at.length || !hasBg(rule.declarations)) continue
+      for (const raw of selectorAlternatives(rule.selector)) {
+        const selector = raw.trim()
+        if (!/\[aria-(?:pressed|selected)="true"\]$/.test(selector)) continue
+        const cls = /\.([\w-]+)\[aria-(?:pressed|selected)="true"\]$/.exec(selector)?.[1]
+        const isButton = /(?:^|[\s>+~])button(?:\.|\[)/.test(selector) || (cls !== undefined && toggleButtons.has(cls))
+        if (!isButton) continue
+        checked++
+        const hover = `${selector}:hover:not(:disabled)`
+        if (!hoverTargets.has(hover) || compare(specificity(hover), generic) <= 0) missing.push(selector)
+      }
+    }
+    expect(checked).toBeGreaterThan(20)
+    expect(missing).toEqual([])
+    // Shared pressed icon button (Search Objects Details pane, Match Case, side panels, Table Designer) and Deadlocks items keep their selected fill under hover.
+    for (const element of [
+      ['button', '.icon-button', '[aria-pressed="true"]'],
+      ['button', '.icon-button', '.object-search-toggle', '[aria-pressed="true"]'],
+      ['button', '.deadlock-node-chip', '[aria-selected="true"]'],
+      ['button', '.deadlock-recent-item', '[aria-selected="true"]']
+    ]) {
+      const rest = computed(element).get('background-color')
+      const hovered = computed([...element, ':hover', ':not(:disabled)']).get('background-color')
+      expect(rest, element.join('')).toBeDefined()
+      expect(hovered, element.join('')).toBe(rest)
+    }
+  })
+
+  it('draws no focus outline on Dockview pane containers, pads the on-disk search note, and sizes Peek/Table Dependencies asymmetrically', () => {
+    expect(value('.dv-render-overlay', 'outline')).toBe('none')
+    const onDisk = computed(['.object-search-on-disk'], false, [['.object-search-pane']])
+    expect(onDisk.get('padding')).toBe('var(--varia-space-1) var(--varia-space-2) 0')
+    expect(onDisk.get('padding-bottom')).toBe('var(--varia-space-1)')
+    for (const [grid, first] of [['.peek-dep-cols', '.peek-dep-cols > .peek-dep-section:first-child'], ['.table-inspector-deps', '.table-inspector-deps > section:first-child']]) {
+      expect(value(grid, 'grid-template-columns'), grid).toBe('fit-content(50%) minmax(0, 1fr)')
+      expect(value(first, 'min-width'), first).toBe('220px')
+      const narrow = rules.filter(({ at, selector }) => at.includes('@container inspector-pane (max-width: 455px)') && (selector === grid || selector === first))
+      expect(narrow.find(({ selector }) => selector === grid)?.declarations, grid).toContainEqual({ property: 'grid-template-columns', value: 'minmax(0, 1fr)' })
+      expect(narrow.find(({ selector }) => selector === first)?.declarations, first).toContainEqual({ property: 'min-width', value: '0' })
+    }
+  })
+
+  it('fills every pressed icon button consistently, at rest and under the pointer', () => {
+    const shared = '.icon-button[aria-pressed="true"], .icon-button[aria-pressed="true"]:hover:not(:disabled)'
+    expect([value(shared, 'background'), value(shared, 'color'), value(shared, 'transition')])
+      .toEqual(['var(--varia-list-inactiveSelectionBackground)', 'var(--varia-list-inactiveSelectionForeground)', 'none'])
+    for (const ancestor of [['.profile-head'], ['.cell-preview-actions'], ['.table-designer-toolbar'], ['.table-designer-section-head'], ['.object-search-tab-status']]) {
+      const rest = computed(['button', '.icon-button', '[aria-pressed="true"]'], false, [ancestor])
+      const hover = computed(['button', '.icon-button', '[aria-pressed="true"]', ':hover', ':not(:disabled)'], false, [ancestor])
+      expect([rest.get('background-color'), rest.get('color')], ancestor[0]).toEqual(['var(--varia-list-inactiveSelectionBackground)', 'var(--varia-list-inactiveSelectionForeground)'])
+      expect([hover.get('background-color'), hover.get('color')], ancestor[0]).toEqual(['var(--varia-list-inactiveSelectionBackground)', 'var(--varia-list-inactiveSelectionForeground)'])
+    }
   })
 
   it('marks what is selected or switched on with the system selection colors', () => {
-    const selected = ['.profile-head .icon-button[aria-pressed="true"]', '.cell-preview-actions .icon-button[aria-pressed="true"]', 'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
+    const selected = ['.icon-button[aria-pressed="true"]', 'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
       '.deadlock-recent-item[aria-selected="true"]', '.deadlock-node-chip[aria-selected="true"]', '.deadlock-matrix tbody tr[data-selected]', '.qs-plan-legend-pill.is-selected',
       '.ssis-tree-row.is-selected', '.output-views button.active', '.ssis-sub-tab.is-active', '.ssis-dock-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active',
       '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']
