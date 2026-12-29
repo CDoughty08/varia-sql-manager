@@ -1533,6 +1533,14 @@ try {
   await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
   await expect(pausePopover).toBeVisible()
 
+  // From the open target menu, the next tab closes both and has the keyboard.
+  await cpTargetBtn.click()
+  await expect(targetMenu.locator(':focus')).toHaveCount(1)
+  await page.keyboard.press('Control+Tab')
+  await expect(page.getByRole('toolbar', { name: /CrossPlatformDemo.*designer toolbar/ })).toBeHidden()
+  await expect(targetMenu).toHaveCount(0)
+  await expect(pausePopover).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true)
   await ssisDocumentTab(page, /LoadSales\.dtsx/).first().click()
   await expect(page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })).toBeVisible()
   await expect(pausePopover).toHaveCount(0)

@@ -633,6 +633,14 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       destroy() {}
     }
 
+    const watching: { run: () => void; targets: Element[] }[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      readonly targets: Element[] = []
+      constructor(run: () => void) { watching.push({ run, targets: this.targets }) }
+      observe(target: Element) { this.targets.push(target) }
+      disconnect() { this.targets.length = 0 }
+    })
+
     const layer = document.createElement('div')
     layer.className = 'workspace-layer'
     document.body.appendChild(layer)
@@ -709,16 +717,17 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
       modal.remove()
 
-      // 6. Detaching the host without changing the active prop also closes the target menu on layout change.
+      // 6. Detaching the host without changing the active prop also closes the target menu, once its button is laid out as nothing.
       act(() => { targetBtn.click() })
       expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).not.toBeNull()
       host.remove()
-      act(() => { window.dispatchEvent(new Event('resize')) })
+      act(() => { for (const { run, targets } of [...watching]) if (targets.includes(targetBtn)) run() })
       expect(document.body.querySelector('[data-testid="ssis-target-selector-menu"]')).toBeNull()
       layer.appendChild(host)
     } finally {
       act(() => { root.unmount() })
       layer.remove()
+      vi.unstubAllGlobals()
       if (origCloseWatcher === undefined) delete (globalThis as { CloseWatcher?: unknown }).CloseWatcher
       else (globalThis as { CloseWatcher?: unknown }).CloseWatcher = origCloseWatcher
     }

@@ -16,10 +16,9 @@ import {
   type SsisPortabilityReport
 } from '../../../shared/ssis-studio/portability'
 import type { IconId } from '../../../shared/icons'
-import { isNode } from '../core/focus'
+import { isNode, ssisDocumentOf } from '../core/focus'
 import { modalOpen } from '../core/modal'
 import { coveredLayer, observeIntersection, observeResize, watchCovered, watchModals, windowOf, windows } from '../core/windows'
-import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import ReservedLabel from '../kit/ReservedLabel'
 import CornerCount from './CornerCount'
 import ResizableDock from '../kit/ResizableDock'
@@ -203,8 +202,6 @@ export default function RunBar({
   onTogglePortability,
   debuggerBanner
 }: RunBarProps) {
-  const workbench = useOptionalWorkbench()
-  const menus = workbench?.menus
   const isActive = status === 'starting' || status === 'paused' || status === 'running'
   const [liveNow, setLiveNow] = useState(() => Date.now())
   const [targetMenuOpen, setTargetMenuOpen] = useState(false)
@@ -335,12 +332,6 @@ export default function RunBar({
       }
     }
 
-    const stopMenus = menus?.controller?.subscribe?.(() => {
-      const menuView = menus.controller.view
-      if (menus.ownsKeyboard?.() || (menuView && (menuView.levels.length > 0 || menuView.menubar.open !== null))) closeTargetMenu(false)
-    })
-    if (stopMenus) disposers.push(stopMenus)
-
     const adoption = windows.onDidAdopt(() => closeTargetMenu(false))
     disposers.push(() => adoption.dispose())
 
@@ -354,7 +345,7 @@ export default function RunBar({
     return () => {
       for (const dispose of disposers) dispose()
     }
-  }, [targetMenuOpen, menus, closeTargetMenu])
+  }, [targetMenuOpen, closeTargetMenu])
 
   useEffect(() => {
     if (!isActive || startedAtMs === undefined) return
@@ -592,6 +583,7 @@ export default function RunBar({
         role="menu"
         aria-label="Execution targets"
         data-testid="ssis-target-selector-menu"
+        data-ssis-doc-owner={ssisDocumentOf(targetBtnRef.current)}
         style={{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }}
         onKeyDown={e => {
           if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {

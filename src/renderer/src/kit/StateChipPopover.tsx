@@ -1,6 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { isNode } from '../core/focus'
+import { isNode, ssisDocumentOf } from '../core/focus'
 import { modalOpen } from '../core/modal'
 import { coveredLayer, observeIntersection, observeResize, watchModals, windows } from '../core/windows'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
@@ -482,6 +482,7 @@ export default function StateChipPopover({
     aria-live={popoverAriaLive}
     tabIndex={-1}
     data-output-owner={outputOwner}
+    data-ssis-doc-owner={ssisDocumentOf(triggerNode)}
     onKeyDown={handlePopoverKeyDown}
     {...popoverDataAttributes}
   >

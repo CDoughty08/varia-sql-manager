@@ -148,6 +148,32 @@ describe('StateChipPopover', () => {
     expect(document.body.querySelector('.layer-pinned')).not.toBeNull()
   })
 
+  it('says on its chip what is drawn, and leaves the focus alone when a hidden pinned popover is shown again', async () => {
+    const layer = document.body.appendChild(document.createElement('div'))
+    layer.className = 'workspace-layer'
+    const host = layer.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    act(() => {
+      root.render(createElement(StateChipPopover, {
+        open: true, onOpenChange: vi.fn(), tone: 'warning', dismissOnOutsideClick: false, dismissOnModal: false, autoFocusPopover: true,
+        triggerContent: 'Paused', popoverClassName: 'focused-pinned', children: createElement('button', null, 'Resume')
+      }))
+    })
+    const chip = host.querySelector('button')!, drawn = () => document.body.querySelector('.focused-pinned')
+    expect(drawn()!.contains(document.activeElement)).toBe(true)
+    expect([chip.getAttribute('aria-expanded'), chip.getAttribute('aria-controls')]).toEqual(['true', drawn()!.id])
+
+    await act(async () => { layer.dataset.workspaceHidden = 'true'; await settle() })
+    expect(drawn()).toBeNull()
+    expect([chip.getAttribute('aria-expanded'), chip.getAttribute('aria-controls')]).toEqual(['false', null])
+    const elsewhere = document.body.appendChild(document.createElement('input'))
+    elsewhere.focus()
+
+    await act(async () => { delete layer.dataset.workspaceHidden; await settle() })
+    expect([chip.getAttribute('aria-expanded'), chip.getAttribute('aria-controls')]).toEqual(['true', drawn()!.id])
+    expect(document.activeElement).toBe(elsewhere)
+  })
+
   it('does not draw a pinned popover opened while its workspace layer is already hidden, then shows it on return', async () => {
     const layer = document.body.appendChild(document.createElement('div'))
     layer.className = 'workspace-layer'

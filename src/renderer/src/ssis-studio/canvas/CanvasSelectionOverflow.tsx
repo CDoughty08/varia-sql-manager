@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { IconId } from '../../../../shared/icons'
-import { isNode } from '../../core/focus'
-import { coveredLayer, observeIntersection, observeResize, watchCovered, watchModals, windowOf, windows } from '../../core/windows'
+import { isNode, ssisDocumentOf } from '../../core/focus'
+import { observeResize, watchCovered } from '../../core/windows'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 
@@ -80,7 +80,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState<{ readonly left: number; readonly top: number } | null>(null)
+  const [pos, setPos] = useState<{ readonly left: number; readonly top: number }>({ left: 8, top: 44 })
 
   // Close whenever selection changes so stale actions never linger across nodes.
   useEffect(() => {
@@ -91,9 +91,9 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     const trigger = triggerRef.current
     const menu = menuRef.current
     if (!trigger) return
-    const win = windowOf(trigger)
-    const vw = win.innerWidth || 1024
-    const vh = win.innerHeight || 768
+    const win = trigger.ownerDocument.defaultView
+    const vw = win?.innerWidth ?? 1024
+    const vh = win?.innerHeight ?? 768
     const tRect = trigger.getBoundingClientRect()
     const mRect = menu?.getBoundingClientRect()
     const menuW = mRect && mRect.width > 0 ? mRect.width : 240
@@ -108,94 +108,23 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     } else {
       top = Math.min(Math.max(8, top), Math.max(8, vh - menuH - 8))
     }
-    const nextLeft = Math.round(left)
-    const nextTop = Math.round(top)
-    setPos(prev => (prev && prev.left === nextLeft && prev.top === nextTop ? prev : { left: nextLeft, top: nextTop }))
+    setPos({ left: Math.round(left), top: Math.round(top) })
   }, [items.length])
 
   useLayoutEffect(() => {
-    if (!open) {
-      setPos(null)
-      return
-    }
-    const trigger = triggerRef.current
-    const isHidden = (el: HTMLElement | null) => !el || !el.isConnected || coveredLayer(el.closest('.workspace-layer')) || el.getClientRects().length === 0
-    if (isHidden(trigger)) {
-      setOpen(false)
-      return
-    }
+    if (!open) return
     reposition()
-    const doc = trigger!.ownerDocument
-    const win = windowOf(trigger!)
-    const onLayoutChange = () => {
-      if (isHidden(triggerRef.current)) {
-        setOpen(false)
-        return
-      }
-      reposition()
-    }
-    win.addEventListener('resize', onLayoutChange)
-    win.addEventListener('scroll', onLayoutChange, true)
-    const observed: Element[] = []
-    for (let at: Element | null = trigger; at; at = at.parentElement) observed.push(at)
-    const resizeObs = observeResize(observed, onLayoutChange)
-    const intersectionObs = observeIntersection(trigger!, onLayoutChange)
-    const adoption = windows.onDidAdopt(() => setOpen(false))
-    const modalWatcher = watchModals(doc, () => setOpen(false))
-    const mainModalWatcher = typeof document !== 'undefined' && doc !== document ? watchModals(document, () => setOpen(false)) : undefined
-    type CloseWatcherLike = {
-      addEventListener(type: 'close', listener: () => void): void
-      removeEventListener(type: 'close', listener: () => void): void
-      destroy(): void
-    }
-    const ViewCloseWatcher = (win as unknown as { CloseWatcher?: new () => CloseWatcherLike }).CloseWatcher
-    let closeWatcherCleanup: (() => void) | undefined
-    if (typeof ViewCloseWatcher === 'function') {
-      try {
-        const watcher = new ViewCloseWatcher()
-        const onClose = () => {
-          const menu = menuRef.current
-          const activeEl = menu?.ownerDocument.activeElement
-          const wasInside = !!menu && isNode(activeEl) && menu.contains(activeEl)
-          setOpen(false)
-          if (wasInside) triggerRef.current?.focus({ preventScroll: true })
-        }
-        watcher.addEventListener('close', onClose)
-        closeWatcherCleanup = () => {
-          watcher.removeEventListener('close', onClose)
-          watcher.destroy()
-        }
-      } catch {
-        // CloseWatcher may be unavailable or disabled in headless/test environments.
-      }
-    }
-    return () => {
-      win.removeEventListener('resize', onLayoutChange)
-      win.removeEventListener('scroll', onLayoutChange, true)
-      resizeObs.dispose()
-      intersectionObs.dispose()
-      adoption.dispose()
-      modalWatcher.dispose()
-      mainModalWatcher?.dispose()
-      closeWatcherCleanup?.()
-    }
+    const win = triggerRef.current?.ownerDocument.defaultView
+    if (!win) return
+    win.addEventListener('resize', reposition)
+    return () => { win.removeEventListener('resize', reposition) }
   }, [open, reposition])
 
-  const hasPos = pos !== null
-  useLayoutEffect(() => {
-    if (!open || !hasPos) return
-    reposition()
-    const menu = menuRef.current
-    if (!menu) return
-    const menuResizeObs = observeResize(menu, reposition)
-    return () => { menuResizeObs.dispose() }
-  }, [open, hasPos, reposition])
-
   useEffect(() => {
-    if (!open || !hasPos) return
+    if (!open) return
     const first = menuRef.current?.querySelector<HTMLButtonElement>('button:is([role="menuitem"], [role="menuitemcheckbox"]):not(:disabled)')
     ;(first ?? menuRef.current)?.focus({ preventScroll: true })
-  }, [open, hasPos])
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -215,6 +144,9 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     doc.addEventListener('pointerdown', onPointerDown, true)
     doc.addEventListener('focusin', onFocusIn, true)
     const covered = watchCovered(triggerRef.current, () => setOpen(false))
+    // Another document in front takes the trigger off the page, and the menu would stay over it.
+    const trigger = triggerRef.current
+    const sized = trigger ? observeResize(trigger, () => { if (trigger.getClientRects().length === 0) setOpen(false) }) : undefined
     const menuController = workbench?.menus?.controller
     const unsubMenus = menuController?.subscribe(() => {
       const view = menuController.view
@@ -224,6 +156,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
       doc.removeEventListener('pointerdown', onPointerDown, true)
       doc.removeEventListener('focusin', onFocusIn, true)
       covered.dispose()
+      sized?.dispose()
       unsubMenus?.()
     }
   }, [open, workbench])
@@ -257,13 +190,14 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     >
       <Icon name="ellipsis" />
     </button>
-    {open && pos && portalHost && createPortal(
+    {open && portalHost && createPortal(
       <div
         ref={menuRef}
         className="ssis-selection-overflow"
         role="menu"
         tabIndex={-1}
         aria-label="More actions"
+        data-ssis-doc-owner={ssisDocumentOf(triggerRef.current)}
         data-ssis-follower-menu={followerMenu ? '' : undefined}
         style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
         onPointerDown={event => { event.stopPropagation() }}

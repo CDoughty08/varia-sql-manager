@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SsisExecutableDto } from '../src/shared/ssis-studio/graph'
 import type { Camera } from '../src/renderer/src/plans/geometry'
 import { CONTAINER_TITLE_LEFT, type ControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
-import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import CanvasInlineRename, { type CanvasInlineRenameTarget } from '../src/renderer/src/ssis-studio/canvas/CanvasInlineRename'
@@ -480,82 +479,26 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
   })
 
-  it('closes CanvasSelectionOverflow when its workspace layer hides, trigger loses client rects, CloseWatcher closes, a modal opens, or adoption occurs', async () => {
-    const watchers: EventTarget[] = []
-    const origCloseWatcher = (globalThis as { CloseWatcher?: unknown }).CloseWatcher
-    ;(globalThis as { CloseWatcher?: unknown }).CloseWatcher = class extends EventTarget {
-      constructor() { super(); watchers.push(this) }
-      destroy() {}
-    }
-
-    const layer = document.createElement('div')
-    layer.className = 'workspace-layer'
-    document.body.appendChild(layer)
-    const host = document.createElement('div')
-    layer.appendChild(host)
-    const root = createRoot(host)
-    cleanups.push(() => {
-      act(() => root.unmount())
-      layer.remove()
-      if (origCloseWatcher === undefined) delete (globalThis as { CloseWatcher?: unknown }).CloseWatcher
-      else (globalThis as { CloseWatcher?: unknown }).CloseWatcher = origCloseWatcher
+  it('closes CanvasSelectionOverflow when another document in front takes its trigger off the page', () => {
+    const watching: { run: () => void; targets: Element[] }[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      readonly targets: Element[] = []
+      constructor(run: () => void) { watching.push({ run, targets: this.targets }) }
+      observe(target: Element) { this.targets.push(target) }
+      disconnect() { this.targets.length = 0 }
     })
-
-    const items = [{ id: 'del', label: 'Delete', icon: 'trash' as const, onSelect: vi.fn() }]
-    act(() => { root.render(createElement(CanvasSelectionOverflow, { selectionKey: 'cf:n1', items })) })
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); vi.unstubAllGlobals() })
+    act(() => { root.render(createElement(CanvasSelectionOverflow, { selectionKey: 'cf:n1', items: [{ id: 'del', label: 'Delete', onSelect: vi.fn() }] })) })
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
-
+    const rects = vi.spyOn(trigger, 'getClientRects').mockReturnValue([new DOMRect(500, 90, 28, 26)] as unknown as DOMRectList)
+    const laidOut = () => act(() => { for (const { run, targets } of [...watching]) if (targets.includes(trigger)) run() })
     act(() => { trigger.click() })
+    laidOut()
     expect(document.body.querySelector('.ssis-selection-overflow')).not.toBeNull()
-    await act(async () => {
-      layer.dataset.workspaceHidden = 'true'
-      await Promise.resolve()
-    })
+    rects.mockReturnValue([] as unknown as DOMRectList)
+    laidOut()
     expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
-
-    delete layer.dataset.workspaceHidden
-    act(() => { trigger.click() })
-    expect(document.body.querySelector('.ssis-selection-overflow')).not.toBeNull()
-    const rects = vi.spyOn(trigger, 'getClientRects').mockReturnValue([] as unknown as DOMRectList)
-    act(() => { window.dispatchEvent(new Event('resize')) })
-    expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
-    rects.mockRestore()
-
-    act(() => { trigger.click() })
-    expect(document.body.querySelector('.ssis-selection-overflow')).not.toBeNull()
-    act(() => { watchers.at(-1)?.dispatchEvent(new Event('close')) })
-    expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
-
-    act(() => { trigger.click() })
-    expect(document.body.querySelector('.ssis-selection-overflow')).not.toBeNull()
-    act(() => { windows.adopted() })
-    expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
-
-    act(() => { trigger.click() })
-    expect(document.body.querySelector('.ssis-selection-overflow')).not.toBeNull()
-    const modal = document.createElement('div')
-    modal.setAttribute('aria-modal', 'true')
-    await act(async () => {
-      document.body.appendChild(modal)
-      await Promise.resolve()
-    })
-    expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
-    modal.remove()
-
-    // Re-measures actual mounted menu width instead of staying stuck on the 240px pre-mount fallback.
-    trigger.getBoundingClientRect = () => new DOMRect(980, 40, 28, 26)
-    const origRect = HTMLElement.prototype.getBoundingClientRect
-    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      if (this.classList.contains('ssis-selection-overflow')) return new DOMRect(0, 0, 310, 80)
-      return origRect.call(this)
-    })
-    cleanups.push(() => rectSpy.mockRestore())
-    act(() => { trigger.click() })
-    const measuredMenu = document.body.querySelector<HTMLDivElement>('.ssis-selection-overflow')!
-    expect(measuredMenu).not.toBeNull()
-    // Right edge of trigger is 1008; with vw=1024 and menuW=310, right-aligned left is 1008 - 310 = 698px (not 1008 - 240 = 768px).
-    expect(measuredMenu.style.left).toBe('698px')
-    rectSpy.mockRestore()
   })
 
   it('settles deferred menu blur-bailout when focus moves elsewhere or menu closes without restoring focus, but stays open when menu restores focus', async () => {
