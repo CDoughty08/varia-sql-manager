@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { packageLinks } from './fixtures/package-links'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
@@ -296,7 +297,8 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
       isDisposed: () => false,
       detectExternalChanges: () => true,
       getSnapshot: () => snapshot,
-      patch: vi.fn()
+      patch: vi.fn(),
+      packageLinks: packageLinks()
     } as unknown as SsisServiceHost
     return { ctrl: new SsisConnectionsAndPackagesController(host), savePackagePropertiesApi }
   }
@@ -328,7 +330,7 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
 function mountPane(store: SsisPropertiesStore) {
   const snapshot = initialSsisStudioSnapshot()
   const workbench = {
-    ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
+    ssisStudio: { packageLinks: packageLinks(), getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
     panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
     menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
   }
@@ -389,7 +391,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     select(onPackage)
     const snapshot = initialSsisStudioSnapshot()
     const workbench = {
-      ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
+      ssisStudio: { packageLinks: packageLinks(), getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
       panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
       menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
     }
@@ -497,6 +499,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     const listeners = new Set<() => void>()
     const fakeWorkbench = {
       ssisStudio: {
+        packageLinks: packageLinks(),
         getSnapshot: () => studioSnap,
         subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) },
         activeProjectId: () => 'proj-1',
@@ -634,6 +637,7 @@ describe('PR 2 round-1 review regression guards', () => {
         connectionManagers: []
       } : undefined,
       confirmDirtyDocs,
+      packageLinks: packageLinks(),
       raisePackageReload: vi.fn(),
       refreshConnections: vi.fn()
     } as unknown as SsisServiceHost
@@ -808,7 +812,8 @@ describe('PR 2 round-1 review regression guards', () => {
       solutionForProject: () => undefined,
       solutionForPackage: () => undefined,
       detachActiveDataViewers: vi.fn(),
-      scrubDataViewers: vi.fn()
+      scrubDataViewers: vi.fn(),
+      packageLinks: packageLinks()
     } as unknown as SsisServiceHost
 
     const ctrl = new SsisDirtyAndPanelsController(host, vi.fn(), vi.fn())
@@ -864,6 +869,7 @@ describe('PR 2 round-1 review regression guards', () => {
     const snapshot = { ...initialSsisStudioSnapshot(), workspace: emptySsisWorkspace() }
     const reads: ((value: unknown) => void)[] = [], notify = vi.fn(), shownBeforeRead: (string | undefined)[] = []
     const ssisStudio = {
+      packageLinks: packageLinks(),
       getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn(), markDocumentClean: vi.fn(),
       getPackageProperties: () => new Promise(resolve => { shownBeforeRead.push(document.querySelector('.ssis-props-body')?.textContent ?? undefined); reads.push(resolve) })
     }
@@ -945,6 +951,7 @@ describe('PR 2 round-1 review regression guards', () => {
     const refusal = 'LoadSales.dtsx is open in a designer. Change its properties there, or close its tab to save them here.', says = () => [...shown.values()]
     let hasTab!: (packageId: string) => boolean
     const ssisStudio = {
+      packageLinks: packageLinks(),
       getSnapshot: initialSsisStudioSnapshot, subscribe: never, savePackageProperties, registerPackageTabProvider: (provider: typeof hasTab) => { hasTab = provider; return { dispose: () => {} } },
       registerDirtyDocument: (doc: { id: string }, save: () => Promise<boolean>) => { dirty.set(doc.id, save); return { dispose: () => { dirty.delete(doc.id) } } }, markDocumentClean: (id: string) => { dirty.delete(id) }
     }
@@ -1077,6 +1084,7 @@ describe('PR 2 round-1 review regression guards', () => {
 
     const fakeWorkbench = {
       ssisStudio: {
+        packageLinks: packageLinks(),
         getSnapshot: () => studioSnap,
         subscribe: (fn: () => void) => { studioListeners.add(fn); return () => studioListeners.delete(fn) },
         activeProjectId: () => 'proj-1',

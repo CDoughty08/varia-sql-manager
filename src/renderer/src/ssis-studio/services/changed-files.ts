@@ -147,7 +147,7 @@ export class PackageChangeGuard {
   }
 
   /** Runs a save of the package, which `check` waits for: the file and the editors' versions only agree once it ends. */
-  private async saving<T>(packageId: string | undefined, run: () => Promise<T>): Promise<T> {
+  async saving<T>(packageId: string | undefined, run: () => Promise<T>): Promise<T> {
     if (!packageId) return run()
     const saves = this.saves.get(packageId) ?? { running: 0, started: 0 }
     this.saves.set(packageId, saves)
@@ -170,9 +170,13 @@ export class PackageChangeGuard {
     return true
   }
 
+  private writing<T>(packageId: string | undefined, save: () => Promise<T>): Promise<T> {
+    return packageId ? this.host.packageLinks.track(packageId, () => this.saving(packageId, save)) : save()
+  }
+
   save<I extends { readonly packageId: string; readonly baseSha256?: string }, T>(input: I, write: (input: I) => Promise<ApiResult<T>>): Promise<T> {
     const { baseSha256, ...edit } = input
-    return this.saving(input.packageId, () => saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => write({ ...edit, ...base } as I), this.actions(input.packageId, baseSha256)))
+    return this.writing(input.packageId, () => saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => write({ ...edit, ...base } as I), this.actions(input.packageId, baseSha256)))
   }
 
   /**
@@ -208,7 +212,7 @@ export class PackageChangeGuard {
     const file = packageId
       ? { packageId }
       : { projectId: edit.projectId, connectionManagerId: edit.originalId ?? '' }
-    return this.saving(packageId, () => saveUnlessChanged(this.host, file, baseSha256, base => write({ ...edit, ...base }), {
+    return this.writing(packageId, () => saveUnlessChanged(this.host, file, baseSha256, base => write({ ...edit, ...base }), {
       ...this.actions(packageId, baseSha256),
       reload: () => {
         closeEditor()
@@ -241,6 +245,11 @@ export class PackageChangeGuard {
 
   /** Reads a package again in every open editor, losing their unsaved edits to it. */
   reload(packageId: string): void {
+    const { packageLinks } = this.host
+    if (packageLinks.isLocked(packageId)) {
+      void packageLinks.whenFree(packageId).then(() => { if (!this.host.isDisposed()) this.reload(packageId) })
+      return
+    }
     this.answers.delete(packageId)
     this.given.delete(packageId)
     this.discard(doc => isPackageDirtyDoc(doc, packageId))
@@ -309,6 +318,16 @@ export class PackageChangeGuard {
       if (reload) this.reload(packageId)
       else if (fileSha256 && !saved(packageId)) this.answer(packageId, held.get(packageId) ?? [], fileSha256, false)
     }
+  }
+}
+
+/** Waits until the document's package is not locked by a link. An editor that links waits for that itself, as its save is the rest of the same Apply. */
+export async function waitForLink({ dirtyMap, packageLinks }: Pick<SsisServiceHost, 'dirtyMap' | 'packageLinks'>, id: string): Promise<void> {
+  for (;;) {
+    const doc = dirtyMap.get(id)?.doc
+    const locked = doc && !isSsisEditorDirtyDoc(id) && [...packageLinks.getSnapshot()].find(packageId => isPackageDirtyDoc(doc, packageId))
+    if (!locked) return
+    await packageLinks.whenFree(locked)
   }
 }
 

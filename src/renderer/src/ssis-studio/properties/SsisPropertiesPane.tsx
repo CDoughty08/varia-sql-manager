@@ -409,6 +409,9 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
 
   const checkValue = useCallback((descriptorId: string, nextValue: string | undefined) => openingProblem ?? (target && liveSource?.valueProblem?.(target, descriptorId, nextValue)) ?? null, [target, liveSource, openingProblem])
 
+  const targetPackageId = target && 'packageId' in target ? target.packageId : undefined
+  const refuseEdit = useCallback(() => liveSource !== undefined && targetPackageId !== undefined && ssisStudio.packageLinks.refuse(targetPackageId), [liveSource, targetPackageId, ssisStudio])
+
   const handleEditExpression = useCallback(async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
     if (!target || (!descriptor.supportsExpression && !descriptor.expressionEditor)) return null
     if (openingProblem) return openingProblem
@@ -431,6 +434,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       ...(isDirectValueExpression && descriptor.expressionAssigns ? { allowAssignment: true } : {})
     })
     if (!res.accepted) return null
+    if (packageId && ssisStudio.packageLinks.isLocked(packageId)) await ssisStudio.packageLinks.whenFree(packageId)
     const trimmed = res.expression.trim()
     const nextExpr = trimmed ? res.expression : undefined
     if (isDirectValueExpression) {
@@ -458,7 +462,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       }
     }
     return null
-  }, [target, targetKey, liveSource, store, checkValue, openingProblem])
+  }, [target, targetKey, liveSource, store, checkValue, openingProblem, ssisStudio])
 
   const handleAddCustom = useCallback((key: string, value: string): string | null => {
     if (!target) return 'No target selected.'
@@ -660,6 +664,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         readOnly={gridReadOnly}
         onChange={handleChange}
         checkValue={checkValue}
+        refuseEdit={refuseEdit}
         onEditExpression={handleEditExpression}
         {...(supportsCustom && !isLockedProject && openFailure === undefined ? {
           onAddCustom: handleAddCustom,

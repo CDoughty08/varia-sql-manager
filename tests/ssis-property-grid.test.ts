@@ -194,6 +194,23 @@ function makeComponent(overrides: Partial<SsisDataFlowComponentDto> = {}): SsisD
 }
 
 describe('SsisPropertyGrid', () => {
+  it('leaves what is typed in its field while the package cannot be changed, and applies it after that', () => {
+    let linking = true
+    const applyValue = vi.fn(), refuseEdit = vi.fn(() => linking)
+    const { host } = mount(createElement(SsisPropertyGrid, { targetKey: 'exec:1', descriptors: sampleDescriptors(), onChange: applyValue, refuseEdit }))
+    const field = [...host.querySelectorAll<HTMLInputElement>('input')].find(input => input.value === 'Nightly ETL')!
+    act(() => { field.focus(); setFieldValue(field, 'Typed') })
+    act(() => pressKey(field, 'Enter'))
+    act(() => blurEl(field))
+    expect(refuseEdit).toHaveBeenCalled()
+    expect(applyValue).not.toHaveBeenCalled()
+    expect(field.value).toBe('Typed')
+    linking = false
+    act(() => { field.focus() })
+    act(() => pressKey(field, 'Enter'))
+    expect(applyValue).toHaveBeenCalledWith('exec:description', 'Typed')
+  })
+
   it('switches between Categorized and Alphabetical sort modes and collapses categories', () => {
     const { host } = mount(createElement(SsisPropertyGrid, {
       descriptors: sampleDescriptors(),

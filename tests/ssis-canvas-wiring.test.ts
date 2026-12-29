@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { packageLinks } from './fixtures/package-links'
+import { packageLinkedMessage } from '../src/renderer/src/ssis-studio/services/package-link-lock'
 import type { SsisDataFlowComponentDto, SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
 import { scopeItemsAround, scopePosition } from '../src/shared/ssis-studio/expression-scope'
 import type { SsisPackageScopeView } from '../src/shared/ssis-studio/expressions'
@@ -137,7 +139,7 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
   more.bind?.(change => { snapshot = { ...snapshot, ...change }; for (const listener of [...studioListeners]) listener() })
   const subscribe = () => () => {}, constant = (value: unknown) => ({ getSnapshot: () => value, subscribe })
   const studio: Record<string, unknown> = {
-    getSnapshot: () => snapshot, subscribe: (listener: () => void) => { studioListeners.add(listener); return () => { studioListeners.delete(listener) } },
+    packageLinks: packageLinks(), getSnapshot: () => snapshot, subscribe: (listener: () => void) => { studioListeners.add(listener); return () => { studioListeners.delete(listener) } },
     loadPackageGraph: async () => graph, loadDataFlow: async () => flow, registerActiveDocumentSaveHandler: () => () => {}, activeProjectId: () => undefined, registerDirtyDocument: () => ({ dispose() {} }), ...more.studio
   }
   const properties = new SsisPropertiesStore(), columnLineage = new ColumnLineageStore()
@@ -193,16 +195,17 @@ const asking = (...answers: ('save' | 'discard' | 'cancel')[]) => {
   const asked: string[] = [], dirtyMap: SsisServiceHost['dirtyMap'] = new Map()
   let publish: (change: object) => void = () => {}
   let dirtyDocuments: readonly { readonly id: string }[] = []
+  const notices: string[] = [], links = packageLinks(notice => notices.push(notice))
   const host = {
-    dirtyMap, isDisposed: () => false, getSnapshot: () => ({ dirtyDocuments }), patch: (change: object) => publish(change),
+    packageLinks: links, dirtyMap, isDisposed: () => false, getSnapshot: () => ({ dirtyDocuments }), patch: (change: object) => publish(change),
     syncDirtyList: () => { dirtyDocuments = [...dirtyMap.values()].map(entry => entry.doc); publish({ dirtyDocuments }) },
     api: { confirmClose: async (name: string) => { asked.push(name); return { ok: true, value: answers.shift() ?? 'cancel' } } }
   } as unknown as SsisServiceHost
   const dirty = new SsisDirtyAndPanelsController(host, () => {}, () => {})
   return {
-    asked, dirty, ids: () => dirtyDocuments.map(doc => doc.id), bind: (next: typeof publish) => { publish = next },
+    asked, dirty, links, notices, ids: () => dirtyDocuments.map(doc => doc.id), bind: (next: typeof publish) => { publish = next },
     studio: {
-      dirtyCloseGuard: dirty.dirtyCloseGuard, registerDirtyDocument: dirty.registerDirtyDocument.bind(dirty), markDocumentClean: dirty.markDocumentClean.bind(dirty),
+      packageLinks: links, dirtyCloseGuard: dirty.dirtyCloseGuard, registerDirtyDocument: dirty.registerDirtyDocument.bind(dirty), markDocumentClean: dirty.markDocumentClean.bind(dirty),
       confirmPackageEditorsDirty: dirty.confirmPackageEditorsDirty.bind(dirty), onDidDiscardDirtyDocument: dirty.onDidDiscardDirtyDocument.bind(dirty)
     }
   }
@@ -614,12 +617,8 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect([...unsaved]).toEqual([])
     })
 
-    it.each([
-      ['nothing else', false, false], ['a description', true, false],
-      ['nothing else, while the canvas is changed', false, true], ['a description, while the canvas is changed', true, true]
-    ])('keeps the variables of an item without a script project when it is applied with %s', async (_name, described, meanwhile) => {
-      let link!: () => void
-      const { engine, properties, editor, choose, footer, linkSharedScript, applied } = await openEditor(false, undefined, '', { variables: 'User::Rows', linking: new Promise(resolve => { link = resolve }) })
+    it.each([['nothing else', false], ['a description', true]])('keeps the variables of an item without a script project when it is applied with %s', async (_name, described) => {
+      const { engine, editor, choose, footer, applied } = await openEditor(false, undefined, '', { variables: 'User::Rows' })
       await choose('shared-scripts/Clean')
       if (described) await act(async () => {
         const field = editor()!.querySelector<HTMLInputElement>(`input[aria-label="Script ${controlFlow ? 'Task' : 'Component'} Description"]`)!
@@ -627,13 +626,6 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
         field.dispatchEvent(new Event('input', { bubbles: true }))
       })
       await footer('Apply')
-      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
-      const other = engine.items[1]!.id
-      if (meanwhile) act(() => {
-        if (controlFlow) properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: other, executableName: other }, 'exec:objectName', 'Sorted')
-        else properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: other, componentName: other }, 'dfComp:name', 'Sorted')
-      })
-      await act(async () => { link() })
       await vi.waitFor(() => expect(editor()).toBeNull())
       expect(applied()).toContain(controlFlow ? 'Name="ST_linked"' : 'SC_linked')
       const { executable, component: comp } = engine.items[0] as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }
@@ -845,52 +837,28 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(editor()!.textContent).toContain('Sorted')
     })
 
-    it.runIf(controlFlow).each([
-      ['the script is linked', 'link'], ['the package is saved for the link', 'save'],
-      ['the script is linked, and saved then', 'savedLink'], ['the script is linked for another task that was asked for', 'other']
-    ] as const)('goes to its own task without a DTSID when another one takes its name while %s', async (_when, when) => {
-      let go!: () => void
-      const held = new Promise<void>(resolve => { go = resolve }), guard = asking('save')
-      const { host, engine, properties, editor, choose, applied, linkSharedScript, sentIds } = await openEditor(false, undefined, '', { guard, dtsId: '', secondDtsId: '', ...(when === 'save' ? { saving: held } : { linking: held }) })
+    it.runIf(controlFlow)('saves each task under the DTSID that the save for the link gave it, also after another one took its name, and after Undo', async () => {
+      const guard = asking(), { host, engine, properties, editor, choose, footer, applied, linkSharedScript, sentIds } = await openEditor(false, undefined, '', { guard, dtsId: '', secondDtsId: '' })
       const ids = engine.items.map(item => item.id) as [string, string]
       const set = (id: string, property: string, value: string) => act(() => { properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: id, executableName: id }, property, value) })
-      if (when === 'save') set(ids[1], 'exec:delayValidation', 'True')
+      set(ids[1], 'exec:delayValidation', 'True')
       await choose('shared-scripts/Clean')
-      await act(async () => {
-        const field = editor()!.querySelector<HTMLInputElement>('input[aria-label="Script Task Description"]')!
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Typed')
-        field.dispatchEvent(new Event('input', { bubbles: true }))
-      })
-      const canvas = getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
-      let closing!: Promise<boolean>
-      await act(async () => { if (when === 'other') canvas.editSelected!(ids[1]); else closing = guard.dirty.confirmPackageEditorsDirty(packageId) })
-      if (when !== 'save') await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      await footer('Apply')
+      await vi.waitFor(() => expect(editor()).toBeNull())
+      expect(linkSharedScript).toHaveBeenCalledWith(expect.objectContaining({ targetId: '{given}' }))
+      expect(applied()).toContain('ST_linked')
       set(ids[0], 'exec:objectName', 'Moved')
       set(ids[1], 'exec:objectName', 'Child')
       set(ids[0], 'exec:objectName', 'Prepare')
-      if (when === 'savedLink') await act(async () => { expect(await guard.dirty.dirtyCloseGuard.saveDocument(guard.ids().find(id => id.startsWith('pkg:'))!)).toBe(true) })
-      await act(async () => { go(); await closing })
-      if (when === 'other') await vi.waitFor(() => expect(editor()?.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')?.value).toBe('Child'))
-      else {
-        expect(await closing).toBe(true)
-        expect(editor()).toBeNull()
-      }
-      expect(linkSharedScript).toHaveBeenCalledWith(expect.objectContaining({ targetId: when === 'save' ? '{given}' : ids[0] }))
-      expect(applied()).toContain('ST_linked')
-      expect(engine.items.map(item => { const { objectName, description } = (item as unknown as { executable: SsisExecutableDto }).executable; return [item.id, objectName, description] })).toEqual([[ids[0], 'Prepare', 'Typed'], [ids[1], 'Child', undefined]])
-      // Once a save has given them DTSIDs, the next one names both tasks by them: by its name each would be taken for the other. Also after Undo.
-      const saved = when === 'save' || when === 'savedLink'
       const savePackage = async () => { await act(async () => { await guard.dirty.dirtyCloseGuard.saveDocument(guard.ids().find(id => id.startsWith('pkg:'))!) }); return sentIds.at(-1) }
-      if (when === 'other') return
-      expect(await savePackage()).toEqual(saved ? ['{given}', '{second}'] : ['', ''])
-      if (!saved) return
-      await act(async () => { canvas.undo!() })
+      expect(await savePackage()).toEqual(['{given}', '{second}'])
+      await act(async () => { getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!.undo!() })
       expect(await savePackage()).toEqual(['{given}', '{second}'])
     })
 
-    it.each(['stays closed', 'gives way to that of another item'])('is not linked anywhere once its editor is closed while the package is saved for it, and %s', async then => {
+    it('is not linked anywhere once its editor is closed while the package is saved for it, and another item opens only after that', async () => {
       let save!: () => void
-      const { engine, properties, editor, choose, footer, press, linkSharedScript, applied, sentIds, saves } = await openEditor(false, undefined, '', { saving: new Promise(resolve => { save = resolve }) })
+      const guard = asking(), { engine, properties, editor, choose, footer, press, linkSharedScript, applied, sentIds, saves } = await openEditor(false, undefined, '', { guard, saving: new Promise(resolve => { save = resolve }) })
       act(() => {
         if (controlFlow) properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: 'b', executableName: 'b' }, 'exec:description', 'Unsaved')
         else properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 'b', componentName: 'b' }, 'dfComp:description', 'Unsaved')
@@ -901,17 +869,21 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       await act(async () => { editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
       await press('Discard & Close')
       expect(editor()).toBeNull()
-      const opens = then !== 'stays closed'
-      if (opens) await act(async () => { if (controlFlow) engine.options.onDoubleClickNode('b'); else engine.options.dataFlow!.onDoubleClickComponent('b') })
+      const openOther = () => act(async () => { if (controlFlow) engine.options.onDoubleClickNode('b'); else engine.options.dataFlow!.onDoubleClickComponent('b') })
+      await openOther()
+      expect(editor()).toBeNull()
+      expect(guard.notices).toEqual([packageLinkedMessage])
       await act(async () => { save() })
       await vi.waitFor(() => expect(saves).toHaveLength(1))
       await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
       expect(linkSharedScript).not.toHaveBeenCalled()
       expect(applied()).toBeUndefined()
-      expect(editor() !== null).toBe(opens)
+      expect(editor()).toBeNull()
+      await openOther()
+      expect(editor()).not.toBeNull()
     })
 
-    it('is linked in its own item when its editor is closed and another one opened while it is linked', async () => {
+    it('is linked in its own item when its editor is closed while it is linked', async () => {
       let link!: () => void
       const { engine, editor, choose, footer, press, linkSharedScript, applied } = await openEditor(false, undefined, '', { linking: new Promise(resolve => { link = resolve }) })
       await choose('shared-scripts/Clean')
@@ -919,12 +891,11 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
       await act(async () => { editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
       await press('Discard & Close')
-      await act(async () => { if (controlFlow) engine.options.onDoubleClickNode('b'); else engine.options.dataFlow!.onDoubleClickComponent('b') })
       await act(async () => { link() })
       await vi.waitFor(() => expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked'))
       expect(linkSharedScript).toHaveBeenCalledWith(expect.objectContaining({ targetId: controlFlow ? 'a' : `${flowRef}\\a` }))
       expect(JSON.stringify(engine.items[1])).not.toMatch(/S[TC]_linked/)
-      expect(editor()).not.toBeNull()
+      expect(editor()).toBeNull()
     })
 
     it.each(['Apply', 'Apply & Edit Script…', 'Save'])('no longer shows why it could not be linked once %s is refused for a taken name', async how => {
@@ -940,121 +911,141 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(editor()!.textContent).toContain('already exists in this scope.')
     })
 
-    it('is linked and renamed by one save, which keeps what the canvas changed meanwhile, and Undo leaves it linked', async () => {
-      let link!: () => void
-      const guard = asking('save'), { host, engine, properties, editor, rename, choose, applied } = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }) })
-      const items = () => engine.items.map(item => { const { executable, component: comp } = item as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }; return { name: executable?.objectName ?? comp?.name, description: executable?.description ?? comp?.description } })
-      const source = properties.liveSource(controlFlow ? liveSourceKeyForPackage(packageId) : liveSourceKeyForDataFlow(packageId, flowId))!
-      const describeItem = (id: string) => act(() => {
-        if (controlFlow) source.apply({ kind: 'executable', packageId, executableId: id, executableName: id }, 'exec:description', `Of ${id}`)
-        else source.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: id, componentName: id }, 'dfComp:description', `Of ${id}`)
-      })
-      const before = items().map(item => item.name)
+    it('is linked and renamed by one save, and Undo leaves it linked', async () => {
+      const guard = asking('save'), { host, engine, editor, rename, choose, applied } = await openEditor(false, undefined, '', { guard })
+      const names = () => engine.items.map(item => { const { executable, component: comp } = item as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }; return executable?.objectName ?? comp?.name })
+      const before = names()
       await choose('shared-scripts/Clean')
       await rename('Renamed')
-      let closing!: Promise<boolean>
-      await act(async () => { closing = guard.dirty.confirmPackageEditorsDirty(packageId) })
-      describeItem('b')
-      describeItem('a')
-      await act(async () => { link(); expect(await closing).toBe(true) })
+      await act(async () => { expect(await guard.dirty.confirmPackageEditorsDirty(packageId)).toBe(true) })
       expect(editor()).toBeNull()
-      expect(items()).toEqual([{ name: 'Renamed', description: 'Of a' }, { name: before[1], description: 'Of b' }])
+      expect(names()).toEqual(['Renamed', before[1]])
       expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
-      const undo = () => act(async () => { getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!.undo!() })
-      await undo()
-      expect(items().map(item => item.name)).toEqual(before)
-      for (const _ of ['a', 'b']) await undo()
-      expect(items().map(item => item.description)).toEqual([undefined, undefined])
+      await act(async () => { getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!.undo!() })
+      expect(names()).toEqual(before)
       // The package has the link, which Undo does not take back.
       expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
     })
 
-    it('keeps what was changed in the item while the package was being saved for the link', async () => {
-      let save!: () => void
-      const guard = asking('save'), { host, engine, properties, choose, applied } = await openEditor(false, undefined, '', { guard, saving: new Promise(resolve => { save = resolve }) })
-      const source = properties.liveSource(controlFlow ? liveSourceKeyForPackage(packageId) : liveSourceKeyForDataFlow(packageId, flowId))!
-      const describeItem = (id: string, text: string) => act(() => {
-        if (controlFlow) source.apply({ kind: 'executable', packageId, executableId: id, executableName: id }, 'exec:description', text)
-        else source.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: id, componentName: id }, 'dfComp:description', text)
-      })
-      const description = () => { const { executable, component: comp } = engine.items[0] as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }; return (executable ?? comp)!.description }
-      const canvas = () => getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
-      describeItem('b', 'Unsaved')
-      await choose('shared-scripts/Clean')
-      let closing!: Promise<boolean>
-      await act(async () => { closing = guard.dirty.confirmPackageEditorsDirty(packageId) })
-      describeItem('a', 'Typed during the save')
-      await act(async () => { save(); expect(await closing).toBe(true) })
-      expect(description()).toBe('Typed during the save')
-      expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
-      expect(guard.ids()).toHaveLength(1)
-      await act(async () => { canvas().undo!() })
-      expect(description()).toBeUndefined()
-      expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
-      await act(async () => { canvas().redo!() })
-      expect(description()).toBe('Typed during the save')
-    })
-
     it.each([
-      ['while the script is linked', false, false], ['while the linked package is read', true, false],
-      // Only the package designer is given a session store here.
-      ...(controlFlow ? [['while the script is linked, with a session store', false, true], ['while the linked package is read, with a session store', true, true]] as const : [])
-    ] as const)('leaves an item where it was moved %s', async (_when, duringRead, stored) => {
-      let link!: () => void
-      const move = () => act(async () => { view.engine.options.onCommitDrag(400, 300, undefined, new Set(['b'])) })
-      const asked = asking('save'), savePackageLayout = vi.fn(async () => ({})), guard = { ...asked, studio: { ...asked.studio, savePackageLayout } }
-      const view = await openEditor(false, undefined, '', {
-        guard, linking: new Promise(resolve => { link = resolve }), ...(duringRead ? { afterRead: move } : {}), ...(stored ? { sessions: sessionStore(guard.studio) } : {})
-      })
-      const { host, editor, choose, applied, linkSharedScript, at } = view, before = at('b')
+      ['is linked', 'link', false], ['cannot be linked', 'fail', false], ['is linked after its editor was closed', 'close', false], ['is not linked, as its editor was closed during the save', 'closeInSave', false],
+      ...(controlFlow ? [['is linked, with a session store', 'link', true], ['cannot be linked, with a session store', 'fail', true]] as const : [])
+    ] as const)('keeps the package as it is until it %s, and lets go of it then', async (_end, end, stored) => {
+      let go!: () => void
+      const held = new Promise<void>(resolve => { go = resolve }), guard = asking(), inSave = end === 'closeInSave'
+      const view = await openEditor(end === 'fail', undefined, '', { guard, ...(inSave ? { saving: held } : { linking: held }), ...(stored ? { sessions: sessionStore({ ...guard.studio, savePackageGraph: async () => ({}) }) } : {}) })
+      const { host, engine, properties, editor, choose, footer, press, linkSharedScript, applied, saves } = view
+      const controller = () => getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
+      const source = () => properties.liveSource(controlFlow ? liveSourceKeyForPackage(packageId) : liveSourceKeyForDataFlow(packageId, flowId))!
+      const describeItem = (text: string) => controlFlow
+        ? source().apply({ kind: 'executable', packageId, executableId: 'b', executableName: 'b' }, 'exec:description', text)
+        : source().apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 'b', componentName: 'b' }, 'dfComp:description', text)
+      const state = () => JSON.stringify(engine.items.map(item => { const { id, x, y, executable, component: comp } = item as unknown as Placed & { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }; return [id, x, y, executable ?? comp] }))
+      act(() => { describeItem('First') })
+      act(() => { describeItem('Second') })
+      await act(async () => { controller().undo!() })
+      // The save of the link would otherwise have nothing to write.
+      expect(guard.ids()).toHaveLength(1)
       await choose('shared-scripts/Clean')
-      let closing!: Promise<boolean>
-      await act(async () => { closing = guard.dirty.confirmPackageEditorsDirty(packageId) })
-      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
-      if (!duringRead) {
-        await move()
-        // By then no change is unsaved any more, and it can still be undone. The Data Flow alone has no package to save the layout with.
-        if (controlFlow) await vi.waitFor(() => expect(savePackageLayout).toHaveBeenCalled(), 5_000)
-        await act(async () => {})
+      await footer('Apply')
+      if (inSave) await vi.waitFor(() => expect(guard.links.isLocked(packageId)).toBe(true))
+      else await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      if (end === 'close' || inSave) {
+        await act(async () => { editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+        await press('Discard & Close')
+        expect(editor()).toBeNull()
       }
-      await act(async () => { link(); expect(await closing).toBe(true) })
-      expect(editor()).toBeNull()
-      expect(at('b')).toEqual({ x: before.x + 400, y: before.y + 300 })
-      expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
-      await act(async () => { getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!.undo!() })
-      expect(at('b')).toEqual(before)
-      expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
+      const add = () => { host.querySelector(designers.find(item => item.designer === designer)!.kind)!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) }
+      const drop = () => {
+        const mime = controlFlow ? 'application/x-varia-ssis-kind' : 'application/x-varia-ssis-df-toolbox', event = new MouseEvent('drop', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })
+        Object.defineProperty(event, 'dataTransfer', { value: { types: [mime], dropEffect: 'none', getData: (wanted: string) => wanted !== mime ? '' : controlFlow ? 'ScriptTask' : 'Sort' } })
+        host.querySelector('[data-ssis-canvas]')!.dispatchEvent(event)
+      }
+      const attempts: Record<string, () => void> = {
+        'a property': () => { describeItem('Now') }, undo: () => controller().undo!(), redo: () => controller().redo!(), 'a deletion': () => controller().deleteSelection!('b'), 'the layout': () => controller().autoLayout!(),
+        'a move': () => engine.options.onCommitDrag(40, 30, undefined, new Set(['b'])), 'a new name': () => controller().renameSelected!('b'), 'another editor': () => controller().editSelected!('b'), 'the code': () => controller().editScript!('a'),
+        promoting: () => controller().promoteScriptToShared!('a'), 'the Toolbox': add, 'a drop': drop,
+        ...(controlFlow
+          ? { 'a new line': () => engine.options.onConnect('a', 'b') }
+          : { 'a new path': () => engine.options.dataFlow!.onConnectPath('a', false, 'b') })
+      }
+      const before = state(), shown = editor() !== null
+      for (const [name, attempt] of Object.entries(attempts)) {
+        const told = guard.notices.length
+        await act(async () => { attempt() })
+        expect(state(), name).toBe(before)
+        expect(engine.drawn, name).toEqual([])
+        expect(guard.notices.slice(told), name).toEqual([packageLinkedMessage])
+        expect(editor() !== null, name).toBe(shown)
+        expect(host.querySelector('.ssis-canvas-inline-rename'), name).toBeNull()
+      }
+      const saved = saves.length
+      await act(async () => { controller().save!() })
+      expect(saves).toHaveLength(saved)
+      await act(async () => { go() })
+      await vi.waitFor(() => expect(guard.links.isLocked(packageId)).toBe(false))
+      await act(async () => { await guard.links.whenFree() })
+      if (end === 'fail') {
+        expect(editor()!.textContent).toContain('The shared script is gone.')
+        await choose('shared-scripts/Audit')
+        await act(async () => { editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+        await press('Discard & Close')
+      }
+      await vi.waitFor(() => expect(editor()).toBeNull())
+      if (end === 'link' || end === 'close') expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
+      else expect(applied()).toBeUndefined()
+      const told = guard.notices.length
+      await act(async () => { describeItem('After') })
+      expect(state()).toContain('After')
+      await act(async () => { controller().undo!() })
+      expect(state()).not.toContain('After')
+      expect(guard.notices).toHaveLength(told)
     })
 
-    it.each([['', false], [' and once more after the save', true]] as const)('is in every state of an item that was renamed and saved during the link%s, and Undo takes the names back', async (_when, again) => {
+    it.runIf(controlFlow)('keeps the event handlers as they are while it is linked, and the package free once its tab is closed', async () => {
       let link!: () => void
-      const guard = asking('save'), view = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }) })
-      const { host, engine, properties, editor, choose, footer, press, applied, linkSharedScript, saves } = view
-      const name = () => { const { executable, component: comp } = engine.items[0] as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }; return executable?.objectName ?? comp?.name }
-      const rename = (value: string) => act(() => {
-        const id = engine.items[0]!.id
-        if (controlFlow) properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: id, executableName: id }, 'exec:objectName', value)
-        else properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: id, componentName: id }, 'dfComp:name', value)
-      })
-      const canvas = () => getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
-      const first = name()
+      const guard = asking(), { host, unmount, choose, footer, linkSharedScript } = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }) })
+      const press = (label: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.ssis-eh-bar button')].find(button => button.textContent === label)!.click() })
+      await act(async () => { host.querySelector<HTMLElement>('[role="tab"][title="Event Handlers"]')!.click() })
+      await press('Create Handler')
       await choose('shared-scripts/Clean')
       await footer('Apply')
       await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
-      await act(async () => { editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-      await press('Discard & Close')
-      rename('During')
-      await act(async () => { canvas().save!() })
-      await vi.waitFor(() => expect(guard.ids()).toEqual([]))
-      expect(saves).toHaveLength(1)
-      if (again) rename('Later')
+      await press('Delete Handler')
+      expect(host.querySelector('.ssis-eh-delete')).not.toBeNull()
+      const event = host.querySelector<HTMLSelectElement>('select[aria-label="Event handler type"]')!
+      await act(async () => { event.value = [...event.options].find(option => option.value !== event.value)!.value; event.dispatchEvent(new Event('change', { bubbles: true })) })
+      await press('Create Handler')
+      expect(host.querySelector('.ssis-eh-delete')).toBeNull()
+      expect(guard.notices).toEqual([packageLinkedMessage, packageLinkedMessage])
+      unmount()
+      expect(guard.links.isLocked(packageId)).toBe(true)
+      await act(async () => { link(); await guard.links.whenFree(packageId) })
+      expect(guard.links.isLocked(packageId)).toBe(false)
+    })
+
+    it('cannot be changed in its editor while it is linked, and the focus stays', async () => {
+      let link!: () => void
+      const { editor, choose, footer, linkSharedScript, engine } = await openEditor(false, undefined, '', { linking: new Promise(resolve => { link = resolve }) })
+      const field = () => editor()!.querySelector<HTMLInputElement>(`input[aria-label="Script ${controlFlow ? 'Task' : 'Component'} Description"]`)!
+      const type = (text: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), text)
+        field().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await choose('shared-scripts/Clean')
+      await type('Before')
+      await footer('Apply')
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      field().focus()
+      expect(field().dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, data: 'D' }))).toBe(false)
+      await type('During')
+      expect(field().value).toBe('Before')
+      expect(document.activeElement).toBe(field())
+      expect(editor()!.querySelector('.ssis-ed-shell')!.getAttribute('aria-busy')).toBe('true')
       await act(async () => { link() })
-      await vi.waitFor(() => expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked'))
-      for (const [step, expected] of [...(again ? ['Later'] : []), 'During', first].entries()) {
-        if (step > 0) await act(async () => { canvas().undo!() })
-        expect(name()).toBe(expected)
-        expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
-      }
+      await vi.waitFor(() => expect(editor()).toBeNull())
+      const { executable, component: comp } = engine.items[0] as unknown as { executable?: SsisExecutableDto; component?: SsisDataFlowComponentDto }
+      expect((executable ?? comp)!.description).toBe('Before')
     })
 
     it('leaves the earlier changes of a saved canvas to Undo', async () => {
@@ -1075,16 +1066,10 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
     })
 
-    it.each([
-      ['reads what another program changed in the package before the link', false, false],
-      ['leaves it to the next save to ask about what another program changed, when the canvas was edited during the link', true, false],
-      ...(controlFlow ? [['leaves it to the next save to ask, with a session store', true, true]] as const : [])
-    ] as const)('%s', async (_name, edits, stored) => {
-      let link!: () => void
+    it.each(controlFlow ? [['', false], [', with a session store', true]] as const : [['', false]] as const)('reads what another program changed in the package before the link%s', async (_with, stored) => {
       const guard = asking('save'), graphSaves: { readonly baseSha256?: string }[] = []
       const store = stored ? sessionStore({ ...guard.studio, savePackageGraph: async (input: { readonly baseSha256?: string }) => { graphSaves.push(input); return {} } }) : undefined
-      const view = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }), ...(store ? { sessions: store } : {}) })
-      const { host, engine, properties, choose, applied, linkSharedScript, changeOutside, saves } = view
+      const { host, engine, properties, choose, applied, changeOutside, saves } = await openEditor(false, undefined, '', { guard, ...(store ? { sessions: store } : {}) })
       const describeItem = (id: string, text: string) => act(() => {
         if (controlFlow) properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: id, executableName: id }, 'exec:description', text)
         else properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: id, componentName: id }, 'dfComp:description', text)
@@ -1095,24 +1080,20 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       const opened = store?.get(packageId)?.graphMeta?.fileSha256
       changeOutside()
       await choose('shared-scripts/Clean')
-      let closing!: Promise<boolean>
-      await act(async () => { closing = guard.dirty.confirmPackageEditorsDirty(packageId) })
-      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
-      if (edits) describeItem('b', 'Edited')
-      await act(async () => { link(); expect(await closing).toBe(true) })
+      await act(async () => { expect(await guard.dirty.confirmPackageEditorsDirty(packageId)).toBe(true) })
       expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
-      expect(engine.items.map(item => item.id)).toEqual(edits ? ['a', 'b'] : ['a', 'b', 'z'])
-      if (!edits) {
-        describeItem('b', 'Later')
-        // No state that Undo can bring back is without the other program's change.
-        const canvas = getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
-        for (let step = 0; step < 3; step++) await act(async () => { canvas.undo!() })
-        expect(engine.items.map(item => item.id)).toEqual(['a', 'b', 'z'])
-        describeItem('b', 'Later')
-      }
+      expect(engine.items.map(item => item.id)).toEqual(['a', 'b', 'z'])
+      describeItem('b', 'Later')
+      // No state that Undo can bring back is without the other program's change.
+      const canvas = getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
+      for (let step = 0; step < 3; step++) await act(async () => { canvas.undo!() })
+      expect(engine.items.map(item => item.id)).toEqual(['a', 'b', 'z'])
+      describeItem('b', 'Later')
       await saveAll()
-      if (stored) expect(graphSaves.map(input => input.baseSha256)).toEqual([opened, opened])
-      else expect(saves).toEqual([true, !edits])
+      if (!store) return expect(saves).toEqual([true, true])
+      const [first, second] = graphSaves.map(input => input.baseSha256)
+      expect(first).toBe(opened)
+      expect(second).not.toBe(opened)
     })
 
     it.runIf(controlFlow)('opens the code of a task that gets its first DTSID by the save for the link', async () => {

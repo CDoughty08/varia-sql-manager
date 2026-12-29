@@ -101,7 +101,7 @@ export interface ControlFlowCanvasViewProps {
   readonly active?: boolean
   readonly emptyMessage?: string
   readonly renamingNodeId?: string | null
-  readonly onCommitRename?: (nodeId: string, nextName: string) => void
+  readonly onCommitRename?: (nodeId: string, nextName: string) => boolean | void
   readonly onCancelRename?: () => void
   readonly topHud?: ReactNode
 }

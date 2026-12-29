@@ -341,7 +341,7 @@ describe('the save state of a designer', () => {
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     const reserved = () => [...host.querySelectorAll('[data-reserve]')].map(item => item.getAttribute('data-reserve')).sort()
-    const all = ['Data Flow Clean', 'Saving layout…', 'Unsaved Data Flow']
+    const all = ['Data Flow Clean', 'Linking script…', 'Saving layout…', 'Unsaved Data Flow']
     act(() => root.render(render({})))
     expect(host.textContent).toBe('Data Flow Clean')
     expect(reserved()).toEqual(all)
@@ -356,6 +356,13 @@ describe('the save state of a designer', () => {
     act(() => root.render(render({ dirty: true, layoutSaving: true })))
     expect(host.textContent).toBe('Unsaved Data Flow')
     expect(reserved()).toEqual(all)
+    act(() => root.render(render({ dirty: true, linking: true })))
+    act(() => { vi.advanceTimersByTime(900) })
+    expect(host.textContent).toBe('Unsaved Data Flow')
+    act(() => { vi.advanceTimersByTime(200) })
+    expect(host.textContent).toBe('Linking script…')
+    act(() => root.render(render({ dirty: true })))
+    expect(host.textContent).toBe('Unsaved Data Flow')
     expect([...host.querySelectorAll('[data-reserve]')].every(item => item.getAttribute('aria-hidden') === 'true')).toBe(true)
     act(() => root.unmount())
   })

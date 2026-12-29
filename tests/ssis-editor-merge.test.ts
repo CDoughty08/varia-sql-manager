@@ -150,23 +150,23 @@ describe('the script project that a link wrote', () => {
   })
   const values = (item: SsisDataFlowComponentDto) => Object.fromEntries(item.properties!.map(property => [property.name, property.value]))
 
-  it('is all that is taken over, without what the user saved during the link', () => {
-    const taken = (live: SsisExecutableDto) => takeLinkedTaskProject(live, script(), script(config(['User::Saved'], 'ST_1', 'Run'), { objectName: 'Saved', description: 'Saved' }))
+  it('is all that is taken over, without anything else that differs in the file', () => {
+    const taken = (live: SsisExecutableDto) => takeLinkedTaskProject(live, script(config(['User::Saved'], 'ST_1', 'Run'), { objectName: 'Saved', description: 'Saved' }))
     const read = (item: SsisExecutableDto) => { const { projectName, entryPoint, readOnlyVariables } = parseScriptTaskConfigResult(item.objectDataXml).config; return { name: item.objectName, description: item.description, projectName, entryPoint, readOnlyVariables } }
     const project = { projectName: 'ST_1', entryPoint: 'Run' }
     expect(read(taken(script()))).toEqual({ name: 'Load', description: undefined, ...project, readOnlyVariables: [] })
     expect(read(taken(script(config(['User::Later']), { objectName: 'Later' })))).toEqual({ name: 'Later', description: undefined, ...project, readOnlyVariables: ['User::Later'] })
 
-    const linked = component({ VSTAProjectName: 'SC_1', ScriptLanguage: 'CSharp', ReadOnlyVariables: 'User::Saved', Other: 'Saved' }, 'Saved'), before = component({ Other: '1' })
-    const early = takeLinkedComponentProject(before, before, linked)
+    const linked = component({ VSTAProjectName: 'SC_1', ScriptLanguage: 'CSharp', ReadOnlyVariables: 'User::Saved', Other: 'Saved' }, 'Saved')
+    const early = takeLinkedComponentProject(component({ Other: '1' }), linked)
     expect(early.name).toBe('Script')
     expect(values(early)).toEqual({ Other: '1', VSTAProjectName: 'SC_1', ScriptLanguage: 'CSharp', ReadOnlyVariables: '' })
-    expect(values(takeLinkedComponentProject(component({ Other: '2', ReadOnlyVariables: 'User::Later' }), before, linked))).toMatchObject({ Other: '2', VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Later' })
+    expect(values(takeLinkedComponentProject(component({ Other: '2', ReadOnlyVariables: 'User::Later' }), linked))).toMatchObject({ Other: '2', VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Later' })
   })
 
   it('keeps the variables the item had before the link, together with the editor\'s own changes', () => {
     const unnamed = script(config(['User::Rows'])), opened = { ...unnamed }
-    const live = takeLinkedTaskProject(unnamed, unnamed, script(config(['User::Rows'], 'ST_1', 'Run')))
+    const live = takeLinkedTaskProject(unnamed, script(config(['User::Rows'], 'ST_1', 'Run')))
     for (const updated of [opened, { ...opened, description: 'Typed' }]) {
       const merged = mergeExecutableEdit(live, { base: unnamed, opened, updated })
       expect(merged.description).toBe(updated.description)
@@ -174,7 +174,7 @@ describe('the script project that a link wrote', () => {
     }
 
     const comp = component({ VSTAProjectName: '', ReadOnlyVariables: 'User::Rows', ReadWriteVariables: 'User::Total' })
-    const taken = takeLinkedComponentProject(comp, comp, component({ VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Rows', ReadWriteVariables: 'User::Total' }))
+    const taken = takeLinkedComponentProject(comp, component({ VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Rows', ReadWriteVariables: 'User::Total' }))
     for (const updated of [comp, { ...comp, description: 'Typed' }]) {
       const merged = mergeComponentEdit(taken, { base: comp, opened: comp, updated })
       expect(merged.description).toBe(updated.description)
@@ -184,11 +184,11 @@ describe('the script project that a link wrote', () => {
 
   it('is nothing for an item that had one already, or when the file has none', () => {
     const had = script(config([], 'ST_0')), live = script()
-    expect(takeLinkedTaskProject(live, had, had)).toBe(live)
-    expect(takeLinkedTaskProject(live, live, script(config(['User::Saved'])))).toBe(live)
+    expect(takeLinkedTaskProject(had, script(config([], 'ST_1')))).toBe(had)
+    expect(takeLinkedTaskProject(live, script(config(['User::Saved'])))).toBe(live)
     const comp = component({}), named = component({ VSTAProjectName: 'SC_0' })
-    expect(takeLinkedComponentProject(comp, named, named)).toBe(comp)
-    expect(takeLinkedComponentProject(comp, comp, component({ ScriptLanguage: 'CSharp' }))).toBe(comp)
+    expect(takeLinkedComponentProject(named, component({ VSTAProjectName: 'SC_1' }))).toBe(named)
+    expect(takeLinkedComponentProject(comp, component({ ScriptLanguage: 'CSharp' }))).toBe(comp)
   })
 })
 

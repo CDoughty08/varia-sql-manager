@@ -28,7 +28,7 @@ import type {
 } from '../../../../shared/ssis-studio/scripts'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../../services/files'
-import { isPackageDesignerDirtyDoc, isPackageDirtyDoc, saveOneByOne, ssisEditorPackageId, ssisEditorsWithChanges, type SsisEditorKind } from './changed-files'
+import { isPackageDesignerDirtyDoc, isPackageDirtyDoc, saveOneByOne, ssisEditorPackageId, ssisEditorsWithChanges, waitForLink, type SsisEditorKind } from './changed-files'
 import { unwrap, type RegisterDirtyDocumentOptions, type SsisOpenPackageRef, type SsisServiceHost } from './types'
 
 /**
@@ -48,6 +48,7 @@ export class SsisDirtyAndPanelsController {
   readonly dirtyCloseGuard: SsisDirtyCloseGuard = {
     dirtyDocuments: () => this.host.getSnapshot().dirtyDocuments,
     saveDocument: async id => {
+      await waitForLink(this.host, id)
       const entry = this.host.dirtyMap.get(id)
       if (!entry) return true
       const saved = await entry.onSave()
@@ -173,15 +174,20 @@ export class SsisDirtyAndPanelsController {
     selectDocs: () => readonly SsisDirtyDocument[],
     options?: { readonly commitDiscard?: boolean }
   ): Promise<boolean> {
-    const commitDiscard = options?.commitDiscard ?? true
-    const discardedRevisions = new Map<string, number>()
+    const commitDiscard = options?.commitDiscard ?? true, discardedRevisions = new Map<string, number>()
     let canceledId: string | undefined, settled = false
     try {
-      settled = await this.askDirtyBySelector(selectDocs, discardedRevisions, id => { canceledId = id })
+      do {
+        settled = await this.askDirtyBySelector(selectDocs, discardedRevisions, id => { canceledId = id })
+        if (settled && commitDiscard) for (const id of [...discardedRevisions.keys()]) {
+          this.discardDirtyDocument(id)
+          discardedRevisions.delete(id)
+        }
+        // The editor that linked applies the rest of its changes after the link, which may be new ones to ask about.
+      } while (settled && await this.host.packageLinks.whenFree())
     } finally {
       if (!settled && !this.host.isDisposed()) this.dirtyCloseGuard.cancelClose?.(canceledId, [...discardedRevisions.keys()])
     }
-    if (settled && commitDiscard) for (const id of discardedRevisions.keys()) this.discardDirtyDocument(id)
     return settled
   }
 

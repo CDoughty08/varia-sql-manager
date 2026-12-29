@@ -2734,13 +2734,6 @@ export function findSavedExecutable(saved: PackageDesignerModel, task: Pick<Ssis
   return byDtsId ?? byRefId
 }
 
-/** The first task or container for which `is` holds, wherever it is in the package. */
-export function findExecutableWhere(model: PackageDesignerModel, is: (exec: SsisExecutableDto) => boolean): SsisExecutableDto | undefined {
-  let found: SsisExecutableDto | undefined
-  forEachExecutable(model, exec => { if (!found && is(exec)) found = exec })
-  return found
-}
-
 /** The constraint as a package read from the file has it. One without a RefId in the file is known by the tasks it joins. */
 export function findSavedConstraint(saved: PackageDesignerModel, line: Pick<SsisPrecedenceConstraintDto, 'dtsId' | 'refId' | 'fromRefId' | 'toRefId'>): SsisPrecedenceConstraintDto | undefined {
   const scopes: Pick<PackageDesignerModel, 'precedenceConstraints'>[] = [saved, ...saved.eventHandlers]
@@ -2861,17 +2854,16 @@ export class ControlFlowHistory {
 
   /**
    * Takes over the DTSIDs that saving gave the tasks, constraints and event handlers without one. The next save finds each of them in
-   * the file by that: by the RefId it would find another one, if that had the name before. `asked` is what was saved when the
-   * reading of `file` began, as an item with another name in a save since then cannot be told by its RefId.
+   * the file by that: by the RefId it would find another one, if that had the name before.
    */
-  takeSavedIds(file: PackageDesignerModel, asked: PackageDesignerModel): void {
-    const now = new Map(savedItems(this.savedModel).map(item => [item.id, item]))
-    const known = new Set([...now.values()].map(item => item.dtsId.toLowerCase()))
+  takeSavedIds(file: PackageDesignerModel): void {
+    const saved = savedItems(this.savedModel)
+    const known = new Set(saved.map(item => item.dtsId.toLowerCase()))
     const inFile = new Map<string, SavedItem | null>()
     for (const item of savedItems(file)) if (item.refId) inFile.set(item.refId, inFile.has(item.refId) ? null : item)
     const given = new Map<string, string>()
-    for (const { id, refId, dtsId } of savedItems(asked)) {
-      const found = !dtsId && now.get(id)?.dtsId === '' && now.get(id)?.refId === refId ? inFile.get(refId)?.dtsId : undefined
+    for (const { id, refId, dtsId } of saved) {
+      const found = dtsId ? undefined : inFile.get(refId)?.dtsId
       if (found && !known.has(found.toLowerCase())) given.set(id, found)
     }
     if (given.size === 0) return

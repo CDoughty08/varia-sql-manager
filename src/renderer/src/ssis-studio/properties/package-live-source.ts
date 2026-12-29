@@ -339,7 +339,8 @@ export interface PackageLivePropertySourceDeps {
   readonly getConnections?: () => readonly SsisConnectionManagerView[]
   readonly getRevision: () => number
   readonly subscribe: (listener: () => void) => () => void
-  readonly commitModel: (nextModel: PackageDesignerModel, rekeyedDataFlows?: boolean) => void
+  /** False when the package cannot be changed now. */
+  readonly commitModel: (nextModel: PackageDesignerModel, rekeyedDataFlows?: boolean) => boolean | void
   readonly isDirty: () => boolean
   readonly save: () => Promise<boolean>
   readonly selectOnSurface?: (target: SsisPropertyTarget) => void
@@ -377,8 +378,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
       }, layout => (postLayout ? postLayout(layout) : layout))
     }
     if (!nextModel) return false
-    deps.commitModel(nextModel, renamed)
-    return true
+    return deps.commitModel(nextModel, renamed) !== false
   }
 
   return {
@@ -460,8 +460,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
           const prev = effectivePackageProps(model, meta)
           const next = applyPackagePropertyChange(prev, descriptorId, nextValue)
           if (next === prev) return false
-          deps.commitModel({ ...model, packageProperties: next, layout: { ...model.layout, dataFlows: authDataFlows } })
-          return true
+          return deps.commitModel({ ...model, packageProperties: next, layout: { ...model.layout, dataFlows: authDataFlows } }) !== false
         }
         case 'executable': {
           const found = findExecutableAnywhere(model, target.executableId)
@@ -512,8 +511,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
             if (updatedEh) working = updatedEh
           }
           if (working === model) return false
-          deps.commitModel(working)
-          return true
+          return deps.commitModel(working) !== false
         }
         case 'constraint': {
           const found = findConstraintAnywhere(model, target.constraintId)
@@ -524,8 +522,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
             ? updateEventHandlerScopeInModel(model, found.eventHandler, authDataFlows, scope => replaceConstraintInScope(scope, next))
             : updateRootScopeInModel(model, authDataFlows, scope => replaceConstraintInScope(scope, next))
           if (!nextModel) return false
-          deps.commitModel(nextModel)
-          return true
+          return deps.commitModel(nextModel) !== false
         }
         case 'eventHandler': {
           const found = findEventHandlerInModel(model, target.eventHandlerId, meta.packageName)
@@ -534,8 +531,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
           if (next === found.handler) return false
           const nextModel = replaceEventHandlerInModel(model, next)
           if (nextModel === model) return false
-          deps.commitModel({ ...nextModel, layout: { ...nextModel.layout, dataFlows: authDataFlows } })
-          return true
+          return deps.commitModel({ ...nextModel, layout: { ...nextModel.layout, dataFlows: authDataFlows } }) !== false
         }
         default:
           return false
@@ -550,8 +546,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
       const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
       const keys = [...new Set([...Object.keys(base), ...Object.keys(value)])] as (keyof SsisPackagePropertiesDto)[]
       const edits = keys.filter(key => !same(base[key], value[key]) && !same(prev[key], value[key])).map(key => [key, value[key]])
-      if (edits.length > 0) deps.commitModel({ ...model, packageProperties: { ...prev, ...Object.fromEntries(edits) }, layout: { ...model.layout, dataFlows: deps.getAuthoritativeDataFlows() } })
-      return true
+      return edits.length === 0 || deps.commitModel({ ...model, packageProperties: { ...prev, ...Object.fromEntries(edits) }, layout: { ...model.layout, dataFlows: deps.getAuthoritativeDataFlows() } }) !== false
     },
 
     valueProblem(target: SsisPropertyTarget, descriptorId: string, nextValue: string | undefined): string | null {
@@ -573,8 +568,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
           const prev = effectivePackageProps(model, meta)
           const next = applyPackageExpressionChange(prev, expressionName, expression)
           if (next === prev) return false
-          deps.commitModel({ ...model, packageProperties: next, layout: { ...model.layout, dataFlows: authDataFlows } })
-          return true
+          return deps.commitModel({ ...model, packageProperties: next, layout: { ...model.layout, dataFlows: authDataFlows } }) !== false
         }
         case 'executable': {
           const found = findExecutableAnywhere(model, target.executableId)
@@ -589,8 +583,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
           if (next === found.handler) return false
           const nextModel = replaceEventHandlerInModel(model, next)
           if (nextModel === model) return false
-          deps.commitModel({ ...nextModel, layout: { ...nextModel.layout, dataFlows: authDataFlows } })
-          return true
+          return deps.commitModel({ ...nextModel, layout: { ...nextModel.layout, dataFlows: authDataFlows } }) !== false
         }
         default:
           return false
@@ -642,8 +635,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
         const prev = effectivePackageProps(model, meta)
         const next = removeCustomPackageAttribute(prev, key)
         if (next === prev) return false
-        deps.commitModel({ ...model, packageProperties: next, layout: { ...model.layout, dataFlows: authDataFlows } })
-        return true
+        return deps.commitModel({ ...model, packageProperties: next, layout: { ...model.layout, dataFlows: authDataFlows } }) !== false
       }
       if (target.kind === 'executable') {
         const found = findExecutableAnywhere(model, target.executableId)
@@ -657,8 +649,7 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
         const next = removeCustomEventHandlerAttribute(found.handler, key)
         if (next === found.handler) return false
         const nextModel = replaceEventHandlerInModel(model, next)
-        deps.commitModel({ ...nextModel, layout: { ...nextModel.layout, dataFlows: authDataFlows } })
-        return true
+        return deps.commitModel({ ...nextModel, layout: { ...nextModel.layout, dataFlows: authDataFlows } }) !== false
       }
       return false
     },

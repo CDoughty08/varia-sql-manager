@@ -297,6 +297,16 @@ export default function SsisEditorModal({
     firstField(dialogEl).focus()
   }, [dialogEl, formKey, showPropertyGrid])
 
+  /** Set while this editor links a script itself, which is then the rest of its own Apply. */
+  const linkingRef = useRef(false)
+  const linkItself = <T,>(link: ((sharedSourcePath: string, isOpen: () => boolean) => Promise<T>) | undefined) => link && (async (sharedSourcePath: string, isOpen: () => boolean): Promise<T> => {
+    linkingRef.current = true
+    try { return await link(sharedSourcePath, isOpen) }
+    finally { linkingRef.current = false }
+  })
+  /** Whether the package cannot be changed now, because a shared script is being linked in it. The user is then told. */
+  const refuseEdit = () => ssisStudio?.packageLinks?.refuse(packageId) ?? false
+
   // The modal guard may have put the focus on the dialog itself once its field lost it, which is no place to type.
   const returnToField = () => {
     if (!dialogEl) return
@@ -349,6 +359,7 @@ export default function SsisEditorModal({
   }
 
   const requestToggleView = () => {
+    if (refuseEdit()) return
     if (dirty) {
       setPendingAction('toggleView')
       return
@@ -358,7 +369,7 @@ export default function SsisEditorModal({
   }
 
   const requestOpenWinForms = () => {
-    if (!onOpenWinForms) return
+    if (!onOpenWinForms || refuseEdit()) return
     if (dirty) {
       setPendingAction('openWinForms')
       return
@@ -433,6 +444,10 @@ export default function SsisEditorModal({
     if (waitsForExpression() || showInvalidField()) return false
     commitFocusedField()
     if (showInvalidField()) return false
+    if (!linkingRef.current && ssisStudio?.packageLinks?.isLocked(packageId)) {
+      await ssisStudio.packageLinks.whenFree(packageId)
+      if (!mountedRef.current) return true
+    }
     const handler = applyHandlerRef.current
     if (!handler) {
       setRaiseSeq(n => n + 1)
@@ -503,7 +518,7 @@ export default function SsisEditorModal({
 
   /** Hands the changes over, unless an expression is still open or the item cannot be reached, which the editor then says. */
   const handOver = (apply: () => ApplyResult): boolean => {
-    if (waitsForExpression()) return false
+    if (waitsForExpression() || refuseEdit()) return false
     const result = apply()
     if (result === false || result === 'notLoaded') {
       setPendingAction(result || 'gone')
@@ -520,7 +535,7 @@ export default function SsisEditorModal({
     applyEdited(editedRef.current ? apply : () => true)
     return appliedRef.current
   }
-  const mayApplyScript = () => !waitsForExpression()
+  const mayApplyScript = () => !waitsForExpression() && !refuseEdit()
   const applyAndEditScript = async (updated: EditorItem, apply: () => ApplyResult, edit: () => Promise<void> | void): Promise<ScriptEditorOutcome> => {
     if (!handOver(apply)) return 'failed'
     // The editor stays open when the script cannot be opened. Its next changes are those made since now.
@@ -655,7 +670,7 @@ export default function SsisEditorModal({
           ? (updated, opts) => applyAndEditScript(updated, () => target.onApply(updated, opened()), () => onEditScript(opts))
           : undefined}
         onLinkPendingChange={noteLinkPending}
-        onLinkSharedScript={onLinkSharedTaskScript}
+        onLinkSharedScript={linkItself(onLinkSharedTaskScript)}
         onPromoteScript={onPromoteScript}
         onExtractProtectedScript={onExtractProtectedScript}
         onCancel={requestClose}
@@ -739,7 +754,7 @@ export default function SsisEditorModal({
           ? (updated, opts) => applyAndEditScript(updated, () => target.onApply(updated, opened()), () => onEditScript(opts))
           : undefined}
         onLinkPendingChange={noteLinkPending}
-        onLinkSharedScript={onLinkSharedComponentScript}
+        onLinkSharedScript={linkItself(onLinkSharedComponentScript)}
         onPromoteScript={onPromoteScript}
         onCancel={requestClose}
       /> : (route.editor === 'oleDbSource' || route.editor === 'oleDbDestination') ? <OleDbEditor

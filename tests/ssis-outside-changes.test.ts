@@ -269,6 +269,31 @@ describe('saving over a change another program made', () => {
 })
 
 describe('checking open packages when the window gets focus', () => {
+  it('neither reads the package again nor saves in it while a shared script is linked there, but does so after that', async () => {
+    const h = studioOver()
+    h.open()
+    let link!: () => void, closeNative!: (value: unknown) => void
+    const turn = () => new Promise(resolve => { setImmediate(resolve) })
+    ;(h.api.ssisStudio as Record<string, unknown>).openWinFormsEditor = () => new Promise(resolve => { closeNative = resolve })
+    const native = h.studio.openWinFormsEditor({ packageId: 'pkg', targetId: '{T}', targetKind: 'task' } as never)
+    await turn()
+    const run = h.studio.packageLinks.run('pkg', () => new Promise<void>(resolve => { link = resolve }))
+    h.change(outside)
+    await h.documents.checkExternalChanges()
+    expect(h.checkPackageFiles).not.toHaveBeenCalled()
+    closeNative({ ok: true, value: { supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: { answer: 'reload', fileSha256: outside } } })
+    await native
+    const saved = h.studio.savePackageProperties({ packageId: 'closed', properties: h.properties } as never), waiting = h.studio.savePackageVariables({ packageId: 'pkg', variables: [] } as never)
+    await saved
+    await turn()
+    expect(h.studio.getSnapshot().packageReloadSeqByPackage).toEqual({})
+    expect(h.saves.map(({ method }) => method)).toEqual(['properties'])
+    link()
+    await Promise.all([run, waiting])
+    expect(h.saves.map(({ method }) => method)).toEqual(['properties', 'variables'])
+    await vi.waitFor(() => expect(h.studio.getSnapshot().packageReloadSeqByPackage.pkg).toBe(1))
+  })
+
   it('asks about a changed package once per change, and Yes reloads it', async () => {
     const h = studioOver()
     h.open()

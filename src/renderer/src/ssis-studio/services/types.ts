@@ -65,6 +65,7 @@ import type { SsisLiveDataViewerState } from '../DataViewerPanel'
 import type { SsisProjectEnvPreview } from '../env-matrix-merge'
 import type { RemoteWinFormsSessionView } from '../RemoteWinFormsModal'
 import type { PackageChangeGuard } from './changed-files'
+import type { PackageLinkLock } from './package-link-lock'
 
 export interface SsisStudioContextState {
   readonly solutionOpen: boolean
@@ -340,6 +341,8 @@ export interface SsisServiceHost {
   raisePackageReload(packageIds: readonly string[]): void
   /** Runs a native editor of a package, and applies what the user answered if another program had changed the file. */
   readonly nativeEditor: PackageChangeGuard['native']
+  /** Which packages are locked, because a shared script is being linked in them. */
+  readonly packageLinks: PackageLinkLock
   confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
   confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean>
   confirmActiveExecutions(scope?: { readonly projectId?: string; readonly projectIds?: ReadonlySet<string>; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>

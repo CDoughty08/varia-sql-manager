@@ -176,12 +176,9 @@ export const taskScriptProject = (task: SsisExecutableDto): string => parseScrip
 const componentProperty = (component: SsisDataFlowComponentDto, name: string) => component.properties?.find(property => property.name.toLowerCase() === name.toLowerCase())
 export const componentScriptProject = (component: SsisDataFlowComponentDto): string => componentProperty(component, 'VSTAProjectName')?.value?.trim() ?? ''
 
-/**
- * Linking a shared script writes one thing into the item: a script project, if it had none, around the variables the item already has. Everything
- * else that differs between the item in the file before and after the link was saved by the user meanwhile, and Undo has to take that back.
- */
-export function takeLinkedTaskProject(live: SsisExecutableDto, before: SsisExecutableDto, linked: SsisExecutableDto): SsisExecutableDto {
-  if (taskScriptProject(before) || taskScriptProject(live) || !taskScriptProject(linked)) return live
+/** Linking a shared script writes one thing into the item: a script project, if it had none, around the variables the item already has. */
+export function takeLinkedTaskProject(live: SsisExecutableDto, linked: SsisExecutableDto): SsisExecutableDto {
+  if (taskScriptProject(live) || !taskScriptProject(linked)) return live
   const [mine, project] = [live, linked].map(task => parseScriptTaskConfigResult(task.objectDataXml).config) as [ScriptTaskConfig, ScriptTaskConfig]
   const extra = mine.extraObjectDataChildren ?? project.extraObjectDataChildren
   return {
@@ -194,8 +191,8 @@ export function takeLinkedTaskProject(live: SsisExecutableDto, before: SsisExecu
 
 const linkedProperties = ['SourceCode', 'BinaryCode', 'VSTAProjectName', 'ScriptLanguage', 'BreakpointCollection', 'UserComponentTypeName', 'ReadOnlyVariables', 'ReadWriteVariables'].map(name => name.toLowerCase())
 
-export function takeLinkedComponentProject(live: SsisDataFlowComponentDto, before: SsisDataFlowComponentDto, linked: SsisDataFlowComponentDto): SsisDataFlowComponentDto {
-  if (componentScriptProject(before) || componentScriptProject(live) || !componentScriptProject(linked)) return live
+export function takeLinkedComponentProject(live: SsisDataFlowComponentDto, linked: SsisDataFlowComponentDto): SsisDataFlowComponentDto {
+  if (componentScriptProject(live) || !componentScriptProject(linked)) return live
   const written = (linked.properties ?? []).filter(property => linkedProperties.includes(property.name.toLowerCase())).map(property =>
     property.name.toLowerCase().endsWith('variables') ? componentProperty(live, property.name) ?? { ...property, value: '' } : property)
   const names = new Set(written.map(property => property.name.toLowerCase()))

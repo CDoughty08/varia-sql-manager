@@ -115,6 +115,10 @@ export interface VariablesStoreHost {
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
   markDocumentClean(id: string): void
   confirmDirtyDocument?(docId: string): Promise<boolean>
+  /** Whether the package is locked by a link of a shared script, which the user is then told. */
+  refuseEdit?(packageId: string): boolean
+  /** Waits for the end of such a link. */
+  whenUnlocked?(packageId: string): Promise<boolean>
   /** Whether the package still has a tab. */
   isPackageOpen?(packageId: string): boolean
 }
@@ -506,6 +510,10 @@ export class VariablesSessionStore implements Disposable {
   }
 
   updateRow(packageId: string, localKey: string, patch: Partial<EditableVariableRow>): void {
+    if (!this.host.refuseEdit?.(packageId)) this.edit(packageId, localKey, patch)
+  }
+
+  private edit(packageId: string, localKey: string, patch: Partial<EditableVariableRow>): void {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed || !session.rows.some(row => row.localKey === localKey)) return
     session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, ...patch } : row)
@@ -554,7 +562,11 @@ export class VariablesSessionStore implements Disposable {
     const known = this.sessions.has(packageId)
     let session = this.ensure(projectId, packageId, packageName)
     // A read that ends later would replace the edit. This one can itself give way to another, or to the pane moving on.
-    while (!session.loaded || session.loading) {
+    for (;;) {
+      if (session.loaded && !session.loading) {
+        if (this.host.whenUnlocked && await this.host.whenUnlocked(packageId)) session = this.ensure(projectId, packageId, packageName)
+        if (session.loaded && !session.loading) break
+      }
       await this.load(projectId, packageId, packageName, { force: true, ...(loadVariables ? { loadVariables } : {}) })
       if (this.disposed) return { applied: false }
       session = this.ensure(projectId, packageId, packageName)
@@ -569,7 +581,7 @@ export class VariablesSessionStore implements Disposable {
       this.releaseUnshown(packageId)
       return { applied: false }
     }
-    this.updateRow(packageId, row.localKey, edit(row))
+    this.edit(packageId, row.localKey, edit(row))
     const back = this.bound
     if (back?.packageId !== packageId && !(back && this.isDirty(back.packageId))) {
       this.followActivePackage(target)
@@ -592,7 +604,7 @@ export class VariablesSessionStore implements Disposable {
    */
   addVariable(packageId: string): string | undefined {
     const session = this.sessions.get(packageId)
-    if (!session || session.disposed) return undefined
+    if (!session || session.disposed || this.host.refuseEdit?.(packageId)) return undefined
     const scopes = session.snapshot?.scopes ?? []
     const shownScope = scopes.find(s => session.scopeFilter === 'all' || session.scopeFilter === s.id || session.scopeFilter === `kind:${s.kind}`)
     const defaultScope = shownScope ?? scopes[0]
@@ -630,7 +642,7 @@ export class VariablesSessionStore implements Disposable {
 
   removeVariable(packageId: string, localKey: string): void {
     const session = this.sessions.get(packageId)
-    if (!session || session.disposed) return
+    if (!session || session.disposed || this.host.refuseEdit?.(packageId)) return
     session.rows = session.rows.filter(r => r.localKey !== localKey)
     this.markDirty(session)
   }

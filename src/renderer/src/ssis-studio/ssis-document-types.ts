@@ -64,6 +64,7 @@ export interface SsisDocumentServiceDeps {
     | 'setSecret'
     | 'getPackageVariables'
     | 'savePackageVariables'
+    | 'packageLinks'
   > & Partial<Pick<
     SsisStudioService,
     | 'confirmPackageDirty'
@@ -408,6 +409,8 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
     variables: new VariablesSessionStore({
       loadVariables: (projectId, packageId) => ssisStudio.getPackageVariables(projectId, packageId),
       saveVariables: input => ssisStudio.savePackageVariables(input),
+      refuseEdit: packageId => ssisStudio.packageLinks.refuse(packageId),
+      whenUnlocked: packageId => ssisStudio.packageLinks.whenFree(packageId),
       isPackageOpen,
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),

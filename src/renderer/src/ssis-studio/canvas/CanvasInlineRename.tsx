@@ -19,7 +19,8 @@ export interface CanvasInlineRenameTarget {
 export interface CanvasInlineRenameProps {
   readonly target: CanvasInlineRenameTarget | null
   readonly cameraSource: MinimapCameraSource
-  readonly onCommit: (nodeId: string, nextName: string) => void
+  /** False when the name cannot be changed now: the field then stays with what was typed. */
+  readonly onCommit: (nodeId: string, nextName: string) => boolean | void
   readonly onCancel: () => void
   readonly restoreFocus: () => void
 }
@@ -134,7 +135,7 @@ export default function CanvasInlineRename({
       deferredByMenuRef.current = false
       const trimmed = cur.draft.trim()
       if (!cur.validationError && trimmed !== cur.target.initialName) {
-        cur.onCommit(cur.target.id, trimmed)
+        if (cur.onCommit(cur.target.id, trimmed) === false) settledRef.current = false
       } else {
         cur.onCancel()
       }
@@ -235,8 +236,11 @@ export default function CanvasInlineRename({
           settledRef.current = true
           deferredByMenuRef.current = false
           const trimmed = draft.trim()
-          if (trimmed !== target.initialName) onCommit(target.id, trimmed)
-          else onCancel()
+          if (trimmed === target.initialName) onCancel()
+          else if (onCommit(target.id, trimmed) === false) {
+            settledRef.current = false
+            return
+          }
           restoreFocus()
         } else if (event.key === 'Escape') {
           event.preventDefault()
@@ -262,7 +266,7 @@ export default function CanvasInlineRename({
         deferredByMenuRef.current = false
         const trimmed = draft.trim()
         if (!validationError && trimmed !== target.initialName) {
-          onCommit(target.id, trimmed)
+          if (onCommit(target.id, trimmed) === false) settledRef.current = false
         } else {
           onCancel()
         }

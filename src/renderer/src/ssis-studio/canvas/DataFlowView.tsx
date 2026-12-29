@@ -133,7 +133,7 @@ import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../BlueprintInstantiateModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
 import { isSsisEditorDirtyDoc, saveFailureText, ssisEditorsWithChanges, type SsisEditorKind } from '../services/changed-files'
-import { componentScriptProject, mergeComponentEdit, takeLinkedComponentProject } from '../editors/editor-merge'
+import { mergeComponentEdit, takeLinkedComponentProject } from '../editors/editor-merge'
 import { nextOpening, useEditorHandover } from './editor-handover'
 
 const dataFlowEditorKinds: readonly SsisEditorKind[] = ['comp']
@@ -275,6 +275,12 @@ export default function DataFlowView({
   const blueprints = useServiceSelector(ssisStudio, s => blueprintsForSolution(s, solutionId))
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
   const studioBusy = useServiceSelector(ssisStudio, s => s.busy)
+  const { packageLinks } = ssisStudio
+  const linking = useServiceSelector(packageLinks, links => links.has(packageGraph.packageId))
+  /** Whether the package cannot be changed now, because a shared script is being linked in it. The user is then told. */
+  const refuseEdit = useCallback(() => packageLinks.refuse(packageGraph.packageId), [packageLinks, packageGraph.packageId])
+  /** Runs what reads or writes the package file and then changes the canvas, with no link in between. */
+  const withoutLink = useCallback(<T,>(work: () => Promise<T>): Promise<T> => packageLinks.after(packageGraph.packageId, work), [packageLinks, packageGraph.packageId])
 
   const liveConnections = useServiceSnapshot(connections).filter(isLiveConnection)
   const sqlServerConnections = useMemo(
@@ -1021,10 +1027,10 @@ export default function DataFlowView({
     const flushPrevious = flushPendingSidecar()
     void flushPrevious.then(() => {
       if (cancelled) return null
-      return ssisStudio.loadDataFlow({
+      return withoutLink(() => ssisStudio.loadDataFlow({
         packageId: packageGraph.packageId,
         taskId: resolvedTaskId
-      })
+      }))
     }).then(loaded => {
       if (cancelled || !loaded) return
       applyLoadedGraph(loaded)
@@ -1075,7 +1081,7 @@ export default function DataFlowView({
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [durableStore, packageGraph.packageId, resolvedTaskId, loadRetrySeq, ssisStudio, applyLoadedGraph, leaveGoneTarget, activateSession, snapshotActiveUiToSession, readAuthoritativeSidecar])
+  }, [durableStore, packageGraph.packageId, resolvedTaskId, loadRetrySeq, ssisStudio, withoutLink, applyLoadedGraph, leaveGoneTarget, activateSession, snapshotActiveUiToSession, readAuthoritativeSidecar])
 
   const cancelPendingViewportAndLayout = useCallback(() => {
     if (viewportDebounceTimerRef.current) { clearTimeout(viewportDebounceTimerRef.current); viewportDebounceTimerRef.current = null }
@@ -1107,10 +1113,10 @@ export default function DataFlowView({
     if (!resolvedTaskId) return
     let cancelled = false
     const targetTaskId = resolvedTaskId
-    void ssisStudio.loadDataFlow({
+    void withoutLink(() => ssisStudio.loadDataFlow({
       packageId: packageGraph.packageId,
       taskId: targetTaskId
-    }).then(loaded => {
+    })).then(loaded => {
       if (cancelled || !mountedRef.current || loadGenerationRef.current !== reloadGen) return
       setLoadError('')
       setLoadErrorCode('')
@@ -1123,7 +1129,7 @@ export default function DataFlowView({
       }
     })
     return () => { cancelled = true }
-  }, [packageReloadSeq, packageGraph.packageId, resolvedTaskId, ssisStudio, applyLoadedGraph, leaveGoneTarget, syncDirtyRegistrations, cancelPendingViewportAndLayout])
+  }, [packageReloadSeq, packageGraph.packageId, resolvedTaskId, ssisStudio, withoutLink, applyLoadedGraph, leaveGoneTarget, syncDirtyRegistrations, cancelPendingViewportAndLayout])
 
   // Debounced Clean-Git layout-only save to `.varia/<Package>.dtsx.varia.json` (`dataFlows` section ONLY, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextTaskLayout: SsisCanvasLayoutDto) => {
@@ -1372,6 +1378,7 @@ export default function DataFlowView({
     transform: (cur: DataFlowModelState) => DataFlowModelState,
     options?: { readonly preservePropagationPlan?: boolean; readonly targetTaskId?: string }
   ) => {
+    if (refuseEdit()) return
     const activeTaskId = currentSessionTaskIdRef.current
     const targetTaskId = options?.targetTaskId
     if (targetTaskId && targetTaskId !== activeTaskId) {
@@ -1448,11 +1455,11 @@ export default function DataFlowView({
     }
     setModel(next)
     setRevisionTick(t => t + 1)
-  }, [durableStore, mergeTaskLayoutIntoSidecar, packageGraph.packageId, scheduleLayoutSave, syncDirtyRegistrations])
+  }, [durableStore, mergeTaskLayoutIntoSidecar, packageGraph.packageId, scheduleLayoutSave, syncDirtyRegistrations, refuseEdit])
 
   const handleUndo = useCallback(() => {
     const hist = historyRef.current
-    if (!hist) return
+    if (!hist?.canUndo || refuseEdit()) return
     const beforeLayout = hist.current.layout
     const prev = hist.undo()
     if (!prev) return
@@ -1482,7 +1489,7 @@ export default function DataFlowView({
 
   const handleRedo = useCallback(() => {
     const hist = historyRef.current
-    if (!hist) return
+    if (!hist?.canRedo || refuseEdit()) return
     const beforeLayout = hist.current.layout
     const next = hist.redo()
     if (!next) return
@@ -1517,7 +1524,7 @@ export default function DataFlowView({
   }, [])
 
   const handleDropToolboxItem = useCallback((kind: SsisDataFlowComponentKind, position: Point) => {
-    if (!taskMeta) return
+    if (!taskMeta || refuseEdit()) return
     if (kind === 'ScriptComponent') {
       setPendingScriptDrop({ position })
       return
@@ -1529,7 +1536,7 @@ export default function DataFlowView({
       return res.state
     })
     if (createdId) selectAdded([createdId])
-  }, [taskMeta, commitMutation, selectAdded])
+  }, [taskMeta, commitMutation, selectAdded, refuseEdit])
 
   const handleDropExtensionComponent = useCallback((extension: SsisExtensionComponentView, position: Point) => {
     if (!taskMeta) return
@@ -1650,7 +1657,7 @@ export default function DataFlowView({
         paths = new Set([targetPathId])
       }
     }
-    if (comps.size === 0 && paths.size === 0) return
+    if (comps.size === 0 && paths.size === 0 || refuseEdit()) return
     setRenamingCompId(null)
     commitMutation('logical', cur => deleteDataFlowSelection(cur, comps, paths))
     setSelectedComponents(prev => {
@@ -1663,7 +1670,7 @@ export default function DataFlowView({
       for (const id of paths) next.delete(id)
       return next
     })
-  }, [selectedComponents, selectedPaths, commitMutation])
+  }, [selectedComponents, selectedPaths, commitMutation, refuseEdit])
 
   const handleSelectAll = useCallback(() => {
     if (!model) return
@@ -1686,6 +1693,7 @@ export default function DataFlowView({
   }, [selectedComponents, selectedPaths, handleCommitDrag, handleSelectBeside])
 
   const handleAutoLayout = useCallback(() => {
+    if (refuseEdit()) return
     commitMutation('layout', cur => ({
       ...cur,
       layout: autoLayoutDataFlowOnly(cur.components, cur.paths, cur.layout)
@@ -1696,25 +1704,27 @@ export default function DataFlowView({
     } else {
       pendingZoomToFitRef.current = true
     }
-  }, [commitMutation])
+  }, [commitMutation, refuseEdit])
 
   const startRename = useCallback((targetCompId?: string) => {
     const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
     if (!id || !model) return
     const comp = model.components.find(c => c.id === id)
-    if (!comp) return
+    if (!comp || refuseEdit()) return
     setSelectedComponents(new Set([comp.id]))
     setSelectedPaths(new Set())
     setRenamingCompId(comp.id)
-  }, [selectedComponents, model])
+  }, [selectedComponents, model, refuseEdit])
 
-  const commitRename = useCallback((compId: string, nextName: string) => {
+  const commitRename = useCallback((compId: string, nextName: string): boolean => {
     const trimmed = nextName.trim()
+    if (trimmed && refuseEdit()) return false
     if (trimmed) {
       commitMutation('logical', cur => renameDataFlowComponent(cur, compId, trimmed))
     }
     setRenamingCompId(null)
-  }, [commitMutation])
+    return true
+  }, [commitMutation, refuseEdit])
 
   const cancelRename = useCallback(() => {
     setRenamingCompId(null)
@@ -1776,7 +1786,7 @@ export default function DataFlowView({
     const edited = editedComponentRef.current, shown = edited?.live()?.id === comp.id
     const live = followComponent(comp)
     // The editor of a deleted component is not the one of a new component that has its id.
-    if (!leaveEditor({ kind: 'component', live, forceGeneric }, forceGeneric ? undefined : shown ? edited?.key : edited?.key === key ? undefined : key)) return
+    if (refuseEdit() || !leaveEditor({ kind: 'component', live, forceGeneric }, forceGeneric ? undefined : shown ? edited?.key : edited?.key === key ? undefined : key)) return
     const owningTaskId = currentSessionTaskIdRef.current ?? undefined
     const owningTaskRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || ''
     editorTaskIdRef.current = owningTaskId
@@ -1806,7 +1816,7 @@ export default function DataFlowView({
         return true
       }
     }))
-  }, [selectedComponents, model, commitMutation, followComponent, leaveEditor])
+  }, [selectedComponents, model, commitMutation, followComponent, leaveEditor, refuseEdit])
 
   // Undoing the deletion of a Data Flow Task, or reading the package again, brings back only the Data Flow on screen.
   const componentEditorOpen = editorTarget?.kind === 'component'
@@ -1814,20 +1824,20 @@ export default function DataFlowView({
     const taskId = editorTaskIdRef.current
     if (!componentEditorOpen || !taskId || taskId === resolvedTaskId || taskSessionsRef.current.has(taskId) || !dataFlowTasks.some(task => task.id === taskId)) return
     let cancelled = false
-    void ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId }).then(loaded => {
+    void withoutLink(() => ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId })).then(loaded => {
       if (cancelled || taskSessionsRef.current.has(taskId)) return
       openLoadedGraph(loaded)
       leaveGoneTarget(taskId, loaded)
     }).catch(() => { /* Applying says that the Data Flow is not loaded, and showing it says why. */ })
     return () => { cancelled = true }
-  }, [componentEditorOpen, dataFlowTasks, leaveGoneTarget, openLoadedGraph, packageGraph.packageId, packageReloadSeq, resolvedTaskId, ssisStudio])
+  }, [componentEditorOpen, dataFlowTasks, leaveGoneTarget, openLoadedGraph, packageGraph.packageId, packageReloadSeq, resolvedTaskId, ssisStudio, withoutLink])
 
   // Promoting takes the editor's place, with the component as it is once the editor's changes are applied or dropped.
   const promoteScript = useCallback((comp: SsisDataFlowComponentDto) => {
-    if (!leaveEditor({ kind: 'promote', comp, live: followComponent(comp) })) return
+    if (refuseEdit() || !leaveEditor({ kind: 'promote', comp, live: followComponent(comp) })) return
     setEditorTarget(null)
     setPromoteScriptComp(historyRef.current?.current.components.find(item => item.id === comp.id) ?? comp)
-  }, [followComponent, leaveEditor])
+  }, [followComponent, leaveEditor, refuseEdit])
   runEditorRequestRef.current = request => {
     const comp = request.live()
     if (request.kind === 'promote') promoteScript(comp ?? request.comp)
@@ -1838,6 +1848,7 @@ export default function DataFlowView({
   }
 
   const handleConfirmScriptComponentType = useCallback((result: SelectScriptComponentTypeResult) => {
+    if (refuseEdit()) return
     const pending = pendingScriptDrop
     setPendingScriptDrop(null)
     if (!pending || !taskMeta) return
@@ -1858,7 +1869,7 @@ export default function DataFlowView({
         openComponentEditor(createdId)
       }
     }
-  }, [pendingScriptDrop, taskMeta, commitMutation, selectAdded, openComponentEditor])
+  }, [pendingScriptDrop, taskMeta, commitMutation, selectAdded, openComponentEditor, refuseEdit])
 
   // Load package variables & project parameters whenever a ScriptComponent editor modal opens.
   const editingScriptCompId = editorTarget?.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
@@ -1875,11 +1886,11 @@ export default function DataFlowView({
   }, [editingScriptCompId, packageGraph.projectId, packageGraph.packageId, ssisStudio])
 
   // Transactional Edit Script flow for Data Flow Script Component.
-  const handleEditScriptComponent = useCallback(async (
+  const handleEditScriptComponent = useCallback((
     targetCompId?: string,
     opts?: SsisEditScriptRequest,
     options?: { readonly throwOnError?: boolean; /** The Data Flow of the component, when it may not be the one shown. */ readonly taskId?: string | undefined }
-  ) => {
+  ): Promise<void> => withoutLink(async () => {
     const taskId = options?.taskId ?? currentSessionTaskIdRef.current
     const history = () => taskId ? taskSessionsRef.current.get(taskId)?.history : undefined
     const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
@@ -1937,88 +1948,74 @@ export default function DataFlowView({
       if (mountedRef.current) setSaveError(msg)
       if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
     }
-  }, [selectedComponents, saveTaskSession, ssisStudio, packageGraph.projectId, packageGraph.packageId, packageGraph.packageName, readAuthoritativeSidecar])
+  }), [withoutLink, selectedComponents, saveTaskSession, ssisStudio, packageGraph.projectId, packageGraph.packageId, packageGraph.packageName, readAuthoritativeSidecar])
 
   // Opening the script may write the package, so an editor open on the component before that would undo it.
   const editScriptOf = useCallback((targetCompId?: string) => {
     const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
     const comp = (historyRef.current?.current ?? model)?.components.find(c => c.id === id)
-    if (comp?.kind !== 'ScriptComponent' || !leaveEditor({ kind: 'editScript', askedId: comp.id, live: followComponent(comp) })) return
+    if (comp?.kind !== 'ScriptComponent' || refuseEdit() || !leaveEditor({ kind: 'editScript', askedId: comp.id, live: followComponent(comp) })) return
     setEditorTarget(null)
     void handleEditScriptComponent(comp.id)
-  }, [model, selectedComponents, followComponent, leaveEditor, handleEditScriptComponent])
+  }, [model, selectedComponents, followComponent, leaveEditor, handleEditScriptComponent, refuseEdit])
 
   /** Links the script in the component that the open editor shows. The user may have switched to another Data Flow meanwhile. */
-  const handleLinkSharedScriptComponent = useCallback(async (sharedSourcePath: string, isOpen: () => boolean): Promise<SsisDataFlowComponentDto> => {
-    // The editor of another component can be open by the time the package is saved.
-    const taskId = editorTaskIdRef.current, edited = editedComponentRef.current
-    // Nothing is saved for a component that is not there to take the script, and nothing is linked once its editor was closed.
-    const component = (): SsisDataFlowComponentDto => {
-      if (!isOpen()) throw new Error('The editor was closed before the script was linked.')
-      const item = edited?.live()
-      if (item) return item
-      throw new Error(taskId && !taskSessionsRef.current.has(taskId) && dataFlowTasksRef.current.some(task => task.id === taskId)
-        ? 'The Data Flow of this component is not loaded. Show it on the canvas to link the script.'
-        : 'This component is no longer on the canvas. Undo its deletion there to link the script.')
-    }
-    component()
-    setSaveError('')
-    if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
-      const pkgOk = await onEnsurePackageSavedRef.current()
-      if (!pkgOk) throw new Error('Could not save package changes before linking shared script.')
+  const handleLinkSharedScriptComponent = useCallback((sharedSourcePath: string, isOpen: () => boolean): Promise<SsisDataFlowComponentDto> => {
+    const { packageId, projectId } = packageGraph, taskId = editorTaskIdRef.current, edited = editedComponentRef.current
+    return packageLinks.run(packageId, async () => {
+      // Nothing is saved for a component that is not there to take the script, and nothing is linked once its editor was closed.
+      const component = (): SsisDataFlowComponentDto => {
+        if (!isOpen()) throw new Error('The editor was closed before the script was linked.')
+        const item = edited?.live()
+        if (item) return item
+        throw new Error(taskId && !taskSessionsRef.current.has(taskId) && dataFlowTasksRef.current.some(task => task.id === taskId)
+          ? 'The Data Flow of this component is not loaded. Show it on the canvas to link the script.'
+          : 'This component is no longer on the canvas. Undo its deletion there to link the script.')
+      }
       component()
-    }
-    if (taskId && taskSessionsRef.current.get(taskId)?.history.isLogicalDirty) {
-      const dfOk = await saveTaskSession(taskId)
-      if (!dfOk) throw new Error('Could not save Data Flow changes before linking shared script.')
-    }
-    const readFile = () => ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId: taskId ?? '' })
-    // The canvas may have been changed since that save, so only the file says what the link starts from. A rename since the save is not in
-    // the file, which has the component under its id.
-    const file = await readFile()
-    const before = component(), hist = taskId ? taskSessionsRef.current.get(taskId)?.history : undefined
-    const target = hist?.identityOf(before.id)
-    const shown = ofOpenTask(file).components, place = shown.findIndex(comp => comp.id === before.id)
-    const saved = file.components[place >= 0 ? place : shown.findIndex(comp => comp.refId === before.refId)]
-    if (!saved) throw new Error('This component is not in the saved package. Save the package and try again to link the script.')
-    const { vstaProjectName } = await ssisStudio.linkSharedScript({
-      ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
-      packageId: packageGraph.packageId,
-      targetId: saved.refId || saved.id,
-      sharedSourcePath,
-      cleanGitMode: !readAuthoritativeSidecar().seededFromDesignTime
-    })
-    if (!mountedRef.current || !hist || !target || !taskId) return before
-    // The link writes a script project into a component without one, so the editor goes on from the component that is in the package now.
-    const revision = hist.logicalRevision, unsaved = hist.isLogicalDirty
-    const written = await readFile(), loaded = ofOpenTask(written)
-    const outside = await ssisStudio.packageChangedOutside(packageGraph.packageId, taskSessionsRef.current.get(taskId)?.fileSha256)
-    const sess = taskSessionsRef.current.get(taskId)
-    if (!mountedRef.current || !sess || sess.history !== hist) return before
-    // A save during the link can have given the component another name and id in the file, but its script project stays.
-    const linked = written.components.find(comp => componentScriptProject(comp) === vstaProjectName)
-    // Undo does not take the link back, and what was changed on the canvas since the save stays.
-    if (linked) hist.updateComponentInPlace(target, item => takeLinkedComponentProject(item, saved, linked))
-    // An edit that was saved while the package was read is not in what was read.
-    if (!unsaved && hist.logicalRevision === revision) {
+      setSaveError('')
+      if (packageDirtyRef.current && onEnsurePackageSavedRef.current && !await onEnsurePackageSavedRef.current()) {
+        throw new Error('Could not save package changes before linking shared script.')
+      }
+      const sess = taskId ? taskSessionsRef.current.get(taskId) : undefined
+      if (!taskId || !sess) throw new Error('The Data Flow of this component is not loaded. Show it on the canvas to link the script.')
+      if (sess.history.isLogicalDirty && !await saveTaskSession(taskId)) throw new Error('Could not save Data Flow changes before linking shared script.')
+      const readFile = () => ssisStudio.loadDataFlow({ packageId, taskId })
+      const file = await readFile()
+      const live = component(), hist = sess.history, target = hist.identityOf(live.id)!
+      const shown = ofOpenTask(file).components, place = shown.findIndex(comp => comp.id === live.id)
+      const saved = file.components[place >= 0 ? place : shown.findIndex(comp => comp.refId === live.refId)]
+      if (!saved) throw new Error('This component was not found in the saved package, so nothing was linked.')
+      await ssisStudio.linkSharedScript({
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        targetId: saved.refId || saved.id,
+        sharedSourcePath,
+        cleanGitMode: !readAuthoritativeSidecar().seededFromDesignTime
+      })
+      // The link writes a script project into a component without one, so the canvas and the editor go on from what is in the package now.
+      const written = await readFile(), loaded = ofOpenTask(written), linked = written.components.find(comp => comp.refId === saved.refId)
+      const outside = await ssisStudio.packageChangedOutside(packageId, sess.fileSha256)
+      // Undo does not take the link back.
+      if (linked) hist.updateComponentInPlace(target, item => takeLinkedComponentProject(item, linked))
       hist.replaceCanonicalModelInPlace({ components: loaded.components, paths: loaded.paths, tracesByLineageId: loaded.tracesByLineageId, diagnostics: loaded.diagnostics })
       // Earlier states do not have what another program changed, and a save after Undo would remove it.
       if (outside) hist.reset(hist.current)
       sess.tracesByLineageId = loaded.tracesByLineageId
       sess.diagnostics = loaded.diagnostics
-      // Only a canvas that shows the version just read is based on it. Otherwise a change of another program makes the next save ask.
       if (loaded.fileSha256) sess.fileSha256 = loaded.fileSha256
-    }
-    if (currentSessionTaskIdRef.current === taskId) {
-      setModel(hist.current)
-      setTracesByLineageId(sess.tracesByLineageId)
-      setDiagnostics(sess.diagnostics)
-    }
-    setRevisionTick(t => t + 1)
-    // Without a name: the editor applies a new one only after this.
-    setRefreshNotice({ kind: 'ok', text: `Linked the Script Component to shared script ${sharedSourcePath}.` })
-    return edited?.live() ?? before
-  }, [ofOpenTask, saveTaskSession, ssisStudio, packageGraph.projectId, packageGraph.packageId, readAuthoritativeSidecar])
+      if (durableStore) durableStore.notify(packageId)
+      if (currentSessionTaskIdRef.current === taskId) {
+        setModel(hist.current)
+        setTracesByLineageId(sess.tracesByLineageId)
+        setDiagnostics(sess.diagnostics)
+      }
+      setRevisionTick(t => t + 1)
+      // Without a name: the editor applies a new one only after this.
+      setRefreshNotice({ kind: 'ok', text: `Linked the Script Component to shared script ${sharedSourcePath}.` })
+      return edited?.live() ?? live
+    })
+  }, [packageLinks, durableStore, ofOpenTask, saveTaskSession, ssisStudio, packageGraph, readAuthoritativeSidecar])
 
   const handleOpenPromoteScriptComp = useCallback((targetCompId?: string) => {
     const liveModel = historyRef.current?.current ?? model
@@ -2117,7 +2114,7 @@ export default function DataFlowView({
     setRefreshOpen(true)
   }, [selectedComponents, model, refreshConnectionId, sqlServerConnections])
 
-  const handleRunMetadataRefresh = useCallback(async () => {
+  const handleRunMetadataRefresh = useCallback(() => withoutLink(async () => {
     if (!resolvedTaskId || !refreshTargetCompId) return
     const targetHistory = historyRef.current
     const targetGeneration = loadGenerationRef.current
@@ -2219,7 +2216,8 @@ export default function DataFlowView({
     } finally {
       if (mountedRef.current && loadGenerationRef.current === targetGeneration) setRefreshBusy(false)
     }
-  }, [
+  }), [
+    withoutLink,
     resolvedTaskId,
     refreshTargetCompId,
     refreshConnectionId,
@@ -2233,7 +2231,7 @@ export default function DataFlowView({
     raiseLineagePane
   ])
 
-  const handleApplySchemaPropagation = useCallback(async (selectedChangeIds: readonly string[]) => {
+  const handleApplySchemaPropagation = useCallback((selectedChangeIds: readonly string[]) => withoutLink(async () => {
     const hist = historyRef.current
     const targetGeneration = loadGenerationRef.current
     if (!hist || !resolvedTaskId || selectedChangeIds.length === 0) return
@@ -2274,7 +2272,8 @@ export default function DataFlowView({
     } finally {
       if (mountedRef.current && loadGenerationRef.current === targetGeneration) setPropagationBusy(false)
     }
-  }, [
+  }), [
+    withoutLink,
     resolvedTaskId,
     packageGraph.packageId,
     propagationPlan?.refreshedComponentId,
@@ -2317,11 +2316,11 @@ export default function DataFlowView({
     })
   }, [packageGraph.projectId, packageGraph.packageId, ssisStudio])
 
-  const insertSharedScriptAt = useCallback(async (
+  const insertSharedScriptAt = useCallback((
     entry: { readonly name: string; readonly sourcePath: string },
     mode: SsisLibraryInsertMode,
     position: Point
-  ) => {
+  ): Promise<void> => withoutLink(async () => {
     if (!taskMeta || !resolvedTaskId) return
     const targetTaskId = resolvedTaskId
     const targetTaskMeta = taskMeta
@@ -2373,22 +2372,23 @@ export default function DataFlowView({
         setSaveError(error instanceof Error ? error.message : 'Could not insert shared Script Component.')
       }
     }
-  }, [taskMeta, resolvedTaskId, model?.components, packageGraph.packageId, ssisStudio, commitMutation, selectAdded, openBindingInspectorForScript])
+  }), [withoutLink, taskMeta, resolvedTaskId, model?.components, packageGraph.packageId, ssisStudio, commitMutation, selectAdded, openBindingInspectorForScript])
 
   const handleInsertSharedScriptFromToolbox = useCallback((entry: SsisSharedScriptIndexEntry, mode: SsisLibraryInsertMode) => {
-    void insertSharedScriptAt(entry, mode, computeNextToolboxPos())
-  }, [computeNextToolboxPos, insertSharedScriptAt])
+    if (!refuseEdit()) void insertSharedScriptAt(entry, mode, computeNextToolboxPos())
+  }, [computeNextToolboxPos, insertSharedScriptAt, refuseEdit])
 
   const handleDropSharedScript = useCallback((payload: SsisSharedScriptDragPayload, position: Point) => {
-    void insertSharedScriptAt({ name: payload.name, sourcePath: payload.sourcePath }, payload.mode, position)
-  }, [insertSharedScriptAt])
+    if (!refuseEdit()) void insertSharedScriptAt({ name: payload.name, sourcePath: payload.sourcePath }, payload.mode, position)
+  }, [insertSharedScriptAt, refuseEdit])
 
   const openBlueprintInstantiateModal = useCallback((blueprint: SsisBlueprintSummaryView, position?: Point) => {
+    if (refuseEdit()) return
     setInstantiateRequest({
       blueprint,
       position: position ?? computeNextToolboxPos()
     })
-  }, [computeNextToolboxPos])
+  }, [computeNextToolboxPos, refuseEdit])
 
   const handleDropBlueprint = useCallback((payload: SsisBlueprintDragPayload, position: Point) => {
     const found = blueprints.find(bp => bp.name.toLowerCase() === payload.name.toLowerCase() && bp.kind === 'dataFlow')
@@ -2456,10 +2456,10 @@ export default function DataFlowView({
     const id = targetNodeId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
     if (!id) return
     let comp = (historyRef.current?.current ?? model).components.find(c => c.id === id)
-    if (!comp || !leaveEditor({ kind: 'detach', askedId: id, live: followComponent(comp) })) return
+    if (!comp || refuseEdit() || !leaveEditor({ kind: 'detach', askedId: id, live: followComponent(comp) })) return
     setEditorTarget(null)
     if (options?.saveFirst) {
-      if (!await saveLogicalDataFlow() || !mountedRef.current) return
+      if (!await withoutLink(saveLogicalDataFlow) || !mountedRef.current) return
       comp = findSavedComponent(historyRef.current?.current.components ?? [], comp) ?? comp
     }
     // The drawer has the id it was opened with.
@@ -2469,19 +2469,20 @@ export default function DataFlowView({
     const targetHistory = historyRef.current
     const targetGen = loadGenerationRef.current
     const logicalRevBefore = targetHistory?.logicalRevision ?? 0
-    void ssisStudio.detachSharedScript({
-      projectId: packageGraph.projectId,
+    const detached = comp, projectId = packageGraph.projectId
+    void withoutLink(() => ssisStudio.detachSharedScript({
+      projectId,
       packageId: packageGraph.packageId,
-      targetId: comp.refId || comp.id,
+      targetId: detached.refId || detached.id,
       writeUpdatedPackage: true
-    }).then(res => {
+    }).then(async res => {
       if (!mountedRef.current || loadGenerationRef.current !== targetGen || historyRef.current !== targetHistory || currentSessionTaskIdRef.current !== targetTaskId) {
         return
       }
       setRefreshNotice({ kind: 'ok', text: `Detached "${comp.name}" to local copy (${res.newSourcePath}).` })
       setBindingDrawer(prev => (prev && drawerIds.includes(prev.targetId) ? { ...prev, isLinked: false, sourcePath: res.newSourcePath, detaching: false } : prev))
       // P2-12 + H-13: Refresh detached component XML from disk without switching tasks or wiping unsaved undo history!
-      void ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId: targetTaskId })
+      await ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId: targetTaskId })
         .then(saved => {
           if (!mountedRef.current || loadGenerationRef.current !== targetGen || historyRef.current !== targetHistory || currentSessionTaskIdRef.current !== targetTaskId) {
             return
@@ -2516,13 +2517,13 @@ export default function DataFlowView({
           }
         })
         .catch(() => {})
-    }).catch(err => {
+    })).catch(err => {
       if (mountedRef.current && loadGenerationRef.current === targetGen) {
         setBindingDrawer(prev => (prev ? { ...prev, detaching: false } : null))
         setSaveError(err instanceof Error ? err.message : 'Could not detach linked Script Component.')
       }
     })
-  }, [model, packageGraph.projectId, packageGraph.packageId, selectedComponents, ssisStudio, resolvedTaskId, followComponent, leaveEditor, saveLogicalDataFlow, ofOpenTask])
+  }, [model, packageGraph.projectId, packageGraph.packageId, selectedComponents, ssisStudio, resolvedTaskId, followComponent, leaveEditor, saveLogicalDataFlow, ofOpenTask, refuseEdit, withoutLink])
 
   const upstreamColumnOptions = useMemo<readonly UpstreamColumnOption[]>(() => {
     if (!model) return []
@@ -2588,13 +2589,15 @@ export default function DataFlowView({
       const applied = ssisStudio.dirtyCloseGuard ? await ssisStudio.dirtyCloseGuard.saveDocument(doc.id) : true
       if (!applied || !mountedRef.current) return false
     }
-    const pkgDirtyNow = packageDirty || (ssisStudio.getSnapshot().dirtyDocuments?.some(doc => doc.id === `pkg:${packageGraph.packageId}`) ?? false)
-    if (pkgDirtyNow && onEnsurePackageSaved) {
-      const ok = await onEnsurePackageSaved()
-      if (!ok || !mountedRef.current) return false
-    }
-    return saveShownDataFlowAnd(editedTaskId)
-  }, [onEnsurePackageSaved, packageDirty, packageGraph.packageId, saveShownDataFlowAnd, ssisStudio])
+    return withoutLink(async () => {
+      const pkgDirtyNow = packageDirty || (ssisStudio.getSnapshot().dirtyDocuments?.some(doc => doc.id === `pkg:${packageGraph.packageId}`) ?? false)
+      if (pkgDirtyNow && onEnsurePackageSaved) {
+        const ok = await onEnsurePackageSaved()
+        if (!ok || !mountedRef.current) return false
+      }
+      return saveShownDataFlowAnd(editedTaskId)
+    })
+  }, [onEnsurePackageSaved, packageDirty, packageGraph.packageId, saveShownDataFlowAnd, ssisStudio, withoutLink])
 
   const saveOpenComponentEditorsAndDataFlow = useCallback(async (): Promise<boolean> => {
     const compEditorDocs = ssisEditorsWithChanges(ssisStudio.getSnapshot().dirtyDocuments, packageGraph.packageId, dataFlowEditorKinds)
@@ -2603,8 +2606,8 @@ export default function DataFlowView({
       const applied = ssisStudio.dirtyCloseGuard ? await ssisStudio.dirtyCloseGuard.saveDocument(doc.id) : true
       if (!applied || !mountedRef.current) return false
     }
-    return saveShownDataFlowAnd(editedTaskId)
-  }, [packageGraph.packageId, saveShownDataFlowAnd, ssisStudio])
+    return withoutLink(() => saveShownDataFlowAnd(editedTaskId))
+  }, [packageGraph.packageId, saveShownDataFlowAnd, ssisStudio, withoutLink])
 
   const handleOpenProperties = useCallback((targetNodeId?: string, targetConstraintId?: string) => {
     const liveModel = resolvedTaskId && currentSessionTaskIdRef.current === resolvedTaskId
@@ -3099,7 +3102,7 @@ export default function DataFlowView({
   }, [])
 
   const handleOpenRemoteExtensionEditor = useCallback(async (comp: SsisDataFlowComponentDto) => {
-    if (!taskMeta) return
+    if (!taskMeta || refuseEdit()) return
     setSaveError('')
     try {
       // M-15 + H-12: Confirm open editors and flush unsaved .dtsx edits (Control Flow & Data Flow) before invoking remote extension reflection.
@@ -3113,13 +3116,12 @@ export default function DataFlowView({
       const inTask = (item: SsisDataFlowComponentDto, taskRefId: string) => rekeyDataFlowComponentForTaskRename(item, taskRefId, task().taskRefId)
       const asked = inTask(comp, taskMeta.taskRefId), askedIn = task().taskRefId
       const applied = historyRef.current?.current.components.find(item => item.id === asked.id) ?? asked
-      const pkgDirtyNow = packageDirtyRef.current || (ssisStudio.getSnapshot().dirtyDocuments?.some(doc => doc.id === `pkg:${packageGraph.packageId}`) ?? false)
-      if (pkgDirtyNow && onEnsurePackageSavedRef.current) {
-        const pkgOk = await onEnsurePackageSavedRef.current()
-        if (!pkgOk || !mountedRef.current) return
-      }
-      const dfOk = await flushAllDirtySessions()
-      if (!dfOk || !mountedRef.current) return
+      const allSaved = await withoutLink(async () => {
+        const pkgDirtyNow = packageDirtyRef.current || (ssisStudio.getSnapshot().dirtyDocuments?.some(doc => doc.id === `pkg:${packageGraph.packageId}`) ?? false)
+        if (pkgDirtyNow && onEnsurePackageSavedRef.current && (!await onEnsurePackageSavedRef.current() || !mountedRef.current)) return false
+        return flushAllDirtySessions()
+      })
+      if (!allSaved || !mountedRef.current) return
       const before = inTask(applied, askedIn)
       const saved = findSavedComponent(historyRef.current?.current.components ?? [], before) ?? before
       await ssisStudio.openRemoteExtensionEditor({
@@ -3134,7 +3136,7 @@ export default function DataFlowView({
         setSaveError(error instanceof Error ? error.message : 'Could not open extension properties editor.')
       }
     }
-  }, [taskMeta, flushAllDirtySessions, ssisStudio, packageGraph.packageId])
+  }, [taskMeta, flushAllDirtySessions, ssisStudio, packageGraph.packageId, refuseEdit, withoutLink])
 
   const selectedSingleComp: SsisDataFlowComponentDto | undefined = useMemo(() => {
     if (!model || selectedComponents.size !== 1) return undefined
@@ -3535,6 +3537,7 @@ export default function DataFlowView({
         cleanLabel="Data Flow Clean"
         cleanTitle="Clean Git: Data Flow layout lives in .varia.json without dirtying .dtsx"
         layoutSaving={layoutSaving}
+        linking={linking}
       />
 
       <button
@@ -4074,7 +4077,7 @@ export default function DataFlowView({
           canEditBindings={!!packageGraph.projectId}
           canDetach={!!packageGraph.projectId && bindingDrawer.isLinked}
           onSaveBindings={async next => {
-            if (!packageGraph.projectId) return false
+            if (!packageGraph.projectId || refuseEdit()) return false
             setBindingDrawer(prev => (prev ? { ...prev, saving: true } : null))
             try {
               await ssisStudio.updateScriptBindings({
@@ -4131,7 +4134,7 @@ export default function DataFlowView({
       solutionName={workspaceSolutionName || undefined}
       defaultSharedName={promoteScriptComp.name.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64) || 'SharedScriptComponent'}
       existingSharedNames={sharedScripts.map(s => s.name)}
-      onPromote={async payload => {
+      onPromote={payload => withoutLink(async () => {
         if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
           const pkgOk = await onEnsurePackageSavedRef.current()
           if (!pkgOk) return { ok: false, error: 'Could not save package changes before promoting to a shared script.' }
@@ -4176,7 +4179,7 @@ export default function DataFlowView({
             ...(/already exists/i.test(message) ? { code: 'ALREADY_EXISTS' } : {})
           }
         }
-      }}
+      })}
       onClose={() => setPromoteScriptComp(null)}
     /></ModalPortal>}
     {saveBlueprintOpen && model && resolvedTaskId && <ModalPortal><SaveBlueprintModal
@@ -4211,7 +4214,7 @@ export default function DataFlowView({
       }}
       connections={availableConnections}
       upstreamColumns={upstreamColumnOptions}
-      onInstantiate={async bindings => {
+      onInstantiate={bindings => withoutLink(async () => {
         const targetTaskId = resolvedTaskId
         const targetHistory = historyRef.current
         const targetGen = loadGenerationRef.current
@@ -4254,7 +4257,7 @@ export default function DataFlowView({
           kind: 'ok',
           text: `Inserted Data Flow blueprint "${bindings.blueprintName}" as a single undoable operation.`
         })
-      }}
+      })}
       onClose={() => setInstantiateRequest(null)}
     /></ModalPortal>}
   </div>

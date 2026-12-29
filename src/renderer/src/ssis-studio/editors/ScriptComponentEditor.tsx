@@ -541,9 +541,7 @@ export default function ScriptComponentEditor({
     await persistExternalizedRefsIfNeeded()
     if (!aliveRef.current || refuseRef.current() || !mayApply()) return false
     if (chosenScriptRef.current.pending) await chosenScriptRef.current.link()
-    if (!aliveRef.current || !refuseRef.current()) return aliveRef.current
-    void refreshInspection()
-    return false
+    return aliveRef.current
   }
 
   /** What an earlier attempt failed on may be settled by now, also when this one is refused for something else. */
@@ -646,7 +644,7 @@ export default function ScriptComponentEditor({
     }
   }
 
-  return <div className="ssis-ed-shell">
+  return <div className="ssis-ed-shell" {...chosenScript.editorProps}>
     <div className="ssis-ed-tabs" role="tablist" aria-label="Script Component sections">
       <button
         type="button"
@@ -1290,7 +1288,7 @@ export default function ScriptComponentEditor({
         <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
         <span>{actionBusy ? 'Opening…' : 'Apply & Edit Script…'}</span>
       </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={onCancel}>
+      <button type="button" className="ui-button" data-control-variant="secondary" data-while-linking disabled={actionBusy} onClick={onCancel}>
         Cancel
       </button>
     </div>

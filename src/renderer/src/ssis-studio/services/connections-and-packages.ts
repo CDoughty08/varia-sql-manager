@@ -77,6 +77,8 @@ export class SsisConnectionsAndPackagesController {
   /** Runs a native editor of a package, whose save main makes. */
   nativeEditor: PackageChangeGuard['native'] = (packageId, run) => this.changes.native(packageId, run)
 
+  savingPackage: PackageChangeGuard['saving'] = (packageId, save) => this.changes.saving(packageId, save)
+
   async refreshProject(projectId: string): Promise<void> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.refreshProject) return
@@ -138,7 +140,7 @@ export class SsisConnectionsAndPackagesController {
     await this.host.runBusy(async () => {
       // The file's new name makes it another package here: the tab and every editor of the old one close.
       if (!await this.host.confirmDirty(undefined, { commitDiscard: false, packageIds: new Set([input.packageId]) })) return
-      const res = unwrap(await ssis.renamePackage!(input))
+      const res = unwrap(await this.host.packageLinks.after(input.packageId, () => ssis.renamePackage!(input)))
       if (res.packageId !== input.packageId) {
         for (const { doc } of [...this.host.dirtyMap.values()]) if (isPackageDirtyDoc(doc, input.packageId)) this.host.discardDirtyDocument(doc.id)
       }
@@ -558,7 +560,7 @@ export class SsisConnectionsAndPackagesController {
         if (!ok || this.host.isDisposed()) throw new Error('Save or discard unsaved member packages before cascading ProtectionLevel.')
       }
     }
-    const saved = unwrap(await ssis.saveProjectProperties(input))
+    const saved = unwrap(await this.host.packageLinks.after(undefined, () => ssis.saveProjectProperties!(input)))
     if (!this.host.isDisposed() && (saved.cascadedPackages > 0 || saved.cascadedConnections > 0)) {
       void this.refreshConnections(input.projectId)
       if (saved.cascadedPackages > 0) this.host.raisePackageReload(this.host.projectById(input.projectId)?.packages.map(pkg => pkg.id) ?? [])

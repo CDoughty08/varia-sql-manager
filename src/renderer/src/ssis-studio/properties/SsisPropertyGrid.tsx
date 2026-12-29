@@ -29,6 +29,7 @@ export default function SsisPropertyGrid({
   readOnly = false,
   onChange: applyValue,
   checkValue,
+  refuseEdit,
   asked,
   onEditExpression,
   onAddCustom,
@@ -130,8 +131,9 @@ export default function SsisPropertyGrid({
     setProblem(text === null ? null : { id: descriptorId, text })
     return text === null
   }
-  const onChange = (descriptorId: string, nextValue: string | undefined): boolean => {
+  const onChange = (descriptorId: string, nextValue: string | undefined): boolean | 'later' => {
     if (!check(descriptorId, nextValue)) return false
+    if (refuseEdit?.()) return 'later'
     applyValue(descriptorId, nextValue)
     return true
   }
@@ -152,7 +154,7 @@ export default function SsisPropertyGrid({
   }
 
   const handleAddCustom = () => {
-    if (!onAddCustom || readOnly) return
+    if (!onAddCustom || readOnly || refuseEdit?.()) return
     const error = onAddCustom(newCustomKey, newCustomValue)
     if (error) {
       setAddError(error)
@@ -296,7 +298,7 @@ export default function SsisPropertyGrid({
             className="ssis-props-action-btn"
             aria-label={`Remove ${descriptor.label}`}
             title={`Remove ${descriptor.label}`}
-            onClick={() => onRemoveCustom?.(descriptor)}
+            onClick={() => { if (!refuseEdit?.()) onRemoveCustom?.(descriptor) }}
           >
             <Icon name="trash" />
           </button>}
@@ -462,8 +464,8 @@ interface PropertyValueEditorProps {
   /** The message is about the value the property has, not about one that was typed and given up. */
   readonly valueRefused?: boolean
   readonly onCheck: (descriptorId: string, nextValue: string | undefined) => boolean
-  /** Whether the value was taken. */
-  readonly onChange: (descriptorId: string, nextValue: string | undefined) => boolean
+  /** Whether the value was taken, or can only be taken later: its field keeps it then. */
+  readonly onChange: (descriptorId: string, nextValue: string | undefined) => boolean | 'later'
 }
 
 function PropertyValueEditor({
@@ -502,9 +504,7 @@ function PropertyValueEditor({
     const secretLocked = Boolean(gridReadOnly || descriptor.readOnly || exprActive)
     const commitSecret = () => {
       if (secretLocked || !secretDraft) return
-      const payload = secretDraft
-      setSecretDraft('')
-      onChange(descriptor.id, payload)
+      if (onChange(descriptor.id, secretDraft) !== 'later') setSecretDraft('')
     }
     return <input
       type="password"
@@ -579,11 +579,9 @@ function PropertyValueEditor({
         return
       }
       const canonical = String(parsed)
+      if ((descriptor.isMixed || canonical !== descriptor.value) && onChange(descriptor.id, canonical) === 'later') return
       setEdited(false)
       setDraft(canonical)
-      if (descriptor.isMixed || canonical !== descriptor.value) {
-        onChange(descriptor.id, canonical)
-      }
     }
     return <input
       type="text"
@@ -628,9 +626,11 @@ function PropertyValueEditor({
   }
   const commitString = () => {
     if (locked || !edited) return
+    const same = !descriptor.isMixed && draft === (multiline ? unixLines(descriptor.value) : descriptor.value)
+    const taken = same || onChange(descriptor.id, valueOf(draft))
+    if (taken === 'later') return
     setEdited(false)
-    if (!descriptor.isMixed && draft === (multiline ? unixLines(descriptor.value) : descriptor.value)) return
-    if (!onChange(descriptor.id, valueOf(draft))) setDraft(committedText)
+    if (!taken) setDraft(committedText)
   }
   const revertOnEscape = (event: KeyboardEvent) => {
     const hadEdits = edited
