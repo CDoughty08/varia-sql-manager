@@ -5,6 +5,8 @@ import { z } from 'zod'
 import { ssisRunStatusLabels, type SsisExecutionSpan, type SsisNodePerfStat, type SsisPathRowCountUpdate } from './execution.ts'
 
 export const ssisPerfLimits = {
+  /** Containers and called packages inside each other; a package may call itself 16 deep. */
+  maxNesting: 64,
   maxSpans: 2_000,
   maxNodeMetrics: 2_000,
   maxDataFlowPaths: 2_000,
@@ -298,6 +300,42 @@ export interface RawPerfInterval {
   readonly durationMs: number
   readonly isContainer?: boolean
   readonly isPackageRoot?: boolean
+  /** An Execute Package Task: while its package runs, it only waits. */
+  readonly callsPackage?: boolean
+}
+
+/**
+ * Cuts every loop of parents, which a package that calls itself can leave where its runs share a node: the node of the loop
+ * that started first becomes a root. Without that, none of them would have a row.
+ */
+export function breakParentLoops<T extends {
+  readonly nodeId: string
+  readonly parentNodeId?: string | null
+  readonly kind: string
+  readonly minStartMs: number
+  readonly maxEndMs: number
+}>(nodes: readonly T[]): readonly T[] {
+  const byId = new Map(nodes.map(n => [n.nodeId.toLowerCase(), n]))
+  const parentOf = (n: T): T | undefined => n.parentNodeId ? byId.get(n.parentNodeId.trim().toLowerCase()) : undefined
+  const checked = new Set<T>()
+  const roots = new Set<T>()
+  for (const node of byId.values()) {
+    const chain = new Set<T>()
+    let at: T | undefined = node
+    while (at && !checked.has(at) && !chain.has(at)) {
+      chain.add(at)
+      at = parentOf(at)
+    }
+    if (at && chain.has(at)) {
+      const order = [...chain]
+      const loop = order.slice(order.indexOf(at))
+      // The outermost starts first and ends last; whole milliseconds can leave both the same, and then it is the package.
+      roots.add(loop.reduce((first, n) =>
+        (n.minStartMs - first.minStartMs || first.maxEndMs - n.maxEndMs || Number(first.kind === 'Package') - Number(n.kind === 'Package')) < 0 ? n : first))
+    }
+    for (const n of chain) checked.add(n)
+  }
+  return roots.size === 0 ? nodes : nodes.map(n => roots.has(n) ? { ...n, parentNodeId: null } : n)
 }
 
 export function computeCriticalPath(spans: readonly RawPerfInterval[]): {
@@ -328,8 +366,20 @@ export function computeCriticalPath(spans: readonly RawPerfInterval[]): {
     }
   }
 
+  // Every node's children are walked once. Tasks that call the same package share them, so each further level would double the
+  // work, and a package that calls itself would come back to them without end.
+  const childPathMs = new Map<string, number>()
+  const walkChildren = (nodeKey: string, kids: readonly RawPerfInterval[], depth: number): number => {
+    const known = childPathMs.get(nodeKey)
+    if (known !== undefined) return known
+    childPathMs.set(nodeKey, 0)
+    const pathMs = walk(kids, depth)
+    childPathMs.set(nodeKey, pathMs)
+    return pathMs
+  }
+
   const walk = (siblings: readonly RawPerfInterval[], depth: number): number => {
-    if (siblings.length === 0 || depth > 20) return 0
+    if (siblings.length === 0 || depth > ssisPerfLimits.maxNesting) return 0
     const ordered = [...siblings].sort((a, b) =>
       a.startedAtMs - b.startedAtMs || a.endedAtMs - b.endedAtMs || a.spanId.localeCompare(b.spanId)
     )
@@ -423,7 +473,7 @@ export function computeCriticalPath(spans: readonly RawPerfInterval[]): {
         visited.add(key)
         const kids = childrenByParent.get(key)
         if (kids && kids.length > 0) {
-          const childMs = walk(kids, depth + 1)
+          const childMs = walkChildren(key, kids, depth + 1)
           if (isPkgWrapper) {
             delegatedSum += childMs
           } else {
@@ -444,13 +494,37 @@ export function computeCriticalPath(spans: readonly RawPerfInterval[]): {
   return { criticalPathMs, criticalSpanIds, criticalNodeIds }
 }
 
-export function computePeakParallelism(spans: readonly RawPerfInterval[]): number {
+/** `nodes` are the run's nodes from their first start to their last end, for a run of which only some spans are kept. */
+export function computePeakParallelism(spans: readonly RawPerfInterval[], nodes: readonly RawPerfInterval[] = []): number {
   if (spans.length === 0) return 0
   const parentIds = new Set<string>()
-  for (const s of spans) {
+  const packages = new Set<string>()
+  const childPackages = new Map<string, { start: number; end: number }>()
+  for (const s of [...spans, ...nodes]) {
     if (s.parentNodeId) parentIds.add(s.parentNodeId.toLowerCase())
   }
-  let leaves = spans.filter(s => !s.isContainer && !parentIds.has(s.nodeId.toLowerCase()))
+  for (const list of [spans, nodes]) {
+    packages.clear()
+    for (const s of list) {
+      if (!s.isPackageRoot) continue
+      const key = s.nodeId.toLowerCase()
+      // A second run of the open package is a call of itself.
+      if (s.parentNodeId || packages.has(key)) {
+        const known = childPackages.get(key)
+        childPackages.set(key, { start: Math.min(known?.start ?? s.startedAtMs, s.startedAtMs), end: Math.max(known?.end ?? s.endedAtMs, s.endedAtMs) })
+      }
+      packages.add(key)
+    }
+  }
+  const calledPackages = [...childPackages.values()]
+  // A package that parallel tasks call can be listed under one of them only (a Windows host does not say which task called
+  // it), so any calling task counts as waiting while a child package runs.
+  const holdsOthers = (s: RawPerfInterval) => parentIds.has(s.nodeId.toLowerCase())
+    || s.callsPackage === true && calledPackages.some(p => p.start <= s.endedAtMs && p.end >= s.startedAtMs)
+  const innermost = spans.filter(s => !holdsOthers(s))
+  let leaves = innermost.filter(s => !s.isContainer)
+  // Nothing but containers: the innermost ones count, not everything that holds them.
+  if (leaves.length === 0) leaves = innermost
   if (leaves.length === 0) leaves = [...spans]
 
   const events: { readonly time: number; readonly delta: number }[] = []
@@ -530,8 +604,33 @@ function indexHeatKey(
   }
 }
 
+/** The nodes that ran in a child package. Their names, and in a copied package their ids, can equal the open package's. */
+export function childPackageNodes(metrics: readonly SsisPerfNodeMetricView[]): ReadonlySet<string> {
+  const inside = new Set<string>()
+  if (!metrics.some(m => m.kind === 'Package' && m.parentNodeId)) return inside
+  const byId = new Map(metrics.map(m => [m.nodeId.toLowerCase(), m]))
+  for (const m of metrics) {
+    let at: SsisPerfNodeMetricView | undefined = m
+    for (let depth = 0; at && depth <= ssisPerfLimits.maxNesting; depth++) {
+      if (at.kind === 'Package' && at.parentNodeId) { inside.add(m.nodeId.toLowerCase()); break }
+      at = at.parentNodeId ? byId.get(at.parentNodeId.toLowerCase()) : undefined
+    }
+  }
+  return inside
+}
+
+/** Puts the open package's own nodes first, so that a lookup by a shared name or id finds them and not a child package's. */
+function ownNodesFirst(metrics: readonly SsisPerfNodeMetricView[]): readonly SsisPerfNodeMetricView[] {
+  const inside = childPackageNodes(metrics)
+  if (inside.size === 0) return metrics
+  const isInside = (m: SsisPerfNodeMetricView) => inside.has(m.nodeId.toLowerCase())
+  return [...metrics.filter(m => !isInside(m)), ...metrics.filter(isInside)]
+}
+
 export function buildHeatMapRecord(metrics: readonly SsisPerfNodeMetricView[]): Readonly<Record<string, SsisNodeHeatMetric>> {
   const map: Record<string, SsisNodeHeatMetric> = {}
+  const inside = childPackageNodes(metrics)
+  const isInside = (m: SsisPerfNodeMetricView) => inside.size > 0 && inside.has(m.nodeId.toLowerCase())
   const len = metrics.length
   const heats = new Array<SsisNodeHeatMetric>(len)
   for (let i = 0; i < len; i++) {
@@ -557,11 +656,19 @@ export function buildHeatMapRecord(metrics: readonly SsisPerfNodeMetricView[]): 
   // Pass 1: High-specificity Control Flow IDs, GUIDs (bare + braced), and normalized refId paths.
   for (let i = 0; i < len; i++) {
     const m = metrics[i]!
-    if (m.surface === 'dataFlow') continue
+    if (m.surface === 'dataFlow' || isInside(m)) continue
     const heat = heats[i]!
     indexHeatKey(map, heat, m.matchedNodeId, true)
     if (m.nodeId !== m.matchedNodeId) indexHeatKey(map, heat, m.nodeId, true)
     indexHeatKey(map, heat, m.executablePath, true)
+  }
+
+  // The canvas shows the open package, so a child package's nodes only take the ids that are left, never a path or a name.
+  for (let i = 0; i < len; i++) {
+    const m = metrics[i]!
+    if (m.surface === 'dataFlow' || !isInside(m)) continue
+    indexHeatKey(map, heats[i]!, m.nodeId, false)
+    indexHeatKey(map, heats[i]!, m.matchedNodeId, false)
   }
 
   // Pass 2: Data Flow scoped nodeIds (`taskId::componentName`) without overwriting Control Flow keys.
@@ -576,6 +683,7 @@ export function buildHeatMapRecord(metrics: readonly SsisPerfNodeMetricView[]): 
   // Pass 3: Lower-specificity bare names (`executableName`, Data Flow `matchedNodeId`) only if not already claimed.
   for (let i = 0; i < len; i++) {
     const m = metrics[i]!
+    if (isInside(m)) continue
     const heat = heats[i]!
     if (m.surface === 'dataFlow') {
       if (m.matchedNodeId !== m.nodeId) indexHeatKey(map, heat, m.matchedNodeId, false)
@@ -649,13 +757,13 @@ export function buildLocalPerfSnapshot(input: {
     const stripped = trimmed.replace(/^\\+|\\+$/g, '')
     if (stripped && !aliasToNodeId.has(stripped)) aliasToNodeId.set(stripped, canonical)
   }
+  // Ids go first: a copied package repeats the executable ids of the package that calls it, but never its node ids.
+  for (const n of [...input.nodeStats, ...input.spans]) registerAlias(n.nodeId, n.nodeId)
   for (const n of input.nodeStats) {
-    registerAlias(n.nodeId, n.nodeId)
     registerAlias(n.executableId, n.nodeId)
     registerAlias(n.executablePath, n.nodeId)
   }
   for (const s of input.spans) {
-    registerAlias(s.nodeId, s.nodeId)
     registerAlias(s.executableId, s.nodeId)
     registerAlias(s.executablePath, s.nodeId)
   }
@@ -669,6 +777,8 @@ export function buildLocalPerfSnapshot(input: {
     return resolved.toLowerCase() === selfId.toLowerCase() ? null : resolved
   }
 
+  const nodeStats = breakParentLoops(input.nodeStats.map(n => ({ ...n, parentNodeId: resolveParentId(n.parentNodeId, n.nodeId) })))
+
   const rawIntervals: RawPerfInterval[] = input.spans.map(s => ({
     spanId: s.spanId,
     nodeId: s.nodeId,
@@ -677,26 +787,28 @@ export function buildLocalPerfSnapshot(input: {
     endedAtMs: s.endedAtMs,
     durationMs: s.durationMs,
     isContainer: isContainerKind(s.kind),
-    isPackageRoot: s.kind === 'Package'
+    isPackageRoot: s.kind === 'Package',
+    callsPackage: s.kind === 'ExecutePackage'
   }))
 
   // The spans kept of a long run are the first that ended, so its containers, which end last, are not among them. Each node
   // without a span stands in with its exact start and end, or the path would be the longest chain of the first few tasks.
   const keptNodes = new Set(rawIntervals.map(s => s.nodeId.toLowerCase()))
-  const unkept = input.spansTruncated ? input.nodeStats.filter(n => !keptNodes.has(n.nodeId.toLowerCase())) : []
-  const standIns = (nodes: readonly SsisNodePerfStat[]): RawPerfInterval[] => nodes.map(n => ({
+  const unkept = input.spansTruncated ? nodeStats.filter(n => !keptNodes.has(n.nodeId.toLowerCase())) : []
+  const standIns = (nodes: typeof nodeStats): RawPerfInterval[] => nodes.map(n => ({
     spanId: `${n.nodeId}#all`,
     nodeId: n.nodeId,
-    parentNodeId: resolveParentId(n.parentNodeId, n.nodeId),
+    parentNodeId: n.parentNodeId,
     startedAtMs: n.minStartMs,
     endedAtMs: n.maxEndMs,
     durationMs: n.maxEndMs - n.minStartMs,
     isContainer: isContainerKind(n.kind),
-    isPackageRoot: n.kind === 'Package'
+    isPackageRoot: n.kind === 'Package',
+    callsPackage: n.kind === 'ExecutePackage'
   }))
   const critical = computeCriticalPath([...rawIntervals, ...standIns(unkept)])
   // Between the first start and the last end of a node that ran many times it did not run all along.
-  const peakParallelism = computePeakParallelism([...rawIntervals, ...standIns(unkept.filter(n => n.executionCount === 1))])
+  const peakParallelism = computePeakParallelism([...rawIntervals, ...standIns(unkept.filter(n => n.executionCount === 1))], standIns(nodeStats))
 
   const maxSpanEnd = rawIntervals.reduce((acc, s) => Math.max(acc, s.endedAtMs), 0)
   const totalDurationMs = Math.max(input.elapsedMs, maxSpanEnd)
@@ -734,7 +846,7 @@ export function buildLocalPerfSnapshot(input: {
   }))
 
   let totalRowsProcessed = 0
-  const nodeMetrics: SsisPerfNodeMetricView[] = input.nodeStats.map(n => {
+  const nodeMetrics: SsisPerfNodeMetricView[] = nodeStats.map(n => {
     const isCrit = critical.criticalNodeIds.has(n.nodeId)
     const { intensity, heatTier } = computeHeatScore(n.totalDurationMs, maxNodeDuration, n.status, isCrit)
     const durationShare = totalDurationMs > 0
@@ -746,7 +858,7 @@ export function buildLocalPerfSnapshot(input: {
     return {
       nodeId: n.nodeId,
       matchedNodeId: n.executableId ?? n.nodeId,
-      parentNodeId: resolveParentId(n.parentNodeId, n.nodeId),
+      parentNodeId: n.parentNodeId,
       surface: 'controlFlow',
       dataFlowTaskId: null,
       executableName: n.executableName,
@@ -874,7 +986,7 @@ export function buildLocalPerfSnapshot(input: {
   const warnings: string[] = []
   if (input.partialTotals) {
     if (input.spansTruncated || input.nodeStats.some(n => n.executionCount > 1)) {
-      warnings.push(`This run ended before its totals arrived. Counts and durations are partial, for the first ${input.spans.length.toLocaleString()} task runs only.`)
+      warnings.push(`This run ended before its totals arrived. Counts and durations are partial, for only ${input.nodeStats.reduce((runs, n) => runs + n.executionCount, 0).toLocaleString()} task runs.`)
     }
   } else if (input.spansTruncated) {
     warnings.push(`First ${ssisPerfLimits.maxSpans.toLocaleString()} of ${input.totalSpanCount.toLocaleString()} spans shown. Counts and durations are exact; Peak Parallelism covers only the spans shown.`)
@@ -899,7 +1011,7 @@ export function buildLocalPerfSnapshot(input: {
     unmatchedNodeCount: 0,
     warnings,
     spans: spansOut,
-    nodeMetrics,
+    nodeMetrics: ownNodesFirst(nodeMetrics),
     dataFlowPaths,
     heatMapByNodeId: buildHeatMapRecord(nodeMetrics)
   }
@@ -920,6 +1032,15 @@ export interface SsisLivePerfSpanInput {
   readonly iterationIndex: number
   readonly rowsProcessed?: number | null
   readonly hostOrigin?: string | null
+}
+
+/** The runs of a node that a full live view no longer shows. */
+export interface SsisLivePerfHiddenRuns {
+  readonly count: number
+  readonly durationMs: number
+  readonly firstStartMs: number
+  readonly lastEndMs: number
+  readonly failed: boolean
 }
 
 export interface SsisLiveNodeStatusInput {
@@ -945,6 +1066,8 @@ export interface BuildLiveLocalPerfSnapshotInput {
   readonly startedAtMs: number
   readonly nowMs?: number
   readonly spans?: readonly SsisLivePerfSpanInput[]
+  /** By lowercase node id; they count in the figures of a node that has a span. */
+  readonly hiddenRuns?: ReadonlyMap<string, SsisLivePerfHiddenRuns>
   readonly nodeStatuses?: readonly SsisLiveNodeStatusInput[]
   readonly spansTruncated?: boolean
   readonly totalSpanCount?: number
@@ -1022,8 +1145,9 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     const stripped = trimmed.replace(/^\\+|\\+$/g, '')
     if (stripped && !aliasToNodeId.has(stripped)) aliasToNodeId.set(stripped, canonical)
   }
+  // Ids go first: a copied package repeats the executable ids of the package that calls it, but never its node ids.
+  for (const s of boundedSpans) registerAlias(s.nodeId, s.nodeId)
   for (const s of boundedSpans) {
-    registerAlias(s.nodeId, s.nodeId)
     registerAlias(s.executableId, s.nodeId)
     registerAlias(s.executablePath, s.nodeId)
   }
@@ -1145,7 +1269,8 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     endedAtMs: s.status === 'running' ? Math.max(s.endedAtMs, totalDurationMs) + 1 : s.endedAtMs,
     durationMs: s.status === 'running' ? Math.max(1, s.durationMs) : s.durationMs,
     isContainer: isPerfContainerKind(s.kind),
-    isPackageRoot: s.kind === 'Package'
+    isPackageRoot: s.kind === 'Package',
+    callsPackage: s.kind === 'ExecutePackage'
   }))
   const peakParallelism = computePeakParallelism(parallelismIntervals)
 
@@ -1207,6 +1332,16 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
           ? 'failed'
           : s.status
     }
+  }
+
+  for (const [key, hidden] of input.hiddenRuns ?? []) {
+    const agg = nodeAggMap.get(key)
+    if (!agg) continue
+    agg.executionCount += hidden.count
+    agg.totalDurationMs += hidden.durationMs
+    agg.minStartMs = Math.min(agg.minStartMs, hidden.firstStartMs)
+    agg.maxEndMs = Math.max(agg.maxEndMs, hidden.lastEndMs)
+    if (hidden.failed && !agg.hasRunningSpan) agg.status = 'failed'
   }
 
   // Derive Data Flow paths and associate live pathRowCounts with Data Flow tasks & components.
@@ -1323,7 +1458,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     }
   }
 
-  const allNodeAggs = [...nodeAggMap.values()]
+  const allNodeAggs = breakParentLoops([...nodeAggMap.values()])
   const leafDurations = allNodeAggs
     .filter(n => n.kind !== 'Package')
     .map(n => n.totalDurationMs)
@@ -1406,7 +1541,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
 
   const warnings: string[] = []
   if (spansTruncated) {
-    warnings.push(`First ${ssisPerfLimits.maxSpans.toLocaleString()} of ${totalSpanCount.toLocaleString()} spans shown. Counts and durations cover only those until the run ends.`)
+    warnings.push(`${ssisPerfLimits.maxSpans.toLocaleString()} of ${totalSpanCount.toLocaleString()} spans shown. Counts and durations cover the task runs reported so far.`)
   }
 
   return {
@@ -1428,7 +1563,7 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     unmatchedNodeCount: 0,
     warnings,
     spans: spansOut,
-    nodeMetrics,
+    nodeMetrics: ownNodesFirst(nodeMetrics),
     dataFlowPaths,
     heatMapByNodeId: buildHeatMapRecord(nodeMetrics)
   }

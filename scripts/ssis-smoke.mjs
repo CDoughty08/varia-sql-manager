@@ -245,7 +245,9 @@ try {
   await (await explorerRow(page, ...finance, 'Environments', 'Test')).dblclick()
   await expect(tab('Environment Properties - Test')).toHaveAttribute('aria-selected', 'true')
   // Names in the code font, a date and an empty description: every label sits on its value's line, in rows of one height.
-  const factLines = await frameSection(frame('Test'), 'General').locator('dl > div').evaluateAll(rows => rows.map(row => {
+  const factRows = frameSection(frame('Test'), 'General').locator('dl > div')
+  await expect(factRows.nth(4)).toBeVisible() // the tab is there before its facts are read
+  const factLines = await factRows.evaluateAll(rows => rows.map(row => {
     const textTop = element => { const range = document.createRange(); range.selectNodeContents(element); return range.getClientRects()[0].top }
     const top = element => element.getBoundingClientRect().top, apart = (a, b) => Math.round((a - b) * 10) / 10 + 0
     // The value's own line starts where its label's does; a name's smaller letters stand on that line, inside it.
