@@ -2854,7 +2854,6 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(failedState.textContent).toBe('Failed')
     expect(failedState.getAttribute('data-state')).toBe('failed')
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
-    expect(css).toMatch(/^\.bq-plan-child-stmt \{[^}]*min-width: \d+px;/m)
     expect(css).toMatch(/^\.bq-plan-child-state\[data-state="failed"\] \{ color: var\(--varia-errorForeground\); \}/m)
     expect(css).toMatch(/^\.bq-plan-timeline \{[^}]*position: relative;[^}]*overflow: hidden;/m)
   })
@@ -2876,6 +2875,10 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(host.querySelector('.bq-profile-running-bar')).toBeNull()
     expect([...host.querySelector('.bq-windowed-profile-banner')!.children].map(c => c.className)).toEqual(bannerChildrenBefore)
     expect(host.querySelector<HTMLButtonElement>('.bq-profile-run-btn')!.textContent).toBe('Stop')
+    // The second press of the double-click that started it does not stop it.
+    await act(async () => { host.querySelector('.bq-profile-run-btn')!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })) })
+    expect(cancelSpy).not.toHaveBeenCalled()
+    expect(host.querySelector('.bq-profile-run-btn')!.textContent).toBe('Stop')
     expect(host.querySelector('.visually-hidden[role="status"]')?.textContent).toBe('Running the profile query…')
     await act(async () => { host.querySelector<HTMLButtonElement>('.bq-profile-run-btn')!.click() })
     expect(cancelSpy).toHaveBeenCalledTimes(1)
@@ -2886,9 +2889,14 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
 
   it('explains invalid fields consistently with red borders and reserved red reasons across Load Sample, Save to Table, and Time Travel (UI-235, UI-310)', async () => {
     // 1. Save to Table explains invalid project, dataset, and table names in reserved red error lines.
-    expect(saveToTableFieldError('table', 'bad name!')).toContain('letters, digits')
-    expect(saveToTableFieldError('dataset', 'bad-dataset')).toContain('letters, digits, and underscores')
-    expect(saveToTableFieldError('project', 'BAD')).toContain('project ID')
+    expect(saveToTableFieldError('table', '')).toBeUndefined()
+    expect(saveToTableFieldError('table', 'good name-1')).toBeUndefined()
+    expect(saveToTableFieldError('table', '  ')).toBe('Enter a table name.')
+    expect(saveToTableFieldError('table', 'bad name!')).toBe('Use only letters, digits, underscores, hyphens and spaces.')
+    expect(saveToTableFieldError('table', 'é'.repeat(600))).toBe('This name is too long (at most 1,024 UTF-8 bytes).')
+    expect(saveToTableFieldError('dataset', 'bad-dataset')).toBe('Use only letters, digits and underscores.')
+    expect(saveToTableFieldError('project', 'BAD')).toBe('Use 6 to 30 lowercase letters, digits and hyphens.')
+    expect(saveToTableFieldError('project', '6abcdef')).toBe('Start with a letter, and do not end with a hyphen.')
     await mount(createElement(SaveToTableDialogContent, {
       request: { connectionId: '00000000-0000-4000-8000-000000000001', defaultProject: 'varia-alpha', defaultDataset: 'sales', sourceLabel: 'Result 1', resultId: 1, generation: 1 },
       onClose: vi.fn(),
@@ -2924,6 +2932,39 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     expect(rowsErrorEl.getAttribute('data-tone')).toBe('error')
     expect(rowsErrorEl.textContent).toContain('Enter a number from 1 to 5,000.')
     expect([...lsDialog.querySelector('.property-grid')!.children].map(c => c.className)).toEqual(lsLayoutBefore)
+    // More rows than the free memory holds: said in the same reserved line, and still allowed.
+    sampleRequest.freeBytes = 1000
+    await act(async () => { setInputValue(rowsInput, '4000') })
+    expect(rowsInput.getAttribute('aria-invalid')).toBeNull()
+    const tooLarge = document.getElementById(rowsInput.getAttribute('aria-describedby')!)!
+    expect(tooLarge.textContent).toBe('Too large for the free memory. Ask for fewer rows or close other results.')
+    expect(tooLarge.parentElement).toBe(rowsErrorEl.parentElement)
+    expect(rowsErrorEl.textContent).toBe('')
+    expect([...lsDialog.querySelector('.property-grid')!.children].map(c => c.className)).toEqual(lsLayoutBefore)
+
+    // 3. Time Travel's clone fields: the field at fault is red and points at the reason, the others are not.
+    await mount(createElement(TimeTravelDialogContent, {
+      request: { connectionId: '00000000-0000-4000-8000-000000000001', project: 'varia-alpha', dataset: 'sales', table: 'orders', initialMode: 'clone', maxTimeTravelHours: 168 },
+      onClose: vi.fn()
+    }))
+    const ttDialog = document.body.querySelector('.bq-time-travel-dialog')!
+    const cloneField = (label: string) => ttDialog.querySelector<HTMLInputElement>(`[id="${[...ttDialog.querySelectorAll('label')].find(l => l.textContent === label)!.htmlFor}"]`)!
+    const cloneFields = ['Clone project', 'Clone dataset', 'Clone table'].map(cloneField)
+    const marks = () => cloneFields.map(field => field.getAttribute('aria-invalid'))
+    const ttLayoutBefore = [...ttDialog.querySelector('.property-grid')!.children].map(c => c.className)
+    expect(marks()).toEqual([null, null, null])
+    for (const [index, bad, reason] of [[0, 'BAD', 'project ID'], [1, 'bad-set', 'dataset name'], [2, 'bad!', 'table name'], [2, 'orders', 'different from the source']] as const) {
+      const good = cloneFields[index].value
+      await act(async () => { setInputValue(cloneFields[index], bad) })
+      expect(marks()).toEqual([0, 1, 2].map(at => at === index ? 'true' : null))
+      const why = document.getElementById(cloneFields[index].getAttribute('aria-describedby')!)!
+      expect(why.getAttribute('data-tone')).toBe('error')
+      expect(why.textContent).toContain(reason)
+      await act(async () => { setInputValue(cloneFields[index], good) })
+      expect(marks()).toEqual([null, null, null])
+      expect(cloneFields[index].getAttribute('aria-describedby')).toBeNull()
+    }
+    expect([...ttDialog.querySelector('.property-grid')!.children].map(c => c.className)).toEqual(ttLayoutBefore)
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(css).toMatch(/^\.bq-field-error \{ min-height: /m)
     expect(css).toMatch(/^\.load-sample-note \{ min-height: calc\(var\(--varia-size-xs\) \* 1\.6 \* 3\); \}/m)

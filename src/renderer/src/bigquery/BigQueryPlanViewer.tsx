@@ -548,10 +548,12 @@ export default function BigQueryPlanViewer({ connectionId, jobId, location, allU
                   setSelectedChild({ rootKey, jobId: child.jobId, location: child.location ?? location })
                 }}>
                   <span className="bq-plan-child-num">{idx + 1}</span>
-                  <span className="bq-plan-child-stmt">{child.statement ?? 'STATEMENT'}</span>
+                  <span className="bq-plan-child-stmt" title={child.statement}>{child.statement ?? 'STATEMENT'}</span>
                   <span className="bq-plan-child-sql">{child.sql ?? child.jobId}</span>
-                  {child.state !== 'done' && <span className="bq-plan-child-state" data-state={child.state}>{jobHistoryStateLabels[child.state]}</span>}
-                  {child.slotMs !== undefined && <span className="bq-plan-child-meta">{formatSlotTime(child.slotMs)}</span>}
+                  <span className="bq-plan-child-end">
+                    {child.state !== 'done' && <span className="bq-plan-child-state" data-state={child.state}>{jobHistoryStateLabels[child.state]}</span>}
+                    {child.slotMs !== undefined && <span className="bq-plan-child-meta">{formatSlotTime(child.slotMs)}</span>}
+                  </span>
                 </button>
               </li>
             ))}

@@ -7,7 +7,7 @@ import {
   bigQueryWriteDispositions, writeDispositionLabels,
   type BigQueryCopyToTableResult, type BigQueryWriteDisposition
 } from '../../../shared/bigquery/copy'
-import { isBigQueryName } from '../../../shared/bigquery/names'
+import { bigQueryNameRules, isBigQueryName } from '../../../shared/bigquery/names'
 import { environmentPreset } from '../../../shared/environments'
 import { useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
@@ -18,14 +18,15 @@ export function isProductionEnvironment(environment?: string): boolean {
   return environmentPreset(environment) === 'Production'
 }
 
-/** Why a typed project, dataset or table name cannot be saved, or undefined when empty or valid. */
+/** Why a typed project, dataset or table name cannot be saved, or undefined when empty or valid. Each fits the one line reserved under its field. */
 export function saveToTableFieldError(kind: 'project' | 'dataset' | 'table', raw: string): string | undefined {
   if (raw.length === 0) return undefined
   const trimmed = raw.trim()
   if (isBigQueryName(kind, trimmed)) return undefined
-  if (kind === 'project') return 'Enter a valid Google Cloud project ID (6–30 lowercase letters, digits, or hyphens).'
-  if (kind === 'dataset') return 'Dataset name may contain only letters, digits, and underscores.'
-  return 'Table name may contain only letters, digits, underscores, hyphens, and spaces (at most 1,024 UTF-8 bytes).'
+  if (trimmed === '') return `Enter a ${kind} name.`
+  if (kind === 'project') return /^[a-z\d-]{6,30}$/.test(trimmed) ? 'Start with a letter, and do not end with a hyphen.' : 'Use 6 to 30 lowercase letters, digits and hyphens.'
+  if (kind === 'dataset') return 'Use only letters, digits and underscores.'
+  return bigQueryNameRules.table.pattern.test(trimmed) ? 'This name is too long (at most 1,024 UTF-8 bytes).' : 'Use only letters, digits, underscores, hyphens and spaces.'
 }
 
 export interface SaveToTableDialogContentProps {

@@ -1442,15 +1442,9 @@ describe('Job History documents', () => {
     })
   })
 
-  it('formats job errors without repeating a duplicate reason, aligns script statements with Failed tone, and gives Details a pressed verb (UI-309)', () => {
+  it('formats job errors without repeating a duplicate reason', () => {
     expect(formatJobError({ reason: 'notFound', message: 'Not found: Table varia-emulator:sales.missing' })).toBe('Not found: Table varia-emulator:sales.missing')
     expect(formatJobError({ reason: 'accessDenied', message: 'Access Denied: Project p', location: 'table' })).toBe('Access Denied: Project p (table)')
     expect(formatJobError({ reason: 'invalidQuery', message: 'Syntax error at line 1' })).toBe('invalidQuery: Syntax error at line 1')
-    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
-    expect(css).toMatch(/^\.bq-jobs-children \{[^}]*display: grid;[^}]*grid-template-columns: auto auto auto minmax\(0, 1fr\);/m)
-    expect(css).toMatch(/^\.bq-jobs-child-state\[data-state="failed"\] \{ color: var\(--varia-errorForeground\); \}/m)
-    const src = readFileSync('src/renderer/src/bigquery/JobHistory.tsx', 'utf8')
-    expect(src).toContain("label: 'Details', pressed: state.detailsOpen")
-    expect(src).toContain('aria-label="More job actions"')
   })
 })

@@ -182,9 +182,10 @@ function ConfirmPopover({ id, confirm, service, root }: {
   const cancel = confirm.action === 'cancel', textId = `${id}-${confirm.action}-question`
   // Withdrawn while it has the focus (its connection was lost): the focus goes to the jobs, not nowhere.
   useLayoutEffect(() => () => { if (windows.activeElement()?.closest('.bq-jobs-confirm')) service.focus(id) }, [service, id])
-  // The button pressed (the header's or the details pane's); from the grid's menu the first one drawn, else the header.
+  // The button pressed: the header's Cancel Job, or the details pane's More, which gets the focus back from its menu. From the
+  // grid's menu Cancel Job's own button, or More for Re-run, which has none; else the header.
   const anchor = () => {
-    const page = root(), buttons = [...page?.querySelectorAll<HTMLElement>(`[data-command="${cancel ? 'bigquery.cancelJob' : 'bigquery.rerunJob'}"]`) ?? []].filter(drawn)
+    const page = root(), buttons = [...page?.querySelectorAll<HTMLElement>(`${cancel ? '[data-command="bigquery.cancelJob"], ' : ''}.bq-jobs-actions [aria-haspopup="menu"]`) ?? []].filter(drawn)
     return buttons.find(button => button === button.ownerDocument.activeElement) ?? buttons[0] ?? [...page?.querySelectorAll<HTMLElement>('.document-header') ?? []].find(drawn) ?? page
   }
   return <StateChipPopover open anchor={anchor} tone="warning" placement="below" dismissOnModal={false} autoFocusPopover
@@ -262,7 +263,7 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
   const { commands, menus } = useWorkbench()
   const selected = state.selected, details = state.details
   const moreButton = useRef<HTMLButtonElement | null>(null)
-  const registerMore = useMenuTarget<HTMLButtonElement>(() => service.gridMenuTarget(state.id))
+  const registerMore = useMenuTarget<HTMLButtonElement>(() => service.detailsMenuTarget(state.id))
   const moreRef = useCallback((element: HTMLButtonElement | null) => { moreButton.current = element; registerMore(element) }, [registerMore])
   const menuFor = useServiceSnapshot(menus.menuFor)
   const reattach = selected ? service.actionState(state.id, 'reattach') : undefined
@@ -303,8 +304,8 @@ function Details({ state, service, prices }: { readonly state: JobHistoryState; 
                 <ol className="bq-jobs-children">{details.value.children.map((child, idx) => <li key={child.jobId} className="bq-jobs-child">
                   <span className="bq-jobs-child-num">{idx + 1}.</span>
                   <span className="bq-jobs-child-state" data-state={child.state}>{jobHistoryStateLabels[child.state]}</span>
-                  <span className="bq-jobs-child-stmt">{child.statement ?? ''}</span>
-                  <span className="bq-jobs-child-sql" title={child.sql ? `${child.sql}\n${child.jobId}` : child.jobId}>{child.sql ?? child.jobId}</span>
+                  <span className="bq-jobs-child-stmt" title={child.statement}>{child.statement ?? ''}</span>
+                  <span className="bq-jobs-child-text">{child.sql && <span className="bq-jobs-child-sql">{child.sql}</span>}<code>{child.jobId}</code></span>
                 </li>)}</ol>
               </>}
               {details.value.childrenError && <p className="peek-note error">{details.value.childrenError}</p>}

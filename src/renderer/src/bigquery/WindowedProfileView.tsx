@@ -453,7 +453,11 @@ export default function WindowedProfileView({
             </div>
           )}
           <div className="bq-profile-actions">
-            <button type="button" className="bq-profile-run-btn" disabled={billedRunning ? stopping : !connectionId} onClick={() => { if (billedRunning) stopProfile(); else void runProfile() }}>
+            <button type="button" className="bq-profile-run-btn" disabled={billedRunning ? stopping : !connectionId} onClick={event => {
+              // Run Profile and Stop are one button: the second press of a double-click is not a press of what it turned into.
+              if (event.detail > 1) return
+              if (billedRunning) stopProfile(); else void runProfile()
+            }}>
               {billedRunning ? (stopping ? 'Stopping…' : 'Stop') : 'Run Profile'}
             </button>
           </div>
