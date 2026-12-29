@@ -11,6 +11,7 @@ static class PostgresServers
     {
         await using var coordinator = await CoordinatorHost.StartAsync();
         await OtherServersAsync(proof);
+        await OldFilesAsync(proof, coordinator);
         await CrashesAsync(proof);
         await RestartAsync(proof, coordinator);
         await LostAsync(proof);
@@ -27,7 +28,7 @@ static class PostgresServers
     private static async Task<ulong> NextAsync(NpgsqlConnection connection) => ulong.Parse((string)(await PostgresTarget.ScalarAsync(connection, "SELECT pg_current_xact_id()::text"))!);
 
     /// <summary>Gives away numbers, all to work that is committed, until this one has been given. Returns the first of them.</summary>
-    private static async Task<ulong> GiveAsync(PostgresTarget target, ulong number)
+    public static async Task<ulong> GiveAsync(PostgresTarget target, ulong number)
     {
         await using var connection = await target.OpenAsync();
         ulong first = await NextAsync(connection), next = first;
@@ -92,6 +93,42 @@ static class PostgresServers
         string never = $"{ulong.Parse(old.Number) + 1_000_000_000}";
         string raw = await NumberAloneAsync(main, never);
         proof.Case("the number of a transaction that never existed gives cannot tell", raw.StartsWith("error", StringComparison.Ordinal) && await main.LookAsync(old with { Number = never }) == Sight.CannotSee, $"PostgreSQL gives {raw}");
+    }
+
+    /// <summary>Old files answer under the same address while the word of a worker is still on its way, once with its attempt still running and once Unknown by then.</summary>
+    private static async Task OldFilesAsync(Proof proof, CoordinatorHost coordinator)
+    {
+        const int rounds = 3;
+        var main = proof.Sees;
+        var copy = new PostgresTarget(proof.Other(CopyPort));
+        foreach (var (name, stalls, mistake) in new[] { ("its attempt is Unknown by then", true, (string?)null), ("its attempt still runs", false, null), ("its attempt still runs, and Rune does not look", false, StepRun.CountsLate) })
+        {
+            var results = new List<(Verdict Verdict, string What, State First)>();
+            for (int i = 0; i < rounds; i++)
+            {
+                using var address = new Relay(main.Host, main.Port);
+                var run = new StepRun(coordinator, main with { Host = "127.0.0.1", Port = address.Port }, Way.All[0], mistake);
+                await run.RunAsync(atPoint: (machine, said) =>
+                {
+                    if (said != "noted") return Task.CompletedTask;
+                    var caught = machine.Database.HoldNext(Direction.Reply);
+                    _ = Task.Run(async () =>
+                    {
+                        await caught;
+                        if (stalls) await machine.FreezeAsync();
+                        address.TargetPort = copy.Port;
+                        if (stalls) await coordinator.UntilOverAsync(run.Attempts[0]);
+                        machine.Database.Set(Line.Pass);
+                        if (stalls) machine.Thaw();
+                    });
+                    return Task.CompletedTask;
+                });
+                var (verdict, what) = await Checker.JudgeAsync(coordinator, copy, run, Way.All[0]);
+                results.Add((verdict, what, run.FirstState));
+            }
+            proof.Case($"{(mistake is null ? "" : "left out: ")}old files are put back while a result is on its way, and {name}{(mistake is null ? ": a person is asked" : ", so the load is lost without a word")}",
+                results.All(one => one.First == (stalls ? State.Unknown : State.Committed) && one.Verdict == (mistake is null ? Verdict.Unknown : Verdict.Wrong)), $"{results.Count(one => one.Verdict == Verdict.Unknown)} of {rounds} wait for a person, such as: {results[0].First}, {results[0].Verdict}, {results[0].What}");
+        }
     }
 
     /// <summary>One process of the server is killed. Then the server throws every connection out and repairs itself, without starting anew.</summary>

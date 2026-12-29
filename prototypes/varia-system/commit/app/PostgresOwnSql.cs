@@ -37,6 +37,8 @@ static class PostgresOwnSql
         await Safeguards.GoesOnAsync(proof, coordinator, $"ROLLBACK; SELECT pg_sleep(8); {Rows}");
         await GoneIsGoneAsync(proof);
         await LockAsync(proof);
+        await StatisticsAsync(proof, coordinator);
+        await OutlivesAsync(proof);
         await EveryFaultAsync(proof);
     }
 
@@ -161,6 +163,19 @@ static class PostgresOwnSql
         // The same without an error. With a look for triggers, permission would have come first.
         var lost = await Sentences.OnceAsync(proof, coordinator, Plain with { Trigger = "elsewhere" }, "half", (machine, _) => { machine.Kill(); return Task.CompletedTask; });
         proof.Case("the price of no look for triggers: a trigger writes over a connection of its own, its process dies, and the attempt is closed with that row there", lost.Attempt.State == State.Closed && lost.Rows == 1, $"{lost.Attempt.State}, {lost.Rows} rows");
+        // Permission protects only against a second attempt that begins without asking. Here the server itself says that the load was rolled back.
+        var after = new StepRun(coordinator, proof.Sees, Way.All[0]);
+        await after.RunAsync(special: Plain with { Trigger = "elsewhere" }, atPoint: (machine, said) =>
+        {
+            if (said != "noted") return Task.CompletedTask;
+            var caught = machine.Database.HoldNext(Direction.Request);
+            _ = Task.Run(async () => { await caught; machine.Database.Cut(); machine.Database.Set(Line.Pass); });
+            return Task.CompletedTask;
+        });
+        var rows = await proof.Target.TruthAsync(after.Step);
+        int first = rows.GetValueOrDefault(after.Attempts[0]), second = rows.GetValueOrDefault(after.Attempts[^1]);
+        proof.Case("the price of no look for triggers, after permission: the line is cut, the load is rolled back, and the step runs again with that row there from each attempt",
+            after.FirstState == State.Unknown && after.FirstSettledByTarget && after.Attempts.Count == 2 && first == 1 && second == all + 1, $"{after.FirstState}, settled by the server, {after.Attempts.Count} attempts, {first} and {second} rows");
     }
 
     /// <summary>The transaction was rolled back as it should, so the step is Failed and runs again. What the SQL wrote over a connection of its own stays each time.
@@ -306,6 +321,79 @@ static class PostgresOwnSql
             proof.Case(committed ? "a lock for the step keeps its rows from being doubled with READ COMMITTED, also if the database asks for REPEATABLE READ" : "left out: with REPEATABLE READ the lock comes too late, and the rows are doubled", found == (committed ? rows : 2 * rows), $"{found} rows instead of {rows}");
         }
         await admin.ScalarAsync($"ALTER DATABASE {proof.Admin.Database} RESET default_transaction_isolation");
+    }
+
+    /// <summary>An administrator resets the statistics while the old attempt still runs. Then the look cannot tell any more, and Run it again does not wait.</summary>
+    private static async Task StatisticsAsync(Proof proof, CoordinatorHost coordinator)
+    {
+        Way way = Way.All.First(way => way is { Choice: Choice.RunItAgain, Replace: true, Sees: true });
+        const int rounds = 5;
+        foreach (bool alone in new[] { false, true })
+        {
+            int doubled = 0, right = 0, cannotTell = 0;
+            string last = "";
+            for (int i = 0; i < rounds; i++)
+            {
+                bool reset = false;
+                var run = new StepRun(coordinator, proof.Sees, way)
+                {
+                    UntilThere = async () =>
+                    {
+                        if (reset) return;
+                        reset = true;
+                        await ((PostgresTarget)proof.Target).ScalarAsync("SELECT pg_stat_reset_shared('wal')");
+                    }
+                };
+                await run.RunAsync(special: Plain with { Replace = true, OneAtATime = alone }, atPoint: (machine, said) =>
+                {
+                    if (said != "noted") return Task.CompletedTask;
+                    var caught = machine.Database.HoldNext(Direction.Request);
+                    _ = Task.Run(async () =>
+                    {
+                        await caught;
+                        await machine.FreezeAsync();
+                        // The second attempt has loaded by now, or waits for the lock.
+                        while (run.Attempts.Count < 2) await Task.Delay(20);
+                        await Task.Delay(1500);
+                        machine.Database.Set(Line.Pass);
+                        machine.Thaw();
+                    });
+                    return Task.CompletedTask;
+                });
+                var (verdict, what) = await Checker.JudgeAsync(coordinator, proof.Target, run, way);
+                if (run.Sights is [Sight.CannotSee, ..]) cannotTell++;
+                if (verdict == Verdict.Wrong && what.Contains("doubled: loaded 2 times")) doubled++;
+                if (verdict == Verdict.Right) right++;
+                last = $"{verdict}, {what}";
+            }
+            proof.Case(alone ? "a lock for the step keeps its rows from being doubled, also if the statistics are reset while the old attempt runs" : "left out: without the lock a step that replaces its rows is doubled if the statistics are reset while the old attempt runs, although its login has the right to ask",
+                cannotTell == rounds && (alone ? right : doubled) == rounds, $"{rounds} times: cannot tell {cannotTell}, doubled {doubled}, right {right}; the last one {last}");
+        }
+    }
+
+    /// <summary>SQL of your own can start work that lives longer than its connection. Once that is gone, the answer is over, and rows can still come.</summary>
+    private static async Task OutlivesAsync(Proof proof)
+    {
+        var admin = (PostgresTarget)proof.Target;
+        (string Name, string[] Sql, string? Then)[] cases =
+        [
+            ("a query that dblink started and nobody waited for", ["SELECT later(@step, @attempt)"], null),
+            ("another transaction that was left with PREPARE TRANSACTION", ["ROLLBACK", "BEGIN", "INSERT INTO loaded (step, attempt, n, note) VALUES (@step, @attempt, 1, '')", "PREPARE TRANSACTION 'varia_outlives'"], "COMMIT PREPARED 'varia_outlives'")
+        ];
+        foreach (var (name, texts, then) in cases)
+        {
+            string step = Guid.NewGuid().ToString("N");
+            var load = await proof.Target.BeginAsync(step, step);
+            var old = (await load.LookInsideAsync()).Old with { UntilGone = true };
+            foreach (string sql in texts) if ((await load.RunAsync(sql, sql.Contains('@'))).Error is { } error) throw new InvalidOperationException($"{sql}: {error}");
+            await load.DisposeAsync();
+            var sight = await Safeguards.UntilOverAsync(proof.Target, old);
+            int atOnce = await admin.CountAsync(step);
+            if (then is not null) await admin.ScalarAsync(then);
+            for (var waited = Stopwatch.StartNew(); await admin.CountAsync(step) == 0 && waited.Elapsed.TotalSeconds < 20; await Task.Delay(100)) { }
+            int later = await admin.CountAsync(step);
+            proof.Case($"a limit: the old connection is gone and rows still come: {name}", sight == Sight.Over && atOnce == 0 && later == 1, $"{sight} with {atOnce} rows, later {later}");
+        }
     }
 
     private static Task EveryFaultAsync(Proof proof)

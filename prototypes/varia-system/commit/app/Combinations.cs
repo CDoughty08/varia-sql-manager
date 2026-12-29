@@ -36,6 +36,8 @@ static class Combinations
     public static async Task AllAsync(Proof proof)
     {
         var all = from fault in Enum.GetValues<Fault>() from point in Enum.GetValues<Point>() from way in Way.All select (fault, point, way);
+        // A server that has just started is slow at first, and then a load can lose contact before its fault strikes. So some run before the count begins.
+        await RunAsync(proof.Admin, proof.Sees, proof.Blind, all.Take(48));
         var results = await RunAsync(proof.Admin, proof.Sees, proof.Blind, all);
 
         void All(string name, Func<Result, bool> good, Func<Result, bool>? among = null)

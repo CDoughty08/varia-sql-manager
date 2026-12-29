@@ -13,7 +13,8 @@ switch (args[0])
     case "own-sql": await Proof.RunAsync(args[1..], proof => proof.Target is PostgresTarget ? PostgresOwnSql.AllAsync(proof) : OwnSql.AllAsync(proof)); break;
     case "servers": await Proof.RunAsync(args[1..], PostgresServers.AllAsync); break;
     case "safeguards": await Proof.RunAsync(args[1..], Safeguards.AllAsync); break;
-    case "cost": await Proof.RunAsync(args[1..], proof => Cost.MeasureAsync((SqlServerTarget)proof.Target, 400, proof.Say, proof.Case)); break;
+    case "failover": await Proof.RunPairsAsync(args[2..], (proof, a, b) => Failover.AllAsync(proof, a, b, int.Parse(args[1]))); break;
+    case "cost": await Proof.RunAsync(args[1..], proof => Cost.MeasureAsync((SqlServerTarget)proof.Target, 400, proof.Say, proof.Case, new SqlServerTarget(proof.Sees))); break;
     case "cost-here": await Cost.HereAsync(); break;
     case "time": await Proof.RunAsync([], Sentences.TimeAsync); break;
     default: throw new ArgumentException($"Unknown part {args[0]}.");
@@ -23,8 +24,8 @@ switch (args[0])
 sealed class Proof
 {
     private readonly List<object> _cases = [];
-    private string _container = "", _name = "";
-    private Func<int, int> _port = null!;
+    private string _name = "";
+    private Box _box = null!;
 
     public Server Admin { get; private set; } = null!;
     /// <summary>The login of a step, with and without the right to see old transactions.</summary>
@@ -34,11 +35,22 @@ sealed class Proof
 
     /// <summary>One part on each container, side by side, because most of the time goes by with waiting. Without a container it runs once. The names
     /// of the cases begin with the container's.</summary>
-    public static async Task RunAsync(string[] containers, Func<Proof, Task> part)
+    public static Task RunAsync(string[] containers, Func<Proof, Task> part) => RunAsync(containers, containers.Length == 0 ? [OneAsync(null, part)] : [.. containers.Select(container => OneAsync(container, part))]);
+
+    /// <summary>One part on each pair of linked containers, side by side. The two are named like the pair, with -a and -b.</summary>
+    public static Task RunPairsAsync(string[] pairs, Func<Proof, Box, Box, Task> part) => RunAsync(pairs, [.. pairs.Select(async pair =>
+    {
+        var proof = new Proof { _name = $"{pair}: " };
+        // The others go on for many minutes, and their end would otherwise come before this error.
+        try { await part(proof, new Box($"{pair}-a"), new Box($"{pair}-b")); }
+        catch (Exception error) { proof.Say($"broke: {error}"); throw; }
+        return proof;
+    })]);
+
+    private static async Task RunAsync(string[] containers, Task<Proof>[] parts)
     {
         var clock = Stopwatch.StartNew();
-        string?[] places = containers.Length == 0 ? [null] : [.. containers];
-        var proofs = await Task.WhenAll(places.Select(container => OneAsync(container, part)));
+        var proofs = await Task.WhenAll(parts);
         // An error that the worker did not expect ends it like a fault, and the case around it may pass all the same.
         if (containers.Length > 0) proofs[0].Case("no worker of this part broke", Machine.Broken == 0, $"{Machine.Broken} broke");
         string processor = File.ReadLines("/proc/cpuinfo").FirstOrDefault(line => line.StartsWith("model name", StringComparison.Ordinal))?.Split(':')[1].Trim() ?? "?";
@@ -52,12 +64,8 @@ sealed class Proof
         if (container is not null)
         {
             proof._name = $"{container}: ";
-            string Name(string name) => $"VARIA_PROOF_{container.ToUpperInvariant().Replace('-', '_')}_{name}";
-            string Value(string name) => Variable(Name(name));
-            proof._container = Value("CONTAINER");
-            bool postgres = Environment.GetEnvironmentVariable(Name("PORT_5432")) is not null;
-            proof._port = inside => int.Parse(Value($"PORT_{inside}"));
-            proof.Admin = new Server(postgres ? "postgres" : "sqlserver", Value("HOST"), proof._port(postgres ? 5432 : 1433), Value("USER"), Value("PASSWORD"), "varia_proof_commit");
+            proof._box = new Box(container);
+            proof.Admin = proof._box.Server(proof._box.Postgres ? 5432 : 1433, "varia_proof_commit");
             (proof.Sees, proof.Blind) = await proof.Target.SetUpAsync();
             proof.Say($"{await proof.Target.VersionAsync()}");
         }
@@ -65,7 +73,7 @@ sealed class Proof
         return proof;
     }
 
-    private static string Variable(string name) => Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException($"{name} is not set.");
+    public static string Variable(string name) => Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException($"{name} is not set.");
 
     public void Case(string name, bool passed, string? detail = null)
     {
@@ -89,24 +97,16 @@ sealed class Proof
     /// <summary>Kills the database's container and starts it again. Its port outside stays the same.</summary>
     public async Task RestartAsync()
     {
-        await DockerAsync("kill", _container);
-        await DockerAsync("start", _container);
+        await _box.KillAsync();
+        await _box.StartAsync();
         await UntilItAnswersAsync();
     }
 
     /// <summary>The server behind another port of the same container, with the same administrator.</summary>
-    public Server Other(int port, string? database = null) => Admin with { Port = _port(port), Database = database ?? Admin.Database };
+    public Server Other(int port, string? database = null) => Admin with { Port = _box.Port(port), Database = database ?? Admin.Database };
 
     /// <summary>Runs a script in the container, as the user of the database.</summary>
-    public Task ShellAsync(string script) => DockerAsync("exec", "--user", "postgres", _container, "sh", "-ec", script);
-
-    private static async Task DockerAsync(params string[] arguments)
-    {
-        using var docker = Process.Start(new ProcessStartInfo("docker", arguments) { RedirectStandardOutput = true })!;
-        string said = await docker.StandardOutput.ReadToEndAsync();
-        await docker.WaitForExitAsync();
-        if (docker.ExitCode != 0) throw new InvalidOperationException($"docker {arguments[0]} ended with {docker.ExitCode}. {said}");
-    }
+    public Task ShellAsync(string script) => _box.ShellAsync(script);
 
     public async Task UntilItAnswersAsync()
     {

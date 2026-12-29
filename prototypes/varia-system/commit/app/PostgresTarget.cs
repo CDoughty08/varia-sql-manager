@@ -10,13 +10,16 @@ sealed class PostgresTarget(Server server) : ITarget
     /// <summary>With a stricter one, the first statement fixes what the whole transaction can see, and the lock of ClearAsync comes too late. Only a test changes it.</summary>
     public IsolationLevel Isolation { get; init; } = IsolationLevel.ReadCommitted;
 
+    /// <summary>How long the driver waits for an answer, in seconds.</summary>
+    public int Timeout { get; init; } = 30;
+
     public async Task<NpgsqlConnection> OpenAsync(string application = "varia-proof", string? database = null)
     {
         var builder = new NpgsqlDataSourceBuilder(new NpgsqlConnectionStringBuilder
         {
             Host = server.Host, Port = server.Port, Username = server.User, Password = server.Password, Database = database ?? server.Database, ApplicationName = application,
             // No old connection may be used again.
-            Pooling = false, Enlist = false, SslMode = SslMode.Disable, GssEncryptionMode = GssEncryptionMode.Disable, Timeout = 15
+            Pooling = false, Enlist = false, SslMode = SslMode.Disable, GssEncryptionMode = GssEncryptionMode.Disable, Timeout = 15, CommandTimeout = Timeout
         }.ConnectionString);
         // Every load is a new process, which would read the list of types first.
         builder.ConfigureTypeLoading(types => types.EnableTypeLoading(false));
@@ -37,6 +40,8 @@ sealed class PostgresTarget(Server server) : ITarget
         foreach (var (name, value) in values) command.Parameters.AddWithValue(name, value);
         return await command.ExecuteScalarAsync();
     }
+
+    public int Port => server.Port;
 
     public async Task<string> VersionAsync() => $"PostgreSQL {await ScalarAsync("SHOW server_version")}";
 
@@ -76,8 +81,8 @@ sealed class PostgresTarget(Server server) : ITarget
         var transaction = await connection.BeginTransactionAsync(Isolation);
         string savepoint = "varia_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
         // Which connection this is has to be read before SQL of your own. That can switch to another role, which does not see when the connection began.
-        string[] own = ((string)(await ScalarAsync(connection, $"SELECT pg_current_xact_id()::text || '/' || {Own}{(knowsItsEnd ? $"; SAVEPOINT {savepoint}" : "")}"))!).Split('/');
-        return new Load(connection, transaction, step, attempt, own[0], own[1], savepoint);
+        string[] own = ((string)(await ScalarAsync(connection, $"SELECT pg_current_xact_id()::text || '/' || {Own} || '/' || current_setting('synchronous_commit'){(knowsItsEnd ? $"; SAVEPOINT {savepoint}" : "")}"))!).Split('/');
+        return new Load(connection, transaction, step, attempt, own[0], own[1], own[2], savepoint);
     }
 
     public async Task<Sight> LookAsync(OldTransaction old)
@@ -112,6 +117,35 @@ sealed class PostgresTarget(Server server) : ITarget
         catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.InsufficientPrivilege or PostgresErrorCodes.InvalidParameterValue) { return Sight.CannotSee; }
     }
 
+    public async Task<Sight> LookAtNumberAsync(string number)
+    {
+        try { return (string?)await ScalarAsync("SELECT pg_xact_status(@number::xid8)", ("number", number)) switch { "in progress" => Sight.Active, "committed" => Sight.Committed, null => Sight.CannotSee, _ => Sight.RolledBack }; }
+        catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.InsufficientPrivilege or PostgresErrorCodes.InvalidParameterValue) { return Sight.CannotSee; }
+    }
+
+    public async Task<string[]> WhatChangedAsync(OldTransaction old)
+    {
+        string[] now = ((string)(await ScalarAsync($"SELECT {SystemIdentifier} || '|' || {Timeline} || '|' || {Started}"))!).Split('|');
+        // Old files that were put back have the same identifier and the same timeline. Only the start tells, and it changes with every restart too.
+        return [.. new[] { now[0] != old.Server ? "system identifier" : "", now[1] != old.RestoreMark ? "timeline" : "", now[2] != old.Started ? "start" : "" }.Where(one => one != "")];
+    }
+
+    /// <summary>A copy receives the log in order. So once it has a new small commit, it has every commit before it. The message is only in the log, and
+    /// nothing reads it. If the time runs out, the driver cancels the waiting, and the server warns. It has to wait in the same way as the commit of a load, which
+    /// waits also if the database has "off".</summary>
+    public async Task<bool> CopyHasItAsync()
+    {
+        await using var connection = await new PostgresTarget(server) { Timeout = 1 }.OpenAsync();
+        await ScalarAsync(connection, WaitForTheDisk);
+        if (await ScalarAsync(connection, "SELECT current_setting('synchronous_standby_names') = '' OR current_setting('synchronous_commit') = 'local'") is true) return true;
+        bool warned = false;
+        connection.Notice += (_, said) => warned |= said.Notice.InvariantSeverity == "WARNING";
+        await using var transaction = await connection.BeginTransactionAsync();
+        await ScalarAsync(connection, "SELECT pg_logical_emit_message(true, 'varia', '')::text");
+        await transaction.CommitAsync();
+        return !warned;
+    }
+
     public async Task<int> CountAsync(string step) => Convert.ToInt32(await ScalarAsync("SELECT (SELECT count(*) FROM loaded WHERE step = @step) + (SELECT count(*) FROM triggered WHERE step = @step)", ("step", step)));
 
     public async Task<Marker> CloseMarkerAsync(string attempt)
@@ -140,7 +174,7 @@ sealed class PostgresTarget(Server server) : ITarget
         return server with { User = name, Password = password };
     }
 
-    public async Task<(Server Sees, Server Blind)> SetUpAsync()
+    public async Task<(Server Sees, Server Blind)> SetUpAsync(string namesEnd = "")
     {
         await using (var connection = await OpenAsync(database: "postgres"))
         {
@@ -167,6 +201,12 @@ sealed class PostgresTarget(Server server) : ITarget
         await ScalarAsync($"""
             CREATE FUNCTION elsewhere(step text, attempt text) RETURNS text LANGUAGE sql SECURITY DEFINER AS $$
               SELECT dblink_exec('host=/var/run/postgresql user=postgres dbname={server.Database}', format('INSERT INTO loaded (step, attempt, n, note) VALUES (%L, %L, 1, '''')', step, attempt)) $$
+            """);
+        // The same, without waiting for its end.
+        await ScalarAsync($"""
+            CREATE FUNCTION later(step text, attempt text) RETURNS int LANGUAGE sql SECURITY DEFINER AS $$
+              SELECT dblink_connect('later', 'host=/var/run/postgresql user=postgres dbname={server.Database}');
+              SELECT dblink_send_query('later', format('SELECT pg_sleep(3); INSERT INTO loaded (step, attempt, n, note) VALUES (%L, %L, 1, '''')', step, attempt)) $$
             """);
         await ScalarAsync("CREATE PROCEDURE fails_elsewhere(step text, attempt text) LANGUAGE plpgsql AS $$ BEGIN PERFORM elsewhere(step, attempt); RAISE EXCEPTION 'no'; END $$");
         await ScalarAsync("""
@@ -197,24 +237,24 @@ sealed class PostgresTarget(Server server) : ITarget
         return logins;
     }
 
-    public async Task<Dictionary<string, int>> TruthAsync(string step)
+    public async Task<Dictionary<string, int>> TruthAsync(string? step)
     {
         await using var connection = await OpenAsync();
         var waited = Stopwatch.StartNew();
-        while ((long)(await ScalarAsync(connection, "SELECT count(*) FROM pg_stat_activity WHERE application_name = @step", ("step", step)))! > 0)
+        while (step is not null && (long)(await ScalarAsync(connection, "SELECT count(*) FROM pg_stat_activity WHERE application_name = @step", ("step", step)))! > 0)
         {
             if (waited.Elapsed.TotalSeconds > 60) throw new TimeoutException("A connection of the step is still there after a minute.");
             await Task.Delay(20);
         }
         var rows = new Dictionary<string, int>();
-        await using var command = new NpgsqlCommand("SELECT attempt, count(*)::int FROM (SELECT step, attempt FROM loaded UNION ALL SELECT step, attempt FROM triggered) AS every WHERE step = @step GROUP BY attempt", connection);
-        command.Parameters.AddWithValue("step", step);
+        await using var command = new NpgsqlCommand("SELECT attempt, count(*)::int FROM (SELECT step, attempt FROM loaded UNION ALL SELECT step, attempt FROM triggered) AS every WHERE step = @step OR @step IS NULL GROUP BY attempt", connection);
+        command.Parameters.Add(new NpgsqlParameter("step", NpgsqlDbType.Text) { Value = step ?? (object)DBNull.Value });
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) rows[reader.GetString(0)] = reader.GetInt32(1);
         return rows;
     }
 
-    private sealed class Load(NpgsqlConnection connection, NpgsqlTransaction transaction, string step, string attempt, string number, string own, string savepoint) : ILoad
+    private sealed class Load(NpgsqlConnection connection, NpgsqlTransaction transaction, string step, string attempt, string number, string own, string waits, string savepoint) : ILoad
     {
         /// <summary>A delete does not see the rows of another attempt that has not committed yet, and does not wait for it. The lock goes away with the
         /// transaction, and is a statement of its own, so that the delete sees what the other one committed.</summary>
@@ -278,9 +318,9 @@ sealed class PostgresTarget(Server server) : ITarget
 
         private async Task<Inside> ReadInsideAsync()
         {
-            // SQL of your own may have switched the setting off. This is the last statement before the commit, and it comes before permission, so that no
+            // SQL of your own may have changed the setting, also to one that waits for this server and not for its copy. So it becomes what it was at the beginning. This is the last statement before the commit, and it comes before permission, so that no
             // request stands between the note and the commit.
-            await using var command = new NpgsqlCommand($"{WaitForTheDisk}; SELECT coalesce(pg_current_xact_id_if_assigned()::text, ''), {SystemIdentifier}, {Started}, {Timeline}", connection);
+            await using var command = new NpgsqlCommand($"SELECT set_config('synchronous_commit', '{waits}', false); SELECT coalesce(pg_current_xact_id_if_assigned()::text, ''), {SystemIdentifier}, {Started}, {Timeline}", connection);
             await using var row = await command.ExecuteReaderAsync();
             await row.NextResultAsync();
             await row.ReadAsync();
@@ -291,12 +331,16 @@ sealed class PostgresTarget(Server server) : ITarget
         /// <summary>An ERROR ends the transaction and not the connection. FATAL and PANIC end the connection, and can come after a commit.</summary>
         private static bool Lives(PostgresException error) => error.InvariantSeverity == "ERROR";
 
+        private string? _notLikeAsked;
+
         public async Task<(Outcome, string?)> CommitAsync()
         {
+            // If something ends the waiting for the copy, the commit succeeds all the same, and only a warning tells.
+            connection.Notice += (_, said) => { if (said.Notice.InvariantSeverity == "WARNING") _notLikeAsked = $"warning {said.Notice.SqlState}: {said.Notice.MessageText}, {said.Notice.Detail}"; };
             try
             {
                 await transaction.CommitAsync();
-                return (Outcome.Committed, null);
+                return (Outcome.Committed, _notLikeAsked);
             }
             catch (PostgresException error) when (Lives(error)) { return (Outcome.Failed, $"error {error.SqlState}"); }
             catch (PostgresException error) { return (Outcome.NoAnswer, $"error {error.SqlState}, {error.InvariantSeverity}"); }

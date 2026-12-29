@@ -77,6 +77,26 @@ sealed class SqlServerTarget(Server server) : ITarget
         catch (SqlException error) when (error.Number is 300 or 297) { return Sight.CannotSee; }
     }
 
+    public async Task<Sight> LookAtNumberAsync(string number) => (int)(await ScalarAsync("SELECT count(*) FROM sys.dm_tran_active_transactions WHERE transaction_id = @number", ("@number", long.Parse(number))))! == 0 ? Sight.Over : Sight.Active;
+
+    /// <summary>What a restore changes. Every login can read it.</summary>
+    public const string RestoreMark = "(SELECT CONCAT(recovery_fork_guid, ' ', last_log_backup_lsn) FROM sys.database_recovery_status WHERE database_id = DB_ID())";
+
+    public async Task<string[]> WhatChangedAsync(OldTransaction old)
+    {
+        string[] now = ((string)(await ScalarAsync($"SELECT CONCAT({Name}, '|', {RestoreMark})"))!).Split('|');
+        string[] before = (old.RestoreMark ?? " ").Split(' '), after = now[1].Split(' ');
+        List<string> changed = [];
+        if (now[0] != old.Server) changed.Add("server");
+        if (before[0] != after[0] || after[0] == "") changed.Add("recovery_fork_guid");
+        // An empty one is left out, as the page says. Without it, only the guid can tell.
+        if (before[1] != "" && after[1] != "" && decimal.Parse(after[1], System.Globalization.CultureInfo.InvariantCulture) < decimal.Parse(before[1], System.Globalization.CultureInfo.InvariantCulture)) changed.Add("last_log_backup_lsn");
+        return [.. changed];
+    }
+
+    /// <summary>While SQL Server waits for the copy, the rows of a commit that was ended cannot be read, so nothing is settled. If it goes on without the copy, it promises none.</summary>
+    public Task<bool> CopyHasItAsync() => Task.FromResult(true);
+
     public async Task<int> CountAsync(string step) => (int)(await ScalarAsync("SELECT (SELECT count(*) FROM dbo.Loaded WHERE step = @step) + (SELECT count(*) FROM dbo.Triggered WHERE step = @step)", ("@step", step)))!;
 
     public async Task<Marker> CloseMarkerAsync(string attempt)
@@ -96,8 +116,9 @@ sealed class SqlServerTarget(Server server) : ITarget
 
         """;
 
-    public async Task<(Server Sees, Server Blind)> SetUpAsync()
+    public async Task<(Server Sees, Server Blind)> SetUpAsync(string namesEnd = "")
     {
+        string sees = "sees" + namesEnd, blind = "blind" + namesEnd;
         string password = "Aa1!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         await using var connection = await OpenAsync(database: "master");
         // With READ_COMMITTED_SNAPSHOT a look does not wait for the old transaction, so one that comes too early finds nothing.
@@ -105,15 +126,15 @@ sealed class SqlServerTarget(Server server) : ITarget
             IF DB_ID('{server.Database}') IS NOT NULL BEGIN ALTER DATABASE [{server.Database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{server.Database}] END;
             CREATE DATABASE [{server.Database}];
             ALTER DATABASE [{server.Database}] SET READ_COMMITTED_SNAPSHOT ON;
-            IF SUSER_ID('sees') IS NOT NULL DROP LOGIN sees;
-            IF SUSER_ID('blind') IS NOT NULL DROP LOGIN blind;
-            CREATE LOGIN sees WITH PASSWORD = '{password}';
-            CREATE LOGIN blind WITH PASSWORD = '{password}';
-            GRANT VIEW SERVER PERFORMANCE STATE TO sees;
+            IF SUSER_ID('{sees}') IS NOT NULL DROP LOGIN {sees};
+            IF SUSER_ID('{blind}') IS NOT NULL DROP LOGIN {blind};
+            CREATE LOGIN {sees} WITH PASSWORD = '{password}';
+            CREATE LOGIN {blind} WITH PASSWORD = '{password}';
+            GRANT VIEW SERVER PERFORMANCE STATE TO {sees};
             """);
         await connection.ChangeDatabaseAsync(server.Database);
         // Many loads run side by side here, and a bulk copy locks whole pages. Then a stalled load would hold up the others too.
-        await ScalarAsync(connection, null, LoadedTable + """
+        await ScalarAsync(connection, null, LoadedTable + $"""
             CREATE TABLE dbo.Marker (attempt nvarchar(40) PRIMARY KEY, what varchar(10) NOT NULL);
             CREATE TABLE dbo.Side (does varchar(10) NOT NULL);
             CREATE TABLE dbo.Triggered (step nvarchar(40) NOT NULL, attempt nvarchar(40) NOT NULL, n int NOT NULL, note nvarchar(200) NOT NULL, PRIMARY KEY (step, attempt, n) WITH (ALLOW_PAGE_LOCKS = OFF));
@@ -122,8 +143,8 @@ sealed class SqlServerTarget(Server server) : ITarget
             CREATE TABLE dbo.Child (id int NOT NULL REFERENCES dbo.Parent ON DELETE CASCADE);
             CREATE SYNONYM dbo.SideByAnotherName FOR dbo.Side;
             CREATE SYNONYM dbo.Elsewhere FOR anotherServer.db.dbo.t;
-            CREATE USER sees; CREATE USER blind;
-            GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON SCHEMA::dbo TO sees; GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON SCHEMA::dbo TO blind;
+            CREATE USER {sees}; CREATE USER {blind};
+            GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON SCHEMA::dbo TO {sees}; GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON SCHEMA::dbo TO {blind};
             """);
         // Triggers of the target's owner that end the transaction. Dbo.Triggered is a table of its own, because a bulk copy that fires no
         // triggers needs the right to alter the table as soon as it has one.
@@ -151,25 +172,25 @@ sealed class SqlServerTarget(Server server) : ITarget
             "CREATE FUNCTION dbo.SideFunction() RETURNS TABLE AS RETURN (SELECT does FROM dbo.Side)",
             // It answers only tables with this name, and SELECT ... INTO makes one.
             "CREATE TRIGGER MadeCommits ON DATABASE FOR CREATE_TABLE AS IF EVENTDATA().value('(/EVENT_INSTANCE/ObjectName)[1]', 'sysname') LIKE 'Made%' COMMIT",
-            "CREATE SCHEMA work", "CREATE TABLE work.Quiet (id int NOT NULL)", "CREATE TRIGGER work.OtherCommits ON work.Quiet AFTER DELETE AS COMMIT", "GRANT CREATE TABLE TO sees; GRANT ALTER ON SCHEMA::work TO sees",
+            "CREATE SCHEMA work", "CREATE TABLE work.Quiet (id int NOT NULL)", "CREATE TRIGGER work.OtherCommits ON work.Quiet AFTER DELETE AS COMMIT", $"GRANT CREATE TABLE TO {sees}; GRANT ALTER ON SCHEMA::work TO {sees}",
             "CREATE SEQUENCE dbo.Numbers", "CREATE VIEW dbo.SideView AS SELECT does FROM dbo.Side", "CREATE PROCEDURE dbo.Commits AS COMMIT", "CREATE PROCEDURE dbo.Works AS SELECT 1 AS one", "CREATE PROCEDURE dbo.Fails AS THROW 50000, 'no', 1"
         ];
         foreach (string sql in more) await ScalarAsync(connection, null, sql);
-        return (server with { User = "sees", Password = password }, server with { User = "blind", Password = password });
+        return (server with { User = sees, Password = password }, server with { User = blind, Password = password });
     }
 
-    public async Task<Dictionary<string, int>> TruthAsync(string step)
+    public async Task<Dictionary<string, int>> TruthAsync(string? step)
     {
         await using var connection = await OpenAsync();
         var waited = Stopwatch.StartNew();
-        while ((int)(await ScalarAsync(connection, null, "SELECT count(*) FROM sys.dm_exec_sessions WHERE program_name = @step", ("@step", step)))! > 0)
+        while (step is not null && (int)(await ScalarAsync(connection, null, "SELECT count(*) FROM sys.dm_exec_sessions WHERE program_name = @step", ("@step", step)))! > 0)
         {
             if (waited.Elapsed.TotalSeconds > 60) throw new TimeoutException("A connection of the step is still there after a minute.");
             await Task.Delay(20);
         }
         var rows = new Dictionary<string, int>();
-        await using var command = new SqlCommand("SELECT attempt, count(*) FROM (SELECT step, attempt FROM dbo.Loaded UNION ALL SELECT step, attempt FROM dbo.Triggered) AS both WHERE step = @step GROUP BY attempt", connection);
-        command.Parameters.AddWithValue("@step", step);
+        await using var command = new SqlCommand("SELECT attempt, count(*) FROM (SELECT step, attempt FROM dbo.Loaded UNION ALL SELECT step, attempt FROM dbo.Triggered) AS both WHERE step = @step OR @step IS NULL GROUP BY attempt", connection);
+        command.Parameters.Add("@step", SqlDbType.NVarChar, 40).Value = step ?? (object)DBNull.Value;
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) rows[reader.GetString(0)] = reader.GetInt32(1);
         return rows;
@@ -250,7 +271,7 @@ sealed class SqlServerTarget(Server server) : ITarget
                 DECLARE @start nvarchar(30);
                 IF HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE') = 1 SET @start = {Start};
                 SELECT CONVERT(varchar(20), CURRENT_TRANSACTION_ID()), @@TRANCOUNT, {Name}, @start,
-                  (SELECT CONCAT(recovery_fork_guid, ' ', last_log_backup_lsn) FROM sys.database_recovery_status WHERE database_id = DB_ID()),
+                  {RestoreMark},
                   (SELECT {Session} FROM sys.dm_exec_sessions WHERE session_id = @@SPID)
                 """, connection, Current);
             await using var row = await command.ExecuteReaderAsync();
