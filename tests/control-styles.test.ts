@@ -713,7 +713,12 @@ describe('shared control styles', () => {
   })
 
   it('shows a choice in SSIS Properties at once, without the fade of a hover', () => {
-    for (const selector of ['.ssis-props-sort-btn.is-active', '.ssis-props-row.is-focused']) expect(value(selector, 'transition'), selector).toBe('none')
+    const selected = base.find(rule => rule.selector.split(/,\s*/).includes('.ssis-props-sort-btn.is-active'))!.selector
+    expect(selected).toContain('.ssis-props-sort-btn.is-active:hover:not(:disabled)')
+    for (const selector of [selected, '.ssis-props-row.is-focused']) expect(value(selector, 'transition'), selector).toBe('none')
+    expect(['background', 'color', 'border-color'].map(property => value(selected, property))).toEqual([
+      'var(--varia-chip-activeBackground)', 'var(--varia-chip-activeForeground)', 'var(--varia-chip-activeBorder)'
+    ])
   })
 
   it('writes the headings of groups in one style, in sentence case', () => {
@@ -1006,6 +1011,7 @@ describe('forced colors', () => {
     const studio = base.filter(({ selector }) => selector.includes('button.ssis-sub-tab.is-active:hover'))
       .flatMap(({ selector }) => [...selector.matchAll(/button(\.ssis-[\w-]+\.is-\w+):hover/g)].map(match => match[1]))
     expect(studio.length).toBeGreaterThan(10)
+    expect(studio).toContain('.ssis-exec-filter-btn.is-active')
     expect([...selected, ...studio].filter(selector => !having(selector, 'background', 'Highlight') || !having(selector, 'forced-color-adjust', 'none'))).toEqual([])
     // The row's buttons lie over the end of its name and cover it with the row's fill, which they take from this property.
     expect(having('.ssis-tree-row.is-selected', '--ssis-row-background', 'Highlight')).toBe(true)

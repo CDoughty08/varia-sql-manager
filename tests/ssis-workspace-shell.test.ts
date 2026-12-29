@@ -476,6 +476,8 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
 
     const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.ssis-start-card'))
     expect(buttons).toHaveLength(4)
+    for (const button of buttons) expect(button.querySelector('.ssis-start-card-icon.tone-accent')).not.toBeNull()
+    expect(host.querySelector('.ssis-pill.ok')?.textContent).toContain('No Visual Studio or VSTA required')
     act(() => { buttons[0].click(); buttons[1].click(); buttons[2].click(); buttons[3].click() })
     expect(onOpenSolution).toHaveBeenCalledTimes(1)
     expect(onNewProject).toHaveBeenCalledTimes(1)
