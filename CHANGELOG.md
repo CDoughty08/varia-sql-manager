@@ -23,11 +23,11 @@
 - **Plan, Client Statistics and Read-Only showing "on" in different ways:** The three buttons on the query bar now look the same when they are on.
 - **Query bar buttons moving when a server connects:** The server and database boxes were as wide as the longest connected name. They now fit what the query itself uses.
 - **Execute off without saying which server is disconnected:** With several targets, its tooltip now names the disconnected ones.
-- **SQL Server and BigQuery targets mixed in the target picker:** They are now listed under SQL Servers and BigQuery Projects.
+- **Disconnected servers listed under Connected SQL Servers:** The headings in the target picker now say SQL Servers and BigQuery Projects.
 - **Run button moving in the multi-server Execute dialog:** It now stays in place when you switch between Coordinated Transaction and Fire and Forget.
 - **"No rollback" missing from Sequential rollout:** The label in the multi-server Execute dialog now says it.
 - **Internal codes in multi-server errors:** The card of a failed server now shows only the server's message.
-- **Unreadable database names on Cross-Engine targets:** A database name with too little room is now left out, so that more of the server name shows. The tooltip has both.
+- **Server names cut on Cross-Engine targets:** A server name now shows whole before any database gets room, and a database that could not be read is left out. The tooltip has both.
 - **Little room for Cross-Engine targets in a narrow pane:** Add / Change is now an icon button when the row is tight.
 - **Files with the same name in Go to Query:** Open files that share a name now show the folder that tells them apart.
 - **Long folder paths in Open Recent File:** Paths are now shortened, and you can still search for every folder in them.

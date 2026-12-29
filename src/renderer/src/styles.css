@@ -7349,12 +7349,14 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .cross-engine-pane.is-active > .cross-engine-pane-header { box-shadow: inset 0 -1px 0 var(--varia-focusBorder); }
 /* One row in both panes, whatever each holds: names shorten down to these widths, then chips fold into +N (visibleTargetChips). */
 .cross-engine-chips { display: flex; flex: 1 1 0; align-items: center; gap: var(--varia-space-1); min-width: 0; }
-.cross-engine-chip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 104px; max-width: 240px; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
+.cross-engine-chip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--varia-space-1); min-width: 104px; height: 20px; padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
 /* Keeps the word Disconnected whole beside a readable start of the name. */
 .cross-engine-chip:not([data-live]) { min-width: 184px; }
 .cross-engine-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .cross-engine-chip-db { flex-shrink: 10000; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
 .cross-engine-chip[data-hide-db] .cross-engine-chip-db { display: none; }
+/* TargetChips reads each part's full width before it shares the row's room. */
+.cross-engine-chips[data-measuring] > .cross-engine-chip, .cross-engine-chips[data-measuring] > .cross-engine-chip > * { flex: none; }
 .cross-engine-chip-offline { flex: none; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
 .cross-engine-chip-remove { display: inline-flex; flex: none; align-items: center; justify-content: center; margin-inline-start: auto; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); }
 .cross-engine-chip-remove:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }

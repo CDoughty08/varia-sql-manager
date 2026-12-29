@@ -129,6 +129,9 @@ export const part = {
   localGrid: '.local-grid',
   // Multi-Server & Cross-Engine
   crossEnginePane: '.cross-engine-pane',
+  crossEngineChip: '.cross-engine-chip',
+  crossEngineChipName: '.cross-engine-chip-name',
+  crossEngineChipDatabase: '.cross-engine-chip-db',
   crossEngineGuardStrip: '.cross-engine-guard-strip',
   // Object Explorer
   explorerLabel: '.oe-label',
@@ -1945,6 +1948,11 @@ export const multiRunSummary = page => outputPane(page).getByRole('region', { na
 export const messagesFilterBar = page => outputPane(page).getByRole('region', { name: 'Filter messages by server', exact: true })
 export const crossEngineBar = page => page.getByRole('toolbar', { name: 'Cross-Engine editor layout', exact: true })
 export const crossEnginePane = (page, dialect) => page.locator(`${part.crossEnginePane}[data-cross-dialect="${dialect}"]`)
+/** A pane's target chips as drawn: whether each server name is cut, and the width of its database (0 when left out). */
+export const crossEngineChips = pane => pane.locator(part.crossEngineChip).evaluateAll((chips, [name, database]) => chips.map(chip => {
+  const server = chip.querySelector(name), shown = chip.querySelector(database)
+  return { name: server.textContent, cut: server.scrollWidth > server.clientWidth, database: shown.clientWidth, databaseCut: shown.scrollWidth > shown.clientWidth }
+}), [part.crossEngineChipName, part.crossEngineChipDatabase])
 export const crossEngineGuardStrip = scope => scope.locator(part.crossEngineGuardStrip)
 
 // Job Activity Monitor (AP-3): slim KPI tiles, single grouped toolbar, and portal action menus.
