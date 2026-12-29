@@ -130,6 +130,7 @@
 - **Changes made during a save lost in Package Variables and `Project.params`:** What you typed, added or removed in the moment before a save was done went away again, and the button said **Saved**. It now stays, unsaved, for the next save.
 - **`Ctrl+S` not saving Package Variables:** With an open package that had no changes of its own, the key and **File > Save** did nothing while you edited its variables. They now save the variables while the focus is in that pane.
 - **The wrong secret under a reused parameter name:** Renaming a sensitive parameter to the name of one deleted in the same save gave it the deleted one's secret. When two swapped names, both ended up with the same secret. Each now keeps its own.
+- **New query opening disconnected when no query is open:** With a server connected and no query open, New Query opened a query without a connection. It now uses the server and database selected in Object Explorer, or the only connected server. The same goes for New Query from a tab that belongs to no server, such as Getting Started.
 
 ## [0.13.2] - 2026-12-26
 
