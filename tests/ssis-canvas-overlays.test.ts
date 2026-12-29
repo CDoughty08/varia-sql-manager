@@ -573,12 +573,14 @@ describe('designer layout rules', () => {
 
   it('takes the labels of the Run Bar before it folds a button, Run Selected, Stop and the target last', () => {
     const source = readFileSync('src/renderer/src/ssis-studio/RunBar.tsx', 'utf8')
-    const step = (label: string) => Number(new RegExp(`overflowLabel\\((\\d)\\)[^>]*>(?:<ReservedLabel text=")?${label}`).exec(source)?.[1])
+    const step = (label: string) => Number(new RegExp(`overflowLabel\\((\\d)\\)[^>]*>(?:<ReservedLabel text=)?(?:"|(?=\{))?${label}`).exec(source)?.[1])
     expect(['Import SSISDB', 'Problems', 'Output', 'Target:'].map(step)).toEqual([1, 1, 1, 1])
     expect(['Pause at Start', 'Heat Map', 'Timeline'].map(step)).toEqual([2, 2, 2])
     expect(['Run Selected', 'Stop', '\\{targetDisplayLabel', '\\{portabilityBadge.label'].map(step)).toEqual([3, 3, 3, 4])
-    // Also where the badge has no count to stand in for its label (100% Native): its dot stays.
-    expect(source).toContain('<span {...overflowLabel(4)} className="ssis-port-badge-label">')
+    // Also where the badge has no count to stand in for its label (100% Native): its dot stays, and its width stays stable while checking.
+    expect(source).toContain('<span {...overflowLabel(4)} className="ssis-port-badge-label"><ReservedLabel text={portabilityBadge.label} options={[\'Portability\', \'Checking…\', \'100% Native\']} /></span>')
+    expect(source).toContain('<span className="ssis-port-badge-glyph" aria-hidden="true">')
+    expect(css).toMatch(/\.ssis-port-badge-glyph\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;/s)
     // No button folds while it, or one that stays, still has its label, and none looks like another without it.
     const labeled = source.slice(source.indexOf('aria-label="Local SSIS execution controls"'), source.indexOf('<ToolbarOverflow />')).split('<button').slice(1).filter(part => part.includes('{...overflowItem}'))
     expect(labeled).toHaveLength(8)
@@ -588,6 +590,19 @@ describe('designer layout rules', () => {
     // A button without its label still says what it does.
     for (const button of source.split('<button').slice(1).map(part => part.slice(0, part.indexOf('</button>'))).filter(part => part.includes('overflowLabel('))) expect(button).toContain('aria-label=')
     expect(css).toMatch(/\.ssis-port-target-label\[data-overflowed\] \+ \.ssis-port-target-label-compact,\s*\.ssis-port-badge-label\[data-overflowed\] \+ \.ssis-port-badge-compact-count \{ display: inline; \}/)
+  })
+
+  it('draws a canceled execution output group in neutral foreground to match Run Bar and canvas, keeping warning log lines amber', () => {
+    expect(rule('.ssis-exec-group.is-cancelled')).toContain('border-left: 2px solid var(--varia-descriptionForeground);')
+    expect(rule('.ssis-exec-group-status.is-cancelled')).toContain('color: var(--varia-descriptionForeground);')
+    expect(rule('.ssis-exec-log-row.is-warning')).toContain('border-left-color: var(--varia-warningForeground);')
+  })
+
+  it('reserves extra height for the Data Flow toolbar when Data Viewers and Output are open', () => {
+    const designer = readFileSync('src/renderer/src/ssis-studio/canvas/PackageDesignerTab.tsx', 'utf8')
+    expect(designer).toContain('export const SSIS_DATA_FLOW_MIN_BODY_HEIGHT = 260')
+    expect(designer).toContain("const bottomDockMinPrimaryHeight = subTab === 'dataFlow' ? SSIS_DATA_FLOW_MIN_BODY_HEIGHT : SSIS_DESIGNER_MIN_BODY_HEIGHT")
+    expect(designer).toContain('useFlexPanes(designerMetrics.height, designerMetrics.headersHeight + bottomDockSashOverhead, bottomDockMinPrimaryHeight, bottomDockSpecs)')
   })
 
   it('leaves a gap between the state and Heat Map badges of a box, and puts them side by side in a low one', () => {

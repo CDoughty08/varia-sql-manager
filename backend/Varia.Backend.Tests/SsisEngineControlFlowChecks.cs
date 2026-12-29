@@ -2931,6 +2931,78 @@ internal static class SsisEngineControlFlowChecks
                 $"H-41: ExecuteDagAsync caches evaluated incoming edge once source completes (RanJoin={dagCacheRes.FinalVariables["User::RanJoin"]})");
         }
 
+        // 12b. UI-263: One failing task logs exactly one error entry (no duplicate package-level error copy).
+        {
+            var failDemoPkg = new DtsxPackage
+            {
+                ObjectName = "FailDemo",
+                DtsId = "{96000000-0000-0000-0000-000000000032}",
+                Variables =
+                {
+                    new DtsxVariable { Namespace = "User", ObjectName = "X", DataType = 3, Value = "0" },
+                },
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "Prepare",
+                        CreationName = "Microsoft.ExpressionTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ExpressionTask", new XAttribute("Expression", "@[User::X] = 1"))),
+                    },
+                    new DtsxExecutable
+                    {
+                        ObjectName = "Divide By Zero",
+                        CreationName = "Microsoft.ExpressionTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ExpressionTask", new XAttribute("Expression", "@[User::X] = 1 / 0"))),
+                    },
+                },
+                PrecedenceConstraints =
+                {
+                    new DtsxPrecedenceConstraint { From = "Prepare", To = "Divide By Zero", Value = 0, EvalOp = 2 },
+                },
+            };
+            var failDemoRes = await executor.ExecutePackageAsync(failDemoPkg);
+            var errEvents = failDemoRes.Events.Where(e => string.Equals(e.Level, "error", StringComparison.OrdinalIgnoreCase)).ToList();
+            var pkgEndLog = failDemoRes.Events.LastOrDefault(e => string.Equals(e.Source, "FailDemo", StringComparison.OrdinalIgnoreCase));
+            check(!failDemoRes.Succeeded
+                && failDemoRes.Status == SsisExecutionStatus.Failed
+                && failDemoRes.ErrorCount == 1
+                && errEvents.Count == 1
+                && string.Equals(errEvents[0].Source, "Divide By Zero", StringComparison.Ordinal)
+                && pkgEndLog is not null
+                && string.Equals(pkgEndLog.Level, "information", StringComparison.OrdinalIgnoreCase)
+                && pkgEndLog.Message.Contains("failed with 1 error.", StringComparison.Ordinal),
+                $"UI-263: single failing task reports 1 error under the task and an info summary on the package (ErrorCount={failDemoRes.ErrorCount}, errEvents={errEvents.Count}, pkgEnd={pkgEndLog?.Level}:{pkgEndLog?.Message})");
+
+            // When a package fails with zero task-level error logs (e.g. ForceExecutionResult=1), the package still logs an error entry.
+            var forcedFailPkg = new DtsxPackage
+            {
+                ObjectName = "ForcedFailDemo",
+                DtsId = "{96000000-0000-0000-0000-000000000033}",
+                Variables =
+                {
+                    new DtsxVariable { Namespace = "User", ObjectName = "X", DataType = 3, Value = "0" },
+                },
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "ForcedTask",
+                        CreationName = "Microsoft.ExpressionTask",
+                        UnknownAttributes = { [SsisNamespaces.Dts + "ForceExecutionResult"] = "1" },
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ExpressionTask", new XAttribute("Expression", "@[User::X] = 1"))),
+                    },
+                },
+            };
+            var forcedFailRes = await executor.ExecutePackageAsync(forcedFailPkg);
+            var forcedErrEvents = forcedFailRes.Events.Where(e => string.Equals(e.Level, "error", StringComparison.OrdinalIgnoreCase)).ToList();
+            check(!forcedFailRes.Succeeded && forcedFailRes.ErrorCount == 1 && forcedErrEvents.Count == 1,
+                $"UI-263: package failure without a task error still emits 1 error entry (ErrorCount={forcedFailRes.ErrorCount}, errEvents={forcedErrEvents.Count})");
+        }
+
         // 13. M-42 (Round 2): FtpTaskRunner & SendMailTaskRunner honor PropertyExpressions, bare HTTP/FTP/SMTP URLs survive overrides, and ODBC brace-quoted Pwd stays intact.
         {
             var ftpDef = new ConnectionManagerDocument

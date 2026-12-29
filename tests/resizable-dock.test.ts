@@ -806,4 +806,26 @@ describe('ResizableDock component', () => {
     expect(initialDock.style.height).toBe('240px')
     expect(setItemSpy).not.toHaveBeenCalled()
   })
+
+  it('Data Flow minimum body height (260 px) shrinks Data Viewers and Output to keep a usable diagram at 1440x900 (UI-217)', () => {
+    const viewerBounds: SplitSizeBounds = { defaultSize: 310, minSize: 160, maxSize: 760, minOtherSize: 160, maxShare: 0.72 }
+    const outputBounds: SplitSizeBounds = { defaultSize: 286, minSize: 140, maxSize: 720, minOtherSize: 160, maxShare: 0.72 }
+    const trayBounds: SplitSizeBounds = { defaultSize: 158, minSize: 96, maxSize: 420, minOtherSize: 160, maxShare: 0.45 }
+    const panes: FlexPaneSpec[] = [
+      { id: 'dataViewer', desiredSize: 310, bounds: viewerBounds },
+      { id: 'outputDock', desiredSize: 286, bounds: outputBounds },
+      { id: 'connTray', desiredSize: 158, bounds: trayBounds, collapsed: true, collapsedSize: 30 }
+    ]
+    // 1440x900 window -> designer height ~740 px, headers + 2 sashes = 78 px, collapsed connTray = 30 px.
+    const containerHeight = 740
+    const overhead = 78
+    const alloc = allocateFlexPanes(containerHeight, overhead, 260, panes)
+    expect(alloc.dataViewer.size).toBeGreaterThanOrEqual(viewerBounds.minSize)
+    expect(alloc.outputDock.size).toBeGreaterThanOrEqual(outputBounds.minSize)
+    expect(alloc.dataViewer.size).toBeLessThan(viewerBounds.defaultSize)
+    const remainingBody = containerHeight - overhead - alloc.connTray.size - alloc.dataViewer.size - alloc.outputDock.size
+    expect(remainingBody).toBeGreaterThanOrEqual(260)
+    // Subtracting the 34 px Data Flow toolbar still leaves at least 226 px for the diagram.
+    expect(remainingBody - 34).toBeGreaterThanOrEqual(226)
+  })
 })

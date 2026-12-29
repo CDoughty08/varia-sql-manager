@@ -1867,4 +1867,93 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     })
     expect(setTimeoutSpy.mock.calls.length).toBe(callsBefore)
   })
+
+  it('shows Starting the package… from the first moment and keeps click-time startedAtMs across started events (UI-151)', async () => {
+    const startingDock = mountUi(createElement(ExecutionOutputDock, {
+      open: true,
+      activeTab: 'output',
+      status: 'starting',
+      packageName: 'FirstRun',
+      entries: [],
+      errorCount: 0,
+      warningCount: 0,
+      droppedCount: 0,
+      onClear: vi.fn(),
+      onClose: vi.fn()
+    }))
+    expect(startingDock.querySelector('.empty-state')?.textContent).toContain('Starting the package…')
+    expect(startingDock.textContent).not.toContain('No output yet')
+
+    // Case 1: `started` event arrives over IPC BEFORE startExecution promise resolves.
+    let resolveStart1!: (res: unknown) => void
+    const startExecution1 = vi.fn(() => new Promise(resolve => { resolveStart1 = resolve }))
+    const noopUnsub = () => () => {}
+    const studio1 = new SsisStudioService({
+      ssisStudio: {
+        onWorkspaceChanged: noopUnsub,
+        onRecentChanged: noopUnsub,
+        onExecutionEvent: noopUnsub,
+        startExecution: startExecution1
+      } as never
+    } as never)
+    const clickTime1 = 1_700_000_000_000
+    const pending1 = studio1.startLocalExecution({ packageId: 'pkg-1', scope: 'package', pauseAtStart: false }, 'FirstRun', clickTime1)
+    // Simulate 600 ms passing while the runner boots, then `started` arrives before RPC resolves.
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(clickTime1 + 600)
+    try {
+      studio1.applyExecutionEvent({
+        type: 'started',
+        runId: 'run-first',
+        packageId: 'pkg-1',
+        packageName: 'FirstRun',
+        scope: 'package',
+        targetBand: '16.0',
+        ssisHostPid: 4242,
+        skippedExecutableIds: []
+      })
+      expect(studio1.getSnapshot().executionsByPackage['pkg-1']?.startedAtMs).toBe(clickTime1)
+      resolveStart1({
+        ok: true,
+        value: { supported: true, runId: 'run-first', packageId: 'pkg-1', packageName: 'FirstRun', scope: 'package', targetBand: '16.0' }
+      })
+      await pending1
+      expect(studio1.getSnapshot().executionsByPackage['pkg-1']?.startedAtMs).toBe(clickTime1)
+    } finally {
+      nowSpy.mockRestore()
+      studio1.dispose()
+    }
+
+    // Case 2: startExecution promise resolves BEFORE `started` event arrives.
+    const clickTime2 = 1_700_000_010_000
+    const nowSpy2 = vi.spyOn(Date, 'now').mockReturnValue(clickTime2 + 650)
+    const studio2 = new SsisStudioService({
+      ssisStudio: {
+        onWorkspaceChanged: noopUnsub,
+        onRecentChanged: noopUnsub,
+        onExecutionEvent: noopUnsub,
+        startExecution: vi.fn().mockResolvedValue({
+          ok: true,
+          value: { supported: true, runId: 'run-second', packageId: 'pkg-2', packageName: 'SecondRun', scope: 'package', targetBand: '16.0' }
+        })
+      } as never
+    } as never)
+    try {
+      await studio2.startLocalExecution({ packageId: 'pkg-2', scope: 'package', pauseAtStart: false }, 'SecondRun', clickTime2)
+      expect(studio2.getSnapshot().executionsByPackage['pkg-2']?.startedAtMs).toBe(clickTime2)
+      studio2.applyExecutionEvent({
+        type: 'started',
+        runId: 'run-second',
+        packageId: 'pkg-2',
+        packageName: 'SecondRun',
+        scope: 'package',
+        targetBand: '16.0',
+        ssisHostPid: 4243,
+        skippedExecutableIds: []
+      })
+      expect(studio2.getSnapshot().executionsByPackage['pkg-2']?.startedAtMs).toBe(clickTime2)
+    } finally {
+      nowSpy2.mockRestore()
+      studio2.dispose()
+    }
+  })
 })

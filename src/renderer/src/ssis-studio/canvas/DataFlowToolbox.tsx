@@ -260,7 +260,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
                 <span className="ssis-toolbox-copy">
                   <span className="ssis-toolbox-ext-head">
                     <span className="ssis-toolbox-name">{script.name}</span>
-                    <span className="ssis-toolbox-vendor-badge">Linked</span>
+                    <span className="ssis-toolbox-vendor-badge">Shared</span>
                   </span>
                   <span className="ssis-toolbox-desc">{script.usageSummary}</span>
                 </span>

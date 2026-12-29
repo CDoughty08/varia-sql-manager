@@ -2179,4 +2179,248 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     }))
     expect(refreshSharedScripts).toHaveBeenCalled()
   })
+
+  it('focuses + File, + NuGet and + Lib forms on open and closes all three on Escape, returning focus to opener buttons (UI-184)', async () => {
+    const fake = createFakeMonaco()
+    const workbench = {
+      monaco: fake.monaco,
+      api: {},
+      ssisStudio: {
+        registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
+        setActiveScriptSession: vi.fn(),
+        refreshSharedScripts: vi.fn()
+      }
+    }
+    const libsRes = {
+      ok: true as const,
+      value: {
+        libraries: [
+          { name: 'SharedHelpers', relativePath: 'libs/SharedHelpers/SharedHelpers.csproj', directoryRelativePath: 'libs/SharedHelpers', targetFramework: 'netstandard2.0' }
+        ],
+        truncated: false
+      }
+    }
+    let libsToReturn: { readonly libraries: readonly { readonly name: string; readonly relativePath: string; readonly directoryRelativePath: string; readonly targetFramework?: string }[]; readonly truncated: boolean } = libsRes.value
+    const api: ScriptEditorApi = {
+      updateScriptDocument: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: 'sess-kb', version: 1, fileCount: 1 } }),
+      saveScriptFile: vi.fn().mockResolvedValue({ ok: true, value: { saved: true, version: 1 } }),
+      scriptDiagnostics: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: 'sess-kb', version: 1, items: [] } }),
+      scriptComplete: vi.fn().mockResolvedValue({ ok: true, value: { items: [], isIncomplete: false } }),
+      scriptHover: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      scriptDefinition: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      buildScriptTierA: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
+      buildScriptTierB: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
+      setScriptTier: vi.fn().mockResolvedValue({ ok: true, value: { tier: 'tierA', targetFramework: 'net472', runtimeDeployment: 'frameworkDependent', proxyDeliveryMode: 'verifiedCache' } }),
+      closeScriptSession: vi.fn().mockResolvedValue({ ok: true, value: undefined }),
+      scanScriptContract: vi.fn().mockResolvedValue({ ok: true, value: { isShared: false, kind: 'scriptTask', tier: 'tierA', bindingHash: 'h', contract: { inputs: [], outputs: [], inputColumns: [], outputColumns: [] }, variableBindings: {}, inputColumnBindings: {}, outputColumnBindings: {}, diagnostics: [], availableVariables: [], availableInputColumns: [], availableOutputColumns: [] } }),
+      updateScriptBindings: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      detachSharedScript: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      createScriptFile: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      updateScriptManifestReferences: vi.fn().mockResolvedValue({ ok: true, value: { packages: [] } }),
+      listSolutionCSharpLibraries: vi.fn(async () => ({ ok: true as const, value: libsToReturn }))
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, { session: makeBoundSession({ sessionId: 'sess-kb' }), api })
+      }))
+    })
+
+    // 1. + File: focuses name input; Escape closes, clears draft, returns focus to + File button.
+    const addFileBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add C# file"]')!
+    await act(async () => { addFileBtn.click() })
+    const fileInput = container.querySelector<HTMLInputElement>('input[aria-label="New C# file name"]')!
+    expect(document.activeElement).toBe(fileInput)
+    await act(async () => { setInputVal(fileInput, 'Temp.cs') })
+    await act(async () => { fileInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(container.querySelector('input[aria-label="New C# file name"]')).toBeNull()
+    expect(document.activeElement).toBe(addFileBtn)
+    await act(async () => { addFileBtn.click() })
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="New C# file name"]')?.value).toBe('')
+    await act(async () => { container!.querySelector('input[aria-label="New C# file name"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+
+    // 2. + NuGet: focuses Package ID input; Escape closes from either field and returns focus to + NuGet button.
+    const addNugetBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add NuGet package"]')!
+    await act(async () => { addNugetBtn.click() })
+    const pkgIdInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')!
+    expect(document.activeElement).toBe(pkgIdInput)
+    const verInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package version"]')!
+    verInput.focus()
+    await act(async () => { verInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(container.querySelector('input[aria-label="NuGet package ID"]')).toBeNull()
+    expect(document.activeElement).toBe(addNugetBtn)
+
+    // 3. + Lib (with libraries): focuses library <select>; Escape closes and returns focus to + Lib button.
+    const addLibBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Link shared library"]')!
+    await act(async () => { addLibBtn.click() })
+    const libSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Shared C# library"]')!
+    expect(document.activeElement).toBe(libSelect)
+    await act(async () => { libSelect.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(container.querySelector('select[aria-label="Shared C# library"]')).toBeNull()
+    expect(document.activeElement).toBe(addLibBtn)
+
+    // 4. + Lib (empty): focuses Cancel button; Escape closes and returns focus to + Lib button.
+    libsToReturn = { libraries: [], truncated: false }
+    await act(async () => { addLibBtn.click() })
+    const cancelBtn = [...container.querySelectorAll<HTMLButtonElement>('.ssis-script-inline-card button')].find(b => b.textContent?.trim() === 'Cancel')!
+    expect(document.activeElement).toBe(cancelBtn)
+    await act(async () => { cancelBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(container.querySelector('.ssis-script-inline-card')).toBeNull()
+    expect(document.activeElement).toBe(addLibBtn)
+  })
+
+  it('keeps Roslyn status in front of free space and reserves Save* width so toolbar buttons do not shift (UI-239)', async () => {
+    const fake = createFakeMonaco()
+    const workbench = {
+      monaco: fake.monaco,
+      api: {},
+      ssisStudio: {
+        registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
+        setActiveScriptSession: vi.fn(),
+        refreshSharedScripts: vi.fn()
+      }
+    }
+    const api: ScriptEditorApi = {
+      updateScriptDocument: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: 'sess-bar', version: 1, fileCount: 1 } }),
+      saveScriptFile: vi.fn().mockResolvedValue({ ok: true, value: { saved: true, version: 1 } }),
+      scriptDiagnostics: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: 'sess-bar', version: 1, items: [] } }),
+      scriptComplete: vi.fn().mockResolvedValue({ ok: true, value: { items: [], isIncomplete: false } }),
+      scriptHover: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      scriptDefinition: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      buildScriptTierA: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
+      buildScriptTierB: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
+      setScriptTier: vi.fn().mockResolvedValue({ ok: true, value: { tier: 'tierA', targetFramework: 'net472', runtimeDeployment: 'frameworkDependent', proxyDeliveryMode: 'verifiedCache' } }),
+      closeScriptSession: vi.fn().mockResolvedValue({ ok: true, value: undefined }),
+      scanScriptContract: vi.fn().mockResolvedValue({ ok: true, value: { isShared: false, kind: 'scriptTask', tier: 'tierA', bindingHash: 'h', contract: { inputs: [], outputs: [], inputColumns: [], outputColumns: [] }, variableBindings: {}, inputColumnBindings: {}, outputColumnBindings: {}, diagnostics: [], availableVariables: [], availableInputColumns: [], availableOutputColumns: [] } }),
+      updateScriptBindings: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      detachSharedScript: vi.fn().mockResolvedValue({ ok: true, value: null })
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, { session: makeBoundSession({ sessionId: 'sess-bar' }), api })
+      }))
+    })
+
+    const roslynPill = container.querySelector('.ssis-script-bar [role="status"]')!
+    expect(roslynPill.closest('.ssis-script-title-group')).not.toBeNull()
+    expect(roslynPill.closest('.ssis-script-actions')).toBeNull()
+
+    const saveBtn = [...container.querySelectorAll<HTMLButtonElement>('.ssis-script-actions button')].find(b => b.getAttribute('title') === 'Save active script file (Ctrl+S)')!
+    const reserved = [...saveBtn.querySelectorAll<HTMLElement>('.reserved-label [data-reserve]')].map(el => el.dataset.reserve)
+    expect(reserved).toContain('Save*')
+    expect(reserved).toContain('Saving…')
+  })
+
+  it('drops Binding Contract column below 680 px so file list stays readable, overlays on Bindings click, and returns at 680 px (UI-214)', async () => {
+    const fake = createFakeMonaco()
+    const workbench = {
+      monaco: fake.monaco,
+      api: {},
+      ssisStudio: {
+        registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
+        setActiveScriptSession: vi.fn(),
+        refreshSharedScripts: vi.fn()
+      }
+    }
+    let splitClientWidth = 412
+    const resizeCallbacks: Array<() => void> = []
+    class MockResizeObserver {
+      constructor(private readonly cb: ResizeObserverCallback) {
+        resizeCallbacks.push(() => this.cb([], this as unknown as ResizeObserver))
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+
+    const scanWithSlots = {
+      isShared: true,
+      kind: 'scriptTask' as const,
+      tier: 'tierA' as const,
+      bindingHash: 'slots-1',
+      contract: {
+        inputs: [{ name: 'BatchId', clrType: 'int', required: true }],
+        outputs: [],
+        inputColumns: [],
+        outputColumns: []
+      },
+      variableBindings: { BatchId: 'User::BatchId' },
+      inputColumnBindings: {},
+      outputColumnBindings: {},
+      diagnostics: [],
+      availableVariables: ['User::BatchId'],
+      availableInputColumns: [],
+      availableOutputColumns: []
+    }
+    const api: ScriptEditorApi = {
+      updateScriptDocument: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: 'sess-narrow', version: 1, fileCount: 1 } }),
+      saveScriptFile: vi.fn().mockResolvedValue({ ok: true, value: { saved: true, version: 1 } }),
+      scriptDiagnostics: vi.fn().mockResolvedValue({ ok: true, value: { sessionId: 'sess-narrow', version: 1, items: [] } }),
+      scriptComplete: vi.fn().mockResolvedValue({ ok: true, value: { items: [], isIncomplete: false } }),
+      scriptHover: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      scriptDefinition: vi.fn().mockResolvedValue({ ok: true, value: null }),
+      buildScriptTierA: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
+      buildScriptTierB: vi.fn().mockResolvedValue({ ok: true, value: { ok: true, diagnostics: [], warnings: [], elapsedMs: 1 } }),
+      setScriptTier: vi.fn().mockResolvedValue({ ok: true, value: { tier: 'tierA', targetFramework: 'net472', runtimeDeployment: 'frameworkDependent', proxyDeliveryMode: 'verifiedCache' } }),
+      closeScriptSession: vi.fn().mockResolvedValue({ ok: true, value: undefined }),
+      scanScriptContract: vi.fn().mockResolvedValue({ ok: true, value: scanWithSlots }),
+      updateScriptBindings: vi.fn().mockResolvedValue({ ok: true, value: scanWithSlots }),
+      detachSharedScript: vi.fn().mockResolvedValue({ ok: true, value: null })
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, {
+          session: makeBoundSession({ sessionId: 'sess-narrow', isLinked: true }),
+          api,
+          initialContractScan: scanWithSlots
+        })
+      }))
+    })
+
+    const split = container.querySelector<HTMLElement>('.ssis-script-split')!
+    Object.defineProperty(split, 'clientWidth', { get: () => splitClientWidth, configurable: true })
+    await act(async () => { for (const cb of resizeCallbacks) cb() })
+
+    const files = container.querySelector<HTMLElement>('.ssis-script-files')!
+    const slot = container.querySelector<HTMLElement>('.ssis-script-inspector-slot')!
+    const bindingsBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Bindings')!
+
+    // At 412 px (< 680 px): Binding Contract takes no column, Bindings button is unpressed, file list gets 132 px (not 59 px).
+    expect(slot.hasAttribute('hidden')).toBe(true)
+    expect(slot.classList.contains('is-overlay')).toBe(false)
+    expect(bindingsBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(Number.parseInt(files.style.width, 10)).toBeGreaterThanOrEqual(130)
+
+    // Clicking Bindings opens the panel as an overlay >= 240 px without shrinking the file list.
+    await act(async () => { bindingsBtn.click() })
+    expect(slot.hasAttribute('hidden')).toBe(false)
+    expect(slot.classList.contains('is-overlay')).toBe(true)
+    expect(Number.parseInt(slot.style.width, 10)).toBeGreaterThanOrEqual(240)
+    expect(bindingsBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(Number.parseInt(files.style.width, 10)).toBeGreaterThanOrEqual(130)
+
+    // Resizing to 680 px restores the docked column cleanly.
+    splitClientWidth = 680
+    await act(async () => { for (const cb of resizeCallbacks) cb() })
+    expect(slot.hasAttribute('hidden')).toBe(false)
+    expect(slot.classList.contains('is-overlay')).toBe(false)
+    expect(bindingsBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(Number.parseInt(files.style.width, 10)).toBeGreaterThanOrEqual(160)
+    expect(Number.parseInt(slot.style.width, 10)).toBeGreaterThanOrEqual(240)
+  })
 })

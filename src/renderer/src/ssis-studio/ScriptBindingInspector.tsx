@@ -13,6 +13,8 @@ export interface ScriptBindingInspectorProps {
   readonly sourcePath: string
   readonly kind: SsisScriptKind
   readonly isLinked: boolean
+  /** True when opened from a linked package task/component rather than directly from Shared Scripts. */
+  readonly linkedFromPackage?: boolean
   readonly trusted: boolean
   readonly usageSummary?: string
   readonly usages?: readonly SsisSharedScriptUsage[]
@@ -60,6 +62,7 @@ export default function ScriptBindingInspector({
   sourcePath,
   kind,
   isLinked,
+  linkedFromPackage,
   trusted,
   usageSummary,
   usages = [],
@@ -157,6 +160,10 @@ export default function ScriptBindingInspector({
     }).catch(() => {})
   }
 
+  const showLinkedBadge = linkedFromPackage ?? isLinked
+  const showFooterStatus = errorCount > 0 || !trusted || hasAnySlots
+  const showFooterSave = canEditBindings && hasAnySlots
+
   return <aside className="ssis-binding-inspector" aria-label="Script Binding Contract Inspector">
     <div className="ssis-binding-header">
       <div className="ssis-binding-header-title">
@@ -165,7 +172,7 @@ export default function ScriptBindingInspector({
       </div>
       <span className={`ssis-pill ${isLinked ? 'info' : 'neutral'}`}>
         <Icon name={isLinked ? 'link' : 'file-code'} />
-        <span>{isLinked ? 'Linked' : 'Local'}</span>
+        <span>{isLinked ? (showLinkedBadge ? 'Linked' : 'Shared') : 'Local'}</span>
       </span>
     </div>
 
@@ -194,21 +201,19 @@ export default function ScriptBindingInspector({
           </li>)}
         </ul>}
 
-        <div className="ssis-usage-actions">
+        {canDetach && onDetach && <div className="ssis-usage-actions">
           <button
             type="button"
             className="ui-button ssis-detach-btn"
             data-control-variant="secondary"
-            disabled={!canDetach || detaching}
-            title={canDetach
-              ? 'Copy this shared script into a package-local folder (scripts/<Package>/<Task>/) with a fresh VSTAProjectName, leaving other packages untouched'
-              : 'Open this linked script from a package target to detach a package-local copy'}
-            onClick={() => { if (onDetach) void onDetach() }}
+            disabled={detaching}
+            title="Copy this shared script into a package-local folder (scripts/<Package>/<Task>/) with a fresh VSTAProjectName, leaving other packages untouched"
+            onClick={() => { void onDetach() }}
           >
             <Icon name="debug-disconnect" />
             <span>{detaching ? 'Detaching…' : 'Detach to Local Copy'}</span>
           </button>
-        </div>
+        </div>}
       </section>}
 
       {loading && <div className="ssis-binding-empty">
@@ -349,12 +354,12 @@ export default function ScriptBindingInspector({
       </datalist>
     </div>
 
-    <div className="ssis-binding-footer">
-      <span className={`ssis-binding-status${errorCount > 0 ? ' is-error' : ''}`}>
+    {(showFooterStatus || showFooterSave) && <div className="ssis-binding-footer">
+      {showFooterStatus && <span className={`ssis-binding-status${errorCount > 0 ? ' is-error' : ''}`}>
         <Icon name={errorCount > 0 ? 'error' : 'pass'} />
         <span>{errorCount > 0 ? `${errorCount} missing or invalid` : (trusted ? 'Contract ready' : 'Restricted Mode')}</span>
-      </span>
-      {canEditBindings && hasAnySlots && <button
+      </span>}
+      {showFooterSave && <button
         type="button"
         className="ui-button primary ssis-mini-btn"
         disabled={!dirty || saving}
@@ -363,6 +368,6 @@ export default function ScriptBindingInspector({
         <Icon name="save" />
         <span>{saving ? 'Saving…' : 'Save Bindings'}</span>
       </button>}
-    </div>
+    </div>}
   </aside>
 }

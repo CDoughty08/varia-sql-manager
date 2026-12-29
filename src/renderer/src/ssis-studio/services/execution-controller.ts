@@ -186,7 +186,7 @@ export class SsisExecutionController {
     if (settled) this.host.patch({ executionsByPackage: settled.executionsByPackage, perfByPackage: settled.perfByPackage })
   }
 
-  async startLocalExecution(input: SsisStartExecutionInput, packageName: string): Promise<SsisStartExecutionResult> {
+  async startLocalExecution(input: SsisStartExecutionInput, packageName: string, requestedStartedAtMs?: number): Promise<SsisStartExecutionResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.startExecution) {
       return {
@@ -206,49 +206,55 @@ export class SsisExecutionController {
       this.host.patch({ liveViewersByPackage: nextLive })
     }
     const closings = this.viewerClosings.get(input.packageId)
-    const result = unwrap(await ssis.startExecution(effectiveInput))
-    if (this.host.isDisposed()) return result
-    if (result.supported) {
-      const curSnap = this.host.getSnapshot()
-      const existing = curSnap.executionsByPackage[input.packageId]
-      const alreadyTerminal = !!existing
-        && existing.runId === result.runId
-        && (existing.status === 'succeeded' || existing.status === 'failed' || existing.status === 'cancelled')
-      if (!alreadyTerminal) this.trackLocalLongRun(result.runId, result.packageName || packageName)
-      if (!existing || existing.runId !== result.runId) {
-        const startedAtMs = Date.now()
-        const effectiveName = result.packageName || packageName
-        const tracker = this.reducer.ensureLivePerfTracker(input.packageId, result.runId, effectiveName, startedAtMs, 'starting')
-        const livePerfSnapshot = this.reducer.buildLiveSnapshotFromTracker(tracker, undefined, startedAtMs)
-        this.host.patch({
-          executionsByPackage: {
-            ...curSnap.executionsByPackage,
-            [input.packageId]: {
-              runId: result.runId,
-              packageId: input.packageId,
-              packageName: effectiveName,
-              scope: result.scope,
-              status: 'starting',
-              targetBand: result.targetBand,
-              startedAtMs,
-              nodeStatuses: {},
-              pathRowCounts: {},
-              logs: [],
-              errorCount: 0,
-              warningCount: 0,
-              droppedCount: 0
-            }
-          },
-          perfByPackage: { ...curSnap.perfByPackage, [input.packageId]: livePerfSnapshot }
-        })
+    const startTime = requestedStartedAtMs ?? Date.now()
+    const pendingToken = this.reducer.rememberPendingStart(input.packageId, startTime)
+    try {
+      const result = unwrap(await ssis.startExecution(effectiveInput))
+      if (this.host.isDisposed()) return result
+      if (result.supported) {
+        const curSnap = this.host.getSnapshot()
+        const existing = curSnap.executionsByPackage[input.packageId]
+        const alreadyTerminal = !!existing
+          && existing.runId === result.runId
+          && (existing.status === 'succeeded' || existing.status === 'failed' || existing.status === 'cancelled')
+        if (!alreadyTerminal) this.trackLocalLongRun(result.runId, result.packageName || packageName)
+        if (!existing || existing.runId !== result.runId) {
+          const startedAtMs = this.reducer.consumePendingStart(input.packageId, pendingToken) ?? startTime
+          const effectiveName = result.packageName || packageName
+          const tracker = this.reducer.ensureLivePerfTracker(input.packageId, result.runId, effectiveName, startedAtMs, 'starting')
+          const livePerfSnapshot = this.reducer.buildLiveSnapshotFromTracker(tracker, undefined, startedAtMs)
+          this.host.patch({
+            executionsByPackage: {
+              ...curSnap.executionsByPackage,
+              [input.packageId]: {
+                runId: result.runId,
+                packageId: input.packageId,
+                packageName: effectiveName,
+                scope: result.scope,
+                status: 'starting',
+                targetBand: result.targetBand,
+                startedAtMs,
+                nodeStatuses: {},
+                pathRowCounts: {},
+                logs: [],
+                errorCount: 0,
+                warningCount: 0,
+                droppedCount: 0
+              }
+            },
+            perfByPackage: { ...curSnap.perfByPackage, [input.packageId]: livePerfSnapshot }
+          })
+        }
+        // Closed while the run was starting: neither side knew yet which run to close them for.
+        if (this.viewerClosings.get(input.packageId) !== closings) {
+          this.detachActiveDataViewers(input.packageId)
+          this.scrubDataViewers(input.packageId)
+        }
       }
-      // Closed while the run was starting: neither side knew yet which run to close them for.
-      if (this.viewerClosings.get(input.packageId) !== closings) {
-        this.detachActiveDataViewers(input.packageId)
-        this.scrubDataViewers(input.packageId)
-      }
+      return result
+    } finally {
+      this.reducer.clearPendingStart(input.packageId, pendingToken)
     }
-    return result
   }
 
   async resumeLocalExecution(runId: string): Promise<SsisResumeExecutionResult> {

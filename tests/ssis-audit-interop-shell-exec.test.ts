@@ -1136,7 +1136,11 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       canJumpToDiagnostic: item => !!item.nodeId,
       onJumpToDiagnostic: vi.fn()
     }))
-    expect(probMounted.host.textContent).toContain('Package changed since last live COM validation')
+    const staleChip = probMounted.host.querySelector<HTMLButtonElement>('.ssis-problem-status-chip')
+    expect(staleChip?.textContent).toContain('Validation stale')
+    act(() => { staleChip?.click() })
+    expect(document.querySelector('.ssis-problem-status-popover')?.textContent).toContain('Package changed since last live COM validation')
+    act(() => { staleChip?.click() })
     const listItems = [...probMounted.host.querySelectorAll('[role="listitem"]')]
     expect(listItems[0]!.tagName).toBe('BUTTON') // jumpable
     expect(listItems[1]!.tagName).toBe('DIV') // non-jumpable

@@ -6,7 +6,7 @@ import type {
   SsisExecutionStatus,
   SsisNodeExecutionStatus
 } from '../../../shared/ssis-studio/execution'
-import type { SsisDiagnosticItem } from '../../../shared/ssis-studio/diagnostics'
+import { countMergedDiagnostics, mergeSsisDiagnostics, type SsisDiagnosticItem } from '../../../shared/ssis-studio/diagnostics'
 import { formatPerfDuration, ssisPerfLimits, type SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
 import {
   SSIS_TARGET_AUTO_ID,
@@ -560,10 +560,12 @@ export default function RunBar({
         data-testid="ssis-portability-badge-btn"
         onClick={onTogglePortability}
       >
-        {effectivePortabilityLoading && !effectivePortabilityReport
-          ? <Icon name="loading" spin />
-          : <span className={`ssis-port-dot is-${portabilityBadge.tone}`} aria-hidden="true" />}
-        <span {...overflowLabel(4)} className="ssis-port-badge-label">{portabilityBadge.label}</span>
+        <span className="ssis-port-badge-glyph" aria-hidden="true">
+          {effectivePortabilityLoading && !effectivePortabilityReport
+            ? <Icon name="loading" spin />
+            : <span className={`ssis-port-dot is-${portabilityBadge.tone}`} />}
+        </span>
+        <span {...overflowLabel(4)} className="ssis-port-badge-label"><ReservedLabel text={portabilityBadge.label} options={['Portability', 'Checking…', '100% Native']} /></span>
         {portabilityBadge.compactCount && <span className="ssis-port-badge-compact-count">{portabilityBadge.compactCount}</span>}
       </button>}
 
@@ -862,22 +864,10 @@ export function ExecutionOutputDock({
     else setInternalTab(tab)
   }
 
-  const problemCounts = useMemo(() => {
-    let errors = 0
-    let warnings = 0
-    let total = 0
-    for (const d of validationDiagnostics) {
-      total++
-      if (d.severity === 'error') errors++
-      else if (d.severity === 'warning') warnings++
-    }
-    for (const d of linterDiagnostics) {
-      total++
-      if (d.severity === 'error') errors++
-      else if (d.severity === 'warning') warnings++
-    }
-    return { total, errors, warnings }
-  }, [linterDiagnostics, validationDiagnostics])
+  const problemCounts = useMemo(
+    () => countMergedDiagnostics(mergeSsisDiagnostics(validationDiagnostics, linterDiagnostics, packageName)),
+    [linterDiagnostics, validationDiagnostics, packageName]
+  )
 
   if (!open) return null
 

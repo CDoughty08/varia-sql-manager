@@ -72,8 +72,30 @@ export class SsisExecutionEventReducer {
   readonly closedViewerRuns = new Set<string>()
   /** Runs that are gone from Varia or that it stopped: none of their events count, except the end of one still shown as going. */
   readonly tombstonedRunPackages = new Set<string>()
+  /** Click-time start timestamps for runs currently launching, so the run timer never jumps backward when `started` arrives. */
+  private readonly pendingStarts = new Map<string, { readonly token: number; readonly startedAtMs: number }>()
+  private nextPendingStartToken = 1
 
   constructor(private readonly callbacks: ExecutionReducerCallbacks) {}
+
+  rememberPendingStart(packageId: string, startedAtMs: number): number {
+    const token = this.nextPendingStartToken++
+    this.pendingStarts.set(packageId, { token, startedAtMs })
+    return token
+  }
+
+  consumePendingStart(packageId: string, token?: number): number | undefined {
+    const entry = this.pendingStarts.get(packageId)
+    if (!entry) return undefined
+    if (token !== undefined && entry.token !== token) return undefined
+    this.pendingStarts.delete(packageId)
+    return entry.startedAtMs
+  }
+
+  clearPendingStart(packageId: string, token: number): void {
+    const entry = this.pendingStarts.get(packageId)
+    if (entry && entry.token === token) this.pendingStarts.delete(packageId)
+  }
 
   rememberViewerTombstone(runId: string, viewerId?: string, packageId?: string): void {
     if (!runId) return
@@ -228,13 +250,14 @@ export class SsisExecutionEventReducer {
 
       const curMap = getExecMap()
       const prev = curMap[event.packageId]
-      const base: SsisPackageExecutionState = prev && prev.runId === event.runId ? prev : {
+      const isExistingRun = Boolean(prev && prev.runId === event.runId)
+      const base: SsisPackageExecutionState = isExistingRun ? prev! : {
         runId: event.runId,
         packageId: event.packageId,
         packageName: event.type === 'started' ? event.packageName : (prev?.packageName ?? ''),
         scope: event.type === 'started' || event.type === 'paused' ? event.scope : (prev?.scope ?? 'package'),
         status: 'running',
-        startedAtMs: Date.now(),
+        startedAtMs: (event.type !== 'completed' ? this.consumePendingStart(event.packageId) : undefined) ?? Date.now(),
         nodeStatuses: {},
         pathRowCounts: {},
         logs: [],

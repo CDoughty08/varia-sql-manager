@@ -2,10 +2,13 @@
 // alongside explicit on-demand live COM Validate Package diagnostics (PR 7G).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
 import { useId, useMemo, useState } from 'react'
-import type {
-  SsisDiagnosticItem,
-  SsisDiagnosticSeverity,
-  SsisDiagnosticSource
+import {
+  countMergedDiagnostics,
+  diagnosticTargetLabel,
+  mergeSsisDiagnostics,
+  type SsisDiagnosticItem,
+  type SsisDiagnosticSeverity,
+  type SsisDiagnosticSource
 } from '../../../shared/ssis-studio/diagnostics'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
@@ -13,8 +16,9 @@ import EmptyState from '../kit/EmptyState'
 import ReservedLabel from '../kit/ReservedLabel'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
+import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
 import BarChoice from './BarChoice'
-import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel, overflowText } from './ToolbarOverflow'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
 export type ProblemSourceFilter = 'all' | SsisDiagnosticSource
@@ -48,12 +52,6 @@ function severityIcon(severity: SsisDiagnosticSeverity): IconId {
   return 'info'
 }
 
-function severityRank(severity: SsisDiagnosticSeverity): number {
-  if (severity === 'error') return 0
-  if (severity === 'warning') return 1
-  return 2
-}
-
 export default function ProblemsPanel({
   packageName,
   linterDiagnostics,
@@ -79,35 +77,23 @@ export default function ProblemsPanel({
   const [severityFilter, setSeverityFilter] = useState<ProblemSeverityFilter>('all')
   const [sourceFilter, setSourceFilter] = useState<ProblemSourceFilter>('all')
   const [search, setSearch] = useState('')
+  const [statusPopoverOpen, setStatusPopoverOpen] = useState(false)
+  const [lintErrorOpen, setLintErrorOpen] = useState(false)
 
-  const combined = useMemo(() => {
-    const all = [...validationDiagnostics, ...linterDiagnostics]
-    return all.sort((a, b) => {
-      const rankDiff = severityRank(a.severity) - severityRank(b.severity)
-      if (rankDiff !== 0) return rankDiff
-      if (a.source !== b.source) return a.source === 'validate' ? -1 : 1
-      return a.code.localeCompare(b.code)
-    })
-  }, [linterDiagnostics, validationDiagnostics])
+  const combined = useMemo(
+    () => mergeSsisDiagnostics(validationDiagnostics, linterDiagnostics, packageName),
+    [linterDiagnostics, validationDiagnostics, packageName]
+  )
 
-  const counts = useMemo(() => {
-    let errors = 0
-    let warnings = 0
-    let infos = 0
-    for (const item of combined) {
-      if (item.severity === 'error') errors++
-      else if (item.severity === 'warning') warnings++
-      else infos++
-    }
-    return { total: combined.length, errors, warnings, infos }
-  }, [combined])
+  const counts = useMemo(() => countMergedDiagnostics(combined), [combined])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return combined.filter(item => {
-      if (severityFilter !== 'all' && item.severity !== severityFilter) return false
-      if (sourceFilter !== 'all' && item.source !== sourceFilter) return false
+    return combined.filter(entry => {
+      if (severityFilter !== 'all' && entry.severity !== severityFilter) return false
+      if (sourceFilter !== 'all' && !entry.sources.includes(sourceFilter)) return false
       if (!q) return true
+      const { item } = entry
       return item.code.toLowerCase().includes(q)
         || item.message.toLowerCase().includes(q)
         || (item.objectName?.toLowerCase().includes(q) ?? false)
@@ -115,6 +101,8 @@ export default function ProblemsPanel({
         || (item.subComponent?.toLowerCase().includes(q) ?? false)
     })
   }, [combined, severityFilter, sourceFilter, search])
+
+  const hasMergedSources = useMemo(() => filtered.some(entry => entry.sources.length > 1), [filtered])
 
   const counted = (value: string, name: string, count: number) => ({ value, label: `${name} (${count})`, widest: `${name} (999)` })
   const severities = [
@@ -125,11 +113,41 @@ export default function ProblemsPanel({
   ]
   const sources = [
     { value: 'all', label: 'All Sources' },
-    counted('linter', 'Linter', linterDiagnostics.length),
-    counted('validate', 'Validate', validationDiagnostics.length)
+    counted('linter', 'Linter', counts.linterCount),
+    counted('validate', 'Validate', counts.validateCount)
   ]
   const chooseSeverity = (next: string) => setSeverityFilter(next as ProblemSeverityFilter)
   const chooseSource = (next: string) => setSourceFilter(next as ProblemSourceFilter)
+
+  const hasStaleNotice = validationStale && (validationDiagnostics.length > 0 || !!validationSummary)
+  const hasValidationChip = Boolean(validationSummary || hasStaleNotice || truncated)
+  const validationMeta = validationMode && validationElapsedMs !== undefined
+    ? ` (${validationMode} mode, ${validationElapsedMs} ms)`
+    : ''
+  const validationFullText = validationSummary
+    ? `${validationSummary}${validationMeta}`
+    : hasStaleNotice
+      ? 'Package changed since last live COM validation — click Validate to refresh validation diagnostics.'
+      : 'Diagnostic output reached the 2,000-item bound and was truncated.'
+  const validationChipTone: StateChipTone = validationStatus === 'failed'
+    ? 'error'
+    : (hasStaleNotice || truncated)
+      ? 'warning'
+      : validationStatus === 'succeeded'
+        ? 'success'
+        : 'info'
+  const validationChipIcon: IconId = validationChipTone === 'error'
+    ? 'error'
+    : validationChipTone === 'warning'
+      ? 'warning'
+      : validationChipTone === 'success'
+        ? 'pass'
+        : 'info'
+  const validationChipLabel = hasStaleNotice
+    ? 'Validation stale'
+    : validationSummary
+      ? `${validationSummary}${validationMeta}`
+      : '2,000-item limit reached'
 
   return <div className="ssis-problems-panel" role="region" aria-label={`Problems for ${packageName}`}>
     <div className="ssis-problems-toolbar" role="toolbar" aria-label="Problems controls">
@@ -144,6 +162,64 @@ export default function ProblemsPanel({
       </BarChoice>
 
       <div className="ssis-bar-spacer" />
+
+      {lintError && <StateChipPopover
+        open={lintErrorOpen}
+        onOpenChange={setLintErrorOpen}
+        tone="error"
+        placement="above"
+        align="end"
+        triggerClassName="ssis-problem-status-chip"
+        triggerTitle={lintError}
+        triggerAriaLabel={`Linter error: ${lintError}`}
+        triggerDataAttributes={overflowText}
+        triggerContent={<>
+          <Icon name="error" />
+          <span className="ssis-problem-status-text">{lintError}</span>
+        </>}
+        popoverRole="alert"
+        popoverAriaLabel="Linter error details"
+      >
+        <div className="ssis-problem-status-popover">
+          <div className="ssis-problem-status-popover-row is-error">
+            <Icon name="error" />
+            <span>{lintError}</span>
+          </div>
+        </div>
+      </StateChipPopover>}
+
+      {hasValidationChip && <StateChipPopover
+        open={statusPopoverOpen}
+        onOpenChange={setStatusPopoverOpen}
+        tone={validationChipTone}
+        placement="above"
+        align="end"
+        triggerClassName="ssis-problem-status-chip"
+        triggerTitle={validationSummary ?? validationFullText}
+        triggerAriaLabel={`Validation result: ${validationFullText}`}
+        triggerDataAttributes={overflowText}
+        triggerContent={<>
+          <Icon name={validationChipIcon} />
+          <span className="ssis-problem-status-text" title={validationSummary ?? validationFullText}>{validationChipLabel}</span>
+        </>}
+        popoverRole="status"
+        popoverAriaLabel="Validation result details"
+      >
+        <div className="ssis-problem-status-popover">
+          {validationSummary && <div className={`ssis-problem-status-popover-row is-${validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'ok' : 'info'}`}>
+            <Icon name={validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'pass' : 'info'} />
+            <span>{validationSummary}{validationMeta}</span>
+          </div>}
+          {hasStaleNotice && <div className="ssis-problem-status-popover-row is-warning">
+            <Icon name="warning" />
+            <span>Package changed since last live COM validation — click Validate to refresh validation diagnostics.</span>
+          </div>}
+          {truncated && <div className="ssis-problem-status-popover-row is-warning">
+            <Icon name="warning" />
+            <span>Diagnostic output reached the 2,000-item bound and was truncated.</span>
+          </div>}
+        </div>
+      </StateChipPopover>}
 
       {configLoaded && <span {...overflowFigure} className="ssis-pill neutral ssis-problem-config-pill" title="Custom .varia/linter.json rules active">
         linter.json
@@ -190,46 +266,27 @@ export default function ProblemsPanel({
       <ToolbarOverflow />
     </div>
 
-    {(lintError || validationSummary || truncated || (validationStale && (validationDiagnostics.length > 0 || !!validationSummary))) && <div className="ssis-problems-banners">
-      {lintError && <div className="ssis-problem-banner is-error" role="alert">
-        <Icon name="error" />
-        <span>{lintError}</span>
-      </div>}
-      {validationStale && (validationDiagnostics.length > 0 || !!validationSummary) && <div className="ssis-problem-banner is-warning" role="status">
-        <Icon name="warning" />
-        <span>Package changed since last live COM validation — click Validate to refresh validation diagnostics.</span>
-      </div>}
-      {validationSummary && <div className={`ssis-problem-banner is-${validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'ok' : 'info'}`} role="status">
-        <Icon name={validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'pass' : 'info'} />
-        <span title={validationSummary}>
-          {validationSummary}
-          {validationMode && validationElapsedMs !== undefined ? ` (${validationMode} mode, ${validationElapsedMs} ms)` : ''}
-        </span>
-      </div>}
-      {truncated && <div className="ssis-problem-banner is-warning" role="status">
-        <Icon name="warning" />
-        <span>Diagnostic output reached the 2,000-item bound and was truncated.</span>
-      </div>}
-    </div>}
-
-    <div className="ssis-problems-list" role="list" aria-label="Package diagnostics">
+    <div className={`ssis-problems-list${hasMergedSources ? ' has-merged-sources' : ''}`} role="list" aria-label="Package diagnostics">
       {filtered.length === 0 ? linting
         ? <EmptyState icon="loading" title="Checking the package…" />
         : combined.length === 0
           ? <EmptyState icon="pass" title="No problems found" detail="The offline checks found nothing. Validate also checks the package with the SSIS runtime." />
-          : <EmptyState icon="filter" title="No matching problems" detail="No problem matches the severity, source and text filters." /> : filtered.map((diag, idx) => {
+          : <EmptyState icon="filter" title="No matching problems" detail="No problem matches the severity, source and text filters." /> : filtered.map((entry, idx) => {
+        const diag = entry.item
         const jumpable = canJumpToDiagnostic(diag)
-        const targetLabel = diag.objectName || diag.subComponent || diag.surface || packageName
-        const rowKey = `${diag.source}:${diag.code}:${diag.nodeId ?? diag.refId ?? ''}:${idx}`
+        const targetLabel = diagnosticTargetLabel(diag, packageName)
+        const rowKey = `${entry.sources.join('+')}:${diag.code}:${diag.nodeId ?? diag.refId ?? ''}:${idx}`
         const content = <>
-          <span className={`ssis-problem-sev is-${diag.severity}`} aria-label={diag.severity}>
-            <Icon name={severityIcon(diag.severity)} />
+          <span className={`ssis-problem-sev is-${entry.severity}`} aria-label={entry.severity}>
+            <Icon name={severityIcon(entry.severity)} />
           </span>
           <span className="ssis-problem-code" title={diag.ruleTitle ?? diag.code}>
             {diag.code}
           </span>
-          <span className={`ssis-problem-source is-${diag.source}`}>
-            {diag.source === 'linter' ? 'Linter' : 'Validate'}
+          <span className="ssis-problem-sources">
+            {entry.sources.map(src => <span key={src} className={`ssis-problem-source is-${src}`}>
+              {src === 'linter' ? 'Linter' : 'Validate'}
+            </span>)}
           </span>
           <span className="ssis-problem-target" title={targetLabel}>
             {targetLabel}
@@ -245,7 +302,7 @@ export default function ProblemsPanel({
           return <div
             key={rowKey}
             role="listitem"
-            className={`ssis-problem-row is-${diag.severity}`}
+            className={`ssis-problem-row is-${entry.severity}`}
             title={diag.message}
           >
             {content}
@@ -255,7 +312,7 @@ export default function ProblemsPanel({
           key={rowKey}
           type="button"
           role="listitem"
-          className={`ssis-problem-row is-${diag.severity} is-jumpable`}
+          className={`ssis-problem-row is-${entry.severity} is-jumpable`}
           title={`Jump to ${targetLabel}`}
           onClick={() => onJumpToDiagnostic(diag)}
         >

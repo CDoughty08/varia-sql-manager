@@ -30,6 +30,7 @@ import type {
 import { useWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
 import ModalPortal from '../kit/ModalPortal'
+import ReservedLabel from '../kit/ReservedLabel'
 import ResizableDock from '../kit/ResizableDock'
 import { SplitSash } from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
@@ -71,6 +72,8 @@ const SCRIPT_INSPECTOR_BOUNDS: SplitSizeBounds = {
   minOtherSize: 280,
   maxShare: 0.48
 }
+
+export const SCRIPT_INSPECTOR_DOCK_MIN_WIDTH = 280 + SCRIPT_FILES_BOUNDS.minSize + SCRIPT_INSPECTOR_BOUNDS.minSize
 
 export type ScriptEditorApi = Pick<
   SsisStudioApi,
@@ -273,6 +276,55 @@ export default function ScriptEditorTab({
   const [loadingLibs, setLoadingLibs] = useState(false)
   const [selectedLibPath, setSelectedLibPath] = useState('')
   const [libError, setLibError] = useState('')
+  const [inspectorOverlayOpen, setInspectorOverlayOpen] = useState(false)
+
+  const addFileBtnRef = useRef<HTMLButtonElement | null>(null)
+  const addFileInputRef = useRef<HTMLInputElement | null>(null)
+  const addNugetBtnRef = useRef<HTMLButtonElement | null>(null)
+  const addNugetInputRef = useRef<HTMLInputElement | null>(null)
+  const addLibBtnRef = useRef<HTMLButtonElement | null>(null)
+  const addLibSelectRef = useRef<HTMLSelectElement | null>(null)
+  const addLibCancelBtnRef = useRef<HTMLButtonElement | null>(null)
+  const bindingsBtnRef = useRef<HTMLButtonElement | null>(null)
+
+  const closeAddFile = useCallback((restoreFocus = false) => {
+    setAddFileOpen(false)
+    setAddFileError('')
+    setNewFileName('')
+    if (restoreFocus) addFileBtnRef.current?.focus()
+  }, [])
+
+  const closeAddNuget = useCallback((restoreFocus = false) => {
+    setAddNugetOpen(false)
+    setNugetError('')
+    setNugetId('')
+    setNugetVersion('')
+    setVerifyResult(null)
+    if (restoreFocus) addNugetBtnRef.current?.focus()
+  }, [])
+
+  const closeAddLib = useCallback((restoreFocus = false) => {
+    setAddLibOpen(false)
+    setLibError('')
+    if (restoreFocus) addLibBtnRef.current?.focus()
+  }, [])
+
+  useEffect(() => {
+    if (addFileOpen) addFileInputRef.current?.focus()
+  }, [addFileOpen])
+
+  useEffect(() => {
+    if (addNugetOpen) addNugetInputRef.current?.focus()
+  }, [addNugetOpen])
+
+  useEffect(() => {
+    if (!addLibOpen) return
+    if (!loadingLibs && availableLibs.length > 0) {
+      addLibSelectRef.current?.focus()
+    } else {
+      addLibCancelBtnRef.current?.focus()
+    }
+  }, [addLibOpen, loadingLibs, availableLibs.length])
 
   const [building, setBuilding] = useState(false)
   const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 })
@@ -421,12 +473,24 @@ export default function ScriptEditorTab({
     return () => observer.dispose()
   }, [])
 
+  const inspectorNarrow = splitWidth !== undefined && splitWidth < SCRIPT_INSPECTOR_DOCK_MIN_WIDTH
+  useEffect(() => {
+    if (!inspectorNarrow && inspectorOverlayOpen) {
+      setInspectorOpen(true)
+      setInspectorOverlayOpen(false)
+    }
+  }, [inspectorNarrow, inspectorOverlayOpen, setInspectorOpen])
+  const inspectorDocked = inspectorOpen && !inspectorNarrow
+  const inspectorOverlay = inspectorNarrow && inspectorOverlayOpen
+  const inspectorShown = inspectorDocked || inspectorOverlay
+
   const scriptRailSpecs = useMemo(() => ([
     { id: 'files' as const, storageKey: 'ssis.script.files', bounds: SCRIPT_FILES_BOUNDS, open: true },
-    { id: 'bindingInspector' as const, storageKey: 'ssis.script.bindingInspector', bounds: SCRIPT_INSPECTOR_BOUNDS, open: inspectorOpen }
-  ]), [inspectorOpen])
+    { id: 'bindingInspector' as const, storageKey: 'ssis.script.bindingInspector', bounds: SCRIPT_INSPECTOR_BOUNDS, open: inspectorDocked }
+  ]), [inspectorDocked])
   const scriptRails = useFlexPanes(splitWidth, 0, 280, scriptRailSpecs)
 
+  const openedFromPackageTask = Boolean(session.packageId && session.targetId)
   const effectiveIsLinked = Boolean(session.isLinked || contractScan?.isShared || matchedSharedEntry)
   const effectiveUsageSummary = sharedUsageSummary ?? session.sharedUsageSummary ?? matchedSharedEntry?.usageSummary
   const effectiveUsages = sharedUsages ?? session.sharedUsages ?? matchedSharedEntry?.usages ?? []
@@ -754,7 +818,7 @@ export default function ScriptEditorTab({
   }, [resolvedApi, session.tier, session.trusted, session.sessionId, session.scriptName, session.runtimeDeployment, deliveryMode, runtimeDeployment, tierBDisplayName, activeStore, setBottomTab, setBuildOutcome, setStatusMessage])
 
   const canEditBindings = Boolean(resolvedBindingTarget && resolvedApi?.updateScriptBindings)
-  const canDetach = Boolean(effectiveIsLinked && ((resolvedBindingTarget && resolvedApi?.detachSharedScript) || onDetached))
+  const canDetach = Boolean(effectiveIsLinked && openedFromPackageTask && ((resolvedBindingTarget && resolvedApi?.detachSharedScript) || onDetached))
 
   const handleSaveBindings = useCallback(async (next: {
     readonly variableBindings: Readonly<Record<string, string>>
@@ -1589,14 +1653,29 @@ export default function ScriptEditorTab({
             { value: 'selfContained', label: 'Self-Contained (win-x64)', title: 'Self-Contained (win-x64): publishes a single-file worker .exe — zero .NET runtime required on the SQL Server host' }
           ]} />}
         <span className="ssis-pill neutral">{formatTargetSql(session.targetServerVersion)}</span>
-        {effectiveIsLinked && <span className="ssis-pill info ssis-linked-pill" title={`Linked shared script (${session.sourcePath})`}>
+        {effectiveIsLinked && <span
+          className="ssis-pill info ssis-linked-pill"
+          title={openedFromPackageTask ? `Linked shared script (${session.sourcePath})` : `Shared script (${session.sourcePath})`}
+        >
           <Icon name="link" />
-          <span>{effectiveUsageSummary || 'Linked Shared Script'}</span>
+          <span>{effectiveUsageSummary || (openedFromPackageTask ? 'Linked Shared Script' : 'Shared Script')}</span>
         </span>}
         {!session.trusted && <span className="ssis-pill warn">
           <Icon name="warning" />
           <span>Restricted Mode</span>
         </span>}
+        <span className={`ssis-pill ${errorCount > 0 ? 'error' : warningCount > 0 ? 'warn' : 'ok'}`} role="status">
+          <Icon name={errorCount > 0 ? 'error' : warningCount > 0 ? 'warning' : 'pass'} />
+          <span>
+            {diagnosticsLoading
+              ? 'Roslyn: analyzing…'
+              : errorCount > 0
+                ? `Roslyn: ${errorCount} ${errorCount === 1 ? 'error' : 'errors'}${warningCount > 0 ? `, ${warningCount} warn` : ''}`
+                : warningCount > 0
+                  ? `Roslyn: 0 errors, ${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`
+                  : 'Roslyn: 0 errors'}
+          </span>
+        </span>
       </div>
 
       <div className="ssis-script-actions">
@@ -1637,11 +1716,11 @@ export default function ScriptEditorTab({
           <span>{syncingWrappers ? 'Syncing…' : 'Sync Wrappers'}</span>
         </button>}
 
-        {effectiveIsLinked && <button
+        {effectiveIsLinked && canDetach && <button
           type="button"
           className="ui-button"
           data-control-variant="secondary"
-          disabled={!canDetach || detaching}
+          disabled={detaching}
           title="Copy this shared script into a package-local folder with a fresh VSTAProjectName"
           onClick={() => { void handleDetachToLocal() }}
         >
@@ -1650,28 +1729,20 @@ export default function ScriptEditorTab({
         </button>}
 
         <button
+          ref={bindingsBtnRef}
           type="button"
-          className={`ui-button${inspectorOpen ? ' is-pressed' : ''}`}
+          className={`ui-button${inspectorShown ? ' is-pressed' : ''}`}
           data-control-variant="secondary"
-          aria-pressed={inspectorOpen}
+          aria-pressed={inspectorShown}
           title="Toggle Declared Binding Contract Inspector"
-          onClick={() => setInspectorOpen(prev => !prev)}
+          onClick={() => {
+            if (inspectorNarrow) setInspectorOverlayOpen(prev => !prev)
+            else setInspectorOpen(prev => !prev)
+          }}
         >
           <Icon name="plug" />
           <span>Bindings</span>
         </button>
-        <span className={`ssis-pill ${errorCount > 0 ? 'error' : warningCount > 0 ? 'warn' : 'ok'}`} role="status">
-          <Icon name={errorCount > 0 ? 'error' : warningCount > 0 ? 'warning' : 'pass'} />
-          <span>
-            {diagnosticsLoading
-              ? 'Roslyn: analyzing…'
-              : errorCount > 0
-                ? `Roslyn: ${errorCount} ${errorCount === 1 ? 'error' : 'errors'}${warningCount > 0 ? `, ${warningCount} warn` : ''}`
-                : warningCount > 0
-                  ? `Roslyn: 0 errors, ${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`
-                  : 'Roslyn: 0 errors'}
-          </span>
-        </span>
 
         {!session.trusted && onTrustWorkspace && <button
           type="button"
@@ -1704,7 +1775,7 @@ export default function ScriptEditorTab({
           onClick={() => { void handleSaveActive() }}
         >
           <Icon name="save" />
-          <span>{saving ? 'Saving…' : activeIsDirty ? 'Save*' : 'Save'}</span>
+          <ReservedLabel text={saving ? 'Saving…' : activeIsDirty ? 'Save*' : 'Save'} options={['Save', 'Save*', 'Saving…']} />
         </button>
 
         <button
@@ -1733,22 +1804,27 @@ export default function ScriptEditorTab({
       </div>
     </header>
 
-    <div ref={splitRef} className={`ssis-script-split${inspectorOpen ? ' has-inspector' : ''}`}>
+    <div ref={splitRef} className={`ssis-script-split${inspectorDocked ? ' has-inspector' : ''}`}>
       <aside className="ssis-script-files" aria-label="Script project files" style={{ width: `${scriptRails.files.size}px` }}>
         <div className="ssis-script-files-section">
           <div className="ssis-script-files-heading">
             <Icon name="folder-opened" />
             <span className="ssis-script-heading-label">{session.scriptName}</span>
             {resolvedApi?.createScriptFile && <button
+              ref={addFileBtnRef}
               type="button"
               className="ssis-script-head-btn"
               aria-label="Add C# file"
               title="Create a new .cs source file in this script folder"
               onClick={() => {
-                setAddFileOpen(prev => !prev)
-                setAddNugetOpen(false)
-                setAddLibOpen(false)
-                setAddFileError('')
+                if (addFileOpen) {
+                  closeAddFile(false)
+                } else {
+                  setAddFileOpen(true)
+                  closeAddNuget(false)
+                  closeAddLib(false)
+                  setAddFileError('')
+                }
               }}
             >
               <Icon name="add" />
@@ -1761,8 +1837,16 @@ export default function ScriptEditorTab({
               event.preventDefault()
               void handleCreateFile()
             }}
+            onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                closeAddFile(true)
+              }
+            }}
           >
             <input
+              ref={addFileInputRef}
               type="text"
               className="ui-field ssis-ed-mono"
               aria-label="New C# file name"
@@ -1775,12 +1859,6 @@ export default function ScriptEditorTab({
                 setNewFileName(event.target.value)
                 if (addFileError) setAddFileError('')
               }}
-              onKeyDown={event => {
-                if (event.key === 'Escape') {
-                  setAddFileOpen(false)
-                  setAddFileError('')
-                }
-              }}
             />
             {addFileError && <div className="ssis-script-inline-err" role="alert">{addFileError}</div>}
             <div className="ssis-script-inline-actions">
@@ -1792,7 +1870,7 @@ export default function ScriptEditorTab({
                 className="ui-button"
                 data-control-variant="secondary"
                 disabled={creatingFile}
-                onClick={() => { setAddFileOpen(false); setAddFileError('') }}
+                onClick={() => closeAddFile(true)}
               >
                 Cancel
               </button>
@@ -1830,22 +1908,28 @@ export default function ScriptEditorTab({
             <span className="ssis-script-heading-label">References</span>
             {resolvedApi?.updateScriptManifestReferences && <div className="ssis-script-head-actions">
               <button
+                ref={addNugetBtnRef}
                 type="button"
                 className="ssis-script-head-btn"
                 aria-label="Add NuGet package"
                 title="Add a NuGet package reference (restores at build time via dotnet restore)"
                 disabled={updatingRefs}
                 onClick={() => {
-                  setAddNugetOpen(prev => !prev)
-                  setAddLibOpen(false)
-                  setAddFileOpen(false)
-                  setNugetError('')
-                  setVerifyResult(null)
+                  if (addNugetOpen) {
+                    closeAddNuget(false)
+                  } else {
+                    setAddNugetOpen(true)
+                    closeAddLib(false)
+                    closeAddFile(false)
+                    setNugetError('')
+                    setVerifyResult(null)
+                  }
                 }}
               >
                 + NuGet
               </button>
               <button
+                ref={addLibBtnRef}
                 type="button"
                 className="ssis-script-head-btn"
                 aria-label="Link shared library"
@@ -1864,8 +1948,16 @@ export default function ScriptEditorTab({
               event.preventDefault()
               void handleAddNuGet()
             }}
+            onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                closeAddNuget(true)
+              }
+            }}
           >
             <input
+              ref={addNugetInputRef}
               type="text"
               className="ui-field ssis-ed-mono"
               aria-label="NuGet package ID"
@@ -1938,17 +2030,27 @@ export default function ScriptEditorTab({
                 className="ui-button"
                 data-control-variant="secondary"
                 disabled={updatingRefs}
-                onClick={() => { setAddNugetOpen(false); setNugetError(''); setVerifyResult(null) }}
+                onClick={() => closeAddNuget(true)}
               >
                 Cancel
               </button>
             </div>
           </form>}
 
-          {addLibOpen && <div className="ssis-script-inline-card">
+          {addLibOpen && <div
+            className="ssis-script-inline-card"
+            onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                event.stopPropagation()
+                closeAddLib(true)
+              }
+            }}
+          >
             {loadingLibs ? <span className="ssis-ed-hint">Scanning solution C# libraries…</span>
               : availableLibs.length === 0 ? <span className="ssis-ed-hint">No additional solution C# libraries (.csproj) found.</span>
                 : <select
+                  ref={addLibSelectRef}
                   className="ui-field ssis-ed-mono"
                   aria-label="Shared C# library"
                   value={selectedLibPath}
@@ -1970,11 +2072,12 @@ export default function ScriptEditorTab({
                 Link
               </button>
               <button
+                ref={addLibCancelBtnRef}
                 type="button"
                 className="ui-button"
                 data-control-variant="secondary"
                 disabled={updatingRefs}
-                onClick={() => { setAddLibOpen(false); setLibError('') }}
+                onClick={() => closeAddLib(true)}
               >
                 Cancel
               </button>
@@ -2217,7 +2320,7 @@ export default function ScriptEditorTab({
         </ResizableDock>
       </div>
 
-      {inspectorOpen && <SplitSash
+      {inspectorDocked && <SplitSash
         side="right"
         label="Resize Script Binding Inspector"
         value={scriptRails.bindingInspector.size}
@@ -2230,15 +2333,28 @@ export default function ScriptEditorTab({
       />}
 
       <div
-        className="ssis-script-inspector-slot"
-        hidden={!inspectorOpen}
-        style={inspectorOpen ? { width: `${scriptRails.bindingInspector.size}px` } : undefined}
+        className={`ssis-script-inspector-slot${inspectorOverlay ? ' is-overlay' : ''}`}
+        hidden={!inspectorShown}
+        style={inspectorDocked
+          ? { width: `${scriptRails.bindingInspector.size}px` }
+          : inspectorOverlay
+            ? { width: `${Math.min(splitWidth!, Math.max(SCRIPT_INSPECTOR_BOUNDS.minSize, scriptRails.bindingInspector.size))}px` }
+            : undefined}
+        onKeyDown={event => {
+          if (inspectorOverlay && event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            setInspectorOverlayOpen(false)
+            bindingsBtnRef.current?.focus()
+          }
+        }}
       >
         <ScriptBindingInspector
           scriptName={session.scriptName}
           sourcePath={session.sourcePath}
           kind={session.kind}
           isLinked={effectiveIsLinked}
+          linkedFromPackage={effectiveIsLinked && openedFromPackageTask}
           trusted={session.trusted}
           usageSummary={effectiveUsageSummary}
           usages={effectiveUsages}
@@ -2247,9 +2363,8 @@ export default function ScriptEditorTab({
           saving={savingBindings}
           detaching={detaching}
           canEditBindings={canEditBindings}
-          canDetach={canDetach}
+          canDetach={false}
           onSaveBindings={handleSaveBindings}
-          onDetach={handleDetachToLocal}
           onOpenPackage={handleJumpUsagePackage}
         />
       </div>
