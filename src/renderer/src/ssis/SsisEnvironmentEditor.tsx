@@ -78,6 +78,18 @@ function StepResultsList({ steps }: { readonly steps: readonly ActionStep[] }) {
 /** Whether an ended write left steps to look at: a Clone Environment's, or a target it left incomplete. */
 const hasSteps = (notice: CatalogWriteNotice | undefined) => (notice?.steps?.length ?? 0) > 1 || !!notice?.partialCloneTarget
 
+function writeLabel(writing: NonNullable<WriteStatusProps['writing']>): string {
+  if (writing.stopping) return 'Stopping…'
+  switch (writing.verb) {
+    case undefined: return `${writing.text}…`
+    case 'createFolder': case 'createEnvironment': case 'createEnvironmentVariable': return 'Creating…'
+    case 'deleteEnvironment': case 'deleteEnvironmentVariable': return 'Deleting…'
+    case 'cloneEnvironment': return 'Cloning…'
+    case 'clearObjectParameterValue': return 'Clearing…'
+    default: return 'Saving…'
+  }
+}
+
 /**
  * A catalog toolbar's place for what a write is doing: a status chip with a floating popover, for a write in flight (with
  * Stop) and for the steps of a Clone Environment (with optional cleanup of a partial clone target). The place is there from
@@ -93,7 +105,7 @@ export function CatalogWriteStatus({ readOnly, ...props }: WriteStatusProps & { 
 interface WriteStatusProps {
   readonly documentId: string
   readonly notice?: CatalogWriteNotice
-  readonly writing?: { readonly requestId: string; readonly text: string; readonly stopping?: boolean }
+  readonly writing?: { readonly requestId: string; readonly verb?: SsisAction['verb']; readonly text: string; readonly stopping?: boolean }
   readonly canWrite: boolean
   readonly stoppable?: boolean
 }
@@ -107,6 +119,7 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite, stoppab
   }, [writing, summary])
 
   if (writing) {
+    const label = writeLabel(writing)
     return <>
       <StateChipPopover
         open={open}
@@ -116,8 +129,8 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite, stoppab
         align="end"
         autoFocusOnKeyboard
         triggerClassName="ssis-tool ssis-env-status-chip"
-        triggerAriaLabel={`Catalog write in progress: ${writing.text}`}
-        triggerContent={<><Icon name="loading" spin /><span className="ssis-env-status-text">{writing.stopping ? 'Stopping…' : `${writing.text}…`}</span></>}
+        triggerAriaLabel={writing.verb || writing.stopping ? `${label} ${writing.text}` : `Catalog write in progress: ${writing.text}`}
+        triggerContent={<><Icon name="loading" spin /><span className="ssis-env-status-text">{label}</span></>}
         popoverAriaLabel="Catalog write status"
       >
         <div className="ssis-env-status-popover">

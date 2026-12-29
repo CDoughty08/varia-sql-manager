@@ -1566,6 +1566,27 @@ describe('editor group tab shelves', () => {
         })
       })
 
+      describe('after the user was in another window', () => {
+        // Chromium sends the active element `focusout`, and `focusin` once the window has the focus again.
+        const send = (tab: HTMLElement, type: 'focusin' | 'focusout', relatedTarget?: HTMLElement) => { tab.dispatchEvent(new FocusEvent(type, { bubbles: true, relatedTarget })) }
+        it('stays where it was scrolled, so a click that comes back lands on what was under the pointer', () => {
+          const { view, places, drawn } = scrolledAway(), before = places(), q1 = view.nodes.get('q1')!
+          for (let time = 0; time < 2; time++) {
+            send(q1, 'focusout')
+            send(q1, 'focusin')
+            drawn()
+            expect(places()).toEqual(before)
+          }
+        })
+        it('shows the tab that the user then moves to from elsewhere', () => {
+          const { view, places, outside, drawn } = scrolledAway(), q1 = view.nodes.get('q1')!
+          send(q1, 'focusout')
+          send(q1, 'focusin', outside)
+          drawn()
+          expect(places()[0]).toBe(0)
+        })
+      })
+
       it.each([false, true])('shows the tab the user moves it to with Tab (layout refreshed meanwhile: %s)', refreshed => {
         const { view, places, outside, drawn } = scrolledAway()
         press(view.nodes.get('q1')!, 'Tab')
