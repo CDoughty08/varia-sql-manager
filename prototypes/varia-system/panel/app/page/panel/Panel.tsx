@@ -52,7 +52,9 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const [ending, setEnding] = useState<'ok' | 'apply'>(), [settling, setSettling] = useState(0), [did, setDid] = useState<{ readonly failed?: string }>(), [leaving, setLeaving] = useState(false)
   const now = useRef({ changed, ending, leaving }), okButton = useRef<HTMLButtonElement>(null), keepButton = useRef<HTMLButtonElement>(null), back = useRef<{ readonly at: HTMLElement; readonly field: string | undefined }>(undefined)
   now.current = { changed, ending, leaving }
-  const waits = settling > 0 || Object.values(asking).some(state => state.busy), held = ending === 'ok' || leaving
+  // A question about an earlier value may still be on its way, for example to a server that does not answer. Nobody waits for that one.
+  const belongs = step.settings.flatMap(setting => { const asked = describedFor(setting, step, values); return [`button ${setting.id}`, ...asked === undefined ? [] : [answerKey(setting, asked)]] })
+  const waits = settling > 0 || belongs.some(key => asking[key]?.busy), held = ending === 'ok' || leaving
   const stopEnding = (failed?: string) => { setEnding(undefined); if (failed) { setDid({ failed }); if (!document.activeElement?.closest('.dialog-footer')) okButton.current?.focus() } }
   /** What went wrong while OK or Apply waited was not seen before, so nothing is applied until somebody presses again. */
   const failedMeanwhile = (why: string) => { if (now.current.ending && why !== 'gone') stopEnding('The extension reported an error, so nothing is applied yet. Press again to apply it like this.') }
@@ -108,7 +110,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     const missing = answer.ok ? answer.result.missing : undefined
     if (answer.ok && !missing) setAnswers(all => ({ ...all, [key]: { for: asked, items: answer.result.items } }))
     setAsking(all => ({ ...all, [key]: missing ? { failed: { why: 'missing', message: missingIs(missing) } } : answer.ok ? {} : { failed: answer } }))
-    if (missing || !answer.ok) failedMeanwhile(answer.ok ? 'missing' : answer.why)
+    if ((missing || !answer.ok) && describedFor(setting, step, latest.current.values) === asked) failedMeanwhile(answer.ok ? 'missing' : answer.why)
   }, [step])
   const missingIs = (id: string) => `${step.settings.find(item => item.id === id)?.label ?? id} has no value that can be used.`
   /** Presses a button of the extension. Its answer is one change, unless somebody changed a setting that it was asked with. */

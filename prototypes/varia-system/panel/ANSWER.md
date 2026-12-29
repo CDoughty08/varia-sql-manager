@@ -169,8 +169,9 @@ So every panel has the three. The owner's words say no more than that. How they 
 - Undo and redo work in the draft, also back over an *Apply*. The step then changes with the next *OK* or *Apply*.
 - A step with errors can be applied, because nobody has to finish it in one go. The line beside the buttons says so, with the
   number of errors. After task 1 the step still has one.
-- If columns are still being read, or a button of the extension still works, *OK* and *Apply* wait for the answer. If the extension reports an error meanwhile, nothing is applied
-  until you press again, so that closing does not hide it.
+- If columns are still being read, or a button of the extension still works, *OK* and *Apply* wait for the answer. An answer
+  about an earlier table counts for nothing. If the extension reports an error meanwhile, nothing is applied until you press
+  again, so that closing does not hide it.
 - If the step cannot be written, the panel says so and stays open.
 - A name in *Add a column* counts when you leave its field, so *OK* does not lose it.
 - Without its extension a step keeps every byte until something is applied, and then every value that was not changed.
