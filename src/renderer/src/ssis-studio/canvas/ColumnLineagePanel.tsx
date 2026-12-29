@@ -1,6 +1,6 @@
 // Interactive Column Lineage & Diagnostics Inspector Panel for SSIS Studio Data Flow (PR 3B).
 // Zero inline <svg> and zero Unicode symbol/arrow glyphs (renders all icons via <Icon /> per tests/icons.test.ts).
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type {
   SsisColumnTraceDto,
   SsisDataFlowComponentDto,
@@ -11,7 +11,9 @@ import type {
 import Icon from '../../Icon'
 import SearchField from '../../kit/SearchField'
 import TabLabel from '../../kit/TabLabel'
+import { formatCount, plural } from '../../results/status'
 import PaneKeyboard from '../properties/PaneKeyboard'
+import { componentCount } from './lineage-count'
 
 export interface ColumnLineagePanelProps {
   readonly taskKey?: string
@@ -61,6 +63,16 @@ function UnreadLine({ unread, what }: { readonly unread: 'loading' | 'failed'; r
   </div>
 }
 
+function ColumnDetails({ type, trace, children }: { readonly type: string; readonly trace?: SsisColumnTraceDto; readonly children?: ReactNode }) {
+  return <span className="ssis-lineage-item-meta">
+    <span className="ssis-lineage-col-type" title={type}>{type}</span>
+    {children}
+    {trace
+      ? <span className="ssis-lineage-component-count">{componentCount(trace)}</span>
+      : <span className="ssis-pill neutral">Untraced</span>}
+  </span>
+}
+
 const ColumnLineagePanel = memo(function ColumnLineagePanel({
   taskKey,
   unread,
@@ -105,7 +117,7 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
           )
         )
       : list
-    // Sort: active first, then broken diagnostics, then highest hop count, then alphabetical
+    // Sort: active first, then broken diagnostics, then most highlighted components, then alphabetical
     return [...filtered].sort((a, b) => {
       if (a.lineageId === activeLineageId) return -1
       if (b.lineageId === activeLineageId) return 1
@@ -239,10 +251,10 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
 
         <div className="ssis-lineage-trace-meta">
           <span>Origin: <strong>{activeTrace.originComponentName}</strong></span>
-          <span>{activeTrace.highlightedComponentIds.length} comps</span>
-          <span>{activeTrace.highlightedPathIds.length} paths</span>
+          <span>{componentCount(activeTrace)}</span>
+          <span>{formatCount(activeTrace.highlightedPathIds.length)} {plural(activeTrace.highlightedPathIds.length, 'path')}</span>
           {activeTrace.errorBranchPathIds.length > 0 && <span className="ssis-pill err">
-            {activeTrace.errorBranchPathIds.length} error branch
+            {formatCount(activeTrace.errorBranchPathIds.length)} {activeTrace.errorBranchPathIds.length === 1 ? 'error branch' : 'error branches'}
           </span>}
         </div>
 
@@ -321,14 +333,14 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
                   className={`ssis-lineage-item${isActive ? ' is-active' : ''}${col.hasBrokenLineage ? ' is-broken' : ''}`}
                   onClick={() => { if (trace) onSelectLineage(isActive ? null : col.lineageId) }}
                 >
-                  <code className="ssis-lineage-col-name">{col.name}</code>
-                  <span className="ssis-lineage-col-type">{col.formattedType}</span>
-                  {col.hasBrokenLineage && <span className="ssis-pill err">Broken</span>}
-                  {col.isErrorColumn && <span className="ssis-pill err">Error</span>}
-                  {col.isRenamed && <span className="ssis-pill warn">Alias</span>}
-                  {trace
-                    ? <span className="ssis-lineage-hops-count">{trace.highlightedComponentIds.length} hops</span>
-                    : <span className="ssis-pill neutral">Untraced</span>}
+                  <span className="ssis-lineage-item-main">
+                    <code className="ssis-lineage-col-name">{col.name}</code>
+                  </span>
+                  <ColumnDetails type={col.formattedType} trace={trace}>
+                    {col.hasBrokenLineage && <span className="ssis-pill err">Broken</span>}
+                    {col.isErrorColumn && <span className="ssis-pill err">Error</span>}
+                    {col.isRenamed && <span className="ssis-pill warn">Alias</span>}
+                  </ColumnDetails>
                 </button>
               })}
             </div>}
@@ -364,15 +376,13 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
               onClick={() => onSelectLineage(isActive ? null : trace.lineageId)}
             >
               <span className="ssis-lineage-item-main">
-                <code className="ssis-lineage-col-name">{trace.columnName}</code>
-                <span className="ssis-lineage-item-origin">{trace.originComponentName}</span>
+                <code className="ssis-lineage-col-name" title={trace.columnName}>{trace.columnName}</code>
+                <span className="ssis-lineage-item-origin" title={trace.originComponentName}>{trace.originComponentName}</span>
               </span>
-              <span className="ssis-lineage-item-meta">
-                <span className="ssis-lineage-col-type">{trace.formattedType}</span>
+              <ColumnDetails type={trace.formattedType} trace={trace}>
                 {hasErr && <Icon name="error" />}
                 {trace.errorBranchPathIds.length > 0 && <span className="ssis-pill err">Err</span>}
-                <span className="ssis-lineage-hops-count">{trace.highlightedComponentIds.length} hops</span>
-              </span>
+              </ColumnDetails>
             </button>
           })}
         </div>

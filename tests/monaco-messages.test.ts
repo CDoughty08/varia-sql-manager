@@ -618,10 +618,10 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(reopened.getScrollTop()).toBe(Math.floor(limit / 19) * 19)
   })
 
-  it('keeps the last error fully visible in a short strip while the query is running', () => {
+  it('keeps the last error visible as a running strip grows and shrinks until the reader scrolls', () => {
     const { f, tabId, render, lines } = messageViews()
     f.results.begin(tabId, 'short')
-    const strip = render('strip')
+    let strip = render('strip')
     const layout = strip.getLayoutInfo()
     strip.getLayoutInfo = () => ({ ...layout, height: 72 })
     strip.lineTops = { 1: 4, 4: 61 }
@@ -631,6 +631,27 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(top).toBe(23)
     expect(top + 72).toBeGreaterThanOrEqual(61 + 19)
     expect(top + 72).toBeLessThanOrEqual(strip.getScrollHeight())
+    const resize = (height: number) => act(() => {
+      strip.getLayoutInfo = () => ({ ...layout, height })
+      // Monaco clamps the old position to the new end as the viewport grows.
+      strip.setScrollTop(Math.min(strip.getScrollTop(), Math.max(0, strip.getScrollHeight() - height)))
+      strip.emitLayout()
+    })
+    resize(88)
+    expect(strip.getScrollTop()).toBe(0)
+    resize(72)
+    expect(strip.getScrollTop()).toBe(23)
+    render('hidden')
+    strip = render('strip')
+    strip.lineTops = { 1: 4, 4: 61 }
+    strip.scrollHeight = 4 + 4 * 19 + (strip.lastOptions.padding as { bottom: number }).bottom
+    resize(88)
+    expect(strip.getScrollTop()).toBe(0)
+    resize(72)
+    expect(strip.getScrollTop()).toBe(23)
+    strip.emitScroll(1, 4, 5)
+    resize(88)
+    expect(strip.getScrollTop()).toBe(5)
   })
 
   it('keeps a paused reader and selection through hidden appends, then follows new output after scrolling back to the end', () => {
