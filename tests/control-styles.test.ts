@@ -840,7 +840,7 @@ describe('forced colors', () => {
 
   it('marks what is selected or switched on with the system selection colors', () => {
     const selected = ['.profile-head .icon-button[aria-pressed="true"]', '.cell-preview-actions .icon-button[aria-pressed="true"]', '.table-designer-toolbar .icon-button[aria-pressed="true"]', '.table-designer-section-head .icon-button[aria-pressed="true"]',
-      'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]:not(:disabled)',
+      'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
       '.deadlock-recent-item[aria-selected="true"]', '.deadlock-node-chip[aria-selected="true"]', '.deadlock-matrix tbody tr[data-selected]', '.qs-plan-legend-pill.is-selected',
       '.ssis-tree-row.is-selected', '.output-views button.active', '.ssis-sub-tab.is-active', '.ssis-dock-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active',
       '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']
@@ -930,7 +930,7 @@ describe('forced colors', () => {
   })
 
   it('keeps the bars and color dots inside a selected row, in colors that show on its fill', () => {
-    const cleared = forced.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'background-color' && value === 'transparent !important'))
+    const cleared = forced.filter(({ at, declarations }) => declarations.some(({ property, value }) => property === 'background-color' && value === 'transparent !important') && !at.includes('@layer held'))
     expect(cleared).toHaveLength(1)
     expect(/:not\(([^()]*)\)$/.exec(cleared[0].selector)?.[1].split(', ')).toEqual(expect.arrayContaining(['.connection-swatch', '.live-dot', '.ssis-corner-count', '.ssis-sol-color-dot', '.agent-step-track > i']))
     const marks = (selector: string) => forced.find(rule => rule.selector === selector)?.declarations.map(({ value }) => value)
@@ -1092,52 +1092,83 @@ describe('forced colors', () => {
     }
   })
 
-  it('keeps disabled controls at full opacity in GrayText in forced colors, never double-greyed', () => {
-    const plain = computed(['button', ':disabled'], true)
-    expect([plain.get('opacity'), plain.get('color')]).toEqual(['1', 'GrayText'])
-    const planDisabled = computed(['button', '[aria-pressed="true"]', ':disabled'], true, [['.plan-tools']])
-    expect([planDisabled.get('opacity'), planDisabled.get('color'), planDisabled.get('background-color')]).toEqual(['1', 'GrayText', 'transparent'])
-    const bell = computed(['.notification-bell', '[aria-disabled="true"]'], true)
-    expect([bell.get('opacity'), bell.get('color')]).toEqual(['1', 'GrayText'])
-    const bellIcon = computed(['.codicon'], true, [['.notification-bell', '[aria-disabled="true"]']])
-    expect([bellIcon.get('opacity'), bellIcon.get('color')]).toEqual(['1', 'GrayText'])
-    const toolbox = computed(['.ssis-toolbox-item', '.is-disabled'], true)
-    expect([toolbox.get('opacity'), toolbox.get('color')]).toEqual(['1', 'GrayText'])
-    for (const part of ['.ssis-toolbox-ic', '.ssis-toolbox-name', '.ssis-toolbox-desc', '.ssis-toolbox-vendor-badge', '.ssis-toolbox-role-badge']) {
-      expect(computed([part], true, [['.ssis-toolbox-item', '.is-disabled']]).get('color'), part).toBe('GrayText')
+  describe('disabled controls', () => {
+    const states = [[':disabled'], ['[aria-disabled="true"]']]
+    const look = (simple: readonly string[], ancestors: ReadonlyArray<readonly string[]> = []) => {
+      const style = computed(simple, true, ancestors)
+      return ['forced-color-adjust', 'opacity', 'background-color', 'color'].map(property => style.get(property))
     }
-    // Active/open controls that can also be disabled keep GrayText instead of Highlight when disabled.
-    for (const activeDisabled of [
-      ['.ssis-deploy-browse-btn', '.is-open', ':disabled'],
-      ['.ssis-script-ed-mode-card', '.is-active', ':disabled'],
-      ['.qs-btn', '[aria-pressed="true"]', ':disabled']
-    ]) {
-      const style = computed(activeDisabled, true)
-      expect([style.get('opacity'), style.get('color'), style.get('background-color')], activeDisabled.join('')).toEqual(['1', 'GrayText', 'transparent'])
-    }
-    for (const [action, list] of [
-      [['.column-filter-action', '.active', '[aria-disabled]'], ['.column-filter-actionlist', ':focus']],
-      [['.column-filter-action', '.active'], ['.column-filter-actionlist', '[aria-disabled="true"]', ':focus']]
-    ] as const) {
-      const style = computed(action, true, [list])
-      expect([style.get('opacity'), style.get('color'), style.get('background-color'), style.get('outline-color')], list.join('') + ' ' + action.join('')).toEqual(['1', 'GrayText', 'Canvas', '1px solid Highlight'])
-      expect(computed(['.column-filter-count'], true, [list, action]).get('color'), `${list.join('')} count`).toBe('GrayText')
-    }
-    expect(computed(['.column-filter-count'], true, [['.column-filter-actionlist', ':not([aria-disabled="true"])', ':focus'], ['.column-filter-action', '.active', ':not([aria-disabled])']]).get('color')).toBe('HighlightText')
-    // Disabled .ssis-props-fx-btn.has-expr in ssis-properties.css stays GrayText instead of Highlight.
-    const propsForced = cssRules(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')).filter(({ at }) => at.includes('@media (forced-colors: active)'))
-    expect(propsForced.some(({ selector }) => selector.includes('.ssis-props-fx-btn.has-expr:not(:disabled)'))).toBe(true)
-    const fxDisabled = propsForced.find(({ selector }) => selector.includes('.ssis-props-fx-btn.has-expr:disabled'))?.declarations
-    expect(fxDisabled).toEqual(expect.arrayContaining([{ property: 'opacity', value: '1' }, { property: 'color', value: 'GrayText' }, { property: 'background', value: 'transparent' }]))
-    // Every rule across all stylesheets that dims a disabled control must reset opacity to 1 under forced colors.
-    const forcedOpaque = new Set(allRules.filter(({ at, declarations }) => at.includes('@media (forced-colors: active)') && declarations.some(({ property, value }) => property === 'opacity' && value === '1'))
-      .flatMap(({ selector }) => selectorAlternatives(selector).map(part => part.trim())))
-    const dimmed = allRules.filter(({ at, selector, declarations }) => !at.includes('@media (forced-colors: active)') && !at.includes('@media (forced-colors: none)')
-      && /disabled/i.test(selector) && declarations.some(({ property, value }) => property === 'opacity' && Number.parseFloat(value) < 1))
-      .flatMap(({ selector }) => selectorAlternatives(selector).map(part => part.trim()))
-      .filter(selector => /disabled/i.test(selector) && !/:not\([^)]*disabled/i.test(selector))
-    expect(dimmed.length).toBeGreaterThan(20)
-    expect(dimmed.filter(selector => !forcedOpaque.has(selector))).toEqual([])
+    const gray = ['auto !important', '1 !important', 'Canvas !important', 'GrayText !important']
+    /** The simple selectors of each element a selector names, without the states a disabled control is not in. */
+    const elements = (selector: string): string[][] => selector.replace(/:(?:not|has|where)\((?:[^()]|\([^()]*\))*\)|:(?:hover|active|enabled|focus(?:-visible|-within)?)(?![\w-])/g, '').split(/\s*[>+~]\s*|\s+/).filter(Boolean)
+      .map(part => part.match(/\[[^\]]*\]|::?[\w-]+|[.#][\w-]+|^[a-z][\w-]*/gi) ?? [])
+    // Buttons that hold data, or a color to pick, keep what they show.
+    const kept = ['.ssis-history-bar', '.agent-operators-cell', '.connect-swatch-btn', '.tab-studio-swatch']
+    /** Every control that some rule fills with the selection color, as a path of elements. */
+    const filled = allRules.filter(({ at, declarations }) => at.includes('@media (forced-colors: active)') && declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value === 'Highlight'))
+      .flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => !/::(?:before|after)/.test(selector)).map(elements)
+      .filter(path => path.length && !kept.some(name => path.at(-1)!.includes(name)) && (!/^[a-z]/i.test(path.at(-1)![0] ?? '') || path.at(-1)![0] === 'button'))
+
+    it('are gray on the page, whatever fill marks them while they work', () => {
+      expect(filled.length).toBeGreaterThan(150)
+      const wrong = filled.flatMap(path => states.filter(state => look(['button', ...path.at(-1)!, ...state], path.slice(0, -1)).join() !== gray.join()).map(state => [...path.map(part => part.join('')), ...state].join(' ')))
+      expect(wrong).toEqual([])
+      for (const tag of ['button', 'input', 'select', 'textarea']) for (const state of states) expect(look([tag, ...state]), tag + state.join('')).toEqual(gray)
+      for (const state of [['[aria-disabled="true"]'], [] as string[]]) expect(look(['.compare-match-item', '.active', '[role="option"]', '[aria-selected="true"]', ...state], [['.compare-match-list', '[role="listbox"]', '[aria-disabled="true"]']])).toEqual(gray)
+    })
+
+    it('show what is chosen by a thick edge, and the focus by the selection color', () => {
+      const marked = filled.filter(path => stateOf(path.map(part => part.join('')).join(' ')).length && !path.at(-1)!.includes('[role="option"]'))
+      expect(marked.length).toBeGreaterThan(100)
+      const edge = (path: string[][], ...state: string[]) => { const style = computed(['button', ...path.at(-1)!, ...state], true, path.slice(0, -1)); return [style.get('outline-color'), style.get('outline-offset'), style.get('border-color')].join() }
+      for (const state of states) {
+        expect([...new Set(marked.filter(path => edge(path, ...state) !== '3px solid GrayText !important,-3px !important,GrayText !important').map(path => path.at(-1)!.join('')))]).toEqual([])
+        // The rings of the selection's fill are in its text color, which the page does not show.
+        expect([...new Set(filled.filter(path => !edge(path, ...state, ':focus-visible').startsWith('Highlight !important')).map(path => path.at(-1)!.join('')))]).toEqual([])
+      }
+      expect(computed(['.quick-input-row', '.active', '[role="option"]', '[aria-selected="true"]', '[aria-disabled="true"]'], true).get('outline-color')).toBe('Highlight !important')
+    })
+
+    it('write what is inside in the same gray, on no fill of its own', () => {
+      const inside = (part: string[], ...ancestors: string[][]) => { const style = computed(part, true, ancestors); return [style.get('background-color'), style.get('color')] }
+      const clear = ['transparent !important', 'GrayText !important']
+      expect(inside(['.tile', '[data-tone="error"]'], ['button', '.ssis-tile', '[aria-pressed="true"]', ':disabled'])).toEqual(clear)
+      expect(inside(['.ssis-lineage-item-origin'], ['button', '.ssis-lineage-item', '.is-active', ':disabled'])).toEqual(clear)
+      expect(inside(['.column-filter-count'], ['.column-filter-actionlist', ':focus'], ['.column-filter-action', '.active', '[role="option"]', '[aria-disabled="true"]'])).toEqual(clear)
+      // A disabled button in a chosen row or card, whose text and icons take the text color of the selection.
+      expect(look(['button', ':disabled'], [['.ssis-tree-row', '.is-selected']])).toEqual(gray)
+      expect(inside(['.codicon'], ['.ssis-tree-row', '.is-selected'], ['button', ':disabled'])).toEqual(clear)
+      // Dots are nothing but their fill, and the text color of the selection does not show on the page.
+      const dots = new Set(forced.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'background' && value === 'HighlightText')).flatMap(({ selector }) => selectorAlternatives(selector)).map(elements)
+        .filter(path => path.length > 1 && !/^tr|row|explorer/.test(path.at(-2)!.join(' '))).map(path => path.at(-1)!.find(name => /^\.[\w-]+-dot$/.test(name))).filter(name => name !== undefined))
+      expect(dots.size).toBeGreaterThan(4)
+      expect([...dots].filter(dot => computed([dot], true, [['button', '.page-tab', '[aria-selected="true"]', ':disabled']]).get('background-color') !== 'GrayText !important')).toEqual([])
+    })
+
+    it('leave out only what is not a control', () => {
+      // The element of each aria-disabled in the source: a control, or one of the roles whose rows and parts mark themselves.
+      const found = globSync('src/renderer/src/**/*.tsx').flatMap(file => [...readFileSync(file, 'utf8').matchAll(/<([a-z]+) (?:(?!<[a-z/])[\s\S])*?\baria-disabled=/g)]).map(([text, tag]) => /^(?:button|input|select|textarea)$/.test(tag) ? 'control' : / role="([\w-]+)"/.exec(text)?.[1] ?? 'computed')
+      expect(found.length).toBeGreaterThan(30)
+      expect([...new Set(found)].sort()).toEqual(['computed', 'control', 'listbox', 'option', 'radiogroup', 'row', 'treeitem'])
+      for (const name of kept) expect(computed(['button', name, '[aria-disabled="true"]'], true).get('background-color'), name).not.toBe('Canvas !important')
+      expect(computed(['button', '.connect-swatch-btn', ':disabled'], true).get('border-color')).toBe('GrayText')
+    })
+
+    it('are at full strength, as is what else a disabled state dims', () => {
+      const dimmed = allRules.filter(({ at, selector, declarations }) => !at.includes('@media (forced-colors: active)') && !at.includes('@media (forced-colors: none)')
+        && /disabled/i.test(selector) && declarations.some(({ property, value }) => property === 'opacity' && Number.parseFloat(value) < 1))
+        .flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => /disabled/i.test(selector.replace(/:not\([^)]*\)/g, '')) && selector !== '.switch:disabled + .switch-state')
+      expect(dimmed.length).toBeGreaterThan(50)
+      // Any element with a class alone may be a button; what only a label, a list or an icon can be needs a rule of its own.
+      const part = /^\.(?:codicon|menu-gutter|switch-state|search-field|time-field|[\w-]+-(?:fieldset|list|actionlist|row))$/
+      expect(dimmed.filter(selector => {
+        const path = elements(selector.replaceAll('[aria-disabled]', '[aria-disabled="true"]')), own = path.at(-1)!, tag = /^[a-z]/i.test(own[0]) || part.test(own[0]) || own.includes('.is-disabled') ? [] : ['button']
+        return !['1', '1 !important'].includes(computed([...tag, ...own], true, path.slice(0, -1)).get('opacity') ?? '')
+      })).toEqual([])
+      expect(having('.switch:disabled + .switch-state', 'opacity', '1')).toBe(true)
+      const words = computed(['.ssis-toolbox-name'], true, [['.ssis-toolbox-item', '.is-disabled']])
+      expect([words.get('opacity'), words.get('color')]).toEqual(['1', 'GrayText'])
+    })
   })
 
   it('draws the workspace switch count, active dot, running ring and finished dot in system colors', () => {
@@ -1151,19 +1182,23 @@ describe('forced colors', () => {
     expect([finished.get('background-color'), finished.get('box-shadow')]).toEqual(['Highlight', '0 0 0 1px Highlight'])
   })
 
-  it('edges Mark-filled SSIS run bars, legend dots, task bars and Agent overlap marks with CanvasText and outlines the task track', () => {
-    const edge = 'inset 0 0 0 1px CanvasText'
+  it('edges the bars of SSIS runs, their key, tasks and Agent overlaps in CanvasText, and keeps the color of a thin one', () => {
+    const inset = 'inset 0 0 0 1px CanvasText', around = '0 0 0 1px CanvasText'
     for (const outcome of ['succeeded', 'failed', 'canceled', 'running']) {
       const bar = computed(['.ssis-history-bar', '[data-outcome]', `[data-outcome="${outcome}"]`], true, [['.ssis-history-plot']])
-      expect([bar.get('forced-color-adjust'), bar.get('box-shadow')], `bar ${outcome}`).toEqual(['none', edge])
+      // Along the top at any width; at the sides at most 15% of a bar, which are as many as the plot is wide in a long history.
+      expect([bar.get('forced-color-adjust'), bar.get('box-shadow')], `bar ${outcome}`).toEqual(['none', 'inset 0 1px CanvasText, inset 0 0 0 min(1px, 15cqi / var(--ssis-history-bars)) CanvasText'])
       const key = computed(['i', '[data-outcome]', `[data-outcome="${outcome}"]`], true, [['.ssis-history-legend']])
-      expect(key.get('box-shadow'), `legend ${outcome}`).toBe(edge)
+      expect(key.get('box-shadow'), `legend ${outcome}`).toBe(inset)
     }
     const taskBar = computed(['i'], true, [['.ssis-timeline-row', '[data-failed]'], ['.ssis-track']])
-    expect([taskBar.get('forced-color-adjust'), taskBar.get('background-color'), taskBar.get('box-shadow')]).toEqual(['none', 'Mark', edge])
+    expect([taskBar.get('forced-color-adjust'), taskBar.get('background-color'), taskBar.get('box-shadow')]).toEqual(['none', 'Mark', around])
     expect(computed(['.ssis-track'], true).get('outline-color')).toBe('1px solid CanvasText')
     const overlap = computed(['.agent-timeline-bar', '[data-overlap]'], true)
-    expect([overlap.get('forced-color-adjust'), overlap.get('background-color'), overlap.get('box-shadow')]).toEqual(['none', 'Mark', edge])
+    expect([overlap.get('forced-color-adjust'), overlap.get('background-color'), overlap.get('box-shadow')]).toEqual(['none', 'Mark', around])
+    // A bar as wide as its share of the time can be 1 or 2 px, which an edge of a fixed width inside it would cover.
+    const covered = forced.filter(({ selector, declarations }) => /-bar(?![\w-])|-track > i/.test(selector) && declarations.some(({ property, value }) => /^(?:box-shadow|border|outline)/.test(property) && /inset 0 0 0 \dpx/.test(value))).map(({ selector }) => selector)
+    expect(covered).toEqual([])
   })
 
   it('highlights Choose Columns and Pin as Baseline in forced colors when open or active inside .results-segments', () => {
@@ -1174,9 +1209,9 @@ describe('forced colors', () => {
     }
     for (const state of [':disabled', '[aria-disabled="true"]']) {
       const top = computed(['button', '.results-choice-trigger', '[data-active]', state], true)
-      expect([top.get('opacity'), top.get('color'), top.get('forced-color-adjust')], `top ${state}`).toEqual(['1', 'GrayText', undefined])
+      expect([top.get('opacity'), top.get('color'), top.get('forced-color-adjust')], `top ${state}`).toEqual(['1 !important', 'GrayText !important', 'auto !important'])
       const inside = computed(['button', '.results-choice-trigger', '[data-active]', state], true, [['.results-segments']])
-      expect([inside.get('opacity'), inside.get('color'), inside.get('forced-color-adjust')], `segments ${state}`).toEqual(['1', 'GrayText', undefined])
+      expect([inside.get('opacity'), inside.get('color'), inside.get('forced-color-adjust')], `segments ${state}`).toEqual(['1 !important', 'GrayText !important', 'auto !important'])
     }
   })
 

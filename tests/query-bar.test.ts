@@ -11,7 +11,7 @@ import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { densities, densityUse } from '../src/shared/theme/metrics'
 import { connectionAccent, connectionColorNames } from '../src/shared/theme/connection-colors'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
-import { compare, computed, specificity } from './fixtures/css-cascade'
+import { compare, computed, selectorAlternatives, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import { documentUri } from '../src/renderer/src/services/documents'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
@@ -592,7 +592,7 @@ describe('query bar', () => {
   })
   it('gives every list an opaque fill: Chromium draws an open list on its background, white for a transparent one', () => {
     // In Dark the options keep the list's light text, which on white is all but invisible.
-    const targetsSelect = (selector: string) => selector.split(',').some(part => /(^|[\s>+~])select(?![\w-])[^\s>+~]*$/.test(part.trim()))
+    const targetsSelect = (selector: string) => selectorAlternatives(selector).some(part => /(^|[\s>+~])select(?![\w-])[^\s>+~]*$/.test(part.trim()))
     const clear = stylesheetRules().filter(rule => targetsSelect(rule.selector) && rule.declarations.some(item => /^background(-color)?$/.test(item.property) && /^(transparent|none)\b|rgba\([^)]*,\s*0\)/.test(item.value)))
     expect(clear.map(rule => rule.selector)).toEqual([])
     expect(stylesheetRules().find(rule => rule.selector === '.ui-field' && rule.declarations.some(item => item.property === 'background'))?.declarations.find(item => item.property === 'background')?.value).toBe('var(--varia-input-background)')

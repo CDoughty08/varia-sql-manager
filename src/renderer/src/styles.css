@@ -57,7 +57,6 @@ button:where(.primary, .qs-btn-primary, .bq-profile-run-btn, .intellisense-popov
 /* The text color shows on the button's fill, whether that is the canvas or the selection color. */
 @media (forced-colors: active) { button:focus-visible { outline-color: currentColor; } }
 button:disabled { opacity: .4; cursor: default; }
-@media (forced-colors: active) { button:disabled { opacity: 1; color: GrayText; } }
 /* A footer button that waits keeps its focus, so it is dimmed rather than disabled. */
 .dialog-footer button[aria-disabled="true"] { opacity: .4; cursor: default; }
 @media (forced-colors: active) { .dialog-footer button[aria-disabled="true"] { opacity: 1; color: GrayText; } }
@@ -1987,10 +1986,6 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .results-choice-trigger[data-active]:not(:disabled):not([aria-disabled="true"]),
   .results-segments button.results-choice-trigger[aria-expanded="true"]:not(:disabled):not([aria-disabled="true"]),
   .results-segments button.results-choice-trigger[data-active]:not(:disabled):not([aria-disabled="true"]) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; transition: none; }
-  .results-choice-trigger[data-active]:disabled,
-  .results-choice-trigger[data-active][aria-disabled="true"],
-  .results-segments button.results-choice-trigger[data-active]:disabled,
-  .results-segments button.results-choice-trigger[data-active][aria-disabled="true"] { color: GrayText; opacity: 1; transition: none; }
   .results-choice-menu { border-color: CanvasText; }
   .results-choice-item:focus-visible { forced-color-adjust: none; background: Highlight; color: HighlightText; outline-color: HighlightText; }
 }
@@ -5257,7 +5252,6 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
   .segmented-option { border-style: none; }
   .segmented-option[aria-checked="true"], .segmented-option[aria-checked="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; box-shadow: none; }
   .segmented-option[aria-checked="true"]:focus-visible { outline-color: HighlightText; outline-offset: -3px; }
-  .segmented-option[aria-checked="true"]:disabled, .segmented-option[aria-checked="true"][aria-disabled="true"] { background: Canvas; color: GrayText; outline: 1px solid GrayText; outline-offset: -1px; }
   .switch { forced-color-adjust: none; border-color: ButtonText; background: Canvas; }
   .switch::before { background: ButtonText; }
   .switch:checked { border-color: Highlight; background: Highlight; }
@@ -6624,7 +6618,8 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .agent-timeline-note .agent-schedules-link { margin-left: var(--varia-space-1); white-space: nowrap; }
 @media (forced-colors: active) {
   .agent-timeline-bar { background: CanvasText; forced-color-adjust: none; }
-  .agent-timeline-bar[data-overlap] { background: Mark; box-shadow: inset 0 0 0 1px CanvasText; }
+  /* Around the bar: an edge inside would cover a short run's, which is 2 px wide. */
+  .agent-timeline-bar[data-overlap] { background: Mark; box-shadow: 0 0 0 1px CanvasText; }
   .agent-timeline-bar[data-off] { background: Canvas; border-color: GrayText; }
   .agent-timeline-bar[data-active] { outline-color: Highlight; }
   .agent-timeline-now { background: Highlight; forced-color-adjust: none; }
@@ -7120,7 +7115,10 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .ssis-folder-actions { margin-top: var(--varia-space-3); }
 
 @media (forced-colors: active) {
-  .ssis-history-plot > .ssis-history-bar[data-outcome], .ssis-track > i { background: Highlight; box-shadow: inset 0 0 0 1px CanvasText; forced-color-adjust: none; }
+  .ssis-history-plot > .ssis-history-bar[data-outcome], .ssis-track > i { background: Highlight; forced-color-adjust: none; }
+  /* The edge leaves the color of a thin bar in sight: at the sides it thins with the bars, and a task's lies around it. */
+  .ssis-history-plot > .ssis-history-bar[data-outcome] { box-shadow: inset 0 1px CanvasText, inset 0 0 0 min(1px, 15cqi / var(--ssis-history-bars)) CanvasText; }
+  .ssis-track > i { box-shadow: 0 0 0 1px CanvasText; }
   .ssis-history-plot > .ssis-history-bar[data-outcome="failed"], .ssis-timeline-row[data-failed] .ssis-track > i { background: Mark; }
   .ssis-history-plot > .ssis-history-bar[data-outcome="canceled"] { background: GrayText; }
   .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, Highlight 0 3px, Canvas 3px 6px); }
@@ -16365,6 +16363,8 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .ssis-sub-tab.is-active,
     .ssis-hud-btn.is-active,
     .ssis-cat-chip.is-active,
+    .ssis-script-ed-mode-card.is-active,
+    .ssis-deploy-browse-btn.is-open,
     .ssis-lineage-item.is-active,
     .ssis-lineage-hop.is-selected,
     .ssis-run-btn.is-pressed,
@@ -16420,10 +16420,13 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .cell-preview-actions .icon-button[aria-pressed="true"],
     .table-designer-toolbar .icon-button[aria-pressed="true"],
     .table-designer-section-head .icon-button[aria-pressed="true"],
+    .plan-tools button[aria-pressed="true"],
+    .qs-btn[aria-pressed="true"],
     .comparison-pairing > button[aria-pressed="true"],
     .compare-match-item.active,
     .column-filter-item.selected,
     .column-filter-list:focus .column-filter-item.active,
+    .column-filter-actionlist:focus .column-filter-action.active,
     .bq-plan-fallback-card.selected,
     .bq-tt-preset.active,
     .deadlock-node-chip[aria-selected="true"],
@@ -16462,95 +16465,28 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
   .deadlock-legend-line[data-kind="owner"] { background: CanvasText; }
   .deadlock-legend-line[data-kind="waiter"] { background: repeating-linear-gradient(90deg, CanvasText 0 4px, transparent 4px 7px); }
   .qs-plan-legend-pill.is-selected .live-chart-swatch line { stroke: HighlightText; }
-  /* Disabled controls already use GrayText in forced colors; keep them at full opacity instead of greying twice. */
-  :is(
-    .dialog-window-close:disabled,
-    .dialog-window-control:disabled,
-    .about-update-action[aria-disabled="true"],
-    .shortcuts-new:disabled,
-    .peek-action:disabled,
-    .results-choice-item[aria-disabled="true"],
-    .column-filter-actionlist[aria-disabled="true"],
-    .column-filter-actionlist:not([aria-disabled]) .column-filter-action[aria-disabled],
-    .monaco-message-source-link:disabled,
-    .bq-job-btn:disabled,
-    .bq-job-icon-btn:disabled,
-    .bq-job-table-link:disabled,
-    .memory-biggest-close:disabled,
-    .property-row input:disabled:where(:not(.ui-field)),
-    .property-row select:disabled:where(:not(.ui-field)),
-    .inline-error-actions button[aria-disabled="true"],
-    .inline-error-actions button[aria-disabled="true"]:hover,
-    .document-verb[aria-disabled="true"],
-    .document-verb[aria-disabled="true"]:hover:not(:disabled),
-    .ssis-filters input:disabled,
-    .ssis-filters select:disabled,
-    .property-input:disabled,
-    .property-browse:disabled,
-    .segmented-option:disabled,
-    .segmented-option[aria-disabled="true"],
-    .switch:disabled,
-    .switch:disabled + .switch-state,
-    .new-database-fieldset:disabled,
-    .compare-load-remote:disabled,
-    .compare-match-list[aria-disabled="true"],
-    .output-toolbar .job-strip.compare-refused button[aria-disabled="true"],
-    .agent-timeline-zoom[aria-disabled="true"],
-    .agent-timeline-scroll[aria-disabled="true"],
-    .ssis-nav-button:disabled,
-    .ssis-selection-overflow-item:disabled,
-    .ssis-toolbox-item.is-disabled,
-    .ssis-toolbox-item.is-disabled .ssis-toolbox-ic,
-    .ssis-toolbox-item.is-disabled .ssis-toolbox-name,
-    .ssis-toolbox-item.is-disabled .ssis-toolbox-desc,
-    .ssis-toolbox-item.is-disabled .ssis-toolbox-vendor-badge,
-    .ssis-toolbox-item.is-disabled .ssis-toolbox-role-badge,
-    .ssis-delivery-pill:disabled,
-    .ssis-script-head-btn:disabled,
-    .ssis-script-ref-rm:disabled,
-    .ssis-prop-change-row > input[type="checkbox"]:disabled,
-    .ssis-script-ed-mode-card:disabled,
-    .ssis-script-ed-mode-card:disabled .ssis-script-ed-mode-card-head,
-    .ssis-script-ed-mode-card:disabled .ssis-script-ed-mode-card-desc,
-    .ssis-script-ed-mode-card:disabled .ssis-script-ed-mode-card-desc code,
-    .ssis-ed-fx-btn:disabled,
-    .ssis-exec-action-btn:disabled,
-    .ssis-deploy-browse-btn:disabled,
-    .object-diff-btn:disabled,
-    .qh-filter-select:disabled,
-    .qh-options-actions > .ui-button[aria-disabled="true"]:hover,
-    .qs-btn:disabled,
-    .qs-plan-bar-actions[data-previous] > .qs-btn:disabled,
-    .sql-fmt-rule-row[data-disabled="true"],
-    .bq-profile-run-btn:disabled,
-    .time-field[data-disabled]
-  ) { opacity: 1; color: GrayText; }
-  /* Controls whose active/pressed state can also be disabled keep Highlight only while enabled. */
-  .plan-tools button[aria-pressed="true"]:not(:disabled),
-  .plan-tools button[aria-pressed="true"]:not(:disabled):hover,
-  .qs-btn[aria-pressed="true"]:not(:disabled),
-  .qs-btn[aria-pressed="true"]:not(:disabled):hover,
-  .ssis-deploy-browse-btn.is-open:not(:disabled),
-  .ssis-deploy-browse-btn.is-open:not(:disabled):hover,
-  .ssis-script-ed-mode-card.is-active:not(:disabled),
-  .ssis-script-ed-mode-card.is-active:not(:disabled):hover,
-  .column-filter-actionlist:not([aria-disabled="true"]):focus .column-filter-action.active:not([aria-disabled]) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; transition: none; }
-  .plan-tools button[aria-pressed="true"]:not(:disabled):focus-visible,
-  .qs-btn[aria-pressed="true"]:not(:disabled):focus-visible,
-  .ssis-deploy-browse-btn.is-open:not(:disabled):focus-visible,
-  .ssis-script-ed-mode-card.is-active:not(:disabled):focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
-  .ssis-script-ed-mode-card.is-active:not(:disabled) :is(.ssis-script-ed-mode-card-head, .ssis-script-ed-mode-card-desc, .ssis-script-ed-mode-card-desc code, .ssis-pill) { color: HighlightText; background: transparent; border-color: currentColor; }
-  .plan-tools button[aria-pressed="true"]:disabled,
-  .results-segments button[aria-pressed="true"]:disabled,
-  .qs-btn[aria-pressed="true"]:disabled,
-  .ssis-deploy-browse-btn.is-open:disabled,
-  .ssis-script-ed-mode-card.is-active:disabled { opacity: 1; color: GrayText; background: transparent; border-color: GrayText; transition: none; }
-  .column-filter-actionlist:not([aria-disabled="true"]):focus .column-filter-action.active:not([aria-disabled]) .column-filter-count { color: HighlightText; }
-  .column-filter-actionlist[aria-disabled="true"] .column-filter-count,
-  .column-filter-actionlist[aria-disabled="true"] .column-filter-actionhead,
-  .column-filter-action[aria-disabled] .column-filter-count { color: GrayText; }
-  .column-filter-actionlist:focus .column-filter-action.active[aria-disabled],
-  .column-filter-actionlist[aria-disabled="true"]:focus .column-filter-action.active { background: Canvas; color: GrayText; opacity: 1; outline: 1px solid Highlight; outline-offset: -1px; }
-  .notification-bell[aria-disabled="true"], .notification-bell[aria-disabled="true"] .codicon { opacity: 1; color: GrayText; }
+  /* What a disabled state dims besides the controls below: the lists and rows around them, their labels and icons. */
+  .column-filter-actionlist[aria-disabled="true"], .compare-match-list[aria-disabled="true"], .new-database-fieldset:disabled, .time-field[data-disabled], .sql-fmt-rule-row[data-disabled="true"], .switch:disabled + .switch-state,
+  .ssis-toolbox-item.is-disabled, .ssis-toolbox-item.is-disabled :is(.ssis-toolbox-ic, .ssis-toolbox-name, .ssis-toolbox-desc, .ssis-toolbox-vendor-badge, .ssis-toolbox-role-badge) { opacity: 1; color: GrayText; }
+  .notification-bell[aria-disabled="true"] .codicon { opacity: 1; }
+  /* The color stays, as it is what is chosen; its edge says it cannot be. */
+  .connect-swatch-btn:disabled, .tab-studio-swatch:disabled { opacity: 1; border-color: GrayText; }
   .menu-item[aria-disabled="true"] .menu-gutter { opacity: 1; }
+  /* Every disabled control, whatever else it is: gray on the page's color at full strength, so that no rule for a chosen,
+     hovered or focused one leaves gray text on the selection's fill or makes it look enabled. In a layer an !important outranks
+     every one outside, however heavy its selector. Left out are buttons that hold data (an SSIS run's bar, an operator's
+     notifications) or a color to pick. */
+  @layer held {
+    :is(button, input, select, textarea, [role="option"]):is(:disabled, [aria-disabled="true"]):not(.ssis-history-bar, .agent-operators-cell, .connect-swatch-btn, .tab-studio-swatch),
+    [role="listbox"][aria-disabled="true"] [role="option"] {
+      &:is(*) { forced-color-adjust: auto !important; opacity: 1 !important; background-color: Canvas !important; color: GrayText !important; transition: none !important; }
+      & :not([class*="-dot"], [class*="swatch"], .options-theme-preview, .options-theme-preview *) { background-color: transparent !important; color: GrayText !important; border-color: GrayText !important; }
+      & :is(.live-dot, .inspector-tab-dot, .rt-dot, .status-dot, .ssis-port-dot, .ssis-port-mig-changed-dot) { background: GrayText !important; }
+      /* It covers the icon under it. */
+      & .ssis-corner-count { background-color: Canvas !important; }
+      /* Chosen all the same: an edge thicker than any at rest (a failed count has 2 px), in the selection's color where the keyboard is. */
+      &:is([aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]:not([role="option"]), [aria-expanded="true"], [aria-current], [data-active], [data-selected], [data-holds-selected], .active, .selected, .is-active, .is-selected, .is-pressed, .is-open, .is-following, .has-expr, .object-diff-btn-active) { outline: 3px solid GrayText !important; outline-offset: -3px !important; border-color: GrayText !important; }
+      &:is(:focus-visible, [role="option"][aria-selected="true"]) { outline-color: Highlight !important; }
+    }
+  }
 }
