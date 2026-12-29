@@ -357,4 +357,121 @@ describe('Execute Package missing values', () => {
     expect(container.querySelector('.ssis-exec-table')).not.toBeNull()
     expect(marks()).toBe(0)
   })
+
+  it('never says Ready while an Advanced option (customized logging level or dump event code) disables Execute, and jumps to its field', async () => {
+    const readyModel: SsisPackageExecuteModel = {
+      ...model,
+      projectParameters: [parameter('CM.Archive.ServerName', { valueSet: true, value: 'sql01' })],
+      packageParameters: [parameter('BatchSize', { valueSet: true, value: '10' })]
+    }
+    const { fixture, documentId, container, chip, choose } = await open([], readyModel)
+    const pill = () => container.querySelector('.document-heading .status-pill')?.textContent
+    expect([pill(), fixture.ssisExecute.canExecute(documentId)]).toEqual(['Ready', true])
+
+    // Invalid dump event code on Advanced disables Execute and replaces Ready with a warning chip that jumps to the field.
+    act(() => { fixture.ssisExecute.updateDraft(documentId, { dumpOnEvent: true, dumpEventCode: 'zz' }) })
+    expect([pill(), chip()?.textContent, fixture.ssisExecute.canExecute(documentId)]).toEqual(['1 value to correct', '1 value to correct', false])
+    choose('Event code')
+    expect(fixture.ssisExecute.get(documentId)!.activeTab).toBe('advanced')
+    expect(document.activeElement?.id).toBe(`${documentId}-dump-code`)
+
+    act(() => { fixture.ssisExecute.updateDraft(documentId, { dumpEventCode: '0xC0010001' }) })
+    expect([pill(), chip(), fixture.ssisExecute.canExecute(documentId)]).toEqual(['Ready', null, true])
+
+    // Customized logging level (100) with empty name disables Execute and replaces Ready with a warning chip that jumps to the field.
+    act(() => {
+      fixture.ssisExecute.setActiveTab(documentId, 'parameters')
+      fixture.ssisExecute.updateDraft(documentId, { loggingLevel: 100, customizedLoggingLevel: '' })
+    })
+    expect([pill(), chip()?.textContent, fixture.ssisExecute.canExecute(documentId)]).toEqual(['1 required', '1 required', false])
+    choose('Customized logging level')
+    expect(fixture.ssisExecute.get(documentId)!.activeTab).toBe('advanced')
+    expect(document.activeElement?.id).toBe(`${documentId}-custom-logging`)
+
+    act(() => { fixture.ssisExecute.updateDraft(documentId, { customizedLoggingLevel: 'DiagLevel' }) })
+    expect([pill(), chip(), fixture.ssisExecute.canExecute(documentId)]).toEqual(['Ready', null, true])
+  })
+
+  it('shows stars only for a sensitive parameter that actually has a value, never for an unset one', async () => {
+    const sensitiveModel: SsisPackageExecuteModel = {
+      ...model,
+      projectParameters: [
+        parameter('CM.Warehouse.Password', { sensitive: true, required: true, valueSet: false }),
+        parameter('CM.Archive.Token', { sensitive: true, required: false, valueSet: true })
+      ],
+      packageParameters: [
+        parameter('UnsetRequiredSecret', { sensitive: true, required: true, valueSet: false }),
+        parameter('UnsetOptionalSecret', { sensitive: true, required: false, valueSet: false }),
+        parameter('SetSecret', { sensitive: true, required: false, valueSet: true })
+      ]
+    }
+    const { fixture, documentId, container } = await open([], sensitiveModel)
+    const input = (id: string) => document.getElementById(id) as HTMLInputElement
+    expect(input(`${documentId}-param-30-UnsetRequiredSecret`).placeholder).toBe('Required value')
+    expect(input(`${documentId}-param-30-UnsetOptionalSecret`).placeholder).toBe('')
+    expect(input(`${documentId}-param-30-SetSecret`).placeholder).toBe('********')
+
+    act(() => { fixture.ssisExecute.setActiveTab(documentId, 'connections') })
+    const managers = [...container.querySelectorAll<HTMLButtonElement>('.ssis-exec-cm-item')]
+    const warehouse = managers.find(item => item.textContent!.includes('Warehouse'))!
+    const archive = managers.find(item => item.textContent!.includes('Archive'))!
+    act(() => { warehouse.click() })
+    expect(input(`${documentId}-cm-20-CM.Warehouse.Password`).placeholder).toBe('Required value')
+    act(() => { archive.click() })
+    expect(input(`${documentId}-cm-20-CM.Archive.Token`).placeholder).toBe('********')
+  })
+
+  it('moves focus and selection with arrow keys, Home and End on Execute Package tabs and the connection manager list', async () => {
+    const { fixture, documentId, container } = await open()
+    const tabs = [...container.querySelectorAll<HTMLButtonElement>('.ssis-exec-tabs [role="tab"]')]
+    expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1, -1])
+
+    const press = (target: HTMLElement, key: string) => act(() => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+    tabs[0]!.focus()
+    press(tabs[0]!, 'ArrowRight')
+    expect([fixture.ssisExecute.get(documentId)!.activeTab, document.activeElement]).toEqual(['connections', tabs[1]])
+    expect(tabs.map(tab => tab.tabIndex)).toEqual([-1, 0, -1])
+    press(tabs[1]!, 'End')
+    expect([fixture.ssisExecute.get(documentId)!.activeTab, document.activeElement]).toEqual(['advanced', tabs[2]])
+    press(tabs[2]!, 'ArrowLeft')
+    expect([fixture.ssisExecute.get(documentId)!.activeTab, document.activeElement]).toEqual(['connections', tabs[1]])
+    press(tabs[1]!, 'Home')
+    expect([fixture.ssisExecute.get(documentId)!.activeTab, document.activeElement]).toEqual(['parameters', tabs[0]])
+
+    // Connection manager listbox: roving tabIndex and Up/Down/Home/End.
+    act(() => { fixture.ssisExecute.setActiveTab(documentId, 'connections') })
+    const managers = () => [...container.querySelectorAll<HTMLButtonElement>('.ssis-exec-cm-list [role="option"]')]
+    expect(managers().map(item => [item.getAttribute('aria-selected'), item.tabIndex])).toEqual([['true', 0], ['false', -1]])
+    managers()[0]!.focus()
+    press(managers()[0]!, 'ArrowDown')
+    expect([managers()[1]!.getAttribute('aria-selected'), document.activeElement]).toEqual(['true', managers()[1]])
+    expect(managers().map(item => item.tabIndex)).toEqual([-1, 0])
+    press(managers()[1]!, 'Home')
+    expect([managers()[0]!.getAttribute('aria-selected'), document.activeElement]).toEqual(['true', managers()[0]])
+    press(managers()[0]!, 'End')
+    expect([managers()[1]!.getAttribute('aria-selected'), document.activeElement]).toEqual(['true', managers()[1]])
+  })
+
+  it('reports a deleted package once in a centered CatalogProblem on Execute Package, never twice with a banner', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    const message = 'The package LoadSales.dtsx no longer exists in the SSIS Catalog.'
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { error: { code: 'NOT_FOUND', message, retryable: false }, elapsedMs: 1 } })
+    fixture.connect(connectionInfo('c1'))
+    const documentId = fixture.ssisExecute.open({ connectionId: 'c1', folder: model.folder, project: model.project, package: model.name })
+    await settle()
+    const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+    act(() => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SsisExecutePackageView, { documentId }) })) })
+    cleanups.push(() => act(() => { root.unmount() }))
+
+    expect(container.querySelector('.document-banner')).toBeNull()
+    const problem = container.querySelector('.ssis-catalog-problem')!
+    expect(problem).not.toBeNull()
+    expect(problem.textContent).toContain(message)
+    expect(container.textContent!.split(message)).toHaveLength(2)
+    expect([...problem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Close', 'Copy details'])
+  })
 })

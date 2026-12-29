@@ -264,7 +264,7 @@ count, the bound parameters it supplies and its validation status.
   reference stops working too.
 
 Each change runs through `ssis.execute` (Add Reference and Remove Reference, below), then the project is read again; the
-outcome stays above the list until you dismiss it. On a box server SSISDB refuses SQL Server logins, so with one the
+outcome is reported in a notification, and an added reference is selected in the list. On a box server SSISDB refuses SQL Server logins, so with one the
 section is read-only and says why. The toolbar, the list's menu and the palette (Integration Services: Add Reference, Remove
 Reference) are the ways in; there are no keys for them yet.
 

@@ -227,7 +227,8 @@ function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: L
   }
   const setStatus = (next: LiveStatus) => { status = next; for (const listener of [...statusListeners]) listener() }
   const view = {
-    swaps: [] as { handle: ResultHandle; mapRow: RowMap; muted?: readonly number[]; top?: number }[], ends: 0, disposed: false,
+    swaps: [] as { handle: ResultHandle; mapRow: RowMap; muted?: readonly number[]; top?: number; unplaced?: readonly number[] }[], ends: 0, disposed: false,
+    unplaced: [] as (readonly number[])[],
     /** The rows whose cells are in memory (peekRow); none unless the test gives them. */
     memory: undefined as (string | null)[][] | undefined,
     // As GridView restores a kept state's selection, silently.
@@ -238,13 +239,15 @@ function harness(spec: LiveTableSpec = keySpec, own: { index?: number; state?: L
   const fake: LiveGridView = {
     // As GridView does: the selection and the first row shown move through mapRow, and a moved selection is reported.
     swap: (handle, _descriptor, mapRow, o) => {
-      view.swaps.push({ handle, mapRow, ...o?.muted ? { muted: o.muted } : {}, ...o?.top !== undefined ? { top: o.top } : {} })
+      view.swaps.push({ handle, mapRow, ...o?.muted ? { muted: o.muted } : {}, ...o?.top !== undefined ? { top: o.top } : {}, ...o?.unplaced ? { unplaced: o.unplaced } : {} })
+      view.unplaced.push(o?.unplaced ?? [])
       const rows = handle.getSnapshot().rowsAvailable, before = view.selection
       view.selection = own.pickedRows ? pickedSelection(view.selection, mapRow, view.rows, rows, 2, own.columnSelection === true) : remapSelection(view.selection, mapRow, rows, 2)
       view.rows = rows
       if (view.selection && !sameSelection(before, view.selection)) view.hooks!.onSelection(view.selection)
       if (view.viewport) view.viewport = { ...view.viewport, rows, firstRow: Math.max(0, Math.min(rows - 1, mapRow(view.viewport.firstRow))) }
     },
+    setUnplaced: rows => { view.unplaced.push([...rows]) },
     revealEnd: () => { view.ends++ },
     prepare: (handle, firstRow, signal) => new Promise<void>(finish => { view.prepares.push({ handle, firstRow, signal, finish }); if (!view.hold) finish() }),
     currentSelection: () => view.selection,
@@ -1123,5 +1126,42 @@ describe('LiveGrid', () => {
     await expect(grid.save('Processes.csv')).resolves.toEqual({ ...closed, error: liveGridText.stopped })
     await expect(grid.save('Processes.csv')).resolves.toEqual({ ok: false, error: liveGridText.stopped, code: 'RESULT_UNAVAILABLE' })
     expect(api.saveResults).toHaveBeenCalledTimes(3)
+  })
+
+  it('marks pinned rows as unplaced on remount over a newer revision until tracked or the user selects a row', async () => {
+    const state: LiveGridState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true }
+    const first = harness(keySpec, { state })
+    first.emit(table({ ids: ['101', '102', '103'] }))
+    first.frame({ selection: selection({ active: cell(1, 0) }), viewport: { firstRow: 0, lastRow: 2, rows: 3, atEnd: true } })
+    await settle()
+    expect(first.grid.getSnapshot().activeKey).toBe('102')
+    expect(state.keys).toEqual([[1, '102']])
+    first.grid.dispose()
+    state.selection = selection({ active: cell(1, 0) })
+
+    // Returning to the tab while a newer revision arrived (a new run inserted at top pushed 102 to row 2,
+    // so row 1 is now 101 until the backend tracks 102).
+    const second = harness(keySpec, { state })
+    second.emit(table({ ids: ['104', '101', '102', '103'] }))
+    await settle()
+    // Row 1 is pinned and marked unplaced so the wrong row (101) is not highlighted while tracking catches up.
+    expect(second.view.unplaced.at(-1)).toEqual([1])
+
+    // Once the backend answers with 102's tracked index (row 2), the swap clears unplaced and moves the selection to row 2.
+    second.emit(table({ ids: ['104', '101', '102', '103'], tracked: { seq: 1, rows: [2], keys: ['102'] } }))
+    await settle()
+    expect(second.view.swaps.at(-1)?.unplaced).toBeUndefined()
+    expect(second.view.unplaced.at(-1)).toEqual([])
+    expect(second.view.selection?.active).toEqual(cell(2, 0))
+
+    // If the user explicitly selects a row while another is unplaced, unplaced clears right away.
+    second.grid.dispose()
+    state.selection = selection({ active: cell(2, 0) })
+    const third = harness(keySpec, { state })
+    third.emit(table({ ids: ['105', '104', '101', '102', '103'] }))
+    await settle()
+    expect(third.view.unplaced.at(-1)).toEqual([2])
+    third.frame({ selection: selection({ active: cell(0, 0) }) })
+    expect(third.view.unplaced.at(-1)).toEqual([])
   })
 })

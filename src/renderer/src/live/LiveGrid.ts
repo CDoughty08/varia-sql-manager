@@ -32,7 +32,8 @@ const isDataColumn = (column: LiveTableSpec['columns'][number]): boolean => colu
 
 /** The parts of GridView a LiveGrid drives (tests use a stand-in). */
 export interface LiveGridView extends Disposable {
-  swap(handle: ResultHandle, descriptor: LiveTable['descriptor'], mapRow: RowMap, o?: { readonly muted?: readonly number[]; readonly top?: number }): void
+  swap(handle: ResultHandle, descriptor: LiveTable['descriptor'], mapRow: RowMap, o?: { readonly muted?: readonly number[]; readonly top?: number; readonly unplaced?: readonly number[] }): void
+  setUnplaced?(rows: readonly number[]): void
   prepare(handle: ResultHandle, firstRow: number, signal?: AbortSignal): Promise<void>
   revealEnd(): void
   currentSelection(): GridSelection | undefined
@@ -530,6 +531,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     this.table = first
     this.restore(first)
     this.view = this.o.createView(first, { onViewport: viewport => this.viewportChanged(viewport), onSelection: selection => this.selectionChanged(selection) })
+    if (this.pinned.size > 0) this.view.setUnplaced?.([...this.pinned.keys()])
     // A grid built over kept state shows its selection at once, without telling: the owner hears of it here.
     this.selection = this.view.currentSelection()
     this.changed()
@@ -692,7 +694,12 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
       this.pinned = pinned
       this.revision++
       this.swapping = true
-      try { view.swap(next.handle, next.descriptor, map, next.departed ? { muted: next.departed } : {}) } finally { this.swapping = false }
+      try {
+        view.swap(next.handle, next.descriptor, map, {
+          ...next.departed ? { muted: next.departed } : {},
+          ...pinned.size > 0 ? { unplaced: [...pinned.keys()] } : {}
+        })
+      } finally { this.swapping = false }
       // A swap to a revision with no rows drops the selection without a word: the snapshot must not go on naming it.
       this.selection = view.currentSelection()
       this.updateTracking()
@@ -724,7 +731,10 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
   }
   private selectionChanged(selection: GridSelection | undefined): void {
     this.selection = selection
-    if (!this.swapping) this.pinned.clear()
+    if (!this.swapping && this.pinned.size > 0) {
+      this.pinned.clear()
+      this.view?.setUnplaced?.([])
+    }
     this.changed()
     this.updateTracking()
   }
@@ -747,7 +757,9 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     if (this.reading) { this.again = true; return }
     const { rows, selected } = wantedRows(this.view.currentSelection(), this.view.lastViewport())
     const held = new Set(rows.slice(0, selected))
-    for (const row of [...this.pinned.keys()]) if (!held.has(row)) this.pinned.delete(row)
+    let dropped = false
+    for (const row of [...this.pinned.keys()]) if (!held.has(row)) { this.pinned.delete(row); dropped = true }
+    if (dropped) this.view.setUnplaced?.([...this.pinned.keys()])
     const missing = rows.filter(row => this.keyAt(row) === undefined)
     if (missing.length === 0) { this.sendTrack(rows, selected); return }
     this.reading = true

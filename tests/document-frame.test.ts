@@ -94,8 +94,12 @@ describe('document frame state', () => {
     // A chosen section above the one the scroll reached, or one that is gone, does not hold.
     expect(spySection([0, 400, 900, 1000], { scrollTop: 900, clientHeight: 300, scrollHeight: 1200 }, 0)).toBe(3)
     expect(spySection(tops, view(900), 7)).toBe(3)
-    // Away from the end, the scroll decides whatever was chosen.
+    // Away from the end, the scroll decides whatever was chosen unless keepChosen holds while its heading is still in view.
     expect(spySection(tops, view(450), 3)).toBe(1)
+    expect(spySection(tops, { scrollTop: 850, clientHeight: 300, scrollHeight: 1500 }, 3, true)).toBe(3)
+    // Once the chosen section's heading scrolls out of the viewport, keepChosen yields back to the scroll position.
+    expect(spySection(tops, { scrollTop: 0, clientHeight: 300, scrollHeight: 1500 }, 3, true)).toBe(0)
+    expect(spySection(tops, { scrollTop: 1050, clientHeight: 300, scrollHeight: 1500 }, 2, true)).toBe(3)
   })
 })
 

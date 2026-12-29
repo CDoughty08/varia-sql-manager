@@ -58,13 +58,25 @@ async function opened(model: ReturnType<typeof catalogModel> | null = catalogMod
 describe('Catalog Properties document', () => {
   it('opens from SSISDB › Properties as one tab per connection, and reads the catalog', async () => {
     const { documents, id, state, context, api, commands, explorer, ssisCatalogProperties } = await opened()
-    expect(documents.active).toMatchObject({ id, kind: 'ssisCatalogProperties', name: 'Catalog Properties - SSISDB', connectionId: 'c1', database: 'SSISDB', dirty: false })
+    expect(documents.active).toMatchObject({ id, kind: 'ssisCatalogProperties', name: 'Catalog Properties - c1.example', connectionId: 'c1', database: 'SSISDB', dirty: false })
     expect(state()).toMatchObject({ phase: 'ready', revision: 'a'.repeat(64), draft: { RETENTION_WINDOW: '365', OPERATION_CLEANUP_ENABLED: 'TRUE' } })
     expect(context.getState().activeDocumentIsSsisCatalog).toBe(true)
     expect(api.describeSsis).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'c1', view: 'catalog', target: { kind: 'ssisCatalog', name: 'SSISDB' } }))
     await commands.execute('ssis.catalogProperties', { target: { kind: 'explorer', node: explorer.menuNode(explorer.getSnapshot().selected)! } }, 'menu')
     expect(documents.getSnapshot().activeId).toBe(id)
     expect(Object.keys(ssisCatalogProperties.getSnapshot().documents)).toEqual([id])
+  })
+
+  it('names each server\'s Catalog Properties tab after the server while keeping SSISDB in the page header', async () => {
+    const fixture = await opened()
+    const { documents, ssisCatalogProperties, id: firstId } = fixture
+    fixture.connect({ ...connectionInfo('c2'), displayName: 'Analytics Prod' })
+    const secondId = ssisCatalogProperties.open({ id: 2, connectionId: 'c2', ref: { type: 'object', object: { kind: 'ssisCatalog', name: 'SSISDB' } }, kind: 'ssisCatalog', label: 'SSISDB', lost: false })
+    await settled()
+    expect(documents.get(firstId)?.name).toBe('Catalog Properties - c1.example')
+    expect(documents.get(secondId)?.name).toBe('Catalog Properties - Analytics Prod')
+    const html = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(CatalogProperties, { documentId: secondId }) }))
+    expect(html).toContain('<h1 class="document-title" id="ssis-catalog-' + secondId + '-title" title="SSISDB">SSISDB</h1>')
   })
 
   it('has its facts line and says what it reads in the header while the catalog is read, with no line above the page', async () => {

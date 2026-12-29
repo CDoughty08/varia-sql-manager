@@ -586,7 +586,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
   const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf,
     notices: { notify: toast => notifications.notify(toast), dismissByKey: (key, options) => notifications.dismissByKey(key, options) } })
-  const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf })
+  const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, notify: toast => { notifications.notify(toast) } })
   const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
   const tableProperties = new TablePropertiesService({ api, documents, files, connections, targetIdOf, scriptingOptions, results, focusEditor, ...(options.timers ? { timers: options.timers } : {}) })

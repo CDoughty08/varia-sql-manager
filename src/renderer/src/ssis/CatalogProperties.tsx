@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { ssisLimits } from '../../../shared/ssis/catalog.ts'
 import {
-  catalogPropertiesScript, catalogPropertiesTabName, catalogPropertiesText, catalogPropertiesTitle, catalogPropertyRows, catalogPropertyText, customizedLevelChoice, initialCatalogDraft,
+  catalogPropertiesScript, catalogPropertiesText, catalogPropertiesTitle, catalogPropertyRows, catalogPropertyText, customizedLevelChoice, initialCatalogDraft,
   loggingLevelChoice, serverLoggingLevels, type CatalogPropertyRow
 } from '../../../shared/ssis/catalog-properties.ts'
 import DocumentState from '../agent/DocumentState'
@@ -146,7 +146,7 @@ export default function CatalogProperties({ documentId }: { readonly documentId:
   const reread = state.stale || state.phase === 'loadFailed' || state.error?.code === 'NOT_FOUND'
   const recovery = reread && service.canRefresh(state.id) ? [{ label: 'Refresh', run: () => service.refresh(state.id) }]
     : reread && service.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => service.discard(state.id) }] : []
-  const report = state.error && { message: state.error.message, code: state.error.code, details: state.error.details, context: `${catalogPropertiesTabName(displayText(model?.name ?? state.target.name ?? ''))} on ${state.serverLabel}` }
+  const report = state.error && { message: state.error.message, code: state.error.code, details: state.error.details, context: `${catalogPropertiesTitle} - ${displayText(model?.name ?? state.target.name ?? '')} on ${state.serverLabel}` }
   const notConnected = state.disconnected ? `${state.serverLabel} is not connected. Connect to it again to change these properties.` : undefined
   // A catalog that was never read says why where its properties would be, not above an empty page.
   const unread = !model && state.phase !== 'loading'
