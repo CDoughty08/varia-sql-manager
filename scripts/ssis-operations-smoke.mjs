@@ -196,6 +196,11 @@ try {
   await expect.poll(async () => (await rows()).some(row => row.id === '101')).toBe(true)
   await expect.poll(async () => (await rows()).find(row => row.id === '108')?.status).toBe('Canceled')
   // A kind chip reads the window again: only the deployment. Chosen, it is checked, and no chip moves, nor its row's label.
+  const filterGroup = frame().getByRole('group', { name: 'Filters', exact: true })
+  const filterControls = [filterGroup.getByLabel('Folder', { exact: true }), filterGroup.getByLabel('Window', { exact: true }), filterGroup.getByRole('button', { name: 'Clear filters', exact: true })]
+  for (const control of filterControls) await expect(control).toBeVisible()
+  const filterHeights = await Promise.all(filterControls.map(control => control.evaluate(node => node.getBoundingClientRect().height)))
+  expect(new Set(filterHeights).size).toBe(1)
   const chipBoxes = () => frame().getByRole('group', { name: 'Filters', exact: true }).evaluate(filters => [...filters.querySelectorAll('button[aria-pressed], :has(+ [role="group"])')].map(item => { const { x, y, width, height } = item.getBoundingClientRect(); return [x, y, width, height] }))
   const chipsAt = await chipBoxes()
   await chip('Kind', 'Deployments').click()
@@ -419,6 +424,28 @@ try {
   await expect.poll(async () => (await calls('ssis.execution')).slice(compareReadsBefore)).toEqual([
     expect.objectContaining({ executionId: 102, summaryOnly: true })
   ])
+  // Every column fits beside a changed status in a small window and in one just wide enough for wide columns, however long a
+  // task's name is; the name keeps enough to be told apart.
+  const taskTable = compareFrame.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Executable / Task', exact: true }) })
+  await taskTable.locator('tbody tr').first().getByRole('cell').first().evaluate(cell => { cell.firstElementChild.textContent = 'Load the customer dimension from staging into warehouse '.repeat(2) })
+  for (const [width, height] of [[1024, 700], [1240, 800]]) {
+    await size(width, height)
+    await expect.poll(() => taskTable.evaluate(table => {
+      const wrap = table.parentElement, name = table.querySelector('tbody td')
+      return { over: wrap.scrollWidth - wrap.clientWidth, name: name.offsetWidth >= 140, columns: table.querySelectorAll('thead th').length }
+    })).toEqual({ over: 0, name: true, columns: 7 })
+  }
+  // Narrower than the columns, as in a split group, the table scrolls and the name still keeps its room.
+  const narrowed = await taskTable.evaluate(table => {
+    const page = table.closest('[data-ssis-page="compare"]'), name = table.querySelector('tbody td')
+    page.style.maxWidth = '480px'
+    const found = { scrolls: table.parentElement.scrollWidth > table.parentElement.clientWidth, name: name.offsetWidth }
+    page.style.maxWidth = ''
+    return found
+  })
+  expect(narrowed.scrolls).toBe(true)
+  expect(narrowed.name).toBeGreaterThanOrEqual(160)
+  await size(1600, 1000)
   await compareFrame.getByRole('button', { name: 'Swap Sides', exact: true }).click()
   const swappedFrame = documentFrame(page, 'Compare #103 vs #102')
   await expect(swappedFrame).toBeVisible()

@@ -97,7 +97,7 @@ function writeLabel(writing: NonNullable<WriteStatusProps['writing']>): string {
  * cut, and whole in the popover. Outcomes themselves go to NotificationService toasts only, never in-flow above the toolbar
  * or grid.
  */
-function CatalogWriteStatus({ readOnly, ...props }: WriteStatusProps & { readonly readOnly?: string }) {
+export function CatalogWriteStatus({ readOnly, ...props }: WriteStatusProps & { readonly readOnly?: string }) {
   if (readOnly && !props.writing && !hasSteps(props.notice)) return <span className="ssis-properties-note">{readOnly}</span>
   return <div className="ssis-env-status"><CatalogWriteStatusChip {...props} /></div>
 }
@@ -107,9 +107,10 @@ interface WriteStatusProps {
   readonly notice?: CatalogWriteNotice
   readonly writing?: { readonly requestId: string; readonly verb?: SsisAction['verb']; readonly text: string; readonly stopping?: boolean }
   readonly canWrite: boolean
+  readonly stoppable?: boolean
 }
 
-function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: WriteStatusProps) {
+function CatalogWriteStatusChip({ documentId, notice, writing, canWrite, stoppable = true }: WriteStatusProps) {
   const { ssisProperties: service } = useWorkbench()
   const [open, setOpen] = useState(false)
   const summary = hasSteps(notice)
@@ -136,9 +137,9 @@ function CatalogWriteStatusChip({ documentId, notice, writing, canWrite }: Write
           <p className="ssis-properties-note">{writing.stopping ? 'Canceling request in SQL Server…' : `${writing.text}…`}</p>
         </div>
       </StateChipPopover>
-      <button type="button" className="danger" disabled={writing.stopping} onClick={() => service.stopCatalogAction(documentId)}>
+      {stoppable && <button type="button" className="danger" disabled={writing.stopping} onClick={() => service.stopCatalogAction(documentId)}>
         <Icon name="debug-stop" />Stop
-      </button>
+      </button>}
     </>
   }
 

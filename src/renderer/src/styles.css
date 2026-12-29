@@ -4597,11 +4597,13 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .ssis-filter-row > .chip-group { flex: 1; min-width: 0; }
 .ssis-filter-fields { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); }
 .ssis-filter-field { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-filter-field > input, .ssis-filter-field > select { height: var(--varia-control); box-sizing: border-box; }
 .ssis-filter-field input { width: 14ch; padding: var(--varia-space-0) var(--varia-space-2); }
 .ssis-filter-field select { padding: var(--varia-space-0) var(--varia-space-1); }
 .ssis-filters input:disabled, .ssis-filters select:disabled { opacity: .5; }
-.ssis-filter-prefix { gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
-.ssis-filter-clear { display: inline-flex; align-items: center; gap: var(--varia-space-1); border-color: var(--varia-button-border); }
+.ssis-filter-fields > .checkbox-label { gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.ssis-filter-fields > .checkbox-label input { width: 14px; height: 14px; }
+.ssis-filter-clear { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding-block: 0; border-color: var(--varia-button-border); }
 /* Both can hold the keyboard focus with nothing to do: drawn as a disabled button is, but for the focus ring, which is not dimmed. */
 :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"], :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:hover { opacity: .4; color: var(--varia-button-secondaryForeground); cursor: default; background: transparent; }
 :is(.ssis-filter-clear, .ssis-step)[aria-disabled="true"]:focus-visible { opacity: 1; color: var(--varia-disabledForeground); }
@@ -4682,13 +4684,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
   .bq-jobs-children { grid-template-columns: auto auto minmax(0, 1fr); }
   .bq-jobs-child-text { grid-column: 2 / -1; }
 }
-/* As tall as the search box in the same row. */
-.bq-jobs .ssis-filter-field > input, .bq-jobs .ssis-filter-field > select { height: var(--varia-control); }
 .bq-jobs .ssis-filter-field input.bq-jobs-field-medium { width: 20ch; }
 .bq-jobs .ssis-filter-field .bq-jobs-field-wide { width: 32ch; }
-/* Started from Varia: the filter labels' size, colour and baseline beside them. */
-.bq-jobs .ssis-filter-fields > .checkbox-label { gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.bq-jobs .ssis-filter-fields > .checkbox-label input { width: 14px; height: 14px; }
 .bq-jobs-range input { width: auto; height: var(--varia-control); }
 .state-chip-popover.bq-jobs-range { display: flex; flex-direction: column; align-items: flex-end; }
 .bq-jobs-pinned { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); }
@@ -6739,7 +6736,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-page .ssis-fill-grid { isolation: isolate; }
 .ssis-run-history { position: relative; z-index: 1; }
 .ssis-page > * { flex: none; }
-.ssis-page > .ssis-fill-grid, .ssis-run-messages, .ssis-run-dataflows, .ssis-run-details { flex: 1 1 0; min-height: 160px; }
+.ssis-page > .ssis-fill-grid, .ssis-page > .ssis-catalog-problem, .ssis-run-messages, .ssis-run-dataflows, .ssis-run-details { flex: 1 1 0; min-height: 160px; }
 .ssis-fill-grid { position: relative; display: flex; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); }
 /* The run's summary: the run history over the tasks, each the document's whole width (a real package can run a hundred tasks
    with long names). */
@@ -6777,6 +6774,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
    page scrolls as one, with the messages kept tall enough to use, rather than the summary scrolling on its own. */
 .ssis-run { container-type: inline-size; overflow-y: auto; }
 .ssis-run > .ssis-run-messages, .ssis-run > .ssis-run-dataflows, .ssis-run > .ssis-run-details { min-height: 312px; }
+.ssis-run > .ssis-run-details { flex: 1 0 auto; }
 .ssis-run-messages { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 34%); gap: var(--varia-space-2); min-width: 0; }
 @container (max-width: 900px) { .ssis-run-messages { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(160px, 45%); } }
 .ssis-message-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -6788,12 +6786,12 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-message-meta { flex: none; margin: 0; padding: var(--varia-space-1) var(--varia-space-2) 0; color: var(--varia-descriptionForeground); overflow-wrap: anywhere; user-select: text; }
 .ssis-message-text { flex: 1; min-height: 0; margin: 0; padding: var(--varia-space-2); overflow: auto; font-family: var(--varia-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .ssis-message-more { flex: none; align-self: flex-start; margin: 0 var(--varia-space-2) var(--varia-space-2); }
-/* Details: the run's facts beside the parameters it used, which fill the rest. */
-.ssis-run-details { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--varia-space-3) var(--varia-space-5); min-width: 0; overflow: hidden; }
-.ssis-run-details > .ssis-execution-overview { position: relative; flex: 0 1 380px; max-height: 100%; overflow-y: auto; }
-.ssis-run-parameters { flex: 1 1 420px; align-self: stretch; display: flex; flex-direction: column; min-width: 0; min-height: 0; max-height: 100%; }
+/* Details: the run's facts beside the parameters it used, which fill the rest. The page scrolls as one, without an inner scrollbar on the facts. */
+.ssis-run-details { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--varia-space-3) var(--varia-space-5); min-width: 0; }
+.ssis-run-details > .ssis-execution-overview { position: relative; flex: 0 1 380px; }
+.ssis-run-parameters { flex: 1 1 420px; align-self: stretch; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .ssis-run-parameters > .ssis-subsection-title { margin-top: 0; }
-.ssis-run-parameters > .ssis-fill-grid { flex: 1; }
+.ssis-run-parameters > .ssis-fill-grid { flex: 1; min-height: 280px; }
 .ssis-section-title { margin: var(--varia-space-2) 0 0; color: var(--varia-foreground); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; }
 .ssis-subsection-title { margin: var(--varia-space-3) 0 var(--varia-space-1); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; }
 .ssis-callout { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-left: 3px solid var(--varia-errorForeground); border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
@@ -6949,7 +6947,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 
 /* SSISDB Execution Comparison document (QOL-22) */
 .ssis-compare-page { overflow-y: auto; }
-.ssis-compare-doc { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-1) 0 var(--varia-space-3); min-width: 0; }
+.ssis-compare-doc { container-type: inline-size; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-1) 0 var(--varia-space-3); min-width: 0; }
 .ssis-cmp-toolbar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .ssis-cmp-studio-primary { border-color: var(--varia-focusBorder); color: var(--varia-list-highlightForeground); font-weight: 500; }
 .ssis-cmp-sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(190px, auto) minmax(0, 1fr); gap: var(--varia-space-3); align-items: stretch; }
@@ -6994,10 +6992,23 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-cmp-badge { display: inline-flex; align-items: center; padding: 1px var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
 .ssis-cmp-badge.is-warning { border-color: var(--varia-warningForeground); color: var(--varia-warningForeground); }
 
-.ssis-cmp-task-name { max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-cmp-task-name { box-sizing: border-box; max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ssis-cmp-task-title { font-weight: 500; }
 .ssis-cmp-runs-chip { margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-cmp-task-bars { min-width: 180px; width: 28%; }
+/* In a narrow page the delta and the status fit first: the bars keep little, and the task name takes only what the other
+   columns leave (no width of its own, all of the rest), down to what tells tasks apart: narrower than that, the table
+   scrolls. The widths leave room for a font a quarter wider than Segoe UI, as Linux may have. */
+@container (max-width: 1120px) {
+  .ssis-cmp-task-name { min-width: 160px; max-width: 0; width: 100%; }
+  .ssis-cmp-task-bars { box-sizing: border-box; min-width: 90px; width: 90px; }
+}
+/* Narrower still, a changed status stacks its two states, and a delta its time and percentage, which leaves the name room. */
+@container (max-width: 920px) {
+  .ssis-cmp-status-change { flex-wrap: wrap; }
+  .ssis-cmp-tasks-table th, .ssis-cmp-table .ssis-cmp-delta { white-space: normal; }
+  .ssis-cmp-task-bars { min-width: 76px; width: 76px; }
+}
 .ssis-cmp-bar-stack { display: flex; flex-direction: column; gap: 3px; }
 .ssis-cmp-bar-track { height: 7px; border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); overflow: hidden; }
 .ssis-cmp-bar { display: block; height: 100%; border-radius: var(--varia-radius-sm); }
