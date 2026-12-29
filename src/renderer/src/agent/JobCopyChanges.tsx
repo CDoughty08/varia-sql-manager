@@ -402,7 +402,7 @@ export default function JobCopyChanges(props: Props) {
     <details className="agent-copy-more"><Summary>{createFromText.alsoCopied}</Summary><p>{alsoCopiedText(source, { update: isUpdate }) || createFromText.none}</p></details>
     <details className="agent-copy-more"><Summary>{isUpdate ? 'Kept on destination' : createFromText.notCopied}</Summary><p>{isUpdate ? `owner, enabled state, schedules, notifications · ${createFromText.notCopiedText(alerts)}` : createFromText.notCopiedText(alerts)}</p></details>
     {source.model.stepsTruncated && <p className="property-field-error" role="alert"><Icon name="error" />{createFromText.stepsTruncated}</p>}
-    <p className="field-note">{isUpdate ? 'Nothing changes on the destination server until you save.' : agentJobText.newHint}</p>
+    {!state.row && <p className="field-note">{isUpdate ? 'Nothing changes on the destination server until you save.' : agentJobText.newHint}</p>}
     {!state.row && !state.promote && <p className="agent-copy-inline agent-copy-several">
       <button type="button" disabled={!props.editable || !!source.model.stepsTruncated} onClick={() => service.createSeveral(state.id)}><Icon name="copy" />{createSeveralText.start}</button>
       <span className="field-note">{createSeveralText.startHint}</span>

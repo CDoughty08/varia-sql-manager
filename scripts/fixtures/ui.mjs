@@ -328,6 +328,7 @@ export const part = {
   // The Schedules Timeline (src/renderer/src/agent/TimelineView.ts): a run's bar in a lane (hidden from assistive technology, as
   // the live region announces the active run), to click one where it is drawn.
   agentTimelineBar: '.agent-timeline-bar:not([hidden])',
+  agentTimelineTooltip: '.agent-timeline-tooltip',
   // Job › Steps balanced 3-column step card flow row (src/renderer/src/agent/JobSteps.tsx).
   stepFlow: '.agent-step-flow',
   stepFlowType: '.agent-step-type',

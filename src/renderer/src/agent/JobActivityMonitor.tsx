@@ -291,7 +291,7 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
           <Icon name="split-horizontal" />Open beside
         </button>}
         <button type="button" className="activity-tool" disabled={!connectionId} title={`Open ${expanded.name}`} onClick={onOpenJob}>
-          <Icon name="go-to-file" />Open Job
+          <Icon name="agent-job" />Open Job
         </button>
         <button type="button" className="activity-tool" disabled={!connectionId} title={`Open Log File Viewer for ${expanded.name}`} onClick={onOpenHistory}>
           <Icon name="history" />Log File Viewer
@@ -300,7 +300,7 @@ function LastRunDrawer({ connectionId, connectionGeneration, expanded, lastRun, 
       <button type="button" aria-label={current ? 'Hide run details' : 'Hide the last run'} title="Hide run details" onClick={onHide}><Icon name="close" /></button>
     </div>
     <div className="agent-last-run-status">
-      <span role="status" title={notice || label}>{notice || label}</span>
+      <span role="status" title={notice || undefined}>{notice}</span>
       {moved && <button type="button" className="link-button" onClick={() => service.showRun(documentId, false)}>View latest</button>}
       {current && (run || owner || shown?.error) && <button type="button" className="link-button" onClick={() => service.showRun(documentId, true)}>View current run</button>}
     </div>
@@ -383,6 +383,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   useStartAgentButton(workbench, documentId, offered)
   const drawerOwner = useMemo(() => service.drawerOwner(documentId), [service, documentId])
   const drawerVisible = useSyncExternalStore(drawerOwner.subscribe, drawerOwner.visible, drawerOwner.visible)
+  const bulkVisible = useServiceSelector(workbench.panes, () => service.showingBulk(documentId, state?.bulk))
   const drawerConnection = useServiceSelector(workbench.connections, () => service.isLive(documentId) ? state?.connectionId : undefined)
   const body = useRef<HTMLDivElement>(null)
   // A list that a refused or failed read takes away passes the focus on.
@@ -447,7 +448,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
     { id: 'stopJob', label: agentBulkTitles.stopJob.button, icon: bulkIcon('stopJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.stopJob.dialog,
       onSelect: () => void workbench.commands.execute(agentBulkCommands.stopJob, { tabId: documentId }, 'toolbar') }
   ]
-  const suspendVerbs: JobToolbarVerb[] = [{ id: 'suspendJobs', label: 'Suspend Jobs…', icon: 'circle-slash', folds: 1, disabled: !!bulkWhy, title: bulkWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot',
+  const suspendVerbs: JobToolbarVerb[] = [{ id: 'suspendJobs', label: 'Suspend Jobs…', icon: bulkIcon('suspendJobs'), folds: 1, disabled: !!bulkWhy, title: bulkWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot',
     onSelect: () => void workbench.commands.execute('agent.suspendJobs', { tabId: documentId }, 'toolbar') }]
   const folded: JobMenuItem[] = [...fold >= 2 ? enableMenuItems : [], ...foldedVerbs(suspendVerbs, fold)]
   const moreMenuItems: JobMenuItem[] = [
@@ -572,7 +573,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
       </>}
       {/* Under the list, where the verb's result lines appear, so the jobs being changed keep their place. */}
       {!end && <JobBulkForm id={documentId} service={service} form={state.form} />}
-      <AgentBulkResults bulk={state.bulk} onStop={() => service.stopBulk(documentId)} onClose={() => service.closeBulk(documentId)} />
+      <AgentBulkResults bulk={state.bulk} visible={bulkVisible} onStop={() => service.stopBulk(documentId)} onClose={() => service.closeBulk(documentId)} />
       <SuspendJobsDialog
         open={!!state.suspendOpen}
         serverLabel={state.label}
@@ -591,14 +592,14 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
               if (outcome.failedCount > 0) parts.push(`${outcome.failedCount} failed`)
               if (outcome.skippedCount > 0) parts.push(`${outcome.skippedCount} not sent`)
               workbench.notifications.notify({ severity: 'warning', message: `${parts.join('; ')}.` })
-            } else {
+            } else if (!service.showingBulk(documentId, outcome.bulk)) {
               const extra = outcome.alreadyDisabledCount > 0 ? ` (${outcome.alreadyDisabledCount} already disabled, untouched)` : ''
               workbench.notifications.notify({ severity: 'info', message: `Suspended ${outcome.disabledCount} ${plural(outcome.disabledCount, 'job')} in snapshot "${outcome.snapshot?.label ?? label}"${extra}.` })
             }
           } catch (error) {
             workbench.notifications.notify({ severity: 'error', message: error instanceof Error ? error.message : 'Could not suspend selected jobs.' })
           } finally {
-            service.focus(documentId)
+            if (workbench.documents.active?.id === documentId && service.monitorVisible(documentId)) service.focus(documentId)
           }
         }}
       />
