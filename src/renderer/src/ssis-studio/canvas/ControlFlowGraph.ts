@@ -257,29 +257,40 @@ export function computeAutoPositions(
 
   const gapX = 48
   const gapY = 56
+  // Wrap wide layers (e.g. many unconnected tasks in a diff or new package) into rows of ~5 tasks so Fit to view stays readable.
+  const maxRowWidth = 1400
   const sortedLayers = [...rows.keys()].sort((a, b) => a - b)
 
-  // Compute max row width so shorter rows stay centered nicely.
-  const rowWidths = new Map<number, number>()
+  const wrappedRows: { readonly items: readonly SsisExecutableDto[]; readonly width: number }[] = []
   let widest = 0
   for (const l of sortedLayers) {
     const items = rows.get(l)!
-    let w = 0
-    items.forEach((item, idx) => {
+    let chunk: SsisExecutableDto[] = []
+    let chunkW = 0
+    for (const item of items) {
       const sz = sizes.get(item.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
-      w += sz.width + (idx > 0 ? gapX : 0)
-    })
-    rowWidths.set(l, w)
-    widest = Math.max(widest, w)
+      const nextW = chunk.length === 0 ? sz.width : chunkW + gapX + sz.width
+      if (chunk.length > 0 && nextW > maxRowWidth) {
+        wrappedRows.push({ items: chunk, width: chunkW })
+        widest = Math.max(widest, chunkW)
+        chunk = [item]
+        chunkW = sz.width
+      } else {
+        chunk.push(item)
+        chunkW = nextW
+      }
+    }
+    if (chunk.length > 0) {
+      wrappedRows.push({ items: chunk, width: chunkW })
+      widest = Math.max(widest, chunkW)
+    }
   }
 
   let y = originY
-  for (const l of sortedLayers) {
-    const items = rows.get(l)!
-    const rowWidth = rowWidths.get(l) ?? 0
-    let x = originX + Math.max(0, Math.round((widest - rowWidth) / 2))
+  for (const row of wrappedRows) {
+    let x = originX + Math.max(0, Math.round((widest - row.width) / 2))
     let maxH = 0
-    for (const item of items) {
+    for (const item of row.items) {
       const sz = sizes.get(item.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
       positions.set(item.id, { x, y })
       x += sz.width + gapX
@@ -2848,6 +2859,19 @@ export class ControlFlowHistory {
   /** Changes the task in every snapshot, for what the package has now and Undo does not take back. */
   updateExecutableInPlace(id: string, update: (exec: SsisExecutableDto) => SsisExecutableDto): void {
     const change = (model: PackageDesignerModel) => mapExecutables(model, exec => exec.id === id ? update(exec) : exec)
+    for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: change(entry.model) }
+    this.savedModel = change(this.savedModel)
+  }
+
+  /** Updates a Data Flow Task's component count across all snapshots without marking the package dirty or adding an Undo step. */
+  updateDataFlowComponentCountInPlace(taskId: string, taskRefId: string | undefined, count: number): void {
+    const matches = (exec: SsisExecutableDto) =>
+      exec.id === taskId || (!!taskRefId && exec.refId.toLowerCase() === taskRefId.toLowerCase())
+    const change = (model: PackageDesignerModel) => mapExecutables(model, exec => (
+      matches(exec) && exec.dataFlowComponentCount !== count
+        ? { ...exec, dataFlowComponentCount: count }
+        : exec
+    ))
     for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: change(entry.model) }
     this.savedModel = change(this.savedModel)
   }

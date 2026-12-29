@@ -120,6 +120,7 @@ import { minimapToggleProps, useMinimapFits } from './useMinimapFits'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import { componentNameProblem } from './name-problem'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
+import { getLoadedCanvasEngine, loadCanvasEngine, type SsisCanvasEngineClass } from './canvas-engine-loader'
 import type { DataFlowTaskSession } from './PackageDesignerSessionStore'
 import { dataFlowPlace, toolboxFits, toolboxHasRoom, toolboxToggleProps, type DataFlowPlace } from './package-designer-session-types'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
@@ -230,6 +231,7 @@ export default function DataFlowView({
   focusComponentSeq,
   focusOpenEditor = false,
   onDirtyStateChange,
+  onDataFlowSaved,
   flushDirtySessionsRef,
   externalReloadSeq = 0,
   onRunPackage,
@@ -494,6 +496,7 @@ export default function DataFlowView({
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const [engineReadyTick, setEngineReadyTick] = useState(0)
+  const [cameraReady, setCameraReady] = useState(false)
   const pendingZoomToFitRef = useRef(false)
   /** Set by a read of the package file until its diagram, which follows `from`, is on the canvas. */
   const pendingFitIfLostRef = useRef<{ readonly from: DataFlowScene } | null>(null)
@@ -1282,6 +1285,7 @@ export default function DataFlowView({
         }
         liveSess.tracesByLineageId = liveHist.current.tracesByLineageId ?? {}
         liveSess.diagnostics = liveHist.current.diagnostics ?? []
+        onDataFlowSaved?.(targetTaskId, updated.dataFlow.taskRefId || liveSess.taskMeta.taskRefId, updated.dataFlow.components.length)
         if (targetTaskId === currentSessionTaskIdRef.current) {
           setModel(liveHist.current)
           pruneSelectionForModelRef.current(liveHist.current)
@@ -2950,8 +2954,9 @@ export default function DataFlowView({
     if (!element || !hasTasks) return
     let disposed = false
     setFailed(false)
+    setCameraReady(false)
 
-    void import('./SsisCanvasEngine').then(({ SsisCanvasEngine }) => {
+    const mountEngine = (EngineClass: SsisCanvasEngineClass) => {
       if (disposed) return
       const cur = latestRef.current
       const activeSessCam = currentSessionTaskIdRef.current
@@ -2959,7 +2964,7 @@ export default function DataFlowView({
         : undefined
       const vp = historyRef.current?.current.layout.viewport
       const initialCamera = activeSessCam ?? (vp ? { x: vp.x, y: vp.y, scale: vp.zoom } : undefined)
-      engineRef.current = new SsisCanvasEngine({
+      engineRef.current = new EngineClass({
         root: element,
         scene: emptyControlFlowScene,
         dataFlow: {
@@ -3015,6 +3020,7 @@ export default function DataFlowView({
             const sess = taskSessionsRef.current.get(activeTid)
             if (sess) sess.camera = nextCam
           }
+          if (!disposed) setCameraReady(true)
           notifyCameraListeners()
           if (userInitiated) latestRef.current.handleViewportChanged(nextCam)
         },
@@ -3030,14 +3036,22 @@ export default function DataFlowView({
             engineRef.current?.zoomToFit(false)
           }
           fitIfLost(latestRef.current.scene)
+          setCameraReady(true)
           setEngineReadyTick(t => t + 1)
         },
         onFailed: () => { if (!disposed) setFailed(true) }
       })
       setEngineReadyTick(t => t + 1)
-    }).catch(() => {
-      if (!disposed) setFailed(true)
-    })
+    }
+
+    const cached = getLoadedCanvasEngine()
+    if (cached) {
+      mountEngine(cached)
+    } else {
+      void loadCanvasEngine().then(mountEngine).catch(() => {
+        if (!disposed) setFailed(true)
+      })
+    }
 
     return () => {
       disposed = true
@@ -3049,7 +3063,7 @@ export default function DataFlowView({
   }, [hasTasks, retryCount, platform])
 
   // Before the browser lays out the output that a starting run opens over the canvas.
-  useLayoutEffect(() => { engineRef.current?.setRunActive(runActive) }, [runActive, engineReadyTick])
+  useLayoutEffect(() => { engineRef.current?.setRunActive?.(runActive) }, [runActive, engineReadyTick])
 
   useEffect(() => {
     const eng = engineRef.current
@@ -3120,7 +3134,7 @@ export default function DataFlowView({
   }, [focusComponentId, focusComponentSeq, focusOpenEditor, scene, engineReadyTick])
 
   useEffect(() => {
-    engineRef.current?.colors(palette)
+    engineRef.current?.colors?.(palette)
   }, [palette])
 
   const handleResetZoom = useCallback(() => {
@@ -3870,7 +3884,7 @@ export default function DataFlowView({
                   </button>
                 </> : <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
                   <Icon name="edit" />
-                  <span>Edit</span>
+                  <span>Edit…</span>
                 </button>}
                 <button
                   type="button"
@@ -4090,6 +4104,7 @@ export default function DataFlowView({
             selectedNodes={selectedComponents}
             colors={palette}
             active={active && minimapHasRoom}
+            ready={cameraReady}
             onNavigate={handleMinimapNavigate}
           />}
         </div>

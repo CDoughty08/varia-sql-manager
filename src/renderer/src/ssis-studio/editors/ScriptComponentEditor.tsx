@@ -1002,7 +1002,7 @@ export default function ScriptComponentEditor({
                     isSynchronous: event.target.checked
                   }))}
                 />
-                <span>{activeOutput.isSynchronous ? 'Synchronous (Input 0)' : 'Asynchronous'}</span>
+                <span>Synchronous (Input 0)</span>
               </label>}
               {activeOutput && config.role === 'Source' && <span className="ssis-pill info">Asynchronous · Source</span>}
             </div>

@@ -45,8 +45,7 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
     return true
   }
   useRegisterSsisEditorApply(handleSave, buildUpdated)
-  const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
-  const pickerConns = ffConns.length > 0 ? ffConns : connections
+  const pickerConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
@@ -61,7 +60,7 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
               value={config.connectionManagerRef}
               onChange={e => {
                 const ref = e.target.value
-                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
+                const matched = connections.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
                 setConfig(prev => ({
                   ...prev,
                   connectionManagerRef: ref,
@@ -69,7 +68,7 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
                 }))
               }}
             >
-              <option value="">(Select Flat File Connection Manager)</option>
+              <option value="">{pickerConns.length > 0 ? '(Select Flat File Connection Manager)' : '(No Flat File connection managers)'}</option>
               {pickerConns.map(c => {
                 const ref = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
                 return <option key={c.id} value={ref}>{c.name} ({c.scope})</option>
@@ -158,8 +157,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
     return true
   }
   useRegisterSsisEditorApply(handleSave, buildUpdated)
-  const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
-  const pickerConns = ffConns.length > 0 ? ffConns : connections
+  const pickerConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
 
   const addMapping = () => {
     onDirtyChange?.(true)
@@ -200,7 +198,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
               value={config.connectionManagerRef}
               onChange={e => {
                 const ref = e.target.value
-                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
+                const matched = connections.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
                 setConfig(prev => ({
                   ...prev,
                   connectionManagerRef: ref,
@@ -208,7 +206,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, name
                 }))
               }}
             >
-              <option value="">(Select Flat File Connection Manager)</option>
+              <option value="">{pickerConns.length > 0 ? '(Select Flat File Connection Manager)' : '(No Flat File connection managers)'}</option>
               {pickerConns.map(c => {
                 const ref = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
                 return <option key={c.id} value={ref}>{c.name} ({c.scope})</option>

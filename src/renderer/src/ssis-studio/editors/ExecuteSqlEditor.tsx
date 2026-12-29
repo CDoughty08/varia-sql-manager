@@ -78,6 +78,12 @@ export default function ExecuteSqlEditor({
   const [delayValidation, setDelayValidation] = useItemState(() => executable.delayValidation)
   const [parseResult] = useItemState(() => parseExecuteSqlConfigResult(executable.objectDataXml))
   const [config, setConfig] = useItemState<ExecuteSqlConfig>(() => parseResult.config)
+  // Keep one draft text per SQL Source Type so switching types never copies SQL text into the Variable/FileConnection field.
+  const [sourceTexts, setSourceTexts] = useItemState<Readonly<Record<SqlSourceType, string>>>(() => ({
+    DirectInput: parseResult.config.sqlSourceType === 'DirectInput' ? parseResult.config.sqlStatementSource : '',
+    FileConnection: parseResult.config.sqlSourceType === 'FileConnection' ? parseResult.config.sqlStatementSource : '',
+    Variable: parseResult.config.sqlSourceType === 'Variable' ? parseResult.config.sqlStatementSource : ''
+  }))
   const [timeOutText, setTimeOutText] = useItemState(() => String(parseResult.config.timeOut))
   const [propertyExpressions, setPropertyExpressions] = useItemState<readonly SsisPropertyExpressionDto[]>(() => executable.propertyExpressions)
   const [workbenchBusy, setWorkbenchBusy] = useState(false)
@@ -356,7 +362,16 @@ export default function ExecuteSqlEditor({
               aria-label="SQL Source Type"
               disabled={xmlReadOnly}
               value={config.sqlSourceType}
-              onChange={event => setConfig(prev => ({ ...prev, sqlSourceType: event.target.value as SqlSourceType }))}
+              onChange={event => {
+                const nextType = event.target.value as SqlSourceType
+                const saved = { ...sourceTexts, [config.sqlSourceType]: config.sqlStatementSource }
+                setSourceTexts(saved)
+                setConfig(prev => ({
+                  ...prev,
+                  sqlSourceType: nextType,
+                  sqlStatementSource: saved[nextType]
+                }))
+              }}
             >
               {sqlSourceTypes.map(st => <option key={st} value={st}>{st}</option>)}
             </select>
@@ -474,6 +489,7 @@ export default function ExecuteSqlEditor({
             onChange={sql => {
               if (xmlReadOnly) return
               onDirtyChange?.(true)
+              setSourceTexts(prev => ({ ...prev, DirectInput: sql }))
               setConfig(prev => ({ ...prev, sqlStatementSource: sql }))
             }}
           /> : <input
@@ -483,7 +499,12 @@ export default function ExecuteSqlEditor({
             disabled={xmlReadOnly}
             placeholder={config.sqlSourceType === 'Variable' ? 'User::DynamicSql' : 'SqlScriptFileConnection'}
             value={config.sqlStatementSource}
-            onChange={event => setConfig(prev => ({ ...prev, sqlStatementSource: event.target.value }))}
+            onChange={event => {
+              const value = event.target.value
+              const activeType = config.sqlSourceType
+              setSourceTexts(prev => ({ ...prev, [activeType]: value }))
+              setConfig(prev => ({ ...prev, sqlStatementSource: value }))
+            }}
           />}
         </div>
       </div>}
@@ -724,11 +745,11 @@ export default function ExecuteSqlEditor({
         className="ui-button"
         data-control-variant="secondary"
         disabled={!!winFormsDisabledReason}
-        title={winFormsDisabledReason ?? 'Open native Windows SSIS WinForms editor (IDtsTaskUI)'}
+        title={winFormsDisabledReason ?? 'Open the Windows SSIS WinForms editor (IDtsTaskUI)'}
         onClick={onOpenWinForms}
       >
         <Icon name="ssis-host" />
-        <span>Open Native SSIS Editor (WinForms)…</span>
+        <span>Open Windows SSIS Editor…</span>
       </button>}
       <div className="ssis-ed-spacer" />
       <button type="button" className="ui-button primary" onClick={handleSave}>

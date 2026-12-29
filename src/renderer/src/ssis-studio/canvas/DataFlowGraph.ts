@@ -264,17 +264,27 @@ function computeDefaultPositions(
 
   const sortedLayers = [...byLayer.keys()].sort((a, b) => a - b)
   const rowGapY = 38
+  // Wrap tall single-rank columns (e.g. many unconnected components in a diff) into side-by-side sub-columns so Fit to view stays readable.
+  const maxColHeight = 760
   let maxMainBottom = 56 + DF_CARD_HEADER_HEIGHT
+  let nextColSlot = 0
   for (const layer of sortedLayers) {
     const list = byLayer.get(layer)!
+    const baseSlot = Math.max(layer, nextColSlot)
+    let subCol = 0
     let curY = 56
     for (const comp of list) {
-      const x = 48 + layer * DF_LAYER_GAP_X
       const h = measuredHeight.get(comp.id) ?? DF_CARD_HEADER_HEIGHT
+      if (curY > 56 && curY - 56 + h > maxColHeight) {
+        subCol += 1
+        curY = 56
+      }
+      const x = 48 + (baseSlot + subCol) * DF_LAYER_GAP_X
       positions.set(comp.id, { x, y: curY })
       maxMainBottom = Math.max(maxMainBottom, curY + h)
       curY += h + rowGapY
     }
+    nextColSlot = baseSlot + subCol + 1
   }
 
   // Tuck error-only destinations cleanly below their error-emitting component, spreading multiple error

@@ -684,7 +684,7 @@ export default function RemoteExtensionEditorModal({
             onClick={requestOpenWinForms}
           >
             <Icon name="window" />
-            <span>Open Native WinForms Editor…</span>
+            <span>Open Windows SSIS Editor…</span>
           </button>
           <span className="ssis-ext-tier2-note">{tier2WinFormsTooltip}</span>
         </div>}
@@ -703,7 +703,7 @@ export default function RemoteExtensionEditorModal({
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={requestClose}>Close</button>
         </>}
         confirm={pendingAction ? {
-          message: `${pendingAction === 'winforms' ? 'Opening the native editor' : 'Closing'} discards ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}.`,
+          message: `${pendingAction === 'winforms' ? 'Opening the Windows SSIS editor' : 'Closing'} discards ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}.`,
           discardLabel: pendingAction === 'winforms' ? 'Discard & Open WinForms' : 'Discard & Close',
           onKeep: () => setPendingAction(null),
           onDiscard: confirmPendingAction

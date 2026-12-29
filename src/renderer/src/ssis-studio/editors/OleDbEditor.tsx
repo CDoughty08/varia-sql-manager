@@ -55,8 +55,7 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
   }
   useRegisterSsisEditorApply(handleSave, buildUpdated)
 
-  const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
-  const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
+  const pickerConns = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
 
   const matchedConnection = useMemo(() => {
     const ref = config.connectionManagerRef.trim().toLowerCase()
@@ -94,7 +93,7 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
               value={config.connectionManagerRef}
               onChange={e => {
                 const ref = e.target.value
-                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
+                const matched = connections.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
                 setConfig(prev => ({
                   ...prev,
                   connectionManagerRef: ref,
@@ -102,7 +101,7 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
                 }))
               }}
             >
-              <option value="">(Select Connection Manager)</option>
+              <option value="">{pickerConns.length > 0 ? '(Select Connection Manager)' : '(No OLE DB connection managers)'}</option>
               {pickerConns.map(c => {
                 const ref = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
                 return <option key={c.id} value={ref}>{c.name} ({c.scope})</option>
@@ -264,8 +263,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
   }
   useRegisterSsisEditorApply(handleSave, buildUpdated)
 
-  const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
-  const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
+  const pickerConns = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
 
   const matchedConnection = useMemo(() => {
     const ref = config.connectionManagerRef.trim().toLowerCase()
@@ -348,7 +346,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
               value={config.connectionManagerRef}
               onChange={e => {
                 const ref = e.target.value
-                const matched = pickerConns.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
+                const matched = connections.find(c => `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === ref)
                 setConfig(prev => ({
                   ...prev,
                   connectionManagerRef: ref,
@@ -356,7 +354,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
                 }))
               }}
             >
-              <option value="">(Select Connection Manager)</option>
+              <option value="">{pickerConns.length > 0 ? '(Select Connection Manager)' : '(No OLE DB connection managers)'}</option>
               {pickerConns.map(c => {
                 const ref = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
                 return <option key={c.id} value={ref}>{c.name} ({c.scope})</option>

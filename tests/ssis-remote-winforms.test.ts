@@ -769,7 +769,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
       onOpenNativeWinForms: () => {},
       onClose: () => {}
     }))
-    expect(s0Html).toContain('Open Native WinForms Editor…')
+    expect(s0Html).toContain('Open Windows SSIS Editor…')
     expect(s0Html).toContain('Requires User-Session mode or Windows Server RDS RemoteApp')
     expect(s0Html).toMatch(/disabled=""[^>]*data-testid="ssis-ext-tier2-winforms-btn"|data-testid="ssis-ext-tier2-winforms-btn"[^>]*disabled=""/)
 

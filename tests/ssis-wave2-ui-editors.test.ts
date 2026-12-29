@@ -472,7 +472,7 @@ describe('Wave 2 codecs & component editors (H-20, H-21, H-22, H-27, M-28, M-29,
     }))
     const nameField = modalMount.host.querySelector<HTMLInputElement>('input[type="text"]')!
     act(() => { setFieldValue(nameField, 'FE_Edited') })
-    const wfBtn = [...modalMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('WinForms'))!
+    const wfBtn = [...modalMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open Windows SSIS Editor'))!
     act(() => { wfBtn.click() })
     expect(onOpenWinForms).not.toHaveBeenCalled()
     expect(modalMount.host.querySelector('.dialog-footer.is-confirming[role="alert"]')).not.toBeNull()
@@ -2523,7 +2523,7 @@ describe('Script Task & Script Component Wave 2 UX Editors, Graphs & Modals', ()
     await act(async () => { await Promise.resolve() })
     expect(vbMount.host.textContent).toContain('Visual Basic (.vb)')
     const vbEditBtn = [...vbMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Apply & Edit Script'))!
-    const vbWinFormsBtn = [...vbMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open Native WinForms'))!
+    const vbWinFormsBtn = [...vbMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open Windows SSIS Editor'))!
     expect(vbEditBtn.disabled).toBe(true)
     expect(vbWinFormsBtn.disabled).toBe(false)
 
