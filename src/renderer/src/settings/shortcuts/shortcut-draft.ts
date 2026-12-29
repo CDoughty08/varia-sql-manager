@@ -425,6 +425,9 @@ export function followStored(edit: ShortcutEdit, stored: { readonly file: Shortc
 export const shortcutsToSave = (edit: ShortcutEdit): ShortcutFile | undefined => sameShortcuts(edit.draft, edit.base.file) ? undefined : edit.draft
 /** The revision a save starts from: the edit's own, or, once the user chose to replace a newer file, that file's. */
 export const saveRevision = (edit: ShortcutEdit): number => edit.replace ?? edit.base.revision
-/** The first gesture clash in the draft on `platform`, which OK refuses to save (a warning does not block). */
+/** The first gesture clash in the draft on `platform`, with its gesture id and message. */
+export const firstGestureClash = (file: ShortcutFile, platform: Platform, validate = validateGestures) =>
+  gestureErrors(validate(platform, gestureOverrides(file.gestures, platform)))[0]
+/** The first gesture clash message in the draft on `platform`, which OK refuses to save (a warning does not block). */
 export const gestureClash = (file: ShortcutFile, platform: Platform, validate = validateGestures): string | undefined =>
-  gestureErrors(validate(platform, gestureOverrides(file.gestures, platform)))[0]?.message
+  firstGestureClash(file, platform, validate)?.message

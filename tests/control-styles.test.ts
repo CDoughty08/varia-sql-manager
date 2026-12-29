@@ -735,6 +735,16 @@ describe('shared control styles', () => {
     expect(colored.length).toBeGreaterThan(0)
     expect(colored.filter(({ at }) => !at.includes('@media (forced-colors: none)')).map(({ selector }) => selector)).toEqual([])
   })
+  it('dims disabled New Database and Attach grid cells and frames secondary action buttons (UI-297, UI-298)', () => {
+    const partValue = (selector: string, property: string) =>
+      base.find(rule => rule.selector.split(/,\s*/).includes(selector))?.declarations.find(decl => decl.property === property)?.value
+    for (const selector of ['.new-database-cell:disabled', '.attach-database-cell:disabled']) {
+      expect(partValue(selector, 'opacity'), selector).toBe('.5')
+    }
+    for (const selector of ['.new-database-grid-bar > button', '.restore-media-buttons > button', '.restore-plan-row > button', '.dependencies-status > .peek-action']) {
+      expect(partValue(selector, 'border-color'), selector).toBe('var(--varia-button-border)')
+    }
+  })
 })
 
 describe('selectors', () => {

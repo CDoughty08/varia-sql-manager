@@ -1099,7 +1099,7 @@ marks the ones a Delete keeps with why: those whose DROP USER would fail (a sche
 permission it granted, 15138, 15421, 15183 and 15284), in a read-only database, or where the connection may not drop users
 (ALTER ANY USER).
 
-SSMS deletes the login and says afterwards that its users are left orphaned; Varia says it first: "Deleting a login does not delete the database users mapped to it. They are left orphaned: they keep their permissions but no login can use them."
+SSMS deletes the login and says afterwards that its users are left orphaned; Varia says it first: "Unless they are deleted too, the database users mapped to this login are left orphaned: they keep their permissions but no login can use them."
 It offers "Also delete the database users mapped to this login" (unchecked), grayed with its reason when no user is mapped, every
 listed user is kept, more are mapped than it lists, or the connection cannot count the login's sessions (without VIEW
 SERVER STATE a session would fail the login's DROP after its users were gone). SSMS's note shows only where a user may be
