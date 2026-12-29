@@ -72,7 +72,7 @@ function GeneralSection({ state, model, draft, editable, problems, changed, serv
           data-changed={isChanged('name') || undefined} {...fieldAria(ids.name, { ...name, changed: isChanged('name') })} onChange={event => update({ name: event.target.value })} />
       </PropertyField>
       <PropertyField id={ids.enabled} label="Enabled" changed={isChanged('enabled')} description="A disabled operator is sent nothing.">
-        <Switch id={ids.enabled} checked={draft.enabled} disabled={!editable} changed={isChanged('enabled')} onChange={checked => update({ enabled: checked })} />
+        <Switch id={ids.enabled} checked={draft.enabled} states={{ on: 'Enabled', off: 'Disabled' }} disabled={!editable} changed={isChanged('enabled')} onChange={checked => update({ enabled: checked })} />
       </PropertyField>
       <PropertyField id={ids.email} label="E-mail" changed={isChanged('email')} {...email}>
         <div className="agent-field-stack">

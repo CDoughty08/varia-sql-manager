@@ -8,11 +8,12 @@ import Icon from '../../Icon'
 import StatusPill from '../../kit/StatusPill'
 import { detachConfirmLabel, detachStateWords, detachStatisticsBlocked, type DetachDraft } from '../definitions'
 import type { PageProps } from '../ObjectDialog'
-import type { OpenObjectDialog } from '../ObjectDialogService'
+import { staleSessions, unknownRun, type OpenObjectDialog } from '../ObjectDialogService'
 import { databaseStateStatus, SessionsDisclosure, sessionsMessage, stoppedMessage, TransactionsNote, useOwnTransactions } from './DatabaseStatePage'
 
 /** The row's Message: who is in the database before OK (SSMS counts active connections), then the run's progress and outcome. */
-export function detachMessage(open: Pick<OpenObjectDialog, 'phase' | 'model' | 'draft' | 'steps' | 'error'>, waiting: boolean): string {
+export function detachMessage(open: Pick<OpenObjectDialog, 'phase' | 'model' | 'draft' | 'steps' | 'error' | 'unknownOutcome' | 'sessionsStale'>, waiting: boolean): string {
+  if (unknownRun(open)) return ''
   const model = open.model as DatabaseStateModel | undefined, draft = open.draft as DetachDraft | undefined
   switch (open.phase) {
     case 'executing':
@@ -20,7 +21,7 @@ export function detachMessage(open: Pick<OpenObjectDialog, 'phase' | 'model' | '
     case 'succeeded': return 'The database was detached.'
     case 'failed': return open.steps?.find(step => step.status === 'failed' && !step.compensates)?.message ?? open.error?.message ?? ''
     case 'stopped': return stoppedMessage
-    default: return model ? model.confirmOffline ? `The database is ${detachStateWords(model.state)}.` : sessionsMessage(model) : ''
+    default: return model && !staleSessions(open) ? model.confirmOffline ? `The database is ${detachStateWords(model.state)}.` : sessionsMessage(model) : ''
   }
 }
 
@@ -50,6 +51,7 @@ export default function DetachDatabasePage({ open, editable }: PageProps) {
   const choose = (patch: Partial<DetachDraft>) => dialogs.updateDraft(patch)
   const before = open.phase === 'ready' || open.phase === 'loading' || open.phase === 'failed' || open.phase === 'stopped'
   const gone = open.phase === 'succeeded'
+  const listsSessions = model && !gone && !staleSessions(open)
   const statisticsBlocked = model ? detachStatisticsBlocked(model) : undefined
   return <div className="object-dialog-state object-dialog-detach">
     <div className="object-dialog-caption" id="detach-database-grid">Databases to detach</div>
@@ -73,9 +75,9 @@ export default function DetachDatabasePage({ open, editable }: PageProps) {
     {model && model.warnings.length > 0 && <ul className="object-dialog-warnings" aria-label="Warnings">
       {model.warnings.map((warning, index) => <li key={index}><Icon name="warning" /><span>{warning.text}</span></li>)}
     </ul>}
-    {model && !gone && <SessionsDisclosure model={model} name={name} defaultOpen={false} />}
-    {model && !gone && <TransactionsNote model={model} ownTransactions={ownTransactions} closer="Drop Connections" />}
-    {model && sessions > 0 && draft && !draft.dropConnections && open.phase === 'ready' && <p className="object-dialog-note" role="note">
+    {listsSessions && <SessionsDisclosure model={model} name={name} defaultOpen={false} />}
+    {listsSessions && <TransactionsNote model={model} ownTransactions={ownTransactions} closer="Drop Connections" />}
+    {listsSessions && sessions > 0 && draft && !draft.dropConnections && open.phase === 'ready' && <p className="object-dialog-note" role="note">
       <Icon name="info" /><span>OK stays disabled while sessions are connected: sp_detach_db refuses a database in use. Check Drop Connections to roll back their
         work and disconnect them (SINGLE_USER WITH ROLLBACK IMMEDIATE), or wait for them to leave and Check Again.</span>
     </p>}

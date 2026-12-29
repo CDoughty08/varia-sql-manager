@@ -490,7 +490,7 @@ export default function FleetJobActivity({ documentId }: { readonly documentId: 
     { id: 'stopJob', label: agentBulkTitles.stopJob.button, icon: bulkIcon('stopJob'), disabled: !!bulkWhy, title: bulkWhy ?? agentBulkTitles.stopJob.dialog, onSelect: () => void service.askBulk('stopJob') }
   ]
   const oneJobVerbs: JobToolbarVerb[] = [
-    { id: 'suspendJobs', label: 'Suspend Jobs…', icon: 'circle-slash', folds: 1, disabled: !!suspendWhy, title: suspendWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot', onSelect: () => service.askSuspend() },
+    { id: 'suspendJobs', label: 'Suspend Jobs…', icon: bulkIcon('suspendJobs'), folds: 1, disabled: !!suspendWhy, title: suspendWhy ?? 'Suspend enabled jobs for maintenance and record a restore snapshot', onSelect: () => service.askSuspend() },
     { id: 'viewRun', label: 'View run', icon: 'agent-activity', folds: 1, disabled: !singleSelected, title: singleSelected ? 'Show the current or last run in Job Activity Monitor' : 'Select one job to see its run', onSelect: openRunActivity }
   ]
   const folded: JobMenuItem[] = [...fold >= 2 ? enableMenuItems : [], ...foldedVerbs(oneJobVerbs, fold)]

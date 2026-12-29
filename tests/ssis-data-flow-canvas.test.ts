@@ -37,6 +37,7 @@ import { targetKeys } from '../src/renderer/src/menus/targets'
 import { commandCatalog } from '../src/shared/commands/catalog'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import { evaluateWhen, parseWhen } from '../src/shared/commands/when'
+import { stylesheetRules } from './fixtures/css-rules'
 
 function makeSampleComponents(): readonly SsisDataFlowComponentDto[] {
   return [
@@ -570,8 +571,42 @@ describe('SSIS Data Flow canvas, lineage engine & metadata refresh (PR 3B)', () 
     expect(html).toContain('OLE DB Destination')
     expect(html).toContain('Diagnostics')
     expect(html).toContain('Column Lineage')
+    expect(html).toContain('Untraced')
     const panelSrc = readFileSync('src/renderer/src/ssis-studio/canvas/ColumnLineagePanel.tsx', 'utf8').replace(/\/\/.*/g, '')
     expect(panelSrc).not.toMatch(/<svg[\s>]/i)
+  })
+
+  it('keeps types, flags and highlighted component counts together in both lineage lists', () => {
+    const destination = makeSampleComponents()[3]!
+    const trace = makeSampleTrace()
+    const longType = 'numeric(38,18) with precision'
+    const columns = [{ ...destination.columns[0]!, formattedType: longType }, destination.columns[1]!,
+      { ...destination.columns[1]!, name: 'ErrorColumn', lineageId: '902' }]
+    const tracesByLineageId = Object.fromEntries(columns.map(col => [col.lineageId, {
+      ...trace, columnName: col.name, formattedType: col.formattedType, lineageId: col.lineageId,
+      // The number of highlighted components can differ from the number of hops.
+      highlightedComponentIds: col.isErrorColumn ? [destination.id] : trace.highlightedComponentIds
+    }]))
+    const html = renderToStaticMarkup(createElement(ColumnLineagePanel, {
+      components: [{ ...destination, columns }], tracesByLineageId, diagnostics: [], activeLineageId: null,
+      selectedComponentId: destination.id, onSelectLineage: vi.fn(), onFocusComponent: vi.fn()
+    }))
+    const lists = html.split('class="ssis-lineage-list"').slice(1)
+    expect(lists).toHaveLength(2)
+    for (const list of lists) {
+      expect(list.match(/>1 component</g)).toHaveLength(2)
+      expect(list).toContain('>3 components<')
+      expect(list).not.toContain(' hops')
+      expect(list.match(/class="ssis-lineage-item-meta"/g)).toHaveLength(3)
+      expect(list).toContain(`title="${longType}"`)
+    }
+    expect(lists[0]!.match(/>Error<\/span>/g)).toHaveLength(2)
+    const rules = stylesheetRules().filter(rule => !rule.at.length)
+    const properties = (selector: string) => Object.fromEntries(rules.find(rule => rule.selector === selector)!.declarations.map(({ property, value }) => [property, value]))
+    expect(properties('.ssis-lineage-item-main').flex).toMatch(/^1 /)
+    expect(properties('.ssis-lineage-item')['flex-wrap']).toBe('wrap')
+    expect(properties('.ssis-lineage-item-meta')).toMatchObject({ 'justify-content': 'flex-end', 'flex-wrap': 'wrap' })
+    expect(properties('.ssis-lineage-col-type')).toMatchObject({ overflow: 'hidden', 'text-overflow': 'ellipsis' })
   })
 
   it('enforces PixiJS CSP unsafe-eval, canvas-only Minimap, and never auto-triggers Metadata Refresh on load', () => {

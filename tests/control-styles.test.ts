@@ -17,6 +17,29 @@ const value = (selector: string, property: string) => base.filter(rule => rule.s
 const buttons = new Set([...globSync('src/renderer/src/**/*.tsx').map(file => readFileSync(file, 'utf8')).join('\n').matchAll(/<button\b(?:[^>]|=>)*?className=(?:"([^"]+)"|\{((?:[^{}]|\{[^{}]*\})+)\})/g)].flatMap(match => (match[1] ?? match[2]!).match(/[a-zA-Z][\w-]+/g) ?? []))
 
 describe('shared control styles', () => {
+  it('keeps the open or focused menu highlighted under the pointer and dims unavailable shortcuts in forced colours', () => {
+    for (const state of [['.active', '[aria-expanded="true"]'], ['[data-menubar-focused]'], [':focus-visible']]) {
+      const title = computed(['button', ...state, ':hover', ':not(:disabled)'], true, [['.title-bar-menus']])
+      expect([title.get('background-color'), title.get('color')], state.join('')).toEqual(['Highlight', 'HighlightText'])
+    }
+    expect(computed(['.menu-keybinding'], true, [['.menu-item', '[aria-disabled="true"]']]).get('color')).toBe('GrayText')
+  })
+  it('uses borders for thin separators at fractional scale and keeps the memory gap when editor facts are absent', () => {
+    for (const part of ['toolbar-divider', 'query-bar-sep', 'query-connection-divider', 'results-divider', 'results-search-sep',
+      'memory-status::before', 'title-bar-switcher-sep', 'ssis-bar-sep', 'ssis-hud-sep', 'ssis-toolbar-sep']) {
+      expect(value('.' + part, 'width'), part).toBe('0')
+      expect(value('.' + part, 'border-left'), part).toMatch(/^1px solid /)
+    }
+    expect(value('.editor-status:empty + .memory-status::before', 'visibility')).toBe('hidden')
+    expect(value('.title-bar-menus + .workspace-switcher', 'margin-left')).toBe('var(--varia-space-2)')
+  })
+  it('aligns the result panel headers with the tabs and pane footers with Object Explorer', () => {
+    expect(value('.profile-head', 'height')).toBe(value('.rt-results', 'height'))
+    expect(value('.explorer-footer', 'height')).toBe('calc(20px + 2 * var(--varia-space-1) + 1px)')
+    expect(value('.ssis-props-footer', 'height')).toBe('29px')
+    expect(value('.messages-strip-toggle', 'height')).toBe('28px')
+    expect(value('.messages-strip', 'border-top')).toMatch(/^1px solid /)
+  })
   it('keeps the label of an accent-filled button readable under the pointer', () => {
     // The shared button hover sets its own fill and text, so a rule that changes only the fill, or that loses to it, mixes the two.
     const generic = 'button:hover:not(:disabled)', filled = allRules.filter(({ selector, declarations }) => selector !== generic && declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value === 'var(--varia-button-hoverBackground)'))
@@ -171,10 +194,18 @@ describe('shared control styles', () => {
     const room = 'calc(2ch + 2 * var(--varia-space-1))'
     expect([value('.notification-bell-count', 'min-width'), value('.workspace-switch-count', 'min-width')]).toEqual([room, room])
     expect([value('.notification-bell-count', 'box-sizing'), value('.workspace-switch-count', 'display')]).toEqual(['border-box', 'inline-flex'])
+    const empty = '.notification-bell[aria-disabled="true"]'
+    expect(value(empty + ':hover', 'background')).toBe('transparent')
+    expect(value(empty + ':hover .codicon', 'background')).toBe('var(--varia-button-secondaryHoverBackground)')
+    expect([value(empty + ' .codicon', 'padding'), value(empty + ' .codicon', 'margin')]).toEqual(['var(--varia-space-1)', 'calc(-1 * var(--varia-space-1))'])
     // Hidden, not gone: `display: none` would give the room back.
     expect(rules.filter(({ selector }) => /\.workspace-switch-count\[data-empty\]|\.notification-bell-count:empty/.test(selector)).flatMap(({ declarations }) => declarations)).toEqual([{ property: 'visibility', value: 'hidden' }])
   })
 
+  it('frames queued notifications like the stack header', () => {
+    expect(value('.toast-more', 'border')).toBe('1px solid var(--varia-notifications-border)')
+    expect(value('.toast-more', 'border')).toBe(value('.toast-stack-header', 'border'))
+  })
   it('keeps an invalid field red at rest, under the pointer and inside its focus ring', () => {
     const red = 'var(--varia-errorForeground)', search = '.search-field:has(input.ui-field[aria-invalid="true"])', hover = '.search-field:hover:not(:focus-within, [data-disabled])'
     expect([value('.ui-field[aria-invalid="true"]', '--ui-field-border'), value(search, 'border-color')]).toEqual([red, red])
@@ -288,6 +319,13 @@ describe('shared control styles', () => {
     // The scroll bar is as wide as the padding it leaves: together they are the margin of the message and the toolbar.
     const bar = rules.find(({ selector, at }) => selector === '::-webkit-scrollbar' && at.some(rule => rule.includes('forced-colors: none')))!.declarations.find(({ property }) => property === 'width')!.value
     expect([value('.object-dialog-page', 'padding'), bar, spaceScale[2] + parseInt(bar)]).toEqual(['4px var(--varia-space-2) 10px var(--varia-space-4)', '8px', spaceScale[4]])
+  })
+  it('draws one object dialog separator and keeps the server file focus ring clear of its sticky headings', () => {
+    expect(value('.connection-heading', 'border-bottom')).toBe('1px solid var(--varia-dialog-separatorBackground)')
+    expect(value('.object-dialog-body', 'border-top')).toBeUndefined()
+    const table = '.server-files-table:has(.server-files-tree:focus-visible)'
+    expect([value(table, 'outline'), value(table, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-1px'])
+    expect(value('.server-files-tree:focus-visible', 'outline')).toBeUndefined()
   })
   it('dims a footer button that waits, and marks a field to correct in high contrast too', () => {
     const forced = (selector: string) => rules.filter(rule => rule.selector === selector && rule.at.some(at => at.includes('forced-colors: active'))).flatMap(rule => rule.declarations).map(({ property, value: set }) => `${property}: ${set}`)
@@ -434,7 +472,7 @@ describe('shared control styles', () => {
     const [shared, ...others] = offsets.filter(({ inside }) => !inside).map(({ selector }) => selector)
     expect(shared).toMatch(/^input:where\(\[type="checkbox"\], \[type="radio"\], \[type="range"\]\):focus-visible, summary:focus-visible,/)
     expect(others.map(selector => selector.replace(':focus-visible', ''))).toEqual(['.ui-button.primary', '.bq-job-btn-primary', '.quick-input-message-link', '.live-chart-canvas', '.agent-step-edit', '.property-value',
-      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.agent-job-history-canvas'])
+      '.restore-timeline-track', '.toast', '.object-search-link', '.fact-grid-link', '.ssis-history-bar', '.ssis-eh-bar > .ssis-eh-create', '.agent-job-history-canvas'])
     // An offset on the control itself would move the ring without naming it.
     const unnamed = base.filter(({ selector, declarations }) => !selector.includes(':focus') && declarations.some(({ property }) => property === 'outline-offset') && !declarations.some(({ property }) => property === 'outline'))
     expect(unnamed.map(({ selector }) => selector).filter(selector => !selector.endsWith('[data-menu-target]'))).toEqual([])
@@ -443,6 +481,23 @@ describe('shared control styles', () => {
     expect(thin.map(({ selector }) => selector)).toEqual([])
     // The breadcrumb cuts long names off, but not the ring outside its links.
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
+  })
+
+  it('keeps the Peek ring on and outside the card border, clear of its tab and grid backgrounds', () => {
+    for (const selector of ['.peek-card:focus-visible', '.inspector-frame.peek-card:focus-visible']) {
+      expect([value(selector, 'outline'), value(selector, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-1px'])
+    }
+  })
+
+  it('distinguishes the Changed mark from the property name and uses dialog separators only inside dialogs', () => {
+    expect(value('.property-field-label', 'gap')).toBe('var(--varia-space-2)')
+    expect(value('.property-field-changed', 'color')).toBe('var(--varia-infoForeground)')
+    expect(value('.connection-modal .fact-grid-row', 'border-bottom-color')).toBe('var(--varia-dialog-separatorBackground)')
+    expect(value('.fact-grid-row', 'border-bottom')).toBe('1px solid var(--varia-sideBarSectionHeader-border)')
+  })
+
+  it('rounds the Search options popover like other popovers', () => {
+    expect(value('.object-search-popover', 'border-radius')).toBe('var(--varia-radius-lg)')
   })
 
   it('draws the ring on a focused SSIS canvas, whose menu mark does not replace it', () => {
@@ -506,6 +561,12 @@ describe('shared control styles', () => {
     // In a step, which stacks its parts, a pill is as wide as its text.
     expect(value('.help-ssis-step-box > .help-ssis-pill', 'align-self')).toBe('flex-start')
     expect(value('.help-ssis-branch > .help-ssis-pill', 'align-self')).toBe('center')
+  })
+
+  it('lays out the SSIS comparison cards in pairs and stacks them in a narrow guide', () => {
+    expect(value('.help-ssis-compare-grid', 'grid-template-columns')).toBe('repeat(2, minmax(0, 1fr))')
+    const narrow = rules.find(rule => rule.selector === '.help-ssis-compare-grid' && rule.at.includes('@container help-ssis-card (width < 39em)'))
+    expect(narrow?.declarations).toContainEqual({ property: 'grid-template-columns', value: 'minmax(0, 1fr)' })
   })
 
   it('gives the guides\' home page the header of the guides it opens', () => {
@@ -591,6 +652,20 @@ describe('shared control styles', () => {
     expect(value('body', 'accent-color')).toBe('var(--varia-button-background)')
     // It inherits: a copy could only differ.
     expect(allRules.filter(({ selector, declarations }) => selector !== 'body' && declarations.some(({ property }) => property === 'accent-color')).map(({ selector }) => selector)).toEqual([])
+  })
+
+  it('shows the input fill and border on empty check boxes and radio buttons without replacing native states or switches', () => {
+    const field = 'select, input, textarea.property-input'
+    expect([value(field, 'background'), value(field, 'border')]).toEqual(['var(--varia-input-background)', '1px solid var(--varia-input-border)'])
+    // Chromium reports the field colors even while its native control paints over them. Only the empty state opts out.
+    const empty = 'input:where([type="checkbox"]:not(:indeterminate), [type="radio"]):where(:enabled:not(:checked, [aria-disabled="true"], .switch))'
+    const paint = rules.find(rule => rule.selector === empty)!
+    expect(paint?.at).toEqual(['@media (forced-colors: none) and (prefers-contrast: no-preference)'])
+    expect(Object.fromEntries(paint.declarations.map(({ property, value }) => [property, value]))).toMatchObject({ appearance: 'none', padding: '0', width: '13px', height: '13px' })
+    // The 14 and 16 px controls still set their own size. The dialog's text padding would stretch a radio button to 18 px.
+    expect(specificity(empty)).toEqual(specificity('input'))
+    expect(base.some(rule => rule.selector.startsWith('.connection-modal input:not([type="checkbox"])') && rule.selector.includes('[type="radio"]'))).toBe(true)
+    expect(rules.find(rule => rule.selector === 'input:where([type="radio"])')?.declarations).toContainEqual({ property: 'border-radius', value: '50%' })
   })
 
   it('styles links once: a link keeps its color and stays unfilled while hovered', () => {
@@ -721,6 +796,24 @@ describe('shared control styles', () => {
     expect(own('.comparison-input > span:last-child', 'text-overflow')).toBe('ellipsis')
     expect([own('.plan-outline-meta', 'container-type'), own('.plan-outline-meta', 'flex-wrap')]).toEqual(['inline-size', 'wrap'])
     expect(allRules.find(({ selector, at }) => selector === '.plan-outline-meta .plan-outline-summary' && at.length)?.declarations).toContainEqual({ property: 'flex-basis', value: '100%' })
+  })
+
+  it('draws a chevron on native Connect suggestion buttons without narrowing their hit areas', () => {
+    const selector = '.connect-dialog input.ui-field[list]::-webkit-calendar-picker-indicator'
+    expect(value(selector, 'appearance')).toBe('none')
+    expect(value(selector, 'background')).toBe('currentColor')
+    expect(value(selector, 'mask')).toMatch(/linear-gradient\(45deg[^)]*\) right 9px center \/ 5px 6px/)
+    expect(value(selector, 'mask')).toMatch(/linear-gradient\(-45deg[^)]*\) right 4px center \/ 5px 6px/)
+    expect(value(selector, 'width')).toBe('20px')
+    expect(value(selector, 'min-height')).toBe('calc(var(--ui-control-height) - var(--varia-space-0))')
+    expect(value(selector, 'cursor')).toBe('pointer')
+    // A clip path shrinks hit testing to the painted strokes. A mask leaves the entire button clickable.
+    expect(value(selector, 'clip-path')).toBeUndefined()
+    expect(value(selector, 'pointer-events')).not.toBe('none')
+    const forced = rules.find(rule => rule.selector === selector && rule.at.includes('@media (forced-colors: active)'))
+    expect(forced?.declarations).toEqual(expect.arrayContaining([
+      { property: 'forced-color-adjust', value: 'none' }, { property: 'background', value: 'CanvasText' }
+    ]))
   })
 
   it('tells a chosen color from the focused one: a check mark or a neutral ring, never the accent', () => {

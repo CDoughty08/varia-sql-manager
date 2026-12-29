@@ -10,9 +10,10 @@ The dialog shows the running version, operating-system platform and the update s
 does not start a check. Development builds say they do not check for updates. A last successful check is described as
 the last check, not as proof that no newer release exists.
 
-**Check for Updates**, **Download Update** and **Restart to Update** appear when appropriate. Download and preparation
-states keep their progress visible, and the links below stay in place meanwhile. Current unsigned macOS builds and other copies that cannot self-update offer
-manual release downloads instead. The updater owns all downloads, verification and installation; see [updates](updates.md).
+The update button offers **Check for Updates**, **Download Update** or **Restart to Update** when available.
+While Varia works, the button reads **Checking…**, **Downloading…** or **Preparing…** and the links below stay in place.
+Current unsigned macOS builds and other copies that cannot self-update offer manual release downloads instead.
+See [updates](updates.md) for how Varia downloads, verifies and installs releases.
 
 Restart to Update closes About first so Varia's normal unsaved-work flow can run. Cancelling that flow installs
 nothing. Checking or downloading can keep About open, and Escape or Done closes it and returns focus to the control

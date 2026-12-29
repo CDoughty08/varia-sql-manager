@@ -4,6 +4,8 @@
 
 ### Changes to everyday use
 
+- **Connect** keeps the list steady as it fills, shows more of each server name and makes room for SQL Server Authentication. A progress icon marks an ongoing sign-in or test. Password actions stay in place, invalid values have an error icon and failure details sit below the message.
+- **Connection colors** mark a custom selection with a check in Connect and in SSIS Studio’s Solution Color & Alias dialog.
 - **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
 
 ### Fixes
@@ -25,7 +27,10 @@
 - **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
 - **Uneven bars in the Log File Viewer:** The bar above the logs and the one above the entries now have the same height.
 - **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
+- **Empty check boxes and radio buttons** now match the fill and border of nearby text fields. In Dark, a gray box could look disabled.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
+- Object Explorer keeps its connection count when you return from SSIS Studio and explains which servers Reconnect All skips. Search filters and the Jobs menu use consistent labels. BigQuery Properties and Search Objects both offer **Show CREATE Statement** before a billed read.
+- The Search options popover now has the same rounded corners as other popovers. Changed settings stand out in Properties, dialog facts have visible separators, and Peek has an even focus ring. Editing a Table Designer cell keeps the text in place with one focus ring.
 - **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
 - **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.
 - **The error mark missing in a narrow output pane:** The Messages tab lost its error mark when the output was narrower than 800 pixels. It now shows a red dot.
@@ -73,8 +78,13 @@
 - **No environment in server pickers:** Change Connection, Disconnect, Set Connection Environment, Activity Monitor, SQL Server Agent and Search Objects now show each server's environment, and you can filter by it.
 - **Getting Started titles cut off in the navigation:** Long titles now wrap.
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **SQL Server Agent feedback** – Agent Overview shows its refresh interval beside the service state. Job Activity Monitor keeps the Suspend and Restore results clear of notifications. Create several offers a retry only for unfinished jobs, Script explains which fields need attention, and restored drafts say whether the object already exists.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
+- **Menus and window layouts.** The editor menu opened with Shift+F10 shows every command when the window has room. High contrast distinguishes the open menu and unavailable shortcuts. The Window layouts dialog now uses the menu's wording.
+- **Status bar and results.** The status bar counts multiple cursors and hides text controls on plan and deadlock graphs. Update messages, insert mode, disconnecting and result tab selection move fewer neighbouring controls. Dividers, panel headings and footers line up more closely.
+- **Notifications.** Changing Query History recording replaces the previous notice. A successful backend restart shows a warning and lists only actual losses. The bell's hover area fits its icon and the count of waiting notifications has a border.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
+- **SSIS package designer** aligns the Event Handlers bar with the toolbox and keeps Save next to its icon. The Data Flow toolbar drops an unused divider, Column Lineage counts components, and script editor labels line up with Execution Tier.
 - **SSIS Catalog keyboard focus and layout** – After removing a property override or clearing a run comparison, you can continue from the next control. Shorter progress labels and more compact execution counts leave more room for the list in split tabs.
 - **The change column out of view when comparing plans:** Long names and values pushed Delta / change past the right edge of the differences tables. The columns before it now start narrower, so it is in view when the table opens.
 - **Unsaved changes in open SSIS editors lost on close:** Closing a package, closing its solution or quitting Varia dropped what was typed in an open task, precedence constraint or Data Flow component editor. Each now asks first: Save applies the changes to the package, Don't Save discards them, and Cancel brings the editor window forward. The same question comes before the package is validated, run, renamed or moved to another window, before its script is opened, promoted or detached, and before another task takes the editor's place. An editor you type in while **Apply & Edit Script…** is still opening its script stays open. So does the editor of a component whose Data Flow Task you delete.
@@ -85,12 +95,23 @@
 - **Extension properties of a renamed component:** Edit Extension Properties reported that the component was not found when its new name had just been saved.
 - **Little room for the graphs when comparing plans:** The two inputs, the counts and the statement list now share one row, or two in a narrow window. In each view the outline and the properties open no wider than about a third of the width where there is room for that, and the zoom and Fit batch stay in view while the rest of the toolbar scrolls.
 - **Buttons cut off on the BigQuery job card:** With the output on the right in a small window, the card's last buttons ran past its edge. They now move to another row.
+- **BigQuery cost prompts and warnings** now show each estimate once and keep Run and Cancel in place when you change where **Don't ask again** applies. The warning badge sits next to the estimate. When a project cannot be found, the suggestion to check the project ID starts a new sentence.
+- **AutoRecover and Save Changes** keep the file name visible when a long path needs shortening.
+- **About Varia** now distinguishes checking for updates from downloading and preparing one. The update button lines up with the status text.
 - **Keyboard focus lost after using the BigQuery Session chip:** Choosing a mode or pressing Close with the mouse left the focus nowhere, so F5 and typing did nothing. The focus now stays in the query. If you opened the popover with the keyboard, it goes back to the chip.
 - **BigQuery Session popover cut off with many temp tables:** In a short window, the mode switch, Reset and Close were past the bottom edge. The popover now stays inside the window and its list of temp tables scrolls.
 - **BigQuery Properties moving when a refresh failed:** The error appeared above the tabs and pushed the page down. It is now a Refresh failed chip in the header. Click it for the error and Retry.
 - **Wrong names and values saved in Package Variables and Project.params:** Text in a number field, or a name such as `Row]Bad::x`, was saved without a word. Such a field is now marked, its tooltip says what is wrong, and Save is refused until you correct it. For a masked secret that does not fit its data type, the type is marked. Evaluated Preview shows the error instead of the value. Packages and projects that already hold one still open.
 - **Query Store saying there are no queries while it loads:** The page showed 0 queries and asked you to select one before the list had arrived. It now says that it is loading, also when you press Refresh.
 - **View History showing no job checked:** The Log File Viewer opened from a job said "No job checked" until the server had answered. It now shows that job checked and says that its history is loading.
+- **Column headings in query editor tooltips** now line up with the values below them when you hover over a table or a procedure.
+- **Ctrl+Home in the query editor** now restores the space above the first line. Paging up to the top does the same.
+- **Search and Go to Query** no longer call Query History or other tabs with no connection “Disconnected”. A disconnected query still shows its status.
+- **Copy Raw in a narrow Cell Preview** keeps its place beside the other controls and shows just its icon when space is tight.
+- **Getting Started on a wide screen** now starts at the same left edge as its title.
+- **Filtering the guides in Getting Started** keeps the search box in place and the cards the same width, even for a single match.
+- **The sample Data Viewer in the SSIS Studio guide** now lines up amounts on the right and shows only the buttons you can use.
+- **Comparison cards in the SSIS Studio guide** now appear in pairs, or one per row in a narrow window.
 - **Column Lineage saying there are no columns while a Data Flow loads:** The pane, and its Diagnostics tab, now say that they are loading, or that the Data Flow could not be loaded.
 - **Hard to read button labels under the pointer:** Pointing at Run Profile, the main button in the IntelliSense popover or the new rows button of a live grid changed only part of its colors. The label now stays readable in both themes.
 - **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules and profile commands, Clear History, the proxy sign-in, the hint visibility presets, the theme choices, the tab styles, the live previews, the toolbar of Shortcuts and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.
@@ -104,6 +125,7 @@
 - **Typing did not reach a file you had just opened:** An opened file now takes the keyboard. This also works when the file was already open, when you drop it on the window, and when it is a plan or a deadlock graph. If you cancel the toolbar's Open, the keyboard goes back to the query.
 - **A double-click deleted two folders or connections:** The second click of a double-click on the delete button in Connect no longer removes the next one in the list.
 - **New rows showed errors before you typed:** In New Database, a file or filegroup you just added no longer shows an error or disables OK. The error appears when you leave the name empty or press OK or Script, and OK moves to the field. An empty database name is now an error too once you leave it. Filegroup errors are now listed under their own table.
+- **Database dialogs** now distinguish a lost connection from an unknown outcome in Take Offline, Bring Online, Detach and Delete Object. A disconnect clears the old session count and list. Object dialogs have one divider below the title and the server file picker shows a complete focus ring. Restore uses matching backup media labels and lines up the warning icon with the first line of the result.
 - **Choosing Device in Restore Database showed an error at once:** The Device row now asks for the backup files in a plain note, and the Database and Device buttons stay in place. Restore Files and Filegroups does the same.
 - **New Property in Table Properties said "Enter a name." at once:** It now says so only when you leave the name empty or press Apply or Script.
 - **Fields with an error lost their red border under the pointer:** The border now stays red.

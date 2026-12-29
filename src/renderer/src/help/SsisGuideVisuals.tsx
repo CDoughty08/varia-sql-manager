@@ -781,19 +781,17 @@ export function SsisRunAndGanttVisual() {
             <button type="button" onClick={() => { setViewerPaused(true); setBufferIndex(index => index === 1 ? 2 : 1) }}>
               Next Buffer
             </button>
-            <span className="help-ssis-pill is-neutral"><Icon name="debug-disconnect" /> Detach</span>
-            <span className="help-ssis-pill is-neutral"><Icon name="export" /> Export</span>
           </div>
           <Variants of={buffers} shown={bufferIndex - 1}>{rows => <table className="help-ssis-mini-table" aria-label="Fictional Data Viewer rows">
             <thead>
-              <tr><th>OrderKey</th><th>CustomerName</th><th>NetAmount</th><th>Region</th></tr>
+              <tr><th>OrderKey</th><th>CustomerName</th><th className="help-ssis-amount">NetAmount</th><th>Region</th></tr>
             </thead>
             <tbody>
               {rows.map(row => (
                 <tr key={row.key}>
                   <td><code>{row.key}</code></td>
                   <td>{row.customer}</td>
-                  <td><code>{row.amount}</code></td>
+                  <td className="help-ssis-amount"><code>{row.amount}</code></td>
                   <td>{row.region}</td>
                 </tr>
               ))}
@@ -804,6 +802,7 @@ export function SsisRunAndGanttVisual() {
               ? `Backpressure active on Buffer #${bufferIndex} (fictional rows). Click Next Buffer to step or Resume to continue streaming.`
               : `Streaming bounded rows on Buffer #${bufferIndex} into GridView without mutating source .dtsx files.`}
           </p>}</Variants>
+          <p className="help-muted">In the live viewer, use Detach to stop watching the path or Export to save the buffered rows.</p>
         </div>
 
         <div className="help-ssis-subpanel">

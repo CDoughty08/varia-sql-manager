@@ -470,7 +470,7 @@ function DockShellInner<
   function update(next: TState) { stateRef.current = next; setState(next) }
   async function persist(next = stateRef.current) {
     cancelTimer()
-    if (!ready.current || persistBlocked.current) throw new Error('Workspace layouts cannot be saved this session. Restart Varia to retry.')
+    if (!ready.current || persistBlocked.current) throw new Error('Window layouts cannot be saved this session. Restart Varia to retry.')
     const text = JSON.stringify(next)
     if (text === lastPersisted.current) return
     unwrap(await propsRef.current.saveLayouts(next))
@@ -497,7 +497,7 @@ function DockShellInner<
     if (restoring.current || !ready.current || persistBlocked.current || closing.current || (source === 'grid' && hiddenRef.current)) return
     cancelTimer()
     timer.current = setTimeout(() => {
-      void flush().catch(err => reportLayoutError('Could not remember workspace layout: ' + errorText(err)))
+      void flush().catch(err => reportLayoutError('Could not remember window layout: ' + errorText(err)))
     }, 250)
   }
 
@@ -658,7 +658,7 @@ function DockShellInner<
       if (loaded.state.current) {
         try { applyImmediate(propsRef.current.parseLayout(loaded.state.current)) }
         catch (err) {
-          reportLayoutError('Could not restore the saved workspace layout: ' + errorText(err))
+          reportLayoutError('Could not restore the saved window layout: ' + errorText(err))
           applyImmediate(propsRef.current.defaultLayout(api.width, api.height))
         }
       } else {

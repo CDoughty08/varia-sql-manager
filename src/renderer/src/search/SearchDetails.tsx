@@ -9,6 +9,7 @@ import type { SyntaxStyle } from '../../../shared/theme/types'
 import { scoped } from '../core/useCommand'
 import { useServiceSnapshot, useWorkbench, useWorkspaceScope } from '../core/WorkbenchContext'
 import { onUnexpectedError } from '../core/errors'
+import { bigQueryShowCreateLabel } from '../explorer/bigquery-properties-format'
 import ExplorerIcon from '../explorer/ExplorerIcon'
 import { formatPeekValue } from '../explorer/peek-format'
 import { PeekListGrid } from '../explorer/PeekListGrid'
@@ -188,7 +189,8 @@ function BilledCreate({ searchId }: { readonly searchId: string }) {
   const { searchDetails } = useWorkbench()
   return <div className="peek-note">
     <p>BigQuery bills the query that reads a table’s CREATE statement, so the pane reads it only when you ask, after its estimate.</p>
-    <button type="button" className="peek-action" disabled={!searchDetails.canReadCreate(searchId)} onClick={() => { void searchDetails.readCreate(searchId).catch(onUnexpectedError) }}>Show CREATE Statement</button>
+    <button type="button" className="ui-button" data-control-variant="secondary" disabled={!searchDetails.canReadCreate(searchId)}
+      onClick={() => { void searchDetails.readCreate(searchId).catch(onUnexpectedError) }}>{bigQueryShowCreateLabel}</button>
   </div>
 }
 

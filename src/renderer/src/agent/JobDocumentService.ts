@@ -56,7 +56,7 @@ import { withRecentSsisPackage, type SsisPackageEntry } from '../../../shared/ag
 import { decodeKeptState, encodeKeptState, keptAgentText, sameShape } from '../../../shared/agent/kept.ts'
 import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
-import { leaveFields, notShownYet, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
+import { leaveFields, notShownYet, scriptProblem, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
 import { liveConnectionOn, liveTargetConnection } from './kept-documents'
 import { disposeStepModels } from './step-models'
@@ -1829,11 +1829,13 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return undefined
     const revision = state.revision
-    const built = state.draft && agentJobSavable(this.problems(id)) ? this.request(state) : undefined
-    if (!built) { this.patch(id, { script: { state: 'idle', message: noScriptNotice }, scriptRevision: revision }); return undefined }
-    if (!this.live(id)) { this.patch(id, { script: { state: 'failed', error: { message: jobDocumentText.disconnected, code: 'CONNECTION_LOST' } }, scriptRevision: revision }); return undefined }
+    // A blocked preview also supersedes any script still on its way.
     const previous = this.previews.get(id)
-    if (previous) this.cancel([previous])
+    if (previous) { this.previews.delete(id); this.cancel([previous]) }
+    const problem = scriptProblem(this.problems(id), state.seen)
+    const built = state.draft && problem === undefined ? this.request(state) : undefined
+    if (!built) { this.patch(id, { script: { state: 'idle', message: problem ?? noScriptNotice }, scriptRevision: revision }); return undefined }
+    if (!this.live(id)) { this.patch(id, { script: { state: 'failed', error: { message: jobDocumentText.disconnected, code: 'CONNECTION_LOST' } }, scriptRevision: revision }); return undefined }
     const requestId = this.newId()
     this.previews.set(id, requestId)
     this.patch(id, { script: { state: 'loading' } })
@@ -1920,7 +1922,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const draft = rebaseAgentJobDraft(kept.model, now, kept.draft)
       this.patch(id, { phase: 'ready', model: now, draft, error: undefined, revision: current.revision + 1, step: this.stepFollowing(current, draft.steps.steps), ...this.restartScheduleReads(id) })
     }
-    if (!changed) this.feedback.say(id, namedNotice(this.noticeName(id), keptAgentText.reread('job')), 'info')
+    if (!changed) this.feedback.say(id, namedNotice(this.noticeName(id), read ? keptAgentText.reread('job') : keptAgentText.newDraft('job')), 'info')
     this.afterDraft(id)
     if (now.job) this.follow(id, now.job.jobId)
   }

@@ -41,6 +41,8 @@ export interface Area {
 export const AreaContext = createContext<Area | null>(null)
 
 const paneKey = (windowId: string | undefined) => windowId || 'main'
+const statusEditor = (editor: QueryEditorInstance['instance'] | undefined) =>
+  editor?.getContainerDomNode?.()?.closest('.editor-container[hidden]') ? undefined : editor
 
 /**
  * Owns SQL Workbench's per-group Monaco `QueryEditorInstance` pool across Main Window and OS query popouts,
@@ -127,7 +129,7 @@ export class SqlEditorHost {
   followStatus(): void {
     const { documents } = this.workbench, { activeId } = documents.getSnapshot()
     const elsewhere = !!activeId && [...this.panes.values()].some(pane => !!pane.windowId && !!pane.api.getPanel(activeId))
-    const globalEditor = elsewhere ? documents.editorOf(this.panes.get(paneKey(undefined))?.api.activePanel?.id ?? '') : documents.boundEditor
+    const globalEditor = statusEditor(elsewhere ? documents.editorOf(this.panes.get(paneKey(undefined))?.api.activePanel?.id ?? '') : documents.boundEditor)
     if (this.globalStatus?.editor !== globalEditor) {
       this.globalStatus?.binding.dispose()
       this.globalStatus = globalEditor ? { editor: globalEditor, binding: this.workbench.editorStatus.bindEditor(globalEditor) } : undefined
@@ -135,7 +137,7 @@ export class SqlEditorHost {
     for (const pane of this.panes.values()) {
       if (!pane.localStatus) continue
       const activeId = pane.api.activePanel?.id ?? ''
-      const localEditor = activeId ? this.workbench.documents.editorOf(activeId) : undefined
+      const localEditor = activeId ? statusEditor(documents.editorOf(activeId)) : undefined
       if (pane.localStatusBinding?.editor === localEditor) continue
       pane.localStatusBinding?.binding.dispose()
       pane.localStatusBinding = localEditor ? { editor: localEditor, binding: pane.localStatus.bindEditor(localEditor) } : undefined

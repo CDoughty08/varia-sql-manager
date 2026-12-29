@@ -16,6 +16,7 @@ import { focusOutput } from '../src/renderer/src/contributions/output-focus'
 import Toasts, { focusToastOwner } from '../src/renderer/src/kit/Toasts'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { workbenchFixture } from './fixtures/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
 import { outputHeld } from '../src/renderer/src/contributions/output-target'
 import { TestEditor } from './fixtures/documents'
 import type { DocumentService } from '../src/renderer/src/services/documents'
@@ -601,6 +602,37 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
       await act(async () => { button(form, choice).click() })
       await expect(answer).resolves.toMatchObject({ run: choice === 'Run' })
       expect(view.form()).toBeNull()
+    }
+  })
+
+  it('shows a lone Cross-Engine estimate and its warning once, keeping the cap and pricing context', async () => {
+    const { costPrompts, workbench } = makeWorkbench()
+    const view = mountQuery(workbench, 't1')
+    const dataset = 'orders'.padEnd(1024, 'x')
+    for (const prompt of [{ kind: 'threshold', bytes: 20 * GiB }, { kind: 'incomplete', reason: 'script', bytes: 20 * GiB }] as const) {
+      await act(async () => {
+        void costPrompts.askMulti({ kind: 'multi', tabId: 't1', prices: true, totalBytes: prompt.bytes,
+          projects: [{ connectionId: 'c1', label: 'Sales', dataset, environment: 'Production', prompt, thresholdBytes: 10 * GiB, cap: 15 * GiB }] })
+      })
+      const form = view.form()!
+      expect(form.textContent?.match(/20\.00 GiB/g)).toHaveLength(1)
+      expect(form.textContent?.match(/\$/g)).toHaveLength(1)
+      expect(form.textContent).toContain('on demand')
+      const name = form.querySelector('.bigquery-cost-project-name')!
+      expect(name.getAttribute('title')).toBe(`Sales (${dataset})`)
+      expect(form.querySelector('.bigquery-cost-project-head > .environment-tag')?.textContent).toBe('PROD')
+      const header = stylesheetRules().find(rule => rule.selector === '.bigquery-cost-project-head')
+      expect(header?.declarations).toContainEqual({ property: 'flex-wrap', value: 'wrap' })
+      const clamp = stylesheetRules().find(rule => rule.selector === '.bigquery-cost-project-row:only-child .bigquery-cost-project-name')
+      expect(clamp?.declarations).toContainEqual({ property: '-webkit-line-clamp', value: '2' })
+      expect(form.textContent).toContain('Exceeds maximum bytes billed (15.00 GiB)')
+      expect(form.textContent).not.toContain('Run it?')
+      if (prompt.kind === 'threshold') expect(form.textContent?.match(/10\.00 GiB/g)).toHaveLength(1)
+      else {
+        expect(form.textContent).toContain('may be low')
+        expect(form.textContent?.match(/DECLARE/g)).toHaveLength(1)
+      }
+      await act(async () => { button(form, 'Cancel').click() })
     }
   })
 

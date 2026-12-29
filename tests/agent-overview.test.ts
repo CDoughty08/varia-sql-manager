@@ -47,6 +47,9 @@ describe("the Agent overview's helpers", () => {
   it("links each name where a check's detail says it, as a whole word, longest first, and keeps the rest", () => {
     const purge = { kind: 'job' as const, name: 'Purge' }, audit = { kind: 'job' as const, name: 'Purge audit rows' }, a = { kind: 'job' as const, name: 'a' }, late = { kind: 'job' as const, name: 'Late' }
     expect(detailParts('Purge audit rows and Purge failed.', [purge, audit])).toEqual({ parts: [audit, ' and ', purge, ' failed.'], rest: [] })
+    expect(detailParts('Purge audit rows and Purge.', [purge, audit])).toEqual({ parts: [audit, ' and ', purge], rest: [] })
+    const dotted = { ...purge, name: 'Purge.' }
+    expect(detailParts('Purge..', [dotted]).parts).toEqual([dotted])
     expect(detailParts('Backup is owned by a disabled login.', [a])).toEqual({ parts: ['Backup is owned by ', a, ' disabled login.'], rest: [] })
     expect(detailParts('Ab and 2 more.', [a, late])).toEqual({ parts: ['Ab and 2 more.'], rest: [a, late] })
     expect(detailParts('', [])).toEqual({ parts: [], rest: [] })
@@ -457,6 +460,11 @@ describe('AgentOverview UI (AP-3)', () => {
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(AgentOverview, { documentId: id }) })) })
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
 
+    const checked = () => host.querySelector('.document-facts > div:last-child dd')?.textContent
+    expect(checked()).toBe('—')
+    expect(host.querySelector('.document-heading .live-pill')?.getAttribute('data-state')).toBe('connecting')
+    const lastSampleAt = new Date(2026, 10, 23, 12, 34, 56).getTime()
+    await act(async () => handle.set({ status: 'live', probes: { 'agent.overview.read': { state: 'fresh', intervalMs: 60_000, effectiveIntervalMs: 60_000, lastSampleAt } } }))
     const makeTable = (rows: string[][]): LiveTable => ({
       handle: { getWindow: async (first: number, count: number) => { const slice = rows.slice(first, first + count); const columns = slice[0]?.length ?? 0; return { first, count: slice.length, colStart: 0, colEnd: columns, text: slice.flat(), flags: new Uint8Array(slice.length * columns) } } },
       descriptor: { rowsAvailable: rows.length }
@@ -497,6 +505,9 @@ describe('AgentOverview UI (AP-3)', () => {
     expect(host.querySelector('.agent-overview-head')).toBeNull()
     const status = host.querySelector('[role="status"][aria-label="SQL Server Agent: Running"]')!
     expect(status.textContent).toContain('Running · Automatic')
+    expect(status.nextElementSibling?.matches('.live-pill[data-state="live"]')).toBe(true)
+    expect(status.nextElementSibling?.textContent).toBe('Live · every 1 min')
+    expect(checked()).toBe('12:34:56')
     const propsBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.document-actions button')).find(btn => btn.textContent?.includes('Properties'))!
     expect(propsBtn.classList.contains('document-verb')).toBe(true)
     expect(propsBtn.querySelector(':scope > .codicon[data-icon="settings-gear"]')).not.toBeNull()
@@ -529,6 +540,10 @@ describe('AgentOverview UI (AP-3)', () => {
     expect(host.querySelector('.ov-check-list.is-compact')).not.toBeNull()
 
     // Object chips navigate to job / schedules.
+    for (const name of ['Backup', 'Quarter end']) {
+      const chip = Array.from(host.querySelectorAll('.ov-obj-chip')).find(button => button.textContent === name)!
+      expect(chip.parentElement!.textContent).toBe(name)
+    }
     const jobChip = Array.from(host.querySelectorAll<HTMLButtonElement>('.ov-obj-chip')).find(btn => btn.textContent === 'Nightly')!
     await act(async () => { jobChip.click() })
     expect(fixture.overviewFixes.openJob).toHaveBeenCalledWith('c1', 'Nightly')

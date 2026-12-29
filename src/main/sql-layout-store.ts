@@ -19,8 +19,8 @@ const quarantineName = /^workspace-layouts-v4\.json\.invalid-[0-9a-f]{8}-[0-9a-f
 const pendingBytes = 12_000
 const diskBytes = maxLayoutStateBytes + pendingBytes
 const tooLarge = 'Layout file exceeds its size limit.'
-const blocked = 'Workspace layouts cannot be saved this session. Restart Varia to retry.'
-const resetWarning = 'Saved layout preferences were invalid. The original file was preserved. The default workspace has been restored.'
+const blocked = 'Window layouts cannot be saved this session. Restart Varia to retry.'
+const resetWarning = 'Saved layout preferences were invalid. The original file was preserved. The default window layout has been restored.'
 const pendingSchema = z.object({
   id: z.uuid(),
   seed: z.number().gt(0).lt(1).optional(),
@@ -102,7 +102,7 @@ export class SqlLayoutStore {
           }
         } catch {
           this.failed = true
-          throw new Error('Could not load workspace layouts. ' + blocked)
+          throw new Error('Could not load window layouts. ' + blocked)
         }
       }
       return structuredClone(this.current)
@@ -126,7 +126,7 @@ export class SqlLayoutStore {
         pending = existing.pending
         if (existing.repair) {
           await preserve(this.path)
-          warning = 'Workspace layouts were preserved. Invalid upgrade details were backed up and ignored.'
+          warning = 'Window layouts were preserved. Invalid upgrade details were backed up and ignored.'
         } else write = false
       }
     } else if (!(marker.kind === 'ok' && marker.value.done.includes('editorOutput'))) {
@@ -137,7 +137,7 @@ export class SqlLayoutStore {
       if (names.some(name => quarantineName.test(name))) warning = resetWarning
       else if (marker.kind === 'unreadable') throw new Error(blocked)
       else if (marker.kind === 'later' || marker.kind === 'corrupt') {
-        warning = 'The profile migration record could not confirm an upgrade. Using the default workspace. You can import an exported layout.'
+        warning = 'The profile migration record could not confirm an upgrade. Using the default window layout. You can import an exported layout.'
       } else {
         const legacy = await readJsonFile(join(this.directory, previousLayoutName), legacyLayoutBytes)
         if (legacy.kind !== 'missing') {

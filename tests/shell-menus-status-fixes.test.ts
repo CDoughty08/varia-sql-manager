@@ -749,10 +749,11 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
     expect(right?.declarations).toEqual([{ property: 'border-right', value: '2px solid var(--varia-focusBorder)' }])
   })
 
-  it('UI-327: SSIS Studio status product label gets margin, padding and divider after indexing and Agent status segments', () => {
+  it('UI-327: SSIS Studio status product label gets margin, padding and divider after update, indexing and Agent status segments', () => {
     const rules = stylesheetRules()
     const rule = rules.find(entry => entry.selector.includes('.ssis-status-product') && entry.selector.includes('.index-status'))
     expect(rule).toBeDefined()
+    expect(rule!.selector).toContain('.update-status + .ssis-status-product')
     expect(rule!.selector).toContain('.watching-status')
     expect(rule!.selector).toContain('.agent-stopped-status')
     expect(rule!.declarations).toEqual(expect.arrayContaining([

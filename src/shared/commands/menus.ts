@@ -172,10 +172,10 @@ export const submenus: Readonly<Record<SubmenuId, SubmenuDescriptor>> = {
   // (src/shared/actions/catalog.ts), since a submenu with nothing visible is left out.
   'explorer.tasks': { title: 'Tasks', nativeId: 'explorer.tasks', placements: [{ menu: 'explorer.context', group: '4_tasks', order: 1, mnemonic: 't', when: "explorerNode == 'database' && !explorerServerLost" }] },
   'explorer.tasks.restore': { title: 'Restore', nativeId: 'explorer.tasks.restore', placements: [{ menu: 'explorer.tasks', group: '4_backup', order: 2, mnemonic: 'r' }] },
-  // The Jobs folder's Filter by category: All categories, then each job category with its job count (src/renderer/src/agent/job-categories.ts),
+  // The Jobs folder's Filter by Category: All categories, then each job category with its job count (src/renderer/src/agent/job-categories.ts),
   // each running explorer.setJobCategoryFilter. A context menu's dynamic items, so macOS has Filter by Category… in its place.
   'explorer.jobCategory': {
-    title: 'Filter by category', nativeId: 'explorer.jobCategory', dynamic: 'agentJobCategories',
+    title: 'Filter by Category', nativeId: 'explorer.jobCategory', dynamic: 'agentJobCategories',
     placements: [{ menu: 'explorer.context', group: '3_filter', order: 2, mnemonic: 'c', platforms: ['win32', 'linux'], when: "explorerNode == 'folder' && explorerFolder == 'agentJobs' && !explorerServerLost && !explorerMultiSelected" }]
   },
   // Script as › <verb> To, from src/shared/scripting/catalog.ts.

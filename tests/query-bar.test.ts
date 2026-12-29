@@ -39,11 +39,18 @@ const input = (fields: Partial<QueryContextInput> = {}): QueryContextInput =>
 describe('query context lists', () => {
   it('keeps the disconnecting query server as a disabled value and excludes other disconnecting choices', () => {
     const closing = (id: string) => live(id, { lifecycle: { state: 'disconnecting', attemptId: crypto.randomUUID(), handle: { id, generation: 1 } } })
-    const model = queryContextModel(input({ connections: [closing('a'), closing('b'), live('c')] }))
+    const cached = databases('AppData', 'LongerDatabaseName')
+    const before = queryContextModel(input({ connections: [live('a'), live('c')], databases: cached }))
+    const model = queryContextModel(input({ connections: [closing('a'), closing('b'), live('c')], databases: cached }))
     expect(model.live).toBe(false)
     expect(model.databaseDisabled).toBe(true)
-    expect(model.databases).toEqual(['AppData'])
+    // Keep the choices until the server reports that it has disconnected.
+    expect(model.serverName).toBe(before.serverName)
+    expect(model.databases).toEqual(before.databases)
     expect(model.servers.map(server => [server.id, server.disabled])).toEqual([['', false], ['a', true], ['c', false]])
+    const after = queryContextModel(input({ connections: [live('a', { lost: true }), live('c')], databases: cached }))
+    expect(after.serverName).toBe('a.example Disconnected')
+    expect(after.databases).toEqual(['AppData'])
   })
   it('list Disconnected and every live server, and the databases of the query\'s own one', () => {
     const model = queryContextModel(input({ connections: [live('a', { displayName: 'Orders' }), live('b')] }))
@@ -474,6 +481,10 @@ describe('query bar', () => {
     expect([value('.query-bar[data-bigquery] .query-scope-room', 'flex-shrink', wide), value('.bigquery-cost-chip', 'flex')]).toEqual(['1000000', '0 1 auto'])
     // The estimate's room is a width of its own (a flex basis would not count in the actions' width), so no state of it moves a button.
     expect([value('.bigquery-cost-group', 'width'), value('.bigquery-cost-group', 'min-width'), value('.bigquery-cost-group', 'max-width')]).toEqual(['18.5em', '0', undefined])
+    // Spare width follows the hint badge, keeping it next to the estimate and clear of Session.
+    expect([value('.bigquery-cost-pair', 'justify-content'), value('.bigquery-cost-pair', 'gap')]).toEqual([undefined, 'var(--varia-space-1)'])
+    expect([value('.bigquery-cost-pair', 'width'), value('.bigquery-cost-pair', 'display')]).toEqual([undefined, 'inline-flex'])
+    expect(value('.bigquery-cost-pair > .bigquery-hygiene-trigger', 'margin-inline-start')).toBeUndefined()
     expect(value('.bigquery-cost-chip[data-stale] .status-pill', 'color')).toBe('var(--varia-descriptionForeground)')
     // Never over an open transaction's chip, nor by whether it is there: the room keeps its 7em either way, or a start would
     // move the buttons between it and the estimate. Where the bar has no room for it, no BigQuery rule reaches.
@@ -526,7 +537,7 @@ describe('query bar', () => {
     expect(roomless('@container query-bar (max-width: 860px)', selector => !selector.startsWith(crowded))).toEqual([])
     expect(value('.bigquery-params-chip-label, .query-bar:has(.bigquery-params-chip) .bigquery-session-chip-label', 'display', ['@container query-bar (max-width: 1100px)'])).toBe('none')
     // A BigQuery estimate, which shortens for it, stands between them, so no button is after what changes its width.
-    const estimate = '.query-bar .bigquery-cost-chip, .query-bar .bigquery-cost-group'
+    const estimate = '.query-bar .bigquery-cost-group'
     expect(rules.filter(rule => /\.query-bar|\.query-scope|bigquery-cost/.test(rule.selector) && !rule.selector.startsWith(crowded)).flatMap(rule => rule.declarations.filter(item => item.property === 'order').map(item => [rule.at.join(' '), rule.selector, item.value])))
       .toEqual([['@container query-bar (max-width: 700px)', estimate, '1'], ['@container query-bar (max-width: 700px)', '.query-scope-room', '2']])
     expect(value('.query-bar .query-txn-chip > span:not(.codicon, .icon)', 'display', ['@container query-bar (max-width: 580px)'])).toBe('none')
