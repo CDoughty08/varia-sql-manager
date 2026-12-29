@@ -489,6 +489,14 @@ export class NewDatabaseService extends SnapshotStore<NewDatabaseSnapshot> imple
 
   // --- Script ----------------------------------------------------------------------------------------------------------
 
+  scriptBlocked(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state?.model || !this.connectionOf(id)) return newDatabaseMessages.noScript
+    const problem = newDatabaseStateProblems(state)[0]
+    if (problem) return state.name.trim() === '' ? newDatabaseMessages.noScript : problem.message
+    if (!this.live(id)) return newDatabaseMessages.disconnected
+    return undefined
+  }
   /** One of the drawer's ways out: the script of the current design, made again if the preview is behind. */
   async deliver(id: string, destination: ScriptDestination): Promise<void> {
     const connectionId = this.connectionOf(id)

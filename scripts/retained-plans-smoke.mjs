@@ -96,7 +96,7 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   } else if (actualVersusEstimate) await right.selectOption({ index: 1 })
   else await right.selectOption('snapshot:' + pinnedId)
   await comparison.getByRole('button', { name: 'Compare selected plans', exact: true }).click()
-  await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
+  await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText(/[1-9]\d* paired operators?\b/)
   const l = comparison.getByRole('region', { name: 'Left plan view', exact: true }), r = comparison.getByRole('region', { name: 'Right plan view', exact: true })
   // Keep both graphs in view until checking the differences table.
   const differences = comparison.getByRole('button', { name: 'Differences', exact: true })
@@ -131,12 +131,12 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
     await expect(comparison.getByLabel('Link selection, zoom and pan', { exact: true })).not.toBeChecked()
     await expect(comparison.getByRole('button', { name: 'Open right comparison XML', exact: true })).toBeVisible()
     await rightInput.click()
-    await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
+    await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText(/[1-9]\d* paired operators?\b/)
     for (const side of [l, r]) await expect(side.getByRole('treeitem', { selected: true })).toHaveCount(1)
     await expect(zoom(r)).toHaveText(prior)
   }
   await comparison.getByRole('button', { name: 'Swap plans', exact: true }).click()
-  await expect(comparison.getByRole('status').filter({ hasText: /paired statements/ })).toContainText(/[1-9]\d* paired operators/)
+  await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText(/[1-9]\d* paired operators?\b/)
   if (savedFile) {
     for (const side of [l, r]) await expect(planCanvas(side).locator('canvas')).toBeVisible()
     await page.screenshot({ path: resolve('artifacts/plan-history-comparison.png') })
@@ -169,7 +169,8 @@ async function compareHistory(savedFile, actualVersusEstimate = false) {
   await statementsToggle.click()
   await expect(statements).toHaveCount(0)
   if (savedFile) {
-    await expect(comparison).toContainText('Capture type, estimation mode and execution status unavailable')
+    await expect(comparison).toContainText(/revision \d+/)
+    await expect(comparison).not.toContainText('Capture provenance unavailable')
     await page.screenshot({ path: resolve('artifacts/plan-comparison.png') })
   }
   if (actualVersusEstimate) { await expect(comparison).toContainText('Estimated'); await expect(comparison).toContainText('Actual') }

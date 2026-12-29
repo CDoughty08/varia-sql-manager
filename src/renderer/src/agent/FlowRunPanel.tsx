@@ -74,14 +74,14 @@ function Reading({ service, id, words }: { readonly service: JobDocumentService;
 }
 
 /** Run's panel: the run's summary, every pass in order, and the selected (at first the failed) step's whole message. */
-export function LastRunPanel({ state, model, run, service, select }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly service: JobDocumentService; readonly select: (at: number) => void }) {
+export function LastRunPanel({ state, model, run, selected: at, service, pick }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly selected: number; readonly service: JobDocumentService; readonly pick: (instance: number) => void }) {
   const history = service.history
   const view = history.get(state.id)
   const ended = history.ended(state.id)
   // Its place holds from the first read on, so picking another run or one with fewer facts moves nothing above it.
   const heading = <>
     <h4 id={`agent-flow-${state.id}-run`}>Run<span className="agent-flow-sec-right">
-      <button type="button" className="link-button" onClick={() => service.openHistory(state.id)}><Icon name="history" />Open in History</button></span></h4>
+      <button type="button" className="link-button" onClick={() => service.openRunInHistory(state.id)}><Icon name="history" />Open in History</button></span></h4>
     <RunPicker state={state} service={service} />
   </>
   const failure = ended && <InlineError message={ended.message} code={ended.code} context={`History of ${model.job?.name ?? 'the job'} on ${state.server}`} actions={ended.code === 'PERMISSION_DENIED' ? [] : [{ label: 'Retry', run: () => history.refresh(state.id) }]} />
@@ -92,9 +92,9 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
   const failed = failedStep(run.rows)
   const by = invokedBy(outcomeRow?.message ?? selected.message)
   const usual = view.usual?.job
-  const chosen = run.rows.find(row => row.instance === view.step)
+  const chosen = run.rows.find(row => row.instance === state.runPass)
   const chosenNo = chosen ? placed(run.passes.find(pass => pass.rows.includes(chosen))?.at ?? -1, chosen.stepId) : 0
-  const text = history.messageText(state.id)
+  const text = history.flowText(state.id), message = view.flow?.message
   return <>
     <section className="agent-flow-sec" aria-labelledby={`agent-flow-${state.id}-run`}>
       {heading}
@@ -112,10 +112,11 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
       : run.passes.length > 0 && <table className="agent-table agent-flow-passes" aria-label="Steps of the run, in the order they ran">
         <thead><tr><th scope="col">#</th><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col">Duration</th></tr></thead>
         <tbody>{run.passes.map((pass, index) => {
-          const last = pass.rows[pass.rows.length - 1]!
-          return <tr key={last.instance} aria-selected={last.instance === view.step}>
+          // A retry's row is chosen too, through History: its pass is the one that holds it.
+          const last = pass.rows[pass.rows.length - 1]!, picked = pass.rows.some(row => row.instance === state.runPass)
+          return <tr key={last.instance} aria-selected={picked}>
             <td>{index + 1}</td>
-            <td><button type="button" className="link-button" aria-pressed={last.instance === view.step} onClick={() => { history.selectStep(state.id, last.instance); if (pass.at >= 0) select(pass.at) }}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
+            <td><button type="button" className="link-button" aria-pressed={picked} onClick={() => pick(last.instance)}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
             <td><span className={toneClass[pass.tone]}>{passWords(pass)}</span></td>
             <td className="mono">{pass.seconds !== undefined ? durationText(pass.seconds) : ''}</td>
           </tr>
@@ -126,11 +127,16 @@ export function LastRunPanel({ state, model, run, service, select }: { readonly 
     {view.failedOnly && <p className="field-note">History lists failed runs only, so the run box does too.</p>}
     {chosen && <section className="agent-flow-sec" aria-label={`Step ${chosenNo} message`}>
       <h4>{`Step ${chosenNo} message`}<span className="agent-flow-sec-right">
-        <button type="button" disabled={text === undefined} onClick={() => void history.copyMessage(state.id)}><Icon name="copy" />Copy</button></span></h4>
-      {view.message?.state === 'reading' && <p className="document-status" role="status"><Icon name="loading" spin />Reading the whole message…</p>}
-      {view.message?.state === 'failed' && <p className="field-note"><Icon name="warning" />{jobHistoryText.messageFailed}</p>}
+        <button type="button" disabled={text === undefined} onClick={() => void history.copyMessage(state.id, 'flow')}><Icon name="copy" />Copy</button></span></h4>
+      {message?.state === 'reading' && <p className="document-status" role="status"><Icon name="loading" spin />Reading the whole message…</p>}
+      {message?.state === 'failed' && <p className="field-note"><Icon name="warning" />{jobHistoryText.messageFailed}</p>}
       <pre className="agent-job-history-message-text">{text}</pre>
-      {view.notice && <p className="document-status" role="status">{view.notice}</p>}
+      {view.flow?.notice && <p className="document-status" role="status">{view.flow.notice}</p>}
+    </section>}
+    {!chosen && !run.reading && at >= 0 && <section className="agent-flow-sec" aria-label={`Step ${at + 1} message`}>
+      <h4>{`Step ${at + 1} message`}</h4>
+      <p className="field-note">{view.stepsCut ? `History did not read this step's rows in this run, so there is no message.`
+        : runIsInProgress(selected) ? 'This step has not finished in this run, so there is no message yet.' : 'This step did not run in this run, so there is no message.'}</p>
     </section>}
     <p className="field-note">Numbers on the edges are the order the run took them; a step that ran more than once shows {'×'}N and its last passes, and the table lists every pass. The run box and History's list share one selected run.</p>
   </>

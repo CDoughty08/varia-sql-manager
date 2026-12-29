@@ -118,6 +118,7 @@ describe('Delete Object on a database (D3d)', () => {
     await settled()
     fixture.properties.updateDraft(id, { owner: 'AppUser' })
     expect(fixture.documents.get(id)?.dirty).toBe(true)
+    expect(fixture.properties.scriptBlocked(id)).toBeUndefined()
     for (const name of ['One.sql', 'Two.sql', 'Three.sql']) fixture.documents.newQuery('', name, 'c1', 'AppData')
     fixture.documents.newQuery('', 'Other.sql', 'c1', 'Sales')
     const execute = deferred<ApiResult<ActionExecuteResult>>()
@@ -134,6 +135,7 @@ describe('Delete Object on a database (D3d)', () => {
     expect(goneMessage('c1.example')).toBe('This database no longer exists on c1.example.')
     expect(fixture.documents.get(id)?.dirty).toBe(false)
     expect([fixture.properties.canRefresh(id), fixture.properties.canApply(id), fixture.properties.canEdit(id), fixture.properties.canDiscard(id)]).toEqual([false, false, false, false])
+    expect(fixture.properties.scriptBlocked(id)).toBe(goneMessage('c1.example'))
     expect(fixture.notifications.getSnapshot().visible.map(toast => [toast.severity, toast.message])).toEqual([['info', '3 query windows were using AppData.']])
     // Close is the banner's way out, and asks nothing.
     fixture.properties.closeGone(id)

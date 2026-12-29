@@ -3,7 +3,7 @@
 // card) in the plot's place, as many rows tall as the plot has room for, so neither the card nor the canvas changes size
 // when it shows; each tick swaps in a newly sampled table. Sparklines (a tile's trace) have
 // no legend, labels, crosshair or table, and take no focus; the tile around them says the value.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { LiveProbeId } from '../../../shared/live/catalog'
 import type { LocalTableData } from '../../../shared/results/local-table'
@@ -39,6 +39,8 @@ export interface LiveChartProps {
   /** The "View as table" button under the plot; true by default. A document that offers the choice elsewhere (its catalogue,
    *  a card's title row with ChartTableToggle) passes false, and drives the table with `tableShown`. */
   readonly tableToggle?: boolean
+  /** A table toggle in the card's title row, and any buttons after it, stay clear of the tooltip. */
+  readonly headerToggle?: RefObject<HTMLButtonElement | null>
   /** Where the table's caption goes instead of over its rows (a card's title row): the rows have the whole plot then. */
   readonly captionSlot?: HTMLElement | null
   readonly className?: string
@@ -99,12 +101,12 @@ export function ChartLineSwatch({ at, color, width = 2 }: { readonly at: number;
 }
 
 /** Swaps a chart's plot and its table. It says what a press shows, and keeps the room of either label. */
-export function ChartTableToggle({ shown, onToggle }: { readonly shown: boolean; readonly onToggle: () => void }) {
-  return <button type="button" className="live-chart-toggle" data-label={shown ? 'View as table' : 'View as chart'} onClick={onToggle}>{shown ? 'View as chart' : 'View as table'}</button>
+export function ChartTableToggle({ shown, onToggle, ref }: { readonly shown: boolean; readonly onToggle: () => void; readonly ref?: RefObject<HTMLButtonElement | null> }) {
+  return <button ref={ref} type="button" className="live-chart-toggle" data-label={shown ? 'View as table' : 'View as chart'} onClick={onToggle}>{shown ? 'View as chart' : 'View as table'}</button>
 }
 
 export function LiveChart(props: LiveChartProps) {
-  const { handle, probe, title, scale, window, variant = 'chart', labels, surface, link, tableRows, className, onView, onTableShownChange, tableToggle = true, captionSlot } = props
+  const { handle, probe, title, scale, window, variant = 'chart', labels, surface, link, tableRows, className, onView, onTableShownChange, tableToggle = true, headerToggle, captionSlot } = props
   const { theme, live } = useWorkbench()
   const series = useMemo(() => props.series.slice(0, chartLimits.series), [props.series])
   const rootRef = useRef<HTMLDivElement>(null), canvasRef = useRef<HTMLCanvasElement>(null), viewRef = useRef<ChartView | undefined>(undefined)
@@ -123,6 +125,7 @@ export function LiveChart(props: LiveChartProps) {
     const initial = first.current
     const view = new ChartView({
       canvas: canvasRef.current!, root: rootRef.current!, ring: () => handle.ring(probe), title: initial.title, series: initial.series, scale: initial.scale,
+      headerActions: () => headerToggle?.current?.getBoundingClientRect(),
       window: initial.window, colors: theme.getSnapshot().active.colors, current: probeCurrent(handle.getSnapshot(), probe, Date.now()), variant, labels, surface, page: live.page, link
     })
     viewRef.current = view
@@ -138,7 +141,7 @@ export function LiveChart(props: LiveChartProps) {
       setView(current => current === view ? undefined : current)
       try { onViewRef.current?.(undefined) } catch (error) { onUnexpectedError(error) }
     }
-  }, [handle, probe, theme, live, variant, labels, surface, link])
+  }, [handle, probe, theme, live, variant, labels, surface, link, headerToggle])
   const seriesKey = JSON.stringify([series, scale]), windowKey = JSON.stringify(window)
   useEffect(() => { viewRef.current?.setSeries(series, scale) }, [seriesKey]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { viewRef.current?.setWindow(window) }, [windowKey]) // eslint-disable-line react-hooks/exhaustive-deps

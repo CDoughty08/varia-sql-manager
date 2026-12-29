@@ -45,6 +45,44 @@ function setup(capacity?: number) {
 }
 
 describe('Agent start receipts', () => {
+  it('tells its followers as a start ends', async () => {
+    const { starts } = setup()
+    const heard = vi.fn()
+    starts.subscribe(heard)
+    await starts.start(request(), '20261115110000')
+    starts.serverClock('c1', 20261115120000)
+    expect([starts.pending('c1', id), starts.lastEnded('c1', id)]).toEqual([true, undefined])
+    heard.mockClear()
+    starts.completions('c1')!(id, 20261115120500)
+    expect(heard).toHaveBeenCalled()
+    expect([starts.pending('c1', id), starts.lastEnded('c1', id)]).toEqual([false, 20261115120500])
+  })
+  it.each([
+    ['newer than the run known before it', '20261115110000', undefined],
+    ['newer than the request, with no run known before it', undefined, 20261115120000]
+  ])('stops waiting for a start whose answer was lost once a run %s has ended, and still guards the job', async (_, lastRun, clock) => {
+    const { starts, send } = setup()
+    send.mockResolvedValueOnce(lost)
+    await starts.start(request(), lastRun)
+    if (clock) starts.serverClock('c1', clock)
+    const seen = (stamp: number, active = false) => starts.completions('c1')?.(id, stamp, active)
+    seen(20261115110000)
+    seen(20261115120500, true)
+    expect(starts.pending('c1', id)).toBe(true)
+    seen(20261115120500)
+    expect([starts.pending('c1', id), starts.lastEnded('c1', id)]).toEqual([false, 20261115120500])
+    // That run may be someone else's, so the start still waits for the person.
+    expect(starts.unresolvedCount).toBe(1)
+    await starts.start(request())
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+  it('keeps waiting for a start whose answer was lost while no run can be told from an old one', async () => {
+    const { starts, send } = setup()
+    send.mockResolvedValueOnce(lost)
+    await starts.start(request())
+    starts.completions('c1')?.(id, 20261115120500)
+    expect(starts.pending('c1', id)).toBe(true)
+  })
   it('requires visible SQL navigation before offering review from SSIS Studio', async () => {
     const { starts, workspace, action, notify, view, send } = setup()
     send.mockResolvedValueOnce(lost)

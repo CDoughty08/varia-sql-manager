@@ -179,7 +179,7 @@ function HeaderTools({ state, snapshot, shown }: { readonly state: MonitorState;
   // Two compact pickers (Calm Pro's "Last 15 min"), so the title and its state keep their room in the one header row.
   return <>
     <select className="activity-select" aria-label="Refresh interval" value={String(state.intervalSeconds)} onChange={event => activity.setInterval(state.id, Number(event.target.value))}>
-      {activityIntervalsSeconds.map(seconds => <option key={seconds} value={String(seconds)}>Every {seconds} s</option>)}
+      {activityIntervalsSeconds.map(seconds => <option key={seconds} value={String(seconds)}>Every {formatInterval(seconds * 1_000)}</option>)}
     </select>
     <select className="activity-select" aria-label="Chart window" value={String(state.windowMinutes)} onChange={event => activity.setWindow(state.id, Number(event.target.value))}>
       {chartWindowsMinutes.map(minutes => <option key={minutes} value={String(minutes)}>Last {formatInterval(minutes * 60_000)}</option>)}
@@ -313,14 +313,15 @@ function ExpandedChart({ index, handle, state, link }: { readonly index: number;
   const chartWindow = useMemo(() => ({ spanMs: state.windowMinutes * 60_000, end: 'live' as const }), [state.windowMinutes])
   const [tableShown, setTableShown] = useState(false)
   const [caption, setCaption] = useState<HTMLElement | null>(null)
+  const headerToggle = useRef<HTMLButtonElement>(null)
   return <div className="activity-chart">
     <div className="activity-chart-head">
       <h2 className="activity-chart-title" title={tile.caption}>{tile.caption}</h2>
       <span ref={setCaption} className="activity-chart-caption" />
-      <ChartTableToggle shown={tableShown} onToggle={() => setTableShown(!tableShown)} />
+      <ChartTableToggle ref={headerToggle} shown={tableShown} onToggle={() => setTableShown(!tableShown)} />
       <button type="button" className="activity-chart-close" aria-label={`Hide the ${tile.caption} chart`} title="Hide the chart" onClick={() => activity.toggleTile(state.id, index)}><Icon name="close" /></button>
     </div>
-    <LiveChart handle={chartHandle} probe={overviewProbe} title={tile.caption} series={series} scale={scale} window={chartWindow} labels="axes" surface="tile.background" link={link} tableRows={60} tableShown={tableShown} tableToggle={false} captionSlot={caption} className="activity-chart-plot" />
+    <LiveChart handle={chartHandle} probe={overviewProbe} title={tile.caption} series={series} scale={scale} window={chartWindow} labels="axes" surface="tile.background" link={link} tableRows={60} tableShown={tableShown} tableToggle={false} headerToggle={headerToggle} captionSlot={caption} className="activity-chart-plot" />
   </div>
 }
 

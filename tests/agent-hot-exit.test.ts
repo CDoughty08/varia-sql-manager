@@ -182,6 +182,23 @@ describe('hot exit for SQL Server Agent documents', () => {
     expect(f.documents.get(document.id)?.dirty).toBe(true)
     expect(f.jobDocuments.canSave(document.id)).toBe(true)
   })
+  it('keeps the step picked in a reopened job when the reconnect reads the job again, also of two steps of one name', async () => {
+    const first = bench()
+    first.accept(uuid(50))
+    const id = first.jobDocuments.openJob(uuid(50), 'Nightly load')
+    await settled()
+    for (const _step of [1, 2]) first.jobDocuments.addStepOf(id)
+    const [, one, two] = first.jobDocuments.get(id)!.draft!.steps.steps.map(step => step.key) as [string, string, string]
+    for (const key of [one, two]) first.jobDocuments.updateStep(id, key, { name: 'Same' })
+    const state = first.documents.keepCustom(id)!, name = first.documents.get(id)!.name
+    const f = bench(), document = f.documents.reopenKept('agentJob', { name, state, targetId })
+    f.jobDocuments.selectStep(document.id, two)
+    f.accept(uuid(60))
+    f.targets.attachTarget(targetId, uuid(60))
+    await settled()
+    expect(f.jobDocuments.get(document.id)?.restored).toBeUndefined()
+    expect(f.jobDocuments.get(document.id)).toMatchObject({ phase: 'ready', step: two, stepPicked: true })
+  })
   it('keeps saying a job is last session\'s when the server refuses to read it again, tries once per connection, and reads it on the next', async () => {
     const { state, name } = await keptJob()
     const f = bench()

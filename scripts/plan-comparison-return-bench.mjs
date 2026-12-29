@@ -74,7 +74,7 @@ try {
   const read = () => meter.evaluate(meter => meter.read())
   const compare = () => comparison.getByRole('button', { name: 'Compare selected plans', exact: true }).click()
   const ready = async () => {
-    await comparison.getByRole('status').filter({ hasText: '1 paired operators · 15998 ambiguous entries' }).waitFor()
+    await comparison.getByRole('status').filter({ hasText: '1 paired operator · 15998 ambiguous operators' }).waitFor()
     for (const side of ['Left', 'Right']) await planCanvas(comparison.getByRole('region', { name: side + ' plan view' })).locator('canvas').waitFor()
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
   }

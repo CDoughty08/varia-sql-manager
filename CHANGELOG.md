@@ -12,6 +12,7 @@
 
 - **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
+- **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.
 - **Match count cut off in the plan outline:** It now reads "20 matches", or "20 ranked" when the operators are ranked.
 - **Empty plan outline when a filter matched nothing:** It now says that no operators match and has Clear filters. So does the Sessions list in Activity Monitor.
 - **Long names in Missing indexes needing a scroll bar:** They now wrap.
@@ -20,6 +21,8 @@
 - **Query Store's search box out of view:** The search box of Tracked Queries and its Find button are now above the list, and choosing a view no longer moves the View list.
 - **Activity Monitor moving when the first sample arrived:** The tiles now have their full height from the start, and the charts have their time labels.
 - **Pause not changing its name:** While Activity Monitor is paused, the button now reads Resume.
+- **Activity Monitor** keeps chart tooltips clear of the controls, lines up plan actions across panes and shows the one-minute refresh interval consistently. Kill Process and Stop Job have distinct icons. The Log File Viewer has shorter filter hints and a consistent font in its footer.
+- **Recent Deadlocks** gives the graph more room by showing event details once. Process and resource cards match in Light, and the victim badge no longer makes one chip taller than its neighbors.
 - **Tiles going blank after Resume:** Tiles that show a rate now keep their last figures, dimmed, until the next one arrives. An old figure never marks a tile as past its threshold.
 - **Activity Monitor moving when its server disconnected:** The server line now stays, with the message and Reconnect at its end, and nothing below it moves.
 - **Different controls for the same choice in Activity Monitor:** The views of Sessions and the rankings of Recent Expensive Queries now look and work like the choices in the other panes.
@@ -146,6 +149,22 @@
 - **Keyboard focus was lost when a run started or stopped:** In New Database and the Properties pages, the focus now moves to Stop when a run starts, and back to OK, Apply or the field you started it from when it ends. That includes a run that ends because the server was lost.
 - **A connection folder's count left out saved connections:** The number on a folder in Object Explorer now shows how many of all its connections are open, for example 1/6, including saved ones you have not opened yet.
 - **Changed words were hard to see in a text comparison:** The words that differ within a changed line now have a green or red underline as well as their background.
+- **View activity opened an empty page after a job had finished:** It now shows Last run once the job you started has ended, and Current run until then.
+- **Stop, Start and Restart SQL Server Agent asked their question again when they were done:** The dialog now says that the service is stopped or running.
+- **The Script buttons were disabled until you opened the Script bar:** They now work while it is closed, and when there is nothing to script their tooltip says why.
+- **"Saving the job…" was cut to a few letters:** The progress in the header of a properties page now shows its whole text, or only the spinner when there is no room.
+- **Flow's Run showed one step in the graph and another in the list:** Both now show the same step, whichever one you click. When that step did not run, the message says so. Show in Flow opens on the step you chose in History.
+- **The header of Flow's list of steps scrolled apart from its top edge:** It now stays at the top of the panel, with one line under it.
+- **Flow checks were hard to read in a narrow panel:** Their text has the full width with the fix button below it, and errors, warnings and passed checks have their own icon colors.
+- **The selected step in Job Diff lost its color under the pointer:** It now keeps it.
+- **Job names were cut off in the Schedules Timeline:** The schedule's text now gives way first. The bars have the accent color.
+- **A filter that matched nothing left the Schedules Timeline saying that no job runs on a schedule:** It now says that nothing matches the filter.
+- **The step editor was squeezed in a narrow Job Properties:** Vitals is now closed there, and its button opens it over the page. The buttons above the step show only their icons.
+- **Parse moved the fields under the command:** Its progress and "no errors" now show above the command. Errors stay listed under it while you parse again.
+- **The history page of SQL Server Agent Properties moved when you changed the size limit:** The Kept after OK column is now always there, the columns keep their widths, and the warning is below Delete history. Long job names are shortened in the middle, so names that differ at the end can be told apart.
+- **Read-only SQL Server Agent pages told you how to edit them:** They now say only what you can see and do there.
+- **A running job was yellow in the run history charts:** It now has the accent color with stripes, for SSIS runs too.
+- **Labels stood far from their fields on a wide window:** The label column of properties pages no longer grows beyond 220 pixels.
 - **Tabs and facts moved as counts arrived:** In Table Properties, Peek and the SQL Server Agent pages, tabs keep room for their counts from the start. Table Properties lists Columns and Indexes & Keys last, with a dash until they are counted.
 - **Focus on Cancel after closing the connection details question:** When you cancel **Use selected connection details?** in Connect, the focus goes back to **Connect** instead of **Cancel**.
 - **Typing did nothing after a saved password was refused:** The focus now goes to the empty Password field, also when Connect opens because a reconnect was refused.

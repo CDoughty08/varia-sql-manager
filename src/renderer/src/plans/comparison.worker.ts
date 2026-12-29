@@ -1,9 +1,9 @@
 import type { PlanStatement } from '../../../shared/plans'
-import { comparePlans } from './comparison'
+import { comparePlans, type PairStatus } from './comparison'
 
 export interface ComparisonIndex {
-  left?: string; right?: string; status: string; reason: string
-  operators: { left?: string; right?: string; status: string; reason: string; structural: boolean; structureUnknown?: boolean; propertiesChanged: boolean; propertiesUnverified?: boolean }[]
+  left?: string; right?: string; status: PairStatus; reason: string
+  operators: { left?: string; right?: string; status: PairStatus; reason: string; structural: boolean; structureUnknown?: boolean; propertiesChanged: boolean; propertiesUnverified?: boolean }[]
 }
 self.onmessage = (event: MessageEvent<{ left: PlanStatement[]; right: PlanStatement[] }>) => {
   try {

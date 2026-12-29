@@ -503,6 +503,15 @@ export class AlertOperatorDocumentService<M, D> extends SnapshotStore<AgentObjec
 
   // --- Script ----------------------------------------------------------------------------------------------------------
 
+  scriptBlocked(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state || state.draft === undefined || !this.connectionOf(id)) return noScriptNotice
+    const error = this.problems(id).find(problem => problem.severity === 'error')
+    if (error) return error.message
+    if (!this.built(state).length) return noScriptNotice
+    if (!this.live(id)) return agentObjectText.disconnected(this.spec.noun)
+    return undefined
+  }
   async deliver(id: string, destination: ScriptDestination): Promise<void> {
     const state = this.get(id), connectionId = this.connectionOf(id)
     if (!state || !connectionId) return

@@ -221,6 +221,22 @@ describe('Activity Monitor page', () => {
     for (const control of ['input[type="search"]', '[aria-label="Clear filters"]']) expect(host.querySelector(`.activity-pane-strip ${control}`)!.closest('.scroll-strip-end'), control).not.toBeNull()
   })
 
+  it('offers the same minute interval in the header and Set Refresh Interval', async () => {
+    const fx = await monitor()
+    const minute = fx.host.querySelector('[aria-label="Refresh interval"] option[value="60"]')!
+    expect(minute.textContent).toBe('Every 1 min')
+    await act(async () => { await fx.commands.execute('activity.setInterval', { tabId: fx.documentId }, 'palette') })
+    expect(fx.quickInput.getSnapshot().rows.find(row => row.item.id === '60')?.item.label).toBe(minute.textContent)
+  })
+
+  it('keeps both plan actions at the end of the toolbar in either session table', async () => {
+    const fx = await monitor()
+    for (const pane of ['processes', 'activeQueries'] as const) {
+      await act(async () => { fx.activity.setPane(fx.documentId, 'primary', pane) })
+      for (const name of ['Live Plan', 'Cached Plan']) expect(tool(fx.host, name).closest('.scroll-strip-end'), pane).not.toBeNull()
+    }
+  })
+
   it('says the filter in the filter box\'s tooltip, the only words an icon-sized box has', async () => {
     const { host } = await monitor(), box = host.querySelector<HTMLInputElement>('.activity-filter-box input')!
     const title = () => box.closest<HTMLElement>('[title]')!.title
