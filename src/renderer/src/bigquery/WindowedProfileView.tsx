@@ -453,7 +453,10 @@ export default function WindowedProfileView({
             </div>
           )}
           <div className="bq-profile-actions">
-            <button type="button" className="bq-profile-run-btn" disabled={billedRunning ? stopping : !connectionId} onClick={event => {
+            <button type="button" className="bq-profile-run-btn" disabled={billedRunning ? stopping : !connectionId} onKeyDown={event => {
+              // A held Enter clicks again at every repeat (Space clicks once, as it is let go); only its first press counts.
+              if (event.repeat && event.key === 'Enter') event.preventDefault()
+            }} onClick={event => {
               // Run Profile and Stop are one button: the second press of a double-click is not a press of what it turned into.
               if (event.detail > 1) return
               if (billedRunning) stopProfile(); else void runProfile()

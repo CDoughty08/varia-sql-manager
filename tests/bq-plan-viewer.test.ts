@@ -2887,6 +2887,30 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     await act(async () => { settleProfile({ ok: true, value: { dryRun: false, bytesProcessed: 4096, profiledColumns: 2, skippedColumns: 0, skippedStatsColumns: [], columns: [] } }) })
   })
 
+  it.each([['Enter', 'Enter'], ['Space', ' ']])('runs the profile once while %s is held, and a later press of it stops the run', async (_name, key) => {
+    const profileRpc = vi.fn(() => new Promise<never>(() => {})), cancelSpy = vi.fn(async () => ({ ok: true as const, value: { cancelled: 1 } }))
+    const { host } = await mount(createElement(WindowedProfileView, {
+      connectionId: '00000000-0000-4000-8000-000000000001',
+      resultId: key === ' ' ? 93 : 92, generation: 1, columns: [0, 1], prices: true, onPickColumn: vi.fn(),
+      initialEstimate: { dryRun: true, bytesProcessed: 4096, profiledColumns: 2, skippedColumns: 0, skippedStatsColumns: [] },
+      api: { bigQueryWindowedProfile: profileRpc, cancelBigQueryWindowedProfile: cancelSpy }
+    }))
+    const button = () => host.querySelector<HTMLButtonElement>('.bq-profile-run-btn')!
+    // What Chromium does with a button's keys: Enter clicks at every keydown not prevented, Space once, as it is let go.
+    const down = (repeat: boolean) => act(async () => {
+      const kept = button().dispatchEvent(new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true }))
+      if (kept && key === 'Enter') button().click()
+    })
+    const up = () => act(async () => { button().dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true })); if (key === ' ') button().click() })
+    await down(false); await down(true); await down(true); await up()
+    expect(profileRpc).toHaveBeenCalledTimes(1)
+    expect(cancelSpy).not.toHaveBeenCalled()
+    expect(button().textContent).toBe('Stop')
+    await down(false); await up()
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(button().textContent).toBe('Stopping…')
+  })
+
   it('explains invalid fields consistently with red borders and reserved red reasons across Load Sample, Save to Table, and Time Travel (UI-235, UI-310)', async () => {
     // 1. Save to Table explains invalid project, dataset, and table names in reserved red error lines.
     expect(saveToTableFieldError('table', '')).toBeUndefined()
@@ -2937,7 +2961,7 @@ describe('QOL-24 Opt-in Windowed Push-Down Quick Profiling', () => {
     await act(async () => { setInputValue(rowsInput, '4000') })
     expect(rowsInput.getAttribute('aria-invalid')).toBeNull()
     const tooLarge = document.getElementById(rowsInput.getAttribute('aria-describedby')!)!
-    expect(tooLarge.textContent).toBe('Too large for the free memory. Ask for fewer rows or close other results.')
+    expect(tooLarge.textContent).toBe('Larger than the free memory, so it would stop early. Ask for fewer rows.')
     expect(tooLarge.parentElement).toBe(rowsErrorEl.parentElement)
     expect(rowsErrorEl.textContent).toBe('')
     expect([...lsDialog.querySelector('.property-grid')!.children].map(c => c.className)).toEqual(lsLayoutBefore)

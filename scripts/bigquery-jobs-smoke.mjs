@@ -409,6 +409,18 @@ try {
   await page.keyboard.press('Escape')
   await expect(menu).toHaveCount(0)
   await expect(moreActions).toBeFocused()
+  // In the smallest window's narrow pane a statement's SQL has a line of its own under its type; in a wide pane they share one.
+  const sqlBelowType = () => details.getByRole('listitem').first().evaluate(item => {
+    const top = text => [...item.querySelectorAll('*')].find(element => !element.children.length && element.textContent === text).getBoundingClientRect().top
+    return top('DECLARE x INT64 DEFAULT 1') - top('DECLARE') > 8
+  })
+  const detailsSize = await page.evaluate(() => [innerWidth, innerHeight])
+  await resizeContent(app, page, 1024, 700)
+  await expect.poll(sqlBelowType).toBe(true)
+  await details.evaluate(pane => { pane.style.flex = 'none'; pane.style.width = '600px' })
+  await expect.poll(sqlBelowType).toBe(false)
+  await details.evaluate(pane => { pane.style.flex = pane.style.width = '' })
+  await resizeContent(app, page, ...detailsSize)
   await details.getByRole('button', { name: 'Show statements in grid', exact: true }).click()
   await expect.poll(async () => (await rows()).map(row => row.job)).toEqual(['varia_running', '▾ script_1', '↳ script_1_a', '↳ script_1_b', 'failed_1', 'cancelled_1'])
   const childListings = listings().filter(request => request.query.get('parentJobId') === 'script_1')
@@ -755,8 +767,12 @@ try {
   await expect(profilePanel).toBeVisible({ timeout: 15000 })
   const runProfileBtn = profilePanel.getByRole('button', { name: 'Run Profile', exact: true })
   await expect(runProfileBtn).toBeEnabled({ timeout: 20000 })
-  await runProfileBtn.click()
+  // Held Enter repeats: the profile starts once, and the Stop its button turned into is not pressed.
+  await runProfileBtn.focus()
+  for (let press = 0; press < 3; press++) await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
   const profileJobId = await profileStarted.promise
+  await expect(profilePanel.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled()
   await outputView(page, /^Messages/).click()
   expect(requests.some(r => r.method === 'POST' && r.path.endsWith(`/jobs/${profileJobId}/cancel`))).toBe(false)
   profileGate.resolve()

@@ -68,7 +68,7 @@ function Dialog({ request }: { readonly request: SampleRequest }) {
       {/* One line, always there: what is wrong or risky about the row count moves nothing below. */}
       <div className="bq-field-error">
         <p className="field-note" id={hintId} data-tone="error" role="alert">{rows === undefined ? `Enter a number from 1 to ${formatCount(maxSampleRows(request.total))}.` : ''}</p>
-        <p className="field-note" id={warningId} data-tone="warning" role="status">{tooLarge ? 'Too large for the free memory. Ask for fewer rows or close other results.' : ''}</p>
+        <p className="field-note" id={warningId} data-tone="warning" role="status">{tooLarge ? 'Larger than the free memory, so it would stop early. Ask for fewer rows.' : ''}</p>
       </div>
       <div className="property-row"><label htmlFor={methodId}>Sample</label>
         <select className="ui-field" id={methodId} value={method} onChange={event => setMethod(event.target.value as SampleMethod)}>
