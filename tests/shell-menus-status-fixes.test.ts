@@ -241,6 +241,8 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
     const hover = rules.find(rule => rule.selector === '.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash:not(.disabled):is(:hover, :active)')
     expect(base?.declarations).toEqual(expect.arrayContaining([
       { property: '--dv-sash-color', value: 'transparent' },
+      { property: '--dv-active-sash-transition-delay', value: '0s' },
+      { property: '--dv-active-sash-transition-duration', value: 'var(--varia-motion-fast)' },
       { property: 'background-image', value: 'linear-gradient(var(--varia-editorGroup-border), var(--varia-editorGroup-border))' }
     ]))
     expect(horiz?.declarations).toEqual([{ property: 'background-size', value: '2px 100%' }])
@@ -385,6 +387,35 @@ describe('Batch 4 UI fixes (title bar, menus, docking, status bar, notifications
     })
     await act(async () => { watchers.at(-1)!.dispatchEvent(new Event('close')) })
     expect(focusActive).toHaveBeenCalledTimes(2)
+
+    // Mouse click from query -> clicking non-focusable popover text drops activeElement to body -> Esc still returns to query.
+    editorInput.focus()
+    await act(async () => {
+      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      trigger.focus()
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    })
+    const heading = document.body.querySelector<HTMLElement>('.memory-heading')!
+    await act(async () => {
+      heading.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      trigger.blur()
+    })
+    expect(document.activeElement).toBe(document.body)
+    await act(async () => { watchers.at(-1)!.dispatchEvent(new Event('close')) })
+    expect(focusActive).toHaveBeenCalledTimes(3)
+
+    // Hover preview from query -> clicking non-focusable popover text pins and drops activeElement to body -> Esc returns to query.
+    editorInput.focus()
+    const statusWrap = host.querySelector<HTMLElement>('.memory-status')!
+    await act(async () => { statusWrap.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })) })
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    await act(async () => {
+      heading.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      editorInput.blur()
+    })
+    expect(document.activeElement).toBe(document.body)
+    await act(async () => { watchers.at(-1)!.dispatchEvent(new Event('close')) })
+    expect(focusActive).toHaveBeenCalledTimes(4)
   })
 
   it('UI-240: BackendBanner renders Reconnect All and Reconnect… disabled while restarting with a notice so the row never grows when ready', async () => {

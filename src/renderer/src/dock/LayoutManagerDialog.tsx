@@ -68,9 +68,10 @@ export default function LayoutManagerDialog<TLayout>({
   }, [selected, saved.length])
 
   // The buttons are aria-disabled, not disabled, while an action runs: the one that started it keeps the focus.
-  async function runAction(work: () => Promise<void>) {
+  async function runAction(work: () => Promise<void>, { keepDeleted = false } = {}) {
     if (busy) return
-    setBusy(true); setDialogError(''); setNotice(''); setDeleted(null)
+    setBusy(true); setDialogError(''); setNotice('')
+    if (!keepDeleted) setDeleted(null)
     try { await work() } catch (error) { setDialogError(errorMessage(error)) } finally { setBusy(false) }
   }
 
@@ -84,19 +85,14 @@ export default function LayoutManagerDialog<TLayout>({
   const undoDelete = () => {
     const entry = deleted
     if (!entry || !onRestore) return
-    const active = dialog.current?.ownerDocument.activeElement
-    const wasOnUndo = !!active?.classList.contains('layout-undo')
     void runAction(async () => {
-      try {
-        await onRestore(entry)
-        if (wasOnUndo) focusSaved.current = true
-        setSelected(entry.id)
-        setNotice('Saved layout restored.')
-      } catch (error) {
-        setDeleted(entry)
-        throw error
-      }
-    })
+      await onRestore(entry)
+      const active = dialog.current?.ownerDocument.activeElement
+      if (active?.classList.contains('layout-undo')) focusSaved.current = true
+      setDeleted(null)
+      setSelected(entry.id)
+      setNotice('Saved layout restored.')
+    }, { keepDeleted: true })
   }
   const replaces = saved.some(item => item.name.toLowerCase() === name.trim().toLowerCase())
   const primary = { className: 'ui-button primary' }, secondary = { className: 'ui-button', 'data-control-variant': 'secondary' }

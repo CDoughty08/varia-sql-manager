@@ -305,7 +305,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 }
 /* Keep the 4 px grab area, but paint the resting divider only up to the pane boundary (its first 2 px) so it never hides
    the focus outline or edge of the pane beside or below it; hover and drag fill all 4 px. */
-.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash { --dv-sash-color: transparent; background-image: linear-gradient(var(--varia-editorGroup-border), var(--varia-editorGroup-border)); background-repeat: no-repeat; background-position: 0 0; }
+.varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash { --dv-sash-color: transparent; --dv-active-sash-transition-delay: 0s; --dv-active-sash-transition-duration: var(--varia-motion-fast); background-image: linear-gradient(var(--varia-editorGroup-border), var(--varia-editorGroup-border)); background-repeat: no-repeat; background-position: 0 0; }
 .varia-dock .dv-split-view-container.dv-horizontal > .dv-sash-container > .dv-sash { background-size: 2px 100%; }
 .varia-dock .dv-split-view-container.dv-vertical > .dv-sash-container > .dv-sash { background-size: 100% 2px; }
 .varia-dock .dv-split-view-container > .dv-sash-container > .dv-sash:not(.disabled):is(:hover, :active) { background-image: none; }

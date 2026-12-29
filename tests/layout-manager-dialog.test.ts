@@ -86,4 +86,53 @@ describe('the layout dialog', () => {
     await act(async () => { button('Reset default layout').click() })
     expect(button('Undo')).toBeUndefined()
   })
+  it('keeps Undo mounted and focused while an async restore runs or fails', async () => {
+    const entry = { id: 'one', name: 'One', layout: { grid: { root: {} } } as object }
+    let list = [entry]
+    let redraw: (extra: Partial<LayoutManagerDialogProps<object>>) => void = () => {}
+    const onDelete = vi.fn(async (id: string) => {
+      const removed = list.find(item => item.id === id)
+      list = list.filter(item => item.id !== id)
+      redraw({ saved: list })
+      return removed
+    })
+    let rejectFirst!: (error: Error) => void
+    const first = new Promise<void>((_, reject) => { rejectFirst = reject })
+    const second = deferred<void>()
+    const onRestore = vi.fn()
+      .mockImplementationOnce(() => first)
+      .mockImplementationOnce(async (restored: typeof entry) => {
+        await second.promise
+        list = [...list, restored]
+        redraw({ saved: list })
+      })
+    const { draw, button } = harness({ saved: list, onDelete, onRestore })
+    redraw = draw
+
+    await act(async () => { button('Delete').click() })
+    const undo = button('Undo')
+    undo.focus()
+    await act(async () => { undo.click() })
+
+    // While pending, Undo stays mounted and focused (aria-disabled), preventing duplicate clicks.
+    expect(button('Undo')).toBe(undo)
+    expect(undo.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(undo)
+    await act(async () => { undo.click() })
+    expect(onRestore).toHaveBeenCalledTimes(1)
+
+    // When restore fails, Undo remains mounted and focused so keyboard users can retry without losing focus.
+    await act(async () => { rejectFirst(new Error('At most 20 layouts can be saved.')) })
+    expect(button('Undo')).toBe(undo)
+    expect(undo.getAttribute('aria-disabled')).toBeNull()
+    expect(document.activeElement).toBe(undo)
+    expect(document.querySelector('.layout-error')?.textContent).toBe('At most 20 layouts can be saved.')
+
+    // Retrying succeeds and moves focus to #saved-layout once Undo unmounts.
+    await act(async () => { undo.click() })
+    expect(document.activeElement).toBe(undo)
+    await act(async () => { second.resolve() })
+    expect(button('Undo')).toBeUndefined()
+    expect(document.activeElement?.id).toBe('saved-layout')
+  })
 })

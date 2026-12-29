@@ -269,8 +269,9 @@ export default function MemoryIndicator() {
   /** Focus inside the panel goes back to the Memory control before the panel hides, rather than to the page's body. */
   const keepFocus = () => { if (panel.current?.contains(panel.current.ownerDocument.activeElement)) trigger.current?.focus({ preventScroll: true }) }
   const restoreOnClose = useCallback(() => {
-    const active = panel.current?.ownerDocument.activeElement
-    const inside = !!(panel.current?.contains(active ?? null) || active === trigger.current)
+    const doc = panel.current?.ownerDocument
+    const active = doc?.activeElement
+    const inside = !!(panel.current?.contains(active ?? null) || active === trigger.current || !active || active === doc?.body)
     if (returnToQuery.current && inside) {
       returnToQuery.current = false
       documents?.focusActive?.()
