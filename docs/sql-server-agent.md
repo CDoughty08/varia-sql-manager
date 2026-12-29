@@ -1171,7 +1171,8 @@ Search Objects' details pane shows the same CREATE script beside an object's liv
   existing credential's name) is a read-only `.property-input` marked `data-fixed`, drawn as text; a read-only field
   that a button fills stays a box. The overview's fix buttons align on a `156 px` right column. Step cards
   (`.agent-step-flow`) use a `44px minmax(0, 1fr) minmax(0, 1fr)` grid with a mono type badge (full name in the tooltip)
-  and equal single-line `✓` / `✗` columns.
+  and equal single-line `✓` / `✗` columns. In Flow, each mark stays beside the first line of its target when the name or Loop tag wraps.
+  In the List editor, the Type choices keep their height on separate rows. More moves below the choices when space is tight.
 - **Shared classes.** `.agent-eyebrow`, `.agent-mono` (`tabular-nums`) and `.agent-table` (`.borderless` for full-bleed
   panes). `.properties-table` stays in `styles.css` for `tests/property-sheet.test.ts`. Log File Viewer (`.lfv-*`) and
   Job History (`.agent-job-history-*`) keep their own namespaces, and `ScheduleEditor`'s card rules stay under

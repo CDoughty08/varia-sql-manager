@@ -452,6 +452,22 @@ try {
   await list.getByRole('option', { name: /Rebuild indexes/ }).click()
   const editor = job('Nightly').getByRole('group', { name: 'Step 2: Rebuild indexes', exact: true })
   await expect(editor.getByLabel('Step name', { exact: true })).toHaveValue('Rebuild indexes')
+  const typeChoices = editor.getByRole('radiogroup', { name: 'Type', exact: true }).getByRole('radio')
+  const editorMax = await editor.evaluate(node => node.style.maxWidth)
+  for (const [width, columns] of [[420, 2], [300, 1]]) {
+    await editor.evaluate((node, px) => { node.style.maxWidth = px + 'px' }, width)
+    const buttons = await typeChoices.evaluateAll(items => items.map(item => {
+      const { top, bottom, height } = item.getBoundingClientRect()
+      return { top, bottom, height }
+    }))
+    expect(buttons.length).toBeGreaterThan(2)
+    expect(new Set(buttons.map(box => box.top)).size).toBe(Math.ceil(buttons.length / columns))
+    for (const [index, box] of buttons.entries()) {
+      expect(box.height).toBeGreaterThanOrEqual(22)
+      if (index >= columns) expect(box.top - buttons[index - columns].bottom).toBeGreaterThanOrEqual(2)
+    }
+  }
+  await editor.evaluate((node, max) => { node.style.maxWidth = max }, editorMax)
   await editor.getByLabel('On failure', { exact: true }).selectOption({ label: 'Go to step 3: Update statistics' })
   await list.getByRole('option', { name: /Update statistics/ }).click()
   const moved = job('Nightly').getByRole('group', { name: 'Step 3: Update statistics', exact: true })
