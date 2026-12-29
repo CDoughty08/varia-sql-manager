@@ -733,9 +733,11 @@ export default function PackageDesignerTab({
   } = {}) => {
     scopeMutationGenRef.current += 1
     const edited = historyRef.current
+    // A layout is saved a moment after it changes, so what is read may not have a task's new place yet, even if it is saved by the end.
+    const layoutBefore = edited?.current.layout, layoutUnsaved = edited?.isLayoutDirty
     const loaded = await ssisStudio.loadPackageGraph(packageId)
     if (!mountedRef.current) return
-    if (linked && edited?.isLogicalDirty && edited === historyRef.current) {
+    if (linked && edited && edited === historyRef.current && (edited.isLogicalDirty || layoutUnsaved || edited.current.layout !== layoutBefore)) {
       // The canvas was changed since the package was saved for the link, and keeps that. It gets only what the link wrote into the
       // task, and the DTSID that saving gave a task without one.
       const { task, saved } = linked, written = findSavedExecutable(loaded, saved)

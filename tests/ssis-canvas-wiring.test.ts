@@ -517,7 +517,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     const shared = ['Audit', 'Clean'].map(name => ({ name, kind, sourcePath: `shared-scripts/${name}`, tier: 'tierA', usageSummary: 'Not used', usages: [] }))
     const project = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_linked" VSTAMajorVersion="17" VSTAMinorVersion="0" Language="CSharp" EntryPoint="Run" /></DTS:ObjectData>'
     /** A task or component without a script project, which only linking gives it. */
-    async function openEditor(linkFails = false, answer: Promise<unknown> = Promise.resolve(), linkedBefore = '', { guard, linking, saving, dtsId = 'a' }: { readonly guard?: ReturnType<typeof asking>; readonly linking?: Promise<void>; readonly saving?: Promise<void>; readonly dtsId?: string } = {}) {
+    async function openEditor(linkFails = false, answer: Promise<unknown> = Promise.resolve(), linkedBefore = '', { guard, linking, saving, afterRead, sessions, dtsId = 'a' }: { readonly guard?: ReturnType<typeof asking>; readonly linking?: Promise<void>; readonly afterRead?: () => Promise<void>; readonly sessions?: PackageDesignerSessionStore; readonly saving?: Promise<void>; readonly dtsId?: string } = {}) {
       const disk = { linked: linkedBefore, name: controlFlow ? 'Child' : 'a', dtsId }
       // The id of a task stays. That of a component is the RefId it was saved with.
       const refId = () => controlFlow ? `Package\\${disk.name}` : `${flowRef}\\${disk.name}`, savedId = () => controlFlow || disk.name === 'a' ? 'a' : refId()
@@ -538,8 +538,10 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
         readOnlyVariables: [], readWriteVariables: [], packages: [], sharedLibraries: [], initialized: true
       } }) } })
       const graph = () => controlFlow ? { ...nightly, executables: [scriptTask(), nightly.executables[1]!] } : nightly
-      const designerView = await mountDesigner(designer, graph() as SsisPackageGraphDto, 2, { snapshot: { sharedScripts: shared }, ...(guard ? { bind: guard.bind } : {}), studio: {
-        loadPackageGraph: async () => graph(), loadDataFlow: async ({ taskId }: { taskId: string }) => ({ ...flow, taskId, components: taskId === flowId ? [scriptComponent(), flow.components[1]!] : [flow.components[1]!] }), linkSharedScript, ensureScriptExternalized, openScript, registerDirtyDocument,
+      const designerView = await mountDesigner(designer, graph() as SsisPackageGraphDto, 2, { snapshot: { sharedScripts: shared }, ...(sessions ? { sessions } : {}), ...(guard ? { bind: guard.bind } : {}), studio: {
+        loadPackageGraph: async () => { const read = graph(); if (disk.linked) await afterRead?.(); return read },
+        loadDataFlow: async ({ taskId }: { taskId: string }) => { const read = { ...flow, taskId, components: taskId === flowId ? [scriptComponent(), flow.components[1]!] : [flow.components[1]!] }; if (disk.linked) await afterRead?.(); return read },
+        linkSharedScript, ensureScriptExternalized, openScript, registerDirtyDocument,
         savePackageGraph: async ({ executables }: { executables: readonly { readonly objectName: string }[] }) => { await saving; disk.name = executables[0]!.objectName; disk.dtsId ||= '{given}'; return { ...graph(), fileSha256: 'b'.repeat(64) } },
         saveDataFlow: async ({ components }: { components: readonly { readonly name: string }[] }) => { await saving; disk.name = components[0]!.name; return { dataFlow: { ...flow, components: [scriptComponent(), flow.components[1]!] } } },
         ...guard?.studio
@@ -751,6 +753,32 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
       await act(async () => { canvas().redo!() })
       expect(description()).toBe('Typed during the save')
+    })
+
+    it.each([
+      ['while the script is linked', false, false], ['while the linked package is read', true, false],
+      // Only the package designer is given a session store here.
+      ...(controlFlow ? [['while the script is linked, with a session store', false, true], ['while the linked package is read, with a session store', true, true]] as const : [])
+    ] as const)('leaves an item where it was moved %s', async (_when, duringRead, stored) => {
+      let link!: () => void
+      const move = () => act(async () => { view.engine.options.onCommitDrag(400, 300, undefined, new Set(['b'])) })
+      const guard = asking('save')
+      const view = await openEditor(false, undefined, '', {
+        guard, linking: new Promise(resolve => { link = resolve }), ...(duringRead ? { afterRead: move } : {}), ...(stored ? { sessions: sessionStore(guard.studio) } : {})
+      })
+      const { host, editor, choose, applied, linkSharedScript, at } = view, before = at('b')
+      await choose('shared-scripts/Clean')
+      let closing!: Promise<boolean>
+      await act(async () => { closing = guard.dirty.confirmPackageEditorsDirty(packageId) })
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      if (!duringRead) await move()
+      await act(async () => { link(); expect(await closing).toBe(true) })
+      expect(editor()).toBeNull()
+      expect(at('b')).toEqual({ x: before.x + 400, y: before.y + 300 })
+      expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
+      await act(async () => { getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!.undo!() })
+      expect(at('b')).toEqual(before)
+      expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
     })
 
     it.runIf(controlFlow)('opens the code of a task that gets its first DTSID by the save for the link', async () => {
