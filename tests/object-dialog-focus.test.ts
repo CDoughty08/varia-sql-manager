@@ -11,6 +11,7 @@ import ObjectDialog, { StepsPanel } from '../src/renderer/src/dialogs/ObjectDial
 import { initialNewLoginDraft } from '../src/renderer/src/dialogs/new-login'
 import { dialogMessages, type ObjectDialogSnapshot, type OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
 import type { NewLoginModel } from '../src/shared/actions/logins'
+import { deferred } from './fixtures/documents'
 import { securablesModel } from './fixtures/securables'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -47,7 +48,7 @@ const sampleDialog: OpenObjectDialog = {
   draft: {} as never
 }
 
-async function mountDialog() {
+async function mountDialog(transactionState?: () => Promise<{ transactions: number }>) {
   const host = document.createElement('div')
   const tree = document.createElement('div')
   tree.setAttribute('data-explorer-tree', '')
@@ -57,11 +58,12 @@ async function mountDialog() {
   document.body.append(tree, outsideButton, host)
 
   const dialogs = new FakeDialogService({})
-  const documents = new SnapshotStore({ documents: [], activeId: '', busy: false })
+  const tabs = transactionState ? [{ id: 'q1', name: 'Query.sql', connectionId: 'c1', database: 'AppData' }] : []
+  const documents = new SnapshotStore({ documents: tabs, activeId: '', busy: false })
   const explorer = { menuNode: vi.fn((id: number) => (id === 12 ? { id } : undefined)), select: vi.fn() }
   const backend = new SnapshotStore({ state: { status: 'ready' } })
   const commands = Object.assign(new SnapshotStore({ error: '' }), { isEnabled: vi.fn(() => true), execute: vi.fn(async () => true), onDidChangeHandlers: () => ({ dispose: () => {} }) })
-  const workbench = { backend, commands, context: Object.assign(new SnapshotStore({}), { subscribeKeys: () => () => {} }), dialogs, documents, explorer } as unknown as Workbench
+  const workbench = { backend, commands, context: Object.assign(new SnapshotStore({}), { subscribeKeys: () => () => {} }), dialogs, documents, explorer, queries: { transactionState } } as unknown as Workbench
   const root = createRoot(host)
   await act(async () => {
     root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ObjectDialog) }))
@@ -202,6 +204,63 @@ describe('ObjectDialog problems and lost servers', () => {
     const grid = host.querySelector('[role="grid"]')!
     expect(document.activeElement).toBe(grid)
     expect([grid.getAttribute('aria-invalid'), document.getElementById(grid.getAttribute('aria-errormessage')!)?.textContent]).toEqual(['true', 'Not listed.'])
+  })
+  it('distinguishes a lost run from an idle disconnect and drops the old database session details', async () => {
+    const { host, dialogs } = await mountDialog()
+    const unknown = { code: 'CONNECTION_LOST', message: unknownOutcomeMessage, retryable: true } as const
+    for (const dialog of ['takeOffline', 'bringOnline', 'detachDatabase'] as const) {
+      for (const sessions of [0, 1]) {
+        const model = { name: 'AppData', state: 0, sessions, withTransaction: sessions, sessionList: sessions ? [{ sessionId: 61, openTransactions: 1 }] : [], warnings: [] } as never
+        const lost = { ...sampleDialog, dialog, model, sessionsStale: true as const, draft: { dropConnections: true, updateStatistics: false } as never }
+        const stop = { ...unknown, code: 'CANCELLED', message: dialogMessages.stopped } as const
+        const disconnected = { ...unknown, message: dialogMessages.disconnected }
+        for (const [phase, error, unknownOutcome] of [
+          ['failed', unknown, unknown], ['stopped', stop, stop], ['disconnected', disconnected, unknown], ['disconnected', disconnected, undefined]
+        ] as const) {
+          await act(async () => { dialogs.openDialog({ ...lost, phase, error, unknownOutcome }) })
+          const status = unknownOutcome ? 'Unknown' : 'Disconnected'
+          expect(host.querySelector('.object-dialog-progress')?.textContent).toBe(status)
+          const pill = host.querySelector('.status-pill')!
+          expect(pill.textContent).toBe(status)
+          if (unknownOutcome) expect(pill.getAttribute('data-tone')).toBe('warning')
+          expect(host.querySelector('.object-dialog-cell-message')?.textContent).toBe('')
+          expect(host.textContent).not.toMatch(/Sessions in|active connection|rolls back the open transaction/)
+          if (unknownOutcome) expect(host.textContent).toContain(unknownOutcome.message)
+        }
+        await act(async () => { dialogs.openDialog({ ...lost, phase: 'loading', unknownOutcome: unknown, draft: { dropConnections: false, updateStatistics: false } as never }) })
+        expect(host.textContent).not.toMatch(/Sessions in|active connection|OK stays disabled/)
+        // A retry clears the first warning while it runs, but does not refresh the session list.
+        for (const phase of ['executing', 'failed'] as const) {
+          await act(async () => { dialogs.openDialog({ ...lost, phase }) })
+          expect(host.textContent).not.toMatch(/Sessions in|rolls back the open transaction/)
+        }
+        // Check Again can return a fresh count while the earlier outcome is still unknown.
+        await act(async () => { dialogs.openDialog({ ...lost, phase: 'ready', unknownOutcome: unknown, sessionsStale: undefined }) })
+        expect(host.querySelector('.object-dialog-progress')?.textContent).toBe('Ready')
+        if (dialog !== 'bringOnline') expect(host.querySelector('.object-dialog-cell-message')?.textContent).toContain(sessions ? '1 active connection' : 'No active connections.')
+        await act(async () => { dialogs.openDialog({ ...lost, phase: 'failed', unknownOutcome: unknown, error: { code: 'SQL_ERROR', message: 'Read failed.', retryable: true } }) })
+        expect(host.querySelector('.object-dialog-progress')?.textContent).toBe('Error')
+        expect(host.querySelector('.object-dialog-cell-message')?.textContent).toBe('Read failed.')
+      }
+    }
+  })
+  it('waits for a fresh read before naming query tabs with open transactions after Check Again', async () => {
+    const transactionState = vi.fn(async () => ({ transactions: 1 }))
+    const { host, dialogs } = await mountDialog(transactionState)
+    for (const dialog of ['takeOffline', 'detachDatabase'] as const) {
+      const model = { name: 'AppData', state: 0, sessions: 1, sessionList: [], warnings: [] }
+      const open = { ...sampleDialog, dialog, target: { kind: 'database', name: 'AppData' } as const, model: model as never,
+        draft: { dropConnections: true, updateStatistics: false } as never }
+      await act(async () => { dialogs.openDialog(open) })
+      expect(host.textContent).toContain('Query.sql')
+      await act(async () => { dialogs.openDialog({ ...open, phase: 'loading', sessionsStale: true }) })
+      const next = deferred<{ transactions: number }>()
+      transactionState.mockReturnValueOnce(next.promise)
+      await act(async () => { dialogs.openDialog({ ...open, model: { ...model } as never }) })
+      expect(host.textContent).not.toContain('Query.sql')
+      await act(async () => { next.resolve({ transactions: 1 }) })
+      expect(host.textContent).toContain('Query.sql')
+    }
   })
   it('shows a run the user stopped with the stop icon in the warning colour, never as an alarm', async () => {
     const { host, dialogs } = await mountDialog()

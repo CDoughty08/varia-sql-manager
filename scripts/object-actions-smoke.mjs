@@ -723,6 +723,8 @@ try {
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown')
   await expect(item('Nightly')).toHaveAttribute('aria-selected', 'true')
+  // The frame belongs to the box around the sticky header and tree, clear of the scroller's contents.
+  expect(await pickerTree().evaluate(tree => [getComputedStyle(tree.parentElement).outlineWidth, getComputedStyle(tree).outlineWidth])).toEqual(['2px', '0px'])
   await page.keyboard.press('Enter')
   await expect(item('Nightly')).toHaveAttribute('aria-expanded', 'true')
   await expect(picker()).toBeVisible()
@@ -1195,6 +1197,11 @@ try {
   await restoreSection('General', 'master').getByRole('button', { name: 'Select backup devices', exact: true }).click()
   const devicesDialog = page.getByRole('dialog', { name: 'Select backup devices', exact: true })
   expect((await devicesDialog.getByRole('listbox', { name: 'Backup media:', exact: true }).boundingBox()).height).toBeGreaterThanOrEqual(150)
+  const mediaLabel = name => devicesDialog.getByText(name, { exact: true }).evaluate(label => {
+    const { fontSize, color } = getComputedStyle(label)
+    return [fontSize, color]
+  })
+  expect(await mediaLabel('Backup media:')).toEqual(await mediaLabel('Backup media type:'))
   await devicesDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(devicesDialog).toHaveCount(0)
   // The tab names the destination, as the frame's title does.
@@ -1233,6 +1240,12 @@ try {
   const runConfirm = page.getByRole('alertdialog', { name: 'Restore Database', exact: true })
   await expect(runConfirm).toContainText('Closing existing connections ends 1 session in AppData, and rolls back any open transaction.')
   await expect(runConfirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+  // Restore and Stop ask in popovers. Even a wrapped question has its own row above both answers.
+  const answersBelowQuestion = async question => {
+    const text = await question.evaluate(dialog => dialog.ownerDocument.getElementById(dialog.getAttribute('aria-describedby')).getBoundingClientRect().bottom)
+    for (const button of await question.getByRole('button').all()) expect((await button.boundingBox()).y).toBeGreaterThanOrEqual(text)
+  }
+  await answersBelowQuestion(runConfirm)
   expect(await sectionTop(), 'the question lies over the form and moves nothing').toBe(sectionAt)
   expect(await restoreScroll(), 'the page stays where it was while Restore checks and asks').toBe(scrolled)
   // Danger first, the safe default last and drawn as the default whether or not focus shows (its ring is a box shadow).
@@ -1272,6 +1285,7 @@ try {
   await expect(stopConfirm).toContainText('Stop the restore? Stopping leaves AppData restoring and unusable until a restore finishes.')
   await expect(stopConfirm.getByRole('button', { name: 'Keep restoring', exact: true })).toBeFocused()
   expect(await stopConfirm.getByRole('button').allTextContents()).toEqual(['Stop', 'Keep restoring'])
+  await answersBelowQuestion(stopConfirm)
   await page.keyboard.press('Escape')
   await expect(stopConfirm).toHaveCount(0)
   await expect(runPanel).toBeVisible()
@@ -1283,6 +1297,9 @@ try {
   await expect(stoppedPanel.getByRole('heading', { name: 'Stopped restoring AppData', exact: true })).toBeFocused()
   await expect(stoppedPanel.getByRole('status')).toContainText('AppData is restoring, in single-user mode, and cannot be used until a restore finishes.')
   await expect(stoppedPanel.getByRole('alert')).toHaveCount(0)
+  const warningIcon = await stoppedPanel.locator(part.restoreWarningIcon).boundingBox()
+  const warningText = await stoppedPanel.getByRole('status').boundingBox()
+  expect(Math.abs(warningIcon.y - warningText.y), 'the stop icon sits on the first line').toBeLessThanOrEqual(2)
   await expect.poll(() => runStatuses(stoppedPanel)).toEqual(['done', 'done', 'cancelled', 'skipped', 'skipped', 'skipped'])
   await expect(stoppedPanel.getByRole('listitem').nth(2)).toContainText('40 %')
   await expect(stoppedPanel.getByRole('button', { name: 'Restore again', exact: true })).toBeEnabled()
@@ -2619,6 +2636,7 @@ try {
     status: 'restarting', generation: 1, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 }, retryInMs: 60000
   }))
   await expect(dialog().getByRole('alert')).toHaveText('The server was disconnected. Close this dialog, reconnect, and open it again.')
+  await expect(objectDialogProgress(dialog())).toHaveText('Disconnected')
   await expect(dialog().getByRole('button', { name: 'OK', exact: true })).toBeDisabled()
   await dialog().getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog()).toHaveCount(0)

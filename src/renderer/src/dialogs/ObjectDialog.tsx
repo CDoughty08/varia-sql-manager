@@ -12,9 +12,10 @@ import DialogFooter from '../kit/DialogFooter'
 import { trapFocus } from '../trap-focus'
 import { definitionOf } from './definitions'
 import { dialogEnter } from './dialog-keys'
-import { dialogMessages, type DialogPhase, type OpenObjectDialog } from './ObjectDialogService'
+import { dialogMessages, unknownRun, type DialogPhase, type OpenObjectDialog } from './ObjectDialogService'
 import AttachDatabasePage from './pages/AttachDatabasePage'
 import DatabaseStatePage from './pages/DatabaseStatePage'
+import { runStatusChips } from './pages/RunStatus'
 import DeleteObjectPage from './pages/DeleteObjectPage'
 import DetachDatabasePage from './pages/DetachDatabasePage'
 import { NewLoginGeneralPage, NewLoginServerRolesPage, NewLoginStatusPage } from './pages/NewLoginPages'
@@ -54,7 +55,7 @@ export function shownPages(pages: readonly DialogPageSpec[], hidden: readonly Pa
 }
 
 const progressText: Readonly<Record<DialogPhase, string>> = {
-  loading: 'Loading', ready: 'Ready', confirming: 'Ready', loadFailed: 'Error', scripting: 'Scripting', executing: 'Executing', succeeded: 'Success', failed: 'Error', stopped: 'Stopped', disconnected: 'Error'
+  loading: 'Loading', ready: 'Ready', confirming: 'Ready', loadFailed: 'Error', scripting: 'Scripting', executing: 'Executing', succeeded: 'Success', failed: 'Error', stopped: 'Stopped', disconnected: runStatusChips.Disconnected.label
 }
 
 /** The Script split button: the main part scripts to a new query window; the arrow lists the three destinations. */
@@ -352,7 +353,7 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
     }
   }
   const title = open.title
-  const progress = progressText[open.phase]
+  const progress = unknownRun(open) ? runStatusChips.Unknown.label : progressText[open.phase]
   const mounted = framePages(pages, open.page, visited)
   const paged = pages.length > 1
   const boxes = <>

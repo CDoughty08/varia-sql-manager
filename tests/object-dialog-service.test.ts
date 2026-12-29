@@ -336,6 +336,57 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
     await settle()
     expect(dialogs.blockedReason()).toBeUndefined()
   })
+  it('keeps OK blocked without quoting old session counts until Check Again refreshes them after a lost run', async () => {
+    for (const dialog of ['takeOffline', 'detachDatabase'] as const) {
+      const { dialogs, api, settle, execute } = setup()
+      api.describeObject.mockResolvedValueOnce(busy)
+      dialogs.open(dialog, node(databaseRef))
+      await settle()
+      dialogs.updateDraft({ dropConnections: true })
+      const ok = dialogs.ok()
+      execute.resolve({ ok: false, error: 'The SQL backend stopped.', code: 'BACKEND_LOST' })
+      await ok
+      expect(dialogs.current?.phase).toBe('failed')
+      dialogs.updateDraft({ dropConnections: false })
+      expect(dialogs.blockedReason()).toBe('Check Again to see who is connected now.')
+      await dialogs.ok()
+      expect(api.executeObjectAction).toHaveBeenCalledTimes(1)
+      api.describeObject.mockResolvedValueOnce(state({ sessions: 1 }))
+      dialogs.reload()
+      expect(dialogs.blockedReason()).toBe('Check Again to see who is connected now.')
+      await settle()
+      expect(dialogs.blockedReason()).toContain('1 session is connected')
+      expect(dialogs.current?.unknownOutcome?.message).toBe(unknownOutcomeMessage)
+    }
+  })
+  it('keeps the old sessions stale during a retry and after a confirmed failure until Check Again', async () => {
+    for (const dialog of ['takeOffline', 'detachDatabase'] as const) {
+      const { dialogs, api, settle, execute } = setup()
+      api.describeObject.mockResolvedValueOnce(busy)
+      dialogs.open(dialog, node(databaseRef))
+      await settle()
+      dialogs.updateDraft({ dropConnections: true })
+      const ok = dialogs.ok()
+      execute.resolve({ ok: false, error: 'The SQL backend stopped.', code: 'BACKEND_LOST' })
+      await ok
+      const retry = deferred<ApiResult<ActionExecuteResult>>()
+      api.executeObjectAction.mockReturnValueOnce(retry.promise)
+      const again = dialogs.ok()
+      expect(dialogs.current).toMatchObject({ phase: 'executing', sessionsStale: true })
+      expect(dialogs.current?.unknownOutcome).toBeUndefined()
+      retry.resolve({ ok: true, value: { steps: [{ status: 'failed', title: 'Close connections', message: 'Access denied.' }],
+        messages: [], elapsedMs: 1, error: { code: 'SQL_ERROR', message: 'Access denied.', retryable: false } } })
+      await again
+      expect(dialogs.current).toMatchObject({ phase: 'failed', sessionsStale: true })
+      expect(dialogs.current?.unknownOutcome).toBeUndefined()
+      dialogs.updateDraft({ dropConnections: false })
+      expect(dialogs.blockedReason()).toBe('Check Again to see who is connected now.')
+      api.describeObject.mockResolvedValueOnce(state({ sessions: 1 }))
+      dialogs.reload()
+      await settle()
+      expect(dialogs.blockedReason()).toContain('1 session is connected')
+    }
+  })
   it('Check Again reads the database again and keeps the choice', async () => {
     const { dialogs, api, settle } = setup()
     api.describeObject.mockResolvedValueOnce(busy)

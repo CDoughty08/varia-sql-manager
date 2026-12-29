@@ -318,6 +318,8 @@ export const part = {
   chartSwatch: '.live-chart-swatch',
   chartTableWrap: '.live-chart-table-wrap',
   chartTableCaption: '.live-chart-table-caption',
+  // Restore Database's stopped or unknown outcome (src/renderer/src/restore/RestoreDatabase.tsx).
+  restoreWarningIcon: '.restore-run-warning > [data-icon]',
   // Restore Database's Backup Timeline (src/renderer/src/restore/BackupTimeline.tsx): a backup's mark on the track (full,
   // differential or log, by kind) and the legend's samples, which draw the same shapes.
   restoreTimelineFull: '.restore-timeline-track .restore-timeline-full',
