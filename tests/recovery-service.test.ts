@@ -137,10 +137,10 @@ describe('AutoRecover in the workbench', () => {
     try {
       const { api, commands, recoveryTimers } = fixture
       const id = dirtyQuery(fixture)
-      api.writeRecovery.mockResolvedValueOnce({ ok: false, error: 'AutoRecover keeps at most 64 queries (256 MB).' }).mockResolvedValueOnce({ ok: false, error: 'Disk full.' })
+      api.writeRecovery.mockResolvedValueOnce({ ok: false, error: 'AutoRecover keeps at most 64 documents (256 MB).' }).mockResolvedValueOnce({ ok: false, error: 'Disk full.' })
       recoveryTimers.advance(5 * minute)
       await settled(fixture)
-      expect(commands.getSnapshot()).toEqual({ error: 'AutoRecover could not save SQLQuery2.sql: AutoRecover keeps at most 64 queries (256 MB).', kind: 'warning' })
+      expect(commands.getSnapshot()).toEqual({ error: 'AutoRecover could not save SQLQuery2.sql: AutoRecover keeps at most 64 documents (256 MB).', kind: 'warning' })
       commands.clearError()
       // The next try fails too, silently; the one after succeeds.
       recoveryTimers.advance(5 * minute)
@@ -212,7 +212,7 @@ describe('AutoRecover in the workbench', () => {
       await fixture.files.save(opened[0].id)
       await settled(fixture)
       expect(api.discardRecovery).toHaveBeenCalledWith(['r1'])
-      // File › Recover Unsaved Queries… lists again and shows the rest; Discard deletes them for good.
+      // File › Recover Unsaved Documents… lists again and shows the rest; Discard deletes them for good.
       expect(await commands.execute('file.recoverUnsaved', undefined, 'palette')).toBe(true)
       expect(recovery.getSnapshot().open).toBe(true)
       await recovery.discard(['r2'])
@@ -252,10 +252,10 @@ describe('AutoRecover in the workbench', () => {
     try {
       const { api, documents, files, recovery } = fixture
       await recovery.refresh()
-      api.takeRecovery.mockResolvedValueOnce({ ok: false, error: 'The AutoRecover copy of this query could not be read.' })
+      api.takeRecovery.mockResolvedValueOnce({ ok: false, error: 'The AutoRecover copy of this document could not be read.' })
       await recovery.recover(['r1', 'r2'])
       expect(documents.getSnapshot().documents.map(document => document.name)).toEqual(['b.sql'])
-      expect(files.getSnapshot()).toEqual({ error: 'The AutoRecover copy of this query could not be read.', kind: 'error' })
+      expect(files.getSnapshot()).toEqual({ error: 'The AutoRecover copy of this document could not be read.', kind: 'error' })
     } finally { fixture.dispose() }
   })
 

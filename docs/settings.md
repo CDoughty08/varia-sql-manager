@@ -78,12 +78,12 @@ Includes Color theme mode cards (Dark, Light, Follow System) and the active pale
 
 ### Environment › AutoRecover
 
-Copies of queries with unsaved changes, offered after Varia SQL Manager closes unexpectedly.
+Copies of documents with unsaved changes, offered after Varia SQL Manager closes unexpectedly.
 
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `environment.autoRecover.enabled` | Save AutoRecover information | Boolean | True | All | At once | Keeps a copy of each document with unsaved changes in Varia SQL Manager's profile folder, readable only by you, so a crash, a forced close or a power loss loses at most the last few minutes. The next start offers the copies in Recover Unsaved Documents. Turning it off deletes this window's copies; copies left by earlier runs are still offered. |
-| `environment.autoRecover.intervalMinutes` | Save AutoRecover information every | Integer 1–60 minutes | 5 minutes | All | At once | How often AutoRecover saves the queries whose text changed since it last saved them. Grayed while `environment.autoRecover.enabled` is False. |
+| `environment.autoRecover.intervalMinutes` | Save AutoRecover information every | Integer 1–60 minutes | 5 minutes | All | At once | How often AutoRecover saves the documents that changed since it last saved them. Grayed while `environment.autoRecover.enabled` is False. |
 | `environment.autoRecover.keepDays` | Keep AutoRecover information for | Integer 1–90 days | 7 days | All | At once | How long a copy that was not recovered is kept. Older copies are deleted when Varia SQL Manager starts. Grayed while `environment.autoRecover.enabled` is False. |
 
 ### Environment › Documents

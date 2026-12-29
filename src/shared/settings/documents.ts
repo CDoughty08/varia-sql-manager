@@ -13,7 +13,7 @@ export const documentSettings = [
   {
     key: 'environment.autoRecover.intervalMinutes', page: 'environment.autoRecover', label: 'Save AutoRecover information every', type: 'integer', min: 1, max: 60, default: 5, unit: 'minutes',
     enabledBy: 'environment.autoRecover.enabled', keywords: ['autorecover', 'interval', 'minutes'],
-    description: 'How often AutoRecover saves the queries whose text changed since it last saved them.'
+    description: 'How often AutoRecover saves the documents that changed since it last saved them.'
   },
   {
     key: 'environment.autoRecover.keepDays', page: 'environment.autoRecover', label: 'Keep AutoRecover information for', type: 'integer', min: 1, max: 90, default: 7, unit: 'days',
