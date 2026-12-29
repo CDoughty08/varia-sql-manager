@@ -1818,7 +1818,8 @@ export default function PackageDesignerTab({
     // The link writes the package, so the editor goes on from the task that is in it now. Without it the older one would undo the link.
     await reloadPackageGraph({ linked: { task: before, saved: savedTask } })
     if (mountedRef.current) {
-      setWinFormsNotice(`Linked "${before.objectName}" to shared script ${sharedSourcePath}.`)
+      // Without a name: the editor applies a new one only after this.
+      setWinFormsNotice(`Linked the Script Task to shared script ${sharedSourcePath}.`)
     }
     const reloaded = historyRef.current?.current
     const now = reloaded && (findSavedExecutable(reloaded, savedTask) ?? findExecutableAnywhere(reloaded, before.id)?.executable)

@@ -157,6 +157,7 @@
 - **The canvas of an SSIS package did not show that it had the keyboard focus:** It now shows the same ring as every other control when you reach it with the keyboard.
 - **No key selected a single task on the canvas of an SSIS package:** An arrow key now selects the first task when nothing is selected, and Alt+Down and Alt+Up go to the next and the previous one. The same keys work in a Data Flow.
 - **A renamed Script Component lost its script:** Renaming a Script Component and saving removed its code from the package and its link to a shared script. Renaming its Data Flow Task or a container around it broke the link too. The script and the link now stay, also when you undo the new name after saving.
+- **A renamed Script Task could lose its shared script:** In a package whose tasks have no ID yet, renaming a linked Script Task or a container around it and saving broke the link. The link now stays.
 - **The expression of a variable lost in Package Variables:** **Apply Expression** changed nothing when you had saved a new variable while its Expression Editor was open, or when the pane had moved to another package or was closed. The variable now gets the expression, and the pane goes back to its package. If the pane has unsaved changes of another package, or is closed, a message says where the expression went. If the variable is gone, a message says that the expression was not applied.
 
 ## [0.13.2] - 2026-12-26

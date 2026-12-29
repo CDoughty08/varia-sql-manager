@@ -2408,7 +2408,7 @@ public static partial class ExternalizedScriptStore
         return null;
     }
 
-    private static string? TryReadTaskProjectName(DtsxExecutable exec) =>
+    internal static string? TryReadTaskProjectName(DtsxExecutable exec) =>
         exec.RawObjectData?.Elements()
             .FirstOrDefault(e => e.Name.LocalName == "ScriptProject")
             ?.Attribute("Name")?.Value;

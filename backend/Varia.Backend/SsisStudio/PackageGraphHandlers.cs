@@ -1263,7 +1263,7 @@ internal static class PackageGraphMapper
         WriteTextAtomic(canonicalRoot, safePath, freshJson);
     }
 
-    /// <summary>Lets the script links of components that this save renamed follow them in the layout sidecar.</summary>
+    /// <summary>Lets the script links of tasks and components that this save renamed follow them in the layout sidecar.</summary>
     public static void MoveScriptBindings(string canonicalRoot, string sidecarPath, ScriptBindingTracker scripts)
     {
         var info = new FileInfo(SsisPathGuard.ResolveContainedPath(canonicalRoot, sidecarPath));

@@ -1958,7 +1958,8 @@ export default function DataFlowView({
       setDiagnostics(sess.diagnostics)
     }
     setRevisionTick(t => t + 1)
-    setRefreshNotice({ kind: 'ok', text: `Linked "${before.name}" to shared script ${sharedSourcePath}.` })
+    // Without a name: the editor applies a new one only after this.
+    setRefreshNotice({ kind: 'ok', text: `Linked the Script Component to shared script ${sharedSourcePath}.` })
     return editedComponentRef.current?.live() ?? before
   }, [ofOpenTask, saveTaskSession, ssisStudio, packageGraph.projectId, packageGraph.packageId, readAuthoritativeSidecar])
 
@@ -3321,7 +3322,7 @@ export default function DataFlowView({
 
   const editedComponent = (opened: SsisDataFlowComponentDto) => editedComponentRef.current?.live() ?? opened
   // Shown without any Data Flow Task too: the key keeps the editor, with what is typed in it, when its task is deleted or comes back.
-  // Its script can be linked or promoted only while there is one.
+  // Its script can be promoted only while there is one. Linking says itself that the component is gone, and a chosen script stays a change.
   const componentEditor = editorTarget?.kind === 'component' && <SsisEditorModal
     key="component-editor"
     target={editorTarget}
@@ -3338,7 +3339,7 @@ export default function DataFlowView({
           await handleEditScriptComponent(editedComponent(editorTarget.component).id, opts, { throwOnError: true, taskId: editorTaskIdRef.current })
         }
       : undefined}
-    onLinkSharedComponentScript={hasTasks && editorTarget.component.kind === 'ScriptComponent' ? handleLinkSharedScriptComponent : undefined}
+    onLinkSharedComponentScript={editorTarget.component.kind === 'ScriptComponent' ? handleLinkSharedScriptComponent : undefined}
     onPromoteScript={hasTasks && editorTarget.component.kind === 'ScriptComponent'
       ? () => promoteScript(editedComponent(editorTarget.component))
       : undefined}

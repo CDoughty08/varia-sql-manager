@@ -39,6 +39,7 @@ static class SsisLinkedScriptChecks
             await RunReviewFindingRegressionChecksAsync(check, tempRoot, json);
             RunLinkAndPromoteChecks(check, tempRoot);
             await RunRenamedComponentChecksAsync(check, tempRoot, json);
+            await RunRenamedTaskChecksAsync(check, tempRoot, json);
         }
         finally
         {
@@ -1192,6 +1193,94 @@ static class SsisLinkedScriptChecks
 
         static int Count(string text, string part) => text.Split(part).Length - 1;
         void CheckLinks(string found, string expected, string name) => check(found == expected, found == expected ? name : $"{name}, not {found}");
+    }
+
+    /// <summary>A package can have tasks without a DTSID, whose links the layout sidecar keeps under their RefId until a save gives them one.</summary>
+    private static async Task RunRenamedTaskChecksAsync(Action<bool, string> check, string tempRoot, JsonSerializerOptions json)
+    {
+        var solRoot = Path.Combine(tempRoot, "rename-task-sol");
+        var projDir = Path.Combine(solRoot, "Proj");
+        Directory.CreateDirectory(projDir);
+        foreach (var name in new[] { "Audit", "Notify", "Clean" })
+        {
+            var dir = Path.Combine(solRoot, "shared-scripts", name);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, name + ".cs"), "namespace Varia.SharedScripts { public sealed class " + name + " { } }", Utf8NoBom);
+            File.WriteAllText(Path.Combine(dir, SsisScriptManifest.FileName),
+                SsisScriptManifestSerializer.Write(new SsisScriptManifest { Kind = "scriptTask", IsShared = true, VstaProjectName = null, TargetServerVersion = null }), Utf8NoBom);
+        }
+
+        static DtsxExecutable Exec(string refId, string creationName) => new()
+        {
+            ObjectName = refId[(refId.LastIndexOf('\\') + 1)..],
+            RefId = refId,
+            CreationName = creationName,
+            ExecutableType = creationName,
+        };
+        var pkg = new DtsxPackage { ObjectName = "Tasks", DtsId = "{50505050-5050-5050-5050-505050505050}" };
+        var box = Exec(@"Package\Box", "STOCK:SEQUENCE");
+        box.Executables.Add(Exec(@"Package\Box\Inner", "Microsoft.ScriptTask"));
+        pkg.Executables.AddRange([Exec(@"Package\One", "Microsoft.ScriptTask"), Exec(@"Package\Two", "Microsoft.ScriptTask"), Exec(@"Package\Three", "Microsoft.ScriptTask"), box]);
+        var pkgPath = Path.Combine(projDir, "Tasks.dtsx");
+        File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), Utf8NoBom);
+
+        using var dispatcher = new SsisStudioDispatcher();
+        async Task<T> Send<T>(string method, object args) =>
+            (T)await dispatcher.DispatchAsync("ssisStudio." + method, JsonSerializer.SerializeToElement(args, json), json, CancellationToken.None);
+        Task<SsisStudioLoadPackageGraphResult> Load() => Send<SsisStudioLoadPackageGraphResult>("loadPackageGraph", new SsisStudioLoadPackageGraphArgs(solRoot, pkgPath));
+        Task Save(SsisStudioLoadPackageGraphResult graph, Func<SsisStudioExecutableDto, SsisStudioExecutableDto> change) =>
+            Send<SsisStudioSavePackageGraphResult>("savePackageGraph", new SsisStudioSavePackageGraphArgs(
+                solRoot, pkgPath, [.. graph.Executables.Select(change)], graph.PrecedenceConstraints, graph.EventHandlers));
+        static SsisStudioExecutableDto Named(SsisStudioExecutableDto task, string name) => task with { ObjectName = name, RefId = @"Package\" + name };
+        Task Link(string targetId, string shared) =>
+            Send<SsisStudioScriptsLinkSharedResult>("scripts.linkShared", new { rootPath = solRoot, packagePath = pkgPath, targetId, sharedSourcePath = "shared-scripts/" + shared });
+        async Task CheckLinks(string expected, string name)
+        {
+            var graph = await Load();
+            var links = new List<string>();
+            var inspected = await Send<SsisStudioScriptsInspectResult>("scripts.inspect", new { rootPath = solRoot, packagePath = pkgPath });
+            foreach (var task in graph.Executables.Concat(graph.Executables.SelectMany(e => e.Executables ?? [])).Where(e => e.Kind == "ScriptTask"))
+            {
+                var script = inspected.Scripts.FirstOrDefault(s => s.TargetId == (string.IsNullOrEmpty(task.DtsId) ? task.RefId : task.DtsId));
+                links.Add($"{task.ObjectName}={(script?.IsLinked == true ? script.SourcePath[15..] : "none")}");
+            }
+            var text = string.Join(", ", links);
+            check(text == expected, text == expected ? name : $"{name}, not {text}");
+        }
+        int Entries() => VariaLayoutSerializer.ParseJson(File.ReadAllText(Path.Combine(projDir, ".varia", "Tasks.dtsx.varia.json"))).Scripts.Count;
+
+        var before = await Load();
+        check(before.Executables.All(e => string.IsNullOrEmpty(e.DtsId)), "The tasks of the package have no DTSID");
+        await Link(@"Package\One", "Audit");
+        await Link(@"Package\Two", "Notify");
+        await Link(@"Package\Box\Inner", "Clean");
+        await CheckLinks("One=Audit, Two=Notify, Three=none, Inner=Clean", "Script Tasks without a DTSID are linked");
+
+        // One takes a new name and Two its old one, which one save writes together with the first DTSIDs.
+        var linked = await Load();
+        await Save(linked, e => e.ObjectName switch
+        {
+            "One" => Named(e, "Renamed"),
+            "Two" => Named(e, "One"),
+            "Box" => Named(e, "Crate") with { Executables = [.. e.Executables!.Select(inner => inner with { RefId = @"Package\Crate\Inner" })] },
+            _ => e,
+        });
+        await CheckLinks("Renamed=Audit, One=Notify, Three=none, Inner=Clean", "Script Tasks renamed by the save that gives them a DTSID keep their shared scripts");
+        check(Entries() == 3, "No link stays under the name a Script Task had");
+        // As Apply & Edit Script opens the code, by the name the task was just saved with.
+        var opened = await Send<SsisStudioScriptsEnsureExternalizedResult>("scripts.ensureExternalized", new { rootPath = solRoot, packagePath = pkgPath, targetId = @"Package\Renamed" });
+        check(opened is { IsLinked: true, Created: false, Extracted: false, SourcePath: "shared-scripts/Audit" }, "The code of a Script Task that was linked and renamed is the shared script");
+
+        // The designer still has the tasks without a DTSID when an undo takes the names back after that save.
+        await Save(linked, e => e);
+        await CheckLinks("One=Audit, Two=Notify, Three=none, Inner=Clean", "Script Tasks that an undo renamed back keep their shared scripts");
+        check(Entries() == 3, "No link stays under the DTSID a Script Task had");
+
+        // A copy has the script project of its original.
+        var saved = await Load();
+        var original = saved.Executables.First(e => e.ObjectName == "One");
+        await Save(saved with { Executables = [Named(original, "Copy") with { Id = "copy", DtsId = "" }, .. saved.Executables] }, e => e.ObjectName == "One" ? Named(e, "First") : e);
+        await CheckLinks("Copy=none, First=Audit, Two=Notify, Three=none, Inner=Clean", "A copy of a Script Task does not take the shared script from it");
     }
 
     private static DtsxPackage BuildSampleScriptTaskPackage(string packageName, string taskDtsId, string vstaProjectName)

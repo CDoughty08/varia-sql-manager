@@ -645,6 +645,17 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(editor()!.querySelector('[role="alert"]')).toBeNull()
     })
 
+    it.each(['Apply', 'Link'])('is not reported under a name that is being replaced, by %s', async how => {
+      const { editor, rename, choose, footer, press, notifications } = await openEditor()
+      const told = () => notifications.notify!.mock.calls.map(([notice]) => notice.message as string).filter(message => message.startsWith('Linked'))
+      await choose('shared-scripts/Clean')
+      await rename('Renamed')
+      if (how === 'Apply') await footer('Apply')
+      else await press(controlFlow ? 'Link Shared Script' : 'Link')
+      await vi.waitFor(() => expect(told()).toEqual([`Linked the Script ${controlFlow ? 'Task' : 'Component'} to shared script shared-scripts/Clean.`]))
+      if (how === 'Apply') await vi.waitFor(() => expect(editor()).toBeNull())
+    })
+
     it.each([['the saved script is its own', ''], ['another one is linked', 'shared-scripts/Audit']])('stays chosen when the answer that %s comes after the choice', async (_case, linkedBefore) => {
       let answer!: () => void
       const { editor, source, choose } = await openEditor(false, new Promise<void>(resolve => { answer = resolve }), linkedBefore)
@@ -770,6 +781,22 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       const unsaved = guard.ids()
       await act(async () => { expect(await guard.dirty.dirtyCloseGuard.saveDocument(unsaved.find(id => id.startsWith('ssis-editor:'))!)).toBe(false) })
       expect(editor()!.textContent).toContain('is no longer on the canvas. Undo its deletion there to link the script.')
+      expect(linkSharedScript).not.toHaveBeenCalled()
+      expect(guard.ids()).toEqual(unsaved)
+    })
+
+    it.runIf(!controlFlow)('stays a change of its component when the only Data Flow Task is deleted, and says why it is not linked', async () => {
+      const guard = asking('save'), { editor, changeView, choose, linkSharedScript } = await openEditor(false, undefined, '', { guard })
+      await choose('shared-scripts/Clean')
+      const unsaved = guard.ids()
+      expect(unsaved).toHaveLength(1)
+      changeView({ dataFlowTasks: [], activeTaskId: null })
+      await act(async () => {})
+      expect(guard.ids()).toEqual(unsaved)
+      expect(editor()!.textContent).toContain('Unsaved')
+      await act(async () => { expect(await guard.dirty.confirmPackageEditorsDirty(packageId)).toBe(false) })
+      expect(guard.asked).toHaveLength(1)
+      expect(editor()!.textContent).toContain('This component is no longer on the canvas. Undo its deletion there to link the script.')
       expect(linkSharedScript).not.toHaveBeenCalled()
       expect(guard.ids()).toEqual(unsaved)
     })
