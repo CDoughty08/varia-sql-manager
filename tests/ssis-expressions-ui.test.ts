@@ -846,8 +846,8 @@ describe('Unsaved variables in an expression', () => {
       const store = new VariablesSessionStore({ loadVariables, saveVariables, registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
       cleanups.push(() => store.dispose())
       const notify = vi.fn(), requestOpenPackageVariables = vi.fn(), { WorkbenchProvider } = await import('../src/renderer/src/core/WorkbenchContext')
-      const pane = { location: 'bottom' }
-      const workbench = { notifications: { notify, dismissByKey: () => {} }, ssisStudio: { requestOpenPackageVariables, getSnapshot: () => ({}) }, ssisPanes: { location: () => pane.location } } as never
+      const pane = { location: 'bottom' }, studio = { open: true }
+      const workbench = { notifications: { notify, dismissByKey: () => {} }, ssisStudio: { requestOpenPackageVariables, getSnapshot: () => ({}), solutionForPackage: () => studio.open ? {} : undefined }, ssisPanes: { location: () => pane.location } } as never
       const target = (packageId: string) => ({ projectId: 'proj-1', packageId, packageName: packageId === 'pkg-1' ? 'Nightly.dtsx' : 'Other.dtsx' })
       const Pane = () => {
         const bound = useSyncExternalStore(listener => store.subscribeTarget(listener), () => store.boundTarget)
@@ -860,7 +860,7 @@ describe('Unsaved variables in an expression', () => {
       cleanups.push(registerExpressionEditorHook(() => new Promise(resolve => { accept = resolve })))
       await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::StagingRowCount"]')!.click() })
       return {
-        host, store, loadVariables, notify, pane, requestOpenPackageVariables,
+        host, store, loadVariables, notify, pane, studio, requestOpenPackageVariables,
         follow: (packageId: string) => act(async () => { store.followActivePackage(target(packageId)) }),
         apply: () => act(async () => { accept({ accepted: true, expression: '7*8' }) }),
         count: () => store.get('pkg-1')?.rows.find(row => row.name === 'StagingRowCount')
@@ -920,6 +920,16 @@ describe('Unsaved variables in an expression', () => {
       expect(store.isDirty('pkg-1')).toBe(true)
     })
 
+    it('says that the package is gone after its solution was closed', async () => {
+      const { store, studio, loadVariables, follow, apply, notify } = await openedEditor()
+      await follow('pkg-2')
+      studio.open = false
+      loadVariables.mockRejectedValue(new Error('Project handle is not registered in the active workspace.'))
+      await apply()
+      expect(notify.mock.calls.map(([toast]) => toast.message)).toEqual(['The expression was not applied: Nightly.dtsx was closed, unloaded or deleted in SSIS Studio.'])
+      expect(store.isDirty('pkg-1')).toBe(false)
+    })
+
     it.each(['cannot be read', 'no longer has the variable'])('says why when the package %s', async reason => {
       const { store, loadVariables, follow, apply, notify } = await openedEditor()
       await follow('pkg-2')
@@ -976,7 +986,23 @@ describe('Unsaved variables in an expression', () => {
     // Its design value counts when the expression fails.
     expect(unsaved([count!, { ...path!, value: 'other' }])).toEqual(['ArchivePath'])
     expect(unsaved([count!, { ...path!, evaluateAsExpression: false, expression: '' }])).toEqual(['ArchivePath'])
-    expect(unsaved([{ ...count!, sensitive: true, value: null }, path!])).toEqual([])
+    expect(unsaved([{ ...count!, sensitive: true, value: null }, path!])).toEqual(['StagingRowCount'])
+  })
+
+  it('masks an unsaved sensitive variable that took the name of a deleted one', () => {
+    const [count, path] = varsSnapshot.variables
+    const secret = { ...count!, name: 'Secret', ssisType: 'DT_WSTR(4000)', sensitive: true, value: null, evaluatedPreview: null }
+    const saved = { ...varsSnapshot, variables: [secret, count!, path!] }
+    const evaluate = (variables: Parameters<typeof expressionVariableRefs>[2], typed = {}) =>
+      expressionOverrides({ expression: '@[User::StagingRowCount]', variables: expressionVariableRefs(saved, { scopeId: 'Package\\Seq' }, variables), savedPackage: true, typed }).overrides
+    expect(evaluate(saved.variables)).toEqual({})
+    const renamed = [{ ...secret, name: count!.name }, path!]
+    const overrides = evaluate(renamed)
+    expect(overrides).toEqual({ '@[User::StagingRowCount]': { isNull: false, dataType: 'DT_WSTR', sensitive: true } })
+    expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', overrides }).success).toBe(true)
+    expect(ssisEvaluateExpressionSchema.safeParse({ expression: '1', overrides: { X: { value: 'secret', sensitive: true } } }).success).toBe(false)
+    // A test value still counts.
+    expect(evaluate(renamed, { '@[User::StagingRowCount]': { value: 'test' } })).toEqual({ '@[User::StagingRowCount]': { value: 'test' } })
   })
 
   it('lets a test value win however the variable is spelled, and stays within the limits of a request', () => {

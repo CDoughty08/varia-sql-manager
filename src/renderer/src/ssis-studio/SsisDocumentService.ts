@@ -95,6 +95,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       const disp = ssisStudio.registerActivePropertiesTargetProvider(() => this.properties.activeTargetSaveDescriptor())
       this.unsubscribers.push(() => disp.dispose())
     }
+    if (ssisStudio.registerVariablesPackageProvider) {
+      const disp = ssisStudio.registerVariablesPackageProvider(() => this.variables.boundTarget?.packageId)
+      this.unsubscribers.push(() => disp.dispose())
+    }
     if (ssisStudio.registerPackageTabProvider) {
       const disp = ssisStudio.registerPackageTabProvider(hasPackageTab)
       this.unsubscribers.push(() => disp.dispose())

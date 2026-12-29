@@ -225,7 +225,10 @@ export default function VariablesDock({
       previewBasis: null
     }), (projId, pkgId) => loadVariablesRef.current(projId, pkgId))
     if (!applied) {
-      workbench?.notifications.notify({ severity: 'warning', message: `The expression was not applied: ${failure || `${name} is no longer in the Package Variables grid.`}` })
+      // What the read says of a package that is not there any more is about handles, not about what the user did.
+      const gone = failure && workbench && !workbench.ssisStudio.solutionForPackage(packageId)
+      const reason = gone ? `${packageName} was closed, unloaded or deleted in SSIS Studio.` : failure || `${name} is no longer in the Package Variables grid.`
+      workbench?.notifications.notify({ severity: 'warning', message: `The expression was not applied: ${reason}` })
       return
     }
     // The edit is not saved yet, and nothing in view says so.

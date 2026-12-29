@@ -77,6 +77,7 @@ export interface SsisDocumentServiceDeps {
     | 'onDidReloadPackage'
     | 'checkExternalChanges'
     | 'registerActivePropertiesTargetProvider'
+    | 'registerVariablesPackageProvider'
     | 'registerPackageTabProvider'
     | 'saveProjectProperties'
     | 'savePackageProperties'

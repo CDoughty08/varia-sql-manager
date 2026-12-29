@@ -206,6 +206,8 @@ export interface SsisExpressionOverrideInput {
   readonly isNull?: boolean
   /** The variable is evaluated from this, with `value` as its design value, as a saved one is. */
   readonly expression?: string
+  /** The variable is masked, as a saved sensitive one is; it has no value here. */
+  readonly sensitive?: true
 }
 
 export interface SsisEvaluateExpressionInput {
@@ -401,8 +403,12 @@ export const ssisExpressionOverrideSchema = z.object({
   value: z.string().max(ssisExpressionLimits.maxOverrideValueChars).optional(),
   dataType: z.string().max(64).optional(),
   isNull: z.boolean().optional(),
-  expression: z.string().min(1).max(ssisExpressionLimits.maxExpressionChars).optional()
-}).strict()
+  expression: z.string().min(1).max(ssisExpressionLimits.maxExpressionChars).optional(),
+  sensitive: z.literal(true).optional()
+}).strict().refine(
+  item => !item.sensitive || (item.value === undefined && item.expression === undefined),
+  'A sensitive variable is evaluated without a value.'
+)
 
 export const ssisEvaluateExpressionSchema = z.object({
   projectId: opaqueId.optional(),

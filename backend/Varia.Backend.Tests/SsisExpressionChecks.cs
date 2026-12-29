@@ -829,6 +829,11 @@ internal static class SsisExpressionChecks
                 && (await EvaluateWithout("@[User::ArchivePath]", [])).ResultValue!.EndsWith("142800", StringComparison.Ordinal)
                 && (await EvaluateWithout("@[User::ArchivePath]", ["User::StagingRowCount"])).ResultValue?.EndsWith("142800", StringComparison.Ordinal) != true,
                 "A removed variable is not found with its saved value, but with a test value");
+            // A sensitive variable that took the name of another one before a save.
+            var masked = await EvaluateWithout("@[User::ArchivePath]", [], new() { ["@[User::ArchivePath]"] = new(null, "DT_WSTR", Sensitive: true) });
+            check(masked.ResultValue == "[SENSITIVE]" && masked.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.SensitiveReferenceMasked)
+                && masked.ReferencedVariables.Single() is { Sensitive: true, IsOverride: false, ResolvedValue: "[SENSITIVE]" },
+                "An unsaved sensitive variable is masked, whatever the saved variable of its name has");
             // An unsaved value goes with the request, and can be as long as a design value.
             async Task<string?> LengthOf(int chars) => (await EvaluateWithout("LEN(@[User::Shadowed])", [], new() { ["@[User::Shadowed]"] = new(new string('x', chars), DataType: "DT_WSTR") })).ResultValue;
             var tooLong = false;

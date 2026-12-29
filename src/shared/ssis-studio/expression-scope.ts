@@ -127,9 +127,9 @@ const expressionOf = ({ evaluateAsExpression, expression }: SsisScopedVariable):
 
 /** Whether the saved package has it otherwise. What a saved expression gives is evaluated anew, so its preview does not count. */
 function isUnsaved(variable: SsisScopedVariable, saved: SsisScopedVariable | undefined): boolean {
-  if (variable.sensitive || !variable.name.trim()) return false
-  if (!saved || saved.sensitive || saved.ssisType !== variable.ssisType) return true
-  return expressionOf(variable) !== expressionOf(saved) || (variable.value ?? '') !== (saved.value ?? '')
+  if (!variable.name.trim()) return false
+  if (!saved || saved.sensitive !== variable.sensitive || saved.ssisType !== variable.ssisType) return true
+  return !variable.sensitive && (expressionOf(variable) !== expressionOf(saved) || (variable.value ?? '') !== (saved.value ?? ''))
 }
 
 /** How deep each scope that an expression in this position sees is, the package first. */
@@ -187,7 +187,7 @@ export function expressionVariableRefs(snapshot: SsisPackageVariablesSnapshot, p
       name: variable.name.trim(),
       dataType: variable.ssisType,
       valuePreview: previewOf(variable),
-      ...(isUnsaved(variable, savedScoped.get(key)) ? { unsaved: true } : {}),
+      ...(isUnsaved(variable, savedScoped.get(key)) ? { unsaved: true, ...(variable.sensitive ? { sensitive: true } : {}) } : {}),
       ...(expressionOf(variable) ? { expression: variable.expression, designValue: variable.value ?? '' } : {})
     })),
     ...snapshot.systemVariables.map(variable => ({ scope: 'System', name: variable.name, dataType: variable.ssisType, valuePreview: variable.previewValue }))

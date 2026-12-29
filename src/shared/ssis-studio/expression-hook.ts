@@ -7,6 +7,8 @@ export interface SsisExpressionVariableRef {
   readonly valuePreview?: string
   /** The saved package does not have it like this, so the backend gets its value, or its expression and `designValue`. */
   readonly unsaved?: true
+  /** An unsaved one whose value stays masked: the backend gets no value for it, only that it is sensitive. */
+  readonly sensitive?: true
   /** The expression the backend evaluates it with, itself with the unsaved values. `valuePreview` is what it gave last. */
   readonly expression?: string
   readonly designValue?: string

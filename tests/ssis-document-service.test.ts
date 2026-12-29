@@ -303,6 +303,32 @@ describe('PR 3 — SsisDocumentService', () => {
     expect(docs.variables.boundTarget?.packageId).toBe(fate === 'open' ? 'ops-1' : 'pkg-1')
   })
 
+  it('saves and closes only what the Variables pane shows while another package has unsaved variables too', async () => {
+    const { docs, studio, apiMock } = createHarness()
+    const one = docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    docs.openPackage({ id: 'pkg-2', name: 'Child.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    for (const id of ['pkg-1', 'pkg-2']) {
+      await docs.variables.load('proj-1', id, id)
+      docs.variables.removeVariable(id, 'none') // An unsaved edit.
+    }
+    docs.activate(one.id)
+    expect(docs.variables.boundTarget?.packageId).toBe('pkg-2')
+    // Whichever package was the last one in front.
+    for (const packageId of ['pkg-1', 'pkg-2', undefined]) {
+      ;(studio as unknown as { publish(next: object): void }).publish({ ...studio.getSnapshot(), activePackageId: packageId, activePanelId: 'ssis-variables-dock' })
+      docs.variables.removeVariable('pkg-2', 'none')
+      apiMock.savePackageVariables.mockClear()
+      expect(await studio.saveActive()).toBe(true)
+      expect(apiMock.savePackageVariables.mock.calls).toEqual([[expect.objectContaining({ packageId: 'pkg-2' })]])
+      expect([docs.variables.isDirty('pkg-1'), docs.variables.isDirty('pkg-2')]).toEqual([true, false])
+      // Nothing in the pane is unsaved now, so there is nothing to save or to ask about.
+      await docs.variables.bindTarget({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Child.dtsx' }, { skipConfirm: true })
+      expect(studio.canSaveActive()).toBe(false)
+      expect(await studio.closeActiveTab()).toBe(true)
+      expect(docs.variables.isDirty('pkg-1')).toBe(true)
+    }
+  })
+
   it('manages ordered documents across all 7 kinds, pinning, reordering, and close-successor delegation', async () => {
     const { docs } = createHarness()
 

@@ -39,6 +39,7 @@ export class SsisDirtyAndPanelsController {
   private openingScriptKey: string | null = null
   private panelCloseHandler: ((panelId: string) => Promise<boolean> | boolean) | null = null
   private activePropertiesTargetProvider: (() => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null) | null = null
+  private shownVariablesPackage: (() => string | undefined) | null = null
   private hasPackageTab: ((packageId: string) => boolean) | null = null
   /** What opens once the question about a package's unsaved properties is answered: the latest request for it. */
   private readonly openingPackages = new Map<string, () => void>()
@@ -79,6 +80,18 @@ export class SsisDirtyAndPanelsController {
   ): Disposable {
     this.activePropertiesTargetProvider = provider
     return { dispose: () => { if (this.activePropertiesTargetProvider === provider) this.activePropertiesTargetProvider = null } }
+  }
+
+  /** The package whose variables the Variables pane shows, which need not be the one whose tab is in front. */
+  registerVariablesPackageProvider(provider: () => string | undefined): Disposable {
+    this.shownVariablesPackage = provider
+    return { dispose: () => { if (this.shownVariablesPackage === provider) this.shownVariablesPackage = null } }
+  }
+
+  /** The unsaved edits in the Variables pane. Another package can have some too, out of view. */
+  private shownVariablesDocs(): readonly SsisDirtyDocument[] {
+    const packageId = this.shownVariablesPackage?.()
+    return packageId === undefined ? [] : this.host.getSnapshot().dirtyDocuments.filter(doc => doc.id === `ssis-vars:${packageId}`)
   }
 
   /** The document tabs, which also hold packages restored at startup that `openPackages` does not have. */
@@ -224,14 +237,7 @@ export class SsisDirtyAndPanelsController {
         const projectId = panelId.slice('ssis-params-'.length)
         return snap.dirtyDocuments.filter(doc => doc.id === `ssis-params:${projectId}`).map(doc => doc.id)
       }
-      if (panelId === 'ssis-variables-dock') {
-        const varDocs = snap.dirtyDocuments.filter(doc => doc.id.startsWith('ssis-vars:'))
-        if (snap.activePackageId) {
-          const matched = varDocs.filter(doc => doc.id === `ssis-vars:${snap.activePackageId}`)
-          if (matched.length > 0) return matched.map(doc => doc.id)
-        }
-        return varDocs.map(doc => doc.id)
-      }
+      if (panelId === 'ssis-variables-dock') return this.shownVariablesDocs().map(doc => doc.id)
       if (panelId === 'ssis-properties-dock') {
         const target = this.activePropertiesTargetProvider?.()
         if (target?.livePackageId) {
@@ -307,7 +313,7 @@ export class SsisDirtyAndPanelsController {
       if (panelId.startsWith('ssis-params-') || panelId.startsWith('ssis-env-matrix-') || panelId === 'ssis-variables-dock') {
         if (this.panelCloseHandler) return await this.panelCloseHandler(panelId)
         if (panelId.startsWith('ssis-params-')) return this.confirmDirtyDocument(`ssis-params:${panelId.slice('ssis-params-'.length)}`)
-        if (panelId === 'ssis-variables-dock') return this.confirmDirtyDocs(snap.dirtyDocuments.filter(doc => doc.id.startsWith('ssis-vars:')))
+        if (panelId === 'ssis-variables-dock') return this.confirmDirtyDocs(this.shownVariablesDocs())
         return true
       }
       return false

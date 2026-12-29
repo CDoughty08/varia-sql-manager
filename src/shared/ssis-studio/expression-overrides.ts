@@ -114,12 +114,12 @@ export function expressionOverrides({ expression, variables = [], savedPackage, 
     if (seen.has(overrideKey(token))) continue
     // The type of an Object variable has no DT_ name. That of a column is only not known, and is taken from its value.
     const dataType = !isColumn && variable.dataType === 'DT_UNKNOWN' ? 'Object' : normalizeSsisOverrideType(variable.dataType)
-    const value = (variable.expression ? variable.designValue : variable.valuePreview) ?? (isColumn ? defaultColumnSampleValue(dataType) : undefined)
+    const value = variable.sensitive ? undefined : (variable.expression ? variable.designValue : variable.valuePreview) ?? (isColumn ? defaultColumnSampleValue(dataType) : undefined)
     if (value === undefined && !dataType) continue
     seen.add(overrideKey(token))
     const isUsed = isColumn ? namesColumn(exprLower, variable.name) : namesVariable(names, variable)
     if (isUsed && !isColumn) needed.add(token)
-    const entry = { ...(value !== undefined ? { value } : {}), isNull: false, ...(dataType ? { dataType } : {}), ...(variable.expression ? { expression: variable.expression } : {}) }
+    const entry = { ...(value !== undefined ? { value } : {}), isNull: false, ...(dataType ? { dataType } : {}), ...(variable.sensitive ? { sensitive: true as const } : variable.expression ? { expression: variable.expression } : {}) }
     ;(isUsed ? used : others).push([token, entry])
   }
   const charsOf = ({ value, expression: own }: SsisExpressionOverrideInput) => (value?.length ?? 0) + (own?.length ?? 0)

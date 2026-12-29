@@ -497,13 +497,19 @@ internal static class SsisStudioExpressionHelpers
                 dt = InferOverrideType(entry.Value);
             }
 
-            if (!isColumn && !string.IsNullOrWhiteSpace(entry.Expression))
+            if (!isColumn && !entry.Sensitive && !string.IsNullOrWhiteSpace(entry.Expression))
             {
                 BindVariable(ctx, expressions, ns, name, dt, entry.Value, entry.Expression);
                 continue;
             }
 
             if (!isColumn) expressions.Remove($"{ns}::{name}");
+            if (entry.Sensitive)
+            {
+                // Not a test value: an unsaved sensitive variable is masked like a saved one, also where it took the name of another.
+                ctx.AddBinding(new SsisExpressionVariableBinding(ns, name, SsisValue.Null(dt), Sensitive: true, IsColumn: isColumn));
+                continue;
+            }
             ctx.AddBinding(DesignValueBinding(ns, name, dt, entry.IsNull ? null : entry.Value) with { IsOverride = true, IsColumn = isColumn });
         }
     }

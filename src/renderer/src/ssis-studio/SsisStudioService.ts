@@ -413,6 +413,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   setActivePanel(panelId: string | null): void { this.dirtyPanelsCtrl.setActivePanel(panelId) }
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable { return this.dirtyPanelsCtrl.registerPanelCloseHandler(handler) }
   registerPackageTabProvider(provider: (packageId: string) => boolean): Disposable { return this.dirtyPanelsCtrl.registerPackageTabProvider(provider) }
+  registerVariablesPackageProvider(provider: () => string | undefined): Disposable { return this.dirtyPanelsCtrl.registerVariablesPackageProvider(provider) }
   registerActivePropertiesTargetProvider(provider: () => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null): Disposable { return this.dirtyPanelsCtrl.registerActivePropertiesTargetProvider(provider) }
   /** Fires when an open package is to be read from disk again, before its designer reloads. */
   onDidReloadPackage(listener: (packageId: string) => void): Disposable {
