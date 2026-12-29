@@ -2627,7 +2627,15 @@ and the "n new rows" button.
   with `track` (sent only when the list changes), `linger` counting the selected keys, and maps rows to where the backend says their keys went; an unanswered
   selected key stays pinned until a revision places it. A view at the very top stays at the top. Departed rows are muted for
   their one revision. A disposed grid sends an empty list.
-- **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors). No first cell is selected on its own. A
+- **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors and Activity Monitor's
+  session panes). No first cell is selected on its own, and a menu asked for on the corner picks none. In the job monitors
+  commands act on every picked row: `columnSelection: false` turns off whole-column selection from headers and Ctrl+Space, and
+  Select All narrows to the surviving rows when the list changes. In the session panes commands act on the active row alone: when
+  it leaves, the picked cells and rows go with it, a right press makes the row under it the active one, and whole columns and
+  Select All, also with Shift+Space after them, stay whole but pick no row (`picksActiveRow`). `identity` names groups of columns read with the keys: the
+  session's login time, and its client (host process id, host name and login). A row stays the picked one while either is unchanged,
+  since a pooled connection gets a new login time each time its application opens it again; when both changed, the session id was
+  reused by another session and the row has left. A
   revision swaps in only once its rows' keys are read, and `pickedSelection` (`grid/swap.ts`) keeps exactly the picked rows still
   there: one that left, muted or not, leaves the selection instead of passing it to a neighbor. A refused read is tried again, and a
   revision gone before its keys were read is skipped, so neither unpicks a row; a newer revision waits for the one being read. A
