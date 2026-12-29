@@ -502,13 +502,14 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
             var retry = await EstimateAsync(connection, sql, token, dataset, parameters, fallbackLocation, parameterMode: parameterMode);
             return retry with { SessionFallback = true };
         }
-        catch (Exception error) { failure = BigQueryErrors.Map(error, connection.Options.Project, token: token); }
+        catch (Exception error) { failure = BigQueryErrors.Map(error, connection.Options.Project, token: token, projectHint: false); }
         if (failure is not RequestException { Code: "NOT_FOUND" } missing) throw failure;
         // A dataset in another location is told apart as Execute tells it; a table or dataset that does not exist is the
         // query's mistake (marked in the editor), while a missing project stays NOT_FOUND.
         var mapped = await BigQueryErrors.LocationAsync(missing, connection.Client, token);
-        if (mapped.Code == "NOT_FOUND" && NamedObject().Match(mapped.Message) is { Success: true } named) throw new RequestException("SQL_ERROR", named.Value);
-        throw mapped;
+        if (mapped.Code != "NOT_FOUND") throw mapped;
+        if (NamedObject().IsMatch(mapped.Message)) throw new RequestException("SQL_ERROR", mapped.Message);
+        throw BigQueryErrors.NotFound(mapped.Message, connection.Options.Project);
     }
 
     /// <summary>bigquery.dryRun (docs/bigquery.md, Cost): the free estimate before Execute and the editor's diagnostics. It
@@ -602,11 +603,8 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
         }
     }
 
-    /// <summary>Google's text for a table, view, routine, model or dataset the query names that does not exist (without the
-    /// project hint NOT_FOUND adds).</summary>
-    // Names may hold spaces and run to 1,024 characters a part, so the name runs to the location clause, NOT_FOUND's hint or
-    // the end.
-    [System.Text.RegularExpressions.GeneratedRegex(@"^Not found: (?:Table|View|Routine|Model|Dataset) .{1,3100}?(?: was not found in location [A-Za-z\d-]{1,64})?(?= Check the project id|\r?\n|$)")]
+    /// <summary>A missing object named by the query. Keep Google's whole message, including spaces and punctuation.</summary>
+    [System.Text.RegularExpressions.GeneratedRegex(@"^Not found: (?:Table|View|Routine|Model|Dataset) .")]
     private static partial System.Text.RegularExpressions.Regex NamedObject();
 
     /// <summary>The most text a dry run takes, as query.execute does (dryRunLimits in src/shared/bigquery/dry-run.ts).</summary>

@@ -350,6 +350,7 @@ describe('ParameterPopover DOM focus, large-document on-demand open, empty array
       }
       await act(async () => { mounted.render(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(BigQueryCostChip, { tabId: 'tab-tone' }) })) })
       const trigger = document.querySelector<HTMLButtonElement>('.bigquery-hygiene-trigger')!
+      expect(trigger.parentElement?.matches('.bigquery-cost-group > .bigquery-cost-pair')).toBe(true)
       await act(async () => { trigger.click() })
       const popover = document.querySelector<HTMLElement>('.bigquery-hygiene-popover')!
       expect([trigger.dataset.tone, popover.dataset.tone]).toEqual([tone, tone])

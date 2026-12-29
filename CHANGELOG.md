@@ -21,6 +21,9 @@
 - **Extension properties of a renamed component:** Edit Extension Properties reported that the component was not found when its new name had just been saved.
 - **Little room for the graphs when comparing plans:** The two inputs, the counts and the statement list now share one row, or two in a narrow window. In each view the outline and the properties open no wider than about a third of the width where there is room for that, and the zoom and Fit batch stay in view while the rest of the toolbar scrolls.
 - **Buttons cut off on the BigQuery job card:** With the output on the right in a small window, the card's last buttons ran past its edge. They now move to another row.
+- **BigQuery cost prompts and warnings** now show each estimate once and keep Run and Cancel in place when you change where **Don't ask again** applies. The warning badge sits next to the estimate. When a project cannot be found, the suggestion to check the project ID starts a new sentence.
+- **AutoRecover and Save Changes** keep the file name visible when a long path needs shortening.
+- **About Varia** now distinguishes checking for updates from downloading and preparing one. The update button lines up with the status text.
 - **Keyboard focus lost after using the BigQuery Session chip:** Choosing a mode or pressing Close with the mouse left the focus nowhere, so F5 and typing did nothing. The focus now stays in the query. If you opened the popover with the keyboard, it goes back to the chip.
 - **BigQuery Session popover cut off with many temp tables:** In a short window, the mode switch, Reset and Close were past the bottom edge. The popover now stays inside the window and its list of temp tables scrolls.
 - **BigQuery Properties moving when a refresh failed:** The error appeared above the tabs and pushed the page down. It is now a Refresh failed chip in the header. Click it for the error and Retry.

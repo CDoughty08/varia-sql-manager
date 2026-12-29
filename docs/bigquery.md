@@ -690,8 +690,8 @@ Messages).
   beside Execute ("≈ 1.24 GiB · < $0.01"): neutral, amber above the cost-prompt threshold (its tooltip says whether
   Execute asks on this connection), and after a run what the job processed and cost, unless the text changed while it
   ran. Its tooltip says the estimate is free and on demand, and why it may be low. While a new estimate is on its way the
-  last figure stays, dimmed with a spinner. The chip and its Cost hygiene badge keep one width, so the buttons after them
-  stay in place whatever it says.
+  last figure stays, dimmed with a spinner. The Cost hygiene badge follows the figure. The pair share a fixed space
+  so Session and Read-Only stay in place as the estimate changes.
 - **Diagnostics.** After a 1 s pause in editing, a dry run (one in flight per tab; the latest text wins) marks the error
   BigQuery reports at its `[line:column]` (owner `varia.googlesql.dryRun`, so Alt+F8 reaches it) and updates the chip; the
   status bar reads "BigQuery: 1 error" or "BigQuery: no issues". A dry run carries no session id, so it never waits
@@ -707,7 +707,7 @@ Messages).
   first, and a pending diagnostics run is dropped. Varia asks in only two cases, each as a dialog with a
   **Cost settings…** link (where it shows and when it takes focus: [Where the prompt shows](#where-the-prompt-shows)):
   - **Above the threshold** (default 10 GiB): "This query will process 1.41 TiB (about $8.81 on demand), more than the
-    10.00 GiB threshold. Run it?", with Run, Cancel and **Don't ask again** (Don't ask again in this tab, below). The threshold is
+    10.00 GiB threshold.", with Run, Cancel and **Don't ask again** (Don't ask again in this tab, below). The threshold is
     the connection's own when its Advanced Properties › Cost › **Prompt above** sets one (1 to 1,048,576 GiB, as Options'),
     else Options'; the chip's amber follows the same one (read from the saved entry when the tab connects and before each
     prompt, and at once after a Connect or Save that changes it). Like the choice below, it is a preference of the saved entry,

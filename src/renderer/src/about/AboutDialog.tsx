@@ -20,7 +20,7 @@ export default function AboutDialog({ onClose, raise }: { readonly onClose: () =
   const [returnFocus] = useState(focusToReturn)
   const [copied, setCopied] = useState<CopyRecord>()
   const [error, setError] = useState('')
-  const action = update.action
+  const { action, busyLabel } = update
   const actionEnabled = useCommandEnabled(action?.command ?? 'help.checkForUpdates')
   const close = () => {
     onClose()
@@ -49,12 +49,12 @@ export default function AboutDialog({ onClose, raise }: { readonly onClose: () =
       <p className="about-version">{state.currentVersion ? `Version ${state.currentVersion}` : 'Version information unavailable'}<span>{platformName(platform)}</span></p>
       <p className="about-license">{productLicense} · {productCopyright}</p>
       <section className="about-update" aria-label="Application updates" data-state={state.status}>
-        <div className="about-update-heading"><Icon name={state.status === 'error' ? 'warning' : update.busy ? 'sync' : 'info'} spin={update.busy} /><div><div role="status"><h3>{update.title}</h3></div><p>{update.detail}</p></div></div>
+        <div className="about-update-heading"><Icon name={state.status === 'error' ? 'warning' : busyLabel ? 'sync' : 'info'} spin={!!busyLabel} /><div><div role="status"><h3>{update.title}</h3></div><p>{update.detail}</p></div></div>
         {state.status === 'downloading' && <div className="about-progress" role="progressbar" aria-label="Downloading update" aria-valuemin={0} aria-valuemax={100} aria-valuenow={update.percent}>
           {update.percent !== undefined && <span style={{ width: `${update.percent}%` }} />}
         </div>}
-        {(action || update.busy) && <button type="button" className="about-update-action" aria-disabled={!action || !actionEnabled || undefined}
-          onClick={() => { if (action && actionEnabled) void run(action.command) }}>{action?.label ?? 'Update in progress'}{action && <Icon name={action.command === 'help.openDownloads' ? 'link-external' : 'chevron-right'} />}</button>}
+        {(action || busyLabel) && <button type="button" className="about-update-action" aria-disabled={!action || !actionEnabled || undefined}
+          onClick={() => { if (action && actionEnabled) void run(action.command) }}>{action?.label ?? busyLabel}{action && <Icon name={action.command === 'help.openDownloads' ? 'link-external' : 'chevron-right'} />}</button>}
       </section>
       <div className="about-links">
         <button type="button" onClick={() => { void run('help.releaseNotes') }}>Release Notes<Icon name="chevron-right" /></button>

@@ -166,7 +166,9 @@ Last Query, or results while focus is in the results pane):
 - **Close All But This** and **Close to the Right** act on the tab's own editor group and leave pinned tabs open. **Close
   All** closes the tabs of every group and window.
 - **Closing several unsaved documents** in SQL Workbench (Close All, Close All But This, Close to the Right) asks once: **Save Changes**
-  lists them with their files, all checked. Save Selected saves the checked ones and closes the rest without saving,
+  lists them with their files, all checked. Here and in AutoRecover, long paths shorten the folder first so you can
+  tell files apart by name. Hover over the path to read it in full.
+  Save Selected saves the checked ones and closes the rest without saving,
   Don't Save Any closes them all, and Cancel closes nothing. Canceling a file dialog on the way stops there. A single
   unsaved document has its own prompt, as when it is closed alone, also before anything closes (`UnsavedReviewService`,
   `FileService.closeMany`).
