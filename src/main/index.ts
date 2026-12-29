@@ -296,8 +296,8 @@ let mainZSeq = 0
 const popouts = new PopoutWindows<BrowserWindow>({
   platform: process.platform,
   workAreas: () => screen.getAllDisplays().map(display => display.workArea),
-  zoomLevel: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getZoomLevel() : 0,
-  setZoomLevel: level => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomLevel(level) },
+  zoomLevel: () => mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed() ? mainWindow.webContents.getZoomLevel() : 0,
+  setZoomLevel: level => { if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.setZoomLevel(level) },
   changed: open => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && !testSeams) },
   parent: () => mainWindow ?? undefined,
   parentFocusSeq: () => mainFocusSeq,

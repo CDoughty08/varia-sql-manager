@@ -15,10 +15,10 @@ import {
   type ForEachVariableMapping,
   type ForLoopConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import TabLabel from '../../kit/TabLabel'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface LoopEditorProps {
   readonly executable: SsisExecutableDto
@@ -37,6 +37,7 @@ export function ForLoopEditor({
   onCancel,
   onDirtyChange
 }: LoopEditorProps) {
+  const openExpression = useExpressionOpener()
   const [objectName, setObjectName] = useState(executable.objectName)
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
@@ -44,7 +45,7 @@ export function ForLoopEditor({
   const [loop, setLoop] = useState<ForLoopConfig>(() => parseForLoopConfig(executable.attributes))
 
   const openLoopFx = async (field: keyof ForLoopConfig, label: string) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: executable.refId,
@@ -59,17 +60,19 @@ export function ForLoopEditor({
     }
   }
 
-  const handleSave = () => {
+  const buildUpdated = (): SsisExecutableDto => {
     const nextAttributes = applyForLoopConfig(executable.attributes, loop)
-    onApply({
+    return {
       ...executable,
       objectName: objectName.trim() || executable.objectName,
       ...(description ? { description } : { description: undefined }),
       disabled,
       delayValidation,
       attributes: nextAttributes
-    })
+    }
   }
+  const handleSave = () => { onApply(buildUpdated()) }
+  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
@@ -187,6 +190,7 @@ export function ForEachLoopEditor({
   onDirtyChange
 }: LoopEditorProps) {
   const [tab, setTab] = useState<'collection' | 'mappings' | 'expressions'>('collection')
+  const openExpression = useExpressionOpener()
   const [objectName, setObjectName] = useState(executable.objectName)
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
@@ -231,7 +235,7 @@ export function ForEachLoopEditor({
 
   const handleOpenEnumFx = async (propName: string) => {
     if (xmlReadOnly) return
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: executable.refId,
@@ -243,7 +247,7 @@ export function ForEachLoopEditor({
   }
 
   const handleOpenFx = async (propName: string) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: executable.refId,
@@ -301,9 +305,9 @@ export function ForEachLoopEditor({
     })
   }
 
-  const handleSave = () => {
+  const buildUpdated = (): SsisExecutableDto => {
     const forEachXml = parseResult.ok ? serializeForEachLoopConfig(config) : parseResult.rawXml
-    onApply({
+    return {
       ...executable,
       objectName: objectName.trim() || executable.objectName,
       ...(description ? { description } : { description: undefined }),
@@ -311,8 +315,10 @@ export function ForEachLoopEditor({
       delayValidation,
       propertyExpressions,
       forEachXml
-    })
+    }
   }
+  const handleSave = () => { onApply(buildUpdated()) }
+  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
 
   const totalExpressionsCount = enumExprs.length + propertyExpressions.length
 

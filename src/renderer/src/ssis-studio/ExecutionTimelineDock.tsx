@@ -3,10 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { IconId } from '../../../shared/icons'
 import {
+  breakParentLoops,
+  childPackageNodes,
   formatDeltaPercent,
   formatPerfDuration,
   formatPerfTick,
   formatRowsPerSec,
+  ssisPerfLimits,
   type SsisPerfNodeMetricView,
   type SsisPerfSnapshot,
   type SsisPerfSpanView
@@ -31,10 +34,11 @@ export interface ExecutionTimelineDockProps {
 interface TimelineRowModel {
   readonly key: string
   readonly nodeId: string
-  readonly targetNodeId: string
+  /** What a click shows on the canvas. */
+  readonly target: { readonly nodeId: string; readonly surface: 'controlFlow' | 'dataFlow'; readonly dataFlowTaskId?: string }
+  /** It ran in a child package, which is not on this canvas: `target` is the task that calls that package. */
+  readonly inChildPackage: boolean
   readonly parentKey: string | null
-  readonly surface: 'controlFlow' | 'dataFlow'
-  readonly dataFlowTaskId: string | null
   readonly name: string
   readonly kind: string
   readonly status: string
@@ -140,7 +144,18 @@ export function buildTimelineRows(
     })
   }
 
-  const allMetrics = [...metricByKey.values()]
+  const allMetrics = breakParentLoops([...metricByKey.values()])
+  const inChildPackage = childPackageNodes(allMetrics)
+  const metricOf = new Map(allMetrics.map(m => [m.nodeId.toLowerCase(), m]))
+  const canvasTarget = (m: SsisPerfNodeMetricView): TimelineRowModel['target'] => {
+    let own = m
+    while (inChildPackage.has(own.nodeId.toLowerCase())) {
+      const parent = own.parentNodeId ? metricOf.get(own.parentNodeId.trim().toLowerCase()) : undefined
+      if (!parent) break
+      own = parent
+    }
+    return { nodeId: own.matchedNodeId ?? own.nodeId, surface: own.surface, ...(own.dataFlowTaskId ? { dataFlowTaskId: own.dataFlowTaskId } : {}) }
+  }
   const childrenByParent = new Map<string, SsisPerfNodeMetricView[]>()
   const roots: SsisPerfNodeMetricView[] = []
 
@@ -181,7 +196,7 @@ export function buildTimelineRows(
     const key = m.nodeId.toLowerCase()
     const cached = hasCriticalSubtree.get(key)
     if (cached !== undefined) return cached
-    if (depth > 20) return m.isCriticalPath
+    if (depth > ssisPerfLimits.maxNesting) return m.isCriticalPath
     let keep = m.isCriticalPath
     const kids = childrenByParent.get(key)
     if (kids) {
@@ -197,7 +212,7 @@ export function buildTimelineRows(
   const visited = new Set<string>()
 
   const flatten = (list: readonly SsisPerfNodeMetricView[], parentKey: string | null, depth: number) => {
-    if (depth > 20) return
+    if (depth > ssisPerfLimits.maxNesting) return
     for (const m of list) {
       const key = m.nodeId.toLowerCase()
       if (visited.has(key)) continue
@@ -216,10 +231,9 @@ export function buildTimelineRows(
       rows.push({
         key,
         nodeId: m.nodeId,
-        targetNodeId: m.matchedNodeId ?? m.nodeId,
+        target: canvasTarget(m),
+        inChildPackage: inChildPackage.has(key),
         parentKey,
-        surface: m.surface,
-        dataFlowTaskId: m.dataFlowTaskId ?? null,
         name: m.executableName,
         kind: m.kind,
         status: m.status,
@@ -424,7 +438,7 @@ export default function ExecutionTimelineDock({
       {snapshot.spansTruncated && <span
         {...overflowFigure}
         className="ssis-pill warn ssis-gantt-kpi"
-        title={`Captured ${snapshot.totalSpanCount.toLocaleString()} spans. The timeline draws only the first ones${snapshot.warnings.length > 0 ? '; the note below says what the counts cover' : ''}.`}
+        title={`Captured ${snapshot.totalSpanCount.toLocaleString()} spans. The timeline draws only ${snapshot.spans.length.toLocaleString()} of them${snapshot.warnings.length > 0 ? '; the note below says what the counts cover' : ''}.`}
       >
         <Icon name="warning" />
         <span>Spans Truncated</span>
@@ -505,12 +519,13 @@ export default function ExecutionTimelineDock({
       {rowComputed.map(({ row, rowIsRunning, maxEndMs, totalDurationMs }) => {
         const collapsed = collapsedKeys.has(row.key)
         const isSelected = !!selectedNodeId && (
-          selectedNodeId.toLowerCase() === row.targetNodeId.toLowerCase()
+          (!row.inChildPackage && selectedNodeId.toLowerCase() === row.target.nodeId.toLowerCase())
           || selectedNodeId.toLowerCase() === row.nodeId.toLowerCase()
         )
         const deltaText = formatDeltaPercent(row.deltaPercent, false)
         const rpsText = formatRowsPerSec(row.rowsPerSec)
-        const showIndividualSpans = row.spans.length > 0 && row.spans.length <= MAX_BARS_PER_ROW
+        // In a full live view some runs of the row have no span, and only one bar covers all of them.
+        const showIndividualSpans = row.spans.length > 0 && row.spans.length <= MAX_BARS_PER_ROW && !(isLive && row.executionCount > row.spans.length)
 
         const computeBarStyle = (startMs: number, endMs: number) => {
           const leftPct = Math.max(0, Math.min(100, (startMs / axisMaxMs) * 100))
@@ -521,7 +536,7 @@ export default function ExecutionTimelineDock({
         }
 
         const handlePan = () => {
-          onSelectNode?.(row.targetNodeId, row.surface, row.dataFlowTaskId ?? undefined)
+          onSelectNode?.(row.target.nodeId, row.target.surface, row.target.dataFlowTaskId)
         }
 
         return <div
@@ -550,7 +565,7 @@ export default function ExecutionTimelineDock({
             <button
               type="button"
               className="ssis-gantt-node-btn"
-              title={`${row.name} (${row.kind}) — click to pan on canvas`}
+              title={`${row.name} (${row.kind}) — click to pan ${row.inChildPackage ? 'to the task that calls its package' : 'on canvas'}`}
               onClick={handlePan}
             >
               <Icon name={iconForKind(row.kind)} />

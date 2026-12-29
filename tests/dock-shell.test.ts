@@ -11,6 +11,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import DockShell, { type WorkspaceShellHandle } from '../src/renderer/src/dock/DockShell'
+import { DockPopoutManager } from '../src/renderer/src/dock/DockPopoutManager'
 import { nextFrame } from '../src/renderer/src/core/frame'
 import { windows } from '../src/renderer/src/core/windows'
 import { paneDrag, paneDragType } from '../src/renderer/src/popouts/drag'
@@ -1041,5 +1042,98 @@ describe('DockShell shared outer dock', () => {
       act(() => store.leave('a'))
       expect(front()).toBe('columnLineage')
     })
+  })
+
+  it('computes screen-DIP panel popout coordinates under 120% zoom while keeping CSS-pixel size', async () => {
+    const childDoc = document.implementation.createHTMLDocument('Popout')
+    let isClosed = false
+    const childWin = {
+      document: childDoc,
+      get closed() { return isClosed },
+      innerWidth: 300,
+      innerHeight: 400,
+      screenX: 2000,
+      screenY: 160,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      close: vi.fn(() => { isClosed = true }),
+      focus: vi.fn()
+    } as unknown as Window
+    Object.defineProperty(childDoc, 'defaultView', { value: childWin, configurable: true })
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(childWin)
+    const previousVaria = (window as unknown as { varia?: unknown }).varia
+    const prevScreenX = Object.getOwnPropertyDescriptor(window, 'screenX')
+    const prevScreenY = Object.getOwnPropertyDescriptor(window, 'screenY')
+    ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1.2 }
+    Object.defineProperty(window, 'screenX', { value: 2000, configurable: true })
+    Object.defineProperty(window, 'screenY', { value: 100, configurable: true })
+    try {
+      const { handleRef } = mountSsisDockShell({ allowPopout: true })
+      await flushMicrotasks()
+      act(() => { handleRef.current?.reveal('variables') })
+      const panel = handleRef.current!.getApi()!.getPanel('variables')!
+      vi.spyOn(panel.group.element, 'getBoundingClientRect').mockReturnValue({ x: 50, y: 100, width: 320, height: 420, top: 100, left: 50, right: 370, bottom: 520, toJSON: () => ({}) })
+      act(() => { handleRef.current?.moveToWindow('variables') })
+      // screenX (2000) + box.x (50) * 1.2 = 2060; screenY (100) + box.y (100) * 1.2 = 220; CSS size stays 320x420.
+      expect(openSpy.mock.calls[0]?.[2]).toBe('left=2060,top=220,width=320,height=420')
+
+      // Drag tear-off (`at` in screen DIPs) subtracts grab offset directly without dividing by zoom, and snapshot/openWindow round-trip saved bounds.
+      const hosts = { variables: document.createElement('div') } as unknown as Record<SsisPaneId, HTMLElement>
+      const parking = document.createElement('div')
+      const manager = new DockPopoutManager<SsisPaneId, SsisPopoutPaneId>({
+        workspace: 'ssis',
+        paneTitles: ssisPaneTitles,
+        canPopOut: isSsisPopoutPane,
+        windowTitle: id => ssisPaneTitles[id],
+        hosts,
+        parking: () => parking,
+        attachWindow: () => ({ dispose: vi.fn() }),
+        undock: vi.fn(),
+        reveal: vi.fn(),
+        onWindowClosed: vi.fn(),
+        onWindowRestored: () => ({ dispose: vi.fn() }),
+        onRecordsChanged: vi.fn(),
+        onChanged: vi.fn(),
+        onVisibilityChanged: vi.fn(),
+        onError: vi.fn()
+      })
+      const fakeGroupEl = document.createElement('div')
+      vi.spyOn(fakeGroupEl, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, width: 340, height: 500, top: 0, left: 0, right: 340, bottom: 500, toJSON: () => ({}) })
+      const fakeApi = { getPanel: (id: string) => id === 'variables' ? { id, group: { element: fakeGroupEl, activePanel: { id } } } : undefined } as unknown as DockviewApi
+      openSpy.mockClear()
+      expect(manager.popOut(fakeApi, true, ['variables'], { x: 2400, y: 300 })).toBe(true)
+      expect(openSpy.mock.calls[0]?.[2]).toBe('left=2320,top=284,width=340,height=500')
+      const roundTripped = manager.snapshot()[0]
+      expect(roundTripped.bounds).toEqual({ x: 2000, y: 160, width: 300, height: 400 })
+      manager.disposeAll()
+      openSpy.mockClear()
+      expect(manager.openWindow(roundTripped, true)).toBe(true)
+      expect(openSpy.mock.calls[0]?.[2]).toBe('left=2000,top=160,width=300,height=400')
+      manager.disposeAll()
+
+      // A window at its 240x160 DIP minimum has fewer CSS pixels when zoomed in, and reopens at the same size.
+      isClosed = false
+      Object.assign(childWin, { innerWidth: 200, innerHeight: 133, outerWidth: 256, outerHeight: 199 })
+      const narrow = { ...roundTripped, bounds: { x: 2000, y: 160, width: 200, height: 133 } }
+      openSpy.mockClear()
+      expect(manager.openWindow(narrow, true)).toBe(true)
+      expect(openSpy.mock.calls[0]?.[2]).toBe('left=2000,top=160,width=200,height=133')
+      expect(manager.snapshot()[0].bounds).toEqual(narrow.bounds)
+      // The page grows by a menu bar or display scaling's rounding while the window opens: the saved size stands.
+      Object.assign(childWin, { innerHeight: 155, outerHeight: 225 })
+      expect(manager.snapshot()[0].bounds).toEqual(narrow.bounds)
+      manager.disposeAll()
+      // At 100 % the request is raised to the minimum, which main would refuse to go under.
+      isClosed = false
+      ;(window as unknown as { varia?: unknown }).varia = { zoomFactor: () => 1 }
+      openSpy.mockClear()
+      expect(manager.openWindow(narrow, true)).toBe(true)
+      expect(openSpy.mock.calls[0]?.[2]).toBe('left=2000,top=160,width=240,height=160')
+      manager.disposeAll()
+    } finally {
+      ;(window as unknown as { varia?: unknown }).varia = previousVaria
+      if (prevScreenX) Object.defineProperty(window, 'screenX', prevScreenX)
+      if (prevScreenY) Object.defineProperty(window, 'screenY', prevScreenY)
+    }
   })
 })

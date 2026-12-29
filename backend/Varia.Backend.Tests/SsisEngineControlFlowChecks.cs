@@ -34,6 +34,9 @@ internal static class SsisEngineControlFlowChecks
         await CheckExecuteSqlTaskAsync(check);
         await CheckFileSystemAndExecuteProcessAsync(check);
         await CheckExecutePackageAndMailFtpAsync(check);
+        await CheckChildPackageClockAsync(check);
+        await CheckChildPackageNodesAsync(check);
+        await CheckChildPackageTasksThatDoNotRunAsync(check);
         await CheckTierBScriptInProcessAndUnloadAsync(check);
         await CheckTelemetrySecretScrubbingAndProtectionFailClosedAsync(check);
         await CheckAdversarialRegressionsAsync(check);
@@ -523,6 +526,192 @@ internal static class SsisEngineControlFlowChecks
         });
         check(!resStop.Succeeded && Equals(resStop.FinalVariables["User::ErrorLog"], "SEQ_ERR;"),
             "Event handler OnError setting System::Propagate=FALSE stops bubbling to Package handler");
+    }
+
+    private static async Task CheckChildPackageClockAsync(Action<bool, string> check)
+    {
+        var child = new DtsxPackage
+        {
+            ObjectName = "Child",
+            DtsId = "{41000000-0000-0000-0000-000000000002}",
+            Executables = { new DtsxExecutable { ObjectName = "Step", DtsId = "{41000000-0000-0000-0000-000000000003}", CreationName = "Varia.Test.SecondCallFails" } },
+        };
+        DtsxExecutable Call(string name) => new()
+        {
+            ObjectName = name,
+            CreationName = "Microsoft.ExecutePackageTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                new XElement("ExecutePackageTask", new XElement("UseProjectReference", "True"), new XElement("PackageName", "Child.dtsx"))),
+        };
+        var parent = new DtsxPackage
+        {
+            ObjectName = "Parent",
+            DtsId = "{41000000-0000-0000-0000-000000000001}",
+            Executables = { Call("First"), Call("Second") },
+            PrecedenceConstraints = { new DtsxPrecedenceConstraint { From = "First", To = "Second", Value = 0 } },
+        };
+        var events = new List<ExecutionEventEntry>();
+        var states = new List<ExecutionNodeStateUpdate>();
+        var spans = new List<ExecutionPerfSpan>();
+        var result = await new SsisEngineExecutor().ExecutePackageAsync(parent, new SsisExecutionOptions
+        {
+            CustomTaskRunners = [new SecondCallFailsTaskRunner()],
+            TelemetrySink = new TestTelemetrySink(events, states, spans),
+            ProjectPackages = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase) { ["Child.dtsx"] = child },
+        });
+
+        var step = states.Where(s => s.Name == "Step").ToList();
+        check(!result.Succeeded && step.Select(s => s.Status).SequenceEqual(["running", "succeeded", "running", "failed"]),
+            "A child package called twice reports both runs of its task: " + string.Join(", ", step.Select(s => s.Status)));
+        check(step.Count == 4 && step[1].EndedAtMs >= 20 && step[2].StartedAtMs >= step[1].EndedAtMs && step[3].EndedAtMs >= step[2].StartedAtMs,
+            "A child package's times count from the start of the whole run, not from 0 at each call");
+        var stepSpans = spans.Where(s => s.ExecutableName == "Step").ToList();
+        check(stepSpans.Count == 2 && stepSpans[1].StartedAtMs >= stepSpans[0].EndedAtMs, "A child package's spans count from the start of the whole run");
+        var packages = result.Perf.NodeStats.Where(n => n.Kind == "Package").ToLookup(n => n.ExecutableName);
+        check(packages["Parent"].Single() is { ExecutionCount: 1 } caller && caller.TotalDurationMs <= result.ElapsedMs
+            && packages["Child"].Select(n => n.ParentNodeId).SequenceEqual(["First", "Second"])
+            && packages["Child"].Select(n => n.NodeId).SequenceEqual(stepSpans.Select(s => s.ParentNodeId)),
+            "A child package has its own totals under each task that calls it, and the calling package counts one run");
+    }
+
+    /// <summary>A copied package keeps the ids and paths of its containers and tasks, so only the call tells them apart.</summary>
+    private static async Task CheckChildPackageNodesAsync(Action<bool, string> check)
+    {
+        static DtsxPackage Package(string name, string id, DtsxExecutable step)
+        {
+            (step.ObjectName, step.RefId, step.DtsId) = ("Step", @"Package\Work\Step", "{42000000-0000-0000-0000-000000000004}");
+            return new DtsxPackage
+            {
+                ObjectName = name,
+                DtsId = id,
+                RefId = "Package",
+                Variables = { MakeVar("I", 3, "0") },
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "Work",
+                        RefId = @"Package\Work",
+                        DtsId = "{42000000-0000-0000-0000-000000000003}",
+                        CreationName = "STOCK:FORLOOP",
+                        UnknownAttributes =
+                        {
+                            [SsisNamespaces.Dts + "InitExpression"] = "@[User::I] = 0",
+                            [SsisNamespaces.Dts + "EvalExpression"] = "@[User::I] < 2",
+                            [SsisNamespaces.Dts + "AssignExpression"] = "@[User::I] = @[User::I] + 1",
+                        },
+                        Executables = { step },
+                    },
+                },
+            };
+        }
+        static DtsxExecutable Call(string package) => new()
+        {
+            ObjectName = "Call",
+            CreationName = "Microsoft.ExecutePackageTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                new XElement("ExecutePackageTask", new XElement("UseProjectReference", "True"), new XElement("PackageName", package))),
+        };
+        var copy = Package("Copy", "{42000000-0000-0000-0000-000000000002}", MakeExpressionTask("Step", "@[User::I] = @[User::I]"));
+        var caller = Package("Caller", "{42000000-0000-0000-0000-000000000001}", Call("Copy.dtsx"));
+        var states = new List<ExecutionNodeStateUpdate>();
+        var result = await new SsisEngineExecutor().ExecutePackageAsync(caller, new SsisExecutionOptions
+        {
+            TelemetrySink = new TestTelemetrySink([], states, []),
+            ProjectPackages = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase) { ["Copy.dtsx"] = copy },
+        });
+        var stats = result.Perf.NodeStats.ToDictionary(n => n.NodeId);
+        string Tree(NodeStats n) => (n.ParentNodeId is null ? "" : Tree(stats[n.ParentNodeId]) + " > ") + $"{n.ExecutableName} {n.ExecutionCount}";
+        var tree = stats.Values.Select(Tree).Order(StringComparer.Ordinal).ToList();
+        check(result.Succeeded && tree.SequenceEqual([
+                "Caller 1", "Caller 1 > Work 1", "Caller 1 > Work 1 > Step 2", "Caller 1 > Work 1 > Step 2 > Copy 2",
+                "Caller 1 > Work 1 > Step 2 > Copy 2 > Work 2", "Caller 1 > Work 1 > Step 2 > Copy 2 > Work 2 > Step 4"]),
+            "A child package's tasks stay under it, apart from the caller's tasks of the same id and path: " + string.Join("; ", tree));
+        check(stats.Values.All(n => n.TotalDurationMs <= result.ElapsedMs), "In a serial run no task takes longer than the run, also with a child package");
+        check(result.Perf.NodeStats.Where(n => n.ExecutablePath is not null).All(n => n.NodeId == n.ExecutablePath),
+            "Only the package of the run gives its paths to the run");
+        var seen = states.Select(s => (s.NodeId, s.ParentNodeId, s.Kind)).Where(s => s.NodeId is not null).ToHashSet();
+        check(seen.Count == 3 && seen.All(s => stats[s.NodeId!].ParentNodeId == s.ParentNodeId && stats[s.NodeId!].Kind == s.Kind),
+            "While it runs, a child package's tasks report the node, parent and kind that the totals have");
+
+        var itself = Package("Itself", "{42000000-0000-0000-0000-000000000005}", Call("Itself.dtsx"));
+        var recursive = await new SsisEngineExecutor().ExecutePackageAsync(itself, new SsisExecutionOptions
+        {
+            MaxRecursionDepth = 3,
+            ProjectPackages = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase) { ["Itself.dtsx"] = itself },
+        });
+        var levels = recursive.Perf.NodeStats.Where(n => n.Kind == "Package").ToList();
+        check(levels.Count == 4 && levels.All(n => n.TotalDurationMs <= recursive.ElapsedMs) && levels.Count(n => n.ParentNodeId is null) == 1,
+            $"A package that calls itself has a row for each level ({levels.Count})");
+    }
+
+    /// <summary>
+    /// A copy of the calling package skips its call, as the last level of a recursion does, or cannot schedule it. Neither is
+    /// a state of the caller's task of the same id, which is running.
+    /// </summary>
+    private static async Task CheckChildPackageTasksThatDoNotRunAsync(Action<bool, string> check)
+    {
+        const string callId = "{43000000-0000-0000-0000-000000000004}";
+        static DtsxPackage Package(string name, string id, params DtsxPrecedenceConstraint[] constraints)
+        {
+            var start = MakeExpressionTask("Start", "@[User::I] = 1");
+            (start.RefId, start.DtsId) = (@"Package\Start", "{43000000-0000-0000-0000-000000000003}");
+            var log = MakeExpressionTask("Log", "@[User::I] = 2");
+            (log.RefId, log.DtsId) = (@"Package.EventHandlers[OnPreExecute]\Log", "{43000000-0000-0000-0000-000000000005}");
+            var package = new DtsxPackage
+            {
+                ObjectName = name,
+                DtsId = id,
+                RefId = "Package",
+                Variables = { MakeVar("I", 3, "0") },
+                EventHandlers = { new DtsxEventHandler { EventName = "OnPreExecute", RefId = "Package.EventHandlers[OnPreExecute]", Executables = { log } } },
+                Executables =
+                {
+                    start,
+                    new DtsxExecutable
+                    {
+                        ObjectName = "Call",
+                        RefId = @"Package\Call",
+                        DtsId = callId,
+                        CreationName = "Microsoft.ExecutePackageTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ExecutePackageTask", new XElement("UseProjectReference", "True"), new XElement("PackageName", "Copy.dtsx"))),
+                    },
+                },
+            };
+            package.PrecedenceConstraints.AddRange(constraints);
+            return package;
+        }
+        static DtsxPrecedenceConstraint Link(string from, string to, int value) => new() { From = from, To = to, Value = value };
+
+        foreach (var (expected, constraints) in new (string, DtsxPrecedenceConstraint[])[]
+        {
+            ("skipped", [Link("Start", "Call", 1)]),
+            ("failed", [Link("Start", "Call", 0), Link("Call", "Start", 0)]),
+        })
+        {
+            var states = new List<ExecutionNodeStateUpdate>();
+            var result = await new SsisEngineExecutor().ExecutePackageAsync(
+                Package("Caller", "{43000000-0000-0000-0000-000000000001}", Link("Start", "Call", 0)),
+                new SsisExecutionOptions
+                {
+                    TelemetrySink = new TestTelemetrySink([], states, []),
+                    ProjectPackages = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["Copy.dtsx"] = Package("Copy", "{43000000-0000-0000-0000-000000000002}", constraints),
+                    },
+                });
+            var calls = states.Where(s => s.ExecutableId == callId).ToList();
+            var copy = states.First(s => s.Name == "Copy").NodeId;
+            check(calls.Where(s => s.NodeId is null).Select(s => s.Status).SequenceEqual(["running", expected == "failed" ? "failed" : "succeeded"]),
+                $"A {expected} task of a child package is not a state of the caller's running task: " + string.Join(", ", calls.Select(s => $"{s.NodeId ?? "caller"} {s.Status}")));
+            check(copy is not null && calls.Where(s => s.NodeId is not null).ToList() is [{ Kind: "ExecutePackage" } own] && own.Status == expected && own.ParentNodeId == copy,
+                $"A {expected} task of a child package names its node, its parent and its kind");
+            var stats = result.Perf.NodeStats;
+            check(stats.Where(n => n.ExecutableName == "Log").All(n => n.NodeId.StartsWith("child-", StringComparison.Ordinal) == (n.ParentNodeId == copy))
+                && stats.Any(n => n.ExecutableName == "Log" && n.ParentNodeId == copy),
+                "A task of a child package's event handler belongs to that package");
+        }
     }
 
     private static DtsxPackage BuildEventPropagationPackage(bool stopPropagationInSequence)
@@ -1973,6 +2162,22 @@ internal static class SsisEngineControlFlowChecks
 
         public Task<SsisTaskExecutionOutcome> ExecuteAsync(SsisTaskExecutionContext context, CancellationToken cancellationToken) =>
             Task.FromResult(SsisTaskExecutionOutcome.Failure($"Controlled failure in '{context.Executable.ObjectName}'.", errorCode: 50001));
+    }
+
+    /// <summary>The first call ends once its clock has moved on, so that a clock restarted for the second call shows.</summary>
+    private sealed class SecondCallFailsTaskRunner : ISsisTaskRunner
+    {
+        private int _calls;
+
+        public bool CanHandle(DtsxExecutable executable) =>
+            string.Equals(executable.CreationName, "Varia.Test.SecondCallFails", StringComparison.OrdinalIgnoreCase);
+
+        public async Task<SsisTaskExecutionOutcome> ExecuteAsync(SsisTaskExecutionContext context, CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _calls) > 1) return SsisTaskExecutionOutcome.Failure("Second call.");
+            while (context.RuntimeState.Telemetry.ElapsedMs < 20) await Task.Delay(1, cancellationToken);
+            return SsisTaskExecutionOutcome.Success();
+        }
     }
 
     private sealed class ThrowingTestTaskRunner : ISsisTaskRunner

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dialogRequest, editorPopoutRequest, onDisplay, popoutRequest, PopoutWindows, scaleBounds, settledNativeTheme, zoomFactor, type OpenDetails, type PopoutWindow, restoreFocusMs } from '../src/main/popout-windows'
-import { anyPopoutWindowName, dialogLimits, dialogWindowKind, dialogWindowKinds, dialogWindowName, editorPopoutLimits, editorPopoutWindowName, popoutWindowName } from '../src/shared/popouts'
+import { anyPopoutWindowName, dialogLimits, dialogWindowKind, dialogWindowKinds, dialogWindowName, editorPopoutLimits, editorPopoutWindowName, popoutLimits, popoutWindowName } from '../src/shared/popouts'
 import { windowControls } from '../src/shared/theme/metrics'
 import { nextActivationSequence, UserActivation } from '../src/main/window-roles'
 
@@ -72,13 +72,17 @@ describe('PopoutWindows', () => {
     expect(options.webPreferences).toEqual({ preload: undefined, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: false, additionalArguments: [], devTools: true })
     expect(Object.hasOwn(options.webPreferences as object, 'preload')).toBe(true)
   })
-  it('places CSS pixels in screen DIPs at the zoom, and checks the display there', () => {
-    expect(scaleBounds({ x: 100, y: 80, width: 640, height: 420 }, zoomFactor(1))).toEqual({ x: 120, y: 96, width: 768, height: 504 })
+  it('scales CSS-pixel size to screen DIPs at the zoom while keeping screen-DIP position, and checks the display there', () => {
+    expect(scaleBounds({ x: 100, y: 80, width: 640, height: 420 }, zoomFactor(1))).toEqual({ x: 100, y: 80, width: 768, height: 504 })
+    expect(scaleBounds({ x: 2488, y: 120, width: 960, height: 700 }, zoomFactor(1))).toEqual({ x: 2488, y: 120, width: 1152, height: 840 })
     expect(scaleBounds({ x: 10, y: 10, width: 300, height: 200 }, Number.NaN)).toEqual({ x: 10, y: 10, width: 300, height: 200 })
     const zoomed = registry({ zoom: 1 }).popouts.open(request(), base) as { overrideBrowserWindowOptions: Record<string, unknown> }
-    expect(zoomed.overrideBrowserWindowOptions).toMatchObject({ x: 120, y: 96, width: 768, height: 504 })
-    // On the display at 100 %, but past its right edge once zoomed out of it.
-    expect(registry({ workAreas: [primary], zoom: 3 }).popouts.open(request({ features: 'left=1500,top=80,width=640,height=420' }), base)).toEqual({ action: 'deny' })
+    expect(zoomed.overrideBrowserWindowOptions).toMatchObject({ x: 100, y: 80, width: 768, height: 504 })
+    // Position is already in screen DIPs: staying at x=1500 remains on the primary display at high zoom.
+    expect(registry({ workAreas: [primary], zoom: 3 }).popouts.open(request({ features: 'left=1500,top=80,width=640,height=420' }), base).action).toBe('allow')
+    // Width scales with zoom: overlapping the left edge at 100 % can shrink off the display when zoomed out.
+    expect(registry({ workAreas: [primary], zoom: 0 }).popouts.open(request({ features: 'left=-500,top=80,width=640,height=420' }), base).action).toBe('allow')
+    expect(registry({ workAreas: [primary], zoom: -3 }).popouts.open(request({ features: 'left=-500,top=80,width=640,height=420' }), base)).toEqual({ action: 'deny' })
   })
   it('denies everything else, windows off every display, and more than the limit', () => {
     const { popouts } = registry({ workAreas: [primary] })
@@ -127,6 +131,174 @@ describe('PopoutWindows', () => {
     expect(focused.activation.recent()).toBe(true)
     popouts.zoom(-1)
     expect(child.zoom()).toBe(-1)
+  })
+  it('re-applies main\'s live zoom on did-navigate, dom-ready, and did-finish-load, and skips destroyed windows', async () => {
+    let mainZoom = 1
+    const setMainZoom = vi.fn()
+    const popouts = new PopoutWindows<PopoutWindow>({ platform: 'win32', workAreas: () => [primary], zoomLevel: () => mainZoom, setZoomLevel: setMainZoom, changed: vi.fn() })
+    const child = fakeWindow(8)
+    popouts.adopt(child.window)
+    expect(child.zoom()).toBe(1)
+
+    // Chromium drops zoom to 0 (or whatever about:blank last had) when about:blank commits or document.write closes.
+    for (const event of ['did-navigate', 'dom-ready', 'did-finish-load'] as const) {
+      child.setZoom(0)
+      child.emitContents(event)
+      expect(child.zoom(), event).toBe(1)
+    }
+
+    // Reverse case: main zoom resets to 0 before dom-ready while about:blank inherited 120 % (level 1).
+    mainZoom = 0
+    child.setZoom(1)
+    child.emitContents('dom-ready')
+    expect(child.zoom()).toBe(0)
+
+    // Destroyed window or destroyed webContents must not invoke setZoomLevel or read zoom in zoom-changed.
+    const setZoomSpy = vi.fn()
+    const getZoomSpy = vi.fn(() => 2)
+    let contentsDestroyed = false
+    const doomed = fakeWindow(9)
+    Object.assign(doomed.window.webContents, { setZoomLevel: setZoomSpy, getZoomLevel: getZoomSpy, isDestroyed: () => contentsDestroyed })
+    mainZoom = 1
+    popouts.adopt(doomed.window)
+    expect(setZoomSpy).toHaveBeenCalledTimes(1)
+    contentsDestroyed = true
+    doomed.emitContents('dom-ready')
+    popouts.zoom(2)
+    doomed.emitContents('zoom-changed')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(setZoomSpy).toHaveBeenCalledTimes(1)
+    expect(getZoomSpy).not.toHaveBeenCalled()
+    expect(setMainZoom).not.toHaveBeenCalled()
+    contentsDestroyed = false
+    doomed.window.destroy()
+    doomed.emitContents('did-finish-load')
+    expect(setZoomSpy).toHaveBeenCalledTimes(1)
+  })
+  it('restores requested outer (x, y) in adopt() when useContentSize shifts bounds by Windows DWM borders or OS title bars', () => {
+    let now = 1000
+    const popouts = new PopoutWindows<PopoutWindow>({ platform: 'win32', workAreas: () => [primary], zoomLevel: () => 1, setZoomLevel: vi.fn(), changed: vi.fn(), now: () => now })
+
+    // Dialog window: Electron's useContentSize shifts outer x left by 8 px Windows DWM resize border.
+    const dialogName = 'varia-dialog-options-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: dialogName, features: 'left=120,top=80,width=826,height=580', disposition: 'new-window' }, base).action).toBe('allow')
+    const dialogWin = fakeWindow(20)
+    const dialogSetPosition = vi.fn()
+    Object.assign(dialogWin.window, { getBounds: () => ({ x: 112, y: 80, width: 1007, height: 704 }), setPosition: dialogSetPosition })
+    popouts.adopt(dialogWin.window, dialogName)
+    expect(dialogSetPosition).toHaveBeenCalledExactlyOnceWith(120, 80)
+
+    // Panel popout: framed window shifted by 8 px left border and 31 px top title bar.
+    const panelName = 'varia-popout-' + crypto.randomUUID()
+    expect(popouts.open(request({ frameName: panelName, features: 'left=200,top=90,width=640,height=420' }), base).action).toBe('allow')
+    const panelWin = fakeWindow(21)
+    const panelSetPosition = vi.fn()
+    Object.assign(panelWin.window, { getBounds: () => ({ x: 192, y: 59, width: 784, height: 543 }), setPosition: panelSetPosition })
+    popouts.adopt(panelWin.window, panelName)
+    expect(panelSetPosition).toHaveBeenCalledExactlyOnceWith(200, 90)
+
+    // Editor popout: shifted framed window restores requested outer position, while an aligned one skips setPosition.
+    const shiftedEditorName = 'varia-editor-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: shiftedEditorName, features: 'left=260,top=95,width=700,height=500', disposition: 'new-window' }, base).action).toBe('allow')
+    const shiftedEditorWin = fakeWindow(22)
+    const shiftedEditorSetPosition = vi.fn()
+    Object.assign(shiftedEditorWin.window, { getBounds: () => ({ x: 252, y: 64, width: 856, height: 639 }), setPosition: shiftedEditorSetPosition })
+    popouts.adopt(shiftedEditorWin.window, shiftedEditorName)
+    expect(shiftedEditorSetPosition).toHaveBeenCalledExactlyOnceWith(260, 95)
+
+    const editorName = 'varia-editor-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: editorName, features: 'left=300,top=100,width=700,height=500', disposition: 'new-window' }, base).action).toBe('allow')
+    const editorWin = fakeWindow(23)
+    const editorSetPosition = vi.fn()
+    Object.assign(editorWin.window, { getBounds: () => ({ x: 300, y: 100, width: 840, height: 600 }), setPosition: editorSetPosition })
+    popouts.adopt(editorWin.window, editorName)
+    expect(editorSetPosition).not.toHaveBeenCalled()
+
+    // Denied open() (off-display) never records a pending position for that frameName.
+    const deniedName = 'varia-editor-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: deniedName, features: 'left=-1500,top=100,width=700,height=500', disposition: 'new-window' }, base)).toEqual({ action: 'deny' })
+    const deniedWin = fakeWindow(24)
+    const deniedSetPosition = vi.fn()
+    Object.assign(deniedWin.window, { getBounds: () => ({ x: 100, y: 100, width: 840, height: 600 }), setPosition: deniedSetPosition })
+    popouts.adopt(deniedWin.window, deniedName)
+    expect(deniedSetPosition).not.toHaveBeenCalled()
+
+    // Consumed on adopt: re-adopting with the same name does not replay a stale position.
+    const replayWin = fakeWindow(25)
+    const replaySetPosition = vi.fn()
+    Object.assign(replayWin.window, { getBounds: () => ({ x: 50, y: 50, width: 800, height: 600 }), setPosition: replaySetPosition })
+    popouts.adopt(replayWin.window, dialogName)
+    expect(replaySetPosition).not.toHaveBeenCalled()
+    replayWin.window.destroy()
+
+    // Destroyed window skips setPosition even when a pending position was recorded.
+    const destroyedName = 'varia-dialog-options-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: destroyedName, features: 'left=140,top=80,width=826,height=580', disposition: 'new-window' }, base).action).toBe('allow')
+    const destroyedWin = fakeWindow(26)
+    const destroyedSetPosition = vi.fn()
+    Object.assign(destroyedWin.window, { getBounds: () => ({ x: 132, y: 80, width: 1007, height: 704 }), setPosition: destroyedSetPosition })
+    destroyedWin.window.destroy()
+    popouts.adopt(destroyedWin.window, destroyedName)
+    expect(destroyedSetPosition).not.toHaveBeenCalled()
+
+    // Expired pending position is ignored.
+    const expiredName = 'varia-popout-' + crypto.randomUUID()
+    expect(popouts.open(request({ frameName: expiredName, features: 'left=150,top=60,width=640,height=420' }), base).action).toBe('allow')
+    now += 10_000
+    const expiredWin = fakeWindow(27)
+    const expiredSetPosition = vi.fn()
+    Object.assign(expiredWin.window, { getBounds: () => ({ x: 142, y: 60, width: 784, height: 512 }), setPosition: expiredSetPosition })
+    popouts.adopt(expiredWin.window, expiredName)
+    expect(expiredSetPosition).not.toHaveBeenCalled()
+
+    // closeAll() clears any pending requested positions.
+    const clearedName = 'varia-dialog-connect-' + crypto.randomUUID()
+    expect(popouts.open({ url: 'about:blank', frameName: clearedName, features: 'left=160,top=70,width=640,height=480', disposition: 'new-window' }, base).action).toBe('allow')
+    popouts.closeAll()
+    const afterCloseWin = fakeWindow(28)
+    const afterCloseSetPosition = vi.fn()
+    Object.assign(afterCloseWin.window, { getBounds: () => ({ x: 152, y: 70, width: 784, height: 584 }), setPosition: afterCloseSetPosition })
+    popouts.adopt(afterCloseWin.window, clearedName)
+    expect(afterCloseSetPosition).not.toHaveBeenCalled()
+  })
+  it('gives a window back the content size asked for, which hiding the menu bar or display scaling made larger, before its place', () => {
+    const { popouts } = registry()
+    const create = (frameName: string, id: number, created: { width: number; height: number }, menuBar: number, features?: string) => {
+      const child = fakeWindow(id), content = { x: 100, y: 111, ...created }, calls: string[] = []
+      let pending = 0
+      Object.assign(child.window, {
+        getBounds: () => ({ x: 92, y: 80, width: content.width + 16, height: content.height + 39 }), getContentBounds: () => ({ ...content }),
+        // As Electron does, the content takes the menu bar's height only at the next layout, unless the window is sized first.
+        setMenuBarVisibility: () => { pending = menuBar },
+        setContentSize: (width: number, height: number) => { calls.push('size'); pending = 0; Object.assign(content, { width, height }) },
+        setPosition: () => { calls.push('place') }
+      })
+      expect(popouts.open(request({ frameName, ...features ? { features } : {} }), base).action).toBe('allow')
+      popouts.adopt(child.window, frameName)
+      content.height += pending
+      return { content, calls }
+    }
+    // Object Explorer in its own window grew by its menu bar at every restart.
+    const panel = create('varia-popout-' + crypto.randomUUID(), 40, { width: 640, height: 420 }, 26)
+    expect(panel).toEqual({ content: { x: 100, y: 111, width: 640, height: 420 }, calls: ['size', 'place'] })
+    const scaled = create('varia-editor-' + crypto.randomUUID(), 41, { width: 645, height: 424 }, 0)
+    expect(scaled.content).toMatchObject({ width: 640, height: 420 })
+    // A dialog window has no menu bar.
+    const dialog = (id: number, width: number) => create('varia-dialog-connect-' + crypto.randomUUID(), id, { width, height: 480 }, 0, 'left=100,top=80,width=640,height=480')
+    expect(dialog(42, 640).calls).toEqual(['place'])
+    expect(dialog(43, 645)).toMatchObject({ content: { width: 640, height: 480 }, calls: ['size', 'place'] })
+  })
+  it('allows a window at its minimum in screen DIPs at any zoom, and nothing smaller', () => {
+    const zoom = 1, factor = zoomFactor(zoom)
+    const cases = [['varia-popout-', popoutLimits], ['varia-editor-', editorPopoutLimits], ['varia-dialog-options-', dialogWindowKinds.options]] as const
+    for (const [prefix, limits] of cases) {
+      const ask = (level: number, width: number, height: number) =>
+        registry({ zoom: level }).popouts.open(request({ frameName: prefix + crypto.randomUUID(), features: `left=100,top=80,width=${width},height=${height}` }), base)
+      const width = Math.floor(limits.minWidth / factor + 1e-6), height = Math.floor(limits.minHeight / factor + 1e-6)
+      expect(ask(zoom, width, height), prefix).toMatchObject({ action: 'allow', overrideBrowserWindowOptions: { width: limits.minWidth, height: limits.minHeight } })
+      expect(ask(zoom, width - 1, height), prefix).toEqual({ action: 'deny' })
+      expect(ask(0, limits.minWidth - 1, limits.minHeight), prefix).toEqual({ action: 'deny' })
+    }
   })
   it('tracks the popout that most recently received trusted input and forgets it once expired or closed', () => {
     vi.useFakeTimers()
@@ -240,6 +412,11 @@ describe('PopoutWindows', () => {
     Object.assign(child.window, { getContentBounds: () => ({ x: 100, y: 80, ...size }), setContentSize: vi.fn((width: number, height: number) => { Object.assign(size, { width, height: height + 2 }) }) })
     Object.assign(other.window, { getContentBounds: () => ({ x: 0, y: 0, width: 900, height: 900 }), setContentSize: vi.fn() })
     const { popouts } = registry(), second = 'varia-editor-' + crypto.randomUUID()
+    const rounded = fakeWindow(3), options = 'varia-dialog-options-' + crypto.randomUUID(), dialogSize = { width: 966, height: 706 }
+    Object.assign(rounded.window, { getContentBounds: () => ({ x: 100, y: 80, ...dialogSize }), setContentSize: (width: number, height: number) => { Object.assign(dialogSize, { width: width + 1, height: height + 2 }) } })
+    popouts.open(request({ frameName: options, features: 'left=100,top=80,width=960,height=700' }), base)
+    popouts.adopt(rounded.window, options)
+    expect(dialogSize).toEqual({ width: 960, height: 700 })
     popouts.open(request({ frameName: editor, features: 'left=100,top=80,width=740,height=526' }), base)
     popouts.open(request({ frameName: second, features: 'left=100,top=80,width=600,height=400' }), base)
     // Each by its own name, in whichever order they arrive. One whose size reads as before, late, is not set by that.
@@ -927,6 +1104,13 @@ describe('editor popout windows', () => {
     const rects = popouts.windowRects({ window: main.window, zSeq: 1 })
     expect(rects.findIndex(r => r.name === editorDlgName)).toBeLessThan(rects.findIndex(r => r.name === ssisPopoutName))
     expect(rects.findIndex(r => r.name === exprDlgName)).toBeLessThan(rects.findIndex(r => r.name === ssisPopoutName))
+
+    // The page holds the popout's close to ask about the editor's changes: the dialogs go back above it.
+    ssisPopout.emit('close', { preventDefault: vi.fn() })
+    expect(editorDlg.window.setParentWindow).toHaveBeenLastCalledWith(null)
+    ssisPopout.emitContents('will-prevent-unload')
+    expect(editorDlg.window.setParentWindow).toHaveBeenLastCalledWith(ssisPopout.window)
+    expect(exprDlg.window.setParentWindow).toHaveBeenLastCalledWith(ssisPopout.window)
 
     // Closing parent popout via closeByName detaches child dialogs cleanly BEFORE destroying the parent!
     expect(popouts.closeByName(ssisPopoutName)).toBe(true)

@@ -196,7 +196,6 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     private sealed class ActiveSpanStart
     {
         public ActiveSpanStart(
-            long startTicks,
             long startedAtMs,
             string nodeId,
             string? parentNodeId,
@@ -204,9 +203,9 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             string executableName,
             string? executablePath,
             string kind,
-            long baseTaskRows)
+            long baseTaskRows,
+            ActiveSpanStart? enclosing)
         {
-            StartTicks = startTicks;
             StartedAtMs = startedAtMs;
             NodeId = nodeId;
             ParentNodeId = parentNodeId;
@@ -215,9 +214,9 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             ExecutablePath = executablePath;
             Kind = kind;
             BaseTaskRows = baseTaskRows;
+            Enclosing = enclosing;
         }
 
-        public long StartTicks { get; }
         public long StartedAtMs { get; }
         public string NodeId { get; }
         public string? ParentNodeId { get; }
@@ -226,6 +225,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         public string? ExecutablePath { get; }
         public string Kind { get; }
         public long BaseTaskRows { get; }
+        /// <summary>The running container or calling task that this one started in.</summary>
+        public ActiveSpanStart? Enclosing { get; }
     }
 
     private sealed class MutableNodeStat
@@ -257,6 +258,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     private readonly HashSet<string> suppressedTapComponents = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> suppressedUpstreamPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, InjectedTapRecord> downstreamPathAliases = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The running Execute Package Tasks, oldest first, and whether the package that each one runs has started.</summary>
+    private readonly List<(ActiveSpanStart Task, bool PackageStarted)> packageCalls = new();
     private readonly object perfGate = new();
     private readonly List<ExecutionSpanRecord> completedSpans = new();
     private readonly Dictionary<string, MutableNodeStat> nodeStats = new(StringComparer.OrdinalIgnoreCase);
@@ -312,15 +315,13 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     {
         // Flush any still-open active spans (e.g. cancelled/aborted runs or OnTaskFailed without OnPostExecute)
         // so aborted tasks are still represented in spans & nodeStats.
-        var flushTicks = Stopwatch.GetTimestamp();
-        var flushMs = ToElapsedMsSinceRunStart(flushTicks);
+        var flushMs = ToElapsedMsSinceRunStart(Stopwatch.GetTimestamp());
         foreach (var kvp in activeSpans)
         {
             while (kvp.Value.TryPop(out var active))
             {
-                var elapsedSec = (flushTicks - active.StartTicks) / (double)Stopwatch.Frequency;
-                var durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
-                var endedAtMs = Math.Max(flushMs, active.StartedAtMs + durationMs);
+                var endedAtMs = Math.Max(flushMs, active.StartedAtMs);
+                var durationMs = endedAtMs - active.StartedAtMs;
                 var isFailed = IsNodeFailed(active.ExecutableId, active.ExecutablePath, active.ExecutableName)
                     || IsNodeFailed(active.NodeId, null, null);
                 var flushStatus = isFailed ? "failed" : "cancelled";
@@ -510,12 +511,11 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
     {
         PreserveFireAgain(args);
         var exec = args.Length > 0 ? args[0] : null;
-        var (id, refId, name, parentId, parentRefId, kind) = ExtractExecutableMetadata(exec);
+        var (id, refId, name, parentId, parentRefId, kind, callsPackage) = ExtractExecutableMetadata(exec);
         var key = id ?? refId ?? name;
         if (string.IsNullOrWhiteSpace(key)) return;
 
-        var nowTicks = Stopwatch.GetTimestamp();
-        var startedAtMs = ToElapsedMsSinceRunStart(nowTicks);
+        var startedAtMs = ToElapsedMsSinceRunStart(Stopwatch.GetTimestamp());
         // Clear any prior failure flag for this node so a subsequent succeeding loop iteration is not marked failed.
         ClearFailed(id, refId, name);
         var nodeId = Clip(key!.Trim(), ExecutionEventBatcher.MaxSourceChars);
@@ -524,60 +524,88 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             : !string.IsNullOrWhiteSpace(parentRefId)
                 ? Clip(parentRefId!.Trim(), 4096)
                 : null;
+        ActiveSpanStart? enclosing = null;
+        if (parentNodeId is not null)
+        {
+            if (activeSpans.TryGetValue(parentNodeId, out var parents)) parents.TryPeek(out enclosing);
+        }
+        else if (kind == "Package")
+        {
+            enclosing = ClaimCallingTask();
+            parentNodeId = enclosing?.NodeId;
+        }
+        // A package that calls itself, or a copy that kept its ids, runs inside a node of the same id, and the two are one node
+        // in the totals. It keeps the place of the outer one: under a node of its own it would be its own ancestor.
+        for (var outer = enclosing; outer is not null; outer = outer.Enclosing)
+        {
+            if (!string.Equals(outer.NodeId, nodeId, StringComparison.OrdinalIgnoreCase)) continue;
+            parentNodeId = outer.ParentNodeId;
+            break;
+        }
         var execName = Clip(string.IsNullOrWhiteSpace(name) ? nodeId : name!.Trim(), ExecutionEventBatcher.MaxSourceChars);
         var execPath = string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!.Trim(), 4096);
         var baseRows = GetCurrentTaskRows(id, refId, name);
 
-        activeSpans
-            .GetOrAdd(key!, _ => new ConcurrentStack<ActiveSpanStart>())
-            .Push(new ActiveSpanStart(
-                startTicks: nowTicks,
-                startedAtMs: startedAtMs,
-                nodeId: nodeId,
-                parentNodeId: parentNodeId,
-                executableId: string.IsNullOrWhiteSpace(id) ? null : Clip(id!.Trim(), ExecutionEventBatcher.MaxSourceChars),
-                executableName: execName,
-                executablePath: execPath,
-                kind: kind,
-                baseTaskRows: baseRows));
+        var start = new ActiveSpanStart(
+            startedAtMs: startedAtMs,
+            nodeId: nodeId,
+            parentNodeId: parentNodeId,
+            executableId: string.IsNullOrWhiteSpace(id) ? null : Clip(id!.Trim(), ExecutionEventBatcher.MaxSourceChars),
+            executableName: execName,
+            executablePath: execPath,
+            kind: kind,
+            baseTaskRows: baseRows,
+            enclosing: enclosing);
+        activeSpans.GetOrAdd(key!, _ => new ConcurrentStack<ActiveSpanStart>()).Push(start);
+        if (callsPackage)
+        {
+            lock (packageCalls) packageCalls.Add((start, false));
+        }
 
-        batcher.EnqueueNodeStatus(id, refId, name, "running", startedAtMs: startedAtMs);
+        batcher.EnqueueNodeStatus(id, refId, name, "running", startedAtMs: startedAtMs, parentNodeId: parentNodeId, kind: kind);
         batcher.EnqueueLog("info", name ?? key!, $"Started '{name ?? key}'.");
+    }
+
+    /// <summary>
+    /// The task that runs the package starting now, or null for the package of the run. SSIS does not name it, so of several
+    /// calls at once it is the latest that has no package yet.
+    /// </summary>
+    private ActiveSpanStart? ClaimCallingTask()
+    {
+        lock (packageCalls)
+        {
+            var at = packageCalls.FindLastIndex(call => !call.PackageStarted);
+            if (at < 0) return null;
+            var task = packageCalls[at].Task;
+            packageCalls[at] = (task, true);
+            return task;
+        }
     }
 
     private void HandlePostExecute(object?[] args)
     {
         PreserveFireAgain(args);
         var exec = args.Length > 0 ? args[0] : null;
-        var (id, refId, name, parentId, parentRefId, kind) = ExtractExecutableMetadata(exec);
+        var (id, refId, name, parentId, parentRefId, kind, callsPackage) = ExtractExecutableMetadata(exec);
         var key = id ?? refId ?? name;
         if (string.IsNullOrWhiteSpace(key)) return;
 
-        var endTicks = Stopwatch.GetTimestamp();
-        var rawEndedAtMs = ToElapsedMsSinceRunStart(endTicks);
+        var rawEndedAtMs = ToElapsedMsSinceRunStart(Stopwatch.GetTimestamp());
 
         ActiveSpanStart? activeStart = null;
         if (activeSpans.TryGetValue(key!, out var stack) && stack.TryPop(out var popped))
         {
             activeStart = popped;
         }
+        if (callsPackage)
+        {
+            lock (packageCalls) packageCalls.RemoveAll(call => ReferenceEquals(call.Task, activeStart));
+        }
 
-        long startedAtMs;
-        long durationMs;
-        long endedAtMs;
-        if (activeStart is not null)
-        {
-            startedAtMs = activeStart.StartedAtMs;
-            var elapsedSec = (endTicks - activeStart.StartTicks) / (double)Stopwatch.Frequency;
-            durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
-            endedAtMs = Math.Max(rawEndedAtMs, startedAtMs + durationMs);
-        }
-        else
-        {
-            startedAtMs = rawEndedAtMs;
-            durationMs = 0L;
-            endedAtMs = rawEndedAtMs;
-        }
+        // The duration comes from the rounded times: rounding it on its own could put the end after the next pass's start.
+        var startedAtMs = activeStart?.StartedAtMs ?? rawEndedAtMs;
+        var endedAtMs = Math.Max(rawEndedAtMs, startedAtMs);
+        var durationMs = endedAtMs - startedAtMs;
 
         var failed = (id is not null && failedNodes.ContainsKey(id))
             || (refId is not null && failedNodes.ContainsKey(refId))
@@ -589,9 +617,6 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
                 ? "failed"
                 : "succeeded";
 
-        // Carry both startedAtMs and endedAtMs on terminal statuses so sub-50ms tasks whose
-        // 'running' status was coalesced by ExecutionEventBatcher never lose their start timestamp.
-        batcher.EnqueueNodeStatus(id, refId, name, status, durationMs, startedAtMs, endedAtMs);
         batcher.EnqueueLog(
             status == "failed" ? "error" : "info",
             name ?? key!,
@@ -609,6 +634,10 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         var effectiveName = activeStart?.ExecutableName ?? Clip(string.IsNullOrWhiteSpace(name) ? nodeId : name!.Trim(), ExecutionEventBatcher.MaxSourceChars);
         var effectivePath = activeStart?.ExecutablePath ?? (string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!.Trim(), 4096));
         var effectiveKind = activeStart?.Kind ?? kind;
+
+        // Carry both startedAtMs and endedAtMs on terminal statuses so sub-50ms tasks whose
+        // 'running' status was coalesced by ExecutionEventBatcher never lose their start timestamp.
+        batcher.EnqueueNodeStatus(id, refId, name, status, durationMs, startedAtMs, endedAtMs, effectiveParent, effectiveKind);
 
         var currentTaskRows = GetCurrentTaskRows(id, refId, name);
         long? spanRows = null;
@@ -644,26 +673,16 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         long? startedAtMs = null;
         long? endedAtMs = null;
         long? durationMs = null;
+        ActiveSpanStart? active = null;
         if (!string.IsNullOrWhiteSpace(key))
         {
-            var nowTicks = Stopwatch.GetTimestamp();
-            var nowMs = ToElapsedMsSinceRunStart(nowTicks);
-            endedAtMs = nowMs;
-            if (activeSpans.TryGetValue(key!, out var stack) && stack.TryPeek(out var active))
-            {
-                startedAtMs = active.StartedAtMs;
-                var elapsedSec = (nowTicks - active.StartTicks) / (double)Stopwatch.Frequency;
-                durationMs = Math.Max(0L, (long)Math.Round(elapsedSec * 1000.0));
-                if (endedAtMs.Value < startedAtMs.Value + durationMs.Value)
-                    endedAtMs = startedAtMs.Value + durationMs.Value;
-            }
-            else
-            {
-                startedAtMs = nowMs;
-                durationMs = 0L;
-            }
+            var nowMs = ToElapsedMsSinceRunStart(Stopwatch.GetTimestamp());
+            if (activeSpans.TryGetValue(key!, out var stack)) stack.TryPeek(out active);
+            startedAtMs = active?.StartedAtMs ?? nowMs;
+            endedAtMs = Math.Max(nowMs, startedAtMs.Value);
+            durationMs = endedAtMs - startedAtMs;
         }
-        batcher.EnqueueNodeStatus(id, refId, name, "failed", durationMs, startedAtMs, endedAtMs);
+        batcher.EnqueueNodeStatus(id, refId, name, "failed", durationMs, startedAtMs, endedAtMs, active?.ParentNodeId, active?.Kind);
         batcher.EnqueueLog("error", name ?? id ?? "Task", $"Task '{name ?? id ?? "Task"}' failed.");
     }
 
@@ -1051,10 +1070,10 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         return incoming;
     }
 
-    private static (string? Id, string? RefId, string? Name, string? ParentId, string? ParentRefId, string Kind) ExtractExecutableMetadata(object? exec)
+    private static (string? Id, string? RefId, string? Name, string? ParentId, string? ParentRefId, string Kind, bool CallsPackage) ExtractExecutableMetadata(object? exec)
     {
-        if (exec is null) return (null, null, null, null, null, "Task");
-        if (exec is string s) return (null, null, s, null, null, "Task");
+        if (exec is null) return (null, null, null, null, null, "Task", false);
+        if (exec is string s) return (null, null, s, null, null, "Task", false);
         var t = exec.GetType();
         var id = t.GetProperty("ID")?.GetValue(exec)?.ToString()
             ?? t.GetProperty("DTSID")?.GetValue(exec)?.ToString();
@@ -1086,7 +1105,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         }
 
         var kind = InferExecutableKind(creationName, t.Name);
-        return (id, refId, name, parentId, parentRefId, kind);
+        var callsPackage = (creationName ?? t.Name).IndexOf("ExecutePackageTask", StringComparison.OrdinalIgnoreCase) >= 0;
+        return (id, refId, name, parentId, parentRefId, kind, callsPackage);
     }
 
     private static string InferExecutableKind(string? creationName, string typeName)
@@ -1108,6 +1128,8 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             return "ExecuteSql";
         if (probe.IndexOf("ScriptTask", StringComparison.OrdinalIgnoreCase) >= 0)
             return "ScriptTask";
+        if (probe.IndexOf("ExecutePackageTask", StringComparison.OrdinalIgnoreCase) >= 0)
+            return "ExecutePackage";
         if (string.Equals(typeName, "Package", StringComparison.OrdinalIgnoreCase)
             || probe.IndexOf("Microsoft.Package", StringComparison.OrdinalIgnoreCase) >= 0)
             return "Package";
@@ -1122,7 +1144,7 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
 
     private static (string? Id, string? RefId, string? Name) ExtractExecutableIdentity(object? exec)
     {
-        var (id, refId, name, _, _, _) = ExtractExecutableMetadata(exec);
+        var (id, refId, name, _, _, _, _) = ExtractExecutableMetadata(exec);
         return (id, refId, name);
     }
 

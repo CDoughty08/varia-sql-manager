@@ -132,7 +132,7 @@ describe('the keyboard at the start', () => {
     const added = windows.add(target, { popoutKind: 'editor' }), dispose = vi.fn(), bounds = { x: 0, y: 0, width: 600, height: 400 }
     const onFirstFocus = vi.fn(() => editor.focus()), frames = () => vi.advanceTimersByTime(500)
     const record = buildPopoutRecord({
-      id: 'w', name: 'w', dipBounds: bounds, pendingInit: { documents: ['q'] }, suppressInitialFocus: true, onFirstFocus, onClosed: () => {},
+      id: 'w', name: 'w', dipBounds: bounds, pendingInit: { documents: ['q'] }, suppressInitialFocus: true, holdsClose: () => false, onFirstFocus, onClosed: () => {},
       opened: { target, frame: { root: page.body, setTitle: () => {}, dispose }, status: { dispose }, listeners: added } as never
     })
     cleanups.push(() => record.dispose())
