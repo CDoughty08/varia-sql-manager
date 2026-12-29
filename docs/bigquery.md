@@ -999,11 +999,11 @@ table, and Labels is last), so no tab moves as it arrives:
   storage billing model.
 - **Definition** (`fill`, omitted for datasets): Views, materialized views and routines render their free `tables.get` /
   `routines.get` SQL immediately in a read-only Monaco GoogleSQL editor with **Copy** and **Open in New Query** (noting
-  truncation if over 1,000,000 characters). Native, external, snapshot and clone tables (and routines with no stored body,
-  such as remote functions) never run billed SQL automatically; instead they show an explicit **Load DDL** prompt that runs
-  a free dry-run estimate of `INFORMATION_SCHEMA.TABLES` / `INFORMATION_SCHEMA.ROUTINES` and applies BigQuery's cost prompts
-  before reading the CREATE statement. Refresh clears the loaded statement; a reconnect, and Retry after a failed
-  read, keep it unless the object was modified since its metadata was last read. When a refresh fails, the page keeps what
+  truncation if over 1,000,000 characters). For native, external, snapshot and clone tables and routines with no stored body
+  (such as remote functions), choose **Show CREATE Statement**. Varia runs a free dry-run estimate of
+  `INFORMATION_SCHEMA.TABLES` or `INFORMATION_SCHEMA.ROUTINES` and applies BigQuery's cost prompts before the billed read.
+  Opening Definition alone never runs billed SQL. Refresh clears the loaded statement. Reconnecting or retrying a failed
+  read keeps it unless the object was modified since its metadata was last read. When a refresh fails, the page keeps what
   it read before and a **Refresh failed** chip in the header has the error and Retry.
 - **Storage & Layout** (`flow`, when storage, layout or snapshot/clone metadata is present): Active vs. Long-Term logical
   storage `RatioBar` and storage/layout facts (rows, logical, active, long-term, physical, compression ratio, partitioning,

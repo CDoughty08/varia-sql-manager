@@ -102,6 +102,21 @@ try {
   await expect(rows().nth(1).locator(part.designerText)).toHaveText(['Name', 'nvarchar(50)'])
   await expect(rows().nth(0).getByRole('checkbox')).not.toBeChecked()
   await expect(rows().nth(1).getByRole('checkbox')).toBeChecked()
+  // F2 gives the Data Type editor the cell's whole interior and sole focus ring without shifting its text.
+  const typeCell = grid().getByRole('gridcell', { selected: true })
+  const textInset = await typeCell.locator(part.designerText).evaluate(text => text.offsetLeft)
+  await page.keyboard.press('F2')
+  const typeEditor = typeCell.getByLabel('Data Type', { exact: true })
+  await expect(typeEditor).toBeFocused()
+  await expect(typeEditor).toHaveCSS('outline-style', 'solid')
+  await expect(typeCell).toHaveCSS('outline-style', 'none')
+  expect(await typeEditor.evaluate(input => {
+    const cell = input.parentElement, style = getComputedStyle(input)
+    return { fillsCell: input.offsetWidth === cell.clientWidth && input.offsetHeight === cell.clientHeight,
+      textInset: input.offsetLeft + input.clientLeft + parseFloat(style.paddingLeft) }
+  })).toEqual({ fillsCell: true, textInset })
+  await page.keyboard.press('Escape')
+  await expect(typeCell).toHaveCSS('outline-style', 'solid')
   // The tab shows its unsaved changes, and so does the window title.
   await expect(unsavedMark(activeDocument(page))).toHaveCount(1)
   await expect(kindIcon(activeDocument(page), 'Table Designer')).toHaveCount(1)

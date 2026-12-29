@@ -445,6 +445,23 @@ describe('shared control styles', () => {
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
   })
 
+  it('keeps the Peek ring on and outside the card border, clear of its tab and grid backgrounds', () => {
+    for (const selector of ['.peek-card:focus-visible', '.inspector-frame.peek-card:focus-visible']) {
+      expect([value(selector, 'outline'), value(selector, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-1px'])
+    }
+  })
+
+  it('distinguishes the Changed mark from the property name and uses dialog separators only inside dialogs', () => {
+    expect(value('.property-field-label', 'gap')).toBe('var(--varia-space-2)')
+    expect(value('.property-field-changed', 'color')).toBe('var(--varia-infoForeground)')
+    expect(value('.connection-modal .fact-grid-row', 'border-bottom-color')).toBe('var(--varia-dialog-separatorBackground)')
+    expect(value('.fact-grid-row', 'border-bottom')).toBe('1px solid var(--varia-sideBarSectionHeader-border)')
+  })
+
+  it('rounds the Search options popover like other popovers', () => {
+    expect(value('.object-search-popover', 'border-radius')).toBe('var(--varia-radius-lg)')
+  })
+
   it('draws the ring on a focused SSIS canvas, whose menu mark does not replace it', () => {
     const ring = '.ssis-canvas-surface:focus-visible', order = base.map(({ selector }) => selector)
     expect([value(ring, 'outline'), value(ring, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-6px'])

@@ -91,6 +91,8 @@ export interface LiveProbeSnapshot {
   /** The interval the view asked for, and the one the backend runs (longer when it backs off). */
   readonly intervalMs: number
   readonly effectiveIntervalMs: number
+  /** A longer interval we requested ourselves, until the backend accepts or refuses a return to normal. */
+  readonly requestedIntervalMs?: number
   /** The newest sample's time (the backend's clock, Unix ms). */
   readonly lastSampleAt?: number
   /** How long after its last sample the probe is late, when a changed interval makes that another time than twice the effective one. */
@@ -1489,6 +1491,7 @@ class Handle implements LiveHandle {
     for (const [probe, settings] of this.settings) {
       const runtime = this.runtime.get(probe)!
       const want = shown.probes.get(probe)!
+      const requested = this.stream?.sent.probes.get(probe)?.intervalMs
       const stale = this.staleAt(probe, runtime, shown)
       const state: LiveProbeState = runtime.opened?.state === 'unavailable' ? 'unavailable'
         : !running || shown.paused || want.paused ? 'paused'
@@ -1497,6 +1500,7 @@ class Handle implements LiveHandle {
               : runtime.opened?.state === 'limited' ? 'limited' : 'fresh'
       probes[probe] = {
         state, intervalMs: settings.intervalMs, effectiveIntervalMs: runtime.effectiveIntervalMs ?? want.intervalMs,
+        ...requested !== undefined && requested > settings.intervalMs && !this.stream?.refused ? { requestedIntervalMs: requested } : {},
         ...runtime.lastSampleAt !== undefined ? { lastSampleAt: runtime.lastSampleAt } : {}, ...runtime.lateAfterMs !== undefined ? { lateAfterMs: runtime.lateAfterMs } : {}, ...runtime.costMs !== undefined ? { costMs: runtime.costMs } : {},
         ...runtime.error ? { error: runtime.error } : {}, ...runtime.opened?.reason ? { reason: runtime.opened.reason } : {}, ...runtime.opened?.note ? { note: runtime.opened.note } : {},
         ...(this.probeArgsUnread.get(probe)?.seq ?? 0) > (this.probeArgsApplied.get(probe) ?? 0) ? { argsWait: true as const } : {}

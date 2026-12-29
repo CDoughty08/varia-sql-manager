@@ -225,8 +225,8 @@ function Marked({ text, range, approximate, before = '', after }: { readonly tex
 }
 const fuzzyLabel = 'Fuzzy Match'
 const fuzzyTitle = 'Fuzzy Match: names also match with typos or by sound (not with regular expressions)'
-const ignoreDeclarationLabel = 'Ignore object declaration'
-const ignoreDeclarationTitle = 'Ignore object declaration: skip the object’s own CREATE/ALTER name header when searching definitions'
+const ignoreDeclarationLabel = 'Ignore Object Declaration'
+const ignoreDeclarationTitle = `${ignoreDeclarationLabel}: skip the object’s own CREATE/ALTER name header when searching definitions`
 
 export { searchHitLabel }
 
@@ -1126,7 +1126,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const result = state.result
   const set = (patch: Partial<SearchQueryState>) => objectSearch.setQuery(searchId, patch)
   const toggle = (key: 'caseSensitive' | 'wholeWord' | 'regex' | 'fuzzy' | 'ignoreDeclaration', label: string, icon: 'case-sensitive' | 'whole-word' | 'regex' | 'fuzzy-match' | 'references', title = label) => {
-    // Fuzzy Match keeps its setting while Regex is on, and Ignore object declaration keeps its setting while scope is Names.
+    // Fuzzy Match keeps its setting while Regex is on, and Ignore Object Declaration keeps its setting while scope is Names.
     const off = (key === 'fuzzy' && state.regex) || (key === 'ignoreDeclaration' && state.scope === 'names')
     return <button type="button" className="icon-button object-search-toggle" aria-pressed={state[key] && !off} aria-label={label} title={title} disabled={off} onClick={() => set({ [key]: !state[key] })}><Icon name={icon} /></button>
   }

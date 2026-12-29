@@ -1294,7 +1294,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .shell-failure-details:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 /* Peek (PeekCard): a non-modal card beside Object Explorer, above the workbench, below toasts. */
 .peek-card { position: fixed; z-index: 13000; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
-.peek-card:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+.peek-card:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -1px; }
 .peek-head { display: flex; flex-shrink: 0; align-items: center; gap: var(--varia-space-2); height: var(--varia-bar); padding: 0 var(--varia-space-1) 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorWidget-border); }
 .peek-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); font-weight: 600; }
 .peek-kind { flex-shrink: 0; color: var(--varia-descriptionForeground); }
@@ -4425,7 +4425,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .designer-nulls { justify-content: center; }
 .designer-nulls input:disabled { pointer-events: none; }
 .designer-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.designer-editor { flex: 1; min-width: 0; height: 20px; padding: 0 4px; border-radius: 0; }
+/* The input draws the focus ring. Its 1px border and padding keep the cell's 6px text inset. */
+.designer-cell[data-active]:has(> .designer-editor) { padding: 0; outline: none; }
+.designer-editor { flex: 1; min-width: 0; align-self: stretch; padding: 0 5px; border-radius: 0; }
 .designer-problem { flex: none; margin-left: 4px; color: var(--varia-errorForeground); }
 .designer-row[data-selected] .designer-problem { color: inherit; }
 @media (forced-colors: active) {
@@ -5186,11 +5188,11 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 :is([data-agent-job], [data-agent-schedules], [data-agent-proxy], [data-credential], [data-agent-alert], [data-agent-operator]) p.field-note > .codicon:first-child,
 .ssis-catalog-fields > .field-note > .codicon, .agent-step-edit .field-note > .codicon { display: inline-flex; flex: none; align-items: center; height: calc(var(--varia-size-xs) * 1.6); font-size: var(--varia-size-sm); }
 .property-field { display: grid; grid-template-columns: minmax(160px, 30%) minmax(0, 360px); align-items: center; column-gap: var(--varia-space-3); padding: var(--varia-space-0) 0; }
-.property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-1); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
+.property-field-label { display: flex; align-items: baseline; gap: var(--varia-space-2); min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; }
 .property-field[data-changed] .property-field-label { font-weight: 600; }
 /* A dialog's text is a size smaller than a document's. */
 .sub-dialog .property-field-label, .object-dialog-delete .property-field-label { font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
-.property-field-changed { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; white-space: nowrap; }
+.property-field-changed { color: var(--varia-infoForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 400; white-space: nowrap; }
 .property-field-control { display: flex; align-items: center; min-width: 0; }
 .property-field-note, .property-field-error { grid-column: 2 / -1; margin: var(--varia-space-0) 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
 /* In a document's sections a field shares the fact grid's columns and label, so facts and fields under one another read as one list. */
@@ -5685,7 +5687,7 @@ div.activity-pane-empty { display: flex; align-items: center; justify-content: c
 .object-search-pane-status:has(> .object-search-summary:empty):not(:has(button)) { display: none; }
 .object-search-popover-button { flex: none; color: var(--varia-objectExplorer-actionForeground); }
 .object-search-popover-button[data-active], .object-search-type-button[data-active], .object-search-type-button[aria-expanded="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); box-shadow: inset 0 0 0 1px var(--varia-chip-activeBorder); }
-.object-search-popover { position: fixed; inset: auto; margin: 0; padding: var(--varia-space-2); overflow: auto; overscroll-behavior: contain; background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm) / var(--varia-line-sm) var(--varia-font-ui); }
+.object-search-popover { position: fixed; inset: auto; margin: 0; padding: var(--varia-space-2); overflow: auto; overscroll-behavior: contain; background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm) / var(--varia-line-sm) var(--varia-font-ui); }
 .object-search-popover-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); margin-bottom: var(--varia-space-1); font-weight: 600; }
 .object-search-popover-heading .icon-button { width: 20px; height: 20px; }
 .object-search-type-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr)); column-gap: var(--varia-space-2); }
@@ -6596,6 +6598,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .fact-grid.compact { grid-template-columns: minmax(84px, 38%) minmax(0, 1fr); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 /* A label and its value share a baseline; a value that wraps keeps the label on its first line. */
 .fact-grid-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
+.connection-modal .fact-grid-row { border-bottom-color: var(--varia-dialog-separatorBackground); }
 .fact-grid-row:last-child { border-bottom: 0; }
 .fact-grid-row > dt, .fact-grid-row > dd { min-width: 0; }
 .fact-grid-row > dt { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
@@ -7386,7 +7389,7 @@ button.ssis-exec-cm-item[aria-selected="true"] { background: var(--varia-list-ac
 }
 /* Peek inspector unification (OP-3a): floating Peek Card and promoted Peek Tab on ObjectInspectorFrame. */
 .inspector-frame.peek-card { position: fixed; z-index: 13000; overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
-.inspector-frame.peek-card:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+.inspector-frame.peek-card:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -1px; }
 .inspector-frame[data-inspector-surface="peek"] .document-title { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
 .inspector-frame[data-inspector-surface="peek"] .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
 .inspector-frame[data-inspector-surface="peek"] .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

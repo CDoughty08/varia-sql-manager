@@ -944,7 +944,11 @@ async function bigQuerySearchDetails(userData) {
   await expect(properties).toContainText('customer')
   await expect(properties).toContainText('team: sales')
   // A table's CREATE statement is a billed query: offered on a button, never read on selection.
-  await expect(details.getByRole('button', { name: 'Show CREATE Statement', exact: true })).toBeVisible()
+  const showCreate = details.getByRole('button', { name: 'Show CREATE Statement', exact: true })
+  await expect(showCreate).toBeVisible()
+  await expect(showCreate).toHaveCSS('border-top-style', 'solid')
+  await expect(showCreate).not.toHaveCSS('border-top-width', '0px')
+  await expect(showCreate).not.toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)')
   await details.getByRole('radio', { name: 'Columns', exact: true }).click()
   const columns = localGrid(details, 'Columns')
   await expect(columns).toHaveAttribute('aria-label', /^Columns, 3 rows, 3 columns/)

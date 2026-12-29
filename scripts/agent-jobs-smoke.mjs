@@ -444,7 +444,7 @@ try {
   await expect(categoryFunnel).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(categoryFunnel).toHaveCount(0)
-  // Object Explorer: Filter by category › (macOS: Filter by Category…) lists the categories with their job counts and filters the Jobs folder.
+  // Object Explorer: Filter by Category › (macOS: Filter by Category…) lists the categories with their job counts and filters the Jobs folder.
   const jobsPath = ['server-a', 'SQL Server Agent', 'Jobs']
   await expandExplorerPath(page, ...jobsPath)
   if (process.platform === 'darwin') {
@@ -452,7 +452,7 @@ try {
     await page.keyboard.type('ETL')
     await page.keyboard.press('Enter')
   } else {
-    await chooseExplorerMenuItem(page, jobsPath, ['Filter by category', 'ETL (2)'], 'menuitemradio')
+    await chooseExplorerMenuItem(page, jobsPath, ['Filter by Category', 'ETL (2)'], 'menuitemradio')
   }
   await expect.poll(async () => (await calls('explorer.children')).some(call => call.filter?.category?.op === 'equals' && call.filter.category.value === 'ETL')).toBe(true)
   // By role and name: the filtered listing and the folder's live job view may each render the row anew.
