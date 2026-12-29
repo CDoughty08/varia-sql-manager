@@ -978,13 +978,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* Live Transact-SQL font preview card in Environment › Fonts and Colors. */
 .options-sql-preview { margin-top: var(--varia-space-4); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); overflow: hidden; background: var(--varia-editor-background); }
 .options-sql-preview-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 6px 12px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.options-sql-preview-code { margin: 0; padding: 12px 14px; overflow-x: auto; font-family: var(--varia-font-mono); line-height: 1.5; color: var(--varia-foreground); }
+.options-sql-preview-code { margin: 0; padding: 12px 14px; overflow-x: auto; font-family: var(--varia-font-mono); color: var(--varia-foreground); }
+.options-sql-preview-code code { font-family: inherit; }
 .options-sql-preview-code .sql-ln { display: inline-block; width: 3ch; color: var(--varia-descriptionForeground); user-select: none; }
-.options-sql-preview-code .sql-cm { color: var(--sql-cm, var(--varia-descriptionForeground)); }
-.options-sql-preview-code .sql-kw { color: var(--sql-kw, var(--varia-charts-blue)); font-weight: 600; }
-.options-sql-preview-code .sql-fn { color: var(--sql-fn, var(--varia-statusPill-warningForeground)); }
-.options-sql-preview-code .sql-str { color: var(--sql-str, var(--varia-statusPill-successForeground)); }
-.options-sql-preview-code .sql-num { color: var(--sql-num, var(--varia-charts-purple)); }
+.options-sql-preview-code .sql-cm { color: var(--sql-cm, var(--varia-descriptionForeground)); font-style: var(--sql-cm-style, italic); font-weight: var(--sql-cm-weight, 400); }
+.options-sql-preview-code .sql-kw { color: var(--sql-kw, var(--varia-charts-blue)); font-style: var(--sql-kw-style, normal); font-weight: var(--sql-kw-weight, 400); }
+.options-sql-preview-code .sql-fn { color: var(--sql-fn, var(--varia-statusPill-warningForeground)); font-style: var(--sql-fn-style, normal); font-weight: var(--sql-fn-weight, 400); }
+.options-sql-preview-code .sql-str { color: var(--sql-str, var(--varia-statusPill-successForeground)); font-style: var(--sql-str-style, normal); font-weight: var(--sql-str-weight, 400); }
+.options-sql-preview-code .sql-num { color: var(--sql-num, var(--varia-charts-purple)); font-style: var(--sql-num-style, normal); font-weight: var(--sql-num-weight, 400); }
 .options-sql-preview-code .sql-b1, .monaco-preview .sql-b1 { color: var(--sql-b1, var(--varia-statusPill-warningForeground)); }
 .options-sql-preview-code .sql-b2, .monaco-preview .sql-b2 { color: var(--sql-b2, var(--varia-charts-purple)); }
 /* Text Editor › Monaco Advanced: section filter chips and live editor preview. */
@@ -1060,11 +1061,11 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .monaco-preview-tick.is-top { top: 34%; }
 .monaco-preview-tick.is-mid { top: 72%; opacity: 0.75; }
 .monaco-preview-tick.is-bot { top: 88%; opacity: 0.75; }
-.monaco-preview .sql-cm { color: var(--sql-cm, var(--varia-descriptionForeground)); }
-.monaco-preview .sql-kw { color: var(--sql-kw, var(--varia-charts-blue)); font-weight: 600; }
-.monaco-preview .sql-fn { color: var(--sql-fn, var(--varia-statusPill-warningForeground)); }
-.monaco-preview .sql-str { color: var(--sql-str, var(--varia-statusPill-successForeground)); }
-.monaco-preview .sql-num { color: var(--sql-num, var(--varia-charts-purple)); }
+.monaco-preview .sql-cm { color: var(--sql-cm, var(--varia-descriptionForeground)); font-style: var(--sql-cm-style, italic); font-weight: var(--sql-cm-weight, 400); }
+.monaco-preview .sql-kw { color: var(--sql-kw, var(--varia-charts-blue)); font-style: var(--sql-kw-style, normal); font-weight: var(--sql-kw-weight, 400); }
+.monaco-preview .sql-fn { color: var(--sql-fn, var(--varia-statusPill-warningForeground)); font-style: var(--sql-fn-style, normal); font-weight: var(--sql-fn-weight, 400); }
+.monaco-preview .sql-str { color: var(--sql-str, var(--varia-statusPill-successForeground)); font-style: var(--sql-str-style, normal); font-weight: var(--sql-str-weight, 400); }
+.monaco-preview .sql-num { color: var(--sql-num, var(--varia-charts-purple)); font-style: var(--sql-num-style, normal); font-weight: var(--sql-num-weight, 400); }
 @media (forced-colors: active) {
   .chip.options-monaco-preview-toggle[aria-expanded="true"],
   .chip.options-monaco-preview-toggle[aria-expanded="true"]:hover:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
@@ -1095,10 +1096,18 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .options-row[data-changed] .options-row-name label { font-weight: 600; }
 .options-row:not([data-parent]):has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field) { color: var(--varia-disabledForeground); }
 .options-description { flex-shrink: 0; height: 88px; overflow-y: auto; padding: 8px var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); background: var(--varia-sideBar-background); overflow-wrap: anywhere; }
+.options-description-status { background: var(--varia-editorWidget-background); }
 .options-description-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .options-description-notes { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .options-description p { margin: 2px 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .options-dialog .options-error { margin: 0 var(--varia-space-4) 8px; flex-shrink: 0; }
+.options-description-status .options-error { margin: 0; padding: 6px 10px; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); color: var(--varia-inputValidation-errorForeground); }
+.options-overlay-alert { position: absolute; left: var(--varia-space-4); right: var(--varia-space-4); bottom: var(--varia-space-2); z-index: 20; max-height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); }
+.options-overlay-alert[data-tone="error"] { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border-color: var(--varia-errorForeground); }
+.options-status-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
+.options-status-error > .options-error { margin: 0; flex: 1; min-width: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.options-overlay-alert[data-tone="error"] .options-status-error > .options-error { color: inherit; }
+.options-error-dismiss { flex: none; color: inherit; }
 .options-staged { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .options-outcome { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--varia-statusPill-successForeground); font-weight: 600; }
 @media (forced-colors: active) {
@@ -1111,6 +1120,9 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 }
 /* Tools › Options › Environment › Shortcuts: a table of the shortcuts of every command above SSMS's inspector. */
 .shortcuts-page { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px var(--varia-space-4) 10px; }
+/* Positioned, so the rows' visually hidden texts scroll in it and do not stretch the page around it. */
+.shortcuts-mouse-wrap { position: relative; flex: 1; min-height: 0; overflow-y: auto; }
+.shortcuts-page[data-has-alert] .shortcuts-mouse-wrap, .shortcuts-page[data-has-alert] .shortcuts-table { padding-bottom: 132px; scroll-padding-bottom: 132px; }
 .shortcuts-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 /* The basis leaves room for the notice chip, which alone shrinks when it appears: the row does not wrap, nor does its heading. */
 .shortcuts-head-main { flex: 1 1 540px; display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -4223,7 +4235,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 /* Under the box's text: past its 16 px box and the label's gap. */
 .bigquery-cost-opt-out-note { margin: 0 0 0 calc(16px + var(--varia-space-2)); }
 .sub-dialog-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
-.server-files-banner { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); overflow-wrap: anywhere; }
+.server-files-banner { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); white-space: nowrap; }
+.server-files-banner > span:not([data-icon]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.server-files-banner.is-error { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
 .server-files-label { font-size: var(--varia-size-xs); color: var(--varia-dialog-labelForeground); }
 .server-files-table { flex: 1; min-height: 120px; display: flex; flex-direction: column; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); overflow: hidden; }
 .server-files-head, .server-files-row { display: grid; grid-template-columns: minmax(0, 1fr) 104px 124px; align-items: center; column-gap: var(--varia-space-2); }
@@ -5084,7 +5098,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .property-field-control .property-input:focus-visible { outline-offset: calc(-1 * var(--varia-space-0)); }
 :is(.property-input, .password-field)[aria-invalid="true"]:not(:focus-visible) { border-color: var(--varia-errorForeground); }
 /* Every property control greys the same way, the words beside a switch with it. */
-.property-input:disabled, .property-browse:disabled, .segmented-option:disabled, .segmented-option[aria-disabled="true"], .switch:disabled, .switch:disabled + .switch-state { opacity: .5; }
+.property-input:disabled, .property-browse:disabled, .new-database-cell:disabled, .attach-database-cell:disabled, .segmented-option:disabled, .segmented-option[aria-disabled="true"], .switch:disabled, .switch:disabled + .switch-state { opacity: .5; }
 .property-value { min-width: 0; font-size: var(--varia-size-md); line-height: var(--varia-line-md); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; unicode-bidi: isolate; user-select: text; }
 /* Beside the inputs of its table's other rows. */
 .properties-table .property-value { font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -5163,6 +5177,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .object-dialog-grid tr[data-problem] td { color: var(--varia-descriptionForeground); }
 .restore-plan-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2) var(--varia-space-3); margin-top: var(--varia-space-2); }
 .restore-plan-row > .field-note { flex: 1; min-width: 0; margin: 0; }
+.restore-plan-row > button, .restore-media-buttons > button, .new-database-grid-bar > button, .dependencies-status > .peek-action { border-color: var(--varia-button-border); }
 /* Restore to: a read-only value drawn as a field, one line at the control's height, ending in an ellipsis (its title holds it all). */
 .property-value.restore-to { flex: 1; min-width: 0; height: var(--varia-control); padding: 0 var(--varia-space-2); border-width: 1px; border-style: solid; border-radius: var(--varia-radius-sm); font-size: var(--varia-size-sm); line-height: calc(var(--varia-control) - 2px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
 /* Path fields take the column's width, as the selects beside them do. */
@@ -13670,9 +13685,6 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
   background: var(--varia-editorWidget-background);
   border-color: var(--varia-panel-border);
 }
-.ssis-rhost-opts .options-row-desc {
-  -webkit-line-clamp: none;
-}
 .ssis-rhost-pill {
   display: inline-flex;
   align-items: center;
@@ -13751,11 +13763,6 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 }
 .ssis-rhost-field-wide {
   grid-column: 1 / -1;
-}
-.ssis-rhost-toggles {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 20px;
 }
 /* A path needs the row's whole width: its label and help above, the field and Browse below. */
 .ssis-rhost-opts .options-form-row:has(.ssis-rhost-path-input) {
@@ -15967,10 +15974,11 @@ button.agent-job-diff-step-btn[aria-pressed="true"] { background: var(--varia-li
 .sql-fmt-profile-picker { flex: 1 1 auto; max-width: 100%; display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; }
 .sql-fmt-profile-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
 .sql-fmt-field-label { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
-.sql-fmt-profile-select { min-width: min(180px, 100%); max-width: 100%; }
+.sql-fmt-profile-select { width: min(200px, 100%); max-width: 100%; }
 .sql-fmt-meta-pill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); background: var(--varia-badge-background); color: var(--varia-badge-foreground); white-space: nowrap; }
 .sql-fmt-inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .sql-fmt-inline-input { max-width: 240px; }
+.sql-fmt-char-count { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sql-fmt-extends-group { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; min-width: 0; }
 .sql-fmt-chain-text { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sql-fmt-trust-group { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: none; }
@@ -15986,7 +15994,9 @@ button.agent-job-diff-step-btn[aria-pressed="true"] { background: var(--varia-li
 .sql-fmt-class-tag { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); opacity: 0.85; }
 .sql-fmt-filter-right { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; }
 .sql-fmt-compact-select { height: 24px; font-size: var(--varia-size-xs); padding: 0 var(--varia-space-2); }
+.sql-fmt-extends-select { width: min(200px, 100%); max-width: 100%; }
 .sql-fmt-tiny-select { font-size: var(--varia-size-xs); padding: 0 var(--varia-space-1); max-width: 140px; }
+.sql-fmt-scope-item > .sql-fmt-tiny-select { width: 140px; }
 .sql-fmt-search { width: 160px; }
 
 /* Pinned over the rules while they scroll, since it answers edits made in them. */

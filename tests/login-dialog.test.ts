@@ -506,6 +506,32 @@ describe('New Login in the object dialog service', () => {
     dialogs.stop()
     expect(api.cancelObjectActions).toHaveBeenCalledWith([api.executeObjectAction.mock.calls[0][0].requestId])
   })
+  it('switches back to General and marks the password field when the server refuses a password with PASSWORD_POLICY (UI-143)', async () => {
+    const { dialogs, execute, settle, open } = setup()
+    await open()
+    dialogs.setSecret('password', 'Weak')
+    dialogs.setSecret('confirm', 'Weak')
+    dialogs.setPage('securables')
+    expect(dialogs.current?.page).toBe('securables')
+    const ok = dialogs.ok()
+    await settle()
+    execute.resolve({
+      ok: true,
+      value: {
+        steps: [{ status: 'failed', title: 'Create the login', message: 'Password validation failed.' }],
+        messages: [],
+        elapsedMs: 1,
+        error: { code: 'PASSWORD_POLICY', message: 'Password validation failed.', retryable: true }
+      }
+    })
+    await ok
+    expect(dialogs.current).toMatchObject({
+      phase: 'failed',
+      page: 'general',
+      problemField: 'new-login-password',
+      error: { code: 'PASSWORD_POLICY' }
+    })
+  })
 })
 
 describe('backend login sources', () => {

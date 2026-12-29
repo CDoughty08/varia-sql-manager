@@ -1621,10 +1621,12 @@ try {
   expect(loginScripts[0].permissions).toEqual(newPermissions)
   expect((await stubCalls('actions.describe')).filter(call => call.dialog === 'loginDatabaseRoles').map(call => call.target.name), 'each database\'s roles are read once').toEqual(['AppData', 'master'])
   expect(await stubCalls('actions.execute').then(calls => calls.filter(call => call.action === 'createLogin'))).toEqual([])
-  // The server's password policy refuses "Weak": the dialog stays open, says why, and keeps the password typed.
+  // The server's password policy refuses "Weak": even from another page, the dialog opens General, focuses Password, says why, and keeps the password typed.
   for (const label of ['Password', 'Confirm password']) await passwordField(loginDialog(), label).fill('Weak')
+  await loginDialog().getByRole('button', { name: 'Securables', exact: true }).click()
   await loginDialog().getByRole('button', { name: 'OK', exact: true }).click()
   await expect(loginDialog().getByRole('alert')).toContainText('Password validation failed.')
+  await expect(passwordField(loginDialog(), 'Password')).toBeFocused()
   expect(await passwordField(loginDialog(), 'Password').inputValue()).toBe('Weak')
   expect((await stubCalls('actions.execute')).at(-1)).toMatchObject({ action: 'createLogin', secrets: { password: 'Weak' } })
   // "Held" waits as on a lock: Stop takes Cancel's place, and its answer says Stopped and lists the steps.
@@ -1998,8 +2000,8 @@ try {
   await expect(effectiveList.getByRole('listitem')).toHaveText(['IMPERSONATE'])
   expect((await stubCalls('actions.describe')).filter(call => call.dialog === 'loginEffectivePermissions').map(call => [call.target.name, call.securable]))
     .toEqual([['AppUser', { type: 'server' }], ['AppUser', { type: 'login', name: 'Held' }]])
-  // A partial run (the language changes, then the server's policy refuses "Weak") reloads the login, which forgets what Effective read:
-  // the tab, still showing Held, reads it again rather than waiting on a read nobody sent.
+  // A partial run (the language changes, then the server's policy refuses "Weak") opens General at Password and reloads the login,
+  // which forgets what Effective read: returning to Securables, still on Held, shows the fresh read.
   await appUser.getByRole('button', { name: 'General', exact: true }).click()
   await appUser.getByRole('combobox', { name: 'Default language', exact: true }).selectOption('Deutsch')
   for (const label of ['Password', 'Confirm password']) await passwordField(appUser, label).fill('Weak')
@@ -2008,6 +2010,8 @@ try {
   await expect(effectiveList.getByRole('listitem')).toHaveText(['IMPERSONATE'])
   await appUser.getByRole('button', { name: 'OK', exact: true }).click()
   await expect(appUser.getByRole('alert').filter({ hasText: 'Password validation failed.' })).toBeVisible()
+  await expect(passwordField(appUser, 'Password')).toBeFocused()
+  await appUser.getByRole('button', { name: 'Securables', exact: true }).click()
   await expect.poll(async () => (await stubCalls('actions.describe')).filter(call => call.dialog === 'loginEffectivePermissions').length).toBe(3)
   await expect(effectiveList.getByRole('listitem')).toHaveText(['IMPERSONATE'])
   expect((await stubCalls('actions.describe')).filter(call => call.dialog === 'loginEffectivePermissions').at(-1)).toMatchObject({ target: { name: 'AppUser' }, securable: { type: 'login', name: 'Held' } })
@@ -2101,7 +2105,7 @@ try {
   expect(await objectDialogWarningIcons(dialog()).evaluateAll(icons => icons.map(icon => icon.getAttribute('aria-label')))).toEqual(['Warning'])
   await expect(objectDialogMappedUsers(dialog())).toHaveText(['AppData: AppUser', 'Sales: app_owner (kept: owns 1 schema)'])
   await expect(dialog().getByText('1 database was not checked (offline or not accessible).', { exact: true })).toBeVisible()
-  await expect(dialog().getByText('Deleting a login does not delete the database users mapped to it. They are left orphaned: they keep their permissions but no login can use them.', { exact: true })).toBeVisible()
+  await expect(dialog().getByText('Unless they are deleted too, the database users mapped to this login are left orphaned: they keep their permissions but no login can use them.', { exact: true })).toBeVisible()
   const dropUsers = () => dialog().getByLabel('Also delete the database users mapped to this login', { exact: true })
   await expect(dropUsers()).not.toBeChecked()
   await expect(dropUsers()).toBeEnabled()
@@ -2130,7 +2134,7 @@ try {
   await chooseLogin('Held', 'Delete')
   await expect(objectDialogProgress(dialog())).toHaveText('Ready')
   await expect(dialog().getByText('No database user is mapped to this login.', { exact: true })).toBeVisible()
-  await expect(dialog().getByText(/^Deleting a login does not delete/)).toHaveCount(0)
+  await expect(dialog().getByText(/^Unless they are deleted too/)).toHaveCount(0)
   await expect(dropUsers()).toBeDisabled()
   await expect(dropUsers()).toHaveAccessibleDescription('There is no mapped user to delete.')
   await dialog().getByRole('button', { name: 'Cancel', exact: true }).click()

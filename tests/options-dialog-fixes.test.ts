@@ -8,15 +8,17 @@ import { createFakeShortcutsService } from '../src/renderer/src/core/ShortcutsSe
 import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { editorFontFamily } from '../src/renderer/src/fonts'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import * as optionsFormMod from '../src/renderer/src/settings/options-form'
+import SqlFormattingStudio from '../src/renderer/src/settings/SqlFormattingStudio'
 import { SsisRemoteHostSection } from '../src/renderer/src/settings/SsisRemoteHostSection'
 import { searchPages } from '../src/renderer/src/settings/search'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
-import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
-import type { SettingsPatch } from '../src/shared/settings/schema'
+import { defaultSettings, settingDef, type SettingsValues } from '../src/shared/settings/catalog'
+import { SettingsConflictError, type SettingsPatch } from '../src/shared/settings/schema'
 import { defaultThemePreference } from '../src/shared/theme/format'
-import type { ThemePreference, ThemeSummary } from '../src/shared/theme/types'
+import type { ResolvedTheme, ThemePreference, ThemeSummary } from '../src/shared/theme/types'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { stylesheetRules } from './fixtures/css-rules'
 import { deferred } from './fixtures/documents'
@@ -40,12 +42,13 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     localStorage.clear()
   })
 
-  async function mountOptions(page: string, options: { shortcuts?: ReturnType<typeof createFakeShortcutsService>; commands?: CommandService; themes?: ThemeSummary[] } = {}) {
-    let values = { ...defaultSettings }
+  async function mountOptions(page: string, options: { shortcuts?: ReturnType<typeof createFakeShortcutsService>; commands?: CommandService; themes?: ThemeSummary[]; platform?: 'win32' | 'darwin' | 'linux'; activeTheme?: ResolvedTheme; initialValues?: Partial<SettingsValues>; updateSettings?: (patch: SettingsPatch, expected?: SettingsPatch) => Promise<{ ok: true; value: { revision: number; values: SettingsValues } } | { ok: false; error: string; code?: string; conflicts?: readonly string[] }> } = {}) {
+    let values = { ...defaultSettings, ...options.initialValues }
     let revision = 1
-    const updateSettings = vi.fn(async (patch: SettingsPatch) => {
+    const updateSettings = vi.fn(async (patch: SettingsPatch, expected?: SettingsPatch) => {
+      if (options.updateSettings) return options.updateSettings(patch, expected)
       values = { ...values, ...patch } as SettingsValues
-      return { ok: true, value: { revision: ++revision, values } }
+      return { ok: true as const, value: { revision: ++revision, values } }
     })
     const settings = new SettingsService({
       getSettings: async () => ({ ok: true, value: { revision, values } }),
@@ -57,7 +60,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     let themeState = {
       revision: 0,
       preference: { ...defaultThemePreference, mode: 'dark' } as ThemePreference,
-      active: resolveBuiltin('dark'),
+      active: options.activeTheme ?? resolveBuiltin('dark'),
       fallback: false, themes: options.themes ?? [], problems: [], problemsOmitted: 0, noticeId: 0
     }
     const themeListeners = new Set<() => void>()
@@ -67,7 +70,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     const shortcuts = options.shortcuts ?? createFakeShortcutsService()
     const workbench = {
       settings,
-      platform: 'win32',
+      platform: options.platform ?? 'win32',
       dialogWindows: false,
       keybindings: { capture: () => () => {}, getRevision: () => 0, subscribe: () => () => {}, lookup: () => undefined },
       documents: { focusActive: vi.fn() },
@@ -346,7 +349,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(keep.parentElement!.querySelector('.options-hint')?.textContent).toBe('days')
 
     await act(async () => { treeItem('environment.network').click() })
-    const mode = host.querySelector<HTMLSelectElement>('select[data-setting="environment.network.proxyMode"]')
+    const mode = host.querySelector<HTMLSelectElement>('select[data-setting="environment.network.proxy"]')
     if (mode) await act(async () => { mode.value = 'manual'; mode.dispatchEvent(new Event('change', { bubbles: true })) })
     const proxy = host.querySelector<HTMLInputElement>('input[data-setting="environment.network.proxyServer"]')!
     await act(async () => { proxy.focus(); setInputValue(proxy, 'http://u@x'); proxy.blur() })
@@ -538,10 +541,10 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       const settle = () => { if (document.activeElement!.matches(':disabled')) host.focus() }
       const press = async (button: HTMLElement) => { await act(async () => { button.focus() }); await act(async () => { button.click(); await Promise.resolve(); settle() }); return document.activeElement }
       await act(async () => { setInputValue(input(), 'C:/Z') })
-      expect(await press(named('Add Root'))).toBe(input())
-      expect(await press(named('Remove allowed root C:/X'))).toBe(named('Remove allowed root C:/Y'))
-      expect(await press(named('Remove allowed root C:/Z'))).toBe(named('Remove allowed root C:/Y'))
-      expect(await press(named('Remove allowed root C:/Y'))).toBe(input())
+      expect(await press(named('Add Folder'))).toBe(input())
+      expect(await press(named('Remove allowed folder C:/X'))).toBe(named('Remove allowed folder C:/Y'))
+      expect(await press(named('Remove allowed folder C:/Z'))).toBe(named('Remove allowed folder C:/Y'))
+      expect(await press(named('Remove allowed folder C:/Y'))).toBe(input())
 
       expect(await press(named('Save Policy'))).toBe(host)
       await act(async () => { save.resolve(status()) })
@@ -760,5 +763,437 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     }
     expect(pageFormSpy).not.toHaveBeenCalled()
     expect(pendingSpy).not.toHaveBeenCalled()
+  })
+
+  it('opens the first matching page when clicking a category during a search (UI-126)', async () => {
+    await mountOptions('environment.general')
+    const search = host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!
+    await act(async () => { setInputValue(search, 'word wrap') })
+    await act(async () => { treeItem('textEditor').click() })
+    expect(treeItem('textEditor.transactSql.general').getAttribute('aria-selected')).toBe('true')
+    expect(host.querySelector('.options-title')?.textContent).toBe('General')
+    expect(host.querySelector('.options-crumb')?.textContent).toContain('Transact-SQL')
+  })
+
+  it('keeps the description panel mounted during searches and empty Modified views with a hint (UI-225)', async () => {
+    await mountOptions('environment.general')
+    const search = host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!
+    await act(async () => { setInputValue(search, 'word wrap') })
+    expect(host.querySelector('.options-description')).not.toBeNull()
+    await act(async () => { setInputValue(search, 'word wrapx') })
+    const noMatchDesc = host.querySelector('.options-description')
+    expect(noMatchDesc).not.toBeNull()
+    expect(noMatchDesc!.querySelector('p')?.textContent?.trim().length).toBeGreaterThan(0)
+    await act(async () => { setInputValue(search, 'shortcut') })
+    const shortcutDesc = host.querySelector('.options-description')
+    expect(shortcutDesc).not.toBeNull()
+    expect(shortcutDesc!.querySelector('p')?.textContent?.trim().length).toBeGreaterThan(0)
+    await act(async () => { setInputValue(search, '') })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    const emptyModDesc = host.querySelector('.options-description')
+    expect(emptyModDesc).not.toBeNull()
+    expect(emptyModDesc!.querySelector('p')?.textContent?.trim().length).toBeGreaterThan(0)
+    // Shortcuts page itself still hides the description panel to keep room for its table.
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    await act(async () => { treeItem('environment.shortcuts').click() })
+    expect(host.querySelector('.options-description')).toBeNull()
+  })
+
+  it('keeps the hovered setting description across row gaps and clears it on focus or page leave (UI-246)', async () => {
+    await mountOptions('environment.liveData')
+    const rows = [...host.querySelectorAll<HTMLElement>('.options-form-row')]
+    const formEl = host.querySelector<HTMLElement>('.options-form')!
+    expect(rows.length).toBeGreaterThan(2)
+    const descTitle = () => host.querySelector('.options-description strong')?.textContent
+    const labelOf = (row: HTMLElement) => row.querySelector('.options-label')!.textContent
+    await act(async () => { rows[1].dispatchEvent(new MouseEvent('pointerover', { bubbles: true })) })
+    expect(descTitle()).toBe(labelOf(rows[1]))
+    // Leaving row 1 into a gap between rows or groups keeps row 1's description instead of flashing back to row 0.
+    await act(async () => { rows[1].dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: formEl })) })
+    expect(descTitle()).toBe(labelOf(rows[1]))
+    // Keyboard focus on another row immediately takes over.
+    const thirdControl = rows[2].querySelector<HTMLElement>('input, select, button')!
+    await act(async () => { thirdControl.focus() })
+    expect(descTitle()).toBe(labelOf(rows[2]))
+    // Hovering row 1 again, then leaving .options-form returns to the focused row.
+    await act(async () => { rows[1].dispatchEvent(new MouseEvent('pointerover', { bubbles: true })) })
+    expect(descTitle()).toBe(labelOf(rows[1]))
+    await act(async () => { formEl.dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body })) })
+    expect(descTitle()).toBe(labelOf(rows[2]))
+  })
+
+  it('shows conflicts and errors inside the reserved description slot or as a floating overlay on Shortcuts, scrolling clashing gestures into view (UI-224)', async () => {
+    const conflictErr = new SettingsConflictError(['textEditor.queryHints.typingPause'])
+    await mountOptions('textEditor.queryHints.general', {
+      updateSettings: async () => { throw conflictErr }
+    })
+    const pause = host.querySelector<HTMLInputElement>('input[data-setting="textEditor.queryHints.typingPause"]')!
+    await act(async () => { setInputValue(pause, '400') })
+    await act(async () => { footerButton('Apply')!.click() })
+    // Conflict sits inside .options-description (the reserved 88 px slot), never as an extra sibling pushing .options-body.
+    expect(host.querySelector('.options-description .options-hint-conflict')).not.toBeNull()
+    expect(host.querySelectorAll('.options-dialog > .options-error, .options-dialog > .options-hint-conflict')).toHaveLength(0)
+
+    // On Shortcuts > Mouse, a gesture clash renders in .options-overlay-alert (position: absolute) and scrolls the first clashing row into view.
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mountOptions('environment.shortcuts')
+    const mouseRadio = [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(el => el.textContent === 'Mouse')!
+    await act(async () => { mouseRadio.click() })
+    const insertSelect = host.querySelector<HTMLSelectElement>('tr[data-gesture="explorer.dropServerName"] select')!
+    const addServersSelect = host.querySelector<HTMLSelectElement>('tr[data-gesture="explorer.dropServersAdd"] select')!
+    const scrolled: Element[] = []
+    const origScroll = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function () { scrolled.push(this) }
+    try {
+      await act(async () => {
+        insertSelect.value = 'alt'
+        insertSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => {
+        addServersSelect.value = 'alt'
+        addServersSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => { footerButton('Apply')!.click() })
+      const overlay = host.querySelector<HTMLElement>('.shortcuts-page .options-overlay-alert')
+      expect(overlay).not.toBeNull()
+      expect(overlay!.getAttribute('data-tone')).toBe('error')
+      expect(overlay!.querySelector('.options-error')?.textContent).toContain('Shortcuts were not saved:')
+      expect(host.querySelector('.shortcuts-page')?.getAttribute('data-has-alert')).toBe('true')
+      expect(host.querySelectorAll('.options-dialog > .options-error')).toHaveLength(0)
+      expect(scrolled.at(-1)?.closest('[data-gesture]')?.getAttribute('data-gesture')).toBe('explorer.dropServerName')
+      // Dismissing the overlay clears the alert and returns focus to the clashing gesture control.
+      const dismiss = overlay!.querySelector<HTMLButtonElement>('button[aria-label="Dismiss error"]')!
+      expect(dismiss).not.toBeNull()
+      await act(async () => { dismiss.click() })
+      expect(host.querySelector('.options-overlay-alert')).toBeNull()
+      expect(host.querySelector('.shortcuts-page')?.getAttribute('data-has-alert')).toBeNull()
+      expect(document.activeElement).toBe(insertSelect)
+    } finally {
+      Element.prototype.scrollIntoView = origScroll
+    }
+    const rules = stylesheetRules()
+    expect(rules.some(r => r.selector === '.options-description-status .options-error' && r.declarations.some(d => d.property === 'color' && d.value === 'var(--varia-inputValidation-errorForeground)') && r.declarations.some(d => d.property === 'font-size' && d.value === 'var(--varia-size-sm)'))).toBe(true)
+    expect(rules.some(r => r.selector === '.connect-error' && r.declarations.some(d => d.property === 'background' && d.value === 'var(--varia-inputValidation-errorBackground)'))).toBe(true)
+    expect(rules.some(r => r.selector === '.options-overlay-alert' && r.declarations.some(d => d.property === 'position' && d.value === 'absolute') && r.declarations.some(d => d.property === 'left' && d.value === 'var(--varia-space-4)'))).toBe(true)
+    expect(rules.some(r => r.selector === '.options-overlay-alert[data-tone="error"]' && r.declarations.some(d => d.property === 'background' && d.value === 'var(--varia-banner-errorBackground)') && r.declarations.some(d => d.property === 'color' && d.value === 'var(--varia-banner-errorForeground)'))).toBe(true)
+    expect(rules.some(r => r.selector === '.shortcuts-page[data-has-alert] .shortcuts-mouse-wrap, .shortcuts-page[data-has-alert] .shortcuts-table' && r.declarations.some(d => d.property === 'padding-bottom'))).toBe(true)
+  })
+
+  const gestureSelect = (id: string) => host.querySelector<HTMLSelectElement>(`tr[data-gesture="${id}"] select`)!
+  const choose = (select: HTMLSelectElement, value: string) => act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  const checkedView = () => host.querySelector('.shortcuts-page [role="radio"][aria-checked="true"]')?.textContent
+  /** Two mouse gestures on one modifier, which Apply refuses. */
+  async function clashGestures() {
+    await mountOptions('environment.shortcuts')
+    await act(async () => { [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(el => el.textContent === 'Mouse')!.click() })
+    await choose(gestureSelect('explorer.dropServerName'), 'alt')
+    await choose(gestureSelect('explorer.dropServersAdd'), 'alt')
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(host.querySelector('.options-overlay-alert')).not.toBeNull()
+  }
+
+  it('shows a clashing gesture once: a later visit to Shortcuts leaves the focus and the view alone (UI-224)', async () => {
+    await clashGestures()
+    expect((document.activeElement as HTMLElement).closest('[data-gesture]')).not.toBeNull()
+    await act(async () => { treeItem('environment.fontsAndColors').click() })
+    await act(async () => { treeItem('environment.fontsAndColors').focus() })
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(treeItem('environment.shortcuts'))
+    expect(checkedView()).toBe('All')
+    // The same clash is shown again when Apply is refused again.
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(checkedView()).toBe('Mouse')
+    expect((document.activeElement as HTMLElement).closest('[data-gesture]')).not.toBeNull()
+  })
+
+  it('leaves an error with the view it is about, and lets the panel\'s error be dismissed (UI-224)', async () => {
+    const leave: (() => void)[] = [
+      () => treeItem('environment.network').click(),
+      () => setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'word wrap'),
+      () => host.querySelector<HTMLElement>('.options-modified-pill')!.click()
+    ]
+    for (const [index, go] of leave.entries()) {
+      if (index) { act(() => root.unmount()); root = createRoot(host) }
+      await clashGestures()
+      await act(async () => { go() })
+      expect([host.querySelector('.options-error'), host.querySelector('.options-description-head') === null], String(index)).toEqual([null, false])
+    }
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mountOptions('environment.autoRecover', { updateSettings: async () => { throw new Error('The settings file could not be written.') } })
+    const keep = host.querySelector<HTMLInputElement>('input[data-setting="environment.autoRecover.keepDays"]')!
+    await act(async () => { keep.focus() })
+    await act(async () => { setInputValue(keep, '3') })
+    await act(async () => { footerButton('Apply')!.click() })
+    expect(host.querySelector('.options-description [role="alert"]')?.textContent).toContain('could not be written')
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-description button[aria-label="Dismiss error"]')!.click() })
+    expect(host.querySelector('.options-description-head')).not.toBeNull()
+    expect(document.activeElement).toBe(keep)
+  })
+
+  it('describes the SQL formatting rule reached from a setting, by pointer and by keyboard (UI-246)', async () => {
+    await mountOptions('textEditor.sqlFormatting')
+    const title = () => host.querySelector('.options-description strong')?.textContent
+    const setting = [...host.querySelectorAll<HTMLElement>('.options-form-row')].find(row => row.querySelector('[data-setting^="textEditor."]'))!
+    const rules = [...host.querySelectorAll<HTMLElement>('[data-rule]')]
+    const over = (element: Element) => act(async () => { element.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })); element.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+    await over(setting)
+    const settingTitle = title()
+    expect(settingTitle).toBe(setting.querySelector('.options-label')!.textContent)
+    await over(rules[0])
+    expect(title()).not.toBe(settingTitle)
+    const ruleTitle = title()
+    await over(setting)
+    expect(title()).toBe(settingTitle)
+    await act(async () => { rules[1].querySelector<HTMLElement>('select, input, button:not(:disabled)')!.focus() })
+    expect([settingTitle, undefined]).not.toContain(title())
+    expect(ruleTitle).toBeTruthy()
+  })
+
+  it('keeps the description of an Editor Tab row across gaps until the focus moves (UI-246)', async () => {
+    await mountOptions('textEditor.editorTabAndStatusBar')
+    const title = () => host.querySelector('.options-description strong')?.textContent
+    const row = (key: string) => host.querySelector<HTMLElement>(`[data-studio-row="${key}"]`)!
+    const wash = row('textEditor.editorTab.activeWashOpacity'), icons = row('textEditor.editorTab.showDialectIcons')
+    await act(async () => { wash.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })) })
+    const described = title()
+    expect(described).toBe(settingDef('textEditor.editorTab.activeWashOpacity').label)
+    await act(async () => { wash.dispatchEvent(new MouseEvent('pointerout', { bubbles: true, relatedTarget: host.querySelector('.options-form') })) })
+    expect(title()).toBe(described)
+    await act(async () => { icons.querySelector<HTMLElement>('button, input')!.focus() })
+    expect(title()).toBe(settingDef('textEditor.editorTab.showDialectIcons').label)
+  })
+
+  it('lets an invalid value be corrected in a field its page grays (UI-141)', async () => {
+    const cases = [
+      { page: 'textEditor.monacoAdvanced', key: 'textEditor.monaco.wordWrapColumn', by: 'textEditor.monaco.wordWrapMode', on: 'wordWrapColumn', off: 'on', bad: '10', typed: ['1', '100', '101'] },
+      { page: 'environment.network', key: 'environment.network.proxyServer', by: 'environment.network.proxy', on: 'manual', off: 'automatic', bad: 'http://u@x', typed: ['http://u@', 'p', 'proxy'] }
+    ] as const
+    for (const [index, item] of cases.entries()) {
+      if (index) { act(() => root.unmount()); root = createRoot(host) }
+      const { updateSettings } = await mountOptions(item.page)
+      const by = host.querySelector<HTMLSelectElement>(`select[data-setting="${item.by}"]`)!
+      const field = () => host.querySelector<HTMLInputElement>(`input[data-setting="${item.key}"]`)!
+      expect(field().disabled, item.key).toBe(true)
+      await choose(by, item.on)
+      await act(async () => { field().focus() })
+      await act(async () => { setInputValue(field(), item.bad) })
+      await act(async () => { by.focus() })
+      await choose(by, item.off)
+      // Apply is refused and puts the focus in the field, as for any other wrong value.
+      await act(async () => { footerButton('Apply')!.click() })
+      expect([field().disabled, document.activeElement === field()], item.key).toEqual([false, true])
+      // It stays open while typing passes through valid values, and grays once the field is left.
+      for (const text of item.typed) {
+        await act(async () => { setInputValue(field(), text) })
+        expect([field().disabled, document.activeElement === field()], text).toEqual([false, true])
+      }
+      await act(async () => { footerButton('OK')!.focus() })
+      expect(field().disabled, item.key).toBe(true)
+      await act(async () => { footerButton('Apply')!.click() })
+      expect(updateSettings).toHaveBeenCalledTimes(1)
+      expect(host.querySelector('.options-outcome')!.textContent).toBe('Changes applied')
+    }
+  })
+
+  it('says what fits the results when none of them is a setting row (UI-225)', async () => {
+    const themes = [{ id: 'varia-dark', name: 'Varia Dark', usable: true, types: ['dark'], source: 'builtin' }] as unknown as ThemeSummary[]
+    await mountOptions('environment.general', { themes })
+    const search = host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!
+    const text = () => host.querySelector('.options-description p')?.textContent
+    await act(async () => { host.querySelector<HTMLElement>('.options-theme-card[aria-checked="false"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    expect(host.querySelectorAll('.options-search-results [data-setting]')).toHaveLength(0)
+    expect(text()).toBe('Apply or OK saves the changes above.')
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    await act(async () => { setInputValue(search, 'mapping scheme') })
+    expect(text()).toContain('page link above')
+  })
+
+  it('keeps a wrong custom tab color within reach when the mode no longer uses it', async () => {
+    const { updateSettings } = await mountOptions('textEditor.editorTabAndStatusBar')
+    const field = () => host.querySelector<HTMLInputElement>('input[data-setting="textEditor.editorTab.indicatorCustomColor"]')
+    const mode = (name: string) => act(async () => { [...host.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.textContent === name)!.click() })
+    const apply = () => act(async () => { footerButton('Apply')!.click() })
+    expect(field()).toBeNull()
+    await mode('Custom')
+    await act(async () => { setInputValue(field()!, '#12') })
+    await mode('Theme Accent')
+    await apply()
+    expect(updateSettings).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(field())
+    // The character that makes it valid does not take the field away; leaving it does.
+    await act(async () => { setInputValue(field()!, '#123456') })
+    expect(document.activeElement).toBe(field())
+    await act(async () => { footerButton('OK')!.focus() })
+    expect(field()).toBeNull()
+    await apply()
+    expect(updateSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('says off Windows where to go instead of how to set up a host (UI-294)', async () => {
+    for (const [index, platform] of (['darwin', 'linux', 'win32'] as const).entries()) {
+      if (index) { act(() => root.unmount()); root = createRoot(host) }
+      await mountOptions('integrationServices.remoteHost', { platform })
+      const panel = host.querySelector('.options-description p')!.textContent!
+      expect(panel.includes('Save Policy'), platform).toBe(platform === 'win32')
+      expect(panel.includes('Tools › SSIS Remote Execution Hosts'), platform).toBe(platform !== 'win32')
+      expect(host.querySelector('.options-note')!.textContent, platform).not.toContain('this Windows computer')
+    }
+  })
+
+  it('blames the Modified filter, not the search, when it hides what matches (UI-225)', async () => {
+    await mountOptions('environment.general')
+    const text = () => host.querySelector('.options-description p')?.textContent
+    await act(async () => { setInputValue(host.querySelector<HTMLInputElement>('[data-options-search] input, input[data-options-search]')!, 'word wrap') })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    expect(text()).toContain('Turn off Modified')
+    await act(async () => { host.querySelector<HTMLButtonElement>('.options-modified-pill')!.click() })
+    expect(text()).not.toContain('Turn off Modified')
+  })
+
+  it('scrolls the Mouse view in one place (UI-224)', () => {
+    const wrap = stylesheetRules().filter(rule => rule.selector === '.shortcuts-mouse-wrap').flatMap(rule => rule.declarations)
+    // A scroller that is not positioned does not contain its rows' absolutely positioned hidden texts.
+    expect(wrap).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'position', value: 'relative' }), expect.objectContaining({ property: 'overflow-y', value: 'auto' })]))
+  })
+
+  it('uses editorFontFamily, platform lineHeight, and theme syntax fontStyle in the live SQL previews (UI-293)', async () => {
+    const baseTheme = resolveBuiltin('dark')
+    const customTheme: ResolvedTheme = {
+      ...baseTheme,
+      syntax: { ...baseTheme.syntax, keyword: { foreground: '#93a4ff', fontStyle: 'bold' }, comment: { foreground: '#868e9b', fontStyle: 'italic' } }
+    }
+    await mountOptions('environment.fontsAndColors', {
+      platform: 'win32',
+      activeTheme: customTheme,
+      initialValues: { 'environment.fonts.editorFontSize': 20, 'textEditor.monaco.lineHeight': 0 }
+    })
+    const preview = host.querySelector<HTMLElement>('.options-sql-preview')!
+    const pre = host.querySelector<HTMLElement>('.options-sql-preview-code')!
+    expect(pre.style.fontFamily.replaceAll('"', "'")).toBe(editorFontFamily)
+    expect(pre.style.fontSize).toBe('20px')
+    expect(pre.style.lineHeight).toBe('27px')
+    expect(preview.style.getPropertyValue('--sql-cm-style')).toBe('italic')
+    expect(preview.style.getPropertyValue('--sql-kw-weight')).toBe('700')
+
+    // On macOS, automatic lineHeight ratio is 1.5 (30 px at 20 px font), and explicit lineHeight overrides auto.
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mountOptions('environment.fontsAndColors', {
+      platform: 'darwin',
+      initialValues: { 'environment.fonts.editorFontSize': 20, 'textEditor.monaco.lineHeight': 0 }
+    })
+    expect(host.querySelector<HTMLElement>('.options-sql-preview-code')!.style.lineHeight).toBe('30px')
+    expect(host.querySelector<HTMLElement>('.options-sql-preview')!.style.getPropertyValue('--sql-kw-weight')).toBe('400')
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mountOptions('environment.fontsAndColors', {
+      platform: 'win32',
+      initialValues: { 'environment.fonts.editorFontSize': 20, 'textEditor.monaco.lineHeight': 32 }
+    })
+    expect(host.querySelector<HTMLElement>('.options-sql-preview-code')!.style.lineHeight).toBe('32px')
+
+    // CSS lets <code> inherit font-family and drops hardcoded 600 weight on keywords in both previews.
+    const rules = stylesheetRules()
+    expect(rules.some(r => r.selector === '.options-sql-preview-code code' && r.declarations.some(d => d.property === 'font-family' && d.value === 'inherit'))).toBe(true)
+    for (const sel of ['.options-sql-preview-code .sql-kw', '.monaco-preview .sql-kw']) {
+      const decls = rules.filter(r => r.selector === sel).flatMap(r => r.declarations)
+      expect(decls.some(d => d.property === 'font-weight' && d.value === '600'), sel).toBe(false)
+    }
+  })
+
+  it('draws Remote Execution Host network fields and toggles as standard Options rows in plain words (UI-294)', async () => {
+    await mountOptions('integrationServices.remoteHost')
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(host.querySelector('.ssis-rhost-policy-grid')).toBeNull()
+    expect(host.querySelector('.ssis-rhost-toggles')).toBeNull()
+    const durationInput = host.querySelector<HTMLInputElement>('#ssis-rhost-duration')!
+    expect(durationInput.classList.contains('options-number')).toBe(true)
+    expect(durationInput.closest('.options-form-row')?.querySelector('.options-hint')?.textContent).toBe('seconds')
+    const text = host.querySelector('.ssis-rhost-opts')!.textContent!
+    for (const jargon of ['1-hop', 'gMSA', 'HKCU logon task', 'AllowedRoots', 'Add Root', 'Binary Not Configured', 'TLS']) {
+      expect(text, jargon).not.toContain(jargon)
+    }
+    // The page says what it is for once: the panel below has something else to say.
+    const note = host.querySelector('.options-note')!.textContent!
+    expect(note).not.toMatch(/TLS|Varia\.Ssis/)
+    expect(host.querySelector('.options-description p')!.textContent).not.toBe(note)
+  })
+
+  it('selects the old name when Rename opens on SQL Formatting, shows the 64-char counter, and uses fixed-width selects with tooltips (UI-226)', async () => {
+    const longName = 'Custom Formatting Profile With A Very Long Descriptive Name 0123'
+    const customProfile = { id: 'custom-1', name: longName, baseVersion: 1 as const, extends: 'varia-calm', overrides: {}, enabledClasses: { layout: true, casing: true, normalize: true, rewrite: true } }
+    const origVaria = (window as unknown as { varia?: unknown }).varia
+    ;(window as unknown as { varia?: unknown }).varia = {
+      formattingProfiles: {
+        listState: async () => ({
+          ok: true,
+          value: {
+            customProfiles: [customProfile],
+            defaults: { global: 'custom-1', dialect: { tsql: 'custom-1', bigquery: null }, connections: {} }
+          }
+        }),
+        listTrustedFolders: async () => ({ ok: true, value: [] })
+      }
+    }
+    try {
+      const settings = new SettingsService({
+        getSettings: async () => ({ ok: true, value: { revision: 1, values: { ...defaultSettings } } }),
+        updateSettings: async () => ({ ok: true, value: { revision: 2, values: { ...defaultSettings } } }),
+        onSettingsChanged: () => () => {}
+      } as never)
+      await settings.load()
+      const docSnap = { documents: [], activeId: '' }
+      const connSnap: never[] = []
+      const workbench = {
+        settings,
+        platform: 'win32',
+        documents: { getSnapshot: () => docSnap, subscribe: () => () => {} },
+        connections: { getSnapshot: () => connSnap, subscribe: () => () => {} },
+        sqlFormatting: { format: vi.fn(async () => ({ ok: true, value: { sql: 'SELECT 1' } })) }
+      } as unknown as Workbench
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench,
+          children: createElement(SqlFormattingStudio, { draft: optionsFormMod.draftFrom(defaultSettings) })
+        }))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const profileSelect = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
+      await act(async () => {
+        profileSelect.value = 'custom-1'
+        profileSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(profileSelect.title).toBe(longName)
+      expect(host.querySelector<HTMLSelectElement>('#sql-fmt-extends-select')!.title).toBe('Varia Calm Pro')
+      expect(host.querySelector<HTMLSelectElement>('[aria-label="Global default formatting profile"]')!.title).toBe(longName)
+      expect(host.querySelector<HTMLSelectElement>('[aria-label="T-SQL default formatting profile"]')!.title).toBe(longName)
+
+      const renameButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Rename'))!
+      await act(async () => { renameButton.click() })
+      const renameInput = document.querySelector<HTMLInputElement>('input[aria-label="Rename profile"]')!
+      expect(renameInput).not.toBeNull()
+      expect(renameInput.selectionStart).toBe(0)
+      expect(renameInput.selectionEnd).toBe(longName.length)
+      expect(document.querySelector('.sql-fmt-char-count')?.textContent).toBe(`${longName.length}/64`)
+      // The count belongs to the field, and only a full name is announced.
+      expect(document.getElementById(renameInput.getAttribute('aria-describedby')!)?.textContent).toBe(`${longName.length}/64`)
+      const announced = () => document.querySelector('.sql-fmt-inline-form [role="status"]')?.textContent
+      expect(document.querySelector('.sql-fmt-char-count')?.closest('[aria-live], [role="status"]')).toBeNull()
+      expect(announced()).toContain('at most 64 characters')
+      await act(async () => { setInputValue(renameInput, 'Short') })
+      expect([document.querySelector('.sql-fmt-char-count')?.textContent, announced()]).toEqual(['5/64', ''])
+    } finally {
+      ;(window as unknown as { varia?: unknown }).varia = origVaria
+    }
+    const rules = stylesheetRules()
+    expect(rules.some(r => r.selector === '.sql-fmt-profile-select' && r.declarations.some(d => d.property === 'width'))).toBe(true)
+    expect(rules.some(r => r.selector === '.sql-fmt-extends-select' && r.declarations.some(d => d.property === 'width'))).toBe(true)
+    expect(rules.some(r => r.selector === '.sql-fmt-scope-item > .sql-fmt-tiny-select' && r.declarations.some(d => d.property === 'width'))).toBe(true)
   })
 })
