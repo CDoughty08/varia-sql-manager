@@ -542,7 +542,9 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const known = (this.current?.id === open.id ? this.current.model : undefined) ?? open.model
     const model = spent?.patch.model ?? definition.afterFailure?.(known, failure) ?? known
     const said = withNote(failure)
-    this.update(open, { phase: 'failed', error: said, unknownOutcome: unknown ? said : earlier, ...(value ? { steps: value.steps } : {}), ...spent?.patch, model })
+    const passwordProblem = failure.code === 'PASSWORD_POLICY' && definition.secrets && !spent
+      ? { page: 'general' as PageId, problemField: 'new-login-password' } : {}
+    this.update(open, { phase: 'failed', error: said, unknownOutcome: unknown ? said : earlier, ...(value ? { steps: value.steps } : {}), ...spent?.patch, ...passwordProblem, model })
     if (partial) { this.reloadAfterPartial(open); return }
     // SSMS counts other connections when OK is pressed: when nothing ran and the fresh model needs the question this OK
     // did not ask, it is asked at once rather than on the next OK.

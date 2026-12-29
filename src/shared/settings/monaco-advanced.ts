@@ -234,6 +234,7 @@ export const monacoAdvancedSettings = [
   },
   {
     ...base, key: 'textEditor.monaco.wordWrapColumn', group: 'Line Numbers & Word Wrap', label: 'Word wrap column', type: 'integer', min: 40, max: 240, default: 80, unit: 'chars',
+    enabledBy: { key: 'textEditor.monaco.wordWrapMode', values: ['wordWrapColumn', 'bounded'] },
     keywords: ['word wrap', 'column', 'width'],
     description: 'Column at which lines wrap when Word wrap mode is At wrap column or Bounded.'
   },

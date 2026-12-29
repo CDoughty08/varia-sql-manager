@@ -170,8 +170,8 @@ const sharedTab = /className=(?:"[^"]*\bpage-tab\b|\{`(?:ssis-sub-tab|ssis-dock-
 
 describe('tabs', () => {
   it('are one of the two shared styles in every file', () => {
-    // Tabs of another kind: a result's or a peek card's own, the workspace switch, and rows of more than four filters.
-    const own = ['explorer/PeekCard.tsx', 'grid/ResultsTabs.tsx', 'results/CompareNotice.tsx', 'ssis-studio/ExecutionOutputLog.tsx', 'ssis-studio/ExpressionEditorModal.tsx', 'ssis-studio/PortabilityDrawer.tsx', 'ssis-studio/WorkspaceSwitcher.tsx']
+    // Tabs of another kind: a result's own, the workspace switch, and rows of more than four filters.
+    const own = ['grid/ResultsTabs.tsx', 'results/CompareNotice.tsx', 'ssis-studio/ExecutionOutputLog.tsx', 'ssis-studio/ExpressionEditorModal.tsx', 'ssis-studio/PortabilityDrawer.tsx', 'ssis-studio/WorkspaceSwitcher.tsx']
     expect(sources.filter(({ text }) => tabButtons(text).some(button => !sharedTab.test(button))).map(({ file }) => file).sort()).toEqual(own)
     // The migrated script's files are tabs of the shared kind beside that drawer's filters.
     expect(sources.find(({ file }) => file === 'ssis-studio/PortabilityDrawer.tsx')!.text).toMatch(/className=\{`ssis-sub-tab/)

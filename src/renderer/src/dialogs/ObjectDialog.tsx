@@ -293,15 +293,19 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
     const field = resumed ? usable(lastField.current) ?? (initial ? usable(document.getElementById(initial)) : undefined) : undefined
     ;(field ?? form.current)?.focus()
   }, [busy, open.error])
-  // The page a problem is on opens (ObjectDialogService.showProblem) and the field to correct takes focus. Without one, focus stays
-  // unless the page that had it is hidden now.
+  // The page a problem is on opens (ObjectDialogService.showProblem or PASSWORD_POLICY) and the field to correct takes focus.
+  // Without one, focus stays unless the page that had it is hidden now.
   useEffect(() => {
     if (!open.error || busy) return
     const field = open.problemField ? document.getElementById(open.problemField) as HTMLInputElement | null : null
-    if (field && !field.matches(':disabled')) { field.focus(); return }
+    if (field && !field.matches(':disabled')) {
+      field.focus()
+      if (open.error.code === 'PASSWORD_POLICY') field.select()
+      return
+    }
     const active = document.activeElement
     if (!active || active === document.body || active.closest('[hidden]')) form.current?.focus()
-  }, [open.error])
+  }, [open.error, busy])
   // A lost server greys the page, and the field that had focus with it: the dialog's next step takes it.
   const lost = open.phase === 'disconnected', resumable = lost && dialogs.canResume
   const [requested, setRequested] = useState(false)
