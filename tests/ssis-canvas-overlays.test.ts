@@ -369,6 +369,8 @@ describe('the save state of a designer', () => {
 
   it('stacks the texts it reserves room for, unseen, behind the one it shows', () => {
     expect(rule('.reserved-label')).toContain('display: inline-grid;')
+    expect(rule('.reserved-label')).toContain('justify-items: center;')
+    expect(rule('button > [data-icon] + .reserved-label')).toContain('justify-items: start;')
     expect(rule('.reserved-label > span')).toContain('grid-area: 1 / 1;')
     expect(rule('.reserved-label > [data-reserve]')).toContain('visibility: hidden;')
     expect(rule('.reserved-label > [data-reserve]::after')).toContain('content: attr(data-reserve);')
@@ -379,7 +381,7 @@ describe('the save state of a designer', () => {
     for (const [file, count] of [['canvas/DataFlowView', 2], ['canvas/PackageDesignerTab', 1], ['ProjectParamsTab', 1], ['VariablesDock', 1]] as const) {
       const toggled = readFileSync(`${studio}${file}.tsx`, 'utf8').split('<button').filter(button => /\{`ui-button\$\{\w+ \? ' primary' : ''\}`\}/.test(button) && !button.includes('isAttached'))
       expect(toggled, file).toHaveLength(count)
-      for (const button of toggled) expect(button.slice(0, button.indexOf('</button>')), file).toContain('<ReservedLabel ')
+      for (const button of toggled) expect(button.slice(0, button.indexOf('</button>')), file).toMatch(/<Icon [^\n]+\/>\s*<ReservedLabel /)
     }
   })
 
@@ -389,6 +391,16 @@ describe('the save state of a designer', () => {
 })
 
 describe('designer layout rules', () => {
+
+  it('lines up the Event Handlers bar with the Toolbox and leaves room for the Create Handler focus ring', () => {
+    for (const selector of ['.ssis-toolbox-header', '.ssis-eh-bar']) {
+      expect(rule(selector), selector).toContain('height: 32px;')
+      expect(rule(selector), selector).toContain('border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);')
+    }
+    const focus = rule('.ssis-eh-bar > .ssis-eh-create:focus-visible')
+    expect(focus).toContain('outline-offset: 0;')
+    expect(focus).toContain('border-color: var(--varia-sideBar-background);')
+  })
 
   it('lets the Data Flow view shrink with its pane and folds its toolbar instead of scrolling it', () => {
     expect(rule('.ssis-df-view')).toContain('min-width: 0;')

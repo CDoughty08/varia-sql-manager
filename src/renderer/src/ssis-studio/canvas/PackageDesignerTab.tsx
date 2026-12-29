@@ -3676,9 +3676,8 @@ export default function PackageDesignerTab({
         </button>
       </div>
 
-      <span className="ssis-bar-sep" aria-hidden="true" />
-
       {subTab !== 'dataFlow' && <>
+        <span className="ssis-bar-sep" aria-hidden="true" />
         <button type="button" {...overflowItem} className="ui-button icon-button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo} onClick={handleUndo}>
           <Icon name="discard" />
         </button>

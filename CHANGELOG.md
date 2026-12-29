@@ -8,6 +8,7 @@
 
 ### Fixes
 
+- **SSIS package designer** aligns the Event Handlers bar with the toolbox and keeps Save next to its icon. The Data Flow toolbar drops an unused divider, Column Lineage counts components, and script editor labels line up with Execution Tier.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
 - **Cell Preview scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the value. A large value returns to it once it has loaded, unless you have scrolled in the meantime.
 - **Column Profile scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the list of columns.

@@ -8678,6 +8678,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-bar-sep:has(+ [data-overflowed]) { display: none; }
 .ssis-bar-spacer { flex: 1; min-width: 8px; }
 .reserved-label { display: inline-grid; justify-items: center; white-space: nowrap; }
+button > [data-icon] + .reserved-label { justify-items: start; }
 .reserved-label > span { grid-area: 1 / 1; }
 .reserved-label > [data-reserve] { visibility: hidden; }
 .reserved-label > [data-reserve]::after { content: attr(data-reserve); }
@@ -8829,7 +8830,9 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 
 /* Event Handlers Sub-Tab */
 .ssis-eh-view { container: ssis-eh-view / inline-size; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.ssis-eh-bar { flex: none; height: 38px; display: flex; align-items: center; gap: var(--varia-space-3); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
+.ssis-eh-bar { flex: none; height: 32px; display: flex; align-items: center; gap: var(--varia-space-3); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); background: var(--varia-sideBar-background); }
+/* Only 2px above the button for the ring. Its border keeps the ring apart from the accent fill. */
+.ssis-eh-bar > .ssis-eh-create:focus-visible { outline-offset: 0; border-color: var(--varia-sideBar-background); }
 /* Labels stay on one line and the lists give up width first, so the row's buttons stay whole. */
 .ssis-eh-field { display: inline-flex; flex: 0 1 auto; min-width: 190px; align-items: center; gap: 6px; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-weight: 500; }
 .ssis-eh-bar > .ui-button, .ssis-eh-bar > .ssis-pill { flex: none; }
@@ -9477,17 +9480,18 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-lineage-clear-link:hover { text-decoration: underline; }
 
 .ssis-lineage-list { display: flex; flex-direction: column; gap: 2px; padding: 4px var(--varia-space-2) var(--varia-space-2); }
-.ssis-lineage-item { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border-radius: var(--varia-radius-sm); border: 1px solid transparent; background: transparent; color: var(--varia-foreground); text-align: left; cursor: pointer; }
+.ssis-lineage-item { width: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; padding: 5px 8px; border-radius: var(--varia-radius-sm); border: 1px solid transparent; background: transparent; color: var(--varia-foreground); text-align: left; cursor: pointer; }
 .ssis-lineage-item:hover { background: var(--varia-list-hoverBackground); }
 .ssis-lineage-item.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); }
 .ssis-lineage-item.is-broken { border-color: var(--varia-errorForeground); }
-.ssis-lineage-item-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+/* Keep the type and flags together at the right, below the name if there is little room for it. */
+.ssis-lineage-item-main { display: flex; flex-direction: column; gap: 1px; flex: 1 1 12ch; min-width: 0; }
 .ssis-lineage-col-name { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-lineage-item-origin { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ssis-lineage-item.is-active .ssis-lineage-item-origin, .ssis-lineage-item.is-active .ssis-lineage-col-type, .ssis-lineage-item.is-active .ssis-lineage-hops-count { color: inherit; opacity: 0.88; }
-.ssis-lineage-item-meta { display: inline-flex; align-items: center; gap: 5px; flex: none; }
-.ssis-lineage-col-type { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.ssis-lineage-hops-count { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
+.ssis-lineage-item.is-active .ssis-lineage-item-origin, .ssis-lineage-item.is-active .ssis-lineage-col-type, .ssis-lineage-item.is-active .ssis-lineage-component-count { color: inherit; opacity: 0.88; }
+.ssis-lineage-item-meta { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 2px 5px; margin-left: auto; min-width: 0; max-width: 100%; }
+.ssis-lineage-col-type { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); min-width: 0; max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-lineage-component-count { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .ssis-lineage-empty { padding: var(--varia-space-4) var(--varia-space-2); text-align: center; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); display: flex; flex-direction: column; align-items: center; gap: var(--varia-space-1); }
 
 .ssis-lineage-diag-summary { flex: none; display: flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
@@ -9577,6 +9581,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-script-ed-mode-card.is-active { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); }
 .ssis-script-ed-mode-card:disabled { opacity: 0.55; cursor: default; }
 .ssis-script-ed-mode-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 600; font-size: var(--varia-size-sm); color: var(--varia-settings-headerForeground); }
+.ssis-script-ed-mode-grid.is-three .ssis-script-ed-mode-card-head { min-height: 20px; }
 .ssis-script-ed-mode-card-desc { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); line-height: 1.4; }
 .ssis-script-ed-mode-card-desc code { font-family: var(--varia-font-mono); color: var(--varia-foreground); overflow-wrap: anywhere; }
 
@@ -9639,6 +9644,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-ed-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--varia-space-3); overflow: auto; padding: var(--varia-space-3) var(--varia-space-4); }
 .ssis-ed-stack { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: var(--varia-space-3); }
 .ssis-ed-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); align-items: end; }
+/* Execution Tier is shorter than a text field and can have a lock hint below it. */
+.ssis-ed-grid-2.ssis-script-ed-fields { align-items: start; }
 .ssis-ed-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--varia-space-3); align-items: end; }
 .ssis-ed-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--varia-space-3); align-items: end; }
 @media (max-width: 720px) { .ssis-ed-grid-2, .ssis-ed-grid-3, .ssis-ed-grid-4 { grid-template-columns: 1fr; } }
@@ -9761,7 +9768,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-ed-inline-val > .ui-button.icon-button,
 .ssis-ed-inline-val > .ssis-ed-fx-btn { width: 30px; height: 30px; min-height: 30px; padding: 0; box-sizing: border-box; }
 .ssis-ed-inline-add { display: flex; align-items: center; gap: 6px; padding-top: 4px; }
-.ssis-ed-section-head > .ssis-ed-inline-add { padding-top: 0; }
+.ssis-ed-section-head > .ssis-ed-inline-add, .ssis-script-ed-fields .ssis-ed-inline-add { padding-top: 0; }
 .ssis-ed-inline-add > .ui-field { flex: 1; min-width: 0; height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-2); }
 .ssis-ed-inline-add > select.ui-field { padding: 0 var(--varia-space-2) 0 6px; }
 .ssis-ed-inline-add > .ui-button { flex: none; height: 30px; min-height: 30px; box-sizing: border-box; padding: 0 var(--varia-space-3); }

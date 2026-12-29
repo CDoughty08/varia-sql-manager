@@ -207,6 +207,11 @@ describe('PR 3C-4 SSIS Studio dialog alignment, baseline & layout invariants', (
       expect(declMap(sel).get('align-items'), sel).toBe('end')
     }
 
+    // Execution Tier is shorter than its neighbour, and only Transformation has the 20px Default badge.
+    expect(declMap('.ssis-ed-grid-2.ssis-script-ed-fields').get('align-items')).toBe('start')
+    expect(declMap('.ssis-script-ed-fields .ssis-ed-inline-add').get('padding-top')).toBe('0')
+    expect(declMap('.ssis-script-ed-mode-grid.is-three .ssis-script-ed-mode-card-head').get('min-height')).toBe('20px')
+
     // Uniform 30px height on form controls & action buttons
     for (const sel of [
       '.ssis-ed-field > .ui-field:not(textarea)',

@@ -169,7 +169,7 @@ export default function SelectScriptComponentTypeModal({
             })}
           </div>
 
-          <div className="ssis-ed-grid-2">
+          <div className="ssis-ed-grid-2 ssis-script-ed-fields">
             <label className="ssis-ed-field">
               <span className="ssis-ed-label">Component Name</span>
               <input
