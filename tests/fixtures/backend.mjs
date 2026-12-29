@@ -195,6 +195,7 @@ function request(id, deadline, { method, params, credit }) {
     case 'error-details':
       if (method === 'connections.connect' && params.server === 'certificate') return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: 'The certificate chain was issued by an authority that is not trusted.', details: { number: -2146893019, state: 0, class: 20, server: 'certificate', reason: 'certificate' } } })
       if (method === 'connections.connect' && params.server === 'crash') return write(FrameKind.RESPONSE, id, 0, { error: { code: 'BACKEND_ERROR', message: 'The backend operation failed.', details: { exception: 'System.DllNotFoundException (0x80131524)' } } })
+      if (method === 'connections.connect' && ['row', 'field', 'rows'].includes(params.server)) return write(FrameKind.RESPONSE, id, 0, { error: { code: 'INVALID_PARAMS', message: 'Row 2 was refused.', details: { row: params.server === 'rows' ? 1025 : 2, field: params.server === 'field' ? 'color' : 'value' } } })
       // Out of bounds: a reason main does not know, and an exception summary longer than 512 characters.
       if (method === 'connections.connect' && params.server === 'reason') return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: 'Failed.', details: { reason: 'firewall' } } })
       if (method === 'connections.connect' && params.server === 'exception') return write(FrameKind.RESPONSE, id, 0, { error: { code: 'BACKEND_ERROR', message: 'Failed.', details: { exception: 'x'.repeat(513) } } })

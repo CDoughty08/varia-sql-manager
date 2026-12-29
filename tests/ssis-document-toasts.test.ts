@@ -48,7 +48,7 @@ async function mount(element: ReactNode, pane?: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
   const press = async (label: string) => { act(() => button(label).click()); await settle() }
-  return { host, button, type, press, unmount, banners: () => host.querySelectorAll('.ssis-inline-banner, [role="alert"]').length }
+  return { host, button, type, press, unmount, banners: () => [...host.querySelectorAll('.ssis-inline-banner, [role="alert"]')].filter(item => !item.closest('.ssis-grid-name-field')).length }
 }
 
 const variable = (id: string, name: string, scopeId: string, scopeName: string) => ({
@@ -98,7 +98,8 @@ describe('a grid document of SSIS Studio', () => {
     const message = 'There is more than one variable User::BatchDate in the scope LoadSales. Rename or remove all but one.'
     expect(toasts()).toEqual([{ severity: 'error', message }])
     expect(document.activeElement).toBe(host.querySelector('input[aria-invalid="true"]'))
-    expect(host.querySelector<HTMLInputElement>('input[aria-invalid="true"]')!.title).toBe(message)
+    // Beside the field while it has the focus, its tooltip otherwise.
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(message)
     expect(banners()).toBe(0)
 
     type('Variable name batchdate', 'BatchEnd')
@@ -163,6 +164,31 @@ describe('a grid document of SSIS Studio', () => {
     expect(document.activeElement).toBe(names.at(-1))
   })
 
+  it('marks two parameters of one name, and puts the cursor in the new one', async () => {
+    const saveParams = vi.fn(async () => batchParams)
+    const { host, type, press } = await mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => batchParams, saveParams, setSecret: async () => true }))
+    await press('Add Parameter')
+    type('Parameter name NewParam_1', 'batchname')
+    act(() => host.querySelector<HTMLElement>('input[aria-label="Filter project parameters"]')!.focus())
+    await press('Save Changes')
+    expect(saveParams).not.toHaveBeenCalled()
+    const names = [...host.querySelectorAll<HTMLInputElement>('input[aria-label^="Parameter name"]')]
+    expect(names.map(input => [input.value, input.getAttribute('aria-invalid')])).toEqual([['BatchName', 'true'], ['batchname', 'true']])
+    expect(document.activeElement).toBe(names[1])
+    expect(toasts()).toEqual([{ severity: 'error', message: 'There is more than one parameter batchname. Rename or remove all but one.' }])
+  })
+
+  it('says a value that does not fit its type in a toast, until the next edit', async () => {
+    const numbers = { ...variables, variables: [{ ...variables.variables[1]!, dataType: 3, value: '5' }] } as SsisPackageVariablesSnapshot
+    const { host, type, press, banners } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => numbers, saveVariables: async () => numbers }))
+    type('Value for RowThreshold', 'abc')
+    await press('Save')
+    expect(toasts()).toEqual([{ severity: 'error', message: 'Cannot save package variables: User::RowThreshold — Value is not a valid Int32 (DT_I4).' }])
+    expect([banners(), document.activeElement]).toEqual([0, host.querySelector('input[aria-label="Value for RowThreshold"]')])
+    type('Value for RowThreshold', '6')
+    expect(toasts()).toEqual([])
+  })
+
   it.each([
     ['variable', 'Variable name', { ...variables, variables: [variables.variables[0]!, { ...variables.variables[1]!, id: '1', dtsId: '{1}' }] }, 'BatchDate', 'RowThreshold', (snapshot: unknown) => createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => snapshot as SsisPackageVariablesSnapshot, saveVariables: async () => snapshot as SsisPackageVariablesSnapshot })],
     ['parameter', 'Parameter name', { ...batchParams, parameters: [batchParams.parameters[0]!, { ...batchParams.parameters[0]!, name: 'BatchSize' }] }, 'BatchName', 'BatchSize', (snapshot: unknown) => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesEtl', loadParams: async () => snapshot as SsisProjectParamsSnapshot, saveParams: async () => snapshot as SsisProjectParamsSnapshot, setSecret: async () => true })]
@@ -184,7 +210,7 @@ describe('a grid document of SSIS Studio', () => {
     type('Parameter name BatchName', '')
     expect(document.activeElement).toBe(document.body)
     const scrolled: Element[] = []
-    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { if (this.matches('input')) scrolled.push(this) })
     cleanups.push(() => vi.restoreAllMocks())
     const field = host.querySelector('input[aria-invalid="true"]')
     await act(async () => { expect(await saveByKey()).toBe(false) })
@@ -267,6 +293,33 @@ describe('a grid document of SSIS Studio', () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(css).toMatch(/\.ssis-grid-scroll \{ container: ssis-grid \/ inline-size;/)
     expect(css).toMatch(/\.ssis-grid-empty\.is-error > \.inline-error \{[^}]*position: sticky; left: 0; width: 100cqw;/)
+  })
+
+  it('shows the message about a name in the top layer, where it neither scrolls the grid nor is cut off by it, until the other workspace covers it', async () => {
+    const shown: Element[] = [], scrolled: Element[] = [], proto = HTMLElement.prototype as { showPopover?: () => void }, own = Object.getOwnPropertyDescriptor(proto, 'showPopover')
+    Object.defineProperty(proto, 'showPopover', { configurable: true, value(this: Element) { shown.push(this) } })
+    cleanups.push(() => { if (own) Object.defineProperty(proto, 'showPopover', own); else delete proto.showPopover })
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
+    cleanups.push(() => vi.restoreAllMocks())
+    const { host, type } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables: vi.fn(async () => variables) }))
+    host.className = 'workspace-layer'
+    act(() => host.querySelector<HTMLInputElement>('input[aria-label="Variable name RowThreshold"]')!.focus())
+    type('Variable name RowThreshold', 'a]')
+    const message = host.querySelector('.ssis-grid-name-field [role="alert"]')!
+    expect([message.getAttribute('popover'), shown, scrolled]).toEqual(['manual', [message], []])
+    await act(async () => { host.dataset.workspaceHidden = 'true'; await new Promise(resolve => setImmediate(resolve)) })
+    expect(message.isConnected).toBe(false)
+  })
+
+  it('keeps the message at its name and every refused field, a drop-down too, clear of the sticky header', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    const rule = (selector: string) => css.split('\n').find(line => line.startsWith(selector + ' {')) ?? ''
+    expect(rule('.ssis-studio-grid thead th')).toContain('position: sticky; top: 0; z-index: 2; height: 26px;')
+    expect(rule('.ssis-grid-scroll:has(> .ssis-studio-grid)')).toContain('scroll-padding-top: 26px;')
+    expect(rule('.ssis-studio-grid [data-row-field][aria-invalid="true"]')).toContain('scroll-margin-block: 30px 4px;')
+    expect(rule('.ssis-grid-name-field')).toContain('anchor-scope: --ssis-grid-name;')
+    expect(rule('.ssis-grid-name-field > input')).toContain('anchor-name: --ssis-grid-name;')
+    expect(rule('.ssis-grid-name-field > .ssis-inline-rename-error')).toMatch(/position: fixed; inset: auto; position-anchor: --ssis-grid-name; position-area: bottom span-right; position-try-fallbacks: flip-block,/)
   })
 
   it('neither adds to nor saves parameters that were never read', async () => {

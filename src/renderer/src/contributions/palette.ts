@@ -133,7 +133,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       const keywords = document.file?.path ? pathFolderKeywords(document.file.path) : []
       return {
         id: document.id, label: document.name, icon: 'go-to-file',
-        description: [...folder ? [folder] : [], ...document.dirty ? ['unsaved'] : [], server, document.database].join(' · '),
+        description: [folder, document.dirty ? 'unsaved' : '', server, document.database].filter(Boolean).join(' · '),
         tooltip: document.file?.path,
         ...keywords.length ? { keywords } : {}
       }

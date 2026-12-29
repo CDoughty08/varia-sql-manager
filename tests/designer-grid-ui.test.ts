@@ -158,7 +158,8 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(TableDesigner, { documentId: kept[0] }) })) })
     const chip = () => [...host.querySelectorAll<HTMLButtonElement>('.table-designer-toolbar button')].find(item => item.textContent === designerStrings.restoredChip)
     await act(async () => { chip()!.click() })
-    expect(document.querySelector('.state-chip-popover')?.textContent).toBe(keptDesignerText.restored(fixture.designers.get(kept[0])!.server))
+    expect(document.querySelector('.state-chip-popover .table-designer-chip-detail')?.textContent).toBe(keptDesignerText.restored(fixture.designers.get(kept[0])!.server))
+    expect([...document.querySelectorAll('.state-chip-popover button')].map(button => button.textContent?.trim())).toEqual(['Connect'])
     await act(async () => {
       const attempt = fixture.connections.beginConnect(connectionOptions, 1, targetId)!
       fixture.connections.accept(connectionInfo(handle, 1), connectionOptions, targetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } }, attempt)

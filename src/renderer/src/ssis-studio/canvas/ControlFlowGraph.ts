@@ -315,6 +315,12 @@ export function constraintBadgeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalO
   return ''
 }
 
+/** What decides whether a constraint is met. The value of one that evaluates only its expression does not count. */
+export function constraintOutcomeText(pc: Pick<SsisPrecedenceConstraintDto, 'evalOp' | 'value'>): string {
+  if (pc.evalOp === 'Expression') return 'Expression'
+  return pc.evalOp === 'Constraint' ? pc.value : `${pc.value} · fx`
+}
+
 /** About half of a badge's drawn width, and how far to each side of its middle it can be clicked. */
 const badgeHalfWidth = (text: string) => 7 + text.length * 3
 const badgeReach = (text: string) => Math.max(28, 8 + text.length * 3.5)
@@ -1397,7 +1403,8 @@ function holdNodesInPlace(
   let next = drawn ?? build()
   let changed = false
 
-  const automatic = held.filter(node => !findGeometry(node.executable, nodes))
+  // Not those that the change deleted: their positions would stay behind in the layout.
+  const automatic = held.filter(node => next.nodeById.has(node.id) && !findGeometry(node.executable, nodes))
   if (automatic.some(stood => {
     const node = next.nodeById.get(stood.id)
     return node && (node.x !== stood.x || node.y !== stood.y)
@@ -1435,6 +1442,15 @@ function holdNodesInPlace(
     next = build()
   }
   return { state: changed ? { ...after, layout: { ...after.layout, nodes } } : after, scene: next }
+}
+
+/**
+ * The automatic layout follows the constraints, so drawing or deleting one would lay out every node without a saved position
+ * again. Those nodes stay where `before` drew them.
+ */
+function keepNodesWhereDrawn(before: GraphScopeState, after: GraphScopeState, rootScopeKey: string): GraphScopeState {
+  const was = buildControlFlowScene(before.executables, before.precedenceConstraints, before.layout, rootScopeKey)
+  return holdNodesInPlace(was, after, was.nodes, rootScopeKey).state
 }
 
 /** The top left corner that nodes in a container are not moved out past. */
@@ -1681,6 +1697,8 @@ export interface ReparentResult {
   readonly state: GraphScopeState
   readonly reparentedIds: readonly string[]
   readonly refIdChanges: readonly { readonly oldRefId: string; readonly newRefId: string }[]
+  /** Constraints between a moved item and one that stayed: a constraint cannot cross a container border. */
+  readonly removedConstraints: number
 }
 
 /**
@@ -1697,7 +1715,7 @@ export function reparentExecutables(
   dy: number,
   rootScopeRefId = 'Package'
 ): ReparentResult {
-  if (selectedIds.size === 0) return { state, reparentedIds: [], refIdChanges: [] }
+  if (selectedIds.size === 0) return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
 
   // Index parentId and executable by id across the tree
   const parentById = new Map<string, string | null>()
@@ -1725,7 +1743,7 @@ export function reparentExecutables(
     }
     if (!ancestorSelected) topSelected.push(exec)
   }
-  if (topSelected.length === 0) return { state, reparentedIds: [], refIdChanges: [] }
+  if (topSelected.length === 0) return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
 
   // Cycle & target container validity guard
   const forbidden = new Set<string>()
@@ -1735,16 +1753,16 @@ export function reparentExecutables(
   }
   let targetContainer: SsisExecutableDto | undefined
   if (targetContainerId !== null) {
-    if (forbidden.has(targetContainerId)) return { state, reparentedIds: [], refIdChanges: [] }
+    if (forbidden.has(targetContainerId)) return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
     targetContainer = execById.get(targetContainerId)
     if (!targetContainer || !(targetContainer.isContainer || isContainerKind(targetContainer.kind))) {
-      return { state, reparentedIds: [], refIdChanges: [] }
+      return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
     }
   }
 
   // Only reparent nodes whose parent actually changes
   const movingNodes = topSelected.filter(exec => (parentById.get(exec.id) ?? null) !== targetContainerId)
-  if (movingNodes.length === 0) return { state, reparentedIds: [], refIdChanges: [] }
+  if (movingNodes.length === 0) return { state, reparentedIds: [], refIdChanges: [], removedConstraints: 0 }
 
   const movingIdSet = new Set(movingNodes.map(n => n.id))
   const oldParentIds = new Set<string>()
@@ -1818,6 +1836,7 @@ export function reparentExecutables(
 
   // Step 3: Extract moving nodes from their source scopes, collecting intra-selection constraints and pruning cross-scope ones
   const transferredConstraints: SsisPrecedenceConstraintDto[] = []
+  let removedConstraints = 0
   const isMovedEndpoint = (ref: string): boolean => movedOldToNewRef.has(ref)
 
   const partitionConstraints = (
@@ -1833,8 +1852,10 @@ export function reparentExecutables(
         transferredConstraints.push(pc)
       } else if (!fromMoved && !toMoved) {
         kept.push(pc)
+      } else {
+        // Cross-scope (only one endpoint moved): intentionally pruned!
+        removedConstraints++
       }
-      // Cross-scope (only one endpoint moved): intentionally pruned!
     }
     return kept
   }
@@ -1938,7 +1959,8 @@ export function reparentExecutables(
       layout: { ...movedLayout, nodes: nextLayoutNodes }
     },
     reparentedIds: movingNodes.map(n => n.id),
-    refIdChanges
+    refIdChanges,
+    removedConstraints
   }
 }
 
@@ -2170,7 +2192,8 @@ export function toggleExecutablesDisabled(
 export function deleteGraphSelection(
   state: GraphScopeState,
   selectedNodeIds: ReadonlySet<string>,
-  selectedConstraintIds: ReadonlySet<string>
+  selectedConstraintIds: ReadonlySet<string>,
+  rootScopeKey = 'Package'
 ): GraphScopeState {
   if (selectedNodeIds.size === 0 && selectedConstraintIds.size === 0) return state
 
@@ -2213,11 +2236,11 @@ export function deleteGraphSelection(
     if (!removedIds.has(key) && !removedRefs.has(key)) nextLayoutNodes[key] = geom
   }
 
-  return {
+  return keepNodesWhereDrawn(state, {
     executables: filterExecs(state.executables),
     precedenceConstraints: filterConstraints(state.precedenceConstraints),
     layout: { ...state.layout, nodes: nextLayoutNodes }
-  }
+  }, rootScopeKey)
 }
 
 /**
@@ -2268,7 +2291,7 @@ export function addPrecedenceConstraint(
   if (rootAttempt) {
     return {
       created,
-      state: { ...state, precedenceConstraints: rootAttempt }
+      state: created ? keepNodesWhereDrawn(state, { ...state, precedenceConstraints: rootAttempt }, rootScopeRefId) : state
     }
   }
 
@@ -2285,7 +2308,7 @@ export function addPrecedenceConstraint(
   const nextExecutables = updateContainers(state.executables)
   return {
     created,
-    state: created ? { ...state, executables: nextExecutables } : state
+    state: created ? keepNodesWhereDrawn(state, { ...state, executables: nextExecutables }, rootScopeRefId) : state
   }
 }
 
@@ -2701,15 +2724,55 @@ function forEachExecutable(model: PackageDesignerModel, visit: (exec: SsisExecut
   for (const handler of model.eventHandlers) walk(handler.executables)
 }
 
-/** The model with empty settings, rather than none known, for those of the given tasks that had none yet. */
-function withoutSettings(model: PackageDesignerModel, ids: ReadonlySet<string>): PackageDesignerModel {
-  const each = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => ({
+/** The task as a package read from the file has it. Saving gives one without a DTSID its first, so its id there can differ. */
+export function findSavedExecutable(saved: PackageDesignerModel, task: Pick<SsisExecutableDto, 'dtsId' | 'refId'>): SsisExecutableDto | undefined {
+  let byDtsId: SsisExecutableDto | undefined, byRefId: SsisExecutableDto | undefined
+  forEachExecutable(saved, exec => {
+    if (task.dtsId && exec.dtsId?.toLowerCase() === task.dtsId.toLowerCase()) byDtsId ??= exec
+    if (task.refId && exec.refId === task.refId) byRefId ??= exec
+  })
+  return byDtsId ?? byRefId
+}
+
+/** The constraint as a package read from the file has it. One without a RefId in the file is known by the tasks it joins. */
+export function findSavedConstraint(saved: PackageDesignerModel, line: Pick<SsisPrecedenceConstraintDto, 'dtsId' | 'refId' | 'fromRefId' | 'toRefId'>): SsisPrecedenceConstraintDto | undefined {
+  const scopes: Pick<PackageDesignerModel, 'precedenceConstraints'>[] = [saved, ...saved.eventHandlers]
+  forEachExecutable(saved, exec => { scopes.push(exec, ...exec.eventHandlers) })
+  const all = scopes.flatMap(scope => scope.precedenceConstraints)
+  return (line.dtsId ? all.find(pc => pc.dtsId?.toLowerCase() === line.dtsId.toLowerCase()) : undefined)
+    ?? (line.refId ? all.find(pc => pc.refId === line.refId) : all.find(pc => pc.fromRefId === line.fromRefId && pc.toRefId === line.toRefId))
+}
+
+function mapExecutables(model: PackageDesignerModel, change: (exec: SsisExecutableDto) => SsisExecutableDto): PackageDesignerModel {
+  const each = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => change({
     ...exec,
-    ...(ids.has(exec.id) && exec.objectDataXml === undefined ? { objectDataXml: '' } : {}),
     executables: each(exec.executables),
     eventHandlers: exec.eventHandlers.map(handler => ({ ...handler, executables: each(handler.executables) }))
   }))
   return { ...model, executables: each(model.executables), eventHandlers: model.eventHandlers.map(handler => ({ ...handler, executables: each(handler.executables) })) }
+}
+
+type SavedItem = Pick<SsisExecutableDto, 'id' | 'refId' | 'dtsId'>
+
+/** Changes every task, constraint and event handler of the model. */
+function mapItems(model: PackageDesignerModel, change: <T extends SavedItem>(item: T) => T): PackageDesignerModel {
+  type Scope = Pick<PackageDesignerModel, 'executables' | 'precedenceConstraints' | 'eventHandlers'>
+  const inner = ({ executables, precedenceConstraints }: Omit<Scope, 'eventHandlers'>) => ({
+    executables: executables.map(exec => change({ ...exec, ...scope(exec) })), precedenceConstraints: precedenceConstraints.map(change)
+  })
+  const scope = (item: Scope): Scope => ({ ...inner(item), eventHandlers: item.eventHandlers.map(handler => change({ ...handler, ...inner(handler) })) })
+  return { ...model, ...scope(model) }
+}
+
+function savedItems(model: PackageDesignerModel): readonly SavedItem[] {
+  const items: SavedItem[] = []
+  mapItems(model, item => { items.push({ id: item.id, refId: item.refId, dtsId: item.dtsId ?? '' }); return item })
+  return items
+}
+
+/** The model with empty settings, rather than none known, for those of the given tasks that had none yet. */
+function withoutSettings(model: PackageDesignerModel, ids: ReadonlySet<string>): PackageDesignerModel {
+  return mapExecutables(model, exec => ids.has(exec.id) && exec.objectDataXml === undefined ? { ...exec, objectDataXml: '' } : exec)
 }
 
 export class ControlFlowHistory {
@@ -2719,8 +2782,10 @@ export class ControlFlowHistory {
   private nextLayoutRev = 1
   private savedLogicalRev = 0
   private savedLayoutRev = 0
+  private savedModel: PackageDesignerModel
 
   constructor(initial: PackageDesignerModel, private readonly maxEntries = 100) {
+    this.savedModel = initial
     this.stack = [{ model: initial, logicalRevision: 0, layoutRevision: 0 }]
   }
 
@@ -2780,6 +2845,38 @@ export class ControlFlowHistory {
     }
   }
 
+  /** Changes the task in every snapshot, for what the package has now and Undo does not take back. */
+  updateExecutableInPlace(id: string, update: (exec: SsisExecutableDto) => SsisExecutableDto): void {
+    const change = (model: PackageDesignerModel) => mapExecutables(model, exec => exec.id === id ? update(exec) : exec)
+    for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: change(entry.model) }
+    this.savedModel = change(this.savedModel)
+  }
+
+  /**
+   * Takes over the DTSIDs that saving gave the tasks, constraints and event handlers without one. The next save finds each of them in
+   * the file by that: by the RefId it would find another one, if that had the name before.
+   */
+  takeSavedIds(file: PackageDesignerModel): void {
+    const saved = savedItems(this.savedModel)
+    const known = new Set(saved.map(item => item.dtsId.toLowerCase()))
+    const inFile = new Map<string, SavedItem | null>()
+    for (const item of savedItems(file)) if (item.refId) inFile.set(item.refId, inFile.has(item.refId) ? null : item)
+    const given = new Map<string, string>()
+    for (const { id, refId, dtsId } of saved) {
+      const found = dtsId ? undefined : inFile.get(refId)?.dtsId
+      if (found && !known.has(found.toLowerCase())) given.set(id, found)
+    }
+    if (given.size === 0) return
+    const take = <T extends SavedItem>(item: T): T => item.dtsId || !given.has(item.id) ? item : { ...item, dtsId: given.get(item.id)! }
+    for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: mapItems(entry.model, take) }
+    this.savedModel = mapItems(this.savedModel, take)
+  }
+
+  /** What the file was read as or last saved with: the names there can differ from those on the canvas, the ids here cannot. */
+  get saved(): PackageDesignerModel {
+    return this.savedModel
+  }
+
   undo(): PackageDesignerModel | undefined {
     if (!this.canUndo) return undefined
     this.index -= 1
@@ -2792,8 +2889,9 @@ export class ControlFlowHistory {
     return this.current
   }
 
-  markLogicalSaved(revision?: number): void {
+  markLogicalSaved(revision?: number, model = this.current): void {
     this.savedLogicalRev = revision ?? this.stack[this.index]!.logicalRevision
+    this.savedModel = model
   }
 
   markLayoutSaved(revision?: number): void {

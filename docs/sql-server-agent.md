@@ -117,10 +117,10 @@ keep their place.
 - **Reload to edit** shows in the header after a save whose result could not be read back (**Refresh to see changes** in
   Schedules, whose other schedules can still be edited). It stays after the notification is dismissed.
 - **Kept from last session** shows until the server connects and the document is read again; its popover says what the
-  document waits for.
+  document waits for and has the ways to connect it ([Hot exit](hot-exit.md#sql-server-agent-documents)).
 - **Disconnected** takes the place of the object's own state while the server is not connected, in the header and in a job's
-  Vitals, and of the live state in Job Activity Monitor, the overview, the Log File Viewer and a run's page. Its popover, like
-  Kept from last session's then, has **Reconnect…**. What was last read and unsaved changes stay; the lists of Job Activity
+  Vitals, and of the live state in Job Activity Monitor, the overview, the Log File Viewer and a run's page. Its popover
+  has **Reconnect…**. What was last read and unsaved changes stay; the lists of Job Activity
   Monitor and the Log File Viewer are read again once the server is back. The focus of a chip that goes then moves into the
   document.
 - **Commands in the header** follow their own document, also while a tab in another group or window is the active one
