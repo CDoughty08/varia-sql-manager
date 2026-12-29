@@ -4,6 +4,7 @@ import { focusToReturn, focusWindowOf, returnFocusTo } from './core/focus'
 import { useWorkbench } from './core/WorkbenchContext'
 import { windows } from './core/windows'
 import DialogFooter from './kit/DialogFooter'
+import PathText from './kit/PathText'
 import { DialogHeading } from './popouts/DialogWindow'
 import type { UnsavedDocument } from './services/unsaved-review'
 import { trapFocus } from './trap-focus'
@@ -57,7 +58,7 @@ export default function UnsavedDocumentsDialog({ documents }: { readonly documen
         <tbody>{documents.map(item => <tr key={item.id}>
           <td><input type="checkbox" aria-label={`Save ${item.name}`} checked={!unselected.has(item.id)} onChange={event => toggle(item.id, event.target.checked)} /></td>
           <td className="recovery-name" title={item.name}>{item.name}</td>
-          <td title={item.place}>{item.place}</td>
+          <td title={item.place}><PathText path={item.place} /></td>
         </tr>)}</tbody>
       </table>
     </div>

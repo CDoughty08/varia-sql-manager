@@ -200,6 +200,11 @@ internal static partial class BigQueryChecks
         var bare = await harness.Call("bigquery.dryRun", Args("SELECT * FROM `sales.my orders`"));
         check(bare.Code == "SQL_ERROR" && bare.Message == "Not found: Table varia-alpha:sales.my orders",
             $"a missing table without a location clause is the query's error without the project hint: {bare.Code} {bare.Message}");
+        const string punctuated = "Not found: Table varia-alpha:sales.my orders.";
+        harness.Fake.On("POST", BigQueryFake.Jobs, _ => new BigQueryFake.Reply(404, Refusal(404, "NOT_FOUND", "notFound", punctuated)));
+        var original = await harness.Call("bigquery.dryRun", Args("SELECT * FROM `sales.my orders`"));
+        check(original.Code == "SQL_ERROR" && original.Message == punctuated,
+            $"a missing table keeps the original sentence ending: {original.Code} {original.Message}");
         // A dataset that exists nowhere (datasets.get answers 404) is the query's error too, not a location mismatch.
         harness.Fake.On("POST", BigQueryFake.Jobs, _ => new BigQueryFake.Reply(404, Refusal(404, "NOT_FOUND", "notFound", "Not found: Dataset varia-alpha:salez was not found in location US")));
         harness.Fake.On("GET", BigQueryFake.Datasets, new BigQueryFake.Reply(404, Refusal(404, "NOT_FOUND", "notFound", "Not found: Dataset varia-alpha:salez")));
@@ -215,7 +220,8 @@ internal static partial class BigQueryChecks
             $"a domain-scoped project's dataset in another location is LOCATION_MISMATCH, asked of the whole project id: {scoped.Code} {asked}");
         harness.Fake.On("POST", BigQueryFake.Jobs, _ => new BigQueryFake.Reply(404, Refusal(404, "NOT_FOUND", "notFound", "Not found: Project varia-alpha")));
         var gone = await harness.Call("bigquery.dryRun", Args("SELECT 1"));
-        check(gone.Code == "NOT_FOUND", $"a dry run in a project that no longer exists is NOT_FOUND, not a query error: {gone.Code} {gone.Message}");
+        check(gone.Code == "NOT_FOUND" && gone.Message == "Not found: Project varia-alpha. Check the project id and that the account can see project varia-alpha.",
+            $"a dry run in a project that no longer exists gives the project hint once: {gone.Code} {gone.Message}");
 
         var jobs = harness.Fake.To(BigQueryFake.Jobs).Count();
         var legacy = await harness.Call("bigquery.dryRun", Args("#legacySQL\nSELECT 1"));
