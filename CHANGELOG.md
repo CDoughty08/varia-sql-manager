@@ -12,6 +12,7 @@
 
 - **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
+- **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.
 - **Match count cut off in the plan outline:** It now reads "20 matches", or "20 ranked" when the operators are ranked.
 - **Empty plan outline when a filter matched nothing:** It now says that no operators match and has Clear filters. So does the Sessions list in Activity Monitor.
 - **Long names in Missing indexes needing a scroll bar:** They now wrap.
@@ -20,6 +21,8 @@
 - **Query Store's search box out of view:** The search box of Tracked Queries and its Find button are now above the list, and choosing a view no longer moves the View list.
 - **Activity Monitor moving when the first sample arrived:** The tiles now have their full height from the start, and the charts have their time labels.
 - **Pause not changing its name:** While Activity Monitor is paused, the button now reads Resume.
+- **Activity Monitor** keeps chart tooltips clear of the controls, lines up plan actions across panes and shows the one-minute refresh interval consistently. Kill Process and Stop Job have distinct icons. The Log File Viewer has shorter filter hints and a consistent font in its footer.
+- **Recent Deadlocks** gives the graph more room by showing event details once. Process and resource cards match in Light, and the victim badge no longer makes one chip taller than its neighbors.
 - **Tiles going blank after Resume:** Tiles that show a rate now keep their last figures, dimmed, until the next one arrives. An old figure never marks a tile as past its threshold.
 - **Activity Monitor moving when its server disconnected:** The server line now stays, with the message and Reconnect at its end, and nothing below it moves.
 - **Different controls for the same choice in Activity Monitor:** The views of Sessions and the rankings of Recent Expensive Queries now look and work like the choices in the other panes.

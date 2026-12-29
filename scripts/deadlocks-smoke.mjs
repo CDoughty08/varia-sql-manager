@@ -120,6 +120,10 @@ try {
   // Opened from the palette, the page takes the focus, on its list once the events are read.
   await expect(deadlockEvents(page).getByRole('option').first()).toBeFocused()
   await expect(deadlockInspector(page)).toContainText('OrderService')
+  // The victim badge must fit without making its process chip taller than its neighbours.
+  const chips = deadlockNodes(page).getByRole('option')
+  await expect(chips).toHaveCount(4)
+  expect(await chips.evaluateAll(nodes => nodes.map(node => node.offsetHeight))).toEqual([24, 24, 24, 24])
   console.log('Deadlocks checks: View Recent Deadlocks… loaded fake backend deadlocks.list + deadlocks.get graph.')
 
   // The page takes the focus it is given: coming back to it from Object Explorer lands on the selected deadlock.
@@ -146,17 +150,24 @@ try {
   await toolbar.getByRole('button', { name: 'Zoom in', exact: true }).click()
   await expect(zoom).not.toHaveText(fitted)
   const manual = await zoom.textContent()
+  // The shorter live toolbar fits at more widths. Force a split narrow enough for its scroll arrows.
+  const region = page.getByRole('region', { name: 'Deadlock Graph Viewer', exact: true })
+  await region.evaluate(el => { el.style.maxWidth = '520px' })
   const right = toolbar.getByRole('button', { name: 'Scroll Deadlock graph controls right' })
-  await right.press('Enter')
-  await expect(right).toBeDisabled()
+  await expect(right).toBeEnabled()
+  // The number of steps to the last action depends on the system font.
+  await expect.poll(async () => {
+    if (await right.isEnabled()) await right.press('Enter')
+    return right.isDisabled()
+  }).toBe(true)
   await expect(right).toBeFocused()
   await expect(toolbar.getByRole('button', { name: /Save .xdl/ })).toBeInViewport({ ratio: 1 })
+  await region.evaluate(el => { el.style.maxWidth = '' })
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 960))
   await expect.poll(() => canvas.evaluate(el => el.clientWidth)).toBeGreaterThan(550)
   await expect(zoom).toHaveText(manual)
 
   // Long login and database names must not push the timestamp or summary out of a split pane.
-  const region = page.getByRole('region', { name: 'Deadlock Graph Viewer', exact: true })
   const event = deadlockEvents(page).getByRole('option').first()
   for (const width of [700, 500, 380]) {
     await region.evaluate((el, width) => { el.style.maxWidth = width + 'px' }, width)

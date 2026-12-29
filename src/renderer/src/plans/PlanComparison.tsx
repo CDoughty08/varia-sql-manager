@@ -12,7 +12,7 @@ import type { ComparisonIndex } from './comparison.worker'
 import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
 import { resolvePlanSqlConnectionId } from './missing-index-script'
-import { runStatusWords } from '../results/status'
+import { plural, runStatusWords } from '../results/status'
 import { union, type PlanCamera } from './geometry'
 import type { PreparedPlans } from './sources'
 import './comparison.css'
@@ -27,7 +27,8 @@ const pageSize = 50
 const sideNames = ['Left', 'Right'] as const
 const inputLabels = ['Left comparison input', 'Right comparison input'] as const
 const openedLabels = ['Left input details', 'Right input details'] as const
-const mark = (operator: ComparisonIndex['operators'][number]) => operator.status !== 'paired' ? operator.status : [operator.structural ? 'Structure changed' : operator.structureUnknown ? 'Parent relationship unavailable' : '', operator.propertiesChanged ? 'Properties changed' : operator.propertiesUnverified ? 'Property equality unverified (shortened fields)' : ''].filter(Boolean).join(' · ') || 'Paired'
+const pairingLabels: Record<ComparisonIndex['status'], string> = { paired: 'Paired', ambiguous: 'Ambiguous', 'left-only': 'Left plan only', 'right-only': 'Right plan only' }
+const mark = (operator: ComparisonIndex['operators'][number]) => operator.status !== 'paired' ? pairingLabels[operator.status] : [operator.structural ? 'Structure changed' : operator.structureUnknown ? 'Parent relationship unavailable' : '', operator.propertiesChanged ? 'Properties changed' : operator.propertiesUnverified ? 'Property equality unverified (shortened fields)' : ''].filter(Boolean).join(' · ') || 'Paired'
 
 /** Plan History owns the immutable inputs (or standalone `initialInputs` owns its own local run). While mounted, each frozen input keeps one preparation scope for as long as it is held, so a swap
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
@@ -288,8 +289,12 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   const counts = useMemo(() => {
     const operators = comparison?.pairs.flatMap(pair => pair.operators) ?? []
     const ambiguous = operators.filter(op => op.status === 'ambiguous').length, unmatched = operators.filter(op => op.status === 'left-only' || op.status === 'right-only').length
-    return [`${comparison?.pairs.filter(pair => pair.status === 'paired').length ?? 0} paired statements`, `${operators.filter(op => op.status === 'paired').length} paired operators`,
-      ...ambiguous ? [`${ambiguous} ambiguous entries`] : [], ...unmatched ? [`${unmatched} unmatched entries`] : []].join(' · ')
+    const count = (n: number, noun: string) => n ? `${n} ${plural(n, noun)}` : ''
+    return [
+      count(comparison?.pairs.filter(pair => pair.status === 'paired').length ?? 0, 'paired statement'),
+      count(operators.filter(op => op.status === 'paired').length, 'paired operator'),
+      count(ambiguous, 'ambiguous operator'), count(unmatched, 'unmatched operator')
+    ].filter(Boolean).join(' · ') || 'No matching statements'
   }, [comparison])
   return <section ref={container} className="plan-comparison" data-plan-comparison={documentId} aria-label="Plan comparison">
     <div className="comparison-controls">
@@ -319,7 +324,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
       <button type="button" className="ui-button" data-control-variant="secondary" aria-pressed={details} onClick={() => configure({ details: !details })}>Differences</button>
       <button type="button" className="ui-button" data-control-variant="secondary" aria-pressed={pairing} onClick={() => configure({ pairing: !pairing })}>Pairing list</button>
     </div>
-    {!run && <p className="comparison-note">Choose two retained snapshots or open .sqlplan documents. Compare freezes the current XML, including unsaved edits. Later edits, saves, source closure and history removal do not alter these inputs. Compare again to use new contents. Saved XML has no retained capture provenance.</p>}
+    {!run && <EmptyState icon="execution-plan" title="No comparison yet" detail="Choose two plans to compare." />}
     {error && <p className="comparison-note" role="alert">{error}</p>}
     {run && <div className="comparison-provenance"><div className="comparison-inputs">
       {run.inputs.map((input, side) => <button key={side} type="button" className="comparison-input" aria-expanded={provenance[side]} aria-controls={provenance[side] ? `${inputsId}-${side}` : undefined}
@@ -327,12 +332,12 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
         title={(unmatchedStatement(side) ? 'The selected statement has no counterpart in this plan. The plan remains available to inspect.\n' : '') + input.provenance}><Icon name={provenance[side] ? 'chevron-down' : 'chevron-right'} /><span>{sideNames[side]} · {unmatchedStatement(side) && 'No statement counterpart · '}{input.snapshot
       ? `${input.snapshot.captureType === 'actual' ? 'Actual' : input.snapshot.captureType === 'estimated' ? 'Estimated' : 'SQL-returned (unspecified)'} · ${input.snapshot.context.estimateMode ?? 'Mode unavailable'} · ${runStatusWords[input.snapshot.outcome.status]}${input.snapshot.partialExecution ? ' · Partial execution' : ''}`
       : input.document
-        ? `${input.label} · revision ${input.document.revision} · Capture provenance unavailable`
+        ? `${input.label} · revision ${input.document.revision}${input.document.dirty ? ' · Unsaved edits included' : ''}`
         : `${input.label} · ${input.provenance}`}</span></button>)}
       <div className="comparison-controls comparison-pair">
         {!paused && (comparison || !error) && <span className="comparison-counts" role="status" title={comparison && counts}>{comparison ? counts : 'Preparing comparison…'}</span>}
         {comparison && <label>Statement pair <select className="ui-field" aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
-          {comparison.pairs.map((pair, index) => <option key={index} value={index}>{index + 1}. {pair.status} · {(indexes?.[0].statements.get(pair.left ?? '')?.text ?? indexes?.[1].statements.get(pair.right ?? '')?.text)?.slice(0, 72)}</option>)}
+          {comparison.pairs.map((pair, index) => <option key={index} value={index}>{index + 1}. {pairingLabels[pair.status]} · {(indexes?.[0].statements.get(pair.left ?? '')?.text ?? indexes?.[1].statements.get(pair.right ?? '')?.text)?.slice(0, 72)}</option>)}
         </select></label>}
       </div>
     </div>
@@ -347,7 +352,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
       <button type="button" aria-label={`Open ${sideNames[side].toLowerCase()} comparison XML`} onClick={() => {
         documents.openText({ name: `${sideNames[side]} comparison.sqlplan`, text: input.xml, kind: 'sqlplan' }); documents.focusActive()
       }}>Open frozen XML</button>
-      <p>Frozen comparison input. Capture outcome and XML completeness are independent. Diagnostic omissions and parser notices remain visible in each viewer.</p>
+      <p>{input.document ? 'Compare again to include later edits.' : 'Frozen comparison input. Capture outcome and XML completeness are independent. Diagnostic omissions and parser notices remain visible in each viewer.'}</p>
     </div>)}</div>}
     </div>}
     {run && paused && <div className="plan-paused">
@@ -361,7 +366,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     {comparison && run && <>
       {pairing && pair && <div className="comparison-pairing" role="region" aria-label="Operator pairing list">
         <div className="comparison-controls"><button type="button" className="ui-button" data-control-variant="secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous operators</button>
-          <span>{pair.operators.length ? page * pageSize + 1 : 0}–{Math.min((page + 1) * pageSize, pair.operators.length)} of {pair.operators.length} entries</span>
+          <span>{pair.operators.length === 0 ? 'No operators' : pair.operators.length === 1 ? '1 entry' : `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, pair.operators.length)} of ${pair.operators.length} entries`}</span>
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={(page + 1) * pageSize >= pair.operators.length} onClick={() => setPage(page + 1)}>Next operators</button></div>
         {pair.operators.slice(page * pageSize, (page + 1) * pageSize).map((op, offset) => <button type="button" key={page * pageSize + offset} aria-pressed={operatorIndex === page * pageSize + offset}
           onClick={() => select(op.left ? 0 : 1, op.left ?? op.right!)}>{mark(op)} · L: {op.left ? indexes?.[0].nodes.get(op.left)?.physicalOp : 'Unmatched'} · R: {op.right ? indexes?.[1].nodes.get(op.right)?.physicalOp : 'Unmatched'} · {op.reason}</button>)}
