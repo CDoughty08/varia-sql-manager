@@ -295,6 +295,83 @@ public static class SsisHostAuditSecurityChecks
         var lastRowUpdate = (Dictionary<string, object?>)((List<object?>)loopEvents.Single()["updates"]!)[0]!;
         check((long?)lastRowUpdate["rows"] == 12L, $"P1-23: Loop row-count update preserves latest count 12 without Math.Max clamping (got {lastRowUpdate["rows"]})");
 
+        // 2b. UI-016: Coalesced loop transitions emit earliest overwritten terminal closure first, and completed status does not leak StartedAtMs.
+        var closureEvents = new List<Dictionary<string, object?>>();
+        using (var batcher = new ExecutionEventBatcher("run-ui016-host", (val, _) =>
+        {
+            if (val is Dictionary<string, object?> map) closureEvents.Add(map);
+        }, flushIntervalMs: 0))
+        {
+            batcher.EnqueueNodeStatus("{A}", null, "Task A", "succeeded", durationMs: 15, startedAtMs: 45, endedAtMs: 60);
+            batcher.EnqueueNodeStatus("{A}", null, "Task A", "running", startedAtMs: 90);
+            batcher.Flush(essential: true);
+            batcher.EnqueueNodeStatus("{B}", null, "Task B", "succeeded", durationMs: 20, startedAtMs: 100, endedAtMs: 120);
+            batcher.EnqueueNodeStatus("{B}", null, "Task B", "failed");
+            batcher.EnqueueNodeStatus("{C}", null, "Task C", "succeeded", durationMs: 10, startedAtMs: 130, endedAtMs: 140);
+            batcher.EnqueueNodeStatus("{C}", null, "Task C", "skipped");
+            batcher.FlushFinal();
+        }
+        var hostStatusUpdates = closureEvents
+            .Where(e => (string?)e["type"] == "execution.nodeStatus")
+            .SelectMany(e => ((List<object?>)e["updates"]!).Cast<Dictionary<string, object?>>())
+            .ToList();
+        var hostA = hostStatusUpdates.Where(u => (string?)u["executableId"] == "{A}").ToList();
+        var hostB = hostStatusUpdates.Where(u => (string?)u["executableId"] == "{B}").ToList();
+        var hostC = hostStatusUpdates.Where(u => (string?)u["executableId"] == "{C}").ToList();
+        check(hostA.Count == 2
+            && (string?)hostA[0]["status"] == "succeeded"
+            && (long?)hostA[0]["endedAtMs"] == 60L
+            && (string?)hostA[1]["status"] == "running"
+            && (long?)hostA[1]["startedAtMs"] == 90L,
+            "UI-016: ExecutionEventBatcher emits earliest overwritten terminal closure before coalesced running status");
+        check(hostB.Count == 2
+            && (string?)hostB[0]["status"] == "succeeded"
+            && (long?)hostB[0]["endedAtMs"] == 120L
+            && (string?)hostB[1]["status"] == "failed"
+            && !hostB[1].ContainsKey("startedAtMs"),
+            "UI-016: ExecutionEventBatcher preserves terminal closure before timestamp-less failed status without inheriting StartedAtMs");
+        check(hostC.Count == 2
+            && (string?)hostC[0]["status"] == "succeeded"
+            && (long?)hostC[0]["endedAtMs"] == 140L
+            && (string?)hostC[1]["status"] == "skipped",
+            "UI-016: ExecutionEventBatcher preserves terminal closure before skipped status");
+
+        var hostEdgeEvents = new List<Dictionary<string, object?>>();
+        using (var batcher = new ExecutionEventBatcher("run-ui016-host-edges", (val, _) =>
+        {
+            if (val is Dictionary<string, object?> map) hostEdgeEvents.Add(map);
+        }, flushIntervalMs: 0))
+        {
+            batcher.EnqueueNodeStatus("{SAME}", null, "SameInv", "failed", durationMs: 13, startedAtMs: 45, endedAtMs: 58);
+            batcher.EnqueueNodeStatus("{SAME}", null, "SameInv", "failed", durationMs: 15, startedAtMs: 45, endedAtMs: 60);
+            batcher.EnqueueNodeStatus("{TWO}", null, "TwoIters", "succeeded", durationMs: 15, startedAtMs: 45, endedAtMs: 60);
+            batcher.EnqueueNodeStatus("{TWO}", null, "TwoIters", "succeeded", durationMs: 10, startedAtMs: 90, endedAtMs: 100);
+            batcher.Flush(essential: true);
+            for (var i = 0; i < 300; i++)
+            {
+                batcher.EnqueueNodeStatus($"chunk-{i}", null, $"C{i}", "succeeded", durationMs: 5, startedAtMs: 10, endedAtMs: 15);
+                batcher.EnqueueNodeStatus($"chunk-{i}", null, $"C{i}", "running", startedAtMs: 20);
+            }
+            batcher.FlushFinal();
+        }
+        var hostEdgeBatches = hostEdgeEvents.Where(e => (string?)e["type"] == "execution.nodeStatus").ToList();
+        var hostFirstUpdates = ((List<object?>)hostEdgeBatches[0]["updates"]!).Cast<Dictionary<string, object?>>().ToList();
+        var hostSame = hostFirstUpdates.Where(u => (string?)u["executableId"] == "{SAME}").ToList();
+        var hostTwo = hostFirstUpdates.Where(u => (string?)u["executableId"] == "{TWO}").ToList();
+        check(hostSame.Count == 1 && (long?)hostSame[0]["endedAtMs"] == 60L,
+            "UI-016: ExecutionEventBatcher coalesces same-invocation terminal updates into 1 update");
+        check(hostTwo.Count == 2 && (long?)hostTwo[0]["endedAtMs"] == 60L && (long?)hostTwo[1]["startedAtMs"] == 90L,
+            "UI-016: ExecutionEventBatcher preserves earlier terminal when overwritten by a later iteration terminal");
+        var hostChunkBatches = hostEdgeBatches.Skip(1).ToList();
+        var hostChunkFlat = hostChunkBatches.SelectMany(b => ((List<object?>)b["updates"]!).Cast<Dictionary<string, object?>>()).ToList();
+        var hostChunkOrderOk = hostChunkFlat.Count == 600
+            && Enumerable.Range(0, 300).All(i =>
+                (string?)hostChunkFlat[i * 2]["executableId"] == (string?)hostChunkFlat[i * 2 + 1]["executableId"]
+                && (string?)hostChunkFlat[i * 2]["status"] == "succeeded"
+                && (string?)hostChunkFlat[i * 2 + 1]["status"] == "running");
+        check(hostChunkBatches.Count == 2 && hostChunkBatches.All(b => ((List<object?>)b["updates"]!).Count <= ExecutionEventBatcher.MaxUpdatesPerEvent) && hostChunkOrderOk,
+            "UI-016: ExecutionEventBatcher chunks 600 closure+running updates into <= 512 per event preserving closure-before-running order");
+
         // 3. Timer callback exception safety + serialized emitGate on FlushFinal.
         var throwCount = 0;
         using var emitFired = new ManualResetEventSlim(false);

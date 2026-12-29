@@ -43,6 +43,9 @@ public sealed class SsisExecutionOptions
     public IReadOnlyDictionary<string, object?>? ParameterOverrides { get; init; }
     public IReadOnlyDictionary<string, object?>? VariableOverrides { get; init; }
     public ISsisExecutionTelemetrySink? TelemetrySink { get; init; }
+
+    /// <summary>Set for a child package: the node id, in the calling package, of the task that runs it.</summary>
+    internal string? CallingTaskNodeId { get; init; }
     public Func<DateTime>? UtcNowProvider { get; init; }
     public int? MaxConcurrentExecutablesOverride { get; init; }
     public int MaxRecursionDepth { get; init; } = 16;
