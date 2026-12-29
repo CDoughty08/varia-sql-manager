@@ -91,7 +91,7 @@ to these.
 
 ### Runs that were red
 
-Six full runs were red on the way since the failover was added. In none of them was a load doubled or lost against a
+Seven full runs were red on the way since the failover was added. In none of them was a load doubled or lost against a
 rule of this page, and what the test did wrong is repaired:
 
 - **The combinations on SQL Server,** first try of [run
@@ -120,7 +120,12 @@ rule of this page, and what the test did wrong is repaired:
   was away had passed. In a repeated failover the server did not become a copy in its old group, also after six new
   starts of the main server. I did not find out why. Now the test makes sure that the main server has the group, tries
   four times, and otherwise gives the server a new copy. It leaves out what it could not try, says how often, and fails
-  if fewer than 3 of 5 are left.
+  if fewer than 3 of 5 are left. That happened in 1 of 6 such failovers of the next run.
+- **The same,** [run 52442947414](https://github.com/CDoughty08/varia-sql-manager/actions/runs/52442947414), 2 of 124
+  cases, both about [a commit that waits for its copy](#a-commit-that-waits-for-its-copy-on-sql-server). The test
+  expected that the copy has none of the loads. But it had 3 of 10, which had been sent to it while it stood still, and
+  they were loaded once. Of the other 7, a person was asked about 3, and 4 were lost with the setting at 0, as the page
+  says. Now the test judges each load by what the copy has.
 
 ### The failover
 
@@ -731,8 +736,11 @@ The worker gets no answer, so the load is Unknown. Then the main server dies, an
 So Rune needs no small commit as on PostgreSQL. With 0 the server promises no copy, as with an emptied
 `synchronous_standby_names`, and that is a limit. What helps is to [look after a
 failover](#a-copy-that-does-not-know-that-it-is-behind). The table is from SQL Server 2022 and 2025, 5 loads each for
-each setting, and SQL Server 2019 did the same on a PC, 15 of 15. There I also let the copy go on instead of dying
-before it took over. Then it still found the loads in what had been sent to it, and none was lost, 10 of 10.
+each setting, and SQL Server 2019 did the same on a PC, 20 of 20.
+
+The copy can still have such a load, if it was sent before the copy stopped answering. Then nothing is lost. In a later
+run that was so for 3 of 10 loads on SQL Server 2022, and for 10 of 10 on SQL Server 2019 when the copy went on instead
+of dying before it took over.
 
 ## SQL Server
 

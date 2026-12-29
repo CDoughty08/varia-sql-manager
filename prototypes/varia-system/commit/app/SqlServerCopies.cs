@@ -109,17 +109,19 @@ static class SqlServerCopies
         int waiting = count - await SettledAsync(waits);
         dead = true;
         await pair.Main.KillAsync();
-        // It dies too, because it would still find in its memory what had been sent to it while it had stopped.
+        // It dies too, because it would still find in its memory what had been sent to it while it had stopped. Now and then it reads some of that
+        // before it is dead, and then it has those loads. So the loads are judged by what the copy has, and not all of them need to be gone.
         await pair.Copy.KillAsync();
         await pair.Copy.StartAsync();
         await pair.TakeOverAsync();
         there.SetResult();
         await Task.WhenAll(loads.Select(one => one.Running)).WaitAsync(TimeSpan.FromSeconds(120));
         async Task<(Verdict Verdict, string What)[]> JudgeAsync(Side side) => await Task.WhenAll(loads.Where(one => one.Side == side).Select(one => Checker.JudgeAsync(coordinator, side.Target, one.Run, person)));
+        static int Of(IEnumerable<(Verdict Verdict, string What)> some, Verdict verdict) => some.Count(one => one.Verdict == verdict);
         var asked = await JudgeAsync(waits);
-        proof.Case("the connection of a commit that waits for its copy is ended, and the copy takes over without it: Rune does not settle it before, and a person is asked", waiting == count && asked.All(one => one.Verdict == Verdict.Unknown), $"{waiting} of {count} were not settled before the failover, and {asked.Count(one => one.Verdict == Verdict.Unknown)} wait for a person after it");
+        proof.Case("the connection of a commit that waits for its copy is ended, and the copy takes over without it: Rune does not settle it before, and a person is asked", waiting == count && Of(asked, Verdict.Unknown) > 0 && Of(asked, Verdict.Unknown) + Of(asked, Verdict.Right) == count, $"{waiting} of {count} were not settled before the failover, and {Of(asked, Verdict.Unknown)} wait for a person after it. The copy had {Of(asked, Verdict.Right)} all the same, and these are loaded once");
         var lost = await JudgeAsync(alone);
-        proof.Case("a limit: the same with REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 0: the main server goes on alone, Rune settles the load as loaded, and it is lost without a word", lost.All(one => one is { Verdict: Verdict.Wrong } && one.What.Contains("counts as loaded and has no rows")), $"{lost.Count(one => one.Verdict == Verdict.Wrong)} of {count}, such as: {lost[0].What}");
+        proof.Case("a limit: the same with REQUIRED_SYNCHRONIZED_SECONDARIES_TO_COMMIT = 0: the main server goes on alone, Rune settles the load as loaded, and it is lost without a word", Of(lost, Verdict.Wrong) > 0 && lost.All(one => one is { Verdict: Verdict.Right } || one is { Verdict: Verdict.Wrong } && one.What.Contains("counts as loaded and has no rows")), $"{Of(lost, Verdict.Wrong)} of {count}. The copy had {Of(lost, Verdict.Right)} all the same");
         await pair.OldMainComesBackAsync();
     }
 
