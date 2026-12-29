@@ -18,8 +18,11 @@ documented behaviour.
 - Keys in the grid: arrows, Home, End, Ctrl+Home, Ctrl+End, Page Up, Page Down, Tab and Shift+Tab (wrapping rows), F2 or
   Enter to edit, typing to start editing, Escape to cancel an edit, Space to toggle Allow Nulls, and Alt+Down to edit the
   Data Type with its list of types. Shift and Ctrl (⌘ on macOS) with a click on the row selector select several rows; on
-  macOS Control+click opens the menu and keeps the selection, as in the results grid. Save and Generate Change Script
-  first commit the cell being edited.
+  macOS Control+click opens the menu and keeps the selection, as in the results grid. Clicking a cell, or
+  moving to one with the keys, ends the row selection, so Delete Column, Set Primary Key and Ctrl+C act on the current
+  row. A right click on a cell of a selected row makes that cell current and keeps the selection: the menu's Delete
+  Column and Set Primary Key act on the selected rows, and Insert Column goes above the row clicked. Shift+Tab while
+  editing the first column's name stays there. Save and Generate Change Script first commit the cell being edited.
 - Ctrl+C (⌘C on macOS) copies the selected rows, else the current one, as a results grid copies: Column Name, Data Type
   and Allow Nulls (Yes or No), tab-separated, after a header line when Include column headers when copying the results is
   on. While a cell is edited with text selected, it copies that text.

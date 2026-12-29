@@ -318,10 +318,12 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     await act(async () => { rowHeader(1).dispatchEvent(new PointerEvent('pointerdown', { button: 0, shiftKey: true, bubbles: true })) })
     expect(state().selected).toEqual([orderId.key, customerName.key])
 
-    // Right-clicking cells on selected rows (name, type, nulls) preserves both selected rows.
-    for (const cellId of [`${id}-cell-0-name`, `${id}-cell-0-type`, `${id}-cell-1-nulls`]) {
-      await act(async () => { document.getElementById(cellId)!.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })) })
+    // Right-clicking cells on selected rows (name, type, nulls) preserves both selected rows and makes the pressed cell current.
+    for (const [row, column] of [[0, 'name'], [1, 'nulls'], [0, 'type']] as const) {
+      await act(async () => { document.getElementById(`${id}-cell-${row}-${column}`)!.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })) })
       expect(state().selected).toEqual([orderId.key, customerName.key])
+      expect(state().anchor).toBe(orderId.key)
+      expect(state().current).toEqual({ row, column })
     }
     // Middle-click on an unselected cell does nothing.
     await act(async () => { document.getElementById(`${id}-cell-2-name`)!.dispatchEvent(new PointerEvent('pointerdown', { button: 1, bubbles: true })) })
@@ -334,6 +336,18 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     await act(async () => { fixture.designers.deleteColumns(id) })
     expect(state().rows.map(r => r.key)).toEqual([orderId.key, customerName.key])
     expect(state().rows.some(r => r.key === notes.key)).toBe(false)
+  })
+
+  it('inserts a column above the row right-clicked inside a multi-row selection (UI-005)', async () => {
+    const { fixture, id, state } = await mountDesigner(['OrderId', 'CustomerName', 'Notes'])
+    const rowHeader = (index: number) => host.querySelectorAll<HTMLElement>('[role="rowheader"]')[index]!
+    await act(async () => { rowHeader(0).dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    await act(async () => { rowHeader(2).dispatchEvent(new PointerEvent('pointerdown', { button: 0, shiftKey: true, bubbles: true })) })
+    expect(state().current.row).toBe(2)
+    await act(async () => { document.getElementById(`${id}-cell-1-name`)!.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })) })
+    expect(state().selected).toHaveLength(3)
+    await act(async () => { fixture.designers.insertColumn(id) })
+    expect(state().rows.map(row => row.name)).toEqual(['OrderId', '', 'CustomerName', 'Notes'])
   })
 
   it('commits and moves only the cell on Tab and Enter inside an edit (UI-005)', async () => {

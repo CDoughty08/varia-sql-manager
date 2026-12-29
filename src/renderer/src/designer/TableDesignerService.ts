@@ -217,12 +217,13 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   }
   /** A primary key or identity column never allows nulls, so its Allow Nulls is greyed. */
   nullsLocked(state: DesignerState, row: DesignerRow): boolean { return state.primaryKey.includes(row.key) || !!row.identity }
-  /** Moves the current cell and ends any earlier row selection, also when the cell is already current. */
-  setCurrent(id: string, row: number, column: DesignerColumn): void {
+  /** Moves the current cell and ends any earlier row selection, also when the cell is already current. keepSelection
+   *  leaves the selected rows alone, for a press that opens the menu on one of them. */
+  setCurrent(id: string, row: number, column: DesignerColumn, keepSelection = false): void {
     const state = this.get(id)
     if (!state) return
     const index = Math.max(0, Math.min(row, state.rows.length))
-    const clear = state.selected.length > 0 || state.anchor !== undefined
+    const clear = !keepSelection && (state.selected.length > 0 || state.anchor !== undefined)
     if (state.current.row === index && state.current.column === column && !clear) return
     this.patch(id, { current: { row: index, column }, ...clear ? { selected: [], anchor: undefined } : {} })
   }
@@ -815,11 +816,12 @@ export function selectorPress(event: { readonly button: number; readonly ctrlKey
 }
 
 /** What a press on a grid cell does: a primary press moves to the cell (ending any row selection); a secondary press
- *  keeps a selected row's selection so the designer menu acts on it, and otherwise moves to the pressed cell. */
-export function cellPress(event: { readonly button: number; readonly ctrlKey: boolean }, platform: Platform, selected: boolean): 'move' | undefined {
+ *  on a selected row also moves there but keeps the selection: in the designer menu Delete Column and Set Primary Key act
+ *  on the selected rows, and Insert Column on the current one. */
+export function cellPress(event: { readonly button: number; readonly ctrlKey: boolean }, platform: Platform, selected: boolean): 'move' | 'moveKeepingSelection' | undefined {
   const press = pressButton(event, platform)
-  if (!press || (press === 'secondary' && selected)) return undefined
-  return 'move'
+  if (!press) return undefined
+  return press === 'secondary' && selected ? 'moveKeepingSelection' : 'move'
 }
 
 /** Whether a type takes each parameter, for Column Properties' Length, Precision and Scale rows. */

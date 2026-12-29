@@ -620,13 +620,13 @@ describe('table designer', () => {
     expect(cellPress(press(0), 'win32', false)).toBe('move')
     expect(cellPress(press(0, true), 'win32', true)).toBe('move')
     expect(cellPress(press(0, true), 'linux', true)).toBe('move')
-    expect(cellPress(press(2), 'win32', true)).toBeUndefined()
+    expect(cellPress(press(2), 'win32', true)).toBe('moveKeepingSelection')
     expect(cellPress(press(2), 'win32', false)).toBe('move')
     expect(cellPress(press(1), 'win32', false)).toBeUndefined()
     // macOS: Control+click is a secondary click, keeping selection on a selected row and moving on an unselected one.
-    expect(cellPress(press(0, true), 'darwin', true)).toBeUndefined()
+    expect(cellPress(press(0, true), 'darwin', true)).toBe('moveKeepingSelection')
     expect(cellPress(press(0, true), 'darwin', false)).toBe('move')
-    expect(cellPress(press(2), 'darwin', true)).toBeUndefined()
+    expect(cellPress(press(2), 'darwin', true)).toBe('moveKeepingSelection')
     expect(cellPress(press(2), 'darwin', false)).toBe('move')
     expect(cellPress(press(0), 'darwin', true)).toBe('move')
   })
@@ -956,6 +956,35 @@ describe('table designer', () => {
     expect(state().current).toEqual({ row: 2, column: 'name' })
     expect(state().selected).toEqual([])
     expect(state().anchor).toBeUndefined()
+  })
+  it('starts a new range after the empty row, Delete Column or Save ended the selection (UI-005)', async () => {
+    const { designers, id, state } = designer()
+    await settled()
+    for (const name of ['OrderId', 'CustomerName', 'Notes', 'Total']) { designers.setCell(id, state().rows.length, 'name', name); designers.setCell(id, state().rows.length - 1, 'type', 'int') }
+    const names = () => state().rows.filter(row => state().selected.includes(row.key)).map(row => row.name)
+
+    // A click on the empty row's selector.
+    designers.select(id, 0)
+    designers.select(id, state().rows.length)
+    designers.select(id, 2, 'range')
+    expect(names()).toEqual(['Notes'])
+
+    // Delete Column, when the last row toggled is one that stays.
+    designers.select(id, 0)
+    designers.select(id, 3, 'toggle')
+    designers.select(id, 3, 'toggle')
+    designers.deleteColumns(id)
+    expect(state().rows.map(row => row.name)).toEqual(['CustomerName', 'Notes', 'Total'])
+    designers.select(id, 0, 'range')
+    expect(names()).toEqual(['CustomerName'])
+
+    // A successful Save.
+    const saving = designers.save(id)
+    designers.answerName(id, 'Orders')
+    expect(await saving).toBe(true)
+    expect(names()).toEqual([])
+    designers.select(id, 2, 'range')
+    expect(names()).toEqual(['Total'])
   })
 })
 

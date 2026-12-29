@@ -189,7 +189,8 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
     if (mode) service.select(id, row, mode)
   }
   const pressCell = (event: ReactPointerEvent, row: number, column: DesignerColumn) => {
-    if (cellPress(event, platform, state.selected.includes(state.rows[row]?.key ?? -1)) === 'move') move(row, column)
+    const press = cellPress(event, platform, state.selected.includes(state.rows[row]?.key ?? -1))
+    if (press) service.setCurrent(id, row, column, press === 'moveKeepingSelection')
   }
   const current = state.current
   const activeId = `${id}-cell-${current.row}-${current.column}`
