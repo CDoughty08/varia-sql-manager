@@ -293,17 +293,19 @@ describe('a comparison\'s toolbar', () => {
     // Other sides or another matching: what Automatic will find is not known yet.
     expect(during({ ...base, left: right, right: left })).toBe('Automatic')
     expect(during({ ...base, asked: { mode: 'position' } })).toBe('Row position')
-    // The count that gains "(hidden)" is after every other control, and keeps that room while it is not there.
+    // The count that gains "(N hidden)" is after every other control, and always has the room of its longest text.
     pending.mockReturnValue(undefined)
     view.draw({ context: -1 })
     const count = view.toolbar().querySelector<HTMLElement>('.rg-compare-count')!
     expect(count.previousElementSibling!.getAttribute('aria-label')).toBe('Differences')
-    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', ' (1 hidden)'])
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', '1 unchanged (1 hidden)'])
     view.draw({ context: 0, storedRows: 3 })
-    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged (1 hidden)', undefined])
-    // When Changes only leaves 0 unchanged rows hidden (collation-only), keep data-room so toggling All rows moves nothing.
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged (1 hidden)', '1 unchanged (1 hidden)'])
     view.draw({ context: 0, storedRows: 4 })
-    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', ' (1 hidden)'])
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', '1 unchanged (1 hidden)'])
+    // Fewer digits hidden than unchanged: the room is still All rows' own.
+    view.draw({ context: 0, same: 1_000, changed: 0, added: 0, removed: 0, storedRows: 1 })
+    expect([count.textContent, count.dataset.room]).toEqual(['1,000 unchanged (999 hidden)', '1,000 unchanged (1,000 hidden)'])
     // The pressed choice is bold, and each keeps the room for it.
     for (const name of ['All rows', 'Changes only', 'One row', 'Two rows']) expect(view.button(name)!.querySelector<HTMLElement>('.tab-label')!.dataset.label).toBe(name)
   })
@@ -484,8 +486,11 @@ describe('a comparison\'s toolbar', () => {
     expect(place()).toEqual(['', 'Change 2 of 2 shown'])
     sorted.mockRestore()
     view.draw()
-    const room = stylesheetRules().filter(rule => rule.selector === '.rg-compare-position::after' && !rule.at.length).flatMap(rule => rule.declarations)
-    expect(['content', 'visibility'].map(property => room.find(item => item.property === property)?.value)).toEqual(["attr(data-room) / ''", 'hidden'])
+    // Under the text, unseen and without height: the wider of the two sets the width.
+    for (const selector of ['.rg-compare-position::after', '.rg-compare-count[data-room]::after']) {
+      const room = stylesheetRules().filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations)
+      expect(['content', 'height', 'visibility'].map(property => room.find(item => item.property === property)?.value), selector).toEqual(["attr(data-room) / ''", '0', 'hidden'])
+    }
     // No change: both are unavailable and say why; the controls stay in the toolbar.
     view.draw({ units: 0 })
     expect(view.button('Next difference')!.getAttribute('aria-disabled')).toBe('true')

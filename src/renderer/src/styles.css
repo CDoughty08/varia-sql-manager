@@ -2418,7 +2418,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
-/* While the first width measurement is under way, keep headers and cells hidden in place so columns paint once at fitted widths. */
+/* A new grid's headers and cells wait in place for the first measured widths, so the columns appear once (GridView.holdColumns). */
 .rg[data-measuring] .rg-ch, .rg[data-measuring] .rg-head-pin, .rg[data-measuring] .rg-rows { visibility: hidden; }
 .rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .rg-corner { position: sticky; left: 0; top: 0; z-index: 3; flex: none; width: var(--rg-rhw); }
@@ -2848,7 +2848,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .rg-compare-chip:hover:not([aria-disabled="true"]) { background: var(--varia-toolbar-hoverBackground); }
 .rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; }
 .rg-compare-count { flex-shrink: 0; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
-.rg-compare-count[data-room]::after { content: attr(data-room) / ''; visibility: hidden; white-space: pre; }
+.rg-compare-count[data-room] { display: inline-grid; }
+.rg-compare-count[data-room]::after { content: attr(data-room) / ''; height: 0; overflow: hidden; visibility: hidden; }
 .rg-compare-gap { flex: 1 1 auto; min-width: 0; }
 /* Previous and Next Difference with "Change 2 of 31": they never fold; the words go with the chips' when the bar is tight. */
 .rg-compare-nav { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; }
@@ -2970,6 +2971,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 /* The Messages strip under the results: one line (gridLimits.stripLine), opening to the messages. OutputPane caps it at what
    the stack leaves (at most 40 % of the pane), or at the height the user gave it, and never below a few lines; then they scroll. */
 .messages-strip { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; min-height: 0; max-height: 40%; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+/* While a query runs again the line stays, with nothing to open yet: it keeps the focus and takes no press. */
+.messages-strip-toggle[aria-disabled="true"]:hover:not(:disabled) { background: none; color: var(--varia-descriptionForeground); cursor: default; }
 .messages-strip-toggle { display: flex; flex-shrink: 0; align-items: center; gap: 2px; height: 26px; box-sizing: border-box; padding: 0 8px 0 2px; border-radius: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: left; white-space: nowrap; }
 /* Over the strip's top border, as a drawer's divider is over its side, so opening the strip moves nothing for it. */
 .messages-strip > .messages-strip-sash { position: absolute; top: -1px; left: 0; right: 0; }

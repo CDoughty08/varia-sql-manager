@@ -74,7 +74,7 @@ export const gridLimits = {
   overlayScrollBar: 64,
   ariaRowCountMs: 1000, liveRegionMs: 300,
   measureInitialRows: 128, measureFitRows: 4096, measureCap: 512,
-  /** Maximum time a grid holds its headers and cells hidden while the first width measurement completes. */
+  /** The longest a new grid keeps its headers and cells hidden for its first rows, and again for their measurement. */
   measureRevealMs: 100,
   copyStripDelayMs: 300,
   /** An operation over a whole result (a sort or filter, a profile, a pivot, a comparison) shows its progress once it has

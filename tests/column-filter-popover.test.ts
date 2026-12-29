@@ -765,13 +765,14 @@ describe('column filter popover', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const view = fixture({ distinctCount: 67, nulls: 33, rows: 100 })
+      let withU = 0
       const baseRead = vi.mocked(view.list.read).getMockImplementation()!
       vi.mocked(view.list.read).mockImplementation(async o => {
         if (!o.search) return baseRead(o)
         const needle = o.search.toLowerCase()
         const matching: DistinctValue[] = []
         for (let group = 0; group < 67; group++) {
-          const text = 'v' + String(group).padStart(5, '0')
+          const text = 'v' + String(group).padStart(5, '0') + (group < withU ? 'u' : '')
           if (text.toLowerCase().includes(needle)) matching.push({ group, row: group, text, count: 1, checked: view.ticks[group]! })
         }
         return { total: matching.length, offset: o.offset, values: matching.slice(o.offset, o.offset + o.count), checked: view.ticks.filter(Boolean).length, nullsChecked: true }
@@ -791,10 +792,16 @@ describe('column filter popover', () => {
         await view.settle()
       }
       await type('null')
-      expect(foot()).toBe('1 of 67 values and NULL match. 68 ticked.')
-      // Searching a non-null value keeps "and NULL" in the denominator so it agrees with 68 ticked.
+      expect(foot()).toBe('NULL matches. 68 ticked.')
+      // NULL is named only when it matches too, and never counted among the values.
       await type('v00001')
-      expect(foot()).toBe('1 of 67 values and NULL match. 68 ticked.')
+      expect(foot()).toBe('1 of 67 values match. 68 ticked.')
+      await type('zzz')
+      expect(foot()).toBe('0 of 67 values match. 68 ticked.')
+      withU = 11
+      await type('u')
+      expect(foot()).toBe('11 of 67 values and NULL match. 68 ticked.')
+      expect(actionNames(view)).toContain('Tick the matches (12)')
       await type('')
       // Unticking NULL reduces the ticked count by 1 so both counts stay in agreement.
       const nullRow = view.checkboxes()[0]

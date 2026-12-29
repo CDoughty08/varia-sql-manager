@@ -1348,5 +1348,14 @@ describe('measureStripLayout in a narrow strip (UI-190)', () => {
     expect(strip.scrollLeft).toBe(0)
     expect(row.hasAttribute('data-clip-start')).toBe(false)
     expect(row.hasAttribute('data-clip-end')).toBe(false)
+
+    // Scrolled by the reader so that the edge cuts it, the selected tab fades there like any other.
+    strip.scrollLeft = 30
+    expect(measureStripLayout(strip, 2, false)).toBe(2)
+    expect(row.hasAttribute('data-clip-start')).toBe(true)
+    tab1.removeAttribute('data-selected')
+    tab2.setAttribute('data-selected', '')
+    expect(measureStripLayout(strip, 2, false)).toBe(2)
+    expect(row.hasAttribute('data-clip-end')).toBe(true)
   })
 })

@@ -585,6 +585,8 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const rerun = snapshot.residence !== 'remote' || bare ? undefined
     // Stop pressed again while stopping does nothing (stopLoad keeps the first).
     : rerunning ? { text: loadingText(loading, snapshot), label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: stopLoad }
+      // Asked for and not begun: BigQuery estimates it, or its cost prompt waits for an answer.
+      : loadStatus?.pending ? { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Estimating the query before it runs again', waiting: true, run: () => {} }
       : { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Run this result\'s query again in BigQuery and show the new result here: it is estimated first',
         run: () => { if (current()) void results.rerun(tabId, key).then(refused => { if (refused && current()) results.announce(tabId, refused) }) } }
   const quiet = loadNote !== undefined && other === loadNote

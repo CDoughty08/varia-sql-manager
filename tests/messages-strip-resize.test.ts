@@ -195,6 +195,26 @@ describe('the Messages strip', () => {
     expect(pane.strip()).toBeNull()
     pane.close()
   })
+  it('keeps the focus on its line through a rerun, and gives it to the shown tab when the run leaves nothing to read', async () => {
+    const f = fixture(), id = f.query('a.sql')
+    live(f, id, 'q1', 'server')
+    const pane = f.mount(id), toggle = pane.toggle()
+    act(() => toggle.focus())
+    // Unavailable while the query runs, but focusable: a disabled button would drop the focus, and the next F5 with it.
+    act(() => { f.results.begin(id, 'q2') })
+    expect([pane.toggle(), document.activeElement]).toEqual([toggle, toggle])
+    expect([toggle.disabled, toggle.getAttribute('aria-disabled')]).toEqual([false, 'true'])
+    act(() => toggle.click())
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    const finish = (queryId: string, kind: MessageEntry['kind'], resultId: number) => act(() => { f.results.finish(id, queryId, { summary: summaryOf([descriptor(resultId, { rowsRead: 0, rowsStored: 0, rowsAvailable: 0 })], { messages: [{ text: 'A message', kind }] }) }) })
+    finish('q2', 'server', 2)
+    expect([pane.toggle(), document.activeElement]).toEqual([toggle, toggle])
+    expect(toggle.hasAttribute('aria-disabled')).toBe(false)
+    act(() => { f.results.begin(id, 'q3') })
+    finish('q3', 'info', 3)
+    expect(pane.strip()).toBeNull()
+    await vi.waitFor(() => expect(document.activeElement).toBe(pane.host.querySelector('[data-output-tab="results"]')))
+  })
   it('leaves room for one whole grid in either layout, even over empty results', () => {
     for (const layout of ['stacked', 'tabs'] as const) {
       const f = fixture(), id = f.query('a.sql')

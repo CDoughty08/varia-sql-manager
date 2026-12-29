@@ -1449,6 +1449,14 @@ try {
   await clickToolbarAction(runBar, 'Problems')
   const problemsPanel = page.getByRole('region', { name: /Problems for LoadSales/ })
   await expect(problemsPanel).toBeVisible()
+  // The shown tab has the colours of the query output's shown tab.
+  expect(await problemsPanel.getByRole('tab', { name: /^Problems/, selected: true }).evaluate(tab => {
+    const probe = document.body.appendChild(document.createElement('i'))
+    probe.style.cssText = 'background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground)'
+    const [shown, wanted] = [tab, probe].map(element => { const style = getComputedStyle(element); return [style.backgroundColor, style.color] })
+    probe.remove()
+    return shown.every((value, at) => value === wanted[at])
+  })).toBe(true)
   await expect(problemsPanel.getByRole('list', { name: 'Package diagnostics' })).toContainText(/SSIS00[1-9]|SSIS01[0-2]/, { timeout: 15_000 })
   await clickToolbarAction(runBar, 'Timeline')
   // Beside the Properties dock the run bar folds its secondary buttons; a folded toggle's menu entry shows its new state.

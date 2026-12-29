@@ -469,10 +469,11 @@ export class GridView {
   private unread = false
   private waiting = false
   private waitTimer: ReturnType<typeof setTimeout> | undefined
-  /** Headers and cells stay hidden until the first width measurement completes, bounded by g.measureRevealMs. */
-  private measuringHidden = false
-  private measureRevealExpired = false
-  private measureRevealTimer: ReturnType<typeof setTimeout> | undefined
+  /** Headers and cells wait, hidden, for the first widths (holdColumns); the timer ends the wait, which is for the first
+   *  rows until `heldForMeasure`. */
+  private columnsHeld = false
+  private heldForMeasure = false
+  private holdTimer: ReturnType<typeof setTimeout> | undefined
   private waitRow = -1
   private waitColumn = -1
   private scrollSettleAt = 0
@@ -1204,7 +1205,7 @@ export class GridView {
     if (this.ariaTimer !== undefined) { clearTimeout(this.ariaTimer); this.ariaTimer = undefined }
     if (this.orderTimer !== undefined) { clearTimeout(this.orderTimer); this.orderTimer = undefined }
     if (this.waitTimer !== undefined) { clearTimeout(this.waitTimer); this.waitTimer = undefined }
-    if (this.measureRevealTimer !== undefined) { clearTimeout(this.measureRevealTimer); this.measureRevealTimer = undefined }
+    if (this.holdTimer !== undefined) { clearTimeout(this.holdTimer); this.holdTimer = undefined }
   }
   dispose(): void {
     if (this.disposed) return
@@ -1213,7 +1214,7 @@ export class GridView {
     this.cancelMeasure()
     // The root is the shell's too: the next view on it waits out its own placeholder delay.
     this.root.classList.remove('rg-waiting')
-    if (this.measuringHidden) { this.measuringHidden = false; this.root.removeAttribute('data-measuring') }
+    if (this.columnsHeld) this.root.removeAttribute('data-measuring')
     for (const waiter of this.toneWaiters.splice(0)) waiter.resolve(undefined)
     const alive = (GridView.alive.get(this.o.entry) ?? 1) - 1
     if (alive > 0) GridView.alive.set(this.o.entry, alive); else GridView.alive.delete(this.o.entry)
@@ -2655,7 +2656,7 @@ export class GridView {
     if (this.syncPinnedPools(nextPinnedCount)) columnsMoved = true
     this.unread = false
     this.paint(range, headerRange, drawnRows, drawnColumns, rebased, columnsMoved, scrollMoved)
-    this.syncMeasuring(widths, rows, snapshot.state)
+    if (!widths.columnsShown) this.holdColumns(widths, rows, snapshot.state)
     this.markWaiting(range)
     if (this.rotated) this.paintBands(headerRange, Math.max(0, Math.min(height - g.headerHeight, drawnRows * g.rowHeight - virtualTop)))
     this.aria(snapshot.state, rows)
@@ -3335,25 +3336,24 @@ export class GridView {
     else target.removeAttribute('aria-sort')
   }
 
-  /** While the first width measurement is under way, keep headers and cells hidden in place (bounded by g.measureRevealMs)
-   *  so columns appear once at their fitted widths instead of snapping from type-hint placeholders. */
-  private syncMeasuring(kept: { readonly sized?: boolean }, rows: number, state: string): void {
-    const hold = !kept.sized && this.unmeasured !== kept && !this.measureRevealExpired && this.columns > 0
-      && (this.measuring !== undefined || this.measureRetry !== undefined || (rows === 0 && state === 'open'))
-    if (!hold) {
-      if (this.measureRevealTimer !== undefined) { clearTimeout(this.measureRevealTimer); this.measureRevealTimer = undefined }
-      if (this.measuringHidden) { this.measuringHidden = false; this.root.removeAttribute('data-measuring') }
-      return
+  /** Before a grid first shows its columns: keeps the headers and cells hidden in place while the first rows are on their way
+   *  and while they are measured, each for at most g.measureRevealMs, so the columns appear once, at their fitted widths.
+   *  Columns shown once are never hidden again (`columnsShown`, kept with the widths), whatever has them measured again. */
+  private holdColumns(kept: NonNullable<GridViewState['transposed']> | GridViewState, rows: number, state: string): void {
+    const measuring = this.measuring !== undefined || this.measureRetry !== undefined
+    if (kept.sized || this.unmeasured === kept || this.columns === 0 || !measuring && (rows > 0 || state !== 'open')) { this.showColumns(kept); return }
+    if (!this.columnsHeld) { this.columnsHeld = true; this.root.setAttribute('data-measuring', '') }
+    if (this.holdTimer !== undefined) {
+      if (!measuring || this.heldForMeasure) return
+      clearTimeout(this.holdTimer)
     }
-    if (!this.measuringHidden) { this.measuringHidden = true; this.root.setAttribute('data-measuring', '') }
-    if (this.measureRevealTimer === undefined) {
-      this.measureRevealTimer = setTimeout(() => {
-        this.measureRevealTimer = undefined
-        if (this.disposed) return
-        this.measureRevealExpired = true
-        if (this.measuringHidden) { this.measuringHidden = false; this.root.removeAttribute('data-measuring') }
-      }, g.measureRevealMs)
-    }
+    this.heldForMeasure = measuring
+    this.holdTimer = setTimeout(() => { this.holdTimer = undefined; this.showColumns(kept) }, g.measureRevealMs)
+  }
+  private showColumns(kept: { columnsShown?: boolean }): void {
+    kept.columnsShown = true
+    if (this.holdTimer !== undefined) { clearTimeout(this.holdTimer); this.holdTimer = undefined }
+    if (this.columnsHeld) { this.columnsHeld = false; this.root.removeAttribute('data-measuring') }
   }
 
   /** Extra room reserved in a live/growing header so its sort arrow and funnel never cut the column name. */

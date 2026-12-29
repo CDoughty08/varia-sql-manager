@@ -284,7 +284,7 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
       title="Drag to resize · Double-click to size automatically"
       onDragPreview={setDragged} onCommit={next => output.setStripHeight(tabId, next)} onReset={() => output.setStripHeight(tabId, undefined)} />}
     <button ref={toggle} type="button" className="messages-strip-toggle" aria-label={holding ? 'Messages, running' : summary.label} aria-describedby={!open && summary.firstError ? errorId : undefined} aria-expanded={open} aria-controls={open ? id : undefined}
-      disabled={holding} title={!open && summary.firstError ? summary.firstError : undefined} onClick={() => { if (!holding) results.setStrip(tabId, !open) }}>
+      aria-disabled={holding || undefined} title={!open && summary.firstError ? summary.firstError : undefined} onClick={() => { if (!holding) results.setStrip(tabId, !open) }}>
       <Icon name={open ? 'chevron-down' : 'chevron-right'} /><span className="messages-strip-name">Messages</span>
       {holding ? <span className="messages-strip-facts"> · running</span>
         : <span className="messages-strip-facts"> · {formatCount(summary.count)} · <span className={summary.errors > 0 ? 'messages-strip-errors' : undefined}>{summary.errorText}</span></span>}
@@ -600,7 +600,6 @@ function OutputPane(props: Props) {
   // One view at a time under tabs, or every view stacked (queryResults.grid.layout). Peek's bare runs are never drawn here.
   const tabs = layoutTabs && !tab?.bare
   const summaryActive = isSummaryActive(tab)
-  useRunFocus(root, `${tab?.queryId ?? ''}|${estimated?.requestId ?? ''}|${estimated?.released ?? ''}|${pane}`)
   const layoutFocus = useLayoutFocus(tabs, () => tabId ? results.focusedEntry(tabId)?.key : undefined)
   const plans = plansOf(tab)
   const planCount = estimated ? estimated.result?.plans.length ?? 0 : plans.length
@@ -630,6 +629,8 @@ function OutputPane(props: Props) {
   const stripSummary = tab ? messagesSummary(tab.messages) : undefined
   const stripHeld = !!tab?.heldStrip && tab.status === 'running'
   const showStrip = !!tab && hasSets && (messages > 0 && (stripSummary!.readable || tab.strip) || stripHeld)
+  // The strip's line can go with the focus on it: closed by hand, or held through a run that left nothing to read.
+  useRunFocus(root, `${tab?.queryId ?? ''}|${estimated?.requestId ?? ''}|${estimated?.released ?? ''}|${pane}|${showStrip}`)
   const [summaryOpen, setSummaryOpen] = useState(false)
   const comparisonNotices = useComparisonNotices(tab?.sets ?? noSets)
   let need = 0, least = 0

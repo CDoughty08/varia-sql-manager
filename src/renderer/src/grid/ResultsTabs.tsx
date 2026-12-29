@@ -69,9 +69,10 @@ export function measureStripLayout(strip: HTMLElement | null, count: number, rev
   }
   const selectedLeft = selected ? selected.left - targetScroll : Number.NaN
   const selectedRight = selected ? selectedLeft + selected.width : Number.NaN
-  // Leave out edge fades that would wash over the selected tab itself (e.g. its close button in a narrow strip).
-  const clipStart = targetScroll > 0 && !(selected && selectedRight > 0 && selectedLeft < stripFade)
-  const clipEnd = targetScroll + viewWidth < totalWidth - 1 && !(selected && selectedLeft < viewWidth && selectedRight > viewWidth - stripFade)
+  // A selected tab whole in the strip gets no fade over it (its close button, in a narrow strip); one the edge cuts does.
+  const selectedWhole = selectedLeft >= -1 && selectedRight <= viewWidth + 1
+  const clipStart = targetScroll > 0 && !(selectedWhole && selectedLeft < stripFade)
+  const clipEnd = targetScroll + viewWidth < totalWidth - 1 && !(selectedWhole && selectedRight > viewWidth - stripFade)
   if (reveal && targetScroll !== scrollLeft) strip.scrollLeft = targetScroll
   row.toggleAttribute('data-clip-start', clipStart)
   row.toggleAttribute('data-clip-end', clipEnd)

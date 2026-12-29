@@ -458,7 +458,8 @@ added and removed rows). New comparisons use **Options › Query Results › SQL
 Rows of a comparison** (`queryResults.compare.rows`, All rows by default); the toolbar changes one comparison in place.
 With Changes only and no sort or filter on the comparison, a dashed rule above a row marks unchanged rows left out before
 it, and one under the last row those after it; the row's number names them ("312 unchanged rows hidden", "12 unchanged
-rows hidden after it") in its tooltip and for screen readers. The toolbar counts the unchanged rows, with "(N hidden)" when Changes only leaves unchanged rows out.
+rows hidden after it") in its tooltip and for screen readers. The toolbar counts the unchanged rows, and says how many
+of them Changes only hides ("312 unchanged (310 hidden)"). Rows that differ only by collation stay in view.
 
 When the result memory cannot hold every row, All rows is refused: in the Compare popover it says "Not enough result
 memory for all rows." with **Show changes only**; once the popover has closed, the results toolbar says it for that pair,
@@ -782,8 +783,10 @@ messages follow the same rules as those of a run with results. A successful run 
 **Execution plan**.
 
 Click the strip's line to open or close it. Closing it lasts for this run. Opening it also applies to later runs, even
-those with only row counts, until you close it. A pane too short for the grids and the strip still starts it closed. After
-a run with only row counts, closing the strip removes its line, and the messages stay in the **Messages** tab.
+those with only row counts, until you close it. When you run the query again, the line stays where it is, closed, and says
+"Messages · running" until the run ends or prints something to read. Only then does it open. A pane too short for the
+grids and the strip still starts it closed. After a run with only row counts, closing the strip removes its line, and
+the messages stay in the **Messages** tab.
 
 Drag the divider at the top of an open strip to resize it, or focus the divider and press **Up** and **Down** (with
 **Shift** for larger steps, **End** for the tallest). By itself the strip shows a few lines. You can make it taller, as
@@ -795,7 +798,11 @@ didn't open it in this run. The divider doesn't respond while the pane has no ro
 The full **Messages** log and the strip under **Results** remember separate selections, scroll positions
 and server filters for the current run. You can read an earlier error in the strip while the full log follows
 new messages. If you scroll up to pause, switching tabs keeps your place. Scroll back to the bottom to follow
-new messages again. Both the strip and the full log jump to the first error once on a finished run with errors, so reopening them leaves you where you were.
+new messages again.
+
+Each goes to the first error once, so coming back to it leaves you where you were. The strip does so as soon as the error
+arrives. The full log does so the first time you show it after the run has ended. If it is already open when the run ends,
+it doesn't move.
 
 **Close Results** releases the grids and keeps the log. Running the query again starts a new log.
 

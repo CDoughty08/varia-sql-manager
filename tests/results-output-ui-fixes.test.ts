@@ -23,6 +23,7 @@ import type { GridViewState, ResultSetEntry } from '../src/renderer/src/results/
 import ClientStatisticsPane from '../src/renderer/src/statistics/ClientStatisticsPane'
 import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
+import { stylesheetRules } from './fixtures/css-rules'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -147,6 +148,7 @@ describe('UI-138: Full Messages tab jumps to first error once on a finished run'
   })
 })
 
+// The drawn results are in results-smoke.mjs (the mark in a narrow pane) and ssis-studio-smoke.mjs (the tabs' colours).
 describe('UI-140 & UI-318: CSS rules for narrow Messages error mark and SSIS active output tab', () => {
   const css = readFileSync(resolve('src/renderer/src/styles.css'), 'utf8')
 
@@ -163,9 +165,13 @@ describe('UI-140 & UI-318: CSS rules for narrow Messages error mark and SSIS act
     expect(narrowForcedAt).toBeGreaterThan(activeResetAt)
   })
 
-  it('UI-318: matches .ssis-dock-tab.is-active and its hover rule to .output-views button.active tokens', () => {
-    expect(css).toContain('.ssis-dock-tab.is-active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); border-color: transparent; font-weight: 600; transition: none; }')
-    expect(css).toMatch(/button\.ssis-dock-tab\.is-active:hover:not\(:disabled\)\s*\{\s*background:\s*var\(--varia-list-inactiveSelectionBackground\);\s*color:\s*var\(--varia-panelTitle-activeForeground\);/)
+  it('UI-318: gives the active SSIS output tab, hovered or not, the colours of the active output tab', () => {
+    const rules = stylesheetRules().filter(rule => !rule.at.length)
+    const colours = (selector: string) => ['background', 'color'].map(property => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value)
+    const own = colours('.output-views button.active')
+    expect(own.every(Boolean)).toBe(true)
+    expect(colours('.ssis-dock-tab.is-active')).toEqual(own)
+    expect(colours('button.ssis-dock-tab.is-active:hover:not(:disabled)')).toEqual(own)
   })
 })
 
@@ -192,6 +198,34 @@ describe('UI-152: Expired BigQuery rerun strip tone and toolbar running status',
     expect(rerunStrip.classList.contains('error')).toBe(false)
     expect(rerunStrip.classList.contains('plain')).toBe(true)
     expect(rerunStrip.getAttribute('title')).toBe(progressText)
+  })
+
+  it('holds Re-run… off, in place and focusable, while the query is estimated and its cost prompt waits', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const tabId = f.documents.create('bq.sql', 'SELECT 1', 'master').id
+    cleanups.push(f.output.mount(tabId, document))
+    act(() => {
+      f.results.begin(tabId, 'q1')
+      f.results.finish(tabId, 'q1', { summary: summaryOf([descriptor(1, { residence: 'remote', rowsRead: 100, rowsStored: 0, rowsAvailable: 100 })]) })
+      f.output.show(tabId, 'results')
+    })
+    const key = f.results.getSnapshot()[tabId].sets[0].key
+    act(() => { f.results.markExpired(tabId, key) })
+    const { host } = mountIn(f as unknown as Workbench, createElement(OutputPane, { tabId, name: 'bq.sql', cross: false, axis: 'below', activate: vi.fn() }))
+    const button = () => host.querySelector<HTMLButtonElement>('.rg-strip-action')!
+    await act(() => vi.waitFor(() => expect(button()?.textContent).toBe('Re-run…')))
+    expect(button().hasAttribute('aria-disabled')).toBe(false)
+    const rerun = vi.spyOn(f.results, 'rerun').mockResolvedValue(undefined)
+    const before = button()
+    act(() => {
+      const snap = f.results.getSnapshot()
+      ;(f.results as unknown as { publish: (s: unknown) => void }).publish({ ...snap, [tabId]: { ...snap[tabId], loads: new Map([[key, { stopping: false, kind: 'rerun' as const, pending: true }]]) } })
+    })
+    expect(button()).toBe(before)
+    expect([button().textContent, button().disabled, button().getAttribute('aria-disabled'), button().title]).toEqual(['Re-run…', false, 'true', 'Estimating the query before it runs again'])
+    act(() => button().click())
+    expect(rerun).not.toHaveBeenCalled()
   })
 
   it('OutputPane RunSummaryView shows Executing while a non-pending rerun is running, and Completed while pending', () => {
@@ -324,31 +358,43 @@ describe('UI-176: Output progress focus restoration and non-repeated phase word'
 })
 
 describe('UI-192: ClientStatisticsPane passes fillColumn for Definition', () => {
-  it('stretches the Definition column via fillColumn (data-grow-columns on the grid)', () => {
+  it('gives the Definition column the room the others leave', async () => {
     const f = workbenchFixture()
     cleanups.push(f.dispose)
+    const width = 2_000
+    for (const [name, value] of [['clientWidth', width], ['offsetWidth', width], ['clientHeight', 300]] as const) {
+      const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)
+      Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get: () => value })
+      cleanups.push(() => { if (before) Object.defineProperty(HTMLElement.prototype, name, before); else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name] })
+    }
     const tabId = f.documents.create('q.sql', 'SELECT 1', 'master').id
     act(() => {
       f.queries.statistics.begin(tabId, 'q1', 'c1', 'master', false)
       f.queries.statistics.finish(tabId, 'q1', { status: 'completed', clientStatistics: { counters: { BytesSent: 10 }, collectionElapsedMs: 5 } } as never)
     })
     const { host } = mountIn(f as unknown as Workbench, createElement(ClientStatisticsPane, { tabId }))
-    const grid = host.querySelector<HTMLElement>('[role="grid"]')!
-    expect(grid).not.toBeNull()
-    // GridView sets data-grow-columns whenever fillColumn is provided.
-    expect(grid.hasAttribute('data-grow-columns')).toBe(true)
+    expect(host.querySelector('[role="grid"]')).not.toBeNull()
+    const state = f.queries.statistics.gridState(f.queries.statistics.getSnapshot()[tabId].at(-1)!)
+    // Less than a row number column of the pane is left over.
+    await vi.waitFor(() => {
+      const total = state.widths!.reduce((sum, item) => sum + item, 0)
+      expect(total).toBeGreaterThan(width - 100)
+      expect(total).toBeLessThanOrEqual(width)
+    })
+    expect(state.widths!.at(-1)).toBe(Math.max(...state.widths!))
   })
 })
 
 describe('UI-219 & UI-220: Live grid header control room and first-measure paint hold', () => {
-  function makeGrid(o: { growColumns?: boolean; onSort?: boolean; filterable?: ReadonlySet<number>; columns: readonly string[]; unsized?: boolean; measureDelay?: () => Promise<{ rows: number; widths: Uint16Array }> }) {
+  function makeGrid(o: { growColumns?: boolean; onSort?: boolean; filterable?: ReadonlySet<number>; columns: readonly string[]; unsized?: boolean; rows?: number; state?: GridViewState; measureDelay?: () => Promise<{ rows: number; widths: Uint16Array }> }) {
     const cols = o.columns.map(name => ({ name, dataType: 'nvarchar', wire: 'text' as const, nullable: true }))
-    const snapshot = { rowsRead: 2, rowsStored: 2, rowsAvailable: 2, bytesStored: 0, truncatedCells: 0, state: 'complete' as const, incomplete: false }
+    const snapshotOf = (rows: number) => ({ rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells: 0, state: o.rows === undefined ? 'complete' as const : 'open' as const, incomplete: false })
+    let snapshot = snapshotOf(o.rows ?? 2), notify = () => {}
     const handle = {
       key: { generation: 1, resultId: 1 },
       columns: cols,
       getSnapshot: () => snapshot,
-      subscribe: () => () => {},
+      subscribe: (listener: () => void) => { notify = listener; return () => {} },
       getWindow: async (first: number, count: number): Promise<RowWindow> => ({ first, count: Math.min(count, 2), colStart: 0, colEnd: cols.length, text: Array(Math.min(count, 2) * cols.length).fill('x'), flags: new Uint8Array(Math.min(count, 2) * cols.length) }),
       peekWindow: () => undefined,
       prefetch: vi.fn(),
@@ -358,7 +404,7 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
     const root = document.body.appendChild(document.createElement('div'))
     const scroller = root.appendChild(document.createElement('div'))
     for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
-    const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized }
+    const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized }
     const view = new GridView({
       root, scroller, handle, descriptor: desc, state, entry: 'live', resultNumber: 1, resultCount: 1,
       showTypes: false, growColumns: o.growColumns, platform: 'win32',
@@ -367,7 +413,7 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
       onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: err => { throw err }
     })
     cleanups.push(() => { view.dispose(); root.remove() })
-    return { root, state, view, handle }
+    return { root, state, view, handle, arrive: (rows: number) => { snapshot = snapshotOf(rows); notify() } }
   }
 
   it('UI-219: reserves sort and filter button width when measuring a live grid column', async () => {
@@ -385,26 +431,74 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
     expect(sortableFiltered.state.widths![1] - plain.state.widths![1]).toBe(gridLimits.sortButtonWidth)
   })
 
-  it('UI-220: sets data-measuring while initial measurement is in flight and clears once measured or after measureRevealMs', async () => {
+  const held = (grid: { root: HTMLElement }) => grid.root.hasAttribute('data-measuring')
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
+  const stalled = () => new Promise<never>(() => {})
+
+  it('UI-220: hides the columns until they are measured, or for measureRevealMs at most', async () => {
     let resolveMeasure!: (v: { rows: number; widths: Uint16Array }) => void
     const pending = new Promise<{ rows: number; widths: Uint16Array }>(resolve => { resolveMeasure = resolve })
     const grid = makeGrid({ columns: ['a', 'b'], unsized: true, measureDelay: () => pending })
     grid.view.invalidate()
-    await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
-    expect(grid.root.hasAttribute('data-measuring')).toBe(true)
-
+    await vi.waitFor(() => expect(held(grid)).toBe(true))
     resolveMeasure({ rows: 2, widths: Uint16Array.from([4, 4]) })
-    await new Promise(resolve => setImmediate(resolve))
-    await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
+    await vi.waitFor(() => expect(held(grid)).toBe(false))
     expect(grid.state.sized).toBe(true)
-    expect(grid.root.hasAttribute('data-measuring')).toBe(false)
 
-    // When measurement stalls beyond measureRevealMs, data-measuring clears so the grid still reveals.
-    const stalled = makeGrid({ columns: ['a', 'b'], unsized: true, measureDelay: () => new Promise(() => {}) })
-    stalled.view.invalidate()
-    await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)))
-    expect(stalled.root.hasAttribute('data-measuring')).toBe(true)
-    await new Promise(resolve => setTimeout(resolve, gridLimits.measureRevealMs + 30))
-    expect(stalled.root.hasAttribute('data-measuring')).toBe(false)
+    const slow = makeGrid({ columns: ['a', 'b'], unsized: true, measureDelay: stalled })
+    slow.view.invalidate()
+    await vi.waitFor(() => expect(held(slow)).toBe(true))
+    await vi.waitFor(() => expect(held(slow)).toBe(false))
+    expect(slow.state.sized).toBe(false)
+  })
+
+  it('UI-220: gives the measurement its own limit when the first rows come late in the wait for them', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    const grid = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, measureDelay: stalled })
+    grid.view.invalidate()
+    vi.advanceTimersByTime(20)
+    expect(held(grid)).toBe(true)
+    vi.advanceTimersByTime(gridLimits.measureRevealMs - 40)
+    grid.arrive(2)
+    vi.advanceTimersByTime(60)
+    expect(held(grid)).toBe(true)
+    vi.advanceTimersByTime(gridLimits.measureRevealMs)
+    expect(held(grid)).toBe(false)
+  })
+
+  it('UI-220: never hides columns that have been on screen, whoever has them measured again', async () => {
+    const grid = makeGrid({ columns: ['a', 'b'], unsized: true })
+    grid.view.invalidate()
+    await vi.waitFor(() => expect(grid.state.sized && !held(grid)).toBe(true))
+    await frame()
+    let hidden = 0
+    const watch = new MutationObserver(() => { hidden++ })
+    // A value outgrew its column (LocalGrid's Refresh, a chart table's tick), and the new measure takes its time.
+    vi.mocked(grid.handle.measure).mockImplementation(stalled)
+    const measured = vi.mocked(grid.handle.measure).mock.calls.length
+    watch.observe(grid.root, { attributes: true, attributeFilter: ['data-measuring'] })
+    grid.state.sized = false
+    grid.view.invalidate()
+    await vi.waitFor(() => expect(vi.mocked(grid.handle.measure).mock.calls.length).toBeGreaterThan(measured))
+    await frame()
+    expect([hidden, held(grid)]).toEqual([0, false])
+    // The same columns in a view built again.
+    const again = makeGrid({ columns: ['a', 'b'], state: grid.state, measureDelay: stalled })
+    again.view.invalidate()
+    await vi.waitFor(() => expect(again.handle.measure).toHaveBeenCalled())
+    await frame()
+    expect(held(again)).toBe(false)
+    watch.disconnect()
+  })
+
+  it('UI-220: shows the headers when the first rows are slow, and leaves them there', async () => {
+    const grid = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, measureDelay: stalled })
+    grid.view.invalidate()
+    await vi.waitFor(() => expect(held(grid)).toBe(true))
+    await vi.waitFor(() => expect(held(grid)).toBe(false))
+    grid.arrive(2)
+    await vi.waitFor(() => expect(grid.handle.measure).toHaveBeenCalled())
+    await frame()
+    expect(held(grid)).toBe(false)
   })
 })

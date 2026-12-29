@@ -418,7 +418,9 @@ export interface PushedView { readonly from: number; readonly activeRow: number 
 export interface GridViewState {
   topRow: number; virtualTop: number; scrollLeft: number; widths?: Float64Array
   pushed?: PushedView
-  userSized?: Set<number>; sized: boolean;
+  userSized?: Set<number>; sized: boolean
+  /** The columns have been on screen (GridView.holdColumns): measuring them again never hides them. */
+  columnsShown?: boolean
   /** The widths the first rows asked for, without the user's own (NaN for a column sized before them): what a re-run's grid
    *  starts from (ResultsService.keepWidths). */
   measured?: Float64Array
@@ -440,7 +442,7 @@ export interface GridViewState {
   /** What the transposed view keeps apart from the table's: its scroll offsets, the width its drawn columns share and the
    *  columns sized apart from it (grid/uniform-layout.ts), whether the first rows have set that width, and the name column's
    *  width once the user has sized it. The selection is the one above, in the result's rows and columns, in both. */
-  transposed?: { topRow: number; virtualTop: number; scrollLeft: number; pushed?: PushedView; width: number; overrides: Map<number, number>; sized: boolean; nameWidth?: number }
+  transposed?: { topRow: number; virtualTop: number; scrollLeft: number; pushed?: PushedView; width: number; overrides: Map<number, number>; sized: boolean; columnsShown?: boolean; nameWidth?: number }
   /** Per-result-entry pinned, hidden and reordered column layout (independent of `hidden-columns.ts` protocol suffixes). */
   columnLayout?: ColumnLayoutState
   /** Display-coordinate selection while `columnLayout` is non-default, kept in sync with descriptor-space `selection`. */
@@ -1976,11 +1978,12 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     }
   }
   /** The remembered widths, for a query's result with the same columns. Its first rows still measure it (`sized` stays
-   *  false), so values that changed get the width they need. */
-  private seededWidths(tabId: string, key: EntryKey): Pick<GridViewState, 'widths' | 'rowsBefore'> {
+   *  false), so values that changed get the width they need. They need no hiding until then (`columnsShown`): the headers stay
+   *  through the re-run. */
+  private seededWidths(tabId: string, key: EntryKey): Pick<GridViewState, 'widths' | 'rowsBefore' | 'columnsShown'> {
     const entry = this.entry(this.runs.get(tabId), key)
     const kept = entry?.ordinal === undefined ? undefined : this.widths.get(tabId)?.get(entry.ordinal)
-    return kept && alikeColumns(kept.columns, entry!.descriptor.columns) ? { widths: kept.measured.slice(), rowsBefore: kept.rows } : {}
+    return kept && alikeColumns(kept.columns, entry!.descriptor.columns) ? { widths: kept.measured.slice(), rowsBefore: kept.rows, columnsShown: true } : {}
   }
 
   /** Whether an entry's view can be drawn transposed: a query's rows or a pivot (never a comparison or a plan set), while its
