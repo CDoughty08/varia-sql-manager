@@ -163,14 +163,13 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const checks = useMemo(() => truncated ? [] : flowChecks(draft.steps, flow), [draft.steps, flow, truncated])
   // Show: Steps, or a run drawn over the graph (Run, or Live run while the job runs).
   const run = useFlowRun(state, model, draft.steps, flow, service)
-  const history = service.history.get(state.id)
-  // A run in which no step failed chooses no row, so the list goes to the step the graph stands on. Run's selection is History's own (flowStep):
-  // reading or following a run never moves the step the editor has open.
-  const unchosen = run?.overlay === 'last' && !run.reading && !!run.passes.length && !state.stepEditor && selectedStep && !history?.wanted && history?.step === undefined ? selectedStep.key : undefined
-  useEffect(() => { if (unchosen) service.history.pickFlowStep(state.id, unchosen) }, [unchosen, service, state.id])
-  const running = !!state.live?.running
   // The switch shows the overlay chosen, even while its run is not readable yet (no connection): the panel says why nothing is drawn.
   const shown = service.flowOverlayOf(state.id) ?? 'targets'
+  const history = service.history.get(state.id)
+  // The list follows the graph's step, never the other way round: as Run or this view opens, the editor closes, a step is picked or the run's
+  // rows arrive. Before the paint, so the two are never seen apart.
+  useLayoutEffect(() => { service.alignRun(state.id) }, [service, state.id, state.frame.section, state.stepEditor, shown, selectedStep?.key, history?.stepsFor, history?.step])
+  const running = !!state.live?.running
   // A job not saved yet has no history to draw.
   const unsaved = !model.job?.jobId
   // Live run turning on or off by itself unmounts the panel (or disables its radio) under the keyboard focus: it goes to the Show switch, and
@@ -495,7 +494,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
       <div className="agent-flow-side" ref={sideRef}>
         <div className="agent-flow-side-inner">
         {run && !editing ? <>
-          {run.overlay === 'last' ? <LastRunPanel state={state} model={model} run={run} selected={selected} service={service} select={at => { const step = steps[at]; if (step) service.selectStep(state.id, step.key) }} />
+          {run.overlay === 'last' ? <LastRunPanel state={state} model={model} run={run} selected={selected} service={service} pick={(instance, at) => service.pickRunPass(state.id, instance, steps[at]?.key)} />
             : <LiveRunPanel state={state} model={model} run={run} flow={flow} service={service} />}
           {selectedSection}
         </> : shown !== 'targets' && !editing ? <>

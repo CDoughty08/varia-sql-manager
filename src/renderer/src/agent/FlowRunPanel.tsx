@@ -74,7 +74,7 @@ function Reading({ service, id, words }: { readonly service: JobDocumentService;
 }
 
 /** Run's panel: the run's summary, every pass in order, and the selected (at first the failed) step's whole message. */
-export function LastRunPanel({ state, model, run, selected: at, service, select }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly selected: number; readonly service: JobDocumentService; readonly select: (at: number) => void }) {
+export function LastRunPanel({ state, model, run, selected: at, service, pick }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly run: FlowRun; readonly selected: number; readonly service: JobDocumentService; readonly pick: (instance: number, at: number) => void }) {
   const history = service.history
   const view = history.get(state.id)
   const ended = history.ended(state.id)
@@ -115,7 +115,7 @@ export function LastRunPanel({ state, model, run, selected: at, service, select 
           const last = pass.rows[pass.rows.length - 1]!
           return <tr key={last.instance} aria-selected={last.instance === view.step}>
             <td>{index + 1}</td>
-            <td><button type="button" className="link-button" aria-pressed={last.instance === view.step} onClick={() => { history.selectStep(state.id, last.instance); if (pass.at >= 0) select(pass.at) }}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
+            <td><button type="button" className="link-button" aria-pressed={last.instance === view.step} onClick={() => pick(last.instance, pass.at)}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
             <td><span className={toneClass[pass.tone]}>{passWords(pass)}</span></td>
             <td className="mono">{pass.seconds !== undefined ? durationText(pass.seconds) : ''}</td>
           </tr>
@@ -132,7 +132,7 @@ export function LastRunPanel({ state, model, run, selected: at, service, select 
       <pre className="agent-job-history-message-text">{text}</pre>
       {view.notice && <p className="document-status" role="status">{view.notice}</p>}
     </section>}
-    {!chosen && view.wanted && !run.reading && at >= 0 && <section className="agent-flow-sec" aria-label={`Step ${at + 1} message`}>
+    {!chosen && !run.reading && at >= 0 && <section className="agent-flow-sec" aria-label={`Step ${at + 1} message`}>
       <h4>{`Step ${at + 1} message`}</h4>
       <p className="field-note">{view.stepsCut ? `History did not read this step's rows in this run, so there is no message.`
         : runIsInProgress(selected) ? 'This step has not finished in this run, so there is no message yet.' : 'This step did not run in this run, so there is no message.'}</p>

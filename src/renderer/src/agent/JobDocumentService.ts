@@ -132,6 +132,8 @@ export interface JobDocumentState {
   readonly stepsView?: 'flow'
   /** The Flow view docks the selected step's editor beside the graph (double-click, Enter or Edit step), in place of its summary. */
   readonly stepEditor?: true
+  /** The person picked a pass of a step the job no longer has in Flow's Run, so its graph stands on no step until they pick another. */
+  readonly goneStep?: true
   /**
    * What Flow draws over the graph: a run from History (Run) or the running job (Live run); none is Steps. Live run turns on by
    * itself when the job starts and goes back to the overlay before it (`flowBefore`) when the run ends.
@@ -381,11 +383,10 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
           return row && this.get(id)?.draft?.steps.steps[runStepIndex(this.runSteps(id), row, runStepNames(rows))]?.key
         },
         rowOf: (id, rows, key) => {
-          // A step picked and then gone (a new one saved under its id, a discard) leaves the one selected in its place.
-          const steps = this.get(id)?.draft?.steps.steps ?? [], own = steps.findIndex(step => step.key === key)
-          const at = own >= 0 ? own : steps.findIndex(step => step === this.selectedStep(id))
+          const at = this.get(id)?.draft?.steps.steps.findIndex(step => step.key === key) ?? -1
           return at < 0 ? undefined : runPasses(rows, this.runSteps(id)).findLast(pass => pass.at === at)?.rows.at(-1)
-        }
+        },
+        picked: id => this.pickedOnRun(id)
       },
       sampled: id => this.lastRunSampled(id),
       unfiltered: id => { const state = this.get(id); return !!state?.lastRunReads && jobLastRun(state).outcome !== 0 },
@@ -412,7 +413,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   setFlowOverlay(id: string, overlay: 'targets' | 'last' | 'live'): void {
     const state = this.get(id)
     if (!state || (overlay === 'live' && !state.live?.running)) return
-    if (overlay === 'targets') this.patch(id, { flowOverlay: undefined, flowBefore: undefined })
+    if (overlay === 'targets') this.patch(id, { flowOverlay: undefined, flowBefore: undefined, goneStep: undefined })
     else if (overlay === 'last') this.patch(id, { flowOverlay: 'last', flowBefore: undefined })
     else this.patch(id, { flowOverlay: 'live', flowBefore: state.flowOverlay === 'last' ? 'last' : undefined })
   }
@@ -1068,33 +1069,48 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   private runSteps(id: string): FlowRunStep[] {
     return (this.get(id)?.draft?.steps.steps ?? []).map(step => ({ ...step.from !== undefined ? { from: step.from } : {}, name: step.name }))
   }
-  /** Flow draws a run (Run) and no editor is open: its graph then stands on that run's chosen step. Forced colours show List in its place. */
+  /** Flow draws a run (Run) and no editor is open. Forced colours show List in its place. */
   private onRun(id: string): boolean {
     const state = this.get(id)
     return state?.stepsView === 'flow' && !forcedColors() && !state.stepEditor && this.flowOverlayOf(id) === 'last' && !!this.history.get(id)?.selected
   }
-  /** The step Flow's graph stands on, which its keys, menu and summary act on. Under Run that is the run's chosen step, or none for a row whose
-   *  step the job no longer has; a run read or followed there never moves `selectedStep`, which the editor edits. */
+  /** What the person picked, while Run shows: a step, or a pass of a step the job no longer has. Undefined until they pick one. */
+  private pickedOnRun(id: string): { readonly key?: string } | undefined {
+    const state = this.get(id)
+    if (!state || state.frame.section !== 'steps' || !this.onRun(id)) return undefined
+    if (state.goneStep) return {}
+    return state.draft?.steps.steps.some(step => step.key === state.step) ? { key: state.step! } : undefined
+  }
+  /** The step Flow's graph stands on, which its keys, menu and summary act on. A step the person picked stays, whatever runs start, end, are
+   *  followed or read; only until then does Run stand on the run's own (failed) step. A run never moves `selectedStep`, which the editor edits. */
   flowStep(id: string): AgentStepDraft | undefined {
-    const history = this.onRun(id) ? this.history.get(id) : undefined
-    if (!history) return this.selectedStep(id)
-    const key = this.history.flowStep(id), step = key === undefined ? undefined : this.get(id)?.draft?.steps.steps.find(item => item.key === key)
-    // Before the first rows, or once the step picked is gone from the draft, the graph stands where it would without a run.
-    return step ?? (history.step === undefined ? this.selectedStep(id) : undefined)
+    const state = this.get(id), steps = state?.draft?.steps.steps ?? []
+    if (!state || !this.onRun(id)) return this.selectedStep(id)
+    if (state.goneStep) return undefined
+    const picked = steps.find(step => step.key === state.step)
+    if (picked) return picked
+    const key = this.history.flowStep(id), step = steps.find(item => item.key === key)
+    // Before the first rows the graph stands where it would without a run; a chosen row whose step the job no longer has stands on none.
+    return step ?? (this.history.get(id)?.step === undefined ? this.selectedStep(id) : undefined)
   }
-  /** A person picks a step: the one the editor edits, and under Run the list's too. */
-  selectStep(id: string, key: string): void {
-    this.setSelectedStep(id, key)
-    if (this.selectedStep(id)?.key === key) this.showSelectedOnRun(id)
+  /** A person picks a step: the one the editor edits and Flow's graph stands on. */
+  selectStep(id: string, key: string): void { this.setSelectedStep(id, key) }
+  /** A pass picked in Run's list, and its step, if the job still has it (`key`). */
+  pickRunPass(id: string, instance: number, key: string | undefined): void {
+    this.history.selectStep(id, instance)
+    if (key !== undefined) this.setSelectedStep(id, key)
+    else this.patch(id, { goneStep: true })
   }
-  /** After a step was picked, added, deleted or put back: Run's graph and list go to it. */
-  private showSelectedOnRun(id: string): void {
-    const step = this.onRun(id) ? this.selectedStep(id) : undefined
-    if (step) this.history.pickFlowStep(id, step.key)
+  /** Run's list goes to the step its graph stands on (JobStepsFlow calls it as either changes). */
+  alignRun(id: string): void {
+    const step = this.get(id)?.frame.section === 'steps' && this.onRun(id) ? this.flowStep(id) : undefined
+    if (step) this.history.showFlowStep(id, step.key)
   }
   private setSelectedStep(id: string, key: string): void {
     const state = this.get(id)
-    if (!state?.draft?.steps.steps.some(step => step.key === key) || state.step === key) return
+    if (!state?.draft?.steps.steps.some(step => step.key === key)) return
+    if (state.goneStep) this.patch(id, { goneStep: undefined })
+    if (state.step === key) return
     // A refused file's message belongs to the step it was refused for, as Parse's does (a running load stays, and drops its answer itself).
     this.patch(id, { step: key, ...state.parse && state.parse.key !== key ? { parse: undefined } : {}, ...state.stepFile && !state.stepFile.running && state.stepFile.key !== key ? { stepFile: undefined } : {} })
   }
@@ -1106,8 +1122,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const steps = state.draft.steps.steps
     const step = { ...newStepDraft(steps, subsystem), key: newStepKey(state.deletion ? [...steps, state.deletion.deleted] : steps) }
     this.updateDraft(id, { steps: addStep(state.draft.steps, step, index) })
-    this.patch(id, { step: step.key, parse: undefined, ...state.stepFile?.running ? {} : { stepFile: undefined } })
-    this.showSelectedOnRun(id)
+    this.patch(id, { step: step.key, goneStep: undefined, parse: undefined, ...state.stepFile?.running ? {} : { stepFile: undefined } })
   }
   /** Add step after › (the Flow view's step menu): a new step of `subsystem` just below step `key`, selected. */
   addStepAfter(id: string, key: string, subsystem: string): void {
@@ -1137,7 +1152,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   setStepsView(id: string, view: 'list' | 'flow'): void {
     const state = this.get(id)
     if (!state || (view === 'flow') === (state.stepsView === 'flow')) return
-    this.patch(id, view === 'flow' ? { stepsView: 'flow' } : { stepsView: undefined, stepEditor: undefined })
+    this.patch(id, view === 'flow' ? { stepsView: 'flow', goneStep: undefined } : { stepsView: undefined, stepEditor: undefined, goneStep: undefined })
   }
   /** Edit step: the Flow view docks step `key`'s editor beside the graph (List always shows it). */
   openStepEditor(id: string, key: string): void {
@@ -1160,7 +1175,6 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   closeStepEditor(id: string): void {
     if (!this.get(id)?.stepEditor) return
     this.patch(id, { stepEditor: undefined })
-    this.showSelectedOnRun(id)
   }
   /** Start job at this step: once, from a saved step (sp_start_job takes its saved name), while the job is not running. */
   canStartAtStep(id: string, key: string): boolean { return this.canStart(id) && this.savedStepName(id, key) !== undefined }
@@ -1178,8 +1192,8 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.draft || !this.canEditSteps(id)) return
     const moved = moveStep(state.draft.steps, key, index)
     if (moved === state.draft.steps) return
-    // The step shown by default (the first, none picked) stays shown as it moves, rather than whichever step becomes first.
-    const shown = this.selectedStep(id)?.key
+    // The step shown with none picked (the first, or Run's own) stays shown as it moves, rather than whichever step becomes first.
+    const shown = this.flowStep(id)?.key
     this.updateDraft(id, { steps: moved })
     if (shown && state.step !== shown) this.patch(id, { step: shown })
   }
@@ -1202,8 +1216,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const next = steps[Math.min(result.deletion.position, steps.length - 1)]
     this.updateDraft(id, { steps: result.draft })
     // The last step gone, the docked editor has nothing to edit: it closes, rather than coming back on the next step added.
-    this.patch(id, { deletion: result.deletion, step: next?.key, parse: undefined, ...state.clearedText?.key === key ? { clearedText: undefined } : {}, ...state.stepFile?.running ? {} : { stepFile: undefined }, ...steps.length ? {} : { stepEditor: undefined } })
-    this.showSelectedOnRun(id)
+    this.patch(id, { deletion: result.deletion, step: next?.key, goneStep: undefined, parse: undefined, ...state.clearedText?.key === key ? { clearedText: undefined } : {}, ...state.stepFile?.running ? {} : { stepFile: undefined }, ...steps.length ? {} : { stepEditor: undefined } })
     this.offerUndo(id, result.deletion)
   }
   /** The delete's notification, which waits until it is dismissed, undone, replaced by the next delete's or no longer true of the draft (`patch`). */
@@ -1231,8 +1244,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state?.draft || !state.deletion || !this.canEditSteps(id)) return
     const deletion = state.deletion
     this.updateDraft(id, { steps: undoStepDeletion(state.draft.steps, deletion) })
-    this.patch(id, { deletion: undefined, step: deletion.deleted.key })
-    this.showSelectedOnRun(id)
+    this.patch(id, { deletion: undefined, step: deletion.deleted.key, goneStep: undefined })
   }
   dismissDeletion(id: string): void { if (this.get(id)?.deletion) this.patch(id, { deletion: undefined }) }
   /** An SSIS step's text gives way to the package fields, which start empty: a notification says so, and its Undo puts the text back. */
@@ -2509,10 +2521,13 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     return state?.several ? `${createSeveralText.tab} on ${state.server}` : this.jobName(id) ?? `New Job on ${state?.server ?? ''}`
   }
   private put(state: JobDocumentState): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
-  /** The selected step's key among `steps` after a read or a rebase re-keyed them: the step of the same name (step numbers move), else none. */
+  /** The selected step's key among `steps` after a read or a rebase re-keyed them: the step of the same name (step numbers move), or of the name
+   *  it was saved under when a rename was discarded, else none. */
   private stepFollowing(state: JobDocumentState, steps: readonly { readonly key: string; readonly name: string }[]): string | undefined {
-    const name = state.step === undefined ? undefined : state.draft?.steps.steps.find(step => step.key === state.step)?.name.trim().toUpperCase()
-    return name === undefined ? undefined : steps.find(step => step.name.trim().toUpperCase() === name)?.key
+    const step = state.step === undefined ? undefined : state.draft?.steps.steps.find(item => item.key === state.step)
+    if (!step) return undefined
+    const named = (name: string | undefined) => name === undefined ? undefined : steps.find(item => item.name.trim().toUpperCase() === name.trim().toUpperCase())?.key
+    return named(step.name) ?? named(state.model?.steps.find(saved => saved.id === step.from)?.name)
   }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
   /** The job's connection, which the step editor's language service uses. */

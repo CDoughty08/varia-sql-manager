@@ -216,7 +216,9 @@ handle and generation), so a job is not started twice by accident.
 - **Start requested** means Agent accepted the request: `sp_start_job` only posts it, so a row can still show the
   previous run. **View activity** opens Current run in Job Activity Monitor by job ID, keeping the monitor's selection
   and filters, and goes to Last run once the job has ended. While the requested run has not been seen to end it stays on
-  Current run, as Last run could still be the run before it. **View current run** is offered for a job already running.
+  Current run, as Last run could still be the run before it. A start whose reply was lost goes to Last run once a run
+  newer than the request, or than the last one known before it, has ended; it still needs acknowledgment.
+  **View current run** is offered for a job already running.
 - A definite refusal releases the reservation. After an accepted request, a completed run seen in either monitor, Job
   Properties, History or the status bar releases it when the run started at or after the server-dated request and after
   the previous run. This works for fast jobs and for jobs outside the status bar's watch limit.
@@ -614,10 +616,12 @@ graph from History's own `agent.history` view, which runs while an overlay shows
   · 3" for an edge taken twice). Each step says how its passes ended and how long they took: ×N with the last two
   passes, and its retries. A pass is a step's rows up to its first row that is not a Retry. Steps never reached fade and
   say Not run.
-- The graph and the list of passes stand on one step: at first the failed one, then the one picked in either (a step
-  picked in the graph chooses its last pass). A step without a row in the run chooses no pass, and the panel says that
-  it did not run. This selection is the run's own: reading, picking or following a run never changes the step the docked
-  editor has open, and closing the editor takes the graph and the list to that step.
+- The graph and the list of passes stand on one step. Until a step is picked that is the failed step of the run shown.
+  A step picked in the graph, the list, List or the editor then stays: no run that starts, ends, is followed, picked or
+  read again moves it, nor does switching views or a reload that renumbers the steps. Each run's list chooses that
+  step's last pass; a step without a row in the run chooses none, and the panel says that it did not run. The step's keys,
+  menu and buttons act on the step the graph shows selected. A pass of a step the job no longer has can be picked too,
+  and then no step in the graph is selected.
 - A run whose rows History cut short draws no last edge and shows — for the steps past them. An edge the draft has
   changed since the run is left off rather than drawn wrong. A pass of a deleted step (even when a later step took its
   id), or of a step past those Varia reads, is counted in the panel.

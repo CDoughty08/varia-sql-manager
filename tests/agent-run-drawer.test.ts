@@ -530,6 +530,28 @@ describe('Job Activity Monitor run drawer', () => {
     expect(host.textContent).toContain('Message 21')
   })
 
+  it('goes to Last run when the grid shows the end of the run, without another history sample', async () => {
+    const { fixture, service, id, history } = await mount(true)
+    let pending = true, ended: number | undefined
+    vi.spyOn(fixture.starts, 'pending').mockImplementation(() => pending)
+    vi.spyOn(fixture.starts, 'lastEnded').mockImplementation(() => ended)
+    // Running, with no row yet: the sample does not call it idle.
+    await sample(history()[0], 1, { 0: [run(11, true)], 2: activity })
+    expect(service.get(id)?.expanded?.current).toBe(true)
+    pending = false; ended = 20261115120004
+    await act(async () => { (fixture.starts as unknown as { changed(): void }).changed() })
+    expect(service.get(id)?.expanded?.current).toBe(false)
+  })
+
+  it('stays on Current run when a start is only acknowledged while the job waits for its first row', async () => {
+    const { fixture, service, id, history } = await mount(true)
+    const pending = vi.spyOn(fixture.starts, 'pending').mockReturnValue(true)
+    await sample(history()[0], 1, { 0: [run(11, true)], 2: activity })
+    pending.mockReturnValue(false)
+    await act(async () => { (fixture.starts as unknown as { changed(): void }).changed() })
+    expect(service.get(id)?.expanded?.current).toBe(true)
+  })
+
   it('goes to Last run once the requested run has been seen to end', async () => {
     const { fixture, service, id, history } = await mount(true)
     const pending = vi.spyOn(fixture.starts, 'pending').mockReturnValue(true)

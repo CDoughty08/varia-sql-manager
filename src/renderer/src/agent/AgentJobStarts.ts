@@ -63,6 +63,8 @@ interface Receipt {
   latest?: number
   watch?: string
   requestId?: string
+  /** For a start whose answer was lost: a run that ended since. It may be another request's, so it never releases the receipt. */
+  endedSince?: number
 }
 const reviewable = (receipt: Receipt) => receipt.state === 'accepted' || receipt.state === 'review'
 const canComplete = (receipt: Receipt) => receipt.state === 'watching' || receipt.state === 'displaced' || receipt.state === 'accepted'
@@ -229,7 +231,8 @@ export class AgentJobStarts extends SnapshotStore<number> {
     this.receipts.delete(receipt)
     this.deadlines.delete(receipt)
     this.followed.delete(receipt)
-    if (this.unresolved.delete(receipt)) this.changed()
+    this.unresolved.delete(receipt)
+    this.changed()
     if (receipt.requestId) {
       this.options.notifications.dismissByKey?.(`agent-start-review:${receipt.requestId}`)
       this.options.notifications.dismissByKey?.(`agent-start:${receipt.requestId}`)
@@ -249,8 +252,17 @@ export class AgentJobStarts extends SnapshotStore<number> {
 
   /** A start of this job was sent and no run of it has been seen to end since: a sample that says it is not running may be from before Agent began it. */
   pending(connectionId: string, jobId: string): boolean {
+    const receipt = this.receiptOf(connectionId, jobId)
+    return !!receipt && receipt.endedSince === undefined
+  }
+  /** When the last run seen to end after a start of this job began, if there was one. It changes as each such end is seen. */
+  lastEnded(connectionId: string, jobId: string): number | undefined {
+    const target = agentBinding(this.options.connections, connectionId)?.target
+    return target === undefined ? undefined : this.receiptOf(connectionId, jobId)?.endedSince ?? this.lastCompleted.get(jobKey(target, jobId))
+  }
+  private receiptOf(connectionId: string, jobId: string): Receipt | undefined {
     const target = agentBinding(this.options.connections, connectionId)?.target, id = jobId.toLowerCase()
-    return target !== undefined && [...this.receipts].some(receipt => receipt.target === target && receipt.job.id.toLowerCase() === id)
+    return target === undefined ? undefined : [...this.receipts].find(receipt => receipt.target === target && receipt.job.id.toLowerCase() === id)
   }
 
   get unresolvedCount(): number { return this.unresolved.size }
@@ -289,7 +301,7 @@ export class AgentJobStarts extends SnapshotStore<number> {
     let updated = false
     for (const receipt of this.receipts) {
       if (receipt.target !== current.target || receipt.sentAt === undefined || receipt.requested !== undefined
-        || !canComplete(receipt)) continue
+        || !canComplete(receipt) && receipt.state !== 'review') continue
       receipt.requested = stampMinus(stamp, Math.ceil((now - receipt.sentAt) / 1000) + 1)
       if (receipt.latest) this.completed(receipt, receipt.latest)
       if (this.unresolved.has(receipt)) updated = true
@@ -303,13 +315,21 @@ export class AgentJobStarts extends SnapshotStore<number> {
     const binding = agentBinding(this.options.connections, connectionId)
     if (!binding) return
     const jobs = new Map<string, Receipt>()
-    for (const receipt of this.receipts) if (receipt.target === binding.target && canComplete(receipt))
+    for (const receipt of this.receipts) if (receipt.target === binding.target && (canComplete(receipt) || receipt.state === 'review'))
       jobs.set(receipt.job.id.toLowerCase(), receipt)
     if (!jobs.size) return
     return (id, lastRun, active, started) => {
       const receipt = jobs.get(id.toLowerCase())
       if (!receipt || receipt.target !== binding.target || !this.receipts.has(receipt) || !binding.current()) return
       const stamp = typeof lastRun === 'number' ? lastRun : stampOf(lastRun)
+      if (receipt.state === 'review') {
+        // Without a run known from before, only the request's own time tells a new run from an old one.
+        if (active || !Number.isSafeInteger(stamp) || stamp <= receipt.before || stamp === receipt.endedSince
+          || (receipt.requested === undefined ? receipt.before <= 0 : stamp < receipt.requested)) return
+        receipt.endedSince = stamp
+        this.changed()
+        return
+      }
       // Last Run while active can still be the previous run, even within the request's clock rounding interval.
       if (active) {
         if (receipt.state === 'displaced') this.awaitEvidence(receipt)
@@ -507,9 +527,10 @@ export class AgentJobStarts extends SnapshotStore<number> {
         else this.requireCheck(item, true)
       }
     } else if (outcome.state === 'unconfirmed') {
+      item.sentAt = sentAt
       if (this.receipts.has(item)) this.requireCheck(item, false)
       result = { ok: false, error: unconfirmed }
-    } else this.receipts.delete(item)
+    } else { this.receipts.delete(item); this.changed() }
     return { result, outcome: this.result(item, outcome) }
   }
 

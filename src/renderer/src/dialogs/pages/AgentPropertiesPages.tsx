@@ -73,6 +73,7 @@ function RetentionTable({ model, draft }: { readonly model: AgentPropertiesModel
   return <section className="agent-props-section agent-retention" aria-labelledby="agent-retention-caption">
     <h3 className="agent-eyebrow" id="agent-retention-caption">What this keeps <span className="field-note">(rates from the last {agentLimits.retentionDays} days)</span></h3>
     <table className="agent-table agent-retention-table" aria-labelledby="agent-retention-caption">
+      <colgroup><col /><col className="agent-retention-rate" /><col className="agent-retention-kept" /><col className="agent-retention-kept" /></colgroup>
       <thead><tr><th scope="col">Job</th><th scope="col" className="num">Rows written</th><th scope="col" className="num">Kept now</th><th scope="col" className="num">Kept after OK</th></tr></thead>
       <tbody>{kept.map(row => <tr key={row.job.name}>
         <td title={displayText(row.job.name)}>{displayText(row.job.name)}</td><td className="num">{rateText(row.job.recent)}</td>
