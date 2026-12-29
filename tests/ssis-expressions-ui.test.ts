@@ -918,6 +918,9 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     set('2')
     await store.save('p')
     expect(session.error).toBe('The file is read-only.')
+    // The document is still unsaved, so typing or cancelling a secret keeps what the save said.
+    store.secretDraftChanged('p')
+    expect(session.error).toBe('The file is read-only.')
     expect(await store.stageSecret('p', session.rows[1]!.localKey, 'abc')).toBe(false)
     expect(session.error).toBe('$Project::Port — Value is not a valid Int32 (DT_I4).')
     store.secretDraftChanged('p')
@@ -925,6 +928,12 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     set('abc')
     expect(await store.save('p')).toBe(false)
     expect(session.error).toBe('Cannot save Project.params: $Project::Rows — Value is not a valid Int32 (DT_I4).')
+    // The same holds when the save fails after a secret was refused.
+    set('3')
+    expect(await store.stageSecret('p', session.rows[1]!.localKey, 'abc')).toBe(false)
+    await store.save('p')
+    store.secretDraftChanged('p')
+    expect(session.error).toBe('The file is read-only.')
   })
 
   it('shows the refused field whoever asked for the save, and takes no focus for a refused secret', async () => {

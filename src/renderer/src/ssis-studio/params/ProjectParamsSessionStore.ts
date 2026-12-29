@@ -97,6 +97,8 @@ export interface ProjectParamsSession {
   dirty: boolean
   dirtyRevision: number
   error: string
+  /** The error is about a secret value that was not taken, not about the document. */
+  errorOfSecret: boolean
   /** The field the last refused save asks for, until the pane has given it the focus; a new object for each refusal. */
   showRefusal?: RowValidationIssue
   notice: string
@@ -152,6 +154,7 @@ export class ProjectParamsSessionStore implements Disposable {
       dirty: false,
       dirtyRevision: 0,
       error: '',
+      errorOfSecret: false,
       notice: '',
       filter: '',
       envPreset: defaultEnvPreset,
@@ -199,9 +202,14 @@ export class ProjectParamsSessionStore implements Disposable {
     }
   }
 
+  private say(session: ProjectParamsSession, error: string, ofSecret = false): void {
+    session.error = error
+    session.errorOfSecret = ofSecret
+  }
+
   /** Says why, whoever asked for the save: its button, a key or the question on closing. `issue` is left out once its row has changed. */
   private refuseSave(session: ProjectParamsSession, message: string, issue?: RowValidationIssue): void {
-    session.error = message
+    this.say(session, message)
     session.showRefusal = issue
     // A filter would hide the field that is asked for, or its row as soon as the field is right.
     if (issue) {
@@ -216,18 +224,18 @@ export class ProjectParamsSessionStore implements Disposable {
     if (session) session.showRefusal = undefined
   }
 
-  /** The secret being typed has changed, so what was said about it no longer holds. */
+  /** The secret being typed has changed, so what was said about it no longer holds. A failed save or read still does. */
   secretDraftChanged(projectId: string): void {
     const session = this.sessions.get(projectId)
-    if (!session?.error) return
-    session.error = ''
+    if (!session?.errorOfSecret) return
+    this.say(session, '')
     this.notify(projectId)
   }
 
   private markDirty(session: ProjectParamsSession): void {
     session.dirty = true
     // What the last save or read said may no longer hold.
-    session.error = ''
+    this.say(session, '')
     session.showRefusal = undefined
     session.dirtyRevision += 1
     this.syncDirty(session)
@@ -246,7 +254,7 @@ export class ProjectParamsSessionStore implements Disposable {
     if (session.loaded && !options?.force) return
     const seq = ++session.loadSeq
     session.loading = true
-    session.error = ''
+    this.say(session, '')
     this.notify(projectId)
     try {
       const loader = options?.loadParams ?? this.host.loadParams
@@ -262,7 +270,7 @@ export class ProjectParamsSessionStore implements Disposable {
       this.syncDirty(session)
     } catch (err) {
       if (this.disposed || session.disposed || seq !== session.loadSeq) return
-      session.error = err instanceof Error ? err.message : 'Failed to load Project.params.'
+      this.say(session, err instanceof Error ? err.message : 'Failed to load Project.params.')
     } finally {
       if (!this.disposed && !session.disposed && seq === session.loadSeq) {
         session.loading = false
@@ -305,7 +313,7 @@ export class ProjectParamsSessionStore implements Disposable {
     }
     const sent = sentRows(session)
     session.saving = true
-    session.error = ''
+    this.say(session, '')
     session.notice = ''
     this.notify(projectId)
     try {
@@ -363,7 +371,7 @@ export class ProjectParamsSessionStore implements Disposable {
           session.rows = session.rows.map(row => row === refused.row ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
           this.refuseSave(session, formatRefusal('Project.params', issue), unchanged ? issue : undefined)
         } else {
-          session.error = err instanceof Error ? err.message : 'Failed to save Project.params.'
+          this.say(session, err instanceof Error ? err.message : 'Failed to save Project.params.')
           this.notify(projectId)
         }
       }
@@ -423,7 +431,7 @@ export class ProjectParamsSessionStore implements Disposable {
     const valueError = validateSsisDesignValue(secretValue, 'projectParam', row.dataType)
     if (nameError || valueError) {
       // Never echo secretValue in the error message.
-      session.error = nameError ?? `$Project::${trimmedName} — ${valueError}`
+      this.say(session, nameError ?? `$Project::${trimmedName} — ${valueError}`, true)
       this.notify(projectId)
       return false
     }
@@ -432,14 +440,14 @@ export class ProjectParamsSessionStore implements Disposable {
     const holder = session.rows.find(other => other.localKey !== localKey && (sameName(other.name) || sameName(other.originalName) || sameName(other.stagedSecretName)))
     const deleted = !holder && row.originalName && !sameName(row.originalName) && session.snapshot?.parameters.some(stored => sameName(stored.name))
     if (holder || deleted) {
-      session.error = holder && sameName(holder.name)
+      this.say(session, holder && sameName(holder.name)
         ? `Another parameter has the name ${trimmedName}. Rename one of them before setting the secret value.`
-        : `${trimmedName} still belongs to ${holder ? holder.name.trim() || 'another parameter' : 'the parameter you deleted'} until Project.params is saved. Save it first, then set the secret value.`
+        : `${trimmedName} still belongs to ${holder ? holder.name.trim() || 'another parameter' : 'the parameter you deleted'} until Project.params is saved. Save it first, then set the secret value.`, true)
       this.notify(projectId)
       return false
     }
     const previousStagedName = row.secretStaged ? (row.stagedSecretName ?? row.name).trim() : undefined
-    session.error = ''
+    this.say(session, '')
     try {
       const setter = options?.setSecret ?? this.host.setSecret
       // Write-only secret handoff: plaintext is forwarded directly to Main and never stored in this session store.
@@ -475,7 +483,7 @@ export class ProjectParamsSessionStore implements Disposable {
       return true
     } catch (err) {
       if (!this.disposed && !session.disposed) {
-        session.error = err instanceof Error ? err.message : 'Failed to store secret value.'
+        this.say(session, err instanceof Error ? err.message : 'Failed to store secret value.', true)
         this.notify(projectId)
       }
       return false
@@ -575,7 +583,7 @@ export class ProjectParamsSessionStore implements Disposable {
   setError(projectId: string, error: string): void {
     const session = this.sessions.get(projectId)
     if (!session || session.disposed || session.error === error) return
-    session.error = error
+    this.say(session, error)
     this.notify(projectId)
   }
 
