@@ -393,7 +393,8 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
         {lost && open.reconnectError && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.reconnectError}</span></div>}
         {executing && open.refusal && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.refusal}</span></div>}
         {!open.error && readOnly && <div className="object-dialog-message info" role="status"><Icon name="lock" /><span>{readOnly}</span></div>}
-        {!open.error && open.notice && <div className="object-dialog-message info" role="status"><Icon name="info" /><span>{open.notice}</span></div>}
+        {/* Copy paths can succeed while Detach still has an error to show. */}
+        {(!open.error || open.dialog === 'detachDatabase') && open.notice && <div className="object-dialog-message info" role="status"><Icon name="info" /><span>{open.notice}</span></div>}
       </div>
       {!paged && <div className="object-dialog-side">{boxes}</div>}
     </div>

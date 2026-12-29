@@ -255,7 +255,7 @@ SQL Server cannot confirm Stop in time. Refresh Object Explorer to check the dat
 If the connection drops before the action starts, both say **Disconnected**. The dialog hides the old session count
 and list in either case.
 
-Both are offered on box SQL Server only (Managed Instance cannot set OFFLINE or ONLINE), grayed on SQL Server's own
+Take Offline and Bring Online are offered on box SQL Server only (Managed Instance cannot set OFFLINE or ONLINE), grayed on SQL Server's own
 databases and absent on a snapshot. The backend re-derives the state rules above from `sys.databases` before it runs
 anything, refuses a database whose identity changed since the dialog read it, and needs ALTER ANY DATABASE, dbcreator,
 ownership, or (while it is online) ALTER on the database: `HAS_PERMS_BY_NAME` on the database answers 0 to a login with no

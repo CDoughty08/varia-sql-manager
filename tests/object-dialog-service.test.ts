@@ -352,6 +352,7 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
     await dialogs.copyPaths()
     expect(dialogs.current?.error).toBe(dialogs.current?.unknownOutcome)
     expect(dialogs.current?.copyError).toBeUndefined()
+    expect(dialogs.current?.notice).toBe('Copied 1 path.')
   })
   it('keeps OK blocked without quoting old session counts until Check Again refreshes them after a lost run', async () => {
     for (const dialog of ['takeOffline', 'detachDatabase'] as const) {

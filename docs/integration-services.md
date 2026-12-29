@@ -77,6 +77,7 @@ T-SQL **Script** drawer):
 - **Advanced**: set **Logging level** (including **Custom** levels read from `catalog.customized_logging_levels`), **Memory
   dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count; runs on any
   available enabled worker), and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
+  Removing an override moves keyboard focus to the next row’s **Remove** button, or to **Add override** after the last row.
 - **T-SQL Script drawer**: generates an SSMS-style T-SQL script (`catalog.create_execution`, parameter/property overrides,
   `catalog.start_execution`) with unquoted `<sensitive value>` placeholders (and a header comment so an unedited script fails
   to parse rather than passing placeholder text as a secret) and SSMS's commented `SYNCHRONIZED` option for copy, save, or
@@ -220,6 +221,7 @@ row over the plot, clear of every bar, so even a run of seconds against a median
 against the others (it is left out of the median).
 Two runs picked to compare (**Select 2 Runs**, or Shift+Click on a bar) carry their numbers, 1 for the older and 2 for the newer,
 in the same row, and are outlined inside their bars, where the grid's selected run is outlined around its own.
+**Clear** removes both picks and returns keyboard focus to **Select 2 Runs**.
 
 Hovering anywhere in a run's column, or focusing its bar, shows its card: ID, status, start, duration against the median, errors, warnings (every operation
 message, as the package's runs count them, so a run that failed before its package logged can show an error the run's own
@@ -279,7 +281,8 @@ unquoted `<sensitive value>` placeholders and never echoes sensitive values:
   (`setEnvironmentVariableValue`, write-only password input for sensitive variables), **Edit property**
   (`setEnvironmentVariableProperty` for `Description`, `setEnvironmentVariableProtection` for `Sensitive`), **Delete variable** (`deleteEnvironmentVariable`),
   **Delete environment** (`deleteEnvironment` with confirmation), and **Clone environment…** (`cloneEnvironment`). The deletes
-  are in the error color. Because SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
+  are in the error color. During a write, open the progress indicator to see the full action and variable name.
+  Because SSISDB never returns `sensitive = 1` variable values, Clone environment prompts for replacement sensitive values or lets
   you mark individual sensitive variables **Skip** (with a clear warning) and reports per-step outcomes cleanly since SSISDB
   executes catalog steps without an outer transaction.
 - **Project & Package Properties › Parameters**: **Edit binding…** and **Reset to default** bind any project (`object_type = 20`)
