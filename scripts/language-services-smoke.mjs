@@ -492,10 +492,19 @@ try {
   await setText(page, bottomB, '-- first' + '\n'.repeat(100) + 'CustomerMaster')
   await hover(page, bottomB, 'language-server-b/master', false, 'language-hover-bottom-edge.png')
   await page.keyboard.press(editorDocumentKeys.bottom)
-  await page.keyboard.press(editorDocumentKeys.top)
   const firstLine = editorLines(bottomB).filter({ hasText: 'first' })
-  await expect(firstLine).toBeVisible()
-  await expect.poll(async () => (await firstLine.boundingBox()).y - (await editorSurface(bottomB).boundingBox()).y).toBe(16)
+  const returnToTop = async () => {
+    await page.keyboard.press(editorDocumentKeys.top)
+    await expect(firstLine).toBeVisible()
+    await expect.poll(async () => (await firstLine.boundingBox()).y - (await editorSurface(bottomB).boundingBox()).y).toBe(16)
+  }
+  await returnToTop()
+  // Scroll away without moving the caret. Returning to the top must restore the same padding.
+  const surface = await editorSurface(bottomB).boundingBox()
+  await page.mouse.move(surface.x + 80, surface.y + 80)
+  await page.mouse.wheel(0, 600)
+  await expect(firstLine).toHaveCount(0)
+  await returnToTop()
   await setText(page, bottomB, '\n'.repeat(100) + 'Cus')
   await page.keyboard.press('Control+Space')
   await expect(suggestionOption(page, 'CustomerMaster')).toBeVisible()

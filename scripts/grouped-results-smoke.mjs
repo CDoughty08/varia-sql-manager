@@ -803,9 +803,13 @@ try {
   for (const width of [350, 220, 280]) {
     expect(await page.evaluate(px => window.varia.updateSettings({ 'queryResults.grid.cellPreviewWidth': px }), width)).toMatchObject({ ok: true })
     await expect.poll(async () => Math.round((await preview.boundingBox()).width)).toBe(width)
-    const panel = await preview.boundingBox(), pretty = await preview.getByRole('radio', { name: 'Pretty', exact: true }).boundingBox(), copy = await copyRaw.boundingBox()
+    const panel = await preview.boundingBox(), format = await preview.getByRole('radiogroup', { name: 'Display format' }).boundingBox()
+    const wrap = await preview.getByRole('button', { name: 'Word Wrap' }).boundingBox(), copy = await copyRaw.boundingBox()
+    expect(format.x - panel.x).toBe(9)
+    expect(copy.width).toBe(wrap.width)
+    expect(await copyRaw.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true)
     expect(copy.x + copy.width).toBeLessThanOrEqual(panel.x + panel.width)
-    expect(copy.y + copy.height / 2).toBeCloseTo(pretty.y + pretty.height / 2, 0)
+    expect(copy.y + copy.height / 2).toBeCloseTo(format.y + format.height / 2, 0)
   }
   await expect(cellPreview(first)).toHaveCount(0)
   await gridCell(resultGrid(first), 0, 0).click()
