@@ -257,16 +257,18 @@ try {
   const fontPreview = dialog().getByLabel('Editor font size preview', { exact: true }).locator('pre')
   await expect(fontPreview).toHaveCSS('font-size', '13px')
   // The editor's forced palette follows the system canvas, even with the opposite app theme selected.
-  const previewTokens = [['SELECT TOP', 'kw'], ['AND', 'op'], ['>=', 'op']]
   for (const colorScheme of ['light', 'dark']) {
     await page.emulateMedia({ forcedColors: 'active', colorScheme })
     await options.emulateMedia({ forcedColors: 'active', colorScheme })
-    for (const [text, part] of previewTokens) {
-      await expect.poll(() => fontPreview.getByText(text, { exact: true }).evaluate((element, name) => {
-        const style = getComputedStyle(element)
-        const token = style.getPropertyValue('--hc-sql-' + name).trim()
-        return token && style.forcedColorAdjust === 'none' && style.color === 'rgb(' + token.slice(1).match(/../g).map(pair => parseInt(pair, 16)).join(', ') + ')'
-      }, part)).toBe(true)
+    const dark = colorScheme === 'dark'
+    for (const [text, color] of [
+      ['SELECT TOP', dark ? 'rgb(86, 156, 214)' : 'rgb(0, 0, 255)'],
+      [';', dark ? 'rgb(255, 255, 0)' : 'rgb(0, 0, 0)'],
+      ['AND', 'rgb(119, 136, 153)'], ['>=', 'rgb(119, 136, 153)']
+    ]) {
+      const token = fontPreview.getByText(text, { exact: true })
+      await expect(token).toHaveCSS('forced-color-adjust', 'none')
+      await expect(token).toHaveCSS('color', color)
     }
   }
   await page.emulateMedia({ forcedColors: null, colorScheme: null })
@@ -566,6 +568,12 @@ try {
   await expect(tabStudioTabEnvironment(dialog()).first()).toBeVisible()
   const opacity = dialog().getByRole('slider', { name: 'Inactive tab opacity', exact: true })
   const savedOpacity = await opacity.inputValue()
+  const sliders = tabStudio(dialog()).getByRole('slider')
+  await expect(sliders).toHaveCount(4)
+  for (const slider of await sliders.all()) {
+    await expect(slider).toHaveCSS('padding-left', '0px')
+    await expect(slider).toHaveCSS('padding-right', '0px')
+  }
   await opacity.press('End')
   await expect(opacity).toHaveValue('100')
   await expect(opacity).toHaveCSS('--tab-range-fill', '100%')

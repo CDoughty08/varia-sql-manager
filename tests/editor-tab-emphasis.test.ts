@@ -395,12 +395,17 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       const draft = draftFrom(defaultSettings)
       const onChange = vi.fn()
       const preview = (inactive: string) => createElement(EditorTabOptionsPreview, {
-        draft: { ...draft, 'textEditor.editorTab.inactiveTabOpacity': inactive }, onChange, onReset: vi.fn(), onFocusKey: vi.fn(), onHoverKey: vi.fn()
+        draft: { ...draft, 'textEditor.editorTab.inactiveTabOpacity': inactive, 'textEditor.editorTab.activeFrameOpacity': '37', 'textEditor.editorTab.inactiveConnectionStripeOpacity': '37' }, onChange, onReset: vi.fn(), onFocusKey: vi.fn(), onHoverKey: vi.fn()
       })
       const host = mount(preview('45'))
       const range = host.querySelector<HTMLInputElement>('[data-setting="textEditor.editorTab.inactiveTabOpacity"]')!
       const fill = (input: HTMLInputElement) => input.style.getPropertyValue('--tab-range-fill')
       expect(fill(range)).toBe('0%')
+      for (const key of ['activeFrameOpacity', 'inactiveConnectionStripeOpacity']) {
+        const odd = host.querySelector<HTMLInputElement>(`[data-setting="textEditor.editorTab.${key}"]`)!
+        expect(odd.step).toBe('1')
+        expect(odd.value).toBe('37')
+      }
       for (const input of host.querySelectorAll<HTMLInputElement>('input[type="range"]')) {
         expect(parseFloat(fill(input))).toBeCloseTo(100 * (Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min)))
       }

@@ -157,10 +157,11 @@ export class ThemeService extends SnapshotStore<ThemeState> implements Disposabl
     return this.accents.get(stored)
   }
 
-  async reload(): Promise<void> {
+  async reload(): Promise<ThemeState> {
     const result = await this.api.reloadThemes()
     if (!result.ok) throw new Error(result.error)
     this.receive(result.value)
+    return this.state
   }
   async openFolder(): Promise<void> {
     const result = await this.api.openThemesFolder()
@@ -220,7 +221,7 @@ export function domThemeTarget(monaco: MonacoThemes, root: HTMLElement = documen
     // Options previews in dialog windows inherit the same palette, including Monaco's SQL-specific string and function colors.
     const palette = base === 'hc-light' ? hc_light : hc_black
     const colors = new Map(palette.rules.map(rule => [rule.token, rule.foreground]))
-    for (const [part, token] of Object.entries({ kw: 'keyword', fn: 'predefined', str: 'string', num: 'number', cm: 'comment', op: 'operator' })) {
+    for (const [part, token] of Object.entries({ kw: 'keyword', fn: 'predefined', str: 'string', num: 'number', cm: 'comment', op: 'operator', delimiter: 'delimiter' })) {
       const color = colors.get(token + '.sql') ?? colors.get(token)
       root.style.setProperty('--hc-sql-' + part, color ? '#' + color : 'CanvasText')
     }

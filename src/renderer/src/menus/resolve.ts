@@ -20,7 +20,7 @@ import type { CommandArgs } from '../core/types'
 export type ResolvedMenuItem =
   | {
     readonly kind: 'command'; readonly key: string; readonly id: CommandId; readonly args?: CommandArgs; readonly title: string; readonly mnemonic: number
-    readonly icon?: IconId; readonly keybinding?: KeybindingLabel; readonly enabled: boolean; readonly checked?: boolean; readonly radio?: true
+    readonly icon?: IconId; readonly keybinding?: KeybindingLabel; readonly enabled: boolean; readonly reason?: string; readonly checked?: boolean; readonly radio?: true
   }
   | {
     readonly kind: 'submenu'; readonly key: string; readonly title: string; readonly mnemonic: number; readonly items: readonly ResolvedMenuItem[]; readonly enabled: boolean
@@ -53,7 +53,7 @@ export interface ResolveOptions {
   readonly args?: CommandArgs
   /** Optional per-command arguments merged over `args` when resolving a command item (e.g. Window's split/join targeting main's shown document). */
   readonly itemArgs?: (id: CommandId) => CommandArgs | undefined
-  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled'> & Partial<Pick<CommandService, 'titleFor'>>
+  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled'> & Partial<Pick<CommandService, 'titleFor' | 'unavailableReason'>>
   readonly keybindings: { lookup(id: CommandId): KeybindingLabel | undefined }
   /** A dynamic submenu's items; a context menu's receive its target's arguments. */
   readonly dynamic?: { readonly [K in DynamicSubmenu]?: (args?: CommandArgs) => readonly DynamicMenuItem[] }
@@ -114,9 +114,11 @@ export function resolveMenu(menu: MenuId, options: ResolveOptions): readonly Res
     const icon = extra.toggle || extra.radio || extra.icon === null ? undefined : commandDescriptor(id).icon
     const keybinding = guarded(() => keybindings.lookup(id), undefined)
     const checked = extra.toggle ? guarded(() => commands.isToggled(id, itemArgs), false) : extra.checked
+    const enabled = extra.enabled !== false && guarded(() => commands.isEnabled(id, itemArgs), false)
+    const reason = !enabled ? guarded(() => commands.unavailableReason?.(id, itemArgs), undefined) : undefined
     return {
       kind: 'command', key: extra.key, id, title, ...(itemArgs ? { args: itemArgs } : {}), ...(extra.mnemonic !== undefined ? { mnemonic: extra.mnemonic } : {}),
-      ...(icon ? { icon } : {}), ...(keybinding ? { keybinding } : {}), enabled: extra.enabled !== false && guarded(() => commands.isEnabled(id, itemArgs), false),
+      ...(icon ? { icon } : {}), ...(keybinding ? { keybinding } : {}), enabled, ...(reason ? { reason } : {}),
       ...(checked !== undefined ? { checked } : {}), ...(extra.radio ? { radio: true as const } : {})
     }
   }

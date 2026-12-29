@@ -125,7 +125,9 @@ export function detailParts(detail: string, objects: readonly OverviewObject[]):
   const parts: (string | OverviewObject)[] = []
   let from = 0
   for (const item of found) { if (item.at > from) parts.push(detail.slice(from, item.at)); parts.push(item.object); from = item.end }
-  if (from < detail.length) parts.push(detail.slice(from))
+  // A trailing full stop would sit by itself outside the last name button.
+  const tail = detail.slice(from)
+  if (tail && !(from > 0 && tail === '.')) parts.push(tail)
   const linked = new Set(found.map(item => item.object))
   return { parts, rest: objects.filter(object => !linked.has(object)) }
 }

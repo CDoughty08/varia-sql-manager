@@ -126,7 +126,7 @@ function ProxySection(props: SectionProps) {
         onChange={event => service.updateDraft(state.id, { description: event.target.value })} />
     </PropertyField>
     <PropertyField id={ids.enabled} label="Enabled" changed={changed('enabled')} {...enabled}>
-      <Switch id={ids.enabled} checked={draft.enabled} disabled={!editable} changed={changed('enabled')} {...fieldAria(ids.enabled, { ...enabled, changed: changed('enabled') })}
+      <Switch id={ids.enabled} checked={draft.enabled} states={{ on: 'Enabled', off: 'Disabled' }} disabled={!editable} changed={changed('enabled')} {...fieldAria(ids.enabled, { ...enabled, changed: changed('enabled') })}
         onChange={checked => service.updateDraft(state.id, { enabled: checked })} />
     </PropertyField>
   </div>
@@ -145,7 +145,7 @@ function SubsystemsSection(props: SectionProps) {
         </label>
       })}
     </div>
-    <p className="field-note" aria-live="polite">{`${draft.subsystems.length} of ${model.subsystems.length} subsystems`}</p>
+    <p className="visually-hidden" aria-live="polite">{`${draft.subsystems.length} of ${model.subsystems.length} subsystems`}</p>
     {own.error && <p className="property-field-error" role="alert"><Icon name="error" />{own.error}</p>}
     {own.note && <p className="field-note"><Icon name="warning" />{own.note}</p>}
   </div>

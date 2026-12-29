@@ -574,7 +574,7 @@ export default function EditorTabOptionsPreview({
               type="range"
               className="tab-studio-range"
               data-setting="textEditor.editorTab.activeFrameOpacity"
-              step={2}
+              step={1}
               {...opacityRange(presentation.framePct, 0, 80)}
               onChange={event => onChange('textEditor.editorTab.activeFrameOpacity', event.target.value)}
               onFocus={() => onFocusKey('textEditor.editorTab.activeFrameOpacity')}
@@ -612,7 +612,7 @@ export default function EditorTabOptionsPreview({
               type="range"
               className="tab-studio-range"
               data-setting="textEditor.editorTab.inactiveConnectionStripeOpacity"
-              step={2}
+              step={1}
               {...opacityRange(presentation.stripePct, 0, 100)}
               onChange={event => onChange('textEditor.editorTab.inactiveConnectionStripeOpacity', event.target.value)}
               onFocus={() => onFocusKey('textEditor.editorTab.inactiveConnectionStripeOpacity')}

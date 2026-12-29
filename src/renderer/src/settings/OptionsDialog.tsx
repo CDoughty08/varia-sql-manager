@@ -313,10 +313,10 @@ function SqlFontPreview({ fontSize, lineHeight, platform, theme }: { readonly fo
     </div>
     <pre className="options-sql-preview-code" style={codeStyle}><code>
       <span className="sql-ln">1</span><span className="sql-cm">-- Customer order totals for current quarter</span>{'\n'}
-      <span className="sql-ln">2</span><span className="sql-kw">SELECT TOP</span> (<span className="sql-num">25</span>) o.CustomerId, <span className="sql-fn">SUM</span>(o.TotalAmount) <span className="sql-kw">AS</span> Revenue{'\n'}
-      <span className="sql-ln">3</span><span className="sql-kw">FROM</span> dbo.Orders <span className="sql-kw">AS</span> o{'\n'}
-      <span className="sql-ln">4</span><span className="sql-kw">WHERE</span> o.Status <span className="sql-op">=</span> <span className="sql-str">'Completed'</span> <span className="sql-kw sql-op">AND</span> o.CreatedAt <span className="sql-op">&gt;=</span> <span className="sql-str">'2026-10-01'</span>{'\n'}
-      <span className="sql-ln">5</span><span className="sql-kw">GROUP BY</span> o.CustomerId <span className="sql-kw">ORDER BY</span> Revenue <span className="sql-kw">DESC</span>;
+      <span className="sql-ln">2</span><span className="sql-kw">SELECT TOP</span> (<span className="sql-num">25</span>) o<span className="sql-delimiter">.</span>CustomerId<span className="sql-delimiter">,</span> <span className="sql-fn">SUM</span>(o<span className="sql-delimiter">.</span>TotalAmount) <span className="sql-kw">AS</span> Revenue{'\n'}
+      <span className="sql-ln">3</span><span className="sql-kw">FROM</span> dbo<span className="sql-delimiter">.</span>Orders <span className="sql-kw">AS</span> o{'\n'}
+      <span className="sql-ln">4</span><span className="sql-kw">WHERE</span> o<span className="sql-delimiter">.</span>Status <span className="sql-op">=</span> <span className="sql-str">'Completed'</span> <span className="sql-kw sql-op">AND</span> o<span className="sql-delimiter">.</span>CreatedAt <span className="sql-op">&gt;=</span> <span className="sql-str">'2026-10-01'</span>{'\n'}
+      <span className="sql-ln">5</span><span className="sql-kw">GROUP BY</span> o<span className="sql-delimiter">.</span>CustomerId <span className="sql-kw">ORDER BY</span> Revenue <span className="sql-kw">DESC</span><span className="sql-delimiter">;</span>
     </code></pre>
   </div>
 }

@@ -788,7 +788,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
 
   /** The jobs one after another, each sent by `send` (or decided by it without a request) as its own result line; Stop, closing the
    *  document or losing the connection sends no more. */
-  private async runLines(id: string, verb: BulkRunVerb, connectionId: string, jobs: readonly SelectedJob[], send: (job: SelectedJob, index: number) => Promise<Pick<BulkLine, 'state' | 'message'>>, starts?: StartBatch): Promise<void> {
+  private async runLines(id: string, verb: BulkRunVerb, connectionId: string, jobs: readonly SelectedJob[], send: (job: SelectedJob, index: number) => Promise<Pick<BulkLine, 'state' | 'message'>>, starts?: StartBatch): Promise<BulkRun | undefined> {
     // Lines change in place and publish as a copy, at most every bulkPublishMs while running: a run of thousands of jobs (Change category)
     // would otherwise copy and render every line twice per job. A line not changed keeps its object, so its row is not rendered again.
     const lines: BulkLine[] = jobs.map(job => ({ id: job.id, name: job.name, state: 'waiting' }))
@@ -805,7 +805,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       }
     }
     this.batches.set(id, batch)
-    let published = -Infinity, trailing: ReturnType<typeof setTimeout> | undefined
+    let published = -Infinity, trailing: ReturnType<typeof setTimeout> | undefined, completed: BulkRun | undefined
     const publish = (running: boolean, force = true) => {
       if (!batch.current()) return
       const now = Date.now()
@@ -816,7 +816,9 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       }
       if (trailing !== undefined) { clearTimeout(trailing); trailing = undefined }
       published = now
-      this.patch(id, { bulk: { verb, lines: [...lines], running, stopping: running && !!this.get(id)?.bulk?.stopping } })
+      const bulk = { verb, lines: [...lines], running, stopping: running && !!this.get(id)?.bulk?.stopping }
+      this.patch(id, { bulk })
+      return bulk
     }
     publish(true)
     try {
@@ -841,12 +843,13 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       if (trailing !== undefined) { clearTimeout(trailing); trailing = undefined }
       starts?.cancel()
       if (batch.current()) {
-        publish(false)
+        completed = publish(false)
         // The rows change on their own from the live view; reading now shows the verbs' effect at once.
         if (batch.current()) this.handles.get(id)?.refresh()
         if (this.batches.get(id) === batch) this.batches.delete(id)
       } else batch.invalidate()
     }
+    return completed
   }
 
   // --- Change owner and Attach schedule (AG-3b) ------------------------------------------------------------------------------
@@ -995,6 +998,17 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (bulk.running) { this.stopBulk(id); return }
     this.patch(id, { bulk: undefined })
     this.options.focus?.(id)
+  }
+
+  /** Live subscriptions can stay selected while SSIS Studio covers the SQL workspace. */
+  monitorVisible(id: string): boolean {
+    const owner = this.drawerOwner(id)
+    return owner.visible() && (this.options.panes.getSnapshot().editor || !!owner.popout?.())
+  }
+
+  /** While a snapshot is being saved, the user can close or replace its result lines or leave the monitor. */
+  showingBulk(id: string, bulk: BulkRun | undefined): boolean {
+    return !!bulk && this.get(id)?.bulk === bulk && this.monitorVisible(id)
   }
 
   /** Durable server target identifier for persisted Maintenance Suspend snapshots (retained across disconnects). */
@@ -1195,6 +1209,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
    */
   async suspendSelected(id: string, input: { readonly label: string; readonly jobs?: readonly SelectedJob[] }): Promise<{
     readonly snapshot?: SuspendSnapshot
+    readonly bulk?: BulkRun
     readonly disabledCount: number
     readonly uncertainCount: number
     readonly alreadyDisabledCount: number
@@ -1296,7 +1311,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       return existing ? { ...existing, name: job.name, enabled: true } : { id: job.id, name: job.name, enabled: true, status: '', lastRun: '' }
     })
 
-    await this.runLines(id, 'disable', connectionId, enabledSelected, async job => {
+    const bulk = await this.runLines(id, 'disable', connectionId, enabledSelected, async job => {
       attemptedIds.add(job.id.toLowerCase())
       // If a newer live table arrived mid-run, re-check whether someone else already disabled this job.
       const table = this.handles.get(id)?.table(agentJobsProbe, 0)
@@ -1379,7 +1394,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
         return { snapshot: pendingSnapshot, disabledCount: confirmedDisabled.length, uncertainCount: uncertainDisabled.length, alreadyDisabledCount, failedCount, skippedCount, error: updated.error }
       }
     }
-    return { snapshot: finalSnapshot, disabledCount: confirmedDisabled.length, uncertainCount: uncertainDisabled.length, alreadyDisabledCount, failedCount, skippedCount }
+    return { snapshot: finalSnapshot, bulk, disabledCount: confirmedDisabled.length, uncertainCount: uncertainDisabled.length, alreadyDisabledCount, failedCount, skippedCount }
   }
 
   /**
@@ -1390,6 +1405,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
    * so they are never silently dropped from the snapshot.
    */
   async restoreSnapshot(id: string, snapshot: SuspendSnapshot, diff: SuspendRestoreDiff, options: { readonly truncated?: boolean; readonly fullVisibility?: boolean } = {}): Promise<{
+    readonly bulk?: BulkRun
     readonly restoredCount: number
     readonly failedCount: number
     readonly skippedCount: number
@@ -1410,9 +1426,10 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     let restoredCount = 0
     let failedCount = 0
 
+    let bulk: BulkRun | undefined
     if (diff.toRestore.length > 0) {
       const jobs: SelectedJob[] = diff.toRestore.map(entry => ({ id: entry.id, name: entry.name, enabled: false, status: '', lastRun: '' }))
-      await this.runLines(id, 'enable', connectionId, jobs, async job => {
+      bulk = await this.runLines(id, 'enable', connectionId, jobs, async job => {
         attemptedIds.add(job.id.toLowerCase())
         try {
           const result = await this.options.api.executeObjectAction({
@@ -1448,7 +1465,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
         if (!saved.ok) return { restoredCount, failedCount, skippedCount, remainingSnapshot: remaining, error: saved.error }
       }
     }
-    return { restoredCount, failedCount, skippedCount, ...(remaining ? { remainingSnapshot: remaining } : {}) }
+    return { restoredCount, failedCount, skippedCount, bulk, ...(remaining ? { remainingSnapshot: remaining } : {}) }
   }
 
   refresh(id: string): void { if (this.live(id)) this.handles.get(id)?.refresh() }

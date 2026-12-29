@@ -52,7 +52,7 @@ export default function SsisExecutionLink({ sourceId, message, complete, stillSe
     }
   }
   return <div className="agent-ssis-link">
-    <StateChipPopover open={expanded} tone="info" autoFocusOnKeyboard align="start" popoverAriaLabel="SSIS execution lookup"
+    <StateChipPopover open={expanded} tone="info" autoFocusOnKeyboard align="start" popoverAriaLabel="SSIS execution lookup" triggerButton={{ size: 'dense', variant: 'secondary' }}
       triggerContent={<><Icon name="link" />{execution ? `SSIS execution ${execution}` : 'Look up in Operations'}</>}
       onOpenChange={next => {
         setChoice('')
