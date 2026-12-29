@@ -584,8 +584,7 @@ try {
   await expect(monitor().getByText('5 files · warning at 20 ms, error at 50 ms', { exact: true })).toBeVisible(nextSample)
   // Paused, a view or a threshold setting changes the args at once; while the rows predate the filter, the status line
   // counts them and says they are updating. The settings reach an open monitor.
-  const pause = monitor().getByRole('button', { name: 'Pause', exact: true })
-  await pause.click()
+  await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
   await expect(livePill(monitor())).toHaveText('Paused')
   await fileTools.getByRole('radio', { name: 'Log', exact: true }).click()
   await expect(monitor().getByText('5 files · Log only · warning at 20 ms, error at 50 ms · updating…', { exact: true })).toBeVisible()
@@ -594,7 +593,7 @@ try {
   await expect(monitor().getByText('5 files · Log only · warning at 70 ms, error at 70 ms · updating…', { exact: true })).toBeVisible()
   await expect.poll(async () => (await calls('live.update')).some(call => JSON.stringify(call.params.args ?? {}).includes('"latencyWarningMs":70,"latencyErrorMs":50'))).toBe(true)
   // Resumed, the first sample has no interval: Log's rows without latencies or tones, and the line says when they come.
-  await pause.click()
+  await monitor().getByRole('button', { name: 'Resume', exact: true }).click()
   await expect(monitor().getByText('2 files · Log only · warning at 70 ms, error at 70 ms · latencies and tones from the next sample', { exact: true })).toBeVisible(nextSample)
   await expect(fileGrid.getByRole('gridcell', { name: '/var/opt/mssql/data/SalesDb.mdf', exact: true })).toHaveCount(0)
   await refreshNow.click()
@@ -1152,7 +1151,7 @@ try {
       await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
       await expect.poll(async () => (await viewOf(real.id)).status).toBe('paused')
       await stays(real.id, 2500)
-      await monitor().getByRole('button', { name: 'Pause', exact: true }).click()
+      await monitor().getByRole('button', { name: 'Resume', exact: true }).click()
       await expect.poll(async () => (await viewOf(real.id)).status).toBe('live')
       await page.screenshot({ path: join('artifacts', 'activity-monitor-real.png') })
       console.log('Real server passed: the overview probe filled the tiles, and Pause stopped it.')
