@@ -8,7 +8,7 @@ import { guideCatalog } from '../src/shared/help/catalog'
 import { buildSqlPreview, redactCredentialDdl, type QueryHistoryEntry, type QueryHistoryListParams, type QueryHistoryRecordInput } from '../src/shared/query-history'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import CrossEngineEditor, { isTargetRowTight, targetChipMinDbWidth, visibleTargetChips } from '../src/renderer/src/CrossEngineEditor'
+import CrossEngineEditor, { fitTargetChips, isTargetRowTight, visibleTargetChips } from '../src/renderer/src/CrossEngineEditor'
 import { MultiExecuteDialogModal } from '../src/renderer/src/dialogs/MultiExecuteDialog'
 import * as editorModule from '../src/renderer/src/editor/create-editor'
 import { createQueryEditor } from '../src/renderer/src/editor/create-editor'
@@ -715,9 +715,9 @@ describe('UI-187 & UI-188: Query editor Find padding and top-line hover placemen
       start(options: object, state?: object): Promise<void>; closeFindWidget(): void; moveToNextMatch(): boolean
       getState(): { readonly matchesCount: number; readonly currentMatch: unknown; change(state: object, moveCursor: boolean): void }
     }
-    const lineHeight = instance.getOption(monaco.editor.EditorOption.lineHeight)
     return {
-      instance, find, lineHeight, monaco,
+      instance, find, monaco, model, container,
+      close: async () => { find.closeFindWidget(); await Promise.resolve() },
       open: (state: object = {}, forceRevealReplace = false) => find.start({ forceRevealReplace, seedSearchStringFromSelection: 'none', shouldFocus: 0, shouldAnimate: false, updateSearchScope: false, loop: true }, state),
       type: (searchString: string, isRegex = false) => find.getState().change({ searchString, isRegex }, true),
       padding: () => instance.getTopForLineNumber(1),
@@ -736,7 +736,7 @@ describe('UI-187 & UI-188: Query editor Find padding and top-line hover placemen
     expect(f.padding()).toBe(16)
     f.type('ibis')
     expect(f.offset(1)).toBe(39)
-    f.find.closeFindWidget()
+    await f.close()
     expect(f.offset(1)).toBe(16)
     // The match is still selected, so opening Find again hides it again.
     await f.open()
@@ -744,8 +744,68 @@ describe('UI-187 & UI-188: Query editor Find padding and top-line hover placemen
     // Replace makes the box taller.
     await f.open({}, true)
     expect(f.offset(1)).toBe(68)
-    f.find.closeFindWidget()
+    await f.close()
     expect(f.offset(1)).toBe(16)
+  })
+
+  it('UI-187: gives the room back when another query shows in the editor, and to the first one again', async () => {
+    const f = await findFixture(underBox)
+    const other = f.monaco.editor.createModel(['SELECT 1', ...Array.from({ length: 200 }, (_, index) => `other ${index}`)].join('\n'), 'plaintext')
+    cleanups.push(() => other.dispose())
+    // As DocumentService does: the position is saved before the switch and restored right after it.
+    const show = async (model: typeof other, state?: ReturnType<typeof f.instance.saveViewState>) => {
+      const saved = f.instance.saveViewState()
+      f.instance.setModel(model)
+      if (state) f.instance.restoreViewState(state)
+      await Promise.resolve()
+      return saved
+    }
+    await f.open()
+    f.type('ibis')
+    expect(f.offset(1)).toBe(39)
+    const first = await show(other)
+    expect([f.offset(1), f.instance.getScrollTop()]).toEqual([16, 0])
+    const second = await show(f.model, first)
+    expect(f.offset(1)).toBe(39)
+    // Scrolled and left with the room still there, the lines in view stay where they were, with Find closed meanwhile too.
+    f.instance.setScrollTop(f.instance.getTopForLineNumber(100), f.monaco.editor.ScrollType.Immediate)
+    const scrolled = await show(other, second)
+    await f.close()
+    await show(f.model, scrolled)
+    expect([f.offset(100), f.padding()]).toEqual([0, 16])
+  })
+
+  it('UI-187: measures the box once it is laid out, so plain Find after Replace leaves no gap', async () => {
+    const f = await findFixture(underBox)
+    await f.open()
+    f.type('ibis')
+    // Monaco marks its box for the Replace row once it lays it out, after it told that Find opened.
+    const box = f.container.querySelector<HTMLElement>('.find-widget')!
+    box.getBoundingClientRect = () => ({ left: 550, right: 970, width: 420, top: 0, bottom: 0, height: box.classList.contains('replaceToggled') ? 62 : 33 }) as DOMRect
+    await f.open({}, true)
+    expect(f.offset(1)).toBe(68)
+    await f.close()
+    expect(box.classList.contains('replaceToggled')).toBe(true)
+    await f.open()
+    expect(f.offset(1)).toBe(39)
+  })
+
+  it('UI-187: uncovers the match when a narrower editor puts the box over it, and moves nothing for one that stays clear', async () => {
+    const f = await findFixture(' '.repeat(50) + 'ibis')
+    await f.open()
+    f.type('ibis')
+    expect(f.offset(1)).toBe(16)
+    for (const [width, y] of [[960, 16], [700, 39], [1000, 39]] as const) {
+      f.instance.layout({ width, height: 400 })
+      await Promise.resolve()
+      expect(f.offset(1)).toBe(y)
+    }
+    f.instance.setScrollTop(f.instance.getTopForLineNumber(100), f.monaco.editor.ScrollType.Immediate)
+    f.instance.layout({ width: 600, height: 400 })
+    await Promise.resolve()
+    expect(f.offset(100)).toBe(0)
+    await f.close()
+    expect([f.offset(100), f.padding()]).toEqual([0, 16])
   })
 
   it('UI-187: leaves the text alone for a match beside the Find box, one line or several', async () => {
@@ -769,7 +829,7 @@ describe('UI-187 & UI-188: Query editor Find padding and top-line hover placemen
       const f = await findFixture(first)
       await f.open()
       f.type(search, isRegex)
-      f.find.closeFindWidget()
+      await f.close()
       f.instance.setPosition({ lineNumber: 150, column: 1 })
       for (const line of [2, 150]) {
         const top = f.instance.getTopForLineNumber(line)
@@ -779,7 +839,7 @@ describe('UI-187 & UI-188: Query editor Find padding and top-line hover placemen
           expect(f.find.getState().currentMatch).toMatchObject({ startLineNumber: 1 })
           expect(f.instance.getScrollTop()).toBe(top)
           expect(f.padding()).toBe(16)
-          f.find.closeFindWidget()
+          await f.close()
           expect(f.instance.getScrollTop()).toBe(top)
         }
       }
@@ -799,7 +859,7 @@ describe('UI-187 & UI-188: Query editor Find padding and top-line hover placemen
     expect(f.offset(1)).toBe(39)
     // Closing Find while scrolled keeps the lines in view where they are.
     f.instance.setScrollTop(f.instance.getTopForLineNumber(100), f.monaco.editor.ScrollType.Immediate)
-    f.find.closeFindWidget()
+    await f.close()
     expect(f.padding()).toBe(16)
     expect(f.offset(100)).toBe(0)
   })
@@ -837,12 +897,36 @@ describe('UI-187 & UI-188: Query editor Find padding and top-line hover placemen
   })
 })
 
-describe('UI-206: Cross-Engine target chips omit narrow databases and shorten Add / Change when tight', () => {
-  it('omits truncated database names under 40 px and toggles compact icon button when tight', async () => {
-    expect(isTargetRowTight([false, false, false], 460)).toBe(true)
-    expect(isTargetRowTight([false, false, false], 800)).toBe(false)
-    expect(visibleTargetChips([false, false, false], 460)).toBe(3)
+describe('UI-206: Cross-Engine target chips give server names the room before databases', () => {
+  // The issue's three servers: dot, button, padding and gaps take 48 px of a chip.
+  const chip = (name: number, database: number, offline = false) => ({ name, database, rest: offline ? 120 : 48, offline })
+  const three = [chip(81.6, 52), chip(60.4, 84), chip(52.3, 76)]
+  const fit = (chips: readonly ReturnType<typeof chip>[], room: number) => fitTargetChips(chips, room).map((one, index) => ({
+    nameCut: one.width < chips[index]!.name + chips[index]!.rest,
+    database: one.database ? one.width - chips[index]!.name - chips[index]!.rest - 4 : 0, width: one.width
+  }))
 
+  it('never cuts a server name while a database shows, and shows a database only where it can be read', () => {
+    const rows = [three, [chip(420, 90), ...three], [chip(71, 60), chip(97, 98)], [chip(30, 12), chip(81.6, 52, true), chip(60, 200)]]
+    for (const chips of rows) {
+      const least = chips.reduce((sum, one) => sum + (one.offline ? 184 : 104), 0)
+      let databases = 0
+      for (let room = least; room < 1100; room++) {
+        const drawn = fit(chips, room), at = `${chips.length} chips in ${room} px`
+        expect(drawn.reduce((sum, one) => sum + one.width, 0), at).toBeLessThanOrEqual(room)
+        if (drawn.some(one => one.nameCut)) expect(drawn.every(one => !one.database), at).toBe(true)
+        drawn.forEach((one, index) => { if (one.database) expect(one.database, at).toBeGreaterThanOrEqual(Math.min(40, chips[index]!.database)) })
+        databases = Math.max(databases, drawn.filter(one => one.database).length)
+      }
+      expect(databases).toBe(chips.length)
+    }
+    // The issue's row at 1440 px: every name whole, and the room left goes to databases that can be read.
+    expect(fit(three, 431).map(one => [one.nameCut, one.database >= 40])).toEqual([[false, true], [false, true], [false, false]])
+    // With too little room for the names, the longest gives way and the ones that fit stay whole.
+    expect(fit([chip(420, 90), chip(60, 84)], 400).map(one => one.nameCut)).toEqual([true, false])
+  })
+
+  it('draws the chips at the widths it worked out from their full size', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
     const themeSnap = { active: 'dark' }
@@ -854,29 +938,35 @@ describe('UI-206: Cross-Engine target chips omit narrow databases and shorten Ad
       mode: 'cross', sql: 'SELECT 1;', bigQuerySql: 'SELECT 1;',
       targets: ['s1', 's2', 's3'].map(id => ({ connectionId: id, provider: 'sqlserver' as const, database: 'SalesReporting', enabled: true }))
     })
-    const clientWidthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
-      if (this.classList.contains('cross-engine-chips')) return 460
-      if (this.classList.contains('cross-engine-chip-db')) return this.closest('[title*="prod-s3"]') ? 48 : 14
-      return 100
+    const clientWidthSpy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(465)
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const index = Number(/prod-s(\d)/.exec(this.closest('.cross-engine-chip')?.textContent ?? '')?.[1] ?? 1) - 1, size = three[index]!
+      // A chip reads at its full size only while the row is being measured.
+      const full = !!this.closest('[data-measuring]') && !this.closest('[data-hide-db]')
+      const width = this.classList.contains('cross-engine-chips') ? 465 : this.classList.contains('cross-engine-add-btn') ? 22
+        : this.classList.contains('cross-engine-chip-name') ? size.name : this.classList.contains('cross-engine-chip-db') ? size.database
+          : this.classList.contains('cross-engine-chip') ? size.name + size.database + size.rest + 4 : 0
+      return { width: full || !this.closest('.cross-engine-chip') ? width : 1 } as DOMRect
     })
-    const scrollWidthSpy = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
-      if (this.classList.contains('cross-engine-chip-db')) return 84
-      return 100
-    })
-    cleanups.push(() => { clientWidthSpy.mockRestore(); scrollWidthSpy.mockRestore() })
+    cleanups.push(() => { clientWidthSpy.mockRestore(); rect.mockRestore() })
 
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     cleanups.push(() => { act(() => root.unmount()); host.remove() })
-    await act(async () => {
+    const render = () => act(async () => {
       root.render(withWorkbench(wbWithTheme, createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: createRef<HTMLDivElement>() })))
     })
-    const chips = [...host.querySelectorAll<HTMLElement>('.cross-engine-pane[data-cross-dialect="sqlserver"] .cross-engine-chip')]
-    expect(chips).toHaveLength(3)
-    expect(chips[0]!.hasAttribute('data-hide-db')).toBe(true)
-    expect(chips[1]!.hasAttribute('data-hide-db')).toBe(true)
-    expect(chips[2]!.hasAttribute('data-hide-db')).toBe(false)
-    expect(targetChipMinDbWidth).toBe(40)
+    // 465 px less the picker's 22 px and three gaps.
+    const expected = fitTargetChips(three, 431)
+    for (let pass = 0; pass < 2; pass++) {
+      await render()
+      const chips = [...host.querySelectorAll<HTMLElement>('.cross-engine-pane[data-cross-dialect="sqlserver"] .cross-engine-chip')]
+      expect(chips.map(one => ({ width: parseFloat(one.style.width), database: !one.hasAttribute('data-hide-db') }))).toEqual(expected)
+      expect(host.querySelector('[data-measuring]')).toBeNull()
+    }
+    expect([isTargetRowTight([false, false, false], 465), isTargetRowTight([false, false, false], 800)]).toEqual([true, false])
+    expect(visibleTargetChips([false, false, false], 465)).toBe(3)
+    expect(cssValue('.cross-engine-chip', 'max-width')).toBeUndefined()
     expect(cssValue('.cross-engine-chip-db', 'flex-shrink')).toBe('10000')
     expect(cssValue('.cross-engine-chip[data-hide-db] .cross-engine-chip-db', 'display')).toBe('none')
   })

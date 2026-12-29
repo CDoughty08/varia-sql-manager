@@ -1,6 +1,7 @@
 import type { editor, IRange } from 'monaco-editor'
 import type { Workbench } from '../core/workbench'
 import type { Disposable } from '../core/types'
+import { observeResize } from '../core/windows'
 import type { MonacoEditorOptions } from '../services/editor-options'
 import { editorFontFamily } from '../fonts'
 import { bindExplorerDrop } from '../explorer/drop'
@@ -197,53 +198,58 @@ function makeFindRoom(monaco: Workbench['monaco'], instance: editor.IStandaloneC
 }
 
 /**
- * For query editors: leaves the text still when Find opens, and moves it only when the current match lies under the Find box.
- * A match that cannot scroll clear of the box (the first lines) gets extra top padding, which goes when Find closes.
+ * For query editors: leaves the text still while Find is open, and moves it only when the current match lies under the Find box.
+ * A match that cannot scroll clear of the box (the first lines) gets extra top padding: `room`. `place` alone decides, after
+ * everything that can change the answer. It takes the room back when Find closes, when another model shows, and otherwise only
+ * where the text can stay still.
  */
 export function makeMatchFindRoom(monaco: Workbench['monaco'], instance: editor.IStandaloneCodeEditor, top: number): Disposable | undefined {
   const state = instance.getContribution<Disposable & { getState?(): FindStateLike }>('editor.contrib.findController')?.getState?.()
   if (!state || typeof state.onFindReplaceStateChange !== 'function') return undefined
   const { ScrollType, EditorOption } = monaco.editor
   let paddingTop = top
-  const setPaddingTop = (next: number) => {
+  const pad = (next: number) => {
     if (next === paddingTop) return
-    const scrollTop = instance.getScrollTop(), change = next - paddingTop
     paddingTop = next
     instance.updateOptions({ padding: { top: next } })
+  }
+  const setRoom = (next: number) => {
+    const scrollTop = instance.getScrollTop(), change = next - paddingTop
+    pad(next)
     // The padding is above the lines a scrolled view shows, so they stay where they are.
-    if (scrollTop > 0) instance.setScrollTop(Math.max(0, scrollTop + change), ScrollType.Immediate)
+    if (change && scrollTop > 0) instance.setScrollTop(Math.max(0, scrollTop + change), ScrollType.Immediate)
   }
-  const boxHeight = () => {
-    const height = instance.getDomNode()?.querySelector<HTMLElement>('.find-widget')?.getBoundingClientRect().height
-    return Math.max(height || 0, state.isReplaceRevealed ? findReplaceBoxHeight : findBoxHeight)
+  /** The box in the editor's coordinates. Monaco sizes it after telling that Find opened, so it is measured later (`placeLater`). */
+  const findBox = () => {
+    const editorRect = instance.getDomNode()?.getBoundingClientRect(), width = editorRect?.width || instance.getLayoutInfo().width
+    const widget = instance.getDomNode()?.querySelector<HTMLElement>('.find-widget')?.getBoundingClientRect()
+    const height = Math.ceil(widget?.height || (state.isReplaceRevealed ? findReplaceBoxHeight : findBoxHeight))
+    return editorRect && widget?.width
+      ? { left: widget.left - editorRect.left, right: widget.right - editorRect.left, height, clear: height + findClearGap }
+      : { left: Math.max(0, width - findFallbackWidth), right: width, height, clear: height + findClearGap }
   }
-  const clearOfBox = () => Math.ceil(boxHeight()) + findClearGap
-  const uncover = (range: IRange, scrollType?: editor.ScrollType) => {
+  /** Brings a match out from under the box, and says whether it was there. */
+  const uncover = (range: IRange, scrollType: editor.ScrollType): boolean => {
     const model = instance.getModel(), start = instance.getScrolledVisiblePosition({ lineNumber: range.startLineNumber, column: range.startColumn })
+    const box = findBox()
     // A match out of view is not under the box, and Monaco gives no real x for a line it does not draw.
-    if (!model || !start || start.top + start.height <= 0 || start.top >= boxHeight()) return
+    if (!model || !start || start.top + start.height <= 0 || start.top >= box.height) return false
     const layout = instance.getLayoutInfo()
-    const editorRect = instance.getDomNode()?.getBoundingClientRect()
-    const widgetRect = instance.getDomNode()?.querySelector<HTMLElement>('.find-widget')?.getBoundingClientRect()
-    const editorWidth = editorRect?.width || layout.width
-    if (editorWidth <= 0) return
-    const measured = editorRect && widgetRect && widgetRect.width > 0
-    const boxLeft = measured ? widgetRect.left - editorRect.left : Math.max(0, editorWidth - findFallbackWidth)
-    const boxRight = measured ? widgetRect.right - editorRect.left : editorWidth
     // Only the row the match starts on counts: the rest of a match over several lines, or of a wrapped one, is below it.
     const endColumn = range.endLineNumber === range.startLineNumber ? range.endColumn : model.getLineMaxColumn(range.startLineNumber)
     const end = instance.getScrolledVisiblePosition({ lineNumber: range.startLineNumber, column: endColumn })
     const right = end && end.top === start.top ? end.left : layout.contentLeft + layout.contentWidth
-    if (Math.max(start.left + 1, right) <= boxLeft || start.left >= boxRight) return
-    const clearTop = clearOfBox(), matchTop = instance.getTopForPosition(range.startLineNumber, range.startColumn)
-    if (matchTop >= clearTop) {
+    if (Math.max(start.left + 1, right) <= box.left || start.left >= box.right) return false
+    const matchTop = instance.getTopForPosition(range.startLineNumber, range.startColumn)
+    if (matchTop >= box.clear) {
       const line = instance.getOption(EditorOption.lineHeight)
       const lowest = layout.height - (instance.getScrollWidth() > layout.contentWidth ? layout.horizontalScrollbarHeight : 0) - line
-      instance.setScrollTop(Math.max(0, matchTop - Math.min(lowest, Math.max(clearTop, (clearTop + lowest) / 2))), scrollType)
-      return
+      instance.setScrollTop(Math.max(0, matchTop - Math.min(lowest, Math.max(box.clear, (box.clear + lowest) / 2))), scrollType)
+      return true
     }
-    setPaddingTop(Math.max(paddingTop, clearTop))
+    setRoom(Math.max(paddingTop, box.clear))
     if (instance.getScrollTop() > 0) instance.setScrollTop(0, scrollType)
+    return true
   }
   /** The selection, when it is a match. Find's own `currentMatch` is still the last session's when it opens again. */
   const selectedMatch = () => {
@@ -253,27 +259,58 @@ export function makeMatchFindRoom(monaco: Workbench['monaco'], instance: editor.
     const found = model.findMatches(state.searchString, selection, state.isRegex, state.matchCase, separators, false, 1)[0]?.range
     return found && monaco.Range.equalsRange(found, selection) ? found : undefined
   }
+  const place = (match: IRange | undefined, scrollType: editor.ScrollType, fresh = false) => {
+    if (!state.isRevealed || fresh) setRoom(top)
+    // The match a smooth scroll is still bringing in is measured by the reveal that started it.
+    if (!state.isRevealed || instance.hasPendingScrollAnimation()) return
+    if (match && uncover(match, scrollType)) return
+    if (instance.getScrollTop() >= paddingTop - top) setRoom(top)
+  }
+  let queued = false, fresh = false, disposed = false, boxSize: Disposable | undefined
+  /** Places once more after this task, before the next paint: by then Monaco has laid out the box and a new model has its scroll position. */
+  const placeLater = () => {
+    if (queued) return
+    queued = true
+    queueMicrotask(() => {
+      queued = false
+      if (disposed) return
+      const widget = instance.getDomNode()?.querySelector('.find-widget')
+      if (widget) boxSize ??= observeResize(widget, placeLater)
+      const first = fresh
+      fresh = false
+      place(selectedMatch(), ScrollType.Immediate, first)
+    })
+  }
   const reveal = instance.revealRangeInCenterIfOutsideViewport
-  instance.revealRangeInCenterIfOutsideViewport = (range, scrollType) => {
+  instance.revealRangeInCenterIfOutsideViewport = (range, scrollType = ScrollType.Smooth) => {
     if (!state.isRevealed || !state.matchesCount) { reveal.call(instance, range, scrollType); return }
     // As in makeFindRoom: a smooth scroll still running would carry a match that is clear now under the box.
     if (instance.hasPendingScrollAnimation()) instance.setScrollTop(instance.getScrollTop(), ScrollType.Immediate)
-    const line = instance.getOption(EditorOption.lineHeight), clearTop = clearOfBox()
+    const line = instance.getOption(EditorOption.lineHeight), { clear } = findBox()
     const matchTop = instance.getTopForPosition(range.startLineNumber, range.startColumn), offset = matchTop - instance.getScrollTop()
     // Monaco leaves a match in view where it is and centers any other. Where that may end under the box, it moves at once, to
     // be measured where it stays.
-    const mayRestUnderBox = matchTop < clearTop || (offset > -line && offset < clearTop) || (instance.getLayoutInfo().height - line) / 2 < clearTop
+    const mayRestUnderBox = matchTop < clear || (offset > -line && offset < clear) || (instance.getLayoutInfo().height - line) / 2 < clear
     reveal.call(instance, range, mayRestUnderBox ? ScrollType.Immediate : scrollType)
-    if (mayRestUnderBox) uncover(range, scrollType)
+    place(range, scrollType)
   }
-  const sub = state.onFindReplaceStateChange(event => {
-    if (!state.isRevealed) { setPaddingTop(top); return }
-    // A move to another match reveals it, above. Opening Find, or its Replace row, moves nothing but the selected match.
-    if (!event.isRevealed && !event.isReplaceRevealed) return
-    const match = selectedMatch()
-    if (match) uncover(match, ScrollType.Immediate)
-  })
-  return { dispose: () => { instance.revealRangeInCenterIfOutsideViewport = reveal; sub.dispose() } }
+  // A document's saved scroll position counts the room it had when it was left, so it comes back to the same room, and `place`
+  // decides again from there.
+  const rooms = new WeakMap<editor.ITextModel, number>()
+  let shown = instance.getModel()
+  const subscriptions = [
+    // Moving to another match reveals it, above.
+    state.onFindReplaceStateChange(event => { if (event.isRevealed || event.isReplaceRevealed) placeLater() }),
+    instance.onDidChangeModel(() => {
+      if (shown) rooms.set(shown, paddingTop)
+      shown = instance.getModel()
+      pad((shown && rooms.get(shown)) ?? top)
+      fresh = true
+      placeLater()
+    }),
+    instance.onDidLayoutChange(() => { if (state.isRevealed) placeLater() })
+  ]
+  return { dispose: () => { disposed = true; instance.revealRangeInCenterIfOutsideViewport = reveal; boxSize?.dispose(); for (const one of subscriptions) one.dispose() } }
 }
 
 /** Monaco's Ctrl+hover definition link (`GotoDefinitionAtPositionEditorContribution.ID`). */
