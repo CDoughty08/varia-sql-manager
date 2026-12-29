@@ -205,6 +205,28 @@ describe('ObjectDialog problems and lost servers', () => {
     expect(document.activeElement).toBe(grid)
     expect([grid.getAttribute('aria-invalid'), document.getElementById(grid.getAttribute('aria-errormessage')!)?.textContent]).toEqual(['true', 'Not listed.'])
   })
+  it('keeps Delete Object in step with Progress and hides stale blockers and transaction counts', async () => {
+    const { host, dialogs } = await mountDialog()
+    const model = { name: 'AppData', type: 'Database', sessions: 1, withTransaction: 1, blockers: [{ sessionId: 61, program: 'Old client', openTransactions: 1 }], warnings: [] } as never
+    const dialog = { ...sampleDialog, target: { kind: 'database', name: 'AppData' } as const, model }
+    await act(async () => { dialogs.openDialog(dialog) })
+    expect(host.textContent).toContain('Old client')
+    expect(host.textContent).toContain('1 session is connected')
+    expect(host.textContent).toContain('session has an open transaction')
+    const unknown = { code: 'CONNECTION_LOST', message: unknownOutcomeMessage, retryable: true } as const
+    const stopped = { ...unknown, code: 'CANCELLED', message: dialogMessages.stopped } as const
+    const disconnected = { ...unknown, message: dialogMessages.disconnected }
+    for (const [phase, error, unknownOutcome] of [
+      ['failed', unknown, unknown], ['stopped', stopped, stopped], ['disconnected', disconnected, unknown], ['disconnected', disconnected, undefined]
+    ] as const) {
+      await act(async () => { dialogs.openDialog({ ...dialog, phase, error, unknownOutcome, sessionsStale: true }) })
+      const status = unknownOutcome ? 'Unknown' : 'Disconnected'
+      expect(host.querySelector('.object-dialog-progress')?.textContent).toBe(status)
+      expect(host.querySelector('.status-pill')?.textContent).toBe(status)
+      expect(host.querySelector('.object-dialog-cell-message')?.textContent).toBe('')
+      expect(host.textContent).not.toMatch(/Old client|session is connected|session has an open transaction/)
+    }
+  })
   it('distinguishes a lost run from an idle disconnect and drops the old database session details', async () => {
     const { host, dialogs } = await mountDialog()
     const unknown = { code: 'CONNECTION_LOST', message: unknownOutcomeMessage, retryable: true } as const
@@ -229,6 +251,13 @@ describe('ObjectDialog problems and lost servers', () => {
         }
         await act(async () => { dialogs.openDialog({ ...lost, phase: 'loading', unknownOutcome: unknown, draft: { dropConnections: false, updateStatistics: false } as never }) })
         expect(host.textContent).not.toMatch(/Sessions in|active connection|OK stays disabled/)
+        if (dialog === 'detachDatabase') {
+          const copyError = { ...unknown, code: 'SQL_ERROR', message: 'Clipboard unavailable.' } as const
+          await act(async () => { dialogs.openDialog({ ...lost, phase: 'stopped', error: stop, unknownOutcome: stop, copyError }) })
+          expect(host.querySelector('.object-dialog-progress')?.textContent).toBe('Unknown')
+          expect(host.textContent).toContain(dialogMessages.stopped)
+          expect(host.textContent).toContain(copyError.message)
+        }
         // A retry clears the first warning while it runs, but does not refresh the session list.
         for (const phase of ['executing', 'failed'] as const) {
           await act(async () => { dialogs.openDialog({ ...lost, phase }) })

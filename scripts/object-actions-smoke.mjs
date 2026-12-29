@@ -724,7 +724,10 @@ try {
   await page.keyboard.press('ArrowDown')
   await expect(item('Nightly')).toHaveAttribute('aria-selected', 'true')
   // The frame belongs to the box around the sticky header and tree, clear of the scroller's contents.
-  expect(await pickerTree().evaluate(tree => [getComputedStyle(tree.parentElement).outlineWidth, getComputedStyle(tree).outlineWidth])).toEqual(['2px', '0px'])
+  expect(await pickerTree().evaluate(tree => {
+    const frame = getComputedStyle(tree.parentElement)
+    return [frame.outlineStyle, frame.outlineWidth, frame.outlineOffset, getComputedStyle(tree).outlineStyle]
+  })).toEqual(['solid', '2px', '-1px', 'none'])
   await page.keyboard.press('Enter')
   await expect(item('Nightly')).toHaveAttribute('aria-expanded', 'true')
   await expect(picker()).toBeVisible()
@@ -2637,6 +2640,8 @@ try {
   }))
   await expect(dialog().getByRole('alert')).toHaveText('The server was disconnected. Close this dialog, reconnect, and open it again.')
   await expect(objectDialogProgress(dialog())).toHaveText('Disconnected')
+  await expect(objectDialogSessionsToggle(dialog())).toHaveCount(0)
+  await expect(closeOption()).toHaveAccessibleDescription('Managed Instance cannot set SINGLE_USER.')
   await expect(dialog().getByRole('button', { name: 'OK', exact: true })).toBeDisabled()
   await dialog().getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog()).toHaveCount(0)

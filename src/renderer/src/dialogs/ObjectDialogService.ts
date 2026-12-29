@@ -61,6 +61,8 @@ export interface OpenObjectDialog {
   readonly unknownOutcome?: ActionError
   /** A lost run invalidates the session list until the next successful describe, even through an OK retry. */
   readonly sessionsStale?: true
+  /** Copy paths is independent of the result of a Detach, even when the clipboard is unavailable. */
+  readonly copyError?: ActionError
   /** Why the last Reconnect did not work, beside `error`, which keeps what the lost connection means for the dialog. */
   readonly reconnectError?: string
   /** What the lost server's own connection is doing while the dialog waits for it: connecting, however that began, or no longer listed. */
@@ -629,9 +631,9 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const files = open?.dialog === 'detachDatabase' ? (open.model as DatabaseStateModel | undefined)?.files ?? [] : []
     if (!open || files.length === 0) return
     const result = await this.call(() => this.options.api.writeClipboardText(filePathsText(files)))
-    if (this.disposed || this.current?.id !== open.id) return
-    if (result.ok) this.update(open, { notice: files.length === 1 ? 'Copied 1 path.' : `Copied ${files.length.toLocaleString('en-US')} paths.` })
-    else this.update(open, { error: error('SQL_ERROR', result.error) })
+    if (this.disposed || this.current?.id !== open.id || this.current.phase !== open.phase) return
+    if (result.ok) this.update(open, { copyError: undefined, notice: files.length === 1 ? 'Copied 1 path.' : `Copied ${files.length.toLocaleString('en-US')} paths.` })
+    else this.update(open, { copyError: error('SQL_ERROR', result.error), notice: undefined })
   }
 
   /** Stop: cancels the running action in SQL Server; the dialog reports Stopped, with what completed, when its answer comes. */
@@ -767,7 +769,8 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   private update(open: OpenObjectDialog, patch: Partial<OpenObjectDialog>): void {
     const current = this.current
     if (this.disposed || current?.id !== open.id) return
-    const next = { ...current, ...'error' in patch ? { problemField: undefined } : {}, ...patch } as OpenObjectDialog & Record<string, unknown>
+    const clearCopy = patch.phase && patch.phase !== current.phase ? { copyError: undefined } : {}
+    const next = { ...current, ...clearCopy, ...'error' in patch ? { problemField: undefined } : {}, ...patch } as OpenObjectDialog & Record<string, unknown>
     for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key]
     this.publish({ open: next })
   }

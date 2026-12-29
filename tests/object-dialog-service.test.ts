@@ -336,6 +336,23 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
     await settle()
     expect(dialogs.blockedReason()).toBeUndefined()
   })
+  it('keeps the outcome of an unconfirmed Detach unknown when Copy paths fails', async () => {
+    const { dialogs, api, settle, execute } = setup()
+    api.describeObject.mockResolvedValueOnce(state({ files: [{ fileId: 1, name: 'AppData', type: 'rows', path: '/data/AppData.mdf' }] }))
+    dialogs.open('detachDatabase', node(databaseRef))
+    await settle()
+    const ok = dialogs.ok()
+    execute.resolve({ ok: false, error: 'Cancel timed out.', code: 'CANCELLED' })
+    await ok
+    expect(dialogs.current?.phase).toBe('stopped')
+    api.writeClipboardText.mockResolvedValueOnce({ ok: false, error: 'Clipboard unavailable.' })
+    await dialogs.copyPaths()
+    expect(dialogs.current?.error).toBe(dialogs.current?.unknownOutcome)
+    expect(dialogs.current?.copyError?.message).toBe('Clipboard unavailable.')
+    await dialogs.copyPaths()
+    expect(dialogs.current?.error).toBe(dialogs.current?.unknownOutcome)
+    expect(dialogs.current?.copyError).toBeUndefined()
+  })
   it('keeps OK blocked without quoting old session counts until Check Again refreshes them after a lost run', async () => {
     for (const dialog of ['takeOffline', 'detachDatabase'] as const) {
       const { dialogs, api, settle, execute } = setup()

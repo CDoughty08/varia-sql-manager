@@ -389,6 +389,7 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
         {/* Something newer to say (the lists could not be read, a password is missing) joins what the lost run left open, never replaces it. */}
         {open.unknownOutcome && open.error?.message !== open.unknownOutcome.message && <ErrorMessage error={open.unknownOutcome} />}
         {open.error && <ErrorMessage id={dialogMessageId} error={open.error} />}
+        {open.copyError && <ErrorMessage error={open.copyError} />}
         {lost && open.reconnectError && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.reconnectError}</span></div>}
         {executing && open.refusal && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.refusal}</span></div>}
         {!open.error && readOnly && <div className="object-dialog-message info" role="status"><Icon name="lock" /><span>{readOnly}</span></div>}

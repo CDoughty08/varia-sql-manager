@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref, type WheelEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref, type RefObject } from 'react'
 import type { IconId } from '../../../shared/icons'
 import { observeResize } from '../core/windows'
 import Icon from '../Icon'
@@ -37,10 +37,26 @@ export function ChipTag({ label, title, onRemove, disabled, buttonRef }: {
   return <button ref={buttonRef} type="button" className="chip chip-tag" disabled={disabled} title={title} onClick={onRemove}><span>{label}</span><Icon name="close" /></button>
 }
 
-/** A plain wheel moves a row that scrolls sideways. */
-export function scrollRow(event: WheelEvent<HTMLDivElement>): void {
-  const row = event.currentTarget
-  if (row.scrollWidth > row.clientWidth && Math.abs(event.deltaY) > Math.abs(event.deltaX)) row.scrollLeft += event.deltaY
+/** A plain wheel moves a row that scrolls sideways, preventing page scroll only while the row can still move that way. */
+export function scrollRow(event: WheelEvent): void {
+  const row = event.currentTarget as HTMLElement | null
+  if (!row || event.deltaY === 0 || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+  const max = row.scrollWidth - row.clientWidth
+  if (max <= 0) return
+  const before = row.scrollLeft
+  if (event.deltaY > 0 ? before >= max - 0.5 : before <= 0) return
+  row.scrollLeft = Math.max(0, Math.min(max, before + event.deltaY))
+  if (row.scrollLeft !== before) event.preventDefault()
+}
+
+/** Attaches `scrollRow` with `passive: false` so `preventDefault()` stops vertical page scrolling while the row moves. */
+export function useScrollRow(ref: RefObject<HTMLElement | null>, enabled: boolean): void {
+  useEffect(() => {
+    const row = ref.current
+    if (!enabled || !row) return
+    row.addEventListener('wheel', scrollRow, { passive: false })
+    return () => row.removeEventListener('wheel', scrollRow)
+  }, [ref, enabled])
 }
 
 /** A labelled row of chips; each chip is its own button and tab stop, as a row of toggle buttons is. `dense` chips fit a
@@ -49,6 +65,7 @@ export function scrollRow(event: WheelEvent<HTMLDivElement>): void {
  *  does a pressed one when the row gets narrower, or something other than the row presses it: what filters the rows shows. */
 export function ChipGroup({ label, dense, scroll, children }: { readonly label: string; readonly dense?: boolean; readonly scroll?: boolean; readonly children: ReactNode }) {
   const row = useRef<HTMLDivElement>(null), pressed = useRef('')
+  useScrollRow(row, !!scroll)
   const reveal = useCallback(() => {
     const group = row.current
     if (!group || group.scrollWidth <= group.clientWidth) return
@@ -71,5 +88,5 @@ export function ChipGroup({ label, dense, scroll, children }: { readonly label: 
     pressed.current = now
     if (!group.contains(group.ownerDocument.activeElement)) reveal()
   })
-  return <div ref={row} className={'chip-group' + (dense ? ' dense' : '') + (scroll ? ' scroll' : '')} role="group" aria-label={label} onWheel={scroll ? scrollRow : undefined}>{children}</div>
+  return <div ref={row} className={'chip-group' + (dense ? ' dense' : '') + (scroll ? ' scroll' : '')} role="group" aria-label={label}>{children}</div>
 }

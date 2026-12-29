@@ -236,7 +236,7 @@ function databaseStateDocs(): string[] {
     'SINGLE_USER (or RESTRICTED_USER) while it was offline comes back so, and the reply says so in a message (read after',
     'SET ONLINE under a budget of its own, so a Stop that arrives just then leaves the success a success).',
     '',
-    'For either action and for Detach, Status and Progress say **Unknown** if the connection drops during the run or',
+    'For either action, Detach and Delete Object, Status and Progress say **Unknown** if the connection drops during the run or',
     'SQL Server cannot confirm Stop in time. Refresh Object Explorer to check the database state after reconnecting.',
     'If the connection drops before the action starts, both say **Disconnected**. The dialog hides the old session count',
     'and list in either case.',

@@ -127,6 +127,7 @@ function LiveGridBody({ live, probe, table = 0, label, toneLabel, state, newRows
         // The header sorts a snapshot table as a results grid's does; the backend sorts each sample (the probe's sort).
         sortable: sortable && first.mode === 'snapshot',
         onSelection: hooks.onSelection, onViewport: hooks.onViewport,
+        ...hooks.unplaced ? { unplaced: hooks.unplaced } : {},
         // Edit › Copy's copy event: output.copy, as in a results grid, or the grid's own copy without the menu.
         onCopy: headers => {
           if (contextMenu) void commands.execute(headers ? 'output.copyWithHeaders' : 'output.copy', undefined, 'keybinding')
