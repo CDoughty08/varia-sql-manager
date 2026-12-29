@@ -198,9 +198,9 @@ select.ui-field:not(:focus-visible) { outline: 1px solid var(--ui-field-border);
 .ui-button.danger, .ui-button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); border-color: currentColor; font-weight: 600; }
 button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-panelTitle-activeBorder); transition: none; }
 @media (forced-colors: active) {
-  button.ui-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]), button.ui-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]):hover { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  button.ui-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]), button.ui-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]):hover { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; transition: none; }
   button.ui-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]):focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
-  button.ui-button[aria-pressed="true"]:disabled, button.ui-button[aria-pressed="true"][aria-disabled="true"] { opacity: 1; color: GrayText; background: transparent; border-color: GrayText; }
+  button.ui-button[aria-pressed="true"]:disabled, button.ui-button[aria-pressed="true"][aria-disabled="true"] { opacity: 1; color: GrayText; background: transparent; border-color: GrayText; transition: none; }
 }
 .ui-field:focus-visible, .ui-button:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 /* A ring inside a primary button would be drawn in the button's own fill. */
@@ -16404,7 +16404,7 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .options-theme-card[aria-checked="true"],
     .ssis-rhost-mode-card.is-selected
   ) {
-    &:is(*, :hover:not(:disabled)) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; }
+    &:is(*, :hover:not(:disabled)) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; transition: none; }
     /* Clear of the edge, where the page beside it has the ring's color. */
     &:focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
     /* What is inside inherits the opt-out, and with it the theme's own colours, which rules of any weight set. */

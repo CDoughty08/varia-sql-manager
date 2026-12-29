@@ -274,21 +274,18 @@ describe('Batch 8 UI fixes (Plans, Query Store, Deadlocks, Logs, Activity Monito
       loadingPlanXml: false,
       executingAction: false,
       rows: [{
-        queryId: 42, objectName: 'dbo.GetOrders', queryTextPreview: 'SELECT 1', planCount: 1, executions: 10,
-        totalDurationMs: 50, avgDurationMs: 5, totalCpuMs: 20, avgCpuMs: 2, totalLogicalReads: 100, avgLogicalReads: 10,
-        totalLogicalWrites: 0, avgLogicalWrites: 0, totalPhysicalReads: 0, avgPhysicalReads: 0, totalRowCount: 10, avgRowCount: 1,
-        totalMemoryGrantKb: 0, avgMemoryGrantKb: 0, totalTempdbSpaceUsedKb: 0, avgTempdbSpaceUsedKb: 0,
-        hasForcedPlan: false, hasForceFailure: false, lastExecutionTime: ''
+        queryId: 42, objectId: 100, objectName: 'dbo.GetOrders', sqlPreview: 'SELECT 1', executions: 10, metricValue: 5,
+        planCount: 1, hasForcedPlan: false, hasForceFailure: false, lastExecutionTime: ''
       }],
       rowsTruncated: false,
       selectedQueryId: 42,
       selectedPlanId: 7,
       detail: {
-        queryId: 42, objectName: 'dbo.GetOrders', sqlText: 'SELECT 1', sqlTruncated: false,
-        plans: [{ planId: 7, isForcedPlan: false, isParallelPlan: false, forceFailureCount: 0, lastForceFailureReasonDesc: '', planTypeDesc: '', compatibilityLevel: 160, queryPlanHash: '0x01', executions: 10, avgDurationMs: 5, avgCpuMs: 2, avgLogicalReads: 10, avgLogicalWrites: 0, avgPhysicalReads: 0, avgRowCount: 1, avgMemoryGrantKb: 0, avgTempdbSpaceUsedKb: 0, totalDurationMs: 50, totalCpuMs: 20, totalLogicalReads: 100, firstExecutionTime: '', lastExecutionTime: '' }],
+        queryId: 42, objectId: 100, objectName: 'dbo.GetOrders', sqlText: 'SELECT 1', sqlTruncated: false,
+        plans: [{ planId: 7, queryId: 42, isForcedPlan: false, forceFailureCount: 0, lastForceFailureReasonDesc: '', isTrivialPlan: false, isParallelPlan: false, compatibilityLevel: 160, countCompiles: 1, lastExecutionTime: '', executions: 10, metricValue: 5, avgDurationMs: 5, avgCpuMs: 2, avgLogicalReads: 10 }],
         intervals: []
       },
-      script: { open: false, size: 0.28, autoSize: true, content: { state: 'idle' as const } }
+      script: { open: false, size: 0.28, autoSize: true, content: { state: 'idle' as const, message: '' } }
     }
     fixture.queryStore.seedDocument(baseDoc)
     const view = mount(QueryStoreDocument, { documentId: docId }, workbench)
