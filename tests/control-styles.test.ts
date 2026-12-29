@@ -289,6 +289,13 @@ describe('shared control styles', () => {
     const bar = rules.find(({ selector, at }) => selector === '::-webkit-scrollbar' && at.some(rule => rule.includes('forced-colors: none')))!.declarations.find(({ property }) => property === 'width')!.value
     expect([value('.object-dialog-page', 'padding'), bar, spaceScale[2] + parseInt(bar)]).toEqual(['4px var(--varia-space-2) 10px var(--varia-space-4)', '8px', spaceScale[4]])
   })
+  it('draws one object dialog separator and keeps the server file focus ring clear of its sticky headings', () => {
+    expect(value('.connection-heading', 'border-bottom')).toBe('1px solid var(--varia-dialog-separatorBackground)')
+    expect(value('.object-dialog-body', 'border-top')).toBeUndefined()
+    const table = '.server-files-table:has(.server-files-tree:focus-visible)'
+    expect([value(table, 'outline'), value(table, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-1px'])
+    expect(value('.server-files-tree:focus-visible', 'outline')).toBeUndefined()
+  })
   it('dims a footer button that waits, and marks a field to correct in high contrast too', () => {
     const forced = (selector: string) => rules.filter(rule => rule.selector === selector && rule.at.some(at => at.includes('forced-colors: active'))).flatMap(rule => rule.declarations).map(({ property, value: set }) => `${property}: ${set}`)
     const waiting = '.dialog-footer button[aria-disabled="true"]'

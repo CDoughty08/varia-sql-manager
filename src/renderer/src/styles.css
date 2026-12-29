@@ -3999,7 +3999,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .explorer-rename > input { flex: 1 1000 80px; width: 80px; min-width: min(40px, 100%); padding: 0; border: 0; outline: none; background: transparent; color: inherit; font: inherit; }
 .connection-modal.object-dialog { width: min(820px, calc(100vw - 48px)); height: min(560px, calc(100vh - 48px)); max-height: none; }
 .connection-modal.object-dialog:focus, .connection-modal.connect-dialog:focus, .connection-modal.layout-dialog:focus { outline: none; }
-.object-dialog-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--varia-dialog-separatorBackground); }
+.object-dialog-body { display: flex; flex: 1; min-height: 0; }
 .object-dialog-side { flex: 0 0 clamp(170px, 26%, 220px); display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--varia-dialog-separatorBackground); }
 .object-dialog-caption { padding: 6px var(--varia-space-2) 6px var(--varia-space-4); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .object-dialog-pages { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; padding-bottom: 6px; }
@@ -4355,7 +4355,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 /* The headings sit in the scroller, above the rows, so a scrollbar narrows both alike and Size stays over its column. */
 .server-files-head { position: sticky; top: 0; z-index: 1; height: var(--varia-row); padding: 0 var(--varia-space-2) 0 var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); background: var(--varia-input-background); border-bottom: 1px solid var(--varia-input-border); }
 .server-files-tree { flex: 1; min-height: 0; overflow: auto; outline: none; scroll-padding-top: var(--varia-row); }
-.server-files-tree:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+/* Straddle the table border so the sticky headings cannot cover the ring. */
+.server-files-table:has(.server-files-tree:focus-visible) { outline: 2px solid var(--varia-focusBorder); outline-offset: -1px; }
 .server-files-row { height: var(--varia-row); padding: 0 var(--varia-space-2) 0 var(--varia-space-1); white-space: nowrap; cursor: default; user-select: none; }
 .server-files-row[role="treeitem"]:hover:not([aria-selected="true"]) { background: var(--varia-list-hoverBackground); }
 .server-files-row[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
@@ -5302,8 +5303,8 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .restore-run-done { color: var(--varia-successForeground); }
 .restore-run-failed { color: var(--varia-errorForeground); }
 .restore-run-stopped, .restore-run-unknown { color: var(--varia-warningForeground); }
-.restore-run-warning { align-items: flex-start; }
-.restore-run-warning > .codicon, .restore-run-warning > .icon { margin-top: 2px; color: var(--varia-warningForeground); }
+.restore-run-outcome.restore-run-warning { align-items: flex-start; }
+.restore-run-warning > .codicon, .restore-run-warning > .icon { color: var(--varia-warningForeground); }
 .restore-run-outcome-body { display: grid; gap: var(--varia-space-1); min-width: 0; }
 .restore-run-outcome-body > p { margin: 0; }
 .restore-run-outcome { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; overflow-wrap: anywhere; }
