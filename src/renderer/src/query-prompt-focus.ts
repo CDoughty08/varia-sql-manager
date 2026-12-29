@@ -24,12 +24,13 @@ export function promptStatusOf(doc: Document): HTMLElement {
 }
 
 /** Whether focus is with this query (its editor group: the editor, its output, or a popover its output opened, such as a
- *  column's filter, or its editor's widgets or Peek card; not the group's tabs) in a window the user is in. */
-function focusIsWith(host: HTMLElement | null, tabId: string, userIn: boolean, peekAnchor?: Element): boolean {
+ *  column's filter, or its editor's widgets or Peek card; of the group's tabs only its own, `onTab`) in a window the user
+ *  is in. */
+function focusIsWith(host: HTMLElement | null, tabId: string, userIn: boolean, onTab: boolean, peekAnchor?: Element): boolean {
   const doc = host?.ownerDocument
   if (!host || !doc || !userIn) return false
   const active = doc.activeElement
-  return !isElement(active) || active === doc.body || focusedInQuery(host, tabId, peekAnchor)
+  return !isElement(active) || active === doc.body || focusedInQuery(host, tabId, onTab, peekAnchor)
 }
 
 /** Whether `active` is in what this query's editor drew at its window's body (a hover, the rename box, a Peek card
@@ -41,11 +42,12 @@ function inEditorOverlay(host: HTMLElement, active: Element, peekAnchor?: Elemen
 
 /** Whether its window's focused element is this query's (as `focusIsWith`), whether or not the user is in that window. Not
  *  its group's tab strip: arrowing through the tabs onto a waiting query stays in the strip (Ctrl+Tab, Go to Query and
- *  Show focus the query itself). */
-function focusedInQuery(host: HTMLElement, tabId: string, peekAnchor?: Element): boolean {
+ *  Show focus the query itself). Its own tab counts with `onTab`: the run asked about started while the query was in view,
+ *  so the user, whose click on the tab left focus there, pressed Execute since. */
+function focusedInQuery(host: HTMLElement, tabId: string, onTab: boolean, peekAnchor?: Element): boolean {
   const active = host.ownerDocument.activeElement
   if (!isElement(active) || active === host.ownerDocument.body) return false
-  if (active.closest('.dv-tabs-and-actions-container, .dv-tab')) return false
+  if (active.closest('.dv-tabs-and-actions-container, .dv-tab')) return onTab && !!active.closest('.dv-tab')?.querySelector(`[data-tab-id="${CSS.escape(tabId)}"]`)
   if (inEditorOverlay(host, active, peekAnchor)) return true
   if (active.closest('[data-output-owner]')?.getAttribute('data-output-owner') === tabId) return true
   return !!(host.closest('.dv-groupview') ?? host.closest('.query-document') ?? host).contains(active)
@@ -114,7 +116,7 @@ export interface QueryPromptFocusOptions {
 /**
  * Focus, announcement and overlays for a query's own prompt (its cost, safety or Run Mode prompt), drawn over its editor
  * and output in whichever window holds it (docs/popout-windows.md, Query output travels with its tab). It is not a modal:
- * it takes focus when focus is with this query, or nowhere in the window the user is in (or was in this prompt before the
+ * it takes focus when focus is with this query (its own tab too, for a run started from there), or nowhere in the window the user is in (or was in this prompt before the
  * query moved to another window); otherwise it waits on screen, is announced, and takes focus when the user comes back to
  * the query (`SqlEditorHost.focusText`). One that opens out of sight is told in the window the user is in
  * (`watchPromptNotices`). Focus goes back to where it was in the query when the prompt closes, only if it was in the
@@ -133,6 +135,10 @@ export function useQueryPromptFocus({ tabId, host, place, shownId, announce, mem
   const returnFocus = useRef<HTMLElement | null>(null)
   // The prompt whose focus is decided, and whether it takes focus.
   const decided = useRef<number | undefined>(undefined)
+  // The run and the prompt already there as this query came into view.
+  const arrived = useRef<{ readonly tabId: string; readonly run?: string; readonly prompt?: number }>(undefined)
+  const running = () => workbench?.queries?.getSnapshot()[tabId]?.running?.queryId
+  if (arrived.current?.tabId !== tabId) arrived.current = { tabId, run: running(), prompt: shownId }
   const takes = useRef(false)
   // Taking focus in a window the user is not in: it moves there for when they come back, without raising the window.
   const quiet = useRef(false)
@@ -159,8 +165,9 @@ export function useQueryPromptFocus({ tabId, host, place, shownId, announce, mem
     // The next one in this query's queue: focus is still in the prompt, or nowhere.
     // In a window the user is not in (another application, or another of Varia's windows), focus that was with this query
     // would otherwise go nowhere as its editor turns inert: it waits in the prompt for when the user comes back.
-    const away = !userIn && (focusedInQuery(element, tabId, peekAnchor) || inPrompt)
-    const withQuery = away || requested || focusIsWith(element, tabId, userIn, peekAnchor)
+    const onTab = shownId !== arrived.current?.prompt && (arrived.current?.run === undefined || running() !== arrived.current.run)
+    const away = !userIn && (focusedInQuery(element, tabId, onTab, peekAnchor) || inPrompt)
+    const withQuery = away || requested || focusIsWith(element, tabId, userIn, onTab, peekAnchor)
     takes.current = first
       ? withQuery || (!!memory?.hadFocus?.(shownId) && userIn)
       : away || userIn && (inPrompt || !isElement(active) || active === doc.body)

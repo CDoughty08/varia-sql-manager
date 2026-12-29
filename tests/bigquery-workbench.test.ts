@@ -283,13 +283,23 @@ describe('BigQuery connections in the workbench', () => {
       expect(value.documents.active).toMatchObject({ connectionId: bqDefaultId, database: 'varia_fixture', provider: 'bigquery' })
 
       // Cross-engine swapSides when the BigQuery side is disconnected clears connectionId/database instead of binding to a dead handle.
-      const disconnectedBqTarget = { connectionId: id(998), provider: 'bigquery' as const, serverLabel: 'varia-gone', database: 'varia-gone.sales', ref: { kind: 'bqTable' as const, project: 'varia-gone', dataset: 'sales', name: 'orders' }, displayName: 'sales.orders' }
+      const disconnectedBqTarget = { connectionId: id(998), targetId: id(996), provider: 'bigquery' as const, serverLabel: 'varia-gone', database: 'varia-gone.sales', ref: { kind: 'bqTable' as const, project: 'varia-gone', dataset: 'sales', name: 'orders' }, displayName: 'sales.orders' }
       const diffDisconnectedRightId = value.objectDiff.openDiff(sqlRight, disconnectedBqTarget)
       value.objectDiff.swapSides(diffDisconnectedRightId)
       expect(value.documents.get(diffDisconnectedRightId)).toMatchObject({ kind: 'objectDiff', connectionId: undefined, database: '' })
       await value.commands.execute('file.new', undefined, 'keybinding')
       expect(value.documents.active).toMatchObject({ connectionId: undefined, database: 'master' })
       expect(value.documents.active?.provider).toBeUndefined()
+
+      // Opened with the disconnected side on the left, New Query does not move to a connected server either, from the key or the group's +.
+      const diffDisconnectedLeftId = value.objectDiff.openDiff(disconnectedBqTarget, sqlRight)
+      expect(value.documents.get(diffDisconnectedLeftId)).toMatchObject({ connectionId: undefined, targetId: id(996), database: '' })
+      for (const args of [undefined, { editorGroup: 'g-diff' }]) {
+        value.documents.activate(diffDisconnectedLeftId)
+        value.editorGroups.update({ groups: [{ id: 'g-diff', documents: [diffDisconnectedLeftId], active: diffDisconnectedLeftId, activeInWindow: true }], activeGroup: 'g-diff' })
+        await value.commands.execute('file.new', args, 'toolbar')
+        expect(value.documents.active).toMatchObject({ connectionId: undefined, database: 'master' })
+      }
 
       // BigQuery Properties tabs: billing-project table/dataset keep their dataset; external-project and anonymous temp tables fall back to varia_fixture.
       const bigQueryProperties = new BigQueryPropertiesService({
@@ -315,7 +325,7 @@ describe('BigQuery connections in the workbench', () => {
         expect(value.documents.active).toMatchObject({ connectionId: bqDefaultId, database: 'varia_fixture', provider: 'bigquery' })
 
         // A detached BigQuery Properties tab (connectionId cleared) never leaks its BigQuery dataset onto a disconnected SQL Server tab via editor-group '+' or Open Recent.
-        value.documents.update(propBillingId, { connectionId: undefined })
+        value.documents.update(propBillingId, { connectionId: undefined, targetId: bqTargetId })
         value.documents.activate(propBillingId)
         value.editorGroups.update({ groups: [{ id: 'g2', documents: [propBillingId], active: propBillingId, activeInWindow: true }], activeGroup: 'g2' })
         await value.commands.execute('file.new', { editorGroup: 'g2' }, 'toolbar')
@@ -386,7 +396,7 @@ describe('BigQuery connections in the workbench', () => {
       await value.commands.execute('file.new', undefined, 'keybinding')
       expect(value.documents.active).toMatchObject({ connectionId: bqNoneId, database: '', provider: 'bigquery' })
 
-      // SQL Server Search Objects preserves SQL Server defaults ('master' or connection's default database), and switching to BigQuery or All Servers never leaks 'master'.
+      // SQL Server Search Objects preserves SQL Server defaults ('master' or connection's default database), and switching to BigQuery never leaks 'master'.
       const sqlMasterSearchId = value.objectSearch.open(sqlMasterId)!
       await value.commands.execute('file.new', undefined, 'keybinding')
       expect(value.documents.active).toMatchObject({ connectionId: sqlMasterId, database: 'master' })
@@ -405,7 +415,74 @@ describe('BigQuery connections in the workbench', () => {
       value.objectSearch.setAllServers(sqlMasterSearchId)
       expect(value.documents.get(sqlMasterSearchId)).toMatchObject({ connectionId: undefined, database: '' })
       await value.commands.execute('file.new', undefined, 'keybinding')
-      expect(value.documents.active).toMatchObject({ connectionId: undefined, database: 'master' })
+      // Searching all servers belongs to none, so New Query takes the server selected in Object Explorer, with its own default.
+      expect(value.explorer.queryTarget()?.connectionId).toBe(bqDefaultId)
+      expect(value.documents.active).toMatchObject({ connectionId: bqDefaultId, database: 'varia_fixture', provider: 'bigquery' })
+    } finally { value.dispose() }
+  })
+
+  it('resolves New Query from Object Explorer or the sole live connection when no query is open, across SQL Server and BigQuery', async () => {
+    const value = workbenchFixture()
+    value.api.push(readyBackend())
+    const reportError = vi.spyOn(value.commands, 'reportError')
+    try {
+      await value.commands.execute('file.closeAll', undefined, 'palette')
+      expect(value.documents.active).toBeUndefined()
+
+      // Only BigQuery connected, empty editor area, tree not focused: New Query opens GoogleSQL with no default dataset, and sp_who is refused.
+      value.connections.add({ id: id(63), generation: 1, server: 'varia-alpha', database: '', serverVersion: 'BigQuery', providerId: 'bigquery' } as never, { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' } as never)
+      await value.commands.execute('query.newSpWho', undefined, 'palette')
+      expect(value.documents.getSnapshot().documents).toHaveLength(0)
+      expect(reportError).toHaveBeenCalledExactlyOnceWith('This is a SQL Server command. Select a SQL Server connection first.')
+
+      await value.commands.execute('file.new', undefined, 'toolbar')
+      expect(value.documents.active).toMatchObject({ connectionId: id(63), database: '', provider: 'bigquery' })
+      await value.commands.execute('file.closeAll', undefined, 'palette')
+
+      // Add a live SQL Server connection and disconnect BigQuery; select the disconnected BigQuery node in Object Explorer.
+      value.connections.add({ id: id(64), generation: 1, server: 'sql-live', database: 'Sales', serverVersion: '17.0' }, { server: 'sql-live', database: 'Sales', authentication: 'sql', username: 'sa', trustServerCertificate: true })
+      value.connections.disconnected(id(63))
+      const bqRow = value.explorer.getSnapshot().rows.ids.find(rowId => value.explorer.node(rowId)?.connectionId === id(63))
+      expect(bqRow).toBeDefined()
+      // A second target that is still connecting does not count as live, so the sole live SQL Server is still used.
+      const pending = value.connections.beginConnect({ server: 'sql-connecting', database: 'Temp', authentication: 'sql', username: 'sa', trustServerCertificate: true }, 1)
+      expect(pending).toBeDefined()
+      value.explorer.select(bqRow!)
+      expect(value.explorer.queryTarget()).toBeUndefined()
+
+      // Nothing usable is selected and exactly one live connection exists: New Query uses that live SQL Server.
+      await value.commands.execute('file.new', undefined, 'toolbar')
+      expect(value.documents.active).toMatchObject({ connectionId: id(64), database: 'Sales' })
+      await value.commands.execute('file.closeAll', undefined, 'palette')
+      value.connections.cancelAttempt(pending!)
+
+      // Two live connections and a disconnected node selected: New Query opens disconnected rather than guessing.
+      value.connections.add({ id: id(65), generation: 1, server: 'sql-other', database: 'Ops', serverVersion: '17.0' }, { server: 'sql-other', database: 'Ops', authentication: 'sql', username: 'sa', trustServerCertificate: true })
+      value.explorer.select(bqRow!)
+      await value.commands.execute('file.new', undefined, 'toolbar')
+      expect(value.documents.getSnapshot().documents).toHaveLength(1)
+      expect(value.documents.active).toMatchObject({ database: 'master' })
+      expect(value.documents.active?.connectionId).toBeUndefined()
+    } finally { value.dispose() }
+  })
+
+  it('never moves New Query from a page of a disconnected server to the other connected one', async () => {
+    const value = workbenchFixture()
+    value.api.push(readyBackend())
+    try {
+      const options = { authentication: 'sql' as const, username: 'sa', trustServerCertificate: true }
+      value.connections.add({ id: id(66), generation: 1, server: 'sql-one', database: 'Sales', serverVersion: '17.0' }, { server: 'sql-one', database: 'Sales', ...options })
+      value.connections.add({ id: id(67), generation: 1, server: 'sql-two', database: 'Ops', serverVersion: '17.0' }, { server: 'sql-two', database: 'Ops', ...options })
+      const page = value.documents.openCustom('databaseProperties', 'Database Properties - Orders', id(66), 'Orders')
+      value.connections.disconnected(id(66))
+      expect(value.connections.live().map(connection => connection.id)).toEqual([id(67)])
+      const group = value.editorGroups.getSnapshot().activeGroup
+      for (const args of [undefined, { editorGroup: group }]) {
+        value.documents.activate(page.id)
+        await value.commands.execute('file.new', args, 'toolbar')
+        expect(value.documents.active?.id).not.toBe(page.id)
+        expect(value.documents.active).toMatchObject({ connectionId: id(66), database: 'Orders' })
+      }
     } finally { value.dispose() }
   })
 })

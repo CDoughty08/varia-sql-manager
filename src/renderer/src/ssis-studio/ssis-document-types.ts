@@ -11,6 +11,7 @@ import { ColumnLineageStore } from './properties/column-lineage-store'
 import { SsisPropertiesStore } from './properties/properties-store'
 import { ScriptSessionStore, scriptSessionKey, type ScriptStoreApi } from './scripts/ScriptSessionStore'
 import type { SemanticDiffInitialTarget } from './SemanticDiffView'
+import { isPackageDesignerDirtyDoc } from './services/changed-files'
 import type { SsisStudioService } from './SsisStudioService'
 import { VariablesSessionStore } from './variables/VariablesSessionStore'
 
@@ -65,6 +66,7 @@ export interface SsisDocumentServiceDeps {
     | 'savePackageVariables'
   > & Partial<Pick<
     SsisStudioService,
+    | 'confirmPackageDirty'
     | 'lintPackage'
     | 'analyzePortability'
     | 'detachActiveDataViewers'
@@ -77,6 +79,7 @@ export interface SsisDocumentServiceDeps {
     | 'onDidReloadPackage'
     | 'checkExternalChanges'
     | 'registerActivePropertiesTargetProvider'
+    | 'registerPackageTabProvider'
     | 'saveProjectProperties'
     | 'savePackageProperties'
     | 'saveConnection'
@@ -91,6 +94,7 @@ export interface SsisDocumentServiceDeps {
   /** Reload modified files unless there are unsaved changes. */
   readonly autoReload?: () => boolean
   readonly notify?: (input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }) => void
+  readonly dismissNotice?: (key: string) => void
 }
 
 export const maxConcurrentScriptDocuments = scriptLangLimits.maxSessions
@@ -158,8 +162,7 @@ export function dirtyDocIdsForDocument(
 ): readonly string[] {
   if (doc.kind === 'package' && doc.packageId) {
     const pkgId = doc.packageId
-    const dfPrefix = `df:${pkgId}:`
-    return dirtyDocs.filter(d => d.id === `pkg:${pkgId}` || d.id.startsWith(dfPrefix)).map(d => d.id)
+    return dirtyDocs.filter(d => isPackageDesignerDirtyDoc(d.id, pkgId)).map(d => d.id)
   }
   if (doc.kind === 'script' && doc.scriptKey) {
     const fromStore = new Set(scripts.getDirtyDocIds(doc.scriptKey))
@@ -384,7 +387,8 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       saveParams: input => ssisStudio.saveProjectParams(input),
       setSecret: input => ssisStudio.setSecret(input),
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
-      markDocumentClean: id => ssisStudio.markDocumentClean(id)
+      markDocumentClean: id => ssisStudio.markDocumentClean(id),
+      ...(deps.notify ? { notify: deps.notify } : {})
     }),
     envMatrix: new EnvMatrixSessionStore(),
     semanticDiff: new SemanticDiffSessionStore(),
@@ -397,13 +401,15 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId)
     }),
     properties: new SsisPropertiesStore({
+      isPackageOpen,
       ...(ssisStudio.saveProjectProperties ? { saveProjectProperties: input => ssisStudio.saveProjectProperties!(input) } : {}),
       ...(ssisStudio.savePackageProperties ? { savePackageProperties: input => ssisStudio.savePackageProperties!(input) } : {}),
       ...(ssisStudio.saveConnection ? { saveConnection: (input, pendingPwd) => ssisStudio.saveConnection!(input, pendingPwd) } : {}),
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId),
-      ...(deps.notify ? { notify: deps.notify } : {})
+      ...(deps.notify ? { notify: deps.notify } : {}),
+      ...(deps.dismissNotice ? { dismissNotice: deps.dismissNotice } : {})
     }),
     columnLineage: new ColumnLineageStore()
   }

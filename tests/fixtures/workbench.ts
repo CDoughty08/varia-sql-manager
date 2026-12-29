@@ -108,7 +108,7 @@ import { SsisWatchedService } from '../../src/renderer/src/ssis/SsisWatchedServi
 import { ssisContribution } from '../../src/renderer/src/contributions/ssis'
 import { DatabasePropertiesService } from '../../src/renderer/src/properties/DatabasePropertiesService'
 import { TablePropertiesService } from '../../src/renderer/src/properties/TablePropertiesService'
-import { NewDatabaseService } from '../../src/renderer/src/new-database/NewDatabaseService'
+import { focusNewDatabaseProblem, NewDatabaseService } from '../../src/renderer/src/new-database/NewDatabaseService'
 import { RestoreService } from '../../src/renderer/src/restore/RestoreService'
 import { ActionProgressService } from '../../src/renderer/src/actions/ActionProgressService'
 import { ActivityMonitorService } from '../../src/renderer/src/activity/ActivityMonitorService'
@@ -589,7 +589,8 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
   const tableProperties = new TablePropertiesService({ api, documents, files, connections, targetIdOf, scriptingOptions, results, focusEditor, ...(options.timers ? { timers: options.timers } : {}) })
-  const newDatabase = new NewDatabaseService({ api, documents, files, connections, explorer, longRuns, focusEditor, targetIdOf, ...(options.timers ? { timers: options.timers } : {}) })
+  const newDatabase = new NewDatabaseService({ api, documents, files, connections, explorer, longRuns, focusEditor, targetIdOf,
+    focusProblem: id => { if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => focusNewDatabaseProblem(id)) }, ...(options.timers ? { timers: options.timers } : {}) })
   const actionProgress = new ActionProgressService(api)
   const restore = new RestoreService({ api, documents, files, connections, longRuns, progress: actionProgress, explorer, transactions: queries, focusEditor, targetIdOf, now: () => new Date(2026, 9, 30, 12, 0, 0), ...(options.timers ? { timers: options.timers } : {}) })
   // Activity Monitors subscribe through a stand-in for LiveService that records each view.
@@ -737,7 +738,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
     startupReconnect,
     activeElement
   })
-  const commands = new CommandService({ state: ws => context.getState(ws), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
+  const commands = new CommandService({ state: (ws, documentId) => context.getState(ws, documentId), modalOpen: options.modal, held: (id, args) => outputHeld({ documents, menuTargets }, id, args), workspace: () => workspace.active })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
@@ -768,7 +769,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const menuTargets = new MenuTargetService({ commandEnabled: () => true })
   const jobCategories = new JobCategoriesService({ api })
   const followCategories = followJobCategories(explorer, connections, jobCategories)
-  const menus = new MenuService({ platform, commands, context, keybindings, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus: focus.adapter, modalOpen: options.modal ?? (() => false), timers: options.timers, targets: menuTargets, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : undefined })
+  const menus = new MenuService({ platform, commands, context, keybindings, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus: focus.adapter, modalOpen: options.modal ?? (() => false), timers: options.timers, keyActsOnTab: event => { const command = keybindings.commandFor(event); return !!command && actsOnTab(command) }, targets: menuTargets, opens: operations.menuOpens, settled: target => target.kind === 'jobHistory' ? jobHistory.readMenuTarget(target) : operations.readMenuTarget(target) })
   const sqlLanguage = { refreshCache: vi.fn(async (_id?: string) => true) }
   const indexCompletion = { refreshCache: vi.fn(async (_id?: string) => true) }
   const sqlDiagnostics = { getSnapshot: () => ({ documents: new Map() }), subscribe: (_listener: () => void) => () => {}, status: (_id: string) => undefined }

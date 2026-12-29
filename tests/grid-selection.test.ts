@@ -4,7 +4,7 @@ import { EventBus } from '../src/renderer/src/core/events'
 import { openEnd } from '../src/renderer/src/grid/constants'
 import { gridKeyAction } from '../src/renderer/src/grid/keyboard'
 import {
-  blockRange, columnTitle, contains, copyPlan, covered, describeRange, describeSelection, dragSelection, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, inRange, isEmptyRange, navigate, pressButton,
+  blockRange, columnTitle, contains, copyPlan, covered, describeRange, describeSelection, dragSelection, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, inRange, isEmptyRange, navigate, picksActiveRow, pressButton,
   pressSelection, rangeOf, resolveBlocks, select, selectAll, windowRanges, type BlockKind, type GridHit, type GridSelection
 } from '../src/renderer/src/grid/selection'
 import { ResultSelectionService } from '../src/renderer/src/services/result-selection'
@@ -206,6 +206,13 @@ describe('keyboard navigation', () => {
     expect(navigate(cells([6, 3], [2, 1]), { type: 'selectColumns' }, options).blocks).toEqual([{ kind: 'columns', anchor: { row: 2, column: 3 }, focus: { row: 2, column: 1 } }])
     expect(rangeOf(navigate(all, { type: 'selectRows' }, options), 10, 5)).toEqual({ top: 0, left: 0, bottom: 9, right: 4 })
     expect(navigate(all, { type: 'selectColumns' }, options).blocks[0].kind).toBe('columns')
+    // Where commands act on the active row alone, that picks no row; rows over cells still do.
+    for (const type of ['selectAll', 'selectColumns'] as const) {
+      const whole = navigate(navigate(start, { type }, options), { type: 'selectRows' }, { ...options, oneRow: true })
+      expect(whole, type).toEqual({ ...start, blocks: [{ kind: 'all', anchor: start.active, focus: start.active }] })
+      expect(picksActiveRow(whole), type).toBe(false)
+    }
+    expect(picksActiveRow(navigate(start, { type: 'selectRows' }, { ...options, oneRow: true }))).toBe(true)
     // Only the last of several blocks is replaced.
     const two = added([cell(0, 0), cell(3, 3)])
     expect(navigate(two, { type: 'selectRows' }, options).blocks.map(item => item.kind)).toEqual(['cells', 'rows'])

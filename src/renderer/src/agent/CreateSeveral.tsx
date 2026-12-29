@@ -14,7 +14,7 @@ import Icon from '../Icon'
 import { useFocusNext, useHeldFocus } from '../kit/held-focus'
 import StateChipPopover from '../kit/StateChipPopover'
 import StatusPill from '../kit/StatusPill'
-import { NoticeChip } from './DocumentState'
+import { DisconnectedChip } from './DocumentState'
 import type { JobDocumentService, JobDocumentState, JobSeveral } from './JobDocumentService'
 
 interface Props { readonly state: JobDocumentState; readonly service: JobDocumentService }
@@ -289,7 +289,7 @@ export function SeveralBanner({ state }: Pick<Props, 'state'>) {
 export function SeveralState({ state, service }: Props) {
   const lost = !service.live(state.id)
   return <>
-    {lost && <NoticeChip label="Disconnected" about="Server disconnected" text={createSeveralText.disconnected} />}
+    {lost && <DisconnectedChip text={createSeveralText.disconnected} />}
     <span className="visually-hidden" role="status">{lost ? createSeveralText.disconnected : ''}</span>
   </>
 }

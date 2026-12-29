@@ -287,13 +287,14 @@ describe('Comparison picker ownership', () => {
     await finish()
     expect(f.compare.getSnapshot().baselines).toHaveLength(outcome === 'success' ? 1 : 0)
     expect(f.compare.getSnapshot().pinPicker).toBe(replacement)
-    expect(f.results.getSnapshot().t1.jobNotice).toBe(outcome === 'success' ? '' : 'Could not pin baseline “Friday orders”. Earlier request failed.')
-    expect(f.toast).not.toHaveBeenCalled()
+    if (outcome === 'success') expect(f.toast).not.toHaveBeenCalled()
+    else expect(f.toast).toHaveBeenCalledExactlyOnceWith({ severity: 'error', message: 'Could not pin baseline “Friday orders”. Earlier request failed.', whole: true })
+    expect(f.results.getSnapshot().t1.jobNotice).toBe('')
     expect(f.dialog()?.querySelector('[role="status"]')?.textContent).toBe('')
     expect(document.activeElement).toBe(input)
   })
 
-  it('reports a late refusal in Results without changing the replacement Compare dialog', async () => {
+  it('reports a late refusal in a toast without changing the replacement Compare dialog', async () => {
     const f = pinFixture()
     const finish = f.delayPin(false)
     act(() => f.compare.open('t1', f.key))
@@ -301,8 +302,8 @@ describe('Comparison picker ownership', () => {
     const active = document.activeElement
     expect(dialog.contains(active)).toBe(true)
     await finish()
-    expect(f.results.getSnapshot().t1.jobNotice).toContain('Earlier request failed.')
-    expect(f.toast).not.toHaveBeenCalled()
+    expect(f.toast).toHaveBeenCalledExactlyOnceWith({ severity: 'error', message: expect.stringContaining('Earlier request failed.'), whole: true })
+    expect(f.results.getSnapshot().t1.jobNotice).toBe('')
     expect(dialog.querySelector('[role="status"]')?.textContent).toBe('')
     expect(document.activeElement).toBe(active)
   })
@@ -322,7 +323,7 @@ describe('Comparison picker ownership', () => {
     expect(f.dialog()).toBeNull()
     await finish()
     const label = f.pinBaseline.mock.calls[0][0].label
-    expect(f.toast).toHaveBeenCalledExactlyOnceWith({ severity: 'error', message: `Could not pin baseline “${label}”. Earlier request failed.` })
+    expect(f.toast).toHaveBeenCalledExactlyOnceWith({ severity: 'error', message: `Could not pin baseline “${label}”. Earlier request failed.`, whole: true })
     expect(notice).not.toHaveBeenCalled()
   })
 

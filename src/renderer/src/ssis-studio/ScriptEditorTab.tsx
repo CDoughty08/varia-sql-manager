@@ -54,6 +54,7 @@ import {
   scriptModelUriPrefix,
   scriptSessionKey
 } from './scripts/ScriptSessionStore'
+import { contractHasSlots } from './scripts/script-session-types'
 
 const SCRIPT_FILES_BOUNDS: SplitSizeBounds = {
   defaultSize: 224,
@@ -332,7 +333,7 @@ export default function ScriptEditorTab({
       ...(initialBuildOutcome !== null ? { initialBuildOutcome } : {}),
       ...(initialActiveFileKey ? { initialActiveFileKey } : {}),
       ...(initialContractScan !== null ? { initialContractScan } : {}),
-      inspectorOpen: Boolean(initialSession.isLinked || initialContractScan || matchedInitShared),
+      inspectorOpen: contractHasSlots(initialContractScan?.contract ?? matchedInitShared?.contract),
       silent: true
     })
   }
@@ -473,13 +474,7 @@ export default function ScriptEditorTab({
       if (!mountedRef.current || seq !== contractScanSeqRef.current) return
       if (res.ok) {
         activeStore.setContractScan(recordKeyRef.current, res.value)
-        if (res.value.isShared
-          || res.value.contract.inputs.length > 0
-          || res.value.contract.outputs.length > 0
-          || res.value.contract.inputColumns.length > 0
-          || res.value.contract.outputColumns.length > 0) {
-          activeStore.setInspectorOpen(recordKeyRef.current, true)
-        }
+        if (contractHasSlots(res.value.contract)) activeStore.setInspectorOpen(recordKeyRef.current, true)
       }
     } catch {
       // Ignore transient scan failures; diagnostics panel remains usable.

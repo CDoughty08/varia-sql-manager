@@ -247,6 +247,19 @@ export function computeRevealItemsCamera(items: readonly Rect[], camera: CanvasC
 }
 
 /**
+ * `computeRevealItemsCamera` for a line between two cards. Where both `ends` do not fit, it shows the line with its label
+ * instead, and where even that is too long only the label, so that something of the line itself can always be seen.
+ */
+export function computeRevealLineCamera(ends: readonly Rect[], line: readonly { readonly x: number; readonly y: number }[], label: Rect, camera: CanvasCamera, viewport: Size, overlays: CanvasOverlays): Camera | null {
+  const whole = unionRect([label, ...line.map(({ x, y }) => ({ x: x - 8, y: y - 8, width: 16, height: 16 }))])!
+  for (const items of [ends, [whole]]) {
+    const next = computeRevealItemsCamera(items, camera, viewport, overlays)
+    if (areClear(items, next ?? camera, viewport, overlays)) return next
+  }
+  return computeRevealItemsCamera([label], camera, viewport, overlays)
+}
+
+/**
  * The camera that keeps those of `items` in view that were (partly) in view while the canvas was `before` in size, or null
  * when they still are. What was already out of sight stays there. Where a pan would still hide more of an item that was at
  * least half in view, it zooms out as far as names can still be read.

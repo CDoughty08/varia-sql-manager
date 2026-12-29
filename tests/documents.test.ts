@@ -793,6 +793,12 @@ describe('cross-window transfer safety (detachDocument)', () => {
     const fromDetached = documents.newQuery()
     expect(fromDetached).toMatchObject({ connectionId: undefined, database: 'master' })
     expect(fromDetached.provider).toBeUndefined()
+    // A page of a disconnected server keeps its target: a SQL Server page's database is kept, a BigQuery page's dataset is no database.
+    for (const [target, database] of [['sqlApp', 'Orders'], ['bq', 'master']] as const) {
+      const page = documents.openCustom('objectSearch', 'Detached', undefined, 'Orders')
+      documents.update(page.id, { targetId: target })
+      expect(documents.newQuery(), target).toMatchObject({ connectionId: undefined, database })
+    }
 
     // A connected single-server BigQuery query tab with explicit <no default dataset> ('') keeps '' on Ctrl+N.
     const explicitEmpty = documents.newQuery('', undefined, 'bq', '')

@@ -651,8 +651,10 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
   /** Opens an Object Diff tab for `left` and `right` and begins loading their DDL (respecting BigQuery billing guards). */
   openDiff(left: DiffObjectTarget, right: DiffObjectTarget): string {
     const title = tabTitleFor(left, right)
-    const { connectionId, database } = this.documentContextFor(left)
+    const { connectionId, targetId, database } = this.documentContextFor(left)
     const document = this.o.documents.openCustom('objectDiff', title, connectionId, database)
+    // A page of a disconnected server still names it, so New Query never moves to another one.
+    if (!connectionId && targetId) this.o.documents.update(document.id, { targetId })
     const initial: ObjectDiffView = {
       id: document.id,
       left: { target: left, status: 'loading', text: '' },

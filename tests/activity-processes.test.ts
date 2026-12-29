@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { activityLimits, tableSpecs } from '../src/shared/activity/catalog'
 import { activityLiveArgsSchema } from '../src/shared/activity/schema'
-import { defaultFilesFilter, defaultProcessesFilter, defaultWaitsFilter, monitorArgs, processesActivityFilter, type ProcessesFilter } from '../src/renderer/src/activity/ActivityMonitorService'
+import { defaultFilesFilter, defaultProcessesFilter, defaultQueriesFilter, defaultWaitsFilter, monitorArgs, processesActivityFilter, type ProcessesFilter } from '../src/renderer/src/activity/ActivityMonitorService'
 import { activeFilters, processesStatus, processesToneLabel } from '../src/renderer/src/activity/panes/ProcessesPane'
 import { facetList, liveCondition, liveFilterSource, type FacetList } from '../src/renderer/src/live/live-filter'
 import { paneProblem, paneWaiting } from '../src/renderer/src/activity/panes/PaneState'
@@ -20,7 +20,7 @@ describe('Sessions filter args', () => {
     expect(columns.length).toBeGreaterThan(0)
     const long = 'x'.repeat(1_000)
     const full = filter({ view: 'blocked', showSystem: true, showVaria: true, text: long, columnFilters: columns.map(column => ({ column, values: Array.from({ length: 80 }, (_, index) => `${index}${long}`), blanks: true, nonBlanks: false })) })
-    for (const args of [monitorArgs({ processes: defaultProcessesFilter, waits: defaultWaitsFilter, files: defaultFilesFilter }), monitorArgs({ processes: full, waits: defaultWaitsFilter, files: defaultFilesFilter }), { filters: [processesActivityFilter(filter({ columnFilters: [{ column: columns[0], blanks: true }] }))] }]) {
+    for (const args of [monitorArgs({ processes: defaultProcessesFilter, waits: defaultWaitsFilter, queries: defaultQueriesFilter, files: defaultFilesFilter }), monitorArgs({ processes: full, waits: defaultWaitsFilter, queries: defaultQueriesFilter, files: defaultFilesFilter }), { filters: [processesActivityFilter(filter({ columnFilters: [{ column: columns[0], blanks: true }] }))] }]) {
       // What the main process's validation would do to a live.update: a shape the backend refuses fails here, not at runtime.
       expect(activityLiveArgsSchema.safeParse(args).success, JSON.stringify(args).slice(0, 200)).toBe(true)
     }
@@ -213,13 +213,14 @@ describe('Recent Expensive Queries pane', () => {
     expect(rankSort('duration')).toEqual([{ column: 'averageDurationMs', descending: true, table: 0 }])
   })
   it('says what the table holds, what cut it, and why there is nothing', () => {
-    expect(recentQueriesStatus(facts({ rows: 1 }))).toBe('1 query by query hash')
-    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }))).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} that used the most CPU`)
-    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'duration')).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the longest average duration`)
-    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'logicalReads')).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the most logical reads`)
-    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'executions')).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the most executions`)
-    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'ranked')).toBe(`200 queries by query hash · the top ${tableSpecs.recentQueries.rowCap} in the current order`)
-    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), null)).toBe(`200 queries by query hash · the top ${tableSpecs.recentQueries.rowCap} in the current order`)
+    const shown = { shown: true, pending: false }
+    expect(recentQueriesStatus(facts({ rows: 1 }), 'cpu', shown)).toBe('1 query by query hash')
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'cpu', shown)).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} that used the most CPU`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'duration', shown)).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the longest average duration`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'logicalReads', shown)).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the most logical reads`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'executions', shown)).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the most executions`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'ranked', shown)).toBe(`200 queries by query hash · the top ${tableSpecs.recentQueries.rowCap} in the current order`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), null, shown)).toBe(`200 queries by query hash · the top ${tableSpecs.recentQueries.rowCap} in the current order`)
     // M2: non-ranked column sorts (query, database, planCount, cachedSince, queryHash) still slice top 200 by CPU, while ranked metric sorts report the current order.
     expect(recentQueriesRanking(undefined)).toBe('cpu')
     expect(recentQueriesRanking(rankSort('duration'))).toBe('duration')
@@ -228,16 +229,27 @@ describe('Recent Expensive Queries pane', () => {
     expect(recentQueriesRanking([{ column: 'cpuRate', descending: false, table: 0 }])).toBe('ranked')
     for (const column of ['query', 'database', 'planCount', 'cachedSince', 'queryHash']) {
       expect(recentQueriesRanking([{ column, descending: true, table: 0 }])).toBe('cpu')
-      expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), recentQueriesRanking([{ column, descending: true, table: 0 }]))).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} that used the most CPU`)
+      expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), recentQueriesRanking([{ column, descending: true, table: 0 }]), shown)).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} that used the most CPU`)
     }
-    expect(recentQueriesStatus(facts({ rows: 9, truncated: 'globalBudget' }))).toBe('9 queries by query hash · cut to stay inside the memory budget')
-    expect(recentQueriesStatus(facts({}))).toBe('No statement finished since the previous sample.')
-    expect(recentQueriesStatus(facts({ live: false }))).toBe('No statements in the last sample.')
-    expect(recentQueriesStatus(facts({ rows: undefined, refused: true }))).toBe('Query statistics cannot be read on this server.')
-    expect(recentQueriesStatus(facts({ rows: undefined, waiting: 'paused' }))).toBe('Paused')
-    expect(recentQueriesEmpty(facts({}), undefined)).toMatch(/^No statement finished since the previous sample\./)
-    expect(recentQueriesEmpty(facts({ live: false }), undefined)).toBeUndefined()
-    expect(recentQueriesEmpty(facts({}), { kind: 'failing', message: 'Blocked.' })).toBeUndefined()
+    expect(recentQueriesStatus(facts({ rows: 9, truncated: 'globalBudget' }), 'cpu', shown)).toBe('9 queries by query hash · cut to stay inside the memory budget')
+    expect(recentQueriesStatus(facts({}), 'cpu', shown)).toBe('No statement finished since the previous sample.')
+    expect(recentQueriesStatus(facts({ live: false }), 'cpu', shown)).toBe('No statements in the last sample.')
+    expect(recentQueriesStatus(facts({ rows: undefined, refused: true }), 'cpu', shown)).toBe('Query statistics cannot be read on this server.')
+    expect(recentQueriesStatus(facts({ rows: undefined, waiting: 'paused' }), 'cpu', shown)).toBe('Paused')
+    expect(recentQueriesEmpty(facts({}), undefined, shown)).toMatch(/^No statement finished since the previous sample\./)
+    expect(recentQueriesEmpty(facts({ live: false }), undefined, shown)).toBeUndefined()
+    expect(recentQueriesEmpty(facts({}), { kind: 'failing', message: 'Blocked.' }, shown)).toBeUndefined()
+  })
+  it('says that Varia\'s own queries are left out, and while a change of that is on its way', () => {
+    const hidden = { shown: false, pending: false }
+    expect(recentQueriesStatus(facts({ rows: 3 }), 'cpu', hidden)).toBe('3 queries by query hash · Varia\'s own hidden')
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'cpu', hidden)).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} that used the most CPU · Varia's own hidden`)
+    expect(recentQueriesStatus(facts({}), 'cpu', hidden)).toBe('No statement finished since the previous sample · Varia\'s own hidden')
+    expect(recentQueriesStatus(facts({ rows: undefined, waiting: 'paused' }), 'cpu', hidden)).toBe('Paused')
+    expect(recentQueriesStatus(facts({ rows: 3 }), 'cpu', { shown: true, pending: true })).toBe('3 queries by query hash · Varia\'s own shown · updating…')
+    expect(recentQueriesStatus(facts({ rows: 4 }), 'cpu', { shown: false, pending: true })).toBe('4 queries by query hash · Varia\'s own hidden · updating…')
+    expect(recentQueriesEmpty(facts({}), undefined, hidden)).toBe('No statement finished since the previous sample, other than any of Varia\'s own. Statements appear here as they complete, most expensive first.')
+    expect(recentQueriesEmpty(facts({}), undefined, { shown: true, pending: true })).toBeUndefined()
   })
   it('H16: keeps nonBlanks filter offered in live-filter popover when nulls === 0 so reopening does not drop it', () => {
     const list = facetList(0, { column: 'database', values: [{ text: 'master', count: 5 }] }, { nonBlanks: true })

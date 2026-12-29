@@ -69,12 +69,55 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(afterRunBar.slice(runBarEnd + 2)).not.toContain('AttachDebuggerBanner')
   })
 
+  it('mounts nothing between the toolbar and the rows of a Data Viewer, and its Find box over their header only', () => {
+    const src = read('src', 'renderer', 'src', 'ssis-studio', 'DataViewerPanel.tsx')
+    const between = sliceBetween(src, '\n    </div>\n', 'className="ssis-dv-body"', 'DataViewerPanel.tsx')
+    // The one thing there is a popover, drawn at the end of the page.
+    expect(between.match(/<[A-Za-z]\w*/g)).toEqual(['<ExportQuestion', '<div'])
+    expect(sliceBetween(src, 'function ExportQuestion', '\n}\n', 'ExportQuestion')).toContain('return <StateChipPopover open anchor={anchor}')
+    const css = read('src', 'renderer', 'src', 'styles.css').replaceAll('\r\n', '\n')
+    const find = css.split('\n').find(line => line.startsWith('.ssis-dv-find-bar {')) ?? ''
+    expect(find).toContain('position: absolute; top: calc(-1 * var(--varia-space-0));')
+    // The search box alone is all of its height.
+    expect(find).not.toMatch(/padding|height|border:/)
+    expect(css).toMatch(/\n\.ssis-dv-body \{\n  position: relative;/)
+  })
+
   it('mounts no conditional flow-level banners, errors, or notices above .ssis-df-body in DataFlowView.tsx', () => {
     const dfSrc = read('src', 'renderer', 'src', 'ssis-studio', 'canvas', 'DataFlowView.tsx')
     const between = sliceBetween(dfSrc, 'className="ssis-df-bar"', 'className="ssis-df-body"', 'DataFlowView.tsx')
     // Exclude the explicit user-opened Metadata Refresh form drawer; nothing else above .ssis-df-body may mount alerts/notices.
     const outsideRefreshDrawer = between.replace(/\{refreshOpen && <section className="ssis-df-refresh-drawer"[\s\S]*?<\/section>\}/, '')
     expect(outsideRefreshDrawer).not.toMatch(/className="[^"]*(?:ssis-designer-error|ssis-df-refresh-notice|ssis-selection-bar)|role="alert"|role="status"/)
+  })
+
+  it('mounts no failure or outcome between the toolbar and the grid of Variables, Project.params and Env Matrix, and no failure above the results of Find in Solution', () => {
+    for (const [file, start] of [['VariablesDock.tsx', '<ToolbarOverflow />'], ['ProjectParamsTab.tsx', '<ToolbarOverflow />'], ['EnvMatrixTab.tsx', '<ToolbarOverflow />']] as const) {
+      const src = read('src', 'renderer', 'src', 'ssis-studio', file)
+      expect(sliceBetween(src, start, '<div className="ssis-grid-scroll">', file)).not.toMatch(/ssis-inline-banner|InlineError|GridReadFailureRow|role="alert"|role="status"/)
+      expect(src).toContain('useSsisDocumentToasts({')
+    }
+    const search = sliceBetween(read('src', 'renderer', 'src', 'ssis-studio', 'SsisSearchDock.tsx'), '</form>', 'className="ssis-search-results"', 'SsisSearchDock.tsx')
+    expect(search).not.toMatch(/\{error\b|is-error|InlineError|role="alert"/)
+  })
+
+  it("says what New Database is doing in its header and what came of it under its form, never above it", () => {
+    const src = read('src', 'renderer', 'src', 'new-database', 'NewDatabase.tsx')
+    const frame = sliceBetween(src, '<DocumentFrame id={`new-database-', '</FieldHints>', 'NewDatabase.tsx')
+    // Its server's state and a missing permission are in the header too, and nowhere else.
+    expect(frame).toMatch(/state=\{<DocumentState progress=\{progress\}><ServerState [^\n]*>\s*\{forbidden && <NoticeChip label="No permission"[^\n]*\/>\}\s*<\/ServerState><\/DocumentState>\}/)
+    expect(sliceBetween(src, 'const outcome = ', '\n  </>\n', 'NewDatabase.tsx')).not.toMatch(/canCreate|forbidden|disconnected/)
+    expect(frame).toContain('outcome={outcome}')
+    expect(frame).not.toContain('banner=')
+  })
+
+  it("asks Restore's questions over its form, and says what a check found under it", () => {
+    const src = read('src', 'renderer', 'src', 'restore', 'RestoreDatabase.tsx')
+    expect(sliceBetween(src, 'function VerbQuestion(', '\n}\n', 'RestoreDatabase.tsx')).toMatch(/<StateChipPopover open anchor=\{anchor\}/)
+    // The Run panel, and a failure with no form to move, are all that is above the sections.
+    expect(sliceBetween(src, 'const banner = <>', '\n  </>\n', 'RestoreDatabase.tsx').trim().split('\n').map(line => line.trim().replace(/ state=.*/, ''))).toEqual([
+      '{!draft && failure}', "{run && run.phase !== 'checking' && run.phase !== 'confirm' && <RunPanel"
+    ])
   })
 
   it('mounts nothing between the toolbar and the column grid in TableDesigner.tsx', () => {
@@ -268,6 +311,8 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     // The source gives way first where the table is narrow, so the last column's button or Skip stays in view.
     expect(css).toMatch(/\n\.ssis-exec-table-wrap \{[^}]*container-type: inline-size;/)
     expect(css).toMatch(/\.ssis-exec-table th\[data-column="source"\] \{ width: max\(\d+em, \d+cqw - \d+em\); \}/)
+    // What is wrong with a value takes two lines at most, and the row is that high already.
+    expect(css).toMatch(/\.ssis-exec-table td\[data-invalid\] \{[^}]*padding-block: 0;[^}]*line-height: var\(--varia-line-xs\); white-space: normal; \}/)
     // A catalog toolbar's place for a write's status is one line at any width, and what does not fit is cut, not wrapped.
     expect(css).toMatch(/\n\.ssis-env-status \{[^}]*min-width: 0; height: var\(--varia-control\);/)
     expect(css).toMatch(/\n\.ssis-env-status-text \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/)

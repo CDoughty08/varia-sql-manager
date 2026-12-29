@@ -17,6 +17,12 @@ const styleSelector = 'style:not([data-monaco-style]), link[rel="stylesheet"]'
 /** Maximum wait before revealing a popout if a cloned `<link rel="stylesheet">` never fires `load`/`error`. */
 export const popoutStylesFallbackMs = 150
 
+/** Current page zoom factor (e.g. 1.0 at 100%, 1.2 at +1 level). */
+export function pageZoomFactor(): number {
+  const raw = typeof window !== 'undefined' && typeof window.varia?.zoomFactor === 'function' ? window.varia.zoomFactor() : 1
+  return Number.isFinite(raw) && raw > 0 ? raw : 1
+}
+
 const isStyleElement = (node: Node): node is Element =>
   node.nodeType === 1 && (node as Element).matches(styleSelector)
 

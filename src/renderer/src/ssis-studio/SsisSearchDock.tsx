@@ -13,9 +13,11 @@ import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../shared/
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import InlineError from '../kit/InlineError'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import PaneMenuButton from '../PaneMenuButton'
+import type { SsisSkippedProject } from './services/types'
 import { solutionDisplayName } from './services/workspace-collection'
 
 export interface SsisSearchDockProps {
@@ -33,6 +35,8 @@ export interface SsisSearchDockProps {
   readonly loading: boolean
   readonly error: string
   readonly result: SsisSolutionSearchResult | null
+  /** Projects in the search's scope that were unloaded when it started. */
+  readonly unloadedProjects?: readonly SsisSkippedProject[]
   readonly executedQuery?: string
   readonly executedMode?: 'search' | 'references'
   readonly focusToken: number
@@ -48,6 +52,9 @@ export interface SsisSearchDockProps {
     readonly symbolKind?: SsisSymbolKind
   }) => void
   readonly onRunSearch: (options?: { readonly forceRefresh?: boolean; readonly query?: string }) => void
+  /** SSIS Studio is loading or saving something, so no project can be loaded now. */
+  readonly busy?: boolean
+  readonly onLoadSkippedProjects?: () => void
   readonly onNavigate: (match: SsisSolutionSearchMatch) => void
   readonly onFindReferencesForSymbol: (symbolName: string, symbolKind?: SsisSymbolKind) => void
   readonly onClose?: () => void
@@ -172,6 +179,7 @@ function inferSymbolKindForMatch(match: SsisSolutionSearchMatch): SsisSymbolKind
   return 'auto'
 }
 
+const noProjects: readonly SsisSkippedProject[] = []
 const emptyMatches: readonly SsisSolutionSearchMatch[] = []
 
 function rowKeyOf(groupKey: string, idx: number, match: SsisSolutionSearchMatch): string {
@@ -193,11 +201,14 @@ export default function SsisSearchDock({
   loading,
   error,
   result,
+  unloadedProjects = noProjects,
   executedQuery: executedQueryProp,
   executedMode: executedModeProp,
   focusToken,
   onOptionsChange,
   onRunSearch,
+  busy = false,
+  onLoadSkippedProjects,
   onNavigate,
   onFindReferencesForSymbol,
   onClose
@@ -238,10 +249,13 @@ export default function SsisSearchDock({
   const effectiveExecutedQuery = executedQueryProp !== undefined
     ? executedQueryProp
     : (executedMeta.result === result ? executedMeta.query : query)
-  const activeResult = result && effectiveExecutedMode !== mode
+  // The matches of an earlier search do not answer one that failed.
+  const activeResult = error || (result && effectiveExecutedMode !== mode)
     ? null
     : result
   const executedQuery = effectiveExecutedQuery
+  const unloadedNames = unloadedProjects.map(p => p.name).join(', ')
+  const nothingSearched = activeResult?.filesIndexed === 0
   const matches = activeResult?.matches ?? emptyMatches
   const groups = useMemo(() => groupMatches(matches), [matches])
   const categorySet = useMemo(() => new Set(categories), [categories])
@@ -537,17 +551,32 @@ export default function SsisSearchDock({
       </>}
     </div>}
 
-    {error && <div className="ssis-inline-banner is-error" role="alert">
-      <Icon name="error" />
-      <span>{error}</span>
-    </div>}
-
     {activeResult && activeResult.lockedProjectsSkipped.length > 0 && <div className="ssis-inline-banner is-warn" role="status">
       <Icon name="lock" />
       <span>
         Skipped {activeResult.lockedProjectsSkipped.length} locked {activeResult.lockedProjectsSkipped.length === 1 ? 'project' : 'projects'}:{' '}
         {activeResult.lockedProjectsSkipped.join(', ')}. Unlock in Solution Explorer to include in search.
       </span>
+    </div>}
+
+    {activeResult && unloadedProjects.length > 0 && <div className="ssis-inline-banner is-warn" role="status">
+      <Icon name="warning" />
+      <span>Skipped {unloadedProjects.length} unloaded {unloadedProjects.length === 1 ? 'project' : 'projects'}: {unloadedNames}</span>
+      {onLoadSkippedProjects && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        aria-label={`Load ${unloadedNames}`}
+        title={`Load ${unloadedNames} and search again`}
+        disabled={loading || busy}
+        onClick={() => {
+          // The button goes away with the new result, so the focus moves to the search first.
+          inputRef.current?.focus()
+          onLoadSkippedProjects()
+        }}
+      >
+        Load
+      </button>}
     </div>}
 
     {activeResult && activeResult.timedOut && <div className="ssis-inline-banner is-warn" role="status">
@@ -568,6 +597,8 @@ export default function SsisSearchDock({
       tabIndex={visibleRows.length > 0 ? 0 : undefined}
       onKeyDown={handleResultsKeyDown}
     >
+      {error && <InlineError message={error} />}
+
       {!activeResult && !loading && !error && <div className="ssis-search-empty">
         <Icon name={mode === 'references' ? 'references' : 'search'} />
         <div>
@@ -583,9 +614,12 @@ export default function SsisSearchDock({
       {activeResult && matches.length === 0 && !loading && <div className="ssis-search-empty">
         <Icon name="info" />
         <div>
-          <strong>No matches found</strong>
+          <strong>{nothingSearched ? 'No project was searched' : 'No matches found'}</strong>
           <p>
-            {mode === 'references'
+            {nothingSearched ? (unloadedProjects.length > 0 || activeResult.lockedProjectsSkipped.length > 0
+              ? `"${executedQuery}" was not looked for. Load or unlock a project to search it.`
+              : `"${executedQuery}" was not looked for: there are no files to search here.`)
+              : mode === 'references'
               ? `No declarations or usages of "${activeResult.normalizedSymbol || executedQuery}" were found in loaded unlocked projects.`
               : `No items matched "${executedQuery}" with the active filters.`}
           </p>

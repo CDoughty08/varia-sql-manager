@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ResultsJobProgress, VariaApi } from '../src/shared/contracts'
 import { EventBus } from '../src/renderer/src/core/events'
-import { CompareService, comparisonNotices, contextOf, rememberedLabel, rowsRefusedText, type CompareInfo, type CompareRows } from '../src/renderer/src/results/CompareService'
+import { CompareService, compareDetails, comparisonNotices, contextOf, publishText, rememberedLabel, rowsRefusedText, type CompareInfo, type CompareRows } from '../src/renderer/src/results/CompareService'
 import { DerivedJobs } from '../src/renderer/src/results/derived-jobs'
 import { ResultError, type ResultHandle } from '../src/renderer/src/results/ResultClient'
 import { ResultsService, setKey, type TabResults } from '../src/renderer/src/results/ResultsService'
@@ -285,7 +285,6 @@ describe('a comparison\'s kind chips', () => {
 describe('a comparison\'s notices', () => {
   const base: CompareInfo = { left: 'e1', right: 'e2', leftNumber: 1, rightNumber: 2, match: { mode: 'auto', columns: ['Id'] }, layout: 'unified', pairs: 2, columnChanges: [], exact: false, same: 4, changed: 0, added: 0, removed: 0, soft: 0, leftOnly: [], rightOnly: [], approximate: false, repeated: 0, possible: 0, possibleSkipped: false, nothingPaired: false, trailingHidden: 0, overview: [], units: 0, leftRows: 4, rightRows: 4 }
   it('say what matching found, with buttons where a choice helps', () => {
-    expect(comparisonNotices({ ...base, context: 0 }).map(notice => notice.text)).toEqual(['No differences. 4 unchanged rows hidden.'])
     expect(comparisonNotices({ ...base, leftRows: 0, rightRows: 0, same: 0 }).map(notice => notice.text)).toEqual(['Both results are empty.'])
     const nothing = comparisonNotices({ ...base, same: 0, added: 4, removed: 4, nothingPaired: true, possible: 4 })
     expect(nothing.map(notice => [notice.kind, notice.actions])).toEqual([['nothingPaired', ['chooseKeys', 'byPosition']], ['possible', undefined]])
@@ -293,6 +292,15 @@ describe('a comparison\'s notices', () => {
     // Match by row position is offered only when both sides have as many rows.
     expect(comparisonNotices({ ...base, same: 0, added: 5, removed: 4, rightRows: 5, nothingPaired: true })[0].actions).toEqual(['chooseKeys'])
     expect(comparisonNotices({ ...base, changed: 1, possible: 1 })[0]).toMatchObject({ kind: 'possible', text: '1 removed and 1 added row look like the same row with a changed key (Id). Counts and colors are unchanged.' })
+  })
+
+  it('say nothing of equal results: the strip under the grid says it, and the live region', () => {
+    expect(comparisonNotices(base)).toEqual([])
+    expect(compareDetails(base)).toBe('no differences: rows matched by Id, 4 unchanged.')
+    expect(compareDetails({ ...base, context: 0, exact: true })).toBe('no differences: rows matched by Id, text compared exactly, 4 unchanged (4 hidden).')
+    expect(publishText(base, false)).toBe('Comparison ready: matched by Id, no differences.')
+    // Two empty results have no rows to call equal.
+    expect(compareDetails({ ...base, leftRows: 0, rightRows: 0, same: 0 })).toBe('rows matched by Id: 0 changed rows, 0 added rows, 0 removed rows, 0 unchanged.')
   })
 
   it('offers nothing when the refused change asked only for All rows, and forgets a pair set back to Automatic', async () => {

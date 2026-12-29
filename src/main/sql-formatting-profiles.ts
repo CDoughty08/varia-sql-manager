@@ -34,6 +34,12 @@ const invalidStoreWarning = 'Saved SQL formatting profiles were invalid. The ori
 const readErrorMessage = 'Unable to read SQL formatting profiles from disk.'
 const quarantineErrorMessage = 'Unable to quarantine invalid SQL formatting profiles file.'
 const writeErrorMessage = 'Unable to save SQL formatting profiles to disk.'
+/** Fixed sentences for a file that cannot be imported: never its path, its content or a parser's words. */
+export const profileImportMessages = {
+  invalid: 'This file is not a Varia formatting profile. Nothing was changed.',
+  unreadable: 'This file could not be read. Nothing was changed.',
+  notRegular: 'Choose a regular file, not a folder or a symlink. Nothing was changed.'
+} as const
 const sizeLimitMessage = 'SQL formatting profiles file exceeds its size limit.'
 
 function copySafeConnections(source: Record<string, string | null>, excludeProfileId?: string): Record<string, string | null> {
@@ -299,20 +305,19 @@ export class SqlFormattingProfileStore {
   /** Imports and strictly validates a bounded regular formatting profile JSON file (rejecting symlinks & TOCTOU swaps). */
   async importProfileFromFile(filePath: string): Promise<SqlFormatProfile> {
     if (this.refused) throw new Error('Profile import is disabled in smoke profile mode.')
-    const st = await lstat(filePath, { bigint: true })
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new Error('Selected path must be a regular file (symlinks are rejected).')
-    }
+    const st = await lstat(filePath, { bigint: true }).catch(() => { throw new Error(profileImportMessages.unreadable) })
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(profileImportMessages.notRegular)
     const bytes = await readRegularFile(filePath, VARIA_FORMAT_CONFIG_MAX_BYTES, {
       followLinks: false,
       expect: { dev: st.dev, ino: st.ino }
-    })
-    if (!bytes) throw new Error('Selected file changed or is not a regular file.')
-    if (bytes.length > VARIA_FORMAT_CONFIG_MAX_BYTES) throw new Error('Formatting profile exceeds 64 KiB limit.')
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    const parsed = JSON.parse(text)
-    const complexity = checkJsonComplexity(parsed, VARIA_FORMAT_CONFIG_MAX_JSON_DEPTH, VARIA_FORMAT_PROFILE_MAX_JSON_KEYS)
-    if (!complexity.ok) throw new Error(complexity.reason)
-    return sqlFormatProfileSchema.parse(parsed)
+    }).catch(() => undefined)
+    // Nothing comes back for a file swapped since it was looked at.
+    if (!bytes) throw new Error(profileImportMessages.unreadable)
+    if (bytes.length > VARIA_FORMAT_CONFIG_MAX_BYTES) throw new Error(profileImportMessages.invalid)
+    try {
+      const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+      if (!checkJsonComplexity(parsed, VARIA_FORMAT_CONFIG_MAX_JSON_DEPTH, VARIA_FORMAT_PROFILE_MAX_JSON_KEYS).ok) throw new Error(profileImportMessages.invalid)
+      return sqlFormatProfileSchema.parse(parsed)
+    } catch { throw new Error(profileImportMessages.invalid) }
   }
 }

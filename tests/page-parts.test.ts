@@ -11,6 +11,13 @@ import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioSe
 import BigQuerySessionChip from '../src/renderer/src/BigQuerySessionChip'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { kindInfo } from '../src/renderer/src/documents'
+import { dialogTitle } from '../src/shared/actions/catalog'
+import { agentJobTabName } from '../src/shared/actions/agent-job'
+import { agentAlertTabName } from '../src/shared/actions/agent-alert'
+import { agentOperatorTabName } from '../src/shared/actions/agent-operator'
+import { agentProxyTabName, credentialTabName } from '../src/shared/actions/agent-proxy'
+import { catalogPropertiesTabName } from '../src/shared/ssis/catalog-properties'
+import { ssisDocumentName } from '../src/shared/ssis/catalog'
 import { agentOperatorsTabName } from '../src/shared/actions/agent-operator'
 import { agentSchedulesTabName } from '../src/shared/actions/agent-schedule'
 import { logViewerTabName } from '../src/shared/agent/history'
@@ -27,11 +34,11 @@ import { stylesheetRules } from './fixtures/css-rules'
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 // The comparison's canvas needs WebGL; its zoom controls only need what they call and what the camera reports.
-const diffEngine = vi.hoisted(() => ({ camera: undefined as ((camera: { x: number; y: number; scale: number }) => void) | undefined, zoom: vi.fn(), resetZoom: vi.fn(), zoomToFit: vi.fn() }))
+const diffEngine = vi.hoisted(() => ({ camera: undefined as ((camera: { x: number; y: number; scale: number }) => void) | undefined, overlays: undefined as (() => unknown) | undefined, zoom: vi.fn(), resetZoom: vi.fn(), zoomToFit: vi.fn() }))
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => ({
   SsisCanvasEngine: class {
     zoom = diffEngine.zoom; resetZoom = diffEngine.resetZoom; zoomToFit = diffEngine.zoomToFit
-    constructor(options: { onCameraChanged: NonNullable<typeof diffEngine.camera> }) { diffEngine.camera = options.onCameraChanged }
+    constructor(options: { onCameraChanged: NonNullable<typeof diffEngine.camera>; overlays?: () => unknown }) { diffEngine.camera = options.onCameraChanged; diffEngine.overlays = options.overlays }
     update() {} updateDataFlow() {} setRunActive() {} colors() {} dispose() {}
   }
 }))
@@ -95,6 +102,10 @@ describe('zoom controls', () => {
     expect(diffEngine.zoom.mock.calls.map(([factor]) => factor > 1)).toEqual([false, true])
     expect(diffEngine.resetZoom).toHaveBeenCalledOnce()
     expect(diffEngine.zoomToFit).toHaveBeenLastCalledWith()
+    // The legend and these buttons are never away, so their row is taken in a low canvas too.
+    const bar = host.querySelector<HTMLElement>('.ssis-diff-canvas-toolbar')!
+    Object.defineProperties(bar, { offsetTop: { value: 8 }, offsetHeight: { value: 26 } })
+    expect(diffEngine.overlays!()).toEqual({ top: 34, bar: 34 })
   })
   it('reads out, percentage, in and fit, and the percentage resets the zoom', () => {
     const store = new ZoomStore(0.66), zoom = vi.fn(), reset = vi.fn(), fit = vi.fn()
@@ -196,7 +207,22 @@ describe('tabs', () => {
     expect(tabNameParts({ kind: 'agentOperators', name: agentOperatorsTabName('server-b') })).toEqual(['Operators and Notifications', ' - server-b'])
     expect(tabNameParts({ kind: 'ssisOperations', name: operationsTabName('server-b') })).toEqual(['Operations', ' - server-b'])
     expect(tabNameParts({ kind: 'bigQueryJobs', name: jobHistoryTabName('my-project') })).toEqual(['Job History', ' - my-project'])
+    // Designers, property pages, restores and comparisons: the object they are on stays readable.
+    expect(tabNameParts({ kind: 'tableDesigner', name: 'server-b.AppData - dbo.Orders' })).toEqual(['server-b.AppData', ' - dbo.Orders'])
+    expect(tabNameParts({ kind: 'databaseProperties', name: dialogTitle('databaseProperties', 'AppData') })).toEqual(['Database Properties', ' - AppData'])
+    expect(tabNameParts({ kind: 'tableProperties', name: dialogTitle('tableProperties', 'dbo.Orders') })).toEqual(['Table Properties', ' - dbo.Orders'])
+    expect(tabNameParts({ kind: 'restoreDatabase', name: 'Restore Files and Filegroups - AppData' })).toEqual(['Restore Files and Filegroups', ' - AppData'])
+    expect(tabNameParts({ kind: 'agentJob', name: agentJobTabName('Nightly - load') })).toEqual(['Job Properties', ' - Nightly - load'])
+    expect(tabNameParts({ kind: 'agentAlert', name: agentAlertTabName('Disk full') })).toEqual(['Alert Properties', ' - Disk full'])
+    expect(tabNameParts({ kind: 'agentOperator', name: agentOperatorTabName('On call') })).toEqual(['Operator Properties', ' - On call'])
+    expect(tabNameParts({ kind: 'credential', name: credentialTabName('Loader') })).toEqual(['Credential Properties', ' - Loader'])
+    expect(tabNameParts({ kind: 'agentProxy', name: agentProxyTabName('Loader') })).toEqual(['Proxy Account Properties', ' - Loader'])
+    expect(tabNameParts({ kind: 'ssisPackage', name: ssisDocumentName('ssisPackage', 'Daily.dtsx') })).toEqual(['Package Properties', ' - Daily.dtsx'])
+    expect(tabNameParts({ kind: 'ssisCatalogProperties', name: catalogPropertiesTabName('SSISDB') })).toEqual(['Catalog Properties', ' - SSISDB'])
+    expect(tabNameParts({ kind: 'objectDiff', name: 'Diff: dbo.Orders ↔ dbo.OrdersOld' })).toEqual(['Diff:', ' dbo.Orders ↔ dbo.OrdersOld'])
+    expect(tabNameParts({ kind: 'agentJobDiff', name: 'Job Diff: Nightly - load' })).toEqual(['Job Diff:', ' Nightly - load'])
     // Any other document, and a name with nothing after the page, is one text.
+    expect(tabNameParts({ kind: 'agentJob', name: agentJobTabName(undefined) })).toBeUndefined()
     expect([tabNameParts({ name: 'orders - old.sql' }), tabNameParts({ kind: 'deadlocks', name: 'Mine' })]).toEqual([undefined, undefined])
     expect(declared('.tab-name[data-page-first]', 'display')).toBe('flex')
     expect(declared('.tab-name[data-page-first] > span', 'flex')).toBe('0 1 auto')
@@ -318,6 +344,81 @@ describe('a choice of one', () => {
     act(() => { options(popover)[1]!.click() })
     expect(setMode).toHaveBeenCalledWith('t', 'fresh')
     expect([document.querySelector('.bigquery-session-popover'), document.activeElement]).toEqual([null, chip])
+    // A mouse press on any part of the popover leaves the focus where it is, in the query, where F5 and typing go on.
+    const query = document.createElement('textarea'), click = (element: Element) => act(() => {
+      const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+      element.dispatchEvent(down)
+      expect(down.defaultPrevented, element.textContent!).toBe(true)
+      element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    })
+    const shown = () => document.querySelector<HTMLElement>('.bigquery-session-popover')!, closeButton = () => [...shown().querySelectorAll('button')].find(button => button.textContent === 'Close')!
+    document.body.append(query); query.focus()
+    for (const pressed of [() => options(shown())[1]!, closeButton]) {
+      click(chip); click(shown().querySelector('.bigquery-session-key')!); click(pressed())
+      expect([shown(), document.activeElement]).toEqual([null, query])
+    }
+    // Opened by a key, the popover holds the focus: a click that closes it gives it to the chip.
+    act(() => { chip.focus(); chip.click() })
+    expect(shown().contains(document.activeElement)).toBe(true)
+    click(closeButton())
+    expect([shown(), document.activeElement]).toEqual([null, chip])
+    query.remove()
+  })
+  it('keeps the BigQuery session popover inside a short window, where its list of temp tables scrolls and takes the keyboard', () => {
+    const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
+    let open = { documents: [{ id: 't', connectionId: 'bq', provider: 'bigquery', database: 'sales' }], busy: false }, changed = () => {}
+    const documents = { getSnapshot: () => open, subscribe: (listener: () => void) => { changed = listener; return () => {} } }
+    const workbench = {
+      documents,
+      queries: store({ t: { bigQuerySession: { connectionId: 'bq', info: { sessionId: 's', tempTables: Array.from({ length: 20 }, (_, index) => `stage_${index}`), tempTableCount: 20, scratchTables: [], lastDataset: '' } } } }),
+      connections: store([{ id: 'bq', providerId: 'bigquery', options: { provider: 'bigquery', project: 'billing' } }]),
+      settings: store({ values: { 'queryExecution.bigQuery.queryMode': 'session' } }), commands: { execute: vi.fn() }, targets: { setBigQueryMode: vi.fn(async () => {}) }
+    }
+    const names = 20 * 16
+    let list = names
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('bigquery-session-popover') ? 200 + list : 0 })
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.getAttribute('role') === 'group' ? names : 0 })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.getAttribute('role') === 'group' ? list : 0 })
+    const host = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(BigQuerySessionChip, { tabId: 't' }) }))
+    const chip = host.querySelector<HTMLButtonElement>('.bigquery-session-chip')!
+    chip.getBoundingClientRect = () => new DOMRect(40, 60, 120, 24)
+    const height = window.innerHeight, popover = () => document.querySelector<HTMLElement>('.bigquery-session-popover')!, temps = () => popover().querySelector<HTMLElement>('[role="group"][aria-labelledby$="-temps"]')!
+    const tall = (value: number) => act(() => { Object.defineProperty(window, 'innerHeight', { configurable: true, value }); window.dispatchEvent(new Event('resize')) })
+    try {
+      tall(900)
+      act(() => { chip.focus(); chip.click() })
+      expect([temps().textContent, temps().getAttribute('tabindex')]).toEqual([expect.stringContaining('stage_19'), null])
+      tall(400)
+      const { top, maxHeight } = popover().style
+      expect(parseFloat(top)).toBeGreaterThanOrEqual(84)
+      expect(parseFloat(top) + parseFloat(maxHeight)).toBeLessThanOrEqual(400)
+      expect(temps().getAttribute('tabindex')).toBe('0')
+      // Cut down to that height, it is measured as tall as it would be in full, so it does not grow back.
+      list = 60
+      tall(401)
+      expect([temps().getAttribute('tabindex'), parseFloat(popover().style.maxHeight)]).toEqual(['0', parseFloat(maxHeight) + 1])
+      act(() => { temps().focus() })
+      press('Tab')
+      expect(popover().contains(document.activeElement) && document.activeElement !== temps()).toBe(true)
+      // While documents are busy the mode cannot be chosen, and Tab goes past it instead of staying on the list.
+      act(() => { open = { ...open, busy: true }; changed() })
+      // In a window too short for the rest too, the popover scrolls, so each stop is brought into view: nothing holds the scroll back.
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+      const focused = () => document.activeElement === temps() ? 'list' : document.activeElement!.textContent
+      act(() => { temps().focus() })
+      const order = [1, 2, 3].map(() => { press('Tab'); return focused() })
+      expect(order.filter(name => name === 'list')).toHaveLength(1)
+      expect(order).toContain('Close')
+      expect(focus.mock.calls.slice(-3)).toEqual([[], [], []])
+      press('Escape')
+      focus.mockClear()
+      act(() => { chip.click() })
+      expect(popover().contains(document.activeElement)).toBe(true)
+      expect(focus.mock.calls.at(-1)).toEqual([])
+    } finally { Object.defineProperty(window, 'innerHeight', { configurable: true, value: height }); vi.restoreAllMocks() }
+    expect([declared('.bigquery-session-temps .bigquery-session-value', 'overflow-y'), declared('.bigquery-session-popover', 'overflow')]).toEqual(['auto', 'hidden auto'])
+    // The ring of the list stands beside its names, which keep their place.
+    expect(['margin-inline', 'padding-inline'].map(property => declared('.bigquery-session-temps[data-scrolls] .bigquery-session-value', property))).toEqual(['calc(-1 * var(--varia-space-1))', 'var(--varia-space-1)'])
   })
   it('waits for a deliberate pick where it writes files, goes back to a server or rebuilds a graph', () => {
     // Each control by its label or, where the page has others that filter what is held, by what its choice calls.

@@ -8,7 +8,8 @@ import type { ProviderId } from '../../../shared/providers'
 import { afterClose, documentInfo, isCustomKind, isQueryDocument, queryLanguages, type CustomDocumentKind, type MultiDocumentTarget, type QueryDocument } from '../documents'
 import { EventBus } from '../core/events'
 import { focusWindowOf } from '../core/focus'
-import { mainDocument } from '../core/windows'
+import { focusHeld } from '../core/modal'
+import { mainDocument, windows } from '../core/windows'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { gridLimits } from '../grid/constants'
@@ -148,7 +149,7 @@ export interface DocumentOptions {
   readonly server?: (connectionId: string) => string | undefined
   /** Resolves only an exact current backend handle, never a server-name match. */
   readonly target?: (connectionId: string) => string | undefined
-  /** A live connection's engine, which a query on it takes (with its language); undefined for an unknown handle. */
+  /** The engine of a connection, live or lost, by its handle or target; a query on it takes that engine (with its language). Undefined for an unknown one. */
   readonly provider?: (connectionId: string) => ProviderId | undefined
   /** A live connection's default database (or default dataset on BigQuery); undefined for an unknown handle. */
   readonly database?: (connectionId: string) => string | undefined
@@ -199,6 +200,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
    * panel). It lapses when focus moves elsewhere first (`dropPendingFocus`), so an editor area shown later takes no focus.
    */
   private pendingFocus = ''
+  /** The user's input when the focus began to wait (`focusWaiting`). */
+  private pendingFocusInput = 0
   private pendingReveal?: { readonly id: string; readonly line: number; readonly revision: number; readonly dialect?: ProviderId }
   /** Set when `activate` switched the active document passively (`reveal: false`), so Object Explorer does not scroll mid-gesture. */
   private passiveActivation?: { readonly id: string; readonly connectionId?: string }
@@ -539,13 +542,20 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   focusActive(): void {
     const id = this.getSnapshot().activeId, provider = this.provider(id)
     if (provider) { focusWindowOf(mainDocument()); provider.focus(id); return }
-    if (this.textFocus) { this.pendingFocus = this.textFocus(id) ? '' : id; return }
+    if (this.textFocus) { this.pendingFocus = this.textFocus(id) ? '' : id; this.pendingFocusInput = windows.inputRevision; return }
     const editor = this.boundEditor, targetModel = this.activeModel(id)
     if (editor && targetModel && editor.getModel() === targetModel && (this.follower === editor || this.secondaryFollower === editor || this.shown.get(editor)?.id === id)) {
       this.pendingFocus = ''
       focusWindowOf(editor.getContainerDomNode?.())
       editor.focus()
     } else this.pendingFocus = id
+  }
+  /** For a document that draws what takes its focus only once its whole text is read (a deadlock graph): gives it the focus that
+   *  waits for it, unless the user has done something since, which that focus then never overrides. */
+  focusWaiting(id: string): void {
+    if (this.pendingFocus !== id || this.getSnapshot().activeId !== id) return
+    if (focusHeld() || this.pendingFocusInput !== windows.inputRevision) this.pendingFocus = ''
+    else this.focusActive()
   }
   /** Focus to custom document `id`, if it is still the active one, for a read that lands after it opened: inside its window only, which does not
    *  come forward, as the user may be in another application or window by then. */
@@ -747,13 +757,17 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   }
   /** Database (or BigQuery dataset) a new query or opened file inherits from `source` on `connectionId`.
    *  A single-server BigQuery query tab's `''` is an explicit `<no default dataset>` choice and is preserved;
-   *  a disconnected custom tab or a query from another engine carries no usable database context, so it falls back to `defaultDatabase`. */
+   *  a custom tab of no known server, or a tab of another engine, carries no usable database context, so it falls back to `defaultDatabase`. */
   inheritedDatabase(source: QueryDocument | undefined, connectionId: string | undefined, provider?: ProviderId): string {
     const effectiveProvider = (connectionId ? this.options.provider?.(connectionId) : undefined)
       ?? provider
       ?? (source && isQueryDocument(source) && !source.multiMode ? source.provider : undefined)
-    if (!source || (!connectionId && !isQueryDocument(source))) return this.defaultDatabase(connectionId, effectiveProvider)
-    const sourceProvider = (source.connectionId ? this.options.provider?.(source.connectionId) : undefined) ?? source.provider ?? 'sqlserver'
+    if (!source) return this.defaultDatabase(connectionId, effectiveProvider)
+    // A page of a disconnected server has no connection, but its target still tells the engine its database belongs to.
+    const sourceServer = source.connectionId ?? source.targetId
+    const known = (sourceServer ? this.options.provider?.(sourceServer) : undefined) ?? source.provider
+    if (!known && !connectionId && !isQueryDocument(source)) return this.defaultDatabase(connectionId, effectiveProvider)
+    const sourceProvider = known ?? 'sqlserver'
     if (sourceProvider !== (effectiveProvider ?? 'sqlserver')) return this.defaultDatabase(connectionId, effectiveProvider)
     if (isQueryDocument(source) && !source.multiMode && effectiveProvider === 'bigquery') return source.database
     return source.database || this.defaultDatabase(connectionId, effectiveProvider)

@@ -90,6 +90,9 @@ export const isCrossEngineDocument = (document: Pick<QueryDocument, 'kind' | 'mu
 const customKinds: ReadonlySet<WorkbenchDocumentKind> = new Set<CustomDocumentKind>(['tableDesigner', 'databaseProperties', 'tableProperties', 'newDatabase', ...ssisDocumentKinds, 'activityMonitor', 'queryStore', 'planComparison', 'deadlocks', 'ssisCandidate', 'ssisOperations', 'ssisExecution', 'ssisExecutePackage', 'restoreDatabase', 'objectSearch', 'objectDiff', 'planHistory', 'queryHistory', 'peek', 'releaseNotes', 'help', 'agentJobActivity', 'agentRun', 'agentFleetJobActivity', 'agentLogViewer', 'bigQueryProperties', 'bigQueryJobs', 'bigQueryPlan', 'agentJob', 'agentJobDiff', 'agentAlert', 'agentOperator', 'agentOperators', 'agentSchedules', 'agentProxy', 'credential', 'agentOverview', 'ssisCatalogProperties'])
 /** A kind whose provider owns its content (DocumentService.registerProvider): no text, no model, nothing AutoRecover keeps. */
 export const isCustomKind = (kind: WorkbenchDocumentKind | undefined): kind is CustomDocumentKind => !!kind && customKinds.has(kind)
+const serverKinds: ReadonlySet<WorkbenchDocumentKind> = new Set<CustomDocumentKind>(['databaseProperties', 'tableProperties', 'newDatabase', 'restoreDatabase'])
+/** A page that keeps what it read, and its changes, when its server goes: its tab has the disconnected mark a query's has. */
+export const marksLostServer = (document: Pick<QueryDocument, 'kind'>): boolean => serverKinds.has(documentKind(document))
 /** A document whose content is text in the editor (a query or a value), as opposed to a table designer, Database Properties,
  *  SSIS properties, an Activity Monitor or Integration Services Operations. */
 export const isTextDocument = (document: Pick<QueryDocument, 'kind'> | undefined): boolean => !!document && !isCustomKind(documentKind(document))

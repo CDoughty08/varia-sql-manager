@@ -18,7 +18,7 @@ namespace Varia.SsisHost.Tests;
 /// </summary>
 internal static class ExecutionPerfSpanChecks
 {
-    private sealed class FakeExecutable
+    private class FakeExecutable
     {
         public string ID { get; set; } = string.Empty;
         public string RefId { get; set; } = string.Empty;
@@ -27,10 +27,19 @@ internal static class ExecutionPerfSpanChecks
         public FakeExecutable? Parent { get; set; }
     }
 
+    /// <summary>The bridge knows a package by its type name.</summary>
+    private sealed class Package : FakeExecutable
+    {
+        public Package() => CreationName = string.Empty;
+    }
+
     public static void Run(Action<bool, string> check)
     {
         CheckSub50MsCoalescedTerminalTimestamps(check);
         CheckLoopIterationAggregation(check);
+        CheckPassNeverEndsAfterTheNextStarts(check);
+        CheckChildPackageBelongsToItsCaller(check);
+        CheckNodeIsNeverItsOwnAncestor(check);
         CheckMaxSpansCapAndTruncation(check);
         CheckRowsPerSecAndMultiHopAccounting(check);
         CheckParentRefIdResolutionUnclosedFlushAndRetryStatus(check);
@@ -130,6 +139,103 @@ internal static class ExecutionPerfSpanChecks
 
         var containerStat = perf.NodeStats.FirstOrDefault(s => s.NodeId == loopContainer.ID);
         check(containerStat is not null && containerStat.Kind == "ForEachLoop" && containerStat.ExecutionCount == 1, "ForEachLoop container aggregated cleanly");
+    }
+
+    private static void CheckPassNeverEndsAfterTheNextStarts(Action<bool, string> check)
+    {
+        using var batcher = new ExecutionEventBatcher("run-rounding", (_, _) => { }, flushIntervalMs: 0);
+        var bridge = new DtsEventsBridge(batcher, () => false, runStartTicks: Stopwatch.GetTimestamp());
+        var task = new FakeExecutable { ID = "{66666666-6666-6666-6666-666666666666}", RefId = @"Package\Loop\Step", Name = "Step" };
+        // Passes of a fraction of a millisecond land on every rounding of start, end and duration.
+        for (var i = 0; i < 400; i++)
+        {
+            var until = Stopwatch.GetTimestamp() + Stopwatch.Frequency * (3 + i % 7) / 10_000;
+            bridge.Invoke("OnPreExecute", new object?[] { task, true });
+            while (Stopwatch.GetTimestamp() < until) { }
+            bridge.Invoke("OnPostExecute", new object?[] { task, true });
+        }
+
+        var spans = bridge.GetPerformanceOutcome().Spans;
+        check(spans.Count == 400 && spans.All(s => s.DurationMs == s.EndedAtMs - s.StartedAtMs),
+            "A pass's duration is its rounded end minus its rounded start");
+        check(Enumerable.Range(1, spans.Count - 1).All(i => spans[i - 1].EndedAtMs <= spans[i].StartedAtMs),
+            "A pass never ends after the next pass of the same task starts");
+    }
+
+    private static void CheckChildPackageBelongsToItsCaller(Action<bool, string> check)
+    {
+        var emitted = new List<Dictionary<string, object?>>();
+        using var batcher = new ExecutionEventBatcher("run-child", (payload, _) => emitted.Add((Dictionary<string, object?>)payload), flushIntervalMs: 0);
+        var bridge = new DtsEventsBridge(batcher, () => false, runStartTicks: Stopwatch.GetTimestamp());
+        FakeExecutable Call(string id, FakeExecutable parent) =>
+            new() { ID = id, RefId = @"\Package\" + id, Name = id, CreationName = "Microsoft.ExecutePackageTask", Parent = parent };
+        void Fire(string method, FakeExecutable exec) => bridge.Invoke(method, new object?[] { exec, true });
+
+        var caller = new Package { ID = "{P}", RefId = @"\Package", Name = "Caller" };
+        var child = new Package { ID = "{C}", RefId = @"\Package", Name = "Child" };
+        var step = new FakeExecutable { ID = "{STEP}", RefId = @"\Package\Step", Name = "Step", Parent = child };
+        var first = Call("{ONE}", caller);
+        var second = Call("{TWO}", caller);
+        Fire("OnPreExecute", caller);
+        foreach (var call in new[] { first, second })
+        {
+            foreach (var exec in new[] { call, child, step }) Fire("OnPreExecute", exec);
+            foreach (var exec in new[] { step, child, call }) Fire("OnPostExecute", exec);
+        }
+        Fire("OnPostExecute", caller);
+        batcher.FlushFinal();
+
+        var spans = bridge.GetPerformanceOutcome().Spans;
+        check(spans.Where(s => s.NodeId == "{C}").Select(s => s.ParentNodeId).SequenceEqual(new[] { "{ONE}", "{TWO}" })
+            && spans.Single(s => s.NodeId == "{P}").ParentNodeId is null,
+            "A child package belongs to the Execute Package Task that runs it, and the package of the run to none");
+        var updates = emitted.Where(e => (string?)e["type"] == "execution.nodeStatus").SelectMany(e => (List<object?>)e["updates"]!)
+            .Cast<Dictionary<string, object?>>().GroupBy(u => (string)u["executableId"]!).ToDictionary(g => g.Key, g => g.Last());
+        check((string?)updates["{STEP}"]["parentNodeId"] == "{C}" && (string?)updates["{C}"]["parentNodeId"] == "{TWO}" && (string?)updates["{C}"]["kind"] == "Package"
+            && !updates["{P}"].ContainsKey("parentNodeId"),
+            "Status updates name the node that each executable runs in");
+        check((string?)updates["{ONE}"]["kind"] == "ExecutePackage", "A task that runs a package has its own kind");
+    }
+
+    private static void CheckNodeIsNeverItsOwnAncestor(Action<bool, string> check)
+    {
+        // Runs the packages as nested calls: each entry starts inside the one before it, and all end in reverse.
+        static Dictionary<string, string?> ParentsAfter(params FakeExecutable[][] chains)
+        {
+            using var batcher = new ExecutionEventBatcher("run-recursion", (_, _) => { }, flushIntervalMs: 0);
+            var bridge = new DtsEventsBridge(batcher, () => false, runStartTicks: Stopwatch.GetTimestamp());
+            foreach (var chain in chains)
+            {
+                foreach (var exec in chain) bridge.Invoke("OnPreExecute", new object?[] { exec, true });
+                foreach (var exec in chain.Reverse()) bridge.Invoke("OnPostExecute", new object?[] { exec, true });
+            }
+            return bridge.GetPerformanceOutcome().NodeStats.ToDictionary(s => s.NodeId, s => s.ParentNodeId);
+        }
+        static Package Pack(string id) => new() { ID = id, RefId = @"\Package", Name = id };
+        static FakeExecutable Node(string id, FakeExecutable parent, string creationName) =>
+            new() { ID = id, RefId = parent.RefId + @"\" + id, Name = id, CreationName = creationName, Parent = parent };
+        const string call = "Microsoft.ExecutePackageTask";
+
+        var run = Pack("{P}");
+        var callSelf = Node("{CALL}", run, call);
+        var self = ParentsAfter(new[] { run, callSelf, run, callSelf, run });
+        check(self["{P}"] is null && self["{CALL}"] == "{P}", "A package that calls itself stays the package of the run");
+
+        var child = Pack("{C}");
+        var callChild = Node("{CHILD}", run, call);
+        var callAgain = Node("{AGAIN}", child, call);
+        var inner = ParentsAfter(new[] { run, callChild, child, callAgain, child });
+        check(inner["{P}"] is null && inner["{CHILD}"] == "{P}" && inner["{C}"] == "{CHILD}" && inner["{AGAIN}"] == "{C}",
+            "A child package that calls itself stays under the task that first called it");
+
+        // The copy has its own id but kept those of its loop and its task, which calls a third package.
+        var loop = Node("{LOOP}", run, "STOCK:FORLOOP");
+        var copy = Pack("{COPY}");
+        var copiedLoop = Node("{LOOP}", copy, "STOCK:FORLOOP");
+        var last = Pack("{LAST}");
+        var copied = ParentsAfter(new[] { run, loop, Node("{STEP}", loop, call), copy, copiedLoop, Node("{STEP}", copiedLoop, call), last });
+        check(copied["{P}"] is null && copied["{LOOP}"] == "{P}" && copied["{STEP}"] == "{LOOP}" && copied["{COPY}"] == "{STEP}" && copied["{LAST}"] == "{STEP}",
+            "The tasks of a copied package that kept their ids stay where the caller has them");
     }
 
     private static void CheckMaxSpansCapAndTruncation(Action<bool, string> check)

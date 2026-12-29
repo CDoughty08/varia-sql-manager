@@ -25,7 +25,9 @@ import {
   solutionForPackage,
   solutionForProject
 } from './services/workspace-collection'
+import { ssisEditorsWithChanges } from './services/changed-files'
 import { isExecutionActive, type SsisSolutionAppearanceTarget, type SsisStudioSnapshot } from './services/types'
+import { focusContent, handOnFocus } from './document-focus'
 import SolutionOverviewTab from './SolutionOverviewTab'
 import type { SsisDocument } from './SsisDocumentService'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
@@ -437,7 +439,6 @@ function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; reado
     onCompare={input => ssisStudio.computeSemanticDiff(input)}
     onTrustWorkspace={shell.trustWorkspace}
     onUnlockProject={shell.openUnlockModal}
-    onClose={() => { void ssisDocuments.close(doc.id) }}
   />
 }
 
@@ -452,8 +453,20 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
     const disp = api.onDidVisibilityChange(event => setPanelVisible(event.isVisible))
     return () => disp.dispose()
   }, [api])
+  const handOn = useRef<{ dispose(): void } | undefined>(undefined)
+  useEffect(() => () => handOn.current?.dispose(), [])
   if (!doc) return null
-  return <div className="document-view ssis-doc-panel" data-ssis-doc-panel={doc.id} tabIndex={-1}>
+  return <div
+    className="document-view ssis-doc-panel"
+    data-ssis-doc-panel={doc.id}
+    data-focus-stand-in
+    tabIndex={-1}
+    onFocus={event => {
+      if (event.target !== event.currentTarget) return
+      handOn.current?.dispose()
+      handOn.current = handOnFocus(event.currentTarget)
+    }}
+  >
     {doc.kind === 'package' && doc.packageId && <PackageDesignerTab
       packageId={doc.packageId}
       packageName={doc.name}
@@ -679,12 +692,27 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
         if (!panel) continue
         if (windows.active() !== view) view.focus()
         if (ssisDocuments.scripts.focusEditorIn(panel)) return
-        const target = panel.querySelector<HTMLElement>('[data-ssis-canvas], button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? panel
-        target.focus()
+        if (!focusContent(panel)) panel.focus()
         return
       }
     },
     canPopOut: id => ssisDocuments.canPopOut(id),
+    // The designer mounts again in the other window, and an editor open from it does not come along.
+    confirmMoveToWindow: (ids, gone) => {
+      const packageIds = ids.flatMap(id => {
+        const doc = ssisDocuments.get(id)
+        return doc?.kind === 'package' && doc.packageId ? [doc.packageId] : []
+      }).filter(id => ssisEditorsWithChanges(ssisStudio.getSnapshot().dirtyDocuments, id).length > 0)
+      if (packageIds.length === 0) return undefined
+      return (async () => {
+        for (const id of packageIds) {
+          if (gone) {
+            for (const doc of ssisEditorsWithChanges(ssisStudio.getSnapshot().dirtyDocuments, id)) await ssisStudio.dirtyCloseGuard.saveDocument(doc.id)
+          } else if (!await ssisStudio.confirmPackageEditorsDirty(id)) return false
+        }
+        return true
+      })()
+    },
     keepsActiveDocument: (target, event) => {
       const page = target.ownerDocument
       // While the HTML menubar or a dropdown in this document owns focus, the true pre-menu focus is `menus.restoreElement()`.

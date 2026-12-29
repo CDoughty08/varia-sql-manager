@@ -370,6 +370,59 @@ describe('keybinding dispatch', () => {
     expect(press(letter('u', platform)).consumed).toBe(true)
     expect(ran()).toEqual(['query.execute', 'query.changeDatabase', 'query.changeDatabase'])
   })
+  describe('a chord begun over an open menu, which Monaco never sees', () => {
+    /** A menu open for `tab`'s tab, or for something else; a shortcut closes it. */
+    const overMenu = (tab?: string, options: Parameters<typeof service>[1] = { values: editorText, textFocus: true }) => {
+      const state = { open: true }
+      const menus: MenuKeyRouter = {
+        noteKeyDown: vi.fn(), ownsKeyboard: () => state.open, menuTab: () => tab, handleKeyDown: event => { if (!event.ctrlKey || event.key === 'Control') return 'consumed'; state.open = false; return 'passthrough' },
+        handleAccessKey: () => false, handleKeyUp: vi.fn()
+      }
+      const fixture = service('win32', { ...options, menus })
+      expect(fixture.press(letter('k', 'win32')).consumed).toBe(true)
+      return fixture
+    }
+    const backslash = () => key('Backslash', '\\', { ctrl: true })
+    it('runs on the menu\'s tab when its command is one of a tab\'s, wherever the focus is', () => {
+      for (const options of [undefined, { values: { activePanel: 'explorer' } } as const]) {
+        const { press, execute } = overMenu('tab-1', options)
+        // Ctrl+K held a moment too long, and Ctrl pressed again.
+        expect(press(letter('k', 'win32', { repeat: true })).consumed).toBe(true)
+        press(key('ControlLeft', 'Control', { ctrl: true }))
+        expect(press(backslash()).consumed).toBe(true)
+        expect(execute.mock.calls).toEqual([['editor.splitDown', { tabId: 'tab-1' }, 'keybinding']])
+      }
+    })
+    it('runs any other in the editor\'s text only', () => {
+      for (const tab of ['tab-1', undefined]) {
+        const { press, execute } = overMenu(tab)
+        expect(press(letter('c', 'win32')).consumed).toBe(true)
+        expect(execute.mock.calls).toEqual([['edit.commentLines', undefined, 'keybinding']])
+      }
+      const elsewhere = overMenu('tab-1', { values: { activePanel: 'explorer' } })
+      expect(elsewhere.press(letter('c', 'win32')).consumed).toBe(false)
+      expect(elsewhere.ran()).toEqual([])
+    })
+    it('leaves the next key an ordinary one when the two make no chord, or it comes late', () => {
+      const { press, ran } = overMenu('tab-1')
+      expect(press(letter('o', 'win32')).consumed).toBe(true)
+      expect(press(backslash()).consumed).toBe(true)
+      expect(ran()).toEqual(['file.open', 'editor.splitRight'])
+      const late = overMenu('tab-1')
+      late.state.now += nativeChordTimeout + 1
+      late.press(backslash())
+      expect(late.ran()).toEqual(['editor.splitRight'])
+    })
+    it('forgets the prefix when focus moves or the window loses focus', () => {
+      for (const type of ['focusout', 'blur']) {
+        const { keybindings, press, ran } = overMenu('tab-1'), target = new EventTarget(), attached = keybindings.attach(target)
+        target.dispatchEvent(new Event(type))
+        press(backslash())
+        expect(ran(), type).toEqual(['editor.splitRight'])
+        attached.dispose()
+      }
+    })
+  })
   it('forgets a pending chord prefix when focus moves or the window loses focus', () => {
     const { keybindings, press, ran } = service('win32', { values: editorText, textFocus: true })
     const listeners = new Map<string, EventListener>()

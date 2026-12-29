@@ -21,6 +21,36 @@ function fixture(options: Parameters<typeof workbenchFixture>[0] = {}) {
 }
 
 describe('command execution', () => {
+  it('offers Cancel Executing Query only until it is chosen, and says why while the query stops', async () => {
+    const { api, commands, connections, context, documents, startQuery } = fixture()
+    connections.add(connectionInfo('server-a'), connectionOptions)
+    const tab = documents.create('first.sql', 'SELECT 1', 'master', 'server-a')
+    const other = documents.create('second.sql', 'SELECT 1', 'master', 'server-a')
+    documents.activate(tab.id)
+    const running = startQuery(), here = { tabId: tab.id, state: { queryRunning: true } }
+    expect([commands.isEnabled('query.cancel'), commands.unavailableReason('query.cancel')]).toEqual([true, undefined])
+    // The menu bar reads its state again when a key changes.
+    const changed = vi.fn(), stop = context.subscribe(changed)
+    api.cancel.mockResolvedValueOnce({ ok: true, value: { cancelled: true } } as never)
+    await commands.execute('query.cancel', undefined, 'menu')
+    expect(changed).toHaveBeenCalled()
+    stop()
+    expect(context.get().queryCanceling).toBe(true)
+    const reason = 'Canceling: waiting for the server to stop the query'
+    for (const args of [undefined, here]) expect([commands.isEnabled('query.cancel', args), commands.unavailableReason('query.cancel', args)]).toEqual([false, reason])
+    await commands.execute('query.cancel', undefined, 'keybinding')
+    expect(commands.getSnapshot()).toEqual({ error: reason, kind: 'warning' })
+    expect(api.cancel).toHaveBeenCalledOnce()
+    // From another query, this one's own controls still mean this one, and the menu that one.
+    documents.activate(other.id)
+    expect([commands.isEnabled('query.cancel', here), commands.unavailableReason('query.cancel', here), commands.unavailableReason('query.cancel')]).toEqual([false, reason, undefined])
+    expect(commands.getSnapshot().error).toBe(reason)
+    await running.finish()
+    expect(context.get().queryCanceling).toBe(false)
+    // Nothing stops any more, so the notice is out of date.
+    expect(commands.getSnapshot().error).toBe('')
+  })
+
   it('runs nothing for a user that something waiting holds the target of (a query waiting at its cost prompt); the API still runs it', async () => {
     let holds = true
     const held = vi.fn(() => holds)
