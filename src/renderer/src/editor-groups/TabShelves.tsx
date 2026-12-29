@@ -7,7 +7,7 @@ import type { IconId } from '../../../shared/icons'
 import { defaultDensity, densities } from '../../../shared/theme/metrics'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { isElement } from '../core/focus'
-import { observeResize, watchCovered, windowOf } from '../core/windows'
+import { observeResize, watchCovered, windowOf, windows } from '../core/windows'
 import { useWorkbench } from '../core/WorkbenchContext'
 import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
@@ -21,6 +21,8 @@ import type { ExternalStore, TabDialect, TabDocumentItem, TabDocumentSnapshot, T
 const tabWidth = 196, maxTabWidth = 252
 /** A tab with less than this of its right end in view has its Close out of it. */
 const closeWidth = 24
+/** The keys that move the keyboard into the strip or from one tab to another. */
+const moveKeys: ReadonlySet<string> = new Set(['Tab', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'])
 /** The place for the count of tabs out of view, and the group width under which a lone tab, never out of view, takes it for its name. */
 const countWidth = 40, roomyGroup = 280
 const wheelGestureMs = 220
@@ -136,6 +138,12 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
   private settling = false
   /** That tab was not brought into view, so that nothing moved; it is once the hold ends. */
   private revealDue = false
+  /** The last input was one of `moveKeys`, so a focus that comes now is the user's move and not given back by a menu or dialog. */
+  private moving = false
+  /** The tabs that have had the keyboard. */
+  private readonly visited = new Set<string>()
+  /** How the keyboard just came to a tab: by the user's move, or back to one that had it. */
+  private arrival?: 'moved' | 'returned'
   private readonly pointer: ReturnType<typeof afterPointer>
   private gesture?: { pinned: boolean; x: number; y: number; last: number; total: number; control?: number }
   private readonly disposables: { dispose(): void }[] = []
@@ -181,7 +189,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     this.list.addEventListener('pointerenter', this.pointerEntered)
     this.list.addEventListener('pointerleave', this.pointerLeft)
     this.list.addEventListener('scroll', this.resetScroll)
-    this.list.addEventListener('focusin', this.refresh)
+    this.list.addEventListener('focusin', this.focusArrived)
     this.disposables.push(
       group.api.onDidActivePanelChange(() => this.refresh()),
       { dispose: this.adapter.store.subscribe(() => this.schedule()) },
@@ -200,6 +208,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
         const shelf = this.shelves.find(value => value.pinned === pinned)
         return !!shelf && (delta > 0 ? shelf.rows < shelf.limit : shelf.rows > 1)
       }),
+      windows.onDidInput((target, event) => { if (target === windowOf(this.list)) this.moving = event?.type === 'keydown' && moveKeys.has((event as globalThis.KeyboardEvent).key) }),
       resize,
       { dispose: () => { mutations.disconnect() } }
     )
@@ -231,6 +240,13 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     const target = event.target
     if (!this.pointerInside || !this.lastCellWidth || !isElement(target) || target.closest('.tab-rename')) return
     if (event.button === 0 ? target.closest('.tab-close') : event.button === 1 && target.closest('.dv-tab')) this.heldCellWidth ??= this.lastCellWidth
+  }
+
+  private focusArrived = (event: FocusEvent): void => {
+    const id = isElement(event.target) ? event.target.closest('.dv-tab')?.querySelector<HTMLElement>('[data-tab-id]')?.dataset.tabId : undefined
+    if (id) { this.arrival = this.moving ? 'moved' : this.visited.has(id) ? 'returned' : undefined; this.visited.add(id) }
+    this.refresh()
+    this.arrival = undefined
   }
 
   private release(): void {
@@ -322,13 +338,15 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
       const end = Math.max(0, section.length * cellWidth - width)
       let offset = rows > 1 ? 0 : closing ? this.offsetAfterClose(this.offsets[key], this.visible.get(isPinned) ?? [], section, cellWidth, end) : this.heldCellWidth !== undefined ? this.offsets[key] : Math.min(this.offsets[key], end)
       const previous = JSON.parse(this.reveal.get(isPinned) ?? '[]') as (string | number | null)[]
+      // The keyboard moved by the user always brings its tab into view.
+      const moved = this.arrival === 'moved' && localPriorities[2] !== null
       // What a close changed by itself moves nothing yet; a tab chosen, focused or renamed since then does.
-      const still = this.settling || this.heldCellWidth !== undefined && !localPriorities.some((id, index) => id !== null && id !== previous[index])
-      // Nor does the keyboard that only leaves a tab: the strip stays where the user scrolled it.
-      const focusGone = typeof previous[2] === 'string' && localPriorities[2] === null && JSON.stringify(previous.with(2, null).with(6, -1)) === reveal
-      if (still) this.revealDue ||= !focusGone && reveal !== this.reveal.get(isPinned)
-      else if (rows === 1 && !this.frozen && !focusGone && reveal !== this.reveal.get(isPinned)) {
-        const selected = previous[1] !== localPriorities[1] ? localPriorities[1] : previous[2] !== localPriorities[2] || previous[6] !== focusedIndex ? localPriorities[2] : localPriorities[1]
+      const still = !moved && (this.settling || this.heldCellWidth !== undefined && !localPriorities.some((id, index) => id !== null && id !== previous[index]))
+      // Nor does the keyboard that only leaves a tab, or gets back to one: the strip stays where the user scrolled it.
+      const quiet = (localPriorities[2] === null || this.arrival === 'returned') && previous.length > 0 && JSON.stringify(previous.with(2, localPriorities[2]).with(6, focusedIndex)) === reveal
+      if (still) this.revealDue ||= !quiet && reveal !== this.reveal.get(isPinned)
+      else if (rows === 1 && !this.frozen && (moved || !quiet && reveal !== this.reveal.get(isPinned))) {
+        const selected = moved ? localPriorities[2] : previous[1] !== localPriorities[1] ? localPriorities[1] : previous[2] !== localPriorities[2] || previous[6] !== focusedIndex ? localPriorities[2] : localPriorities[1]
         const target = section.find(tab => tab.id === priorities[0]) ?? section.find(tab => tab.id === selected) ?? section.find(tab => tab.id === this.group.activePanel?.id) ?? section.find(tab => tab.id === focused)
         const index = target ? section.indexOf(target) : -1
         if (index >= 0) offset = Math.max(index * cellWidth + cellWidth - width, Math.min(offset, index * cellWidth))
@@ -349,11 +367,12 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     }
     const focusedIndex = tabs.findIndex(tab => tab.id === focused)
     const rest = JSON.stringify([priorities.slice(0, 2), width, this.viewportHeight, allocated, tabs.findIndex(tab => tab.id === priorities[1])]), verticalKey = JSON.stringify([rest, focused, focusedIndex])
-    const focusLeft = focused === undefined && this.verticalReveal?.focused !== undefined && this.verticalReveal.rest === rest
+    const moved = this.arrival === 'moved' && focused !== undefined
+    const quiet = !moved && (this.settling || (focused === undefined || this.arrival === 'returned') && this.verticalReveal?.rest === rest)
     this.scrollTop = Math.min(this.scrollTop, Math.max(0, this.contentHeight - this.viewportHeight))
-    if ((this.settling || focusLeft) && this.verticalReveal) this.verticalReveal = { key: verticalKey, rest, active: priorities[1], focused, focusedIndex }
-    else if (!this.frozen && verticalKey !== this.verticalReveal?.key) {
-      const selected = this.verticalReveal?.active !== priorities[1] ? priorities[1] : this.verticalReveal?.focused !== focused || this.verticalReveal?.focusedIndex !== focusedIndex ? focused : priorities[1]
+    if (quiet && this.verticalReveal) this.verticalReveal = { key: verticalKey, rest, active: priorities[1], focused, focusedIndex }
+    else if (!this.frozen && (moved || verticalKey !== this.verticalReveal?.key)) {
+      const selected = moved ? focused : this.verticalReveal?.active !== priorities[1] ? priorities[1] : this.verticalReveal?.focused !== focused || this.verticalReveal?.focusedIndex !== focusedIndex ? focused : priorities[1]
       const id = [priorities[0], selected, priorities[1]].find(id => id !== undefined && positions.has(id))
       const position = id === undefined ? undefined : positions.get(id)
       if (position !== undefined) this.scrollTop = Math.max(position + rowHeight - this.viewportHeight, Math.min(this.scrollTop, position))
@@ -525,7 +544,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     this.list.removeEventListener('pointerleave', this.pointerLeft)
     this.pointer.dispose()
     this.list.removeEventListener('scroll', this.resetScroll)
-    this.list.removeEventListener('focusin', this.refresh)
+    this.list.removeEventListener('focusin', this.focusArrived)
   }
 }
 

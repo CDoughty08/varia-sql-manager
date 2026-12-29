@@ -1503,6 +1503,44 @@ describe('editor group tab shelves', () => {
       expect(box('q12')[1]).toBe(top)
     })
 
+    describe.each([['one row', 1], ['stacked rows', 4]] as const)('when the keyboard comes back to a tab out of view, in %s', (_name, rows) => {
+      const scrolledAway = () => {
+        const shelf = strip(600, 12, rows), { view, box } = shelf, axis = rows === 1 ? 0 : 1
+        if (rows > 1) view.size.height = 72
+        view.activate('q1')
+        view.nodes.get('q1')!.focus({ preventScroll: true })
+        shelf.drawn()
+        view.wheel(10, 0, { ctrlKey: false, deltaX: rows === 1 ? 100_000 : 0, deltaY: rows === 1 ? 0 : 1000 })
+        expect(box('q1')[axis]).toBeLessThan(0)
+        const outside = document.createElement('button')
+        document.body.append(outside)
+        return { ...shelf, outside, places: () => ['q1', 'q10', 'q11', 'q12'].map(id => box(id)[axis]) }
+      }
+      const press = (target: HTMLElement, key: string) => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+
+      it.each([false, true])('stays where it was scrolled when a menu gives it back (layout refreshed meanwhile: %s)', refreshed => {
+        const { view, places, outside, drawn } = scrolledAway(), before = places()
+        outside.focus()
+        if (refreshed) view.layout.refresh()
+        press(outside, 'ArrowDown')
+        press(outside, 'Escape')
+        view.nodes.get('q1')!.focus({ preventScroll: true })
+        drawn()
+        expect(places()).toEqual(before)
+      })
+
+      it.each([false, true])('shows the tab the user moves it to with Tab (layout refreshed meanwhile: %s)', refreshed => {
+        const { view, places, outside, drawn } = scrolledAway()
+        press(view.nodes.get('q1')!, 'Tab')
+        outside.focus()
+        if (refreshed) view.layout.refresh()
+        press(outside, 'Tab')
+        view.nodes.get('q1')!.focus({ preventScroll: true })
+        drawn()
+        expect(places()[0]).toBe(0)
+      })
+    })
+
     it('holds from the press on a Close, before the tab is gone', () => {
       const { view, box, pointer, close, drawn } = strip(587, 8)
       view.activate('q8')
