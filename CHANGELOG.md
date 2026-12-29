@@ -9,6 +9,14 @@
 ### Fixes
 
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
+- **Renaming or pinning a tab moved the keyboard out of the query:** Running View: Rename Tab… from the command palette now returns the caret to the editor (or wherever focus was) after Enter or Escape, while F2 and double-clicking a tab still return to the tab. Clicking the pin button on a tab also leaves the caret in the editor.
+- **Title bar controls cut off when zoomed in:** The title bar now grows with the zoom, so the menus, the workspace switcher and the search box are no longer cut off.
+- **Dialog and pop-out windows flashing blank or without icons:** Connect, Options and pop-out windows now appear with their content and icons already drawn.
+- **Object Explorer marking another window's server:** With a query open in its own window, Object Explorer's active-query server mark now follows the query shown in the main window, matching the main status bar.
+- **New queries getting the same name as a recovered query:** Recovering an unsaved `SQLQueryN.sql` tab now advances the new-query counter past it, and recovering `SQLQuery1.sql` beside the untouched start tab no longer leaves two tabs with the same name.
+- **Document tabs shrinking in a wider window:** Tabs that fit in one row now share its width, up to 252 px each, and never get narrower as the window widens. After you close a tab, the others keep their width and the strip does not scroll away while the pointer stays over it, so the next tab's Close button is where you just clicked.
+- **The keyboard on a document tab out of view:** Tab or Shift+Tab back to the document tabs now scrolls the focused tab into view. Closing a tab's menu with Escape leaves the tabs where you scrolled them.
+- **Panels showing their title twice when tabbed or popped out:** Object Explorer, Solution Explorer, Properties and Variables no longer repeat their title in the header when their tab shows it: in a window of their own, with Panel Tabs on, or tabbed with another panel.
 - **Cell Preview scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the value. A large value returns to it once it has loaded, unless you have scrolled in the meantime.
 - **Column Profile scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the list of columns.
 - **Word Wrap doing nothing on very long values in Cell Preview:** Values over 65,536 characters without an early line break cannot wrap. Word Wrap is now off for them, its tooltip says why, and your setting stays for the next cell.

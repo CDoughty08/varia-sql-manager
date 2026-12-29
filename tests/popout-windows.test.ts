@@ -459,7 +459,7 @@ describe('main process wiring', () => {
     expect(source).toContain("popouts.raise(name, () => { if (previous && !previous.isDestroyed() && !previous.isFocused()) previous.focus() })")
     expect(source).not.toMatch(/setWindowOpenHandler\([^)]*action: 'allow'/)
     expect(source).toMatch(/function resetRendererState[\s\S]*?popouts\.closeAll\(\)/)
-    expect(source).toContain("contents.on('zoom-changed', () => setImmediate(() => { if (!contents.isDestroyed()) popouts.zoom(contents.getZoomLevel()) }))")
+    expect(source).toMatch(/contents\.on\('zoom-changed', \(\) => setImmediate\(\(\) => \{\s*if \(!contents\.isDestroyed\(\)\) \{\s*popouts\.zoom\(contents\.getZoomLevel\(\)\)\s*applyWindowChrome\(\)\s*\}\s*\}\)\)/)
 
     // Popouts turn background throttling off, so the page hears from main when its window is minimized or hidden.
     expect(source).toContain("contents.send('varia:window-hidden', window.isMinimized() || !window.isVisible())")
