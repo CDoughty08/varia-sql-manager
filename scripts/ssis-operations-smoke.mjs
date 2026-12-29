@@ -421,6 +421,16 @@ try {
       return { over: wrap.scrollWidth - wrap.clientWidth, name: name.offsetWidth >= 140, columns: table.querySelectorAll('thead th').length }
     })).toEqual({ over: 0, name: true, columns: 7 })
   }
+  // Narrower than the columns, as in a split group, the table scrolls and the name still keeps its room.
+  const narrowed = await taskTable.evaluate(table => {
+    const page = table.closest('[data-ssis-page="compare"]'), name = table.querySelector('tbody td')
+    page.style.maxWidth = '480px'
+    const found = { scrolls: table.parentElement.scrollWidth > table.parentElement.clientWidth, name: name.offsetWidth }
+    page.style.maxWidth = ''
+    return found
+  })
+  expect(narrowed.scrolls).toBe(true)
+  expect(narrowed.name).toBeGreaterThanOrEqual(160)
   await size(1600, 1000)
   await compareFrame.getByRole('button', { name: 'Swap Sides', exact: true }).click()
   const swappedFrame = documentFrame(page, 'Compare #103 vs #102')
