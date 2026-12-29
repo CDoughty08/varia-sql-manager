@@ -1832,13 +1832,16 @@ export default function DataFlowView({
   const handleEditScriptComponent = useCallback(async (
     targetCompId?: string,
     opts?: SsisEditScriptRequest,
-    options?: { readonly throwOnError?: boolean }
+    options?: { readonly throwOnError?: boolean; /** The Data Flow of the component, when it may not be the one shown. */ readonly taskId?: string | undefined }
   ) => {
-    const liveModel = historyRef.current?.current ?? model
+    const taskId = options?.taskId ?? currentSessionTaskIdRef.current
+    const history = () => taskId ? taskSessionsRef.current.get(taskId)?.history : undefined
     const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
-    if (!id || !liveModel || !taskMeta) return
-    const comp = liveModel.components.find(c => c.id === id)
-    if (!comp || comp.kind !== 'ScriptComponent') return
+    const comp = id ? history()?.current.components.find(c => c.id === id) : undefined
+    if (!taskId || !comp || comp.kind !== 'ScriptComponent') {
+      if (options?.throwOnError) throw new Error('This component is not on the canvas any more, or its Data Flow is not loaded. Show it there to open the script.')
+      return
+    }
     setSaveError('')
     try {
       if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
@@ -1849,8 +1852,8 @@ export default function DataFlowView({
           return
         }
       }
-      if (historyRef.current?.isLogicalDirty) {
-        const dfOk = await saveLogicalDataFlow()
+      if (history()?.isLogicalDirty) {
+        const dfOk = await saveTaskSession(taskId)
         if (!dfOk) {
           const msg = 'Could not save Data Flow changes before opening Script Editor. Fix the save error and try again.'
           if (options?.throwOnError) throw new Error(msg)
@@ -1858,7 +1861,7 @@ export default function DataFlowView({
         }
       }
       if (!mountedRef.current) return
-      const canonicalComp = findSavedComponent(historyRef.current?.current.components ?? [], comp) ?? comp
+      const canonicalComp = findSavedComponent(history()?.current.components ?? [], comp) ?? comp
       const targetId = canonicalComp.refId || canonicalComp.id
       const chosenTier = opts?.tier ?? initialTierByCompRef.current.get(comp.id)
       const ext = await ssisStudio.ensureScriptExternalized({
@@ -1888,7 +1891,7 @@ export default function DataFlowView({
       if (mountedRef.current) setSaveError(msg)
       if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
     }
-  }, [model, selectedComponents, taskMeta, saveLogicalDataFlow, ssisStudio, packageGraph.projectId, packageGraph.packageId, packageGraph.packageName, readAuthoritativeSidecar])
+  }, [selectedComponents, saveTaskSession, ssisStudio, packageGraph.projectId, packageGraph.packageId, packageGraph.packageName, readAuthoritativeSidecar])
 
   // Opening the script may write the package, so an editor open on the component before that would undo it.
   const editScriptOf = useCallback((targetCompId?: string) => {
@@ -1920,23 +1923,29 @@ export default function DataFlowView({
       const dfOk = await saveTaskSession(taskId)
       if (!dfOk) throw new Error('Could not save Data Flow changes before linking shared script.')
     }
+    const readFile = () => ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId: taskId ?? '' })
+    // The canvas may have been changed since that save, so only the file says what the link starts from. A rename since the save is not in
+    // the file, which has the component under its id.
+    const file = await readFile()
     const before = component(), hist = taskId ? taskSessionsRef.current.get(taskId)?.history : undefined
+    const shown = ofOpenTask(file).components, place = shown.findIndex(comp => comp.id === before.id)
+    const saved = file.components[place >= 0 ? place : shown.findIndex(comp => comp.refId === before.refId)]
+    if (!saved) throw new Error('This component is not in the saved package. Save the package and try again to link the script.')
     await ssisStudio.linkSharedScript({
       ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
       packageId: packageGraph.packageId,
-      // A rename since the save is not in the package, which has the component under its id.
-      targetId: (hist?.isLogicalDirty ? before.id : before.refId) || before.id,
+      targetId: saved.refId || saved.id,
       sharedSourcePath,
       cleanGitMode: !readAuthoritativeSidecar().seededFromDesignTime
     })
     if (!mountedRef.current || !hist || !taskId) return before
     // The link writes a script project into a component without one, so the editor goes on from the component that is in the package now.
-    const loaded = ofOpenTask(await ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId }))
+    const written = await readFile(), loaded = ofOpenTask(written)
     const sess = taskSessionsRef.current.get(taskId)
     if (!mountedRef.current || !sess || sess.history !== hist) return before
-    const linked = findSavedComponent(loaded.components, before)
-    // Undo does not take the link back, and what was changed on the canvas meanwhile stays.
-    if (linked) hist.updateComponentInPlace(before.id, item => mergeComponentEdit(item, { base: before, opened: before, updated: linked }))
+    const linked = findSavedComponent(written.components, saved)
+    // Undo does not take the link back, and what was changed on the canvas since the save stays.
+    if (linked) hist.updateComponentInPlace(before.id, item => mergeComponentEdit(item, { base: saved, opened: saved, updated: linked }))
     if (!hist.isLogicalDirty) {
       hist.replaceCanonicalModelInPlace({ components: loaded.components, paths: loaded.paths, tracesByLineageId: loaded.tracesByLineageId, diagnostics: loaded.diagnostics })
       sess.tracesByLineageId = loaded.tracesByLineageId
@@ -3326,7 +3335,7 @@ export default function DataFlowView({
     initialScriptTier={initialTierByCompRef.current.get(editorTarget.component.id)}
     onEditScript={editorTarget.component.kind === 'ScriptComponent'
       ? async opts => {
-          await handleEditScriptComponent(editedComponent(editorTarget.component).id, opts, { throwOnError: true })
+          await handleEditScriptComponent(editedComponent(editorTarget.component).id, opts, { throwOnError: true, taskId: editorTaskIdRef.current })
         }
       : undefined}
     onLinkSharedComponentScript={hasTasks && editorTarget.component.kind === 'ScriptComponent' ? handleLinkSharedScriptComponent : undefined}

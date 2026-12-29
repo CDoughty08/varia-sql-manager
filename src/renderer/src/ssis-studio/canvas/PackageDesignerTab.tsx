@@ -50,6 +50,7 @@ import {
   deleteGraphSelection,
   findAncestorContainerIds,
   findExecutableById,
+  findSavedExecutable,
   listEventHandlerTargets,
   mergeBlueprintIntoControlFlowScope,
   moveNodesLayoutOnly,
@@ -727,17 +728,19 @@ export default function PackageDesignerTab({
   // Load package graph from backend via SsisStudioService
   const reloadPackageGraph = useCallback(async ({ changedOnDisk = false, linked }: {
     readonly changedOnDisk?: boolean
-    /** The task whose script was just linked, as it was before. */
-    readonly linked?: SsisExecutableDto
+    /** The task whose script was just linked, as the canvas has it and as the package had it before the link. */
+    readonly linked?: { readonly task: SsisExecutableDto; readonly saved: SsisExecutableDto }
   } = {}) => {
     scopeMutationGenRef.current += 1
     const edited = historyRef.current
     const loaded = await ssisStudio.loadPackageGraph(packageId)
     if (!mountedRef.current) return
     if (linked && edited?.isLogicalDirty && edited === historyRef.current) {
-      // What was changed on the canvas while the script was linked is kept. Only the task has something new in the package.
-      const updated = (findExecutableAnywhere(loaded, linked.id) ?? findExecutableAnywhere(loaded, linked.refId))?.executable
-      if (updated) edited.updateExecutableInPlace(linked.id, item => mergeExecutableEdit(item, { base: linked, opened: linked, updated: { ...updated, id: linked.id } }))
+      // The canvas was changed since the package was saved for the link, and keeps that. It gets only what the link wrote into the
+      // task, and the DTSID that saving gave a task without one.
+      const { task, saved } = linked, written = findSavedExecutable(loaded, saved)
+      const base = { ...saved, id: task.id, dtsId: task.dtsId }
+      if (written) edited.updateExecutableInPlace(task.id, item => mergeExecutableEdit(item, { base, opened: base, updated: { ...written, id: task.id } }))
       fileSha256Ref.current = loaded.fileSha256
       const session = durableStore?.get(packageId)
       if (session?.graphMeta && loaded.fileSha256) session.graphMeta = { ...session.graphMeta, fileSha256: loaded.fileSha256 }
@@ -1647,6 +1650,9 @@ export default function PackageDesignerTab({
   /** The task the editor was opened on, by its id now: one without a DTSID gets another when the package is read after a rename. */
   const editedTaskRef = useRef<{ id: string } | null>(null)
 
+  const editedTask = (opened: SsisExecutableDto) =>
+    (historyRef.current && editedTaskRef.current && findExecutableAnywhere(historyRef.current.current, editedTaskRef.current.id)?.executable) ?? opened
+
   const openExecutableEditor = useCallback((nodeId?: string, options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean }) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
@@ -1734,11 +1740,14 @@ export default function PackageDesignerTab({
     opts?: SsisEditScriptRequest,
     options?: { readonly throwOnError?: boolean }
   ) => {
-    const scopeNow = activeScope
     const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
-    if (!id || !scopeNow || !graphMeta) return
-    const exec = findExecutableById(scopeNow.state.executables, id)
-    if (!exec || exec.kind !== 'ScriptTask') return
+    // Linking a script may just have read the package again, which this render does not have yet.
+    const live = (taskId: string) => historyRef.current ? findExecutableAnywhere(historyRef.current.current, taskId)?.executable : undefined
+    const exec = id ? live(id) : undefined
+    if (!exec || exec.kind !== 'ScriptTask' || !graphMeta) {
+      if (options?.throwOnError) throw new Error('This task is no longer on the canvas. Undo its deletion there to open the script.')
+      return
+    }
     setSaveError('')
     try {
       const saved = await ensureAllPackageChangesSaved()
@@ -1748,7 +1757,7 @@ export default function PackageDesignerTab({
         return
       }
       if (!mountedRef.current) return
-      const liveExec = findExecutableById(historyRef.current?.current.executables ?? scopeNow.state.executables, exec.id) ?? exec
+      const liveExec = live(exec.id) ?? exec
       const targetId = liveExec.dtsId || liveExec.refId || liveExec.id
       const ext = await ssisStudio.ensureScriptExternalized({
         ...(projectId ? { projectId } : {}),
@@ -1778,7 +1787,7 @@ export default function PackageDesignerTab({
       if (mountedRef.current) setSaveError(msg)
       if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
     }
-  }, [activeScope, selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+  }, [selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
 
   const handleLinkSharedScriptTask = useCallback(async (sharedSourcePath: string): Promise<SsisExecutableDto> => {
     const edited = editedTaskRef.current
@@ -1794,22 +1803,25 @@ export default function PackageDesignerTab({
     if (!saved) {
       throw new Error('Could not save package changes before linking shared script.')
     }
-    const before = task()
+    // The canvas may have been changed since that save, so only the file says what the link starts from.
+    const file = await ssisStudio.loadPackageGraph(packageId)
+    const before = task(), savedTask = findSavedExecutable(file, before)
+    if (!savedTask) throw new Error('This task was renamed or moved while the package was saved. Try again to link the script.')
     await ssisStudio.linkSharedScript({
       ...(projectId ? { projectId } : {}),
       packageId,
-      targetId: before.dtsId || before.refId || before.id,
+      targetId: savedTask.dtsId || savedTask.refId || savedTask.id,
       sharedSourcePath,
       cleanGitMode: !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
     })
     if (!mountedRef.current) return before
     // The link writes the package, so the editor goes on from the task that is in it now. Without it the older one would undo the link.
-    await reloadPackageGraph({ linked: before })
+    await reloadPackageGraph({ linked: { task: before, saved: savedTask } })
     if (mountedRef.current) {
       setWinFormsNotice(`Linked "${before.objectName}" to shared script ${sharedSourcePath}.`)
     }
     const reloaded = historyRef.current?.current
-    const now = reloaded && (findExecutableAnywhere(reloaded, before.id) ?? findExecutableAnywhere(reloaded, before.refId))?.executable
+    const now = reloaded && (findSavedExecutable(reloaded, savedTask) ?? findExecutableAnywhere(reloaded, before.id)?.executable)
     if (now && edited) edited.id = now.id
     return now ?? before
   }, [ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
@@ -4246,10 +4258,10 @@ export default function PackageDesignerTab({
         ? handleLinkSharedScriptTask
         : undefined}
       onPromoteScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-        ? () => promoteScript(editorTarget.executable)
+        ? () => promoteScript(editedTask(editorTarget.executable))
         : undefined}
       onExtractProtectedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
-        ? () => handleExtractProtectedScriptTask(editorTarget.executable)
+        ? () => handleExtractProtectedScriptTask(editedTask(editorTarget.executable))
         : undefined}
       onOpenInSqlWorkbench={async (conn, initialSql?: string) => {
         const plan = await ssisStudio.openInSqlWorkbench({
@@ -4264,7 +4276,7 @@ export default function PackageDesignerTab({
         }
       }}
       onOpenWinForms={editorTarget.kind === 'executable' && !editorTarget.executable.isContainer
-        ? () => { void handleOpenWinFormsEditor(editorTarget.executable.id) }
+        ? () => { void handleOpenWinFormsEditor(editedTask(editorTarget.executable).id) }
         : undefined}
       winFormsDisabledReason={winFormsDisabledReason}
     />}

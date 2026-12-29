@@ -2724,6 +2724,16 @@ function forEachExecutable(model: PackageDesignerModel, visit: (exec: SsisExecut
   for (const handler of model.eventHandlers) walk(handler.executables)
 }
 
+/** The task as a package read from the file has it. Saving gives one without a DTSID its first, so its id there can differ. */
+export function findSavedExecutable(saved: PackageDesignerModel, task: Pick<SsisExecutableDto, 'dtsId' | 'refId'>): SsisExecutableDto | undefined {
+  let byDtsId: SsisExecutableDto | undefined, byRefId: SsisExecutableDto | undefined
+  forEachExecutable(saved, exec => {
+    if (task.dtsId && exec.dtsId?.toLowerCase() === task.dtsId.toLowerCase()) byDtsId ??= exec
+    if (task.refId && exec.refId === task.refId) byRefId ??= exec
+  })
+  return byDtsId ?? byRefId
+}
+
 function mapExecutables(model: PackageDesignerModel, change: (exec: SsisExecutableDto) => SsisExecutableDto): PackageDesignerModel {
   const each = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => change({
     ...exec,
