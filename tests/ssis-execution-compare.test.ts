@@ -1418,6 +1418,15 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     expect(clearBtn0!.disabled).toBe(false)
     expect(hintEl0.classList.contains('is-hidden')).toBe(true)
 
+    act(() => { clearBtn0!.focus(); clearBtn0!.click() })
+    expect(document.activeElement).toBe(pickBtn0)
+    expect(pickBtn0!.textContent).toBe('Select 2 Runs')
+    expect(pickBtn0!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))).toBe(false)
+    expect(clearBtn0!.disabled).toBe(true)
+    act(() => { pickBtn0!.click() })
+    act(() => { bar902.click(); bar903.click() })
+    expect(compareBtn0!.disabled).toBe(false)
+
     // M5 / L1: When connection drops (onCompare becomes undefined), compareMode & selection reset cleanly.
     act(() => {
       r2.render(createElement(PackageRunHistory, {
