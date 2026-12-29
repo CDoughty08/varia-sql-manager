@@ -55,6 +55,15 @@ export default function GenericPropertyGrid(props: GenericPropertyGridProps) {
   return <GenericExecutableGrid {...props} />
 }
 
+type AskedValue = { readonly id: string; readonly text: string }
+
+/** The value that Apply last refused, for as long as it would be refused: a name can become free without a change in this editor. */
+function useAskedValue(refusal: () => AskedValue | null) {
+  const [asked, setAsked] = useState<AskedValue>()
+  if (asked && refusal()?.id !== asked.id) setAsked(undefined)
+  return [asked, setAsked] as const
+}
+
 /**
  * A press on Apply takes the focus from the field that is being edited, which gives up a value it cannot have. Applying
  * then would close the editor over the message about that value.
@@ -106,19 +115,21 @@ function GenericExecutableGrid({
   // The draft as it is once an Expression Editor closes, not as it was when that opened.
   const draftRef = useRef(draft)
   draftRef.current = draft
-  const [asked, setAsked] = useState<{ readonly id: string; readonly text: string }>()
-  const apply = (): boolean => {
+  const refusal = (): AskedValue | null => {
     const { kind, attributes, objectName } = draftRef.current
     // Another task can have taken the name since it was typed.
     const nameTaken = nameProblem?.(objectName)
-    if (nameTaken) setAsked({ id: 'exec:objectName', text: nameTaken })
-    else if (kind === 'ForLoop' && !parseForLoopConfig(attributes).evalExpression.trim() && !hasPropertyExpression(draftRef.current, 'EvalExpression')) {
-      setAsked({ id: 'forLoop:evalExpression', text: missingLoopCondition })
-    } else {
-      onApply(draftRef.current)
-      return true
-    }
-    return false
+    if (nameTaken) return { id: 'exec:objectName', text: nameTaken }
+    return kind === 'ForLoop' && !parseForLoopConfig(attributes).evalExpression.trim() && !hasPropertyExpression(draftRef.current, 'EvalExpression')
+      ? { id: 'forLoop:evalExpression', text: missingLoopCondition }
+      : null
+  }
+  const [asked, setAsked] = useAskedValue(refusal)
+  const apply = (): boolean => {
+    const refused = refusal()
+    if (refused) setAsked(refused)
+    else onApply(draftRef.current)
+    return !refused
   }
   useRegisterSsisEditorApply(apply, () => draft)
   const { checkValue, applyButton } = useApplyGuard((descriptorId, nextValue) => descriptorId === 'exec:objectName'
@@ -239,15 +250,16 @@ function GenericDataFlowGrid({
       openRowset: rowsetProp ? (rowsetProp.value?.trim() || undefined) : draft.openRowset
     }
   }
-  const [asked, setAsked] = useState<{ readonly id: string; readonly text: string }>()
-  const handleSave = (): boolean => {
+  const refusal = (): AskedValue | null => {
     const nameTaken = nameProblem?.(draft.name)
-    if (nameTaken) {
-      setAsked({ id: 'dfComp:name', text: nameTaken })
-      return false
-    }
-    onApply(buildUpdated())
-    return true
+    return nameTaken ? { id: 'dfComp:name', text: nameTaken } : null
+  }
+  const [asked, setAsked] = useAskedValue(refusal)
+  const handleSave = (): boolean => {
+    const refused = refusal()
+    if (refused) setAsked(refused)
+    else onApply(buildUpdated())
+    return !refused
   }
   useRegisterSsisEditorApply(handleSave, buildUpdated)
 

@@ -1514,6 +1514,32 @@ describe('UI-002: SsisEditorModal unsaved close guard across package close, solu
     })
   })
 
+  describe('in the property grid, whose refused value can stay after all', () => {
+    const field = (root: HTMLElement, label: string) => root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+    const type = (input: HTMLInputElement, text: string) => { act(() => { input.focus() }); act(() => { setInputValue(input, text) }); act(() => { input.blur() }) }
+    it.each(['task', 'component'] as const)('is saved once the name of the %s is free again', async kind => {
+      const { studio } = createStudioHarness({ workspaces: makeSolution() })
+      let taken: string | null = 'Taken.'
+      const nameProblem = () => taken, onApply = vi.fn()
+      const target = (kind === 'task'
+        ? { kind: 'executable', executable: makeExec({ kind: 'SendMail', creationName: 'Microsoft.SendMailTask' }), nameProblem, onApply }
+        : { kind: 'component', component: { ...makeComponent(), kind: 'Generic', componentClassID: 'Vendor.Custom' }, nameProblem, onApply }) as SsisEditorModalProps['target']
+      const props = { target, projectId: 'proj-1', packageId: 'pkg-1', connections: [], onClose: vi.fn() } as SsisEditorModalProps
+      const { container, rerender } = await mountModal(studio, props)
+      type(field(container, 'Description'), 'Changed')
+      const save = () => act(async () => studio.dirtyCloseGuard.saveDocument(studio.getSnapshot().dirtyDocuments![0]!.id))
+      expect(await save()).toBe(false)
+      expect(field(container, 'Name').getAttribute('aria-invalid')).toBe('true')
+      expect(onApply).not.toHaveBeenCalled()
+      taken = null
+      await rerender({ ...props })
+      expect(field(container, 'Name').hasAttribute('aria-invalid')).toBe(false)
+      expect(container.textContent).not.toContain('Taken.')
+      expect(await save()).toBe(true)
+      expect(onApply).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe('with an Expression Editor open from it', () => {
     const open = async (answers: ('save' | 'discard' | 'cancel')[] = [], props: Partial<SsisEditorModalProps> = {}, reach?: (root: HTMLElement) => Promise<void>) => {
       const { studio, docs, confirmClose } = createStudioHarness({ workspaces: makeSolution(), confirmClose: async () => ({ ok: true, value: answers.shift()! }) })

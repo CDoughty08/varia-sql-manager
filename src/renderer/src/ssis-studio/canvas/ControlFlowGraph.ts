@@ -2755,8 +2755,10 @@ export class ControlFlowHistory {
   private nextLayoutRev = 1
   private savedLogicalRev = 0
   private savedLayoutRev = 0
+  private savedModel: PackageDesignerModel
 
   constructor(initial: PackageDesignerModel, private readonly maxEntries = 100) {
+    this.savedModel = initial
     this.stack = [{ model: initial, logicalRevision: 0, layoutRevision: 0 }]
   }
 
@@ -2818,7 +2820,14 @@ export class ControlFlowHistory {
 
   /** Changes the task in every snapshot, for what the package has now and Undo does not take back. */
   updateExecutableInPlace(id: string, update: (exec: SsisExecutableDto) => SsisExecutableDto): void {
-    for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: mapExecutables(entry.model, exec => exec.id === id ? update(exec) : exec) }
+    const change = (model: PackageDesignerModel) => mapExecutables(model, exec => exec.id === id ? update(exec) : exec)
+    for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: change(entry.model) }
+    this.savedModel = change(this.savedModel)
+  }
+
+  /** What the file was read as or last saved with: the names there can differ from those on the canvas, the ids here cannot. */
+  get saved(): PackageDesignerModel {
+    return this.savedModel
   }
 
   undo(): PackageDesignerModel | undefined {
@@ -2833,8 +2842,9 @@ export class ControlFlowHistory {
     return this.current
   }
 
-  markLogicalSaved(revision?: number): void {
+  markLogicalSaved(revision?: number, model = this.current): void {
     this.savedLogicalRev = revision ?? this.stack[this.index]!.logicalRevision
+    this.savedModel = model
   }
 
   markLayoutSaved(revision?: number): void {

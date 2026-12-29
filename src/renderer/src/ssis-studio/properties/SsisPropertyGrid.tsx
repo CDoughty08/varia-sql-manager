@@ -62,7 +62,7 @@ export default function SsisPropertyGrid({
       setQuery('')
       setFilterMode('all')
       setCollapsedCategories(new Set())
-    }
+    } else setRefused(last => last?.asked ? null : last)
   }
   useEffect(() => {
     if (asked) rootRef.current?.querySelector<HTMLElement>(`[data-descriptor-id="${CSS.escape(asked.id)}"] .ssis-props-val :is(input, select, textarea)`)?.focus()

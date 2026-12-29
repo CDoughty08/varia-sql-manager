@@ -367,7 +367,7 @@ export class PackageDesignerSessionStore implements Disposable {
             packageProperties: { ...effectivePackageProps, protectionLevel: nextProtection }
           }
         }
-        liveHist.markLogicalSaved(savedLogicalRev)
+        liveHist.markLogicalSaved(savedLogicalRev, cur)
         liveHist.markLayoutSaved(savedLayoutRev)
         this.syncControlFlowDirty(packageId)
         session.saving = false

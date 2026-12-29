@@ -792,6 +792,41 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect([...editor()!.querySelectorAll('input')].map(input => input.value)).toContain('Sorted')
     })
 
+    it.runIf(controlFlow).each([
+      ['the script is linked', 'link'], ['the package is saved for the link', 'save'],
+      ['the script is linked, and saved then', 'savedLink'], ['the script is linked for another task that was asked for', 'other']
+    ] as const)('goes to its own task without a DTSID when another one takes its name while %s', async (_when, when) => {
+      let go!: () => void
+      const held = new Promise<void>(resolve => { go = resolve }), guard = asking('save')
+      const { host, engine, properties, editor, choose, applied, linkSharedScript } = await openEditor(false, undefined, '', { guard, dtsId: '', secondDtsId: '', ...(when === 'save' ? { saving: held } : { linking: held }) })
+      const ids = engine.items.map(item => item.id) as [string, string]
+      const set = (id: string, property: string, value: string) => act(() => { properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: id, executableName: id }, property, value) })
+      if (when === 'save') set(ids[1], 'exec:delayValidation', 'True')
+      await choose('shared-scripts/Clean')
+      await act(async () => {
+        const field = editor()!.querySelector<HTMLInputElement>('input[aria-label="Script Task Description"]')!
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Typed')
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      const canvas = getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!
+      let closing!: Promise<boolean>
+      await act(async () => { if (when === 'other') canvas.editSelected!(ids[1]); else closing = guard.dirty.confirmPackageEditorsDirty(packageId) })
+      if (when !== 'save') await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      set(ids[0], 'exec:objectName', 'Moved')
+      set(ids[1], 'exec:objectName', 'Child')
+      set(ids[0], 'exec:objectName', 'Prepare')
+      if (when === 'savedLink') await act(async () => { expect(await guard.dirty.dirtyCloseGuard.saveDocument(guard.ids().find(id => id.startsWith('pkg:'))!)).toBe(true) })
+      await act(async () => { go(); await closing })
+      if (when === 'other') await vi.waitFor(() => expect(editor()?.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')?.value).toBe('Child'))
+      else {
+        expect(await closing).toBe(true)
+        expect(editor()).toBeNull()
+      }
+      expect(linkSharedScript).toHaveBeenCalledWith(expect.objectContaining({ targetId: when === 'save' ? '{given}' : ids[0] }))
+      expect(applied()).toContain('ST_linked')
+      expect(engine.items.map(item => { const { objectName, description } = (item as unknown as { executable: SsisExecutableDto }).executable; return [item.id, objectName, description] })).toEqual([[ids[0], 'Prepare', 'Typed'], [ids[1], 'Child', undefined]])
+    })
+
     it('is linked and renamed by one save, which keeps what the canvas changed meanwhile, and Undo leaves it linked', async () => {
       let link!: () => void
       const guard = asking('save'), { host, engine, properties, editor, rename, choose, applied } = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }) })
