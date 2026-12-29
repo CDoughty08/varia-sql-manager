@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement, createRef, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { QueryHistoryApi, ResultDescriptor } from '../src/shared/contracts'
 import { distinguishingFolder, parentDirectory, pathFolderKeywords, shortenPath } from '../src/shared/files/recent'
 import { guideCatalog } from '../src/shared/help/catalog'
@@ -693,6 +693,8 @@ describe('UI-157, UI-181, UI-189, UI-315: Query History & Plan History', () => {
 })
 
 describe('UI-187 & UI-188: Query editor Find padding and top-line hover placement', () => {
+  // Its first load takes long on a busy machine.
+  beforeAll(async () => { await loadMonaco() }, 120_000)
   /** A real Monaco query editor, 1000 x 400 px, whose Find box covers x 550 to 1000 of the first 33 px. */
   async function findFixture(first: string, smoothScrolling = false) {
     const { monaco } = await loadMonaco()

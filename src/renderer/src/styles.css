@@ -7356,7 +7356,7 @@ button.ui-button.cross-engine-view-btn[aria-pressed="true"], button.ui-button.cr
 .cross-engine-chip-db { flex-shrink: 10000; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
 .cross-engine-chip[data-hide-db] .cross-engine-chip-db { display: none; }
 /* TargetChips reads each part's full width before it shares the row's room. */
-.cross-engine-chips[data-measuring] > .cross-engine-chip, .cross-engine-chips[data-measuring] > .cross-engine-chip > * { flex: none; }
+.cross-engine-chips[data-measuring] .cross-engine-chip, .cross-engine-chips[data-measuring] .cross-engine-chip-name, .cross-engine-chips[data-measuring] .cross-engine-chip-db { flex: none; }
 .cross-engine-chip-offline { flex: none; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); font-weight: 600; }
 .cross-engine-chip-remove { display: inline-flex; flex: none; align-items: center; justify-content: center; margin-inline-start: auto; width: 16px; height: 16px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); }
 .cross-engine-chip-remove:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
