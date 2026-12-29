@@ -325,7 +325,7 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
     {children}
     {(gone ?? empty) && <div className="rg-overlay" role="status" data-empty={gone ? undefined : ''}>{gone ?? empty}</div>}
     {!gone && status.renderError ? <div className="rg-strip error" role="status">{failed} <button onClick={retry}>Retry</button></div>
-      : !gone && (status.tileError && status.expired || expired?.shown) && expired ? <div className={'rg-strip has-action' + (expired.text ? ' plain' : ' error')} role="status"><span className="rg-strip-text">{expired.text ?? expiredText}</span>
+      : !gone && (status.tileError && status.expired || expired?.shown) && expired ? <div className={'rg-strip has-action' + (expired.text ? ' plain' : ' error')} role="status" title={expired.text ?? expiredText}><span className="rg-strip-text">{expired.text ?? expiredText}</span>
         <button type="button" className="rg-strip-action" title={expired.title} aria-keyshortcuts={expired.keys} onClick={expired.run}>{expired.icon && <Icon name={expired.icon} />}{expired.label}</button></div>
       : !gone && status.tileError ? <div className="rg-strip error" role="status">Some rows could not be loaded: {status.tileError} <button onClick={retry}>Retry</button></div>
         : strip ? <div className={(strip.error ? 'rg-strip error' : strip.plain ? 'rg-strip plain' : 'rg-strip') + (action ? ' has-action' : '')} role={strip.quiet ? undefined : 'status'} title={strip.text}>

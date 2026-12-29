@@ -761,18 +761,48 @@ describe('column filter popover', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('counts NULL consistently in the summary sentence and ticked count when the column has NULLs', async () => {
-    const view = fixture({ distinctCount: 67, nulls: 33, rows: 100 })
-    await view.settle()
-    const foot = () => view.dialog().querySelector('.column-filter-body + .column-filter-note')?.textContent
-    expect(actionNames(view)).toEqual(['Tick all (68)', 'Untick all (68)', 'Invert ticks'])
-    expect(foot()).toBe('67 values and NULL in 100 rows. 68 ticked.')
-    // Unticking NULL reduces the ticked count by 1 so both counts stay in agreement.
-    const nullRow = view.checkboxes()[0]
-    click(nullRow)
-    await act(async () => { view.tickRequests.shift()?.resolve({ checked: 67, nullsChecked: false }); await Promise.resolve() })
-    await view.settle()
-    expect(foot()).toBe('67 values and NULL in 100 rows. 67 ticked.')
-    view.unmount()
+  it('counts NULL consistently in the summary sentence, search matches and ticked count when the column has NULLs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const view = fixture({ distinctCount: 67, nulls: 33, rows: 100 })
+      const baseRead = vi.mocked(view.list.read).getMockImplementation()!
+      vi.mocked(view.list.read).mockImplementation(async o => {
+        if (!o.search) return baseRead(o)
+        const needle = o.search.toLowerCase()
+        const matching: DistinctValue[] = []
+        for (let group = 0; group < 67; group++) {
+          const text = 'v' + String(group).padStart(5, '0')
+          if (text.toLowerCase().includes(needle)) matching.push({ group, row: group, text, count: 1, checked: view.ticks[group]! })
+        }
+        return { total: matching.length, offset: o.offset, values: matching.slice(o.offset, o.offset + o.count), checked: view.ticks.filter(Boolean).length, nullsChecked: true }
+      })
+      await view.settle()
+      const foot = () => view.dialog().querySelector('.column-filter-body + .column-filter-note')?.textContent
+      expect(actionNames(view)).toEqual(['Tick all (68)', 'Untick all (68)', 'Invert ticks'])
+      expect(foot()).toBe('67 values and NULL in 100 rows. 68 ticked.')
+      // Searching "null" matches NULL (1 match) and agrees with Tick the matches (1).
+      const search = view.dialog().querySelector('input[type="search"]') as HTMLInputElement
+      const type = async (value: string) => {
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, value)
+          search.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await act(async () => { vi.advanceTimersByTime(250) })
+        await view.settle()
+      }
+      await type('null')
+      expect(foot()).toBe('1 of 67 values and NULL match. 68 ticked.')
+      // Searching a non-null value keeps "and NULL" in the denominator so it agrees with 68 ticked.
+      await type('v00001')
+      expect(foot()).toBe('1 of 67 values and NULL match. 68 ticked.')
+      await type('')
+      // Unticking NULL reduces the ticked count by 1 so both counts stay in agreement.
+      const nullRow = view.checkboxes()[0]
+      click(nullRow)
+      await act(async () => { view.tickRequests.shift()?.resolve({ checked: 67, nullsChecked: false }); await Promise.resolve() })
+      await view.settle()
+      expect(foot()).toBe('67 values and NULL in 100 rows. 67 ticked.')
+      view.unmount()
+    } finally { vi.useRealTimers() }
   })
 })

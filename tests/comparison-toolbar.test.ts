@@ -301,6 +301,9 @@ describe('a comparison\'s toolbar', () => {
     expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', ' (1 hidden)'])
     view.draw({ context: 0, storedRows: 3 })
     expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged (1 hidden)', undefined])
+    // When Changes only leaves 0 unchanged rows hidden (collation-only), keep data-room so toggling All rows moves nothing.
+    view.draw({ context: 0, storedRows: 4 })
+    expect([count.textContent, count.dataset.room]).toEqual(['1 unchanged', ' (1 hidden)'])
     // The pressed choice is bold, and each keeps the room for it.
     for (const name of ['All rows', 'Changes only', 'One row', 'Two rows']) expect(view.button(name)!.querySelector<HTMLElement>('.tab-label')!.dataset.label).toBe(name)
   })

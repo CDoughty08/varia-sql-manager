@@ -248,7 +248,7 @@ function MessagesStrip({ tabId, tab, fits, room, visible, name }: { name: string
   const { results, output } = useWorkbench()
   const id = useId(), errorId = id + 'error'
   const summary = messagesSummary(tab.messages)
-  const holding = !!tab.heldStrip && tab.status === 'running' && tab.messages.length === 0
+  const holding = !!tab.heldStrip && tab.status === 'running' && !summary.readable
   const open = !holding && tab.strip && (tab.stripChosen || fits)
   const chosen = useServiceSelector(output, () => output.get(tabId).stripHeight)
   const [dragged, setDragged] = useState<number>()

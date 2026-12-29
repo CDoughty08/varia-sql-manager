@@ -177,7 +177,7 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
       {/* Last before the gap, with the room of "(N hidden)" kept, so going to Changes only and back moves and folds no control. */}
       {(() => {
         const hidden = hiddenUnchanged(info.storedRows === undefined ? { ...info, storedRows: entry.descriptor.rowsStored } : info)
-        const room = info.context !== 0 && info.same > 0 ? hiddenWord(info.same) : undefined
+        const room = hidden === 0 && info.same > 0 ? hiddenWord(info.same) : undefined
         const title = hidden > 0
           ? hidden === info.same ? 'Unchanged rows: left out by Changes only' : `Unchanged rows: ${formatCount(hidden)} left out by Changes only; rows differing only by collation stay in view`
           : 'Unchanged rows'

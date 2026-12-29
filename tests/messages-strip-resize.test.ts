@@ -166,18 +166,32 @@ describe('the Messages strip', () => {
     live(f, id, 'warning 2', 'server')
     expect(pane.toggle().getAttribute('aria-expanded')).toBe('false')
   })
-  it('keeps the strip line closed in place while a rerun is running, then keeps or drops it at the end', () => {
+  it('keeps the strip line closed in place while a rerun is running, even when row-count info arrives mid-run', () => {
     const f = fixture(), id = f.query('a.sql')
     live(f, id, 'q1', 'server')
     const pane = f.mount(id)
     expect(pane.strip()).not.toBeNull()
-    // Start a rerun: the strip stays mounted and closed as "Messages · running" until the run finishes.
+    // Expand the strip on the first run so tab.strip carries over as true into the rerun.
+    act(() => pane.toggle().click())
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('true')
+    // Start a rerun: the strip stays mounted and closed as "Messages · running" until a readable message or finish.
     act(() => { f.results.begin(id, 'q2') })
     expect(pane.strip()).not.toBeNull()
     expect(pane.toggle().textContent).toContain('running')
     expect(pane.toggle().getAttribute('aria-expanded')).toBe('false')
-    // When the rerun finishes with only row counts (no readable messages), the line drops cleanly.
+    // Streaming a non-readable info message mid-run must NOT pop the strip open or flip the line prematurely.
+    act(() => { f.results.addMessage(id, '(1 row affected)', 'info') })
+    expect(pane.toggle().textContent).toContain('running')
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('false')
+    // Close user preference and rerun without readable messages: when the rerun finishes, the line drops cleanly.
     act(() => { f.results.finish(id, 'q2', { summary: summaryOf([descriptor(2, { rowsRead: 0, rowsStored: 0, rowsAvailable: 0 })], { messages: [{ text: '(1 row affected)', kind: 'info' }] }) }) })
+    expect(pane.toggle().getAttribute('aria-expanded')).toBe('true')
+    act(() => pane.toggle().click())
+    expect(pane.strip()).toBeNull()
+    live(f, id, 'q3', 'server')
+    act(() => { f.results.begin(id, 'q4') })
+    expect(pane.toggle().textContent).toContain('running')
+    act(() => { f.results.finish(id, 'q4', { summary: summaryOf([descriptor(3, { rowsRead: 0, rowsStored: 0, rowsAvailable: 0 })], { messages: [{ text: '(1 row affected)', kind: 'info' }] }) }) })
     expect(pane.strip()).toBeNull()
     pane.close()
   })

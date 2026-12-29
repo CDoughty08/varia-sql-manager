@@ -99,17 +99,24 @@ describe('UI-138: Full Messages tab jumps to first error once on a finished run'
     // 1. Running tab follows bottom without jumping to first error yet.
     act(() => { f.results.begin(tabId, 'q-run') })
     const runningTab = { ...f.results.getSnapshot()[tabId], messages }
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get() { return 600 } })
+    cleanups.push(() => {
+      if (originalScrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', originalScrollHeight)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
+    })
     const runMount = mountIn(f as unknown as Workbench, createElement(MessagesView, { tabId, tab: runningTab, visible: true, name: 'q.sql' }))
     const runLog = runMount.host.querySelector<HTMLElement>('[data-output-view="messages"]')!
-    expect(runLog).not.toBeNull()
+    expect(runLog.scrollTop).toBe(600)
     runMount.unmount()
 
-    // 2. Finished run with errors: DOM fallback scrolls to the first error once, then preserves scroll on remount.
+    // 2. Finished run with errors (first visit after completion): DOM fallback scrolls to the first error once, then preserves scroll on remount.
     act(() => {
-      f.results.finish(tabId, 'q-run', { summary: summaryOf([descriptor(1)], { status: 'completedWithErrors', messages }) })
+      f.results.begin(tabId, 'q-done')
+      f.results.finish(tabId, 'q-done', { summary: summaryOf([descriptor(1)], { status: 'completedWithErrors', messages }) })
     })
     const finishedTab = f.results.getSnapshot()[tabId]
-    // Give each rendered message line a predictable top rect so the DOM fallback scroll math computes an offset.
+    // Give each rendered message line a realistic viewport-relative rect (index * 24 - parent.scrollTop).
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     cleanups.push(() => { act(() => root.unmount()); host.remove() })
@@ -119,7 +126,7 @@ describe('UI-138: Full Messages tab jumps to first error once on a finished run'
     HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
       if (this.classList.contains('message-entry')) {
         const index = [...(this.parentElement?.children ?? [])].indexOf(this)
-        return new DOMRect(0, index * 24, 500, 24)
+        return new DOMRect(0, index * 24 - (this.parentElement?.scrollTop ?? 0), 500, 24)
       }
       return new DOMRect(0, 0, 500, 200)
     }
@@ -143,11 +150,17 @@ describe('UI-138: Full Messages tab jumps to first error once on a finished run'
 describe('UI-140 & UI-318: CSS rules for narrow Messages error mark and SSIS active output tab', () => {
   const css = readFileSync(resolve('src/renderer/src/styles.css'), 'utf8')
 
-  it('UI-140: keeps .error-count visible under 800 px as a corner mark without shifting tab labels', () => {
+  it('UI-140: keeps .error-count visible under 800 px as a corner mark with higher specificity than normal and forced-colors overrides', () => {
     const narrowBlock = /@container results-panel \(width < 800px\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
     expect(narrowBlock).toContain('.output-views .badge:not(.error-count) { display: none; }')
-    expect(narrowBlock).toContain('.output-views .badge.error-count')
+    // Must outrank `.output-toolbar .badge.error-count` (specificity 0,3,0) later in styles.css.
+    expect(narrowBlock).toContain('.output-toolbar > .output-views .badge.error-count')
     expect(narrowBlock).toContain('position: absolute')
+    // Forced-colors active dot override must appear AFTER the active-tab `:not(...)` reset and outrank its (0,5,1) specificity.
+    const activeResetAt = css.indexOf('background-color: transparent !important; border-color: currentColor !important')
+    const narrowForcedAt = css.indexOf('.output-panel .output-toolbar > .output-views button.active .badge.error-count')
+    expect(activeResetAt).toBeGreaterThan(0)
+    expect(narrowForcedAt).toBeGreaterThan(activeResetAt)
   })
 
   it('UI-318: matches .ssis-dock-tab.is-active and its hover rule to .output-views button.active tokens', () => {
@@ -168,14 +181,17 @@ describe('UI-152: Expired BigQuery rerun strip tone and toolbar running status',
     const expiredStrip = expiredHost.querySelector('.rg-strip')!
     expect(expiredStrip.classList.contains('error')).toBe(true)
     expect(expiredStrip.classList.contains('plain')).toBe(false)
+    expect(expiredStrip.getAttribute('title')).toContain('BigQuery no longer keeps this result')
 
+    const progressText = 'Running the query again in BigQuery: the result is replaced when it finishes.'
     const { host: rerunHost } = mountIn(f as unknown as Workbench, createElement(GridShell, {
       rootProps: {}, mountKey: 'k2', mount: noopMount,
-      expired: { shown: true, text: 'Running the query again in BigQuery: the result is replaced when it finishes.', label: 'Stop', run: () => {} }
+      expired: { shown: true, text: progressText, label: 'Stop', run: () => {} }
     }))
     const rerunStrip = rerunHost.querySelector('.rg-strip')!
     expect(rerunStrip.classList.contains('error')).toBe(false)
     expect(rerunStrip.classList.contains('plain')).toBe(true)
+    expect(rerunStrip.getAttribute('title')).toBe(progressText)
   })
 
   it('OutputPane RunSummaryView shows Executing while a non-pending rerun is running, and Completed while pending', () => {

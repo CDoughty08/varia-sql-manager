@@ -2072,14 +2072,8 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
   .output-views .badge:not(.error-count) { display: none; }
   .output-toolbar > .output-views button { position: relative; padding-inline: 4px; }
   /* Keep the error mark visible without shifting tab labels when it appears. */
-  .output-views .badge.error-count { position: absolute; top: 1px; right: 1px; min-width: 0; width: 6px; height: 6px; padding: 0; overflow: hidden; text-indent: 100%; background: var(--varia-errorForeground); color: transparent; pointer-events: none; }
+  .output-toolbar > .output-views .badge.error-count { position: absolute; top: 1px; right: 1px; min-width: 0; width: 6px; height: 6px; padding: 0; overflow: hidden; text-indent: 100%; background: var(--varia-errorForeground); color: transparent; pointer-events: none; }
   .output-toolbar > .job-notice { display: none; }
-}
-@media (forced-colors: active) {
-  @container results-panel (width < 800px) {
-    .output-views .badge.error-count { forced-color-adjust: none; background: CanvasText; color: transparent; }
-    .output-views button.active .badge.error-count { background-color: HighlightText !important; color: transparent !important; }
-  }
 }
 @container results-panel (width < 600px) {
   .output-toolbar > .output-views > button { min-width: 0; gap: 0; padding-inline: 4px; }
@@ -16423,4 +16417,9 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
   .deadlock-legend-line[data-kind="owner"] { background: CanvasText; }
   .deadlock-legend-line[data-kind="waiter"] { background: repeating-linear-gradient(90deg, CanvasText 0 4px, transparent 4px 7px); }
   .qs-plan-legend-pill.is-selected .live-chart-swatch line { stroke: HighlightText; }
+  /* Narrow output pane error dot: outranks the active-tab :not(...) reset above while keeping >= 800px "!" text intact. */
+  @container results-panel (width < 800px) {
+    .output-toolbar > .output-views .badge.error-count { forced-color-adjust: none; background-color: CanvasText; color: transparent; }
+    .output-panel .output-toolbar > .output-views button.active .badge.error-count { forced-color-adjust: none; background-color: HighlightText !important; color: transparent !important; }
+  }
 }
