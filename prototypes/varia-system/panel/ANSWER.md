@@ -217,7 +217,9 @@ Undo takes it back. Nothing was built here, because this is a decision:
 - keep saving at once, with undo, or
 - add OK, Apply and Cancel, so that nothing is saved before one presses OK or Apply.
 
-No answer of the owner was there when this was written.
+A [note of an agent on the pull request](https://github.com/CDoughty08/varia-sql-manager/pull/1142#issuecomment-8170974641)
+reports that the owner wants the buttons, and suggests how they work. The guide does not count such a note as the owner's
+decision, so it waits for the owner's own word. With the buttons, the guide of the tasks and the counts change too.
 
 ## By hand: the count in SSIS Studio
 
