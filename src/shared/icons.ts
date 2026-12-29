@@ -25,6 +25,7 @@ export const svgIcons = {
   view: { path: 'M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM2.5 5.5h11M4.5 9.5c1-1.33 2.17-2 3.5-2s2.5.67 3.5 2c-1 1.33-2.17 2-3.5 2s-2.5-.67-3.5-2ZM8 9.5h.01', use: 'Views.' },
   procedure: { path: 'M4.5 1.5h5l3 3v9a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1ZM9.5 1.5v3h3M6.5 7.5v4.5l3.5-2.25Z', use: 'Stored procedures.' },
   key: { path: 'M7 7.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM7 7.5h6.5M11.5 7.5v2M13.5 7.5v1.5', use: 'Keys: primary-key columns, credentials, asymmetric, symmetric and column keys.' },
+  'key-arrow': { path: 'M7 7.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM7 7.5h6.5M9.5 7.5v2M11 5l2.5 2.5-2.5 2.5', use: 'Foreign keys and their columns.' },
   login: { path: 'M10.5 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM3.5 13.5V13a4.5 4 0 0 1 9 0v.5', use: 'Logins.' },
   role: { path: 'M8 5.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM2.5 13.5v-1a3.5 3.5 0 0 1 7 0v1M10 3.5a2 2 0 0 1 0 4M11 9.2a3.5 3.5 0 0 1 2.5 3.3v1', use: 'Server, database and application roles.' },
   shield: { path: 'M8 1.5l5.5 2v4c0 3.25-2.25 5.5-5.5 7-3.25-1.5-5.5-3.75-5.5-7v-4ZM5.5 8l2 2 3-3.5', use: 'Audits, audit specifications, security policies.' },

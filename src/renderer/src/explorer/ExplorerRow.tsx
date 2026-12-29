@@ -473,7 +473,7 @@ export function PinnedServerRow({ node, edge, current, active, color, environmen
   const nameFacts = [status?.words && displayText(status.words), tag?.description, selected && 'selected', lockWords]
   const name = [`Jump to ${rowName(node)}`, ...nameFacts, active && 'server of the active query', current && 'current section'].filter(Boolean).join(', ')
   return <button ref={menuTarget} type="button"
-    className={`explorer-row server explorer-pinned-server${active ? ' active-connection' : ''}${node.lost ? ' lost dimmed' : ''}${incompatible ? ' dimmed engine-incompatible' : ''}`}
+    className={`explorer-row server explorer-pinned-server${node.level > 1 ? ' oe-grouped-server' : ''}${active ? ' active-connection' : ''}${node.lost ? ' lost dimmed' : ''}${incompatible ? ' dimmed engine-incompatible' : ''}`}
     style={accentStyle(accent, top === undefined ? undefined : { top })} data-accent={accent ? '' : undefined} data-lines={lines} data-current-section={current || undefined}
     data-selected={selected ? '' : undefined} data-engine-incompatible={incompatible ? '' : undefined}
     role={menu ? 'menuitem' : undefined} tabIndex={menu ? -1 : undefined}
@@ -634,7 +634,8 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: 
   const folderBadge = isConnectionFolder ? <ConnectionFolderBadge count={node.connectionFolderTotal ?? 0} live={node.connectionFolderLiveCount ?? 0} /> : undefined
   const count = itemCount(node), counted = count !== undefined && !chips?.length
   const rowStyle = { ...style, '--oe-indent': `${(level - 1) * explorerLimits.indent}px`, ...chips?.length ? { '--oe-first-digits': chips[0].value?.length ?? 0 } : {} } as CSSProperties
-  const rowIcon = isPinnedFolder ? 'pinned' : folder && node.expanded ? 'folder-opened' : node.icon
+  const folderIcon = !isPinnedFolder && (folder || node.icon === 'folder')
+  const rowIcon = isPinnedFolder ? 'pinned' : folderIcon && node.expanded ? 'folder-opened' : node.icon
   return <div ref={menuTarget} role="treeitem" id={`oe-${rowId}`} data-row-id={rowId}
     className={`explorer-row${folder ? ' folder' : ''}${systemFolder ? ' system-folder' : ''}${isPinnedFolder ? ' oe-pinned-folder' : ''}${isConnectionFolder ? ' oe-connection-folder' : ''}${node.pinnedItem ? ' oe-pinned-item' : ''}${column ? ' column' : ''}${node.lost ? ' lost' : ''}${active ? ' active-connection' : ''}${dimmed ? ' dimmed' : ''}${chips?.length ? ' has-chips' : ''}${staticChips?.length ? ' static-chips' : ''}${counted ? ' counted' : ''}${node.filtered ? ' filtered' : ''}`}
     aria-level={level} aria-setsize={setsize || undefined} aria-posinset={posinset || undefined} aria-expanded={expandable ? node.expanded : undefined} aria-selected={selected}
@@ -647,7 +648,7 @@ function ExplorerRow({ rowId, kind, top, level, posinset, setsize, lines, node: 
     onDragOver={(event: DragEvent) => actions.dragOver(rowId, edgeOf(event), event)} onDragEnd={() => actions.dragEnd()}>
     {indent}
     <span className={`oe-twistie${expandable ? ' ' + codiconClass(node.expanded ? 'chevron-down' : 'chevron-right') : ''}`} aria-hidden="true" onClick={toggle} />
-    <ExplorerIcon name={rowIcon} folder={folder && !isPinnedFolder} badge={badgeOf(node)} />
+    <ExplorerIcon name={rowIcon} folder={folderIcon} badge={badgeOf(node)} />
     {renaming && node.ref.type === 'object' && node.kind !== 'folder'
       ? <RenameBox rowId={rowId} name={node.ref.object.name ?? ''} schema={schemaPrefix(node.label, node.ref.object.name)} title={kindSpecs[node.kind].title} actions={actions} />
       : <Label text={node.label} />}

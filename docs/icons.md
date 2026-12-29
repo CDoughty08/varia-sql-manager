@@ -9,7 +9,7 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (71)
+## Varia's icons (72)
 
 | Id | Use |
 | --- | --- |
@@ -23,6 +23,7 @@ with theme keys; Microsoft's SSMS icons are never used.
 | `view` | Views. |
 | `procedure` | Stored procedures. |
 | `key` | Keys: primary-key columns, credentials, asymmetric, symmetric and column keys. |
+| `key-arrow` | Foreign keys and their columns. |
 | `login` | Logins. |
 | `role` | Server, database and application roles. |
 | `shield` | Audits, audit specifications, security policies. |
