@@ -410,6 +410,18 @@ try {
   await expect.poll(async () => (await calls('ssis.execution')).slice(compareReadsBefore)).toEqual([
     expect.objectContaining({ executionId: 102, summaryOnly: true })
   ])
+  // Every column fits beside a changed status in a small window and in one just wide enough for wide columns, however long a
+  // task's name is; the name keeps enough to be told apart.
+  const taskTable = compareFrame.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Executable / Task', exact: true }) })
+  await taskTable.locator('tbody tr').first().getByRole('cell').first().evaluate(cell => { cell.firstElementChild.textContent = 'Load the customer dimension from staging into warehouse '.repeat(2) })
+  for (const [width, height] of [[1024, 700], [1240, 800]]) {
+    await size(width, height)
+    await expect.poll(() => taskTable.evaluate(table => {
+      const wrap = table.parentElement, name = table.querySelector('tbody td')
+      return { over: wrap.scrollWidth - wrap.clientWidth, name: name.offsetWidth >= 140, columns: table.querySelectorAll('thead th').length }
+    })).toEqual({ over: 0, name: true, columns: 7 })
+  }
+  await size(1600, 1000)
   await compareFrame.getByRole('button', { name: 'Swap Sides', exact: true }).click()
   const swappedFrame = documentFrame(page, 'Compare #103 vs #102')
   await expect(swappedFrame).toBeVisible()

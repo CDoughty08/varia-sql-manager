@@ -384,12 +384,28 @@ describe('Execute Package missing values', () => {
       fixture.ssisExecute.updateDraft(documentId, { loggingLevel: 100, customizedLoggingLevel: '' })
     })
     expect([pill(), chip()?.textContent, fixture.ssisExecute.canExecute(documentId)]).toEqual(['1 required', '1 required', false])
-    choose('Customized logging level')
+    choose('Customized level')
     expect(fixture.ssisExecute.get(documentId)!.activeTab).toBe('advanced')
     expect(document.activeElement?.id).toBe(`${documentId}-custom-logging`)
 
     act(() => { fixture.ssisExecute.updateDraft(documentId, { customizedLoggingLevel: 'DiagLevel' }) })
     expect([pill(), chip(), fixture.ssisExecute.canExecute(documentId)]).toEqual(['Ready', null, true])
+  })
+
+  it('keeps Ready while a file dialog holds Execute for a moment, and names a start of the same package that is still pending', async () => {
+    const { fixture, documentId, container } = await open([], { ...model, projectParameters: [], packageParameters: [] })
+    const pill = () => container.querySelector('.document-heading .status-pill')?.textContent, service = fixture.ssisExecute
+    // The page does not follow the window's file dialogs: a render during one must not leave its header without a state.
+    const documents = fixture.documents.getSnapshot(), busy = vi.spyOn(fixture.documents, 'getSnapshot').mockReturnValue({ ...documents, busy: true })
+    act(() => { service.updateDraft(documentId, { use32bit: true }) })
+    expect([service.canExecute(documentId), pill()]).toEqual([false, 'Ready'])
+    busy.mockRestore()
+    expect([service.canExecute(documentId), pill()]).toEqual([true, 'Ready'])
+
+    const other = vi.spyOn(service, 'hasOtherStart').mockReturnValue(true)
+    act(() => { service.updateDraft(documentId, { use32bit: false }) })
+    expect(pill()).toBe('Previous start pending')
+    other.mockRestore()
   })
 
   it('shows stars only for a sensitive parameter that actually has a value, never for an unset one', async () => {

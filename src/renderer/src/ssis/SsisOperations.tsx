@@ -481,7 +481,8 @@ function ReadProblem({ error, gone, connected, server, context, onRetry, onBack,
   if (!error) return null
   const actions: ErrorAction[] = gone ? (onBack ? [{ label: 'Back', run: onBack }] : onClose ? [{ label: 'Close', run: onClose }] : []) : error.retryable ? [{ label: 'Retry', run: onRetry }] : []
   const message = error.code === 'CATALOG_MISSING' ? executionText.noCatalog : error.message
-  if (centered) return <CatalogProblem message={message} code={error.code} details={error.details} context={context} role={error.code === 'CANCELLED' ? 'status' : 'alert'} actions={actions} />
+  // A status in both places: the page is built again on every return to its tab, with a failure the person already met.
+  if (centered) return <CatalogProblem message={message} code={error.code} details={error.details} context={context} role="status" actions={actions} />
   return <InlineError message={message} code={error.code} details={error.details} context={context} actions={actions} role="status" />
 }
 
@@ -1517,7 +1518,7 @@ function ComparePage({ documentId, state, place }: { readonly documentId: string
   const problem = <ReadProblem {...problemProps} />
   if (!models) {
     const body = <div className="ssis-page ssis-compare-page" data-ssis-page="compare">
-      {!read?.gone && connected && (!read || read.loading || !read.error) ? <Skeleton rows={8} label={`Comparing execution ${place.leftExecutionId} and execution ${place.rightExecutionId}`} /> : <ReadProblem {...problemProps} centered />}
+      {connected && (!read || read.loading) && !read?.error ? <Skeleton rows={8} label={`Comparing execution ${place.leftExecutionId} and execution ${place.rightExecutionId}`} /> : <ReadProblem {...problemProps} centered />}
     </div>
     return <DocumentFrame
       id={`ssis-operations-${documentId}`}

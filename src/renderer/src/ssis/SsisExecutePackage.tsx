@@ -91,6 +91,8 @@ const parameterInputId = (documentId: string, objectType: 20 | 30, name: string)
 const managerInputId = (documentId: string, objectType: 20 | 30, name: string) => `${documentId}-cm-${objectType}-${name}`
 const overrideInputId = (documentId: string, rowId: string) => `${documentId}-override-${rowId}`
 const customLoggingInputId = (documentId: string) => `${documentId}-custom-logging`
+/** The field's label, by which the list of needed values names it too. */
+const customLevelName = 'Customized level'
 const dumpCodeInputId = (documentId: string) => `${documentId}-dump-code`
 
 /** What the run still needs, in the order its pages list it, each once: a required secret a preset left out is one entry. */
@@ -99,7 +101,7 @@ function neededValues(state: SsisExecutePackageState, missing: readonly MissingP
   const needs = (key: string) => required.has(key) || secrets.has(key) || invalid.has(key)
   const advancedNeeded: NeededValue[] = []
   if (state.draft.loggingLevel === 100 && state.draft.customizedLoggingLevel.trim().length === 0) {
-    advancedNeeded.push({ key: 'advanced:customLogging', name: 'Customized logging level', secret: false, invalid: false, tab: 'advanced', inputId: customLoggingInputId(state.id) })
+    advancedNeeded.push({ key: 'advanced:customLogging', name: customLevelName, secret: false, invalid: false, tab: 'advanced', inputId: customLoggingInputId(state.id) })
   }
   if (state.draft.dumpOnEvent && !isValidDumpEventCode(state.draft.dumpEventCode)) {
     advancedNeeded.push({ key: 'advanced:dumpEventCode', name: 'Event code', secret: false, invalid: true, tab: 'advanced', inputId: dumpCodeInputId(state.id) })
@@ -349,7 +351,7 @@ function AdvancedTab({ state, model, service, reveal, onRevealed }: RevealProps 
             {loggingLevels.map(level => <option key={level.code} value={level.code}>{level.label}</option>)}
           </select>
         </PropertyField>
-        {draft.loggingLevel === 100 && <PropertyField id={customLoggingId} label="Customized level:"
+        {draft.loggingLevel === 100 && <PropertyField id={customLoggingId} label={`${customLevelName}:`}
           error={draft.customizedLoggingLevel.trim().length === 0 ? 'Choose or enter a customized logging level name.' : undefined}
           note={customLevels.length === 0 ? 'No customized logging levels were found in SSISDB.' : undefined}>
           {customLevels.length > 0
@@ -706,8 +708,9 @@ export default function SsisExecutePackage({ documentId }: { readonly documentId
     : state.draft.useEnvironment && !reference ? <StatusPill tone="warning" label="Choose or clear Environment" />
     : needed.length > 0 ? <NeededValuesChip needed={needed} open={neededOpen} onOpenChange={setNeededOpen} focusLost={chipFocusLost}
       onChoose={item => { setNeededOpen(false); service.setActiveTab(documentId, item.tab); setReveal(item) }} />
-    : service.canExecute(documentId) ? <StatusPill tone="neutral" label="Ready" />
-    : null
+    // What else holds Execute (a file dialog) passes on its own, and does not render this page: it is no state of the form.
+    : service.hasOtherStart(state) ? <StatusPill tone="warning" label="Previous start pending" />
+    : <StatusPill tone="neutral" label="Ready" />
 
   const overrideCount = Object.keys(state.draft.overrides).length
   const facts: Fact[] = model ? [

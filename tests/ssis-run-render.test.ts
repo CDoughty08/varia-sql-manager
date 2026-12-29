@@ -2487,6 +2487,39 @@ it('centers initial read failures in CatalogProblem on RunPage and PackagePage w
   expect([...problem.querySelectorAll('button')].map(btn => btn.textContent)).toEqual([])
 })
 
+it('keeps Retry and its focus while a first read that failed is tried again, on every page, and says the failure as a status', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const failed = { ok: true, value: { elapsedMs: 1, error: { code: 'TIMEOUT', message: 'The read timed out.', retryable: true } } }
+  api.executionSsis.mockResolvedValue(failed as never)
+  api.packageRunsSsis.mockResolvedValue(failed as never)
+  const pages: Record<string, () => string> = {
+    execution: () => operations.openRunTab('source', 105),
+    package: () => operations.openPackage('source', 'Finance', 'Loads', 'Daily.dtsx'),
+    compare: () => operations.openCompare('source', 101, 102)
+  }
+  for (const [name, open] of Object.entries(pages)) {
+    let id = ''
+    await act(async () => { id = open() })
+    await mount([id])
+    await settle()
+    const message = host.querySelector('.ssis-catalog-problem .inline-error-message')
+    // The page is built again on every return to its tab: an alert would repeat an old failure each time.
+    expect([name, message?.textContent, message?.getAttribute('role')]).toEqual([name, 'The read timed out.', 'status'])
+    const retry = button(host, 'Retry')
+    retry.focus()
+    const reads = api.executionSsis.mock.calls.length + api.packageRunsSsis.mock.calls.length
+    api.executionSsis.mockReturnValue(new Promise(() => {}) as never)
+    api.packageRunsSsis.mockReturnValue(new Promise(() => {}) as never)
+    await act(async () => retry.click())
+    await settle()
+    expect([name, api.executionSsis.mock.calls.length + api.packageRunsSsis.mock.calls.length > reads, retry.isConnected, document.activeElement === retry]).toEqual([name, true, true, true])
+    api.executionSsis.mockResolvedValue(failed as never)
+    api.packageRunsSsis.mockResolvedValue(failed as never)
+  }
+})
+
 it('avoids a second nested scrollbar on the RunPage Details tab and narrows Compare task bars in small windows', () => {
   const rules = stylesheetRules()
   const decls = (selector: string, at: readonly string[] = []) =>
@@ -2500,10 +2533,11 @@ it('avoids a second nested scrollbar on the RunPage Details tab and narrows Comp
   expect(val('.ssis-execution-overview', 'max-height')).toBeUndefined()
   expect(val('.ssis-run-parameters > .ssis-fill-grid', 'min-height')).toBe('280px')
 
-  // UI-199: Compare document declares inline-size containment and shrinks Task name & Duration bars below 900px.
+  // In a narrow comparison the task name takes only what the other columns leave (measured in the operations smoke suite).
   expect(val('.ssis-compare-doc', 'container-type')).toBe('inline-size')
-  const narrow = ['@container (max-width: 900px)']
-  expect(val('.ssis-cmp-task-name', 'max-width', narrow)).toBe('180px')
+  const narrow = ['@container (max-width: 1040px)']
+  expect([val('.ssis-cmp-task-name', 'max-width', narrow), val('.ssis-cmp-task-name', 'width', narrow)]).toEqual(['0', '100%'])
   expect(val('.ssis-cmp-task-bars', 'width', narrow)).toBe('90px')
-  expect(val('.ssis-cmp-task-bars', 'min-width', narrow)).toBe('88px')
+  expect(val('.ssis-cmp-task-bars', 'box-sizing', narrow)).toBe('border-box')
+  expect(val('.ssis-cmp-status-change', 'flex-wrap', ['@container (max-width: 760px)'])).toBe('wrap')
 })

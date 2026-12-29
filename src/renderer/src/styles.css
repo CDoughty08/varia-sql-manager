@@ -6944,9 +6944,15 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 .ssis-cmp-task-title { font-weight: 500; }
 .ssis-cmp-runs-chip { margin-left: var(--varia-space-1); padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-cmp-task-bars { min-width: 180px; width: 28%; }
-@container (max-width: 900px) {
-  .ssis-cmp-task-name { max-width: 180px; }
-  .ssis-cmp-task-bars { min-width: 88px; width: 90px; }
+/* In a narrow page the delta and the status fit first: the bars keep little, and the task name takes only what the other
+   columns leave (no width of its own, all of the rest). */
+@container (max-width: 1040px) {
+  .ssis-cmp-task-name { max-width: 0; width: 100%; }
+  .ssis-cmp-task-bars { box-sizing: border-box; min-width: 90px; width: 90px; }
+}
+/* Narrower still, a changed status stacks its two states, which leaves the name room to be told apart. */
+@container (max-width: 760px) {
+  .ssis-cmp-status-change { flex-wrap: wrap; }
 }
 .ssis-cmp-bar-stack { display: flex; flex-direction: column; gap: 3px; }
 .ssis-cmp-bar-track { height: 7px; border-radius: var(--varia-radius-sm); background: var(--varia-editorWidget-background); overflow: hidden; }
