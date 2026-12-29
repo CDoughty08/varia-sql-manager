@@ -1,3 +1,4 @@
+import { allNetworkUses } from '../network'
 import type { SettingDef } from './types'
 
 /** A proxy address: http, https, socks4 or socks5 (http when no scheme is given), a host or bracketed IPv6 address, an
@@ -12,6 +13,12 @@ const route = <K extends string>(key: K, label: string, keywords: readonly strin
   description: `How Varia reaches the network for ${what}. Use the Proxy setting follows Proxy above; the other choices override it for ${what} alone. Proxy server below uses the Proxy server and Bypass settings.`
 }) as const
 
+const proxyServerEnabledBy = {
+  defaultKey: 'environment.network.proxy',
+  routes: allNetworkUses.map(use => `environment.network.${use}`),
+  value: 'manual'
+} as const
+
 /**
  * Environment › Network: how Varia reaches services on the internet (docs/network.md). Main resolves the routes
  * (src/main/network-proxy.ts) and sends them to the backend; update checks follow them in main's own session.
@@ -25,12 +32,14 @@ export const networkSettings = [
   },
   {
     key: 'environment.network.proxyServer', page: 'environment.network', group: 'Default route', label: 'Proxy server', type: 'text', default: '', maxLength: 512,
+    enabledBy: proxyServerEnabledBy,
     pattern: proxyServerPattern, format: 'proxyServer', patternHint: 'must be a proxy address such as http://proxy.example.com:8080 (http, https, socks4 or socks5, a port from 1 to 65535), without a user name or path',
     placeholder: 'http://proxy.example.com:8080', keywords: ['proxy', 'server', 'address', 'host', 'port', 'socks'],
     description: 'The proxy that Proxy server below uses: http://, https:// (TLS to the proxy), socks4:// or socks5://, a host and a port, such as http://proxy.example.com:8080. Without a scheme it is http. A proxy that asks for a user name and password signs in with Proxy sign-in below. While it is empty, Proxy server below behaves as Automatic.'
   },
   {
     key: 'environment.network.proxyBypass', page: 'environment.network', group: 'Default route', label: 'Bypass proxy for', type: 'text', default: '', maxLength: 2048,
+    enabledBy: proxyServerEnabledBy,
     pattern: proxyBypassPattern, format: 'proxyBypass', patternHint: 'may hold only host names, addresses, * and <local>, separated by semicolons: at most 1,024 entries of at most 253 characters each',
     placeholder: '*.corp.example; 10.0.0.1; <local>', keywords: ['proxy', 'bypass', 'exceptions', 'no_proxy', 'exclude'],
     description: 'Hosts Proxy server below reaches directly, separated by semicolons: a host name, *.domain or .domain for a domain and its subdomains, an address, or <local> for names without a dot. Automatic uses the system\'s own exceptions instead.'

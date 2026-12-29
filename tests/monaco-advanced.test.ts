@@ -409,7 +409,7 @@ describe('MonacoAdvancedPreview and OptionsDialog integration', () => {
       'textEditor.monaco.minimapEnabled': true,
       'textEditor.monaco.minimapSide': 'left'
     })
-    const host = mount(createElement(MonacoAdvancedPreview, { draft }))
+    const host = mount(createElement(MonacoAdvancedPreview, { draft, platform: 'win32' }))
     const region = host.querySelector('section#monaco-advanced-preview[aria-label="Monaco Advanced live preview"]')
     expect(region).not.toBeNull()
 
@@ -431,12 +431,20 @@ describe('MonacoAdvancedPreview and OptionsDialog integration', () => {
     // Ruler column uses dynamic calc() without clamping 120 down to 580px, while clamping out-of-range transient drafts to 240.
     const ruler = host.querySelector('.monaco-preview-ruler') as HTMLElement
     expect(ruler.style.left).toContain('120ch')
-    const overflowHost = mount(createElement(MonacoAdvancedPreview, { draft: draftFrom({ ...defaultSettings, 'textEditor.monaco.rulerColumn': 99999 }) }))
+    const overflowHost = mount(createElement(MonacoAdvancedPreview, { draft: draftFrom({ ...defaultSettings, 'textEditor.monaco.rulerColumn': 99999 }), platform: 'win32' }))
     expect((overflowHost.querySelector('.monaco-preview-ruler') as HTMLElement).style.left).toContain('240ch')
 
     // Selection whitespace renders a whitespace marker inside the selected span, and `all` bracket guides mark nested calls.
     expect(host.querySelector('.monaco-preview-sel .monaco-preview-ws')).not.toBeNull()
     expect(host.querySelector('.monaco-preview-bguide-nested')).not.toBeNull()
+  })
+
+  it('gives the preview the editor\'s automatic line height for its own text size (UI-293)', () => {
+    const automatic = draftFrom({ ...defaultSettings, 'textEditor.monaco.lineHeight': 0 })
+    for (const [platform, height] of [['win32', '16px'], ['linux', '16px'], ['darwin', '18px']]) {
+      const host = mount(createElement(MonacoAdvancedPreview, { draft: automatic, platform }))
+      expect((host.querySelector('.monaco-preview-surface') as HTMLElement).style.lineHeight, platform).toBe(height)
+    }
   })
 
   it('syncs the description pane with Monaco Advanced section chips, toggles Live Preview with aria-expanded, and resets chips from Search', async () => {

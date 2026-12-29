@@ -2340,7 +2340,7 @@ describe('ExplorerService: server rows and freshness', () => {
     // A row is described by the listing it is in; an expanded folder by its own.
     expect(f.explorer.listingFreshness(t1)).toEqual({ label: 'Tables', updatedAt: loaded })
     expect(f.explorer.listingFreshness(tables)).toEqual({ label: 'Tables', updatedAt: loaded })
-    expect(f.explorer.listingFreshness(f.find('Security'))).toEqual({ label: 'server-a.example', updatedAt: loaded })
+    expect(f.explorer.listingFreshness(f.find('Security'))).toEqual({ label: 'server-a.example', serverName: { name: 'server-a', domain: 'example' }, updatedAt: loaded })
     expect(f.explorer.listingFreshness(undefined)).toBeUndefined()
     f.wall.now += 60_000
     f.state.failNext = failure('BLOCKED', 'Another session holds a lock on this metadata.')

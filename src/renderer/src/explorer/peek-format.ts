@@ -30,16 +30,17 @@ export function formatPeekValue(fact: { readonly format: PeekFormat }, value: Pe
 }
 
 /**
- * A Peek list as a local table (`LocalGrid`): its columns by their labels, a count a number column, NULL as NULL (as a results
- * grid shows it), text as the catalog holds it (the grid shows control characters itself), and the other formats as the
- * Properties pane words them (True and False, sizes in KB or MB, codes in words).
+ * A Peek list as a local table (`LocalGrid`): its columns by their labels, a count a number column, absent catalog metadata
+ * as empty text (never SQL NULL, which reads like a column default of NULL), text as the catalog holds it (the grid shows
+ * control characters itself), and the other formats as the Properties pane words them (True and False, sizes in KB or MB,
+ * codes in words).
  */
 export function peekListTable(spec: { readonly columns: readonly PeekListColumn[] }, rows: readonly (readonly PeekValue[])[]): LocalTableData {
   return {
     columns: spec.columns.map(column => column.format === 'count' ? { name: column.label, kind: 'number' as const } : { name: column.label }),
     rows: rows.map(row => spec.columns.map((column, index) => {
       const value = row[index] ?? null
-      return value === null ? null : column.format === 'text' ? String(value) : formatPeekValue(column, value)
+      return value === null ? '' : column.format === 'text' ? String(value) : formatPeekValue(column, value)
     }))
   }
 }

@@ -1458,4 +1458,71 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     await renderActive(qB.id, connB)
     expect(el.scrollTop).toBeGreaterThan(300)
   })
+
+  it('keeps keyboard focus in the tree on title, search row and footer clicks and formats cluster server names in the footer (UI-182, UI-194)', async () => {
+    const harness = createExplorerHarness('win32'), { workbench } = harness
+    const server1 = 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local'
+    const server2 = 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local'
+    const settle = async () => { for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve)) }
+    connectSql(workbench, server1)
+    connectSql(workbench, server2)
+    await act(async () => { await settle() })
+    const { host, tree } = await mountExplorerPane(harness)
+    const rootId = serverRowId(workbench, server1)
+    await act(async () => {
+      workbench.explorer.select(rootId)
+      await settle()
+    })
+    // UI-194: footer shows host without domain via MiddleEllipsis, keeping the full name in its tooltip.
+    const freshness = host.querySelector<HTMLElement>('.explorer-freshness')!
+    expect(freshness.getAttribute('title')).toBe(server1)
+    const middle = host.querySelector<HTMLElement>('.explorer-freshness-scope .middle-ellipsis')!
+    expect(middle).not.toBeNull()
+    expect(middle.textContent).toBe('PROD-SQLCLUSTER-EU-WEST-01')
+    expect(middle.lastElementChild?.textContent).toBe('-WEST-01')
+
+    // UI-182: primary mousedown on title or footer prevents default focus loss and focuses the tree.
+    const outside = document.body.appendChild(document.createElement('button'))
+    outside.focus()
+    expect(document.activeElement).toBe(outside)
+    const title = host.querySelector<HTMLElement>('.explorer-header .pane-title')!
+    const titlePress = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+    await act(async () => { title.dispatchEvent(titlePress) })
+    expect(titlePress.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(tree())
+
+    // So do the blank ends of the search row, but not a press on the search box, which types there.
+    const searchRow = host.querySelector<HTMLElement>('.object-search-bar')!
+    const press = async (target: Element) => {
+      outside.focus()
+      const event = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+      await act(async () => { target.dispatchEvent(event) })
+      return event.defaultPrevented
+    }
+    expect(await press(searchRow)).toBe(true)
+    expect(document.activeElement).toBe(tree())
+    await press(searchRow.querySelector('.search-field')!)
+    expect(document.activeElement).toBe(searchRow.querySelector('input[type="search"]'))
+    // Nor on the text of its Search options, whose popover lies inside the row.
+    expect(await press(searchRow.querySelector('[popover] label')!)).toBe(false)
+    expect(document.activeElement).toBe(outside)
+
+    // Clicking a header button leaves focus with the button rather than stealing it to the tree.
+    const refresh = host.querySelector<HTMLButtonElement>('.explorer-header button[aria-label="Refresh"]')!
+    refresh.focus()
+    const btnPress = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+    await act(async () => { refresh.dispatchEvent(btnPress) })
+    expect(btnPress.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(refresh)
+
+    // Clicking the footer focuses the tree so ArrowDown moves selection.
+    const footer = host.querySelector<HTMLElement>('.explorer-footer')!
+    const footerPress = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+    await act(async () => { footer.dispatchEvent(footerPress) })
+    expect(footerPress.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(tree())
+    const beforeSelected = workbench.explorer.getSnapshot().selected
+    await act(async () => { tree().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+    expect(workbench.explorer.getSnapshot().selected).not.toBe(beforeSelected)
+  })
 })

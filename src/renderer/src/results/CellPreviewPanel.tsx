@@ -15,6 +15,7 @@ import { beginCopy } from '../grid/copy-generation'
 import type { GridSelection } from '../grid/selection'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
+import InlineError from '../kit/InlineError'
 import { SplitSash } from '../kit/ResizableSplit'
 import Segmented from '../kit/Segmented'
 import StateChipPopover from '../kit/StateChipPopover'
@@ -765,8 +766,8 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
             <button type="button" className="primary" aria-label="Load Cell Preview" onClick={slot.load}>Load</button></>
           : !currentLoaded ? <span>Loading cell…</span>
           : isFormattingCell ? <span>Formatting…</span>
-          : currentLoaded.error ? <span className="error" role="status">Could not read cell: {currentLoaded.error}</span>
-          : currentLoaded.raw.error ? <span className="error">This value could not be read.</span>
+          : currentLoaded.error ? <InlineError role="status" message={`Could not read cell: ${currentLoaded.error}`} context={`Cell Preview - ${columnName}`} />
+          : currentLoaded.raw.error ? <InlineError role="status" message="This value could not be read." context={`Cell Preview - ${columnName}`} />
           : currentLoaded.raw.isNull ? <><span className="cell-preview-badge">NULL</span><span>This cell holds SQL NULL.</span></>
           : <><span className="cell-preview-badge">&quot;&quot;</span><span>Empty string (0 bytes).</span></>}
       </div>)}
