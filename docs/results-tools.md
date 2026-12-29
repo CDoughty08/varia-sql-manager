@@ -224,7 +224,7 @@ to column commands in Tools > Options > Environment > Shortcuts.
   Once open, Cell preview follows the active cell as you move through the grid unless **Pin** is active. Its bar shows the
   column's SQL type, line count and UTF-8 byte size (a binary value's stored bytes instead, "3 B" for `0x02FF00`; "first
   64 KB" when Varia keeps only the start), stored line-ending kind (`CRLF`, `LF`, `CR`, or `Mixed`), **Pretty / Raw**
-  formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted, and the tooltip of **Pretty** says why while it is off), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap**, **Show White
+  formatting for valid JSON and XML (offloaded to a worker for large payloads; truncated cells stay unformatted, and the tooltip of **Pretty** says why while it is off), a syntax **Language** override (`Auto`, `JSON`, `XML`, `SQL`, `Plain Text`), **Word Wrap** (unavailable for values over 65,536 characters without an early line break, with the reason in its tooltip, which suggests **Pretty** where that breaks the value into lines), **Show White
   Space**, **Find** (`Ctrl+F` inside the editor; its box moves the text down and never covers the match it is on, and counts the matches
   unless the panel is narrower than its default width), and **Copy Raw**. Like Column Profile, it docks on the right or left
   (`queryResults.grid.cellPreviewPosition`) and keeps the same width on either side (`queryResults.grid.cellPreviewWidth`,
@@ -458,8 +458,8 @@ added and removed rows). New comparisons use **Options › Query Results › SQL
 Rows of a comparison** (`queryResults.compare.rows`, All rows by default); the toolbar changes one comparison in place.
 With Changes only and no sort or filter on the comparison, a dashed rule above a row marks unchanged rows left out before
 it, and one under the last row those after it; the row's number names them ("312 unchanged rows hidden", "12 unchanged
-rows hidden after it") in its tooltip and for screen readers. The toolbar counts the unchanged rows, "(hidden)" with
-Changes only.
+rows hidden after it") in its tooltip and for screen readers. The toolbar counts the unchanged rows, and says how many
+of them Changes only hides ("312 unchanged (310 hidden)"). Rows that differ only by collation stay in view.
 
 When the result memory cannot hold every row, All rows is refused: in the Compare popover it says "Not enough result
 memory for all rows." with **Show changes only**; once the popover has closed, the results toolbar says it for that pair,
@@ -783,8 +783,10 @@ messages follow the same rules as those of a run with results. A successful run 
 **Execution plan**.
 
 Click the strip's line to open or close it. Closing it lasts for this run. Opening it also applies to later runs, even
-those with only row counts, until you close it. A pane too short for the grids and the strip still starts it closed. After
-a run with only row counts, closing the strip removes its line, and the messages stay in the **Messages** tab.
+those with only row counts, until you close it. When you run the query again, the line stays where it is, closed, and says
+"Messages · running" until the run ends or prints something to read. Only then does it open. A pane too short for the
+grids and the strip still starts it closed. After a run with only row counts, closing the strip removes its line, and
+the messages stay in the **Messages** tab.
 
 Drag the divider at the top of an open strip to resize it, or focus the divider and press **Up** and **Down** (with
 **Shift** for larger steps, **End** for the tallest). By itself the strip shows a few lines. You can make it taller, as
@@ -796,7 +798,11 @@ didn't open it in this run. The divider doesn't respond while the pane has no ro
 The full **Messages** log and the strip under **Results** remember separate selections, scroll positions
 and server filters for the current run. You can read an earlier error in the strip while the full log follows
 new messages. If you scroll up to pause, switching tabs keeps your place. Scroll back to the bottom to follow
-new messages again. The strip takes you to the first error once, so reopening it leaves you where you were.
+new messages again.
+
+Each goes to the first error once, so coming back to it leaves you where you were. The strip does so as soon as the error
+arrives. The full log does so the first time you show it after the run has ended. If it is already open when the run ends,
+it doesn't move.
 
 **Close Results** releases the grids and keeps the log. Running the query again starts a new log.
 

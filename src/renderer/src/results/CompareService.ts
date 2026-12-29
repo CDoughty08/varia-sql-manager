@@ -44,6 +44,8 @@ export interface CompareInfo {
   readonly changed: number
   readonly added: number
   readonly removed: number
+  /** Stored rows written to the comparison result (used to count unchanged rows actually hidden in Changes only). */
+  readonly storedRows?: number
   /** Values equal only by collation (case or trailing spaces, say). */
   readonly soft: number
   readonly leftOnly: readonly string[]
@@ -525,7 +527,7 @@ export class CompareService extends SnapshotStore<CompareSnapshot> implements Di
     const handle = this.client.open(descriptor)
     if (handle.getSnapshot().state === 'lost') {
       handle.dispose()
-      return { error: 'The SQL backend restarted.' }
+      return { error: 'The SQL backend stopped.' }
     }
     const baseline: PinnedBaseline = {
       resultId: descriptor.resultId,
@@ -1684,7 +1686,7 @@ function compareInfoOf(fromSide: CompareSide, toSide: CompareSide, fromName: str
     left: fromSide.id, right: toSide.id, leftNumber: from.number, rightNumber: to.number, leftName: fromName, rightName: toName, match: result.match,
     ...options.match ? { asked: options.match } : {}, ...options.context === undefined ? {} : { context: options.context },
     layout: result.layout, ...fallback ? { fallback: true as const } : {}, pairs, columnChanges: result.columnChanges,
-    exact: options.exact, same: result.same, changed: result.changed, added: result.added, removed: result.removed,
+    exact: options.exact, same: result.same, changed: result.changed, added: result.added, removed: result.removed, storedRows: result.descriptor.rowsStored,
     soft: result.soft, leftOnly: result.leftOnly, rightOnly: result.rightOnly, approximate: result.approximate,
     repeated: result.repeated, possible: result.possible, possibleSkipped: result.possibleSkipped, nothingPaired: result.nothingPaired, trailingHidden: result.trailingHidden,
     overview: result.overview, units: result.units,
@@ -1878,11 +1880,20 @@ const bothEmpty = (info: CompareInfo) => info.leftRows === 0 && info.rightRows =
 /** Whether two results that have rows came out equal. */
 const nothingDiffers = (info: CompareInfo) => !bothEmpty(info) && info.changed + info.added + info.removed === 0
 
+/** Unchanged rows actually omitted in Changes only: rows that differ only by collation stay in view and are not hidden. */
+export function hiddenUnchanged(info: Pick<CompareInfo, 'context' | 'same' | 'changed' | 'added' | 'removed' | 'layout' | 'storedRows'>): number {
+  if (info.context !== 0 || info.same <= 0) return 0
+  if (info.storedRows === undefined) return info.same
+  const shownUnchanged = Math.max(0, info.storedRows - info.added - info.removed - info.changed * (info.layout === 'unified' ? 2 : 1))
+  return Math.max(0, info.same - shownUnchanged)
+}
+
 /** What a diff grid's strip says after its two inputs: how rows matched and the counts (that nothing differs, first, when
  *  all are zero), with the unchanged rows Changes only left out. What else the comparison says is in its notice strip, under its toolbar. */
 export function compareDetails(info: CompareInfo): string {
   const by = matchedBy(info.match) + (info.exact ? ', text compared exactly' : '')
-  const hidden = info.context === 0 && info.same > 0 ? ` (${formatCount(info.same)} hidden)` : ''
+  const hiddenCount = hiddenUnchanged(info)
+  const hidden = hiddenCount > 0 ? ` (${formatCount(hiddenCount)} hidden)` : ''
   if (nothingDiffers(info)) return `no differences: ${by}, ${formatCount(info.same)} unchanged${hidden}.`
   return `${by}: ${count(info.changed, 'changed row')}, ${count(info.added, 'added row')}, ${count(info.removed, 'removed row')}, ${formatCount(info.same)} unchanged${hidden}.`
 }

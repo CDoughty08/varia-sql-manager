@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput, sizeOutput } from './fixtures/results-pane.mjs'
+import { focusRingSides } from './fixtures/focus-ring.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
 import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, estimateChip, estimateDetails, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorGroups, editorSlotMismatches, outputPane, outputPosition, outputSash, outputView, outputViews, selectOpenDocument, submitConnect, editorTextbox, toasts } from './fixtures/ui.mjs'
@@ -146,6 +147,11 @@ try {
     await operatorTree.focus()
     await page.keyboard.press(`${mod}+c`)
     await expect.poll(clipboardText).toMatch(operatorRow)
+    // Its focus ring is clear of the divider beside Object Explorer. The click gave it focus from the mouse, and neither
+    // focus() nor Ctrl+C counts as the keyboard, so a plain key has to come first for the ring to show.
+    await page.keyboard.press('Shift')
+    await expect(operatorTree).toBeFocused()
+    await expect.poll(() => focusRingSides(page, operatorTree)).toMatchObject({ left: 2, right: 2 })
     // Edit › Copy reaches the focused outline as a copy event, and copies the operator as Ctrl+C does.
     await application.evaluate(({ clipboard }) => clipboard.writeText('before'))
     await operatorTree.dispatchEvent('copy')
@@ -345,7 +351,7 @@ try {
       await viewer.getByRole('treeitem').first().click()
       await properties.getByText('Spill details (2)', { exact: true }).click()
       await expect(properties).toContainText('WritesToTempDb')
-      await properties.getByText('Thread runtime (3 retained entries)', { exact: true }).click()
+      await properties.getByText('Thread runtime (3 entries)', { exact: true }).click()
       await expect(properties.getByText('Thread 0 · entry 1', { exact: true })).toBeVisible()
       await viewer.getByRole('combobox', { name: 'Operator ranking' }).selectOption('rows')
       await expect(viewer.getByRole('treeitem').first()).toContainText('5× underestimate')

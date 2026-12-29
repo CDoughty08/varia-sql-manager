@@ -58,7 +58,7 @@ const progressText: Readonly<Record<DialogPhase, string>> = {
 }
 
 /** The Script split button: the main part scripts to a new query window; the arrow lists the three destinations. */
-function ScriptButton({ disabled, onScript }: { disabled: boolean; onScript(destination: ScriptDestination): void }) {
+export function ScriptButton({ disabled, onScript }: { disabled: boolean; onScript(destination: ScriptDestination): void }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const arrow = useRef<HTMLButtonElement>(null)
@@ -80,8 +80,8 @@ function ScriptButton({ disabled, onScript }: { disabled: boolean; onScript(dest
     event.stopPropagation()
   }
   return <div className="object-dialog-script">
-    <button type="button" className="object-dialog-script-main" disabled={disabled} onClick={() => onScript('newQuery')}><Icon name="file-code" />Script</button>
-    <button ref={arrow} type="button" className="object-dialog-script-arrow" aria-label="Script options" aria-haspopup="listbox" aria-expanded={open} disabled={disabled}
+    <button type="button" className="ui-button object-dialog-script-main" disabled={disabled} onClick={() => onScript('newQuery')}><Icon name="file-code" />Script</button>
+    <button ref={arrow} type="button" className="ui-button object-dialog-script-arrow" aria-label="Script options" aria-haspopup="listbox" aria-expanded={open} disabled={disabled}
       aria-activedescendant={open ? `object-dialog-script-${scriptDestinations[active]}` : undefined} onClick={() => { setActive(0); setOpen(value => !value) }} onKeyDown={keyDown}
       onBlur={() => setOpen(false)}><Icon name="chevron-down" /></button>
     {open && <ul className="object-dialog-script-list" role="listbox" aria-label="Script">
@@ -293,15 +293,19 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
     const field = resumed ? usable(lastField.current) ?? (initial ? usable(document.getElementById(initial)) : undefined) : undefined
     ;(field ?? form.current)?.focus()
   }, [busy, open.error])
-  // The page a problem is on opens (ObjectDialogService.showProblem) and the field to correct takes focus. Without one, focus stays
-  // unless the page that had it is hidden now.
+  // The page a problem is on opens (ObjectDialogService.showProblem or PASSWORD_POLICY) and the field to correct takes focus.
+  // Without one, focus stays unless the page that had it is hidden now.
   useEffect(() => {
     if (!open.error || busy) return
     const field = open.problemField ? document.getElementById(open.problemField) as HTMLInputElement | null : null
-    if (field && !field.matches(':disabled')) { field.focus(); return }
+    if (field && !field.matches(':disabled')) {
+      field.focus()
+      if (open.error.code === 'PASSWORD_POLICY') field.select()
+      return
+    }
     const active = document.activeElement
     if (!active || active === document.body || active.closest('[hidden]')) form.current?.focus()
-  }, [open.error])
+  }, [open.error, busy])
   // A lost server greys the page, and the field that had focus with it: the dialog's next step takes it.
   const lost = open.phase === 'disconnected', resumable = lost && dialogs.canResume
   const [requested, setRequested] = useState(false)

@@ -279,7 +279,7 @@ export const loginDeleteText = {
   noneMapped: 'No database user is mapped to this login.',
   /** The empty list when some databases were not read. */
   noneMappedChecked: 'No database user is mapped to this login in the databases checked.',
-  orphanNote: 'Deleting a login does not delete the database users mapped to it. They are left orphaned: they keep their permissions but no login can use them.',
+  orphanNote: 'Unless they are deleted too, the database users mapped to this login are left orphaned: they keep their permissions but no login can use them.',
   dropOption: 'Also delete the database users mapped to this login',
   dropHint: 'Users that own schemas or other securables, or have granted permissions, are kept. Transfer or revoke those first, then delete the users in each database.',
   /** Why the option is greyed: nothing to drop, every mapped user kept, too many to list, or sessions it cannot count. */

@@ -7,7 +7,7 @@ import {
   bigQueryWriteDispositions, writeDispositionLabels,
   type BigQueryCopyToTableResult, type BigQueryWriteDisposition
 } from '../../../shared/bigquery/copy'
-import { isBigQueryName } from '../../../shared/bigquery/names'
+import { bigQueryNameRules, isBigQueryName } from '../../../shared/bigquery/names'
 import { environmentPreset } from '../../../shared/environments'
 import { useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
@@ -16,6 +16,17 @@ import { formatCopySuccessMessage, SaveToTableService, type SaveToTableRequest }
 
 export function isProductionEnvironment(environment?: string): boolean {
   return environmentPreset(environment) === 'Production'
+}
+
+/** Why a typed project, dataset or table name cannot be saved, or undefined when empty or valid. Each fits the one line reserved under its field. */
+export function saveToTableFieldError(kind: 'project' | 'dataset' | 'table', raw: string): string | undefined {
+  if (raw.length === 0) return undefined
+  const trimmed = raw.trim()
+  if (isBigQueryName(kind, trimmed)) return undefined
+  if (trimmed === '') return `Enter a ${kind} name.`
+  if (kind === 'project') return /^[a-z\d-]{6,30}$/.test(trimmed) ? 'Start with a letter, and do not end with a hyphen.' : 'Use 6 to 30 lowercase letters, digits and hyphens.'
+  if (kind === 'dataset') return 'Use only letters, digits and underscores.'
+  return bigQueryNameRules.table.pattern.test(trimmed) ? 'This name is too long (at most 1,024 UTF-8 bytes).' : 'Use only letters, digits, underscores, hyphens and spaces.'
 }
 
 export interface SaveToTableDialogContentProps {
@@ -33,6 +44,7 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
   const service = serviceOverride ?? workbench?.bigQuerySaveTable
 
   const projectId = useId(), datasetId = useId(), tableId = useId(), dispositionId = useId(), confirmId = useId(), prodTypeId = useId()
+  const projectErrorId = useId(), datasetErrorId = useId(), tableErrorId = useId()
   const projectsListId = useId(), datasetsListId = useId()
 
   const [project, setProject] = useState(request.defaultProject)
@@ -86,6 +98,9 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
   const validProject = isBigQueryName('project', trimmedProject)
   const validDataset = isBigQueryName('dataset', trimmedDataset)
   const validTable = isBigQueryName('table', trimmedTable)
+  const projectError = saveToTableFieldError('project', project)
+  const datasetError = saveToTableFieldError('dataset', dataset)
+  const tableError = saveToTableFieldError('table', table)
 
   const isTruncate = disposition === 'WRITE_TRUNCATE'
   const isProd = isProductionEnvironment(request.environment)
@@ -175,20 +190,23 @@ export function SaveToTableDialogContent({ request, onClose, onSuccess, api: api
       <div className="property-row">
         <label htmlFor={projectId}>Project</label>
         <input id={projectId} list={projectsListId} className="ui-field" type="text" spellCheck={false} maxLength={128} disabled={submitting}
-          value={project} onChange={e => { setProject(e.target.value); clearConfirmation() }} aria-invalid={project.length > 0 && !validProject || undefined} />
+          value={project} onChange={e => { setProject(e.target.value); clearConfirmation() }} aria-invalid={!!projectError || undefined} aria-describedby={projectError ? projectErrorId : undefined} />
         <datalist id={projectsListId}>{projects.map(p => <option key={p} value={p} />)}</datalist>
       </div>
+      <p className="field-note bq-field-error" id={projectErrorId} data-tone="error" role="alert">{projectError}</p>
       <div className="property-row">
         <label htmlFor={datasetId}>Dataset</label>
         <input id={datasetId} list={sameAsDefaultProject ? datasetsListId : undefined} className="ui-field" type="text" spellCheck={false} maxLength={1024} disabled={submitting}
-          placeholder="analytics" value={dataset} onChange={e => { setDataset(e.target.value); clearConfirmation() }} aria-invalid={dataset.length > 0 && !validDataset || undefined} />
+          placeholder="analytics" value={dataset} onChange={e => { setDataset(e.target.value); clearConfirmation() }} aria-invalid={!!datasetError || undefined} aria-describedby={datasetError ? datasetErrorId : undefined} />
         {sameAsDefaultProject && <datalist id={datasetsListId}>{datasets.map(d => <option key={d} value={d} />)}</datalist>}
       </div>
+      <p className="field-note bq-field-error" id={datasetErrorId} data-tone="error" role="alert">{datasetError}</p>
       <div className="property-row">
         <label htmlFor={tableId}>Table</label>
         <input id={tableId} className="ui-field" type="text" spellCheck={false} maxLength={1024} disabled={submitting}
-          placeholder="saved_results_2026" value={table} onChange={e => { setTable(e.target.value); clearConfirmation() }} aria-invalid={table.length > 0 && !validTable || undefined} />
+          placeholder="saved_results_2026" value={table} onChange={e => { setTable(e.target.value); clearConfirmation() }} aria-invalid={!!tableError || undefined} aria-describedby={tableError ? tableErrorId : undefined} />
       </div>
+      <p className="field-note bq-field-error" id={tableErrorId} data-tone="error" role="alert">{tableError}</p>
       <div className="property-row">
         <label htmlFor={dispositionId}>Write mode</label>
         <select id={dispositionId} className="ui-field" disabled={submitting} value={disposition} onChange={e => { setDisposition(e.target.value as BigQueryWriteDisposition); clearConfirmation() }}>

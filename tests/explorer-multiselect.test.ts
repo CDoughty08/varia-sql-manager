@@ -522,6 +522,23 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     expect(rows[0].querySelector<HTMLElement>('.oe-label')!.dataset.name).toBe('db01.east.contoso.com')
   })
 
+  it('tells a pinned lost server to wait for a backend that restarts by itself, and to restart one that gave up', async () => {
+    const harness = createExplorerHarness('win32'), { workbench, renderer } = harness
+    connectSql(workbench, 'pin-sql-1')
+    workbench.explorer.settle()
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); workbench.dispose() })
+    const draw = () => act(async () => { root.render(createElement(WorkbenchProvider, { workbench: renderer, children: createElement(PinnedServerRow, { node: workbench.explorer.node(serverRowId(workbench, 'pin-sql-1'))!, edge: 'top', current: false, selected: false, active: false, color: undefined, menu: false, jump: () => {} }) })) })
+    await act(async () => { workbench.api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'crash', connections: 1, queries: 0 } }) })
+    workbench.explorer.settle()
+    await draw()
+    expect(host.querySelector('button')!.title).toContain('The SQL backend stopped. It is restarting. Reconnect once it is ready.')
+    await act(async () => { workbench.api.push({ status: 'failed', reason: 'crashLoop', message: 'The SQL backend stopped repeatedly and was not restarted again.', details: '' }) })
+    expect(host.querySelector('button')!.title).toContain('The SQL backend stopped. Restart the SQL backend, then reconnect.')
+    await act(async () => { workbench.api.push(readyBackend(2)) })
+    expect(host.querySelector('button')!.title).toContain('Choose Reconnect')
+  })
+
   it('marks a pinned server selected, in its look and its name, apart from the section above the rows', async () => {
     const harness = createExplorerHarness('win32'), { workbench, renderer } = harness
     connectSql(workbench, 'pin-sql-1')
@@ -1457,5 +1474,72 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     expect(workbench.documents.isPassiveActivation(qB.id, connB)).toBe(false)
     await renderActive(qB.id, connB)
     expect(el.scrollTop).toBeGreaterThan(300)
+  })
+
+  it('keeps keyboard focus in the tree on title, search row and footer clicks and formats cluster server names in the footer (UI-182, UI-194)', async () => {
+    const harness = createExplorerHarness('win32'), { workbench } = harness
+    const server1 = 'PROD-SQLCLUSTER-EU-WEST-01.corp.contoso.local'
+    const server2 = 'PROD-SQLCLUSTER-EU-WEST-02.corp.contoso.local'
+    const settle = async () => { for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve)) }
+    connectSql(workbench, server1)
+    connectSql(workbench, server2)
+    await act(async () => { await settle() })
+    const { host, tree } = await mountExplorerPane(harness)
+    const rootId = serverRowId(workbench, server1)
+    await act(async () => {
+      workbench.explorer.select(rootId)
+      await settle()
+    })
+    // UI-194: footer shows host without domain via MiddleEllipsis, keeping the full name in its tooltip.
+    const freshness = host.querySelector<HTMLElement>('.explorer-freshness')!
+    expect(freshness.getAttribute('title')).toBe(server1)
+    const middle = host.querySelector<HTMLElement>('.explorer-freshness-scope .middle-ellipsis')!
+    expect(middle).not.toBeNull()
+    expect(middle.textContent).toBe('PROD-SQLCLUSTER-EU-WEST-01')
+    expect(middle.lastElementChild?.textContent).toBe('-WEST-01')
+
+    // UI-182: primary mousedown on title or footer prevents default focus loss and focuses the tree.
+    const outside = document.body.appendChild(document.createElement('button'))
+    outside.focus()
+    expect(document.activeElement).toBe(outside)
+    const title = host.querySelector<HTMLElement>('.explorer-header .pane-title')!
+    const titlePress = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+    await act(async () => { title.dispatchEvent(titlePress) })
+    expect(titlePress.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(tree())
+
+    // So do the blank ends of the search row, but not a press on the search box, which types there.
+    const searchRow = host.querySelector<HTMLElement>('.object-search-bar')!
+    const press = async (target: Element) => {
+      outside.focus()
+      const event = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+      await act(async () => { target.dispatchEvent(event) })
+      return event.defaultPrevented
+    }
+    expect(await press(searchRow)).toBe(true)
+    expect(document.activeElement).toBe(tree())
+    await press(searchRow.querySelector('.search-field')!)
+    expect(document.activeElement).toBe(searchRow.querySelector('input[type="search"]'))
+    // Nor on the text of its Search options, whose popover lies inside the row.
+    expect(await press(searchRow.querySelector('[popover] label')!)).toBe(false)
+    expect(document.activeElement).toBe(outside)
+
+    // Clicking a header button leaves focus with the button rather than stealing it to the tree.
+    const refresh = host.querySelector<HTMLButtonElement>('.explorer-header button[aria-label="Refresh"]')!
+    refresh.focus()
+    const btnPress = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+    await act(async () => { refresh.dispatchEvent(btnPress) })
+    expect(btnPress.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(refresh)
+
+    // Clicking the footer focuses the tree so ArrowDown moves selection.
+    const footer = host.querySelector<HTMLElement>('.explorer-footer')!
+    const footerPress = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })
+    await act(async () => { footer.dispatchEvent(footerPress) })
+    expect(footerPress.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(tree())
+    const beforeSelected = workbench.explorer.getSnapshot().selected
+    await act(async () => { tree().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+    expect(workbench.explorer.getSnapshot().selected).not.toBe(beforeSelected)
   })
 })

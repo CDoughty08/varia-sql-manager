@@ -258,11 +258,16 @@ function DockShellInner<
     focusMoved(id, fromWindow)
   }
 
+  /** Shows or hides each group's tabs. A panel whose tab shows is marked on its own host, as Dockview draws panels outside their
+   *  groups: its header then leaves its name to the tab. */
   function syncHeaders(api: DockviewApi) {
+    const tabbed = new Set<string>()
     for (const group of api.groups) {
       const hiddenHeader = propsRef.current.hidesHeader({ location: group.api.location.type, panels: group.panels.map(panel => panel.id) }, panelTabsRef.current)
       if (group.header.hidden !== hiddenHeader) { group.header.hidden = hiddenHeader; group.relayout() }
+      if (!hiddenHeader) for (const panel of group.panels) tabbed.add(panel.id)
     }
+    for (const id of paneIds) paneHosts.hosts[id].toggleAttribute('data-pane-tabbed', tabbed.has(id))
   }
 
   /** Runs `attempt` at once and on the next frames until it says twice running that focus is in place: a panel that moves to
@@ -794,7 +799,15 @@ function DockShellInner<
         return applied
       }}
       onDelete={async id => {
+        const removed = stateRef.current.saved.find(saved => saved.id === id)
         const next = { ...stateRef.current, current: snapshot(), saved: stateRef.current.saved.filter(saved => saved.id !== id) }
+        update(next); await persist(next)
+        return removed
+      }}
+      onRestore={async (entry, index) => {
+        const remaining = stateRef.current.saved.filter(saved => saved.id !== entry.id)
+        if (remaining.length >= 20) throw new Error('Delete a saved layout first (maximum 20).')
+        const next = { ...stateRef.current, current: snapshot(), saved: remaining.toSpliced(index, 0, entry) }
         update(next); await persist(next)
       }}
       onImport={async () => {

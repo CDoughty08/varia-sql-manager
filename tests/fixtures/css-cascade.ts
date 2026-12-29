@@ -69,6 +69,15 @@ function compoundApplies(compound: string, simple: readonly string[]): boolean {
   const tokens = tokensOf(compound)
   return tokens.join('') === compound && tokens.every(token => token === '*' || simple.includes(token) || present(token, simple) || leavesIn(token, simple))
 }
+const negations = [...new Set(rules.flatMap(({ selector }) => selector.match(/:not\([^()]*\)/g) ?? []))]
+/** An element with every `:not()` of styles.css that holds for it, so that `computed` follows the rules that exclude other states too. */
+export const withNegations = (simple: readonly string[]): string[] =>
+  [...simple, ...negations.filter(negation => !simple.includes(negation) && !selectorParts(negation.slice(5, -1)).some(inner => compoundApplies(inner, simple)))]
+/** A selector's compounds from the outermost down, each as its simple selectors; undefined when it holds more than those. */
+export function selectorPath(selector: string): string[][] | undefined {
+  const path = (selector.match(/(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+/g) ?? []).map(compound => ({ compound, tokens: compound.match(/:not\([^)]*\)|\[[^\]]*\]|::?[\w-]+|[.#][\w-]+|^[a-z][\w-]*/gi) ?? [] }))
+  return /[+~]/.test(selector.replace(/\[[^\]]*\]/g, '')) || path.some(({ compound, tokens }) => tokens.join('') !== compound) ? undefined : path.map(({ tokens }) => [...tokens])
+}
 /** Whether a selector applies to the last element of a path from the outermost named ancestor down, each the parent of the next. */
 function applies(selector: string, path: ReadonlyArray<readonly string[]>): boolean {
   const steps = stepsOf(selector)

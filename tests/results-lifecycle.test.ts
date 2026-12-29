@@ -89,7 +89,7 @@ describe('closing one result', () => {
     state(first).measured = Float64Array.from(columns, (_, at) => at ? 120 : Number.NaN)
     const [again] = run(1, 'q2', 2)
     // Not yet sized: its own first rows still measure it. A column the user had sized starts from its type again.
-    expect(state(again)).toMatchObject({ sized: false, rowsBefore: 2 })
+    expect(state(again)).toMatchObject({ sized: false, rowsBefore: 2, columnsShown: true })
     expect([...state(again).widths!]).toEqual(columns.map((_, at) => at ? 120 : Number.NaN))
     // A run that was never drawn keeps what the one before it left.
     const [third] = run(1, 'q3', 3)

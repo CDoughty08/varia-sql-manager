@@ -615,9 +615,11 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     act(() => { confirmDiscard.click() })
 
     expect(discard).toHaveBeenCalledTimes(1)
-    const closeBtn = view.host.querySelector<HTMLButtonElement>('button[aria-label="Close Recover Unsaved Queries"]')!
+    const closeBtn = view.host.querySelector<HTMLButtonElement>('button[aria-label="Close Recover Unsaved Documents"]')!
     const button = (label: string) => [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label)!
     expect([closeBtn, button('Cancel'), button('Discard')].map(item => item.disabled)).toEqual([true, true, true])
+    expect(view.host.querySelector('#recovery-title')?.textContent).toBe('Recover Unsaved Documents')
+    expect(view.host.querySelector('#recovery-text')?.textContent).toContain('before these documents were saved')
 
     // Pressing Escape while busy must neither dismiss confirming nor call closeDialog.
     const dialog = view.host.querySelector<HTMLElement>('[role="dialog"]')!
@@ -637,7 +639,7 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     )
     const workbench = { ...workbenchFixture({ platform: 'win32' }), recovery } as unknown as Workbench
     const view = mountIn(createElement(WorkbenchProvider, { workbench, children: createElement(RecoveryDialog) }))
-    const all = view.host.querySelector<HTMLInputElement>('[aria-label="Select all queries"]')!, rows = [...view.host.querySelectorAll<HTMLInputElement>('tbody input')]
+    const all = view.host.querySelector<HTMLInputElement>('[aria-label="Select all documents"]')!, rows = [...view.host.querySelectorAll<HTMLInputElement>('tbody input')]
     const state = () => [all.checked, all.indeterminate]
     expect(state()).toEqual([true, false])
     act(() => { rows[0]!.click() })

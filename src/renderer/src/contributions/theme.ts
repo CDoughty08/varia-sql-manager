@@ -16,7 +16,7 @@ export interface ThemePickerItem extends QuickPickItem {
   readonly list?: ThemeType
 }
 export type ThemePickerApi = Pick<VariaApi, 'previewTheme' | 'setThemePreference' | 'createCustomTheme'>
-export type ThemeController = Pick<ThemeService, 'state' | 'preview' | 'endPreview' | 'receive' | 'reload' | 'openFolder'>
+export type ThemeController = Pick<ThemeService, 'state' | 'preview' | 'endPreview' | 'receive' | 'openFolder'> & { reload(): Promise<ThemeState | void> }
 /** Moving through the list previews each row only once it stays active this long (milliseconds). */
 export const themePreviewDelay = 100
 
@@ -70,7 +70,7 @@ function patchFor(item: ThemePickerItem, preference: ThemePreference): ThemePref
  * counts) and applies the accepted one. Every other way of closing it puts main's theme back. The other theme commands
  * run the same actions as the View › Theme menu and its notice.
  */
-export function themeContribution({ commands, quickInput, theme }: Pick<Workbench, 'commands' | 'quickInput'> & { theme: ThemeController }, api: ThemePickerApi, timers: Timers = browserTimers): Disposable {
+export function themeContribution({ commands, quickInput, theme, notifications }: Pick<Workbench, 'commands' | 'quickInput'> & Partial<Pick<Workbench, 'notifications'>> & { theme: ThemeController }, api: ThemePickerApi, timers: Timers = browserTimers): Disposable {
   // Shared by every session, so an answer for a closed picker is recognised as stale.
   let requests = 0, sessions = 0
 
@@ -130,7 +130,10 @@ export function themeContribution({ commands, quickInput, theme }: Pick<Workbenc
     commands.register('preferences.colorTheme', { run: colorTheme }),
     commands.register('preferences.createTheme', { run: async () => { const result = await api.createCustomTheme(); if (!result.ok) throw new Error(result.error) } }),
     commands.register('preferences.openThemesFolder', { run: () => theme.openFolder() }),
-    commands.register('preferences.reloadThemes', { run: () => theme.reload() }),
+    commands.register('preferences.reloadThemes', { run: async () => {
+      const state = await theme.reload() ?? theme.state
+      if (!state.fallback && !state.notice) notifications?.notify({ key: 'theme:reloaded', severity: 'info', message: 'Themes reloaded.' })
+    } }),
     // View › Theme's mode and theme items in custom menus; main applies the choice and publishes the new state.
     commands.register('preferences.setTheme', { when: args => !!args?.theme, run: async args => {
       if (!args?.theme) return

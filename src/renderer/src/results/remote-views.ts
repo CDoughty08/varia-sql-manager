@@ -100,9 +100,10 @@ export class RemoteViews {
   }
 
   /** Re-run (docs/bigquery.md, Expiry): `source`'s own statement run again in BigQuery, after its estimate and the cost
-   *  prompts; the new result's descriptor, which replaces the source where it is. Stop (the signal) cancels it. */
-  async rerun(tabId: string, source: ResultHandle, signal: AbortSignal): Promise<ResultDescriptor> {
-    return (await this.query(tabId, source, { kind: 'rerun' }, signal)).descriptor
+   *  prompts; the new result's descriptor, which replaces the source where it is. Stop (the signal) cancels it.
+   *  `onStart` is called once the estimate and any cost prompt have been approved and the query is about to run. */
+  async rerun(tabId: string, source: ResultHandle, signal: AbortSignal, onStart?: () => void): Promise<ResultDescriptor> {
+    return (await this.query(tabId, source, { kind: 'rerun' }, signal, false, onStart)).descriptor
   }
 
   private async run(tabId: string, source: ResultHandle, kind: Exclude<RemoteQueryKind, { kind: 'load' }>, signal: AbortSignal): Promise<ResultHandle> {
@@ -111,10 +112,11 @@ export class RemoteViews {
 
   /** Estimates, asks, runs and opens: the new result and its handle. Stop (the signal) cancels the query. A `free` query (the
    *  first rows of a sample, read with tabledata.list) runs no job, so it is neither estimated nor asked about. */
-  private async query(tabId: string, source: ResultHandle, kind: Exclude<RemoteQueryKind, { kind: 'load' }>, signal: AbortSignal, free = false): Promise<{ descriptor: ResultDescriptor; handle: ResultHandle }> {
+  private async query(tabId: string, source: ResultHandle, kind: Exclude<RemoteQueryKind, { kind: 'load' }>, signal: AbortSignal, free = false, onStart?: () => void): Promise<{ descriptor: ResultDescriptor; handle: ResultHandle }> {
     const { resultId, generation } = source.key
     const estimate = free ? {} as Partial<BigQueryDryRunResult> : await this.deps.estimate(tabId, { resultId, generation, ...kind } as RemoteDryRun, signal)
     if (!estimate || signal.aborted) throw new RemoteDeclined()
+    onStart?.()
     const queryId = this.deps.newId?.() ?? crypto.randomUUID()
     let opened: ResultDescriptor | undefined
     const events = this.deps.client.onQueryEvent(queryId, (event: QueryEvent) => { if (event.type === 'resultSet.opened') opened = event.descriptor })

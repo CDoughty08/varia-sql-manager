@@ -209,9 +209,10 @@ export class ObjectActionService extends SnapshotStore<ObjectActionSnapshot> imp
   }
 
   /**
-   * Why `action` is greyed for the node, so a key that reaches a greyed action, and the palette's greyed row, can say why: a
-   * login's greyed verb (a Windows group's Disable, SQL Server's own logins, an Entra login's Rename) as logins.ts words it, or
-   * the database's state (the catalogue's rule reason) as "<Action> is unavailable: <reason>". Undefined when nothing greys it.
+   * Why `action` is greyed for the node, so a disabled menu item, a key that reaches a greyed action, and the palette's
+   * greyed row can say why: a login's greyed verb (a Windows group's Disable, SQL Server's own logins, an Entra login's
+   * Rename) as logins.ts words it, or the database's state (the catalogue's rule reason) as "<Action> is unavailable: <reason>".
+   * Undefined when nothing greys it.
    */
   unavailable(action: ObjectAction, node: ObjectMenuNode | undefined): string | undefined {
     if (!node || node.lost || node.ref.type !== 'object' || !this.isLive(node.connectionId) || actionMenuState(node)[action] !== 'disabled') return undefined

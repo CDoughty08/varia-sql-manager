@@ -47,7 +47,11 @@ export function sampleNote(o: { method: SampleMethod; rows: number | undefined; 
     : o.rows === undefined ? 'The random sample is estimated once the rows are a number in range.'
       : !o.estimate || o.estimate.state === 'estimating' ? 'Estimating what the random sample processes…'
       : o.estimate.state === 'failed' ? `The random sample could not be estimated: ${o.estimate.reason}`
-        : `The random sample processes about ${formatBillingBytes(o.estimate.bytes)}${o.prices ? ` (about ${formatDollars(o.estimate.bytes)})` : ''}${o.estimate.incomplete ? ', which may be low' : ''}. BigQuery bills only the blocks it reads.`
+        : (() => {
+          const dollars = formatDollars(o.estimate.bytes)
+          const price = o.prices ? ` (${dollars.startsWith('< ') ? `less than ${dollars.slice(2)}` : `about ${dollars}`})` : ''
+          return `The random sample processes about ${formatBillingBytes(o.estimate.bytes)}${price}${o.estimate.incomplete ? ', which may be low' : ''}. BigQuery bills only the blocks it reads.`
+        })()
   if (o.rows === undefined || !o.rowBytes) return cost
   const need = o.rows * o.rowBytes
   return `${cost} The sample needs about ${formatBytes(need)} of result memory${o.freeBytes === undefined ? '.' : `, of ${formatBytes(o.freeBytes)} free.`}`
