@@ -217,18 +217,22 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   }
   /** A primary key or identity column never allows nulls, so its Allow Nulls is greyed. */
   nullsLocked(state: DesignerState, row: DesignerRow): boolean { return state.primaryKey.includes(row.key) || !!row.identity }
-  setCurrent(id: string, row: number, column: DesignerColumn): void {
+  /** Moves the current cell and ends any earlier row selection, also when the cell is already current. keepSelection
+   *  leaves the selected rows alone, for a press that opens the menu on one of them. */
+  setCurrent(id: string, row: number, column: DesignerColumn, keepSelection = false): void {
     const state = this.get(id)
     if (!state) return
     const index = Math.max(0, Math.min(row, state.rows.length))
-    if (state.current.row !== index || state.current.column !== column) this.patch(id, { current: { row: index, column } })
+    const clear = !keepSelection && (state.selected.length > 0 || state.anchor !== undefined)
+    if (state.current.row === index && state.current.column === column && !clear) return
+    this.patch(id, { current: { row: index, column }, ...clear ? { selected: [], anchor: undefined } : {} })
   }
   /** A click on a row selector: one row, Ctrl/⌘ toggles it, Shift extends from the last one chosen. */
   select(id: string, rowIndex: number, mode: 'single' | 'toggle' | 'range' = 'single'): void {
     const state = this.get(id)
     if (!state) return
     const row = state.rows[rowIndex]
-    if (!row) { this.patch(id, { selected: [], current: { row: state.rows.length, column: state.current.column } }); return }
+    if (!row) { this.patch(id, { selected: [], anchor: undefined, current: { row: state.rows.length, column: state.current.column } }); return }
     const anchorIndex = state.rows.findIndex(item => item.key === state.anchor)
     let selected: number[]
     if (mode === 'toggle') selected = state.selected.includes(row.key) ? state.selected.filter(key => key !== row.key) : [...state.selected, row.key]
@@ -236,7 +240,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       const [from, to] = anchorIndex < rowIndex ? [anchorIndex, rowIndex] : [rowIndex, anchorIndex]
       selected = state.rows.slice(from, to + 1).map(item => item.key)
     } else selected = [row.key]
-    this.patch(id, { selected, anchor: mode === 'range' ? state.anchor : row.key, current: { row: rowIndex, column: state.current.column } })
+    this.patch(id, { selected, anchor: mode === 'range' && anchorIndex >= 0 ? state.anchor : row.key, current: { row: rowIndex, column: state.current.column } })
   }
   /** The rows selected, else the current row: what the key and column commands act on. */
   private targets(state: DesignerState): DesignerRow[] {
@@ -275,7 +279,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     const gone = new Set(this.targets(state).map(row => row.key))
     if (!gone.size) return
     const rows = state.rows.filter(row => !gone.has(row.key))
-    this.edit(id, { rows, primaryKey: state.primaryKey.filter(key => !gone.has(key)), selected: [], current: { row: Math.min(state.current.row, rows.length), column: state.current.column } })
+    this.edit(id, { rows, primaryKey: state.primaryKey.filter(key => !gone.has(key)), selected: [], anchor: undefined, current: { row: Math.min(state.current.row, rows.length), column: state.current.column } })
   }
   /** Column Properties: (Name), Allow Nulls, Data Type, Length, Precision, Scale, (Is Identity), Identity Increment and Seed. */
   setColumnProperty(id: string, rowIndex: number, property: 'name' | 'allowNulls' | 'dataType' | 'length' | 'precision' | 'scale' | 'isIdentity' | 'identityIncrement' | 'identitySeed', value: string): void {
@@ -401,7 +405,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     const value: ActionExecuteResult | undefined = result.ok ? result.value : undefined
     if (value && !value.error) {
       const label = `${design.schema}.${design.name}`
-      this.patch(id, { phase: 'saved', dirty: false, error: undefined, notice: designerStrings.savedDetail(label), selected: [] })
+      this.patch(id, { phase: 'saved', dirty: false, error: undefined, notice: designerStrings.savedDetail(label), selected: [], anchor: undefined })
       this.options.notices.notify({ severity: 'success', key: designerNoticeKey(id), message: designerStrings.saved(label) })
       this.options.documents.setDirty(id, false)
       const folderNodeId = this.resolveFolderNodeId(connectionId, state, design.schema)
@@ -418,7 +422,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     // The preflight's refusal of a column (a name the catalog collation finds used twice) makes its name cell current.
     const row = value?.error?.column === undefined ? -1 : state.rows.indexOf(TableDesignerService.columnRows(state)[value.error.column])
     this.show(id)
-    this.patch(id, { phase: 'ready', error: message, ...row >= 0 ? { current: { row, column: 'name' as const } } : {} }, failureReport(result, designerStrings.savingContext))
+    this.patch(id, { phase: 'ready', error: message, ...row >= 0 ? { current: { row, column: 'name' as const }, selected: [], anchor: undefined } : {} }, failureReport(result, designerStrings.savingContext))
     if (row >= 0) this.options.focus?.(id)
     return false
   }
@@ -431,7 +435,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     if (!first) return true
     const column: DesignerColumn = first.property === 'dataType' || first.property === 'identity' ? 'type' : first.property === 'allowNulls' ? 'nulls' : 'name'
     this.show(id)
-    this.patch(id, { error: first.message, ...first.row !== undefined ? { current: { row: first.row, column } } : {}, ...first.property === 'tableName' || first.property === 'schema' ? { propertiesVisible: true } : {} })
+    this.patch(id, { error: first.message, ...first.row !== undefined ? { current: { row: first.row, column }, selected: [], anchor: undefined } : {}, ...first.property === 'tableName' || first.property === 'schema' ? { propertiesVisible: true } : {} })
     this.options.focus?.(id)
     return false
   }
@@ -809,6 +813,15 @@ export function selectorPress(event: { readonly button: number; readonly ctrlKey
   if (press === 'secondary') return 'single'
   const gestures = gesturesFor(platform)
   return gestures.matches('grid.extendSelection', event) ? 'range' : gestures.matches('grid.addToSelection', event) ? 'toggle' : 'single'
+}
+
+/** What a press on a grid cell does: a primary press moves to the cell (ending any row selection); a secondary press
+ *  on a selected row also moves there but keeps the selection: in the designer menu Delete Column and Set Primary Key act
+ *  on the selected rows, and Insert Column on the current one. */
+export function cellPress(event: { readonly button: number; readonly ctrlKey: boolean }, platform: Platform, selected: boolean): 'move' | 'moveKeepingSelection' | undefined {
+  const press = pressButton(event, platform)
+  if (!press) return undefined
+  return press === 'secondary' && selected ? 'moveKeepingSelection' : 'move'
 }
 
 /** Whether a type takes each parameter, for Column Properties' Length, Precision and Scale rows. */
