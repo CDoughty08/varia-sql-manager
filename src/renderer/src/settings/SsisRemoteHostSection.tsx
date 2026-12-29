@@ -204,7 +204,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setError(res.error)
       } else {
         hydrateFromStatus(res.value)
-        setNotice('Saved remote-host.policy.json cleanly.')
+        setNotice('Policy saved.')
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -231,7 +231,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setError(res.error)
       } else if (res.value) {
         hydrateFromStatus(res.value)
-        setNotice('Configured Varia.SsisRemoteHost.exe cleanly.')
+        setNotice('The remote host executable is set.')
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -268,8 +268,8 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       } else {
         hydrateFromStatus(res.value)
         setNotice(nextEnabled
-          ? `Registered Varia.SsisRemoteHost (${mode === 'windowsService' ? 'Windows Service' : 'User-Session Auto-Start'}).`
-          : 'Disabled Varia.SsisRemoteHost auto-start.')
+          ? `Remote Execution Host is on: ${mode === 'windowsService' ? 'it runs as a Windows service' : 'it starts when you sign in to Windows'}.`
+          : 'Remote Execution Host is off and no longer starts by itself.')
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -298,7 +298,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setError(res.error)
       } else {
         setPairingCode(res.value)
-        setNotice('Single-use pairing code armed for 10 minutes (auto-burns after 1 pairing or 5 failed attempts).')
+        setNotice('The pairing code works for 10 minutes and one computer. Five failed attempts end it sooner.')
         await loadStatus({ preserveDrafts: true })
       }
     } catch (err) {
@@ -330,7 +330,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         setError(res.error)
       } else {
         setStatus(res.value)
-        setNotice(`Revoked client certificate ${thumbprint.slice(0, 12).toUpperCase()} immediately.`)
+        setNotice(`Revoked client certificate ${thumbprint.slice(0, 12).toUpperCase()}.`)
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -364,10 +364,10 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       setAllowedRoots(prev => [...prev, trimmed])
     }
     setNewRoot('')
-    // Add Root is disabled again without a path, so the field for the next one has the focus.
+    // Add Folder is disabled again without a path, so the field for the next one has the focus.
     rootInput.current?.focus()
   }
-  /** The button goes with its row: the next root's has the focus, else the one before, else the field. */
+  /** The button goes with its row: the next folder's has the focus, else the one before, else the field. */
   const removeAllowedRoot = (root: string, button: HTMLElement) => {
     const buttons = [...button.closest('ul')?.querySelectorAll('button') ?? []], at = buttons.indexOf(button as HTMLButtonElement)
     ;(buttons[at + 1] ?? buttons[at - 1] ?? rootInput.current)?.focus()
@@ -409,29 +409,29 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       <div className="options-section-head">
         <h4 className="options-category">Host Status &amp; Activation (Opt-In)</h4>
         <p className="options-section-description">
-          Paired clients execute SSIS packages with the full privileges of the configured Windows account. Varia never installs or starts this service automatically.
+          Paired clients run packages under the chosen Windows account over an encrypted connection. Varia never installs or starts this host automatically.
         </p>
       </div>
 
-      <div className="options-form-row">
-        <div className="options-row-meta">
-          <div className="options-row-title">
-            <label className="options-label" htmlFor="ssis-rhost-enable">Enable Remote Execution Host on this Windows machine</label>
-            <span className={`ssis-rhost-pill ${status.installed ? (enabled ? 'is-ok' : 'is-neutral') : 'is-warn'}`}>
-              {!status.installed ? 'Binary Not Configured' : enabled ? 'Enabled' : 'Disabled'}
-            </span>
+      <div className="options-grid">
+        <div className="options-form-row">
+          <div className="options-row-meta">
+            <div className="options-row-title">
+              <label className="options-label" htmlFor="ssis-rhost-enable">Enable Remote Execution Host</label>
+              <span className={`ssis-rhost-pill ${status.installed ? (enabled ? 'is-ok' : 'is-neutral') : 'is-warn'}`}>
+                {!status.installed ? 'Not Set Up' : enabled ? 'Enabled' : 'Disabled'}
+              </span>
+            </div>
           </div>
-          <p className="options-row-desc">
-            Listens over TLS 1.3 + mandatory Mutual TLS (mTLS) HTTP/2. Binding loopback (127.0.0.1) requires zero admin privileges.
-          </p>
-        </div>
-        <div className="options-row-controls">
-          <Switch
-            id="ssis-rhost-enable"
-            checked={enabled}
-            disabled={busy || !status.installed}
-            onChange={checked => void handleInstallToggle(checked)}
-          />
+          <div className="options-row-controls">
+            <Switch
+              id="ssis-rhost-enable"
+              checked={enabled}
+              disabled={busy || !status.installed}
+              onChange={checked => void handleInstallToggle(checked)}
+            />
+            <span className="options-row-reset-slot" aria-hidden="true" />
+          </div>
         </div>
       </div>
 
@@ -442,7 +442,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
             <strong>User-Session Auto-Start</strong>
             <span className="options-badge">Personal Dev Box</span>
           </div>
-          <p>Runs under your logged-in Windows account (HKCU logon task). Preserves 1-hop Windows Auth / Kerberos, user shares, and interactive desktop access.</p>
+          <p>Runs when you sign in to Windows, keeping your Windows authentication, mapped network folders, and desktop access.</p>
         </> },
         { value: 'windowsService', className: `ssis-rhost-mode-card${mode === 'windowsService' ? ' is-selected' : ''}`, content: <>
           <div className="ssis-rhost-mode-head">
@@ -450,130 +450,161 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
             <strong>Windows Service (Unattended)</strong>
             <span className="options-badge">Shared Runner</span>
           </div>
-          <p>Runs unattended under an explicit user account or gMSA (Session 0). Hard-refuses NT AUTHORITY\SYSTEM at startup.</p>
+          <p>Runs in the background under a dedicated Windows user or service account. Local System is never allowed.</p>
         </> }
       ]} />
 
-      {mode === 'windowsService' && <div className="options-form-row">
-        <div className="options-row-meta">
-          <label className="options-label" htmlFor="ssis-rhost-account">Service Log On As account (DOMAIN\user or gMSA)</label>
-          <p className="options-row-desc">Required for Windows Service installation. NT AUTHORITY\SYSTEM is always refused.</p>
-        </div>
-        <div className="options-row-controls">
-          <input
-            id="ssis-rhost-account"
-            type="text"
-            className="ui-field options-control options-text"
-            placeholder="DOMAIN\svc-ssis$"
-            value={serviceAccount}
-            disabled={busy}
-            onChange={e => setServiceAccount(e.target.value)}
-          />
-        </div>
-      </div>}
+      <div className="options-grid">
+        {mode === 'windowsService' && <div className="options-form-row">
+          <div className="options-row-meta">
+            <label className="options-label" htmlFor="ssis-rhost-account">Service account</label>
+          </div>
+          <div className="options-row-controls">
+            <input
+              id="ssis-rhost-account"
+              type="text"
+              className="ui-field options-control options-text"
+              placeholder="DOMAIN\svc-ssis$"
+              value={serviceAccount}
+              disabled={busy}
+              onChange={e => setServiceAccount(e.target.value)}
+            />
+            <span className="options-row-reset-slot" aria-hidden="true" />
+          </div>
+        </div>}
 
-      <div className="options-form-row">
-        <div className="options-row-meta">
-          <label className="options-label" htmlFor="ssis-rhost-exe">Varia.SsisRemoteHost.exe path</label>
-          <p className="options-row-desc">Standalone Windows release bundle (varia-remote-host-win-x64.zip). Select via OS file picker.</p>
-        </div>
-        <div className="options-row-controls">
-          <input
-            id="ssis-rhost-exe"
-            type="text"
-            readOnly
-            className="ui-field ssis-rhost-path-input"
-            placeholder="%LOCALAPPDATA%\Varia\RemoteHost\Varia.SsisRemoteHost.exe"
-            value={executablePath}
-            aria-readonly="true"
-          />
-          <button
-            type="button"
-            className="ui-button"
-            data-control-variant="secondary"
-            disabled={busy}
-            data-testid="ssis-rhost-pick-exe-btn"
-            onClick={() => void handlePickExecutable()}
-          >
-            <Icon name="folder-opened" />
-            <span>Browse…</span>
-          </button>
+        <div className="options-form-row">
+          <div className="options-row-meta">
+            <label className="options-label" htmlFor="ssis-rhost-exe">Remote host executable</label>
+          </div>
+          <div className="options-row-controls">
+            <input
+              id="ssis-rhost-exe"
+              type="text"
+              readOnly
+              className="ui-field ssis-rhost-path-input"
+              placeholder="%LOCALAPPDATA%\Varia\RemoteHost\Varia.SsisRemoteHost.exe"
+              value={executablePath}
+              aria-readonly="true"
+            />
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              disabled={busy}
+              data-testid="ssis-rhost-pick-exe-btn"
+              onClick={() => void handlePickExecutable()}
+            >
+              <Icon name="folder-opened" />
+              <span>Browse…</span>
+            </button>
+          </div>
         </div>
       </div>
     </section>
 
     <section className="options-group ssis-rhost-card" role="group" aria-label="Network and Policy">
       <div className="options-section-head">
-        <h4 className="options-category">Network Binding &amp; Policy Containment</h4>
+        <h4 className="options-category">Network &amp; Execution Limits</h4>
         <p className="options-section-description">
-          Stored in remote-host.policy.json. Child Varia.SsisHost.exe processes receive AllowedRoots strictly via trusted startup config.
+          Controls where the host listens, how many runs can overlap, and which local folders packages may access.
         </p>
       </div>
 
-      <div className="ssis-rhost-policy-grid">
-        <label className="ssis-rhost-field">
-          <span>Bind address</span>
-          <input
-            type="text"
-            className="ui-field"
-            value={bindAddress}
-            disabled={busy}
-            onChange={e => setBindAddress(e.target.value)}
-          />
-        </label>
-        <label className="ssis-rhost-field">
-          <span>TLS 1.3 Port</span>
-          <input
-            type="number"
-            className="ui-field"
-            min={1}
-            max={65535}
-            value={port}
-            disabled={busy}
-            onChange={e => setPort(e.target.value)}
-          />
-        </label>
-        <label className="ssis-rhost-field">
-          <span>Max concurrent runs</span>
-          <input
-            type="number"
-            className="ui-field"
-            min={1}
-            max={16}
-            value={maxConcurrentRuns}
-            disabled={busy}
-            onChange={e => setMaxConcurrentRuns(e.target.value)}
-          />
-        </label>
-        <label className="ssis-rhost-field">
-          <span>Max run duration (sec)</span>
-          <input
-            type="number"
-            className="ui-field"
-            min={1}
-            max={86400}
-            value={maxRunDurationSeconds}
-            disabled={busy}
-            onChange={e => setMaxRunDurationSeconds(e.target.value)}
-          />
-        </label>
-      </div>
-
-      <div className="ssis-rhost-toggles">
+      <div className="options-grid">
         <div className="options-form-row">
           <div className="options-row-meta">
-            <label className="options-label" htmlFor="ssis-rhost-lan">Allow LAN interface binding (non-loopback)</label>
+            <label className="options-label" htmlFor="ssis-rhost-bind">Bind address</label>
           </div>
           <div className="options-row-controls">
-            <Switch id="ssis-rhost-lan" checked={allowLanBind} disabled={busy} onChange={setAllowLanBind} />
+            <input
+              id="ssis-rhost-bind"
+              type="text"
+              className="ui-field options-control options-text"
+              value={bindAddress}
+              disabled={busy}
+              onChange={e => setBindAddress(e.target.value)}
+            />
+            <span className="options-row-reset-slot" aria-hidden="true" />
           </div>
         </div>
         <div className="options-form-row">
           <div className="options-row-meta">
-            <label className="options-label" htmlFor="ssis-rhost-wf">Allow Remote WinForms streaming (User-Session / RDS only)</label>
+            <label className="options-label" htmlFor="ssis-rhost-port">Port</label>
+          </div>
+          <div className="options-row-controls">
+            <div className="options-number-wrap">
+              <input
+                id="ssis-rhost-port"
+                type="number"
+                className="ui-field options-control options-number"
+                min={1}
+                max={65535}
+                value={port}
+                disabled={busy}
+                onChange={e => setPort(e.target.value)}
+              />
+            </div>
+            <span className="options-row-reset-slot" aria-hidden="true" />
+          </div>
+        </div>
+        <div className="options-form-row">
+          <div className="options-row-meta">
+            <label className="options-label" htmlFor="ssis-rhost-runs">Max concurrent runs</label>
+          </div>
+          <div className="options-row-controls">
+            <div className="options-number-wrap">
+              <input
+                id="ssis-rhost-runs"
+                type="number"
+                className="ui-field options-control options-number"
+                min={1}
+                max={16}
+                value={maxConcurrentRuns}
+                disabled={busy}
+                onChange={e => setMaxConcurrentRuns(e.target.value)}
+              />
+            </div>
+            <span className="options-row-reset-slot" aria-hidden="true" />
+          </div>
+        </div>
+        <div className="options-form-row">
+          <div className="options-row-meta">
+            <label className="options-label" htmlFor="ssis-rhost-duration">Max run duration</label>
+          </div>
+          <div className="options-row-controls">
+            <div className="options-number-wrap">
+              <input
+                id="ssis-rhost-duration"
+                type="number"
+                className="ui-field options-control options-number"
+                min={1}
+                max={86400}
+                value={maxRunDurationSeconds}
+                disabled={busy}
+                onChange={e => setMaxRunDurationSeconds(e.target.value)}
+              />
+              <span className="options-hint">seconds</span>
+            </div>
+            <span className="options-row-reset-slot" aria-hidden="true" />
+          </div>
+        </div>
+        <div className="options-form-row">
+          <div className="options-row-meta">
+            <label className="options-label" htmlFor="ssis-rhost-lan">Allow connections from other computers on the network</label>
+          </div>
+          <div className="options-row-controls">
+            <Switch id="ssis-rhost-lan" checked={allowLanBind} disabled={busy} onChange={setAllowLanBind} />
+            <span className="options-row-reset-slot" aria-hidden="true" />
+          </div>
+        </div>
+        <div className="options-form-row">
+          <div className="options-row-meta">
+            <label className="options-label" htmlFor="ssis-rhost-wf">Allow remote editor dialogs (user session or Remote Desktop only)</label>
           </div>
           <div className="options-row-controls">
             <Switch id="ssis-rhost-wf" checked={allowWinForms} disabled={busy} onChange={setAllowWinForms} />
+            <span className="options-row-reset-slot" aria-hidden="true" />
           </div>
         </div>
         <div className="options-form-row">
@@ -582,12 +613,13 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
           </div>
           <div className="options-row-controls">
             <Switch id="ssis-rhost-proc" checked={allowExecuteProcess} disabled={busy} onChange={setAllowExecuteProcess} />
+            <span className="options-row-reset-slot" aria-hidden="true" />
           </div>
         </div>
       </div>
 
       <div className="ssis-rhost-roots">
-        <label className="options-label" htmlFor="ssis-rhost-root-input">Allowed file roots (AllowedRoots)</label>
+        <label className="options-label" htmlFor="ssis-rhost-root-input">Allowed file folders</label>
         <div className="ssis-rhost-root-add">
           <input
             id="ssis-rhost-root-input"
@@ -602,13 +634,13 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
           />
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy || !newRoot.trim()} onClick={addAllowedRoot}>
             <Icon name="add" />
-            <span>Add Root</span>
+            <span>Add Folder</span>
           </button>
         </div>
         {allowedRoots.length > 0 && <ul className="ssis-rhost-root-list">
           {allowedRoots.map(root => <li key={root}>
             <code>{root}</code>
-            <button type="button" className="ui-button icon-button" disabled={busy} aria-label={`Remove allowed root ${root}`} onClick={event => removeAllowedRoot(root, event.currentTarget)}>
+            <button type="button" className="ui-button icon-button" disabled={busy} aria-label={`Remove allowed folder ${root}`} onClick={event => removeAllowedRoot(root, event.currentTarget)}>
               <Icon name="close" />
             </button>
           </li>)}
@@ -627,17 +659,17 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       </div>
     </section>
 
-    <section className="options-group ssis-rhost-card" role="group" aria-label="Out-of-Band Client Pairing">
+    <section className="options-group ssis-rhost-card" role="group" aria-label="Pairing Code and Host Fingerprint">
       <div className="options-section-head">
         <h4 className="options-category">Live Pairing Code &amp; Host Fingerprint</h4>
         <p className="options-section-description">
-          Generate a single-use 192-bit pairing URI valid for 10 minutes. Paste it into SSIS Studio › Remote Execution Hosts… on your macOS, Linux, or remote Windows client.
+          Generate a one-time pairing code valid for 10 minutes, then paste it into SSIS Studio › Remote Execution Hosts… on the client workstation.
         </p>
       </div>
 
       <div className="ssis-rhost-pairing-box">
         {activeFingerprint && <div className="ssis-rhost-fp-row">
-          <span className="ssis-rhost-fp-label">Host TLS SHA-256</span>
+          <span className="ssis-rhost-fp-label">Host fingerprint (SHA-256)</span>
           <code className="ssis-rhost-fp-value">{formatSha256Fingerprint(activeFingerprint)}</code>
           <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => void copyText(activeFingerprint, 'fp')}>
             <Icon name={copiedKey === 'fp' ? 'check' : 'copy'} />
@@ -647,7 +679,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
 
         {pairingCode ? <div className="ssis-rhost-uri-card">
           <div className="ssis-rhost-uri-meta">
-            <span className="ssis-rhost-pill is-ok">Pairing Armed</span>
+            <span className="ssis-rhost-pill is-ok">Pairing On</span>
             <span>Expires {formatIsoShort(pairingCode.expiresAtUtc)} · Single-use</span>
           </div>
           <code className="ssis-rhost-uri-code" data-testid="ssis-rhost-pairing-uri">{pairingCode.pairingUri}</code>
@@ -666,7 +698,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
             <Icon name="key" />
             <span>Generate Pairing Code</span>
           </button>
-          {!status.installed && <span className="ssis-rhost-hint">Configure Varia.SsisRemoteHost.exe path above to generate pairing codes.</span>}
+          {!status.installed && <span className="ssis-rhost-hint">Choose the remote host executable above to generate pairing codes.</span>}
         </div>}
       </div>
     </section>

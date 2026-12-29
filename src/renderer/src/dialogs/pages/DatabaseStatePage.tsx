@@ -124,7 +124,6 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
     // The count read before OK is out of date once a run was stopped: a session held the database, or the outcome is unknown.
     : open.phase === 'stopped' ? offline ? stoppedMessage : 'Stopped.'
     : model && offline ? sessionsMessage(model) : ''
-  const sessions = model?.sessions ?? 0
   // Once the database is offline its sessions are gone, and what dropping them rolls back is done.
   const listsSessions = offline && model !== undefined && open.phase !== 'succeeded'
   const name = model ? displayText(model.name) : open.label
@@ -139,7 +138,8 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
       <tbody><tr>
         <td><bdi>{name}</bdi></td>
         {offline && <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Drop All Active Connections" checked={draft.dropConnections}
-          disabled={!editable || !model || model.sessions === 0} onChange={event => dialogs.updateDraft({ dropConnections: event.target.checked })} />}</td>}
+          title="Rolls back active transactions and disconnects all sessions immediately (WITH ROLLBACK IMMEDIATE). Without this, SET OFFLINE waits indefinitely for connected sessions to leave."
+          disabled={!editable || !model || open.phase === 'succeeded' || model.sessions === 0} onChange={event => dialogs.updateDraft({ dropConnections: event.target.checked })} />}</td>}
         <td><StatusPill tone={status.tone} icon={status.icon} label={status.label} size="small" /></td>
         <td className="object-dialog-cell-message"><span aria-live="polite">{message}</span></td>
       </tr></tbody>
@@ -149,10 +149,6 @@ export default function DatabaseStatePage({ open, editable }: PageProps) {
     </ul>}
     {listsSessions && <SessionsDisclosure model={model} name={name} defaultOpen />}
     {listsSessions && <TransactionsNote model={model} ownTransactions={ownTransactions} closer="Drop All Active Connections" />}
-    {offline && model && sessions > 0 && !draft?.dropConnections && (open.phase === 'ready' || open.phase === 'loading') && <p className="object-dialog-note" role="note">
-      <Icon name="info" /><span>OK stays disabled while sessions are connected: SET OFFLINE would wait for them indefinitely. Check Drop All Active Connections to roll back
-        their work and disconnect them (WITH ROLLBACK IMMEDIATE), or wait for them to leave and Check Again.</span>
-    </p>}
     {offline && model && (open.phase === 'ready' || open.phase === 'failed' || open.phase === 'stopped' || open.phase === 'loading') && <div className="object-dialog-actions">
       <button type="button" disabled={open.phase === 'loading'} onClick={() => dialogs.reload()}>Check Again</button>
     </div>}

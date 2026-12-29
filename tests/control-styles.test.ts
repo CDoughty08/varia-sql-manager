@@ -5,7 +5,7 @@ import { deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanv
 import { deltaEOK, hexColor } from '../src/shared/theme/color'
 import { spaceScale } from '../src/shared/theme/metrics'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
-import { compare, computed, selectorAlternatives, selectorParts, specificity } from './fixtures/css-cascade'
+import { compare, computed, selectorAlternatives, selectorParts, selectorPath, specificity, withNegations } from './fixtures/css-cascade'
 import { cssRules, stylesheetRules } from './fixtures/css-rules'
 
 const rules = [...stylesheetRules(), ...cssRules(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8'))]
@@ -744,6 +744,16 @@ describe('shared control styles', () => {
     expect(colored.length).toBeGreaterThan(0)
     expect(colored.filter(({ at }) => !at.includes('@media (forced-colors: none)')).map(({ selector }) => selector)).toEqual([])
   })
+  it('dims disabled New Database and Attach grid cells and frames secondary action buttons (UI-297, UI-298)', () => {
+    const partValue = (selector: string, property: string) =>
+      base.find(rule => rule.selector.split(/,\s*/).includes(selector))?.declarations.find(decl => decl.property === property)?.value
+    for (const selector of ['.new-database-cell:disabled', '.attach-database-cell:disabled']) {
+      expect(partValue(selector, 'opacity'), selector).toBe('.5')
+    }
+    for (const selector of ['.new-database-grid-bar > button', '.restore-media-buttons > button', '.restore-plan-row > button', '.dependencies-status > .peek-action']) {
+      expect(partValue(selector, 'border-color'), selector).toBe('var(--varia-button-border)')
+    }
+  })
 })
 
 describe('selectors', () => {
@@ -836,13 +846,93 @@ describe('forced colors', () => {
     expect([...new Set(drawn.filter(selector => !stateOf(selector).some(state => marked.has(state) || shownOtherwise.has(state))))]).toEqual([])
   })
 
-  it('fills a side panel\'s toggle that is on, as the toolbars do', () => {
-    const pressed = ':is(.profile-head, .cell-preview-actions) .icon-button[aria-pressed="true"]', toolbar = '.table-designer-toolbar .icon-button[aria-pressed="true"]'
-    for (const property of ['background', 'color']) expect([value(pressed, property), !!value(toolbar, property)], property).toEqual([value(toolbar, property), true])
+  it('keeps the selected fill of every pressed or selected button under the pointer, including shared icon toggles', () => {
+    const selectedState = /^\[aria-(?:pressed|selected)="true"\]$/, mark = /^(?:\[data-|\[aria-disabled=|\.is-)/
+    const attribute = (token: string) => /^\[([\w-]+)/.exec(token)?.[1]
+    // Every selector of the stylesheet that names a button in a state: the ancestors it names, and the button's own simple selectors without the pointer.
+    const subjects = allRules.flatMap(({ selector }) => selectorAlternatives(selector)).flatMap(selector => {
+      const path = selectorPath(selector), own = path?.at(-1)?.filter(token => !token.startsWith(':'))
+      return path && own?.some(token => selectedState.test(token) || mark.test(token)) ? [{ ancestors: path.slice(0, -1), own }] : []
+    })
+    // Object Explorer's rows are no buttons, though the copy of a server's row pinned at an edge is one; that copy is never selected this way.
+    const isButton = (own: readonly string[]) => !own.includes('.explorer-row') && (own[0] === 'button' || own.some(token => token.startsWith('.') && buttons.has(token.slice(1))))
+    const classes = (own: readonly string[]) => own.filter(token => token.startsWith('.') && !token.startsWith('.is-'))
+    const elements = new Map<string, { ancestors: string[][]; own: string[] }>()
+    const add = (ancestors: string[][], tokens: readonly string[]) => {
+      const own = [...new Set(['button', ...tokens])]
+      elements.set(JSON.stringify([ancestors, [...own].sort()]), { ancestors, own })
+    }
+    for (const { ancestors, own } of subjects) {
+      if (!isButton(own) || !own.some(token => selectedState.test(token))) continue
+      add(ancestors, own)
+      // The same button with each other mark the stylesheet knows on it: a deadlock's victim, a choice that is not the default.
+      for (const other of subjects) {
+        const sameButton = classes(own).length ? classes(other.own).some(name => own.includes(name)) : JSON.stringify(other.ancestors) === JSON.stringify(ancestors)
+        const added = other.own.filter(token => mark.test(token) && !own.includes(token))
+        if (sameButton && added.length && !added.some(token => token.startsWith('[') && own.some(mine => attribute(mine) === attribute(token)))) add(other.ancestors.length ? other.ancestors : ancestors, [...own, ...added])
+      }
+    }
+    for (const own of [['.deadlock-node-chip', '[aria-selected="true"]', '[data-victim]'], ['.column-picker-pin', '[aria-pressed="true"]'], ['.fleet-server-chip', '[aria-pressed="true"]', '[data-issue]']]) {
+      expect([...elements.keys()]).toContain(JSON.stringify([[], ['button', ...own].sort()]))
+    }
+    // The results toolbar's open menus share the rule of its pressed buttons, but one set to a choice has a fill of its own.
+    for (const marks of [[], ['[data-active]']]) add([['.results-segments']], ['.results-choice-trigger', '[aria-expanded="true"]', ...marks])
+    // Under the pointer a selected button keeps the colors it has at rest, in the theme's and in the system's.
+    const changed: string[] = []
+    for (const { ancestors, own } of elements.values()) {
+      for (const forcedColors of [false, true]) {
+        const at = (tokens: readonly string[]) => computed(withNegations(tokens), forcedColors, ancestors)
+        const rest = at(own), hovered = at([...own, ':hover'])
+        if (/^(?:none|transparent|undefined)$/.test(`${rest.get('background-color')}`)) continue
+        for (const property of ['background-color', 'color', 'border-color', 'forced-color-adjust']) {
+          if (rest.get(property) === hovered.get(property)) continue
+          // A border that answers the pointer the same way on the button unselected marks no selection.
+          const plain = own.filter(token => !selectedState.test(token))
+          if (property === 'border-color' && at(plain).get(property) === rest.get(property) && at([...plain, ':hover']).get(property) === hovered.get(property)) continue
+          changed.push(`${[...ancestors, own].map(tokens => tokens.join('')).join(' ')}${forcedColors ? ' (forced colors)' : ''} ${property}: ${rest.get(property)} -> ${hovered.get(property)}`)
+        }
+      }
+    }
+    expect(changed).toEqual([])
+  })
+
+  it('draws no focus outline on Dockview pane containers, pads the on-disk search note, and sizes Peek/Table Dependencies asymmetrically', () => {
+    expect(value('.dv-render-overlay', 'outline')).toBe('none')
+    const onDisk = computed(['.object-search-on-disk'], false, [['.object-search-pane']])
+    expect(onDisk.get('padding')).toBe('var(--varia-space-1) var(--varia-space-2) 0')
+    expect(onDisk.get('padding-bottom')).toBe('var(--varia-space-1)')
+    for (const [grid, first] of [['.peek-dep-cols', '.peek-dep-cols > .peek-dep-section:first-child'], ['.table-inspector-deps', '.table-inspector-deps > section:first-child']]) {
+      expect(value(grid, 'grid-template-columns'), grid).toBe('fit-content(50%) minmax(0, 1fr)')
+      expect(value(first, 'min-width'), first).toBe('220px')
+      const narrow = rules.filter(({ at, selector }) => at.includes('@container inspector-pane (max-width: 455px)') && (selector === grid || selector === first))
+      expect(narrow.find(({ selector }) => selector === grid)?.declarations, grid).toContainEqual({ property: 'grid-template-columns', value: 'minmax(0, 1fr)' })
+      expect(narrow.find(({ selector }) => selector === first)?.declarations, first).toContainEqual({ property: 'min-width', value: '0' })
+    }
+  })
+
+  it('fills every pressed icon button consistently, at rest and under the pointer', () => {
+    const shared = 'button.icon-button[aria-pressed="true"]'
+    expect([value(shared, 'background'), value(shared, 'color'), value(shared, 'transition')])
+      .toEqual(['var(--varia-list-inactiveSelectionBackground)', 'var(--varia-list-inactiveSelectionForeground)', 'none'])
+    for (const ancestor of [['.profile-head'], ['.cell-preview-actions'], ['.table-designer-toolbar'], ['.table-designer-section-head'], ['.object-search-tab-status']]) {
+      const rest = computed(['button', '.icon-button', '[aria-pressed="true"]'], false, [ancestor])
+      const hover = computed(['button', '.icon-button', '[aria-pressed="true"]', ':hover', ':not(:disabled)'], false, [ancestor])
+      expect([rest.get('background-color'), rest.get('color')], ancestor[0]).toEqual(['var(--varia-list-inactiveSelectionBackground)', 'var(--varia-list-inactiveSelectionForeground)'])
+      expect([hover.get('background-color'), hover.get('color')], ancestor[0]).toEqual(['var(--varia-list-inactiveSelectionBackground)', 'var(--varia-list-inactiveSelectionForeground)'])
+    }
+    // Under forced colors, enabled pressed icon buttons take Highlight/HighlightText while disabled pressed ones stay GrayText on transparent.
+    for (const ancestors of [[], [['.explorer-toolbar']]]) {
+      const enabled = computed(['button', '.icon-button', '[aria-pressed="true"]', ':not(:disabled)', ':not([aria-disabled="true"])'], true, ancestors)
+      expect([enabled.get('background-color'), enabled.get('color'), enabled.get('forced-color-adjust')]).toEqual(['Highlight', 'HighlightText', 'none'])
+      for (const dis of [':disabled', '[aria-disabled="true"]']) {
+        const disabled = computed(['button', '.icon-button', '[aria-pressed="true"]', dis], true, ancestors)
+        expect([disabled.get('background-color'), disabled.get('color'), disabled.get('opacity')], `${ancestors.flat().join(' ')} ${dis}`).toEqual(['transparent', 'GrayText', '1'])
+      }
+    }
   })
 
   it('marks what is selected or switched on with the system selection colors', () => {
-    const selected = ['.profile-head .icon-button[aria-pressed="true"]', '.cell-preview-actions .icon-button[aria-pressed="true"]', 'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
+    const selected = ['.icon-button[aria-pressed="true"]', 'button.ui-button[aria-pressed="true"]', '.connection-list-row.selected', '.plan-tools button[aria-pressed="true"]',
       '.deadlock-recent-item[aria-selected="true"]', '.deadlock-node-chip[aria-selected="true"]', '.deadlock-matrix tbody tr[data-selected]', '.qs-plan-legend-pill.is-selected',
       '.ssis-tree-row.is-selected', '.output-views button.active', '.ssis-sub-tab.is-active', '.ssis-dock-tab.is-active', '.ssis-hud-btn.is-active', '.ssis-props-sort-btn.is-active',
       '.ssis-script-ed-mode-card.is-active', '.ssis-lineage-hop.is-selected', '.object-dialog-pages > button[aria-current="page"]', '.quick-input-row.active']
@@ -868,7 +958,7 @@ describe('forced colors', () => {
   })
 
   it('draws the focus ring of a control filled with the selection color in the color of its text', () => {
-    const rings = ['.explorer-toolbar .icon-button[aria-pressed="true"]', '.chip.options-monaco-preview-toggle[aria-expanded="true"]', '.chip[aria-pressed="true"]', '.document-verb[aria-pressed="true"]',
+    const rings = ['.explorer-toolbar .icon-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"])', '.chip.options-monaco-preview-toggle[aria-expanded="true"]', '.chip[aria-pressed="true"]', '.document-verb[aria-pressed="true"]',
       '.segmented-option[aria-checked="true"]', '.tab-style-card.is-active', '.query-bar-action.query-lock-button', '.plan-tools .plan-missing-index-chip']
     const ring = (selector: string) => forced.filter(rule => rule.selector === `${selector}:focus-visible`).flatMap(({ declarations }) => declarations).filter(({ property }) => property.startsWith('outline') && property !== 'outline-offset').at(-1)?.value
     expect(rings.filter(selector => !/^(?:HighlightText|currentColor)$/.test(ring(selector) ?? ''))).toEqual([])
