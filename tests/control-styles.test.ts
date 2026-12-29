@@ -844,8 +844,9 @@ describe('forced colors', () => {
       && declarations.some(({ property, value }) => /^(?:background|border|box-shadow|outline)/.test(property) && value.includes('var(--varia-')))
       .flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => stateOf(selector).length)
     expect(drawn.length).toBeGreaterThan(150)
-    // The rule of a shared class marks a control that adds a class of its own, as long as it wins over the theme's rule for that.
-    const sharedMark = (selector: string) => { const path = selectorPath(selector); return !!path && computed(withNegations(path.at(-1)!), true, path.slice(0, -1)).get('background-color') === 'Highlight' }
+    // The rule of a shared class marks a control that adds a class of its own, as long as it wins over the theme's rule for that,
+    // also over one in a container query.
+    const sharedMark = (selector: string) => { const path = selectorPath(selector); return !!path && [false, true].every(conditional => computed(withNegations(path.at(-1)!), true, path.slice(0, -1), conditional).get('background-color') === 'Highlight') }
     expect([...new Set(drawn.filter(selector => !stateOf(selector).some(state => marked.has(state) || shownOtherwise.has(state)) && !sharedMark(selector)))]).toEqual([])
   })
 
@@ -975,6 +976,33 @@ describe('forced colors', () => {
     }
     // Nor does its label take the hover color in the themes.
     expect(value(`${estimate}, ${estimate}:hover`, 'color')).toBe('var(--varia-button-secondaryForeground)')
+  })
+
+  it('draws no ring in a color of the theme, or of the fill, on any control filled with the selection color', () => {
+    const sources = globSync('src/renderer/src/**/*.tsx').map(file => new Set(readFileSync(file, 'utf8').match(/[\w-]+/g)))
+    const names = (tokens: readonly string[]) => tokens.filter(token => token.startsWith('.')).map(token => token.slice(1))
+    /** Whether some source file names the classes of both, so that the control may lie in that place. */
+    const together = (path: readonly string[], place: readonly string[]) => names(path).length > 0 && names(place).length > 0 && sources.some(words => [...names(path), ...names(place)].every(name => words.has(name)))
+    const simple = (tokens: readonly string[]) => tokens.filter(token => !/^:(?:not|hover|focus)/.test(token))
+    // The places whose buttons, whatever their class, have a ring of their own.
+    const places = allRules.flatMap(({ selector, declarations }) => declarations.some(({ property }) => /^outline(?:-color)?$/.test(property)) ? selectorAlternatives(selector) : [])
+      .flatMap(selector => { const path = selectorPath(selector); return path && path.length > 1 && path.at(-1)!.includes(':focus-visible') && !names(path.at(-1)!).length ? [path.slice(0, -1).map(simple)] : [] })
+    expect(places).toContainEqual([['.rg-compare-bar']])
+    // Data and colors to pick from, whose ring lies on the page.
+    const outside = new Set(['.ssis-history-bar', '.connect-swatch-btn', '.tab-studio-swatch'])
+    const filled = forced.filter(({ declarations }) => declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value === 'Highlight')).flatMap(({ selector }) => selectorAlternatives(selector))
+      .flatMap(selector => { const path = selectorPath(selector); return path ? [path.map(simple)] : [] })
+      .filter(path => path.at(-1)!.length && !path.at(-1)!.some(token => token.startsWith('::') || outside.has(token)) && (path.at(-1)![0] === 'button' || names(path.at(-1)!).some(name => buttons.has(name))))
+    expect(filled.length).toBeGreaterThan(100)
+    const wrong = new Set<string>()
+    for (const path of filled) {
+      const own = withNegations([...new Set(['button', ...path.at(-1)!, ':focus', ':focus-visible'])])
+      for (const ancestors of [path.slice(0, -1), ...places.filter(place => together(path.flat(), place.flat())).map(place => [...place, ...path.slice(0, -1)])]) for (const conditional of [false, true]) {
+        const style = computed(own, true, ancestors, conditional), ring = style.get('outline-color') ?? ''
+        if (style.get('background-color') === 'Highlight' && /var\(|(?<![\w-])Highlight(?!\w)/.test(ring)) wrong.add(`${[...ancestors, path.at(-1)!].map(tokens => tokens.join('')).join(' ')}: ${ring}`)
+      }
+    }
+    expect([...wrong].sort()).toEqual([])
   })
 
   it('fills the chosen page and cards of Options with the selection color, also right after a click', () => {

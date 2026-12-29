@@ -6234,7 +6234,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .agent-recommended-by { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); min-height: var(--varia-control); }
 .agent-recommended .property-input[type="number"] { width: 80px; }
 @media (forced-colors: active) {
-  button.agent-alert-method[aria-pressed="true"], .agent-operators-grid [data-selected] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  button.agent-alert-method[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .agent-operators-grid td[data-changed] .agent-operators-cell { border-color: Highlight; }
 }
 
@@ -16601,14 +16601,31 @@ button.agent-job-diff-step-btn[aria-pressed="true"] { background: var(--varia-li
     /* It covers the icon under it in the fill of the button. */
     & .ssis-corner-count { background: Highlight; box-shadow: 0 0 0 1px Highlight; }
   }
+  /* These draw their ring in the theme's color, which their own fill, or the place they are in, would keep. */
+  :is(
+    .title-bar-menus button,
+    .title-bar-menus button[data-menubar-focused],
+    .results-segments button[aria-pressed="true"],
+    .results-segments button[aria-expanded="true"],
+    button.rg-compare-exact[aria-pressed="true"],
+    button.rg-compare-chip[aria-pressed="true"],
+    .rg-summary-pill[data-copied="true"],
+    .plan-menu-item,
+    .agent-jobs-menu-item,
+    .ssis-selection-overflow-item,
+    button.agent-alert-method[aria-pressed="true"],
+    button.agent-operators-head[aria-pressed="true"],
+    .agent-operators-cell[data-set],
+    .agent-operators-grid td[data-changed] .agent-operators-cell
+  ):focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
   .connection-list-row.selected .connect-live-dot { outline-color: HighlightText; }
   /* The buttons over the end of a row's name cover it in the row's fill. */
   .ssis-tree-row.is-selected { --ssis-row-background: Highlight; }
   /* Clear of the row's ring too, which is thicker and further in here. */
   .ssis-tree-row.is-selected .ssis-tree-acts { top: 3px; bottom: 3px; }
   :is(.column-filter-item, .column-filter-action).active { outline-color: HighlightText; }
-  /* An outline leaves what is inside as it is: coloured bars, and fields and toggles with states of their own. */
-  .deadlock-fallback-card[data-selected], .ssis-gantt-row.is-selected, .ssis-diff-prop-tr.is-selected, .agent-several-table tr[aria-selected="true"], .cross-engine-pane.is-active > .cross-engine-pane-header { outline: 2px solid Highlight; outline-offset: -2px; }
+  /* An outline leaves what is inside as it is: coloured bars, and fields, cells and toggles with states of their own. */
+  .agent-operators-grid [data-selected], .deadlock-fallback-card[data-selected], .ssis-gantt-row.is-selected, .ssis-diff-prop-tr.is-selected, .agent-several-table tr[aria-selected="true"], .cross-engine-pane.is-active > .cross-engine-pane-header { outline: 2px solid Highlight; outline-offset: -2px; }
   /* The colours a person picks from are the content, and stay. */
   .connect-swatch-btn, .tab-studio-swatch { forced-color-adjust: none; border-color: CanvasText; }
   /* Their text color is the theme's, and the ring lies on the page. */
