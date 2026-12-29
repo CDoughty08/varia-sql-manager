@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { tableLimits, type TablePropertiesModel } from '../../../shared/actions/tables.ts'
 import { kindSpecs } from '../../../shared/explorer/catalog.ts'
 import { isPeekKind, type PeekDependency, type PeekList, type PeekListId } from '../../../shared/explorer/peek.ts'
@@ -52,11 +52,6 @@ const definitionEditorUse = {
   inEditorPane: true
 } as const
 
-/** Moves focus back to the selected inspector tab before Retry removes the Retry button from the DOM. */
-function focusSelectedInspectorTab(event: MouseEvent<HTMLButtonElement>): void {
-  event.currentTarget.closest('[data-object-inspector]')?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
-}
-
 interface TabProps {
   readonly state: TablePropertiesState
   readonly model: TablePropertiesModel
@@ -64,6 +59,27 @@ interface TabProps {
   readonly editable: boolean
   readonly errors: ReadonlyMap<string, string>
   readonly service: TablePropertiesService
+}
+
+/** A tab's part that could not be read: the shared error, whose Retry reads that part again. */
+function ReadFailure({ state, tab, message, connected, service }: {
+  readonly state: TablePropertiesState
+  readonly tab: TableInspectorTabId
+  readonly message: string
+  readonly connected: boolean
+  readonly service: TablePropertiesService
+}) {
+  const retry = useRef<HTMLButtonElement>(null)
+  return <InlineError className="table-inspector-failure" message={message} context={`Table Properties - ${state.label} on ${state.server}`} actions={[{
+    label: 'Retry',
+    disabled: !connected,
+    buttonRef: retry,
+    run: () => {
+      // The button goes away as the read starts again, so the focus moves to the shown tab first.
+      retry.current?.closest('[data-object-inspector]')?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
+      service.retryTab(state.id, tab)
+    }
+  }]} />
 }
 
 function ModelPlaceholder({ state }: { readonly state: TablePropertiesState }) {
@@ -176,11 +192,7 @@ function DefinitionTab({ state, part, editor, connectionId, connected, service }
     </div>
     <div className="table-inspector-editor-fill">
       {(!part || part.status === 'loading') && <p className="table-inspector-note" role="status"><Icon name="loading" spin />Loading the definition…</p>}
-      {part?.status === 'error' && <div className="table-inspector-note error" role="alert">
-        <span>{part.message}</span>
-        <button type="button" className="ui-button table-inspector-toolbar-btn" data-control-variant="secondary" disabled={!connected}
-          onClick={event => { focusSelectedInspectorTab(event); service.retryTab(state.id, 'definition') }}>Retry</button>
-      </div>}
+      {part?.status === 'error' && <ReadFailure state={state} tab="definition" message={part.message} connected={connected} service={service} />}
       {part?.status === 'ready' && text === undefined && <p className="table-inspector-note">{peekMessages.noDefinition}</p>}
       {text !== undefined && <div ref={slot} className="peek-editor" />}
     </div>
@@ -220,11 +232,7 @@ function CatalogListTab({ state, id, tabId, list, part, connected, service }: {
   readonly service: TablePropertiesService
 }) {
   if (!part || part.status === 'loading') return <p className="table-inspector-note" role="status"><Icon name="loading" spin />Loading…</p>
-  if (part.status === 'error') return <div className="table-inspector-note error" role="alert">
-    <span>{part.message}</span>
-    <button type="button" className="ui-button table-inspector-toolbar-btn" data-control-variant="secondary" disabled={!connected}
-      onClick={event => { focusSelectedInspectorTab(event); service.retryTab(state.id, tabId) }}>Retry</button>
-  </div>
+  if (part.status === 'error') return <ReadFailure state={state} tab={tabId} message={part.message} connected={connected} service={service} />
   return <div className="table-inspector-grid-fill">
     <PeekListGrid id={id} list={list} preset="page" fill objectName={state.label} />
     {list?.truncated && <p className="table-inspector-note">There are more items than are listed.</p>}
@@ -251,7 +259,7 @@ function DependencyGroup({ title, items, truncated, connected, onOpen }: {
       ? <p className="field-note">{peekMessages.noDependencies}</p>
       : <ul className="table-inspector-dep-list">{items.map((dependency, index) => {
         const icon = <ExplorerIcon name={dependency.kind ? kindSpecs[dependency.kind].icon : 'references'} />
-        const note = dependency.foreignKey ? 'Foreign key' : dependency.kind ? kindSpecs[dependency.kind].title : undefined
+        const note = [dependency.kind ? kindSpecs[dependency.kind].title : undefined, dependency.foreignKey ? 'Foreign key' : undefined].filter(Boolean).join(' · ') || undefined
         const name = dependencyName(dependency)
         const body = <>{icon}<bdi className="table-inspector-dep-name">{name}</bdi>{note && <span className="table-inspector-dep-kind">{note}</span>}</>
         return <li key={`${name}-${index}`} className="table-inspector-dep-item">
@@ -274,11 +282,7 @@ function DependenciesTab({ state, part, connectionId, connected, service }: {
 }) {
   const { documents, peekTabs } = useWorkbench()
   if (!part || part.status === 'loading') return <p className="table-inspector-note" role="status"><Icon name="loading" spin />Loading dependencies…</p>
-  if (part.status === 'error') return <div className="table-inspector-note error" role="alert">
-    <span>{part.message}</span>
-    <button type="button" className="ui-button table-inspector-toolbar-btn" data-control-variant="secondary" disabled={!connected}
-      onClick={event => { focusSelectedInspectorTab(event); service.retryTab(state.id, 'dependencies') }}>Retry</button>
-  </div>
+  if (part.status === 'error') return <ReadFailure state={state} tab="dependencies" message={part.message} connected={connected} service={service} />
   const openDependency = (dependency: PeekDependency) => {
     if (!connected || !connectionId || !dependency.kind || !dependency.schema || !canFollowDependency(dependency)) return
     const object = { kind: dependency.kind, ...(state.target.database === undefined ? {} : { database: state.target.database }), schema: dependency.schema, name: dependency.name }
@@ -366,11 +370,7 @@ function PreviewRowsTab({ state, part, connected, service }: {
   const key = part?.status === 'ready' ? part.value.key : undefined
   const tab = useServiceSelector(results, all => key === undefined ? undefined : all[key])
   if (!part || part.status === 'loading') return <p className="table-inspector-note" role="status"><Icon name="loading" spin />Reading the preview rows…</p>
-  if (part.status === 'error') return <div className="table-inspector-note error" role="alert">
-    <span>{part.message}</span>
-    <button type="button" className="ui-button table-inspector-toolbar-btn" data-control-variant="secondary" disabled={!connected}
-      onClick={event => { focusSelectedInspectorTab(event); service.retryTab(state.id, 'preview') }}>Retry</button>
-  </div>
+  if (part.status === 'error') return <ReadFailure state={state} tab="preview" message={part.message} connected={connected} service={service} />
   if (!tab?.sets.length) return <p className="table-inspector-note">{peekMessages.rowsUnavailable}</p>
   const read = tab.summary?.resultSets[0]?.rowsRead
   return <div className="table-inspector-preview" data-peek-rows="">

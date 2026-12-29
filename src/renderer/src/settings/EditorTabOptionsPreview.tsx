@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type FocusEvent } from 'react'
+import { useState, type CSSProperties, type FocusEvent, type PointerEvent } from 'react'
 import { settingDef, type SettingKey } from '../../../shared/settings/catalog'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import {
@@ -23,12 +23,14 @@ interface Props {
   readonly draft: OptionsDraft
   readonly theme?: ThemeState['active']
   readonly errors?: ReadonlyMap<string, string>
+  /** The setting whose wrong value is being corrected: its field stays until the focus leaves it. */
+  readonly correcting?: SettingKey
   readonly onChange: (key: SettingKey, text: string) => void
   readonly onReset: (key: SettingKey) => void
-  readonly onFocusKey: (key: string) => void
+  readonly onFocusKey: (key: SettingKey) => void
   /** A typed value's field lost the focus: the dialog checks it, as it does its own rows. */
   readonly onBlurKey?: (key: SettingKey) => void
-  readonly onHoverKey: (key: string | undefined) => void
+  readonly onHoverKey: (key: SettingKey) => void
 }
 
 interface PreviewTabDef {
@@ -201,6 +203,7 @@ export default function EditorTabOptionsPreview({
   draft,
   theme,
   errors,
+  correcting,
   onChange,
   onReset,
   onFocusKey,
@@ -218,6 +221,8 @@ export default function EditorTabOptionsPreview({
   const rawCustomColor = String(draft['textEditor.editorTab.indicatorCustomColor'] ?? presentation.customColor)
   const customColorError = errors?.get('textEditor.editorTab.indicatorCustomColor')
     ?? valueProblem(settingDef('textEditor.editorTab.indicatorCustomColor'), rawCustomColor)
+  // A color that cannot be saved stops OK, so its field shows whatever the mode.
+  const showCustomColor = presentation.colorMode === 'custom' || customColorError !== undefined || correcting === 'textEditor.editorTab.indicatorCustomColor'
 
   const tintHexForContrast = presentation.colorMode === 'custom'
     ? presentation.customColor
@@ -284,8 +289,7 @@ export default function EditorTabOptionsPreview({
     'data-studio-row': key,
     // The custom color's row is inside the color mode's: a field speaks for the row nearest to it.
     onFocus: (event: FocusEvent<HTMLElement>) => { if (event.target.closest('[data-studio-row]') === event.currentTarget) onFocusKey(key) },
-    onPointerEnter: () => onHoverKey(key),
-    onPointerLeave: () => onHoverKey(undefined)
+    onPointerOver: (event: PointerEvent<HTMLElement>) => { if ((event.target as Element).closest('[data-studio-row]') === event.currentTarget) onHoverKey(key) }
   })
 
   return <section className="tab-studio" aria-label="Editor Tab Emphasis Studio">
@@ -469,8 +473,9 @@ export default function EditorTabOptionsPreview({
               onFocus={() => onFocusKey('textEditor.editorTab.indicatorColorMode')}
               dataSetting="textEditor.editorTab.indicatorColorMode"
             />
-            {presentation.colorMode === 'custom' && (
-              <div className="tab-studio-swatch-row" {...rowHover('textEditor.editorTab.indicatorCustomColor')}>
+            {showCustomColor && (
+              <div className="tab-studio-swatch-row" {...rowHover('textEditor.editorTab.indicatorCustomColor')}
+                onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) onBlurKey?.('textEditor.editorTab.indicatorCustomColor') }}>
                 {calmTabAccentSwatches.map(sw => {
                   const selected = presentation.customColor === sw.hex.toLowerCase()
                   return <button
@@ -505,7 +510,6 @@ export default function EditorTabOptionsPreview({
                   aria-errormessage={customColorError ? `${controlId('textEditor.editorTab.indicatorCustomColor')}-error` : undefined}
                   onChange={event => onChange('textEditor.editorTab.indicatorCustomColor', event.target.value)}
                   onFocus={() => onFocusKey('textEditor.editorTab.indicatorCustomColor')}
-                  onBlur={() => onBlurKey?.('textEditor.editorTab.indicatorCustomColor')}
                 />
                 {customColorError && (
                   <span className="options-field-error" id={`${controlId('textEditor.editorTab.indicatorCustomColor')}-error`}>
