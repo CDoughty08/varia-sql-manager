@@ -61,7 +61,10 @@ function PaneRows({ onFocusLost, children }: { readonly onFocusLost: () => void;
 }
 
 /** `empty`: what the pane says over its grid's header when the table is there but has no rows (no blocking, nothing running). */
-export default function PaneState({ problem, hasRows, waiting, empty, children }: { readonly problem: PaneProblem | undefined; readonly hasRows: boolean; readonly waiting: PaneWaiting; readonly empty?: string; readonly children: ReactNode }) {
+export default function PaneState({ problem, hasRows, waiting, empty, emptyAction, children }: {
+  readonly problem: PaneProblem | undefined; readonly hasRows: boolean; readonly waiting: PaneWaiting
+  readonly empty?: string; readonly emptyAction?: { readonly label: string; readonly run: () => void }; readonly children: ReactNode
+}) {
   const pane = useRef<HTMLDivElement>(null)
   // To the pane's tab, which is always in view and reaches the other panes.
   const toTab = () => {
@@ -79,7 +82,9 @@ export default function PaneState({ problem, hasRows, waiting, empty, children }
       {!hasRows && !problem && (waiting === 'loading'
         ? <div className="activity-pane-loading"><Skeleton rows={6} label="Waiting for the first sample" /></div>
         : <p className="activity-pane-loading activity-note">{paneWaitingNote[waiting]}</p>)}
-      {hasRows && !problem && empty && <p className="activity-pane-empty activity-note">{empty}</p>}
+      {hasRows && !problem && empty && (emptyAction
+        ? <div className="activity-pane-empty"><p className="activity-note">{empty}</p><button type="button" className="ui-button" data-control-variant="secondary" onClick={emptyAction.run}>{emptyAction.label}</button></div>
+        : <p className="activity-pane-empty activity-note">{empty}</p>)}
     </div>
   </div>
 }

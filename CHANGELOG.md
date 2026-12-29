@@ -8,6 +8,23 @@
 
 ### Fixes
 
+- **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
+- **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
+- **Match count cut off in the plan outline:** It now reads "20 matches", or "20 ranked" when the operators are ranked.
+- **Empty plan outline when a filter matched nothing:** It now says that no operators match and has Clear filters. So does the Sessions list in Activity Monitor.
+- **Long names in Missing indexes needing a scroll bar:** They now wrap.
+- **Repeated and empty rows in a plan's properties:** Each value of a thread is listed once, and an operator without an object has no Object row. An empty section says None when the plan has nothing for it, and says so when the plan did not record it or was too large to keep it.
+- **Query Store's Script drawer hiding the plan:** The drawer now opens as high as its script, and the plan keeps its height and zoom, also when you go to another tab and back.
+- **Query Store's search box out of view:** The search box of Tracked Queries and its Find button are now above the list, and choosing a view no longer moves the View list.
+- **Activity Monitor moving when the first sample arrived:** The tiles now have their full height from the start, and the charts have their time labels.
+- **Pause not changing its name:** While Activity Monitor is paused, the button now reads Resume.
+- **Tiles going blank after Resume:** Tiles that show a rate now keep their last figures, dimmed, until the next one arrives. An old figure never marks a tile as past its threshold.
+- **Activity Monitor moving when its server disconnected:** The server line now stays, with the message and Reconnect at its end, and nothing below it moves.
+- **Different controls for the same choice in Activity Monitor:** The views of Sessions and the rankings of Recent Expensive Queries now look and work like the choices in the other panes.
+- **Buffer Pool page cut off:** Its text is now one short line that fits the pane.
+- **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
+- **Uneven bars in the Log File Viewer:** The bar above the logs and the one above the entries now have the same height.
+- **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
 - **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
 - **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.
