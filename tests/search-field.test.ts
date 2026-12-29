@@ -87,7 +87,13 @@ describe('SearchField', () => {
   })
 
   it('is as tall as the fields beside it in a filter form', () => {
-    expect(stylesheetRules().find(rule => rule.selector === '.bq-jobs .ssis-filter-field > input, .bq-jobs .ssis-filter-field > select')?.declarations).toEqual([expect.objectContaining({ property: 'height', value: 'var(--varia-control)' })])
+    const rules = stylesheetRules()
+    expect(rules.find(rule => rule.selector === '.ssis-filter-field > input, .ssis-filter-field > select')?.declarations)
+      .toContainEqual(expect.objectContaining({ property: 'height', value: 'var(--varia-control)' }))
+    expect(rules.find(rule => rule.selector === '.ssis-filter-clear')?.declarations)
+      .toContainEqual(expect.objectContaining({ property: 'height', value: 'var(--varia-control)' }))
+    expect(rules.find(rule => rule.selector === '.ssis-filter-fields > .checkbox-label')?.declarations)
+      .toContainEqual(expect.objectContaining({ property: 'color', value: 'var(--varia-descriptionForeground)' }))
   })
 
   it('leaves out only the typed line of a picker, the labelled fields of a filter form, and the results toolbar\'s own box', () => {

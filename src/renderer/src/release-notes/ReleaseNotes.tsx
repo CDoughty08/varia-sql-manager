@@ -1,10 +1,23 @@
 import { bundledReleaseNotes, releaseNotesFor } from '../../../shared/releases/catalog'
+import { compareVersions } from '../../../shared/updates'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import DocumentFrame, { type FrameSection } from '../kit/DocumentFrame'
 import EmptyState from '../kit/EmptyState'
 import { initialFrameState } from '../kit/document-frame'
 import { releaseSections } from './ReleaseNotesService'
 import { releaseNoteGroups, type ReleaseNote } from '../../../shared/releases/schema'
+
+/** Builds newest-first release options from bundled notes, inserting any missing extra version in semantic order. */
+export function releaseVersionOptions(bundled: readonly string[], ...extras: readonly (string | undefined)[]): string[] {
+  const versions = [...bundled]
+  for (const extra of extras) {
+    if (!extra || versions.includes(extra)) continue
+    const index = versions.findIndex(item => compareVersions(extra, item) > 0)
+    if (index === -1) versions.push(extra)
+    else versions.splice(index, 0, extra)
+  }
+  return versions
+}
 
 /** A change's heading sits one level below its area's, or directly under the category when it has no area. */
 function Note({ change, level }: { readonly change: ReleaseNote; readonly level: 3 | 4 }) {
@@ -22,7 +35,7 @@ export default function ReleaseNotes({ documentId }: { readonly documentId: stri
       ? <section key={group.area} className="release-note-area" aria-label={group.area}><h3 className="release-note-area-title">{group.area}</h3>{group.changes.map(change => <Note key={change.title} change={change} level={4} />)}</section>
       : group.changes.map(change => <Note key={change.title} change={change} level={3} />))}
   </div> }))
-  const options = [...new Set([version, installed, ...bundledReleaseNotes.map(note => note.version)].filter((value): value is string => !!value))]
+  const options = releaseVersionOptions(bundledReleaseNotes.map(note => note.version), version, installed)
   const installedNotes = installed && releaseNotesFor(installed)
   return <DocumentFrame key={version ?? 'unavailable'} id={documentId} title="Release Notes" subtitle={version ? `Version ${version}` : 'Version unavailable'}
     attributes={{ 'data-release-notes': documentId }}

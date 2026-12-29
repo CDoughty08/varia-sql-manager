@@ -181,8 +181,7 @@ export function OpenTransactionChip({
       <span>{uncommittable ? 'Uncommittable Transaction' : unknown ? 'Transaction State Unknown' : 'Open Transaction'}</span>
     </div>
     <dl className="query-txn-details">
-      <dt>{provider === 'bigquery' ? 'Session' : '@@TRANCOUNT'}</dt>
-      <dd>{unknown && transaction.tranCount === 0 ? 'Unknown' : transaction.tranCount}</dd>
+      {provider !== 'bigquery' && <><dt>@@TRANCOUNT</dt><dd>{unknown && transaction.tranCount === 0 ? 'Unknown' : transaction.tranCount}</dd></>}
       {elapsed && <><dt>Open for</dt><dd>{elapsed}</dd></>}
       {serverLabel && <><dt>{provider === 'bigquery' ? 'Project' : 'Server'}</dt><dd title={serverLabel}>{serverLabel}</dd></>}
       {database && <><dt>{provider === 'bigquery' ? 'Dataset' : 'Database'}</dt><dd title={database}>{database}</dd></>}

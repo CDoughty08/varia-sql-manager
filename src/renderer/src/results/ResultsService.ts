@@ -456,6 +456,8 @@ export interface TabViewState {
   narrow?: ReadonlySet<EntryKey>; held?: StackPlacement
   /** The grid last focused in this query, even when a toolbar or a caption now has focus. */
   profiled?: { readonly entry: EntryKey; readonly ordinal?: number }
+  /** Scroll offset of the Column Profile cards list, kept across Messages/tab switches for the same result. */
+  profileScroll?: { readonly entry: EntryKey; readonly top: number; readonly active: number | undefined }
   /** One completed scan per query. Replace the map on success so neither a discarded result nor the
    *  views used to read it are kept alive by a folded panel. */
   lastProfile?: WeakMap<ResultHandle, {

@@ -6,9 +6,9 @@ import {
 } from './catalog.ts'
 import type { SsisCatalogModel } from './schema.ts'
 
-/** The document's tab and header: "Catalog Properties - SSISDB", as SSMS titles the dialog. */
+/** The document's subtitle ("Catalog Properties") and its tab's name ("Catalog Properties - SQL01"), naming the server as Operations does. */
 export const catalogPropertiesTitle = 'Catalog Properties'
-export const catalogPropertiesTabName = (name: string): string => `${catalogPropertiesTitle} - ${name}`
+export const catalogPropertiesTabName = (server: string): string => `${catalogPropertiesTitle} - ${server}`
 
 const specByName: ReadonlyMap<string, CatalogPropertySpec> = new Map(catalogPropertySpecs.map(spec => [spec.name, spec]))
 export const catalogPropertySpec = (name: string): CatalogPropertySpec | undefined => specByName.get(name)

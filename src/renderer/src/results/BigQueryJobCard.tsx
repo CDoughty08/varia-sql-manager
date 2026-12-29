@@ -317,14 +317,14 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
             setExpanded(!expanded)
           }}>
           <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
-          <span>{expanded ? 'Hide job info' : 'Job details'}</span>
+          <span>{expanded ? 'Hide job details' : 'Job details'}</span>
         </button>
       </div>
     </div>
 
     {expanded && <div id={detailsId} ref={detailsRef} className="bq-job-details">
       <dl className="bq-job-facts">
-        {facts.map(fact => <div key={fact.label} className="bq-job-fact">
+        {facts.map(fact => <div key={fact.label} className="bq-job-fact" data-wide={fact.wide || undefined}>
           <dt>{fact.label}</dt>
           <dd>{fact.lead}{fact.mono ? <span className="bq-job-mono">{fact.value}</span> : fact.value}</dd>
         </div>)}

@@ -1,7 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from 'react'
 import { ComparisonNavigation } from './PlanHistoryService'
 import { usePlanReservation } from './usePlanReservation'
 import EmptyState from '../kit/EmptyState'
+import { useFocusLost } from '../kit/focus-lost'
 import { formatDateClock } from '../kit/format'
 import Icon from '../Icon'
 import { windows } from '../core/windows'
@@ -31,11 +32,16 @@ const mark = (operator: ComparisonIndex['operators'][number]) => operator.status
 /** Plan History owns the immutable inputs (or standalone `initialInputs` owns its own local run). While mounted, each frozen input keeps one preparation scope for as long as it is held, so a swap
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
  * or unmounting drops the scopes. Hiding detaches readers and releases cached models while in-flight parses settle. */
-export default function PlanComparison({ initialInputs, active: selectedView = true, close, documentId }: {
+export default function PlanComparison({ initialInputs, active: selectedView = true, close, documentId, firstInputRef, onCloseFocusLost }: {
   initialInputs?: readonly [ComparisonInput, ComparisonInput]; active?: boolean; close(): void
   /** The comparison's own tab, when it has one. */
   documentId?: string
+  /** Optional ref attached to the Left plan list so Plan History can move focus here when opening a comparison. */
+  firstInputRef?: RefObject<HTMLSelectElement | null>
+  /** Called when the Close comparison button unmounts while holding focus, so Plan History can move focus back. */
+  onCloseFocusLost?: () => void
 }) {
+  const closeButtonRef = useFocusLost<HTMLButtonElement>(onCloseFocusLost)
   const container = useRef<HTMLElement>(null)
   const [hidden, setHidden] = useState(false)
   // Also release the pair when its owner document hides before the workbench unmounts the tab.
@@ -287,7 +293,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   }, [comparison])
   return <section ref={container} className="plan-comparison" data-plan-comparison={documentId} aria-label="Plan comparison">
     <div className="comparison-controls">
-      {sideNames.map((side, index) => <label key={side}>{side} plan <select className="ui-field" aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
+      {sideNames.map((side, index) => <label key={side}>{side} plan <select ref={index === 0 ? firstInputRef : undefined} className="ui-field" aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {
         if (pickSide(index, event.target.value)) { setComparison(undefined); setCaptureError('') }
       }}>
@@ -299,7 +305,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
         swap(); setCaptureError(''); setComparison(undefined)
       }}>Swap plans</button>
       <button type="button" onClick={() => { void commands.execute('file.open', undefined, 'toolbar') }} disabled={docs.busy}>Open saved plan…</button>
-      <button type="button" onClick={close}>Close comparison</button>
+      <button ref={closeButtonRef} type="button" onClick={close}>Close comparison</button>
       <label><input type="checkbox" checked={linked} onChange={event => {
         configure({ linked: event.target.checked })
         if (event.target.checked) {
