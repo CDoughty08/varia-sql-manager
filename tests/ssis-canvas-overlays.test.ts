@@ -758,7 +758,8 @@ describe('designer layout rules', () => {
   it('leaves the property grid its own field sizes inside a dialog', () => {
     const dialogFields = css.split('\n').filter(line => /^\.connection-modal (input|select)\S*:where\(/.test(line))
     expect(dialogFields).toHaveLength(2)
-    for (const line of dialogFields) expect(line).toContain(':where(:not(.ui-field, [class^="ssis-props-"]))')
+    expect(dialogFields.find(line => line.startsWith('.connection-modal input'))).toContain(':where(:not(.ui-field, [type="radio"], [class^="ssis-props-"]))')
+    expect(dialogFields.find(line => line.startsWith('.connection-modal select'))).toContain(':where(:not(.ui-field, [class^="ssis-props-"]))')
   })
 
   it('keeps red in the Timeline for failures, not for the critical path of a run that succeeded', () => {

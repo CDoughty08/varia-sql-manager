@@ -180,6 +180,12 @@ html, body { overflow: clip; }
 .execute:not(.primary) { color: var(--varia-successForeground); }
 kbd { padding: 0 4px; color: var(--varia-keybindingLabel-foreground); font: var(--varia-size-xs)/14px var(--varia-font-ui); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); }
 select, input, textarea.property-input { background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-input-foreground); padding: 7px 9px; font-size: var(--varia-size-sm); line-height: 16px; }
+/* Native checks and dots paint over the field colors. Expose them only on empty controls, keeping Chromium's 13 px
+   size unless the form sets one. Radios in a group without a selection also match :indeterminate. */
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  input:where([type="checkbox"]:not(:indeterminate), [type="radio"]):where(:enabled:not(:checked, [aria-disabled="true"], .switch)) { appearance: none; flex: none; width: 13px; height: 13px; padding: 0; }
+  input:where([type="radio"]) { border-radius: 50%; }
+}
 /* A .ui-field colors its own outline below: a border color here would also show its list's transparent side borders. */
 select:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]), textarea.property-input:hover:not(.ui-field, :disabled, :focus-visible, [aria-invalid="true"]) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
@@ -3748,7 +3754,7 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .property-row > input, .property-row > select, .property-input-action > input:not([type="color"]), .property-input-action > select { width: 100%; min-width: 0; }
 .property-row > input:where(:not(.ui-field)), .property-row > select:where(:not(.ui-field)), .property-input-action > input:not([type="color"]):where(:not(.ui-field)), .property-input-action > select:where(:not(.ui-field)) { height: 28px; }
 /* The property grid (ssis-properties.css) sizes its own fields, so its rows are the same in a dialog and in the Properties pane. */
-.connection-modal input:not([type="checkbox"]):not([type="color"]):where(:not(.ui-field, [class^="ssis-props-"])) { padding: 4px 8px; line-height: 16px; }
+.connection-modal input:not([type="checkbox"]):not([type="color"]):where(:not(.ui-field, [type="radio"], [class^="ssis-props-"])) { padding: 4px 8px; line-height: 16px; }
 .connection-modal select:where(:not(.ui-field, [class^="ssis-props-"])) { padding: 0 8px; height: 28px; line-height: 16px; }
 .property-row input:disabled:where(:not(.ui-field)), .property-row select:disabled:where(:not(.ui-field)) { opacity: .5; }
 .property-input-action { display: flex; align-items: center; gap: 6px; min-width: 0; }
