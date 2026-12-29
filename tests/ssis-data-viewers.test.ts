@@ -20,7 +20,8 @@ import { selectAll } from '../src/renderer/src/grid/selection'
 import { buildDataViewerMarks, computeViewerDisplayOrder, dataViewerDescriptor, dataViewerWidest, DataViewerSource, runDataViewerCopy } from '../src/renderer/src/ssis-studio/DataViewerGrid'
 import { viewerSampleNote, viewerStatusBadge } from '../src/renderer/src/ssis-studio/DataViewerPanel'
 import { canvasStatusLabels, runStatusChip } from '../src/renderer/src/ssis-studio/run-status-labels'
-import { boundedLog } from '../src/renderer/src/ssis-studio/services/execution-reducer'
+import { boundedLog, SsisExecutionEventReducer } from '../src/renderer/src/ssis-studio/services/execution-reducer'
+import { initialSsisStudioSnapshot } from '../src/renderer/src/ssis-studio/services/types'
 import { buildExecutionOutputGroups } from '../src/renderer/src/ssis-studio/ExecutionOutputLog'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
@@ -1265,5 +1266,240 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
       const declared = /const int MaxBatchRows = ([\d_]+);/.exec(readFileSync(file, 'utf8'))?.[1]
       expect(Number(declared?.replaceAll('_', '')), file).toBe(ssisDataViewerLimits.maxBatchRows)
     }
+  })
+})
+
+describe('a run whose Data Viewers or package tab are closed', () => {
+  const of = (runId: string) => {
+    const at = { runId, packageId: 'pkg-1' }
+    return {
+      started: { type: 'started', ...at, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 101, skippedExecutableIds: [] },
+      task: { type: 'nodeStatus', ...at, updates: [{ executableId: 'loop-1', name: 'Loop', status: 'running' }] },
+      log: (message: string) => ({ type: 'log', ...at, entries: [{ seq: 1, timestamp: '2026-12-06T03:00:05.000Z', level: 'info', source: 'Loop', message }] }),
+      canceled: { type: 'completed', ...at, status: 'cancelled', elapsedMs: 2100, errorCount: 0, warningCount: 0, droppedEvents: 0, message: 'Execution canceled.' },
+      meta: (viewerId: string, iterationIndex = 1, columns: readonly SsisDataViewerColumn[] = [{ name: 'Id', lineageId: '1', dataType: 'DT_I4' }]) => ({
+        type: 'viewerMeta', ...at, viewerId, taskId: 'dft-1', pathId: `path-${viewerId}`, pathName: `Path ${viewerId}`, iterationIndex, columns, optimizedOutCount: columns.length ? 0 : 2, columnsTruncated: false, paused: false
+      }),
+      batch: (viewerId: string, rows: readonly (readonly string[])[] = [['1']], totalRowsSeen = rows.length) => ({
+        type: 'viewerBatch', ...at, viewerId, seq: 1, iterationIndex: 1, bufferIndex: 1, rows, totalRowsSeen, rowsSampled: rows.length, truncatedCells: 0, rowsCapped: false, bytesCapped: false, paused: false, endOfRowset: false
+      })
+    } as unknown as {
+      readonly started: SsisExecutionEvent; readonly task: SsisExecutionEvent; readonly canceled: SsisExecutionEvent; readonly log: (message: string) => SsisExecutionEvent
+      readonly meta: (viewerId: string, iterationIndex?: number, columns?: readonly SsisDataViewerColumn[]) => SsisExecutionEvent
+      readonly batch: (viewerId: string, rows?: readonly (readonly string[])[], totalRowsSeen?: number) => SsisExecutionEvent
+    }
+  }
+  const callbacks = () => ({ isWorkspaceEverOpened: () => false, trackLocalLongRun: vi.fn(), releaseLocalLongRun: vi.fn() })
+
+  /** The renderer's service on main's own viewer IPC; `toMain` and `toRenderer` deliver one event to one side, `emit` to both. */
+  async function openStudio(stop: (input: { runId: string }) => Promise<unknown> = async ({ runId }) => ({ ok: true, value: { runId, stopped: true, found: true } }), starting?: Promise<void>) {
+    let nextRun = 1, toRenderer: (event: SsisExecutionEvent) => void = () => {}
+    const activeRuns: { runId: string; packageId: string }[] = []
+    const control = vi.fn(async (input: object) => ({ ok: true, value: { ...input, applied: true, found: true, state: 'detached' } }))
+    const main = new SsisExecutionService({
+      session: {}, trust: { isTrusted: async () => true }, client: { supported: true, getActiveRuns: () => activeRuns }
+    } as unknown as SsisExecutionServiceDeps)
+    const handlers = new Map<string, (event: unknown, arg: unknown) => Promise<unknown>>()
+    registerSsisStudioExecutionIpc({ ipcMain: { handle: (channel, fn) => { handlers.set(channel, fn as never) } }, trusted: () => true, execution: main })
+    const workspace = {
+      kind: 'solution', solutionId: 'sol-1', name: 'ContosoEtl', trusted: true,
+      projects: [{ id: 'proj-1', name: 'SalesEtl', state: 'loaded', trusted: true, connectionManagers: [], packages: [{ id: 'pkg-1', name: 'LongLoop.dtsx', relativePath: 'LongLoop.dtsx', protectionLevel: 'DontSaveSensitive' }] }]
+    }
+    const studio = new SsisStudioService({
+      platform: 'linux', confirmClose: async () => ({ ok: true, value: 'discard' }),
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: workspace }), listRecent: async () => ({ ok: true, value: [] }), listVault: async () => ({ ok: true, value: { available: true, entries: [] } }),
+        startExecution: async () => {
+          const runId = `run-${nextRun++}`
+          await starting
+          activeRuns.splice(0, activeRuns.length, { runId, packageId: 'pkg-1' })
+          return { ok: true, value: { supported: true, runId, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0' } }
+        },
+        stopExecution: stop,
+        closeSolution: async () => ({ ok: false, error: 'The solution is still in use.' }), unloadProject: async () => ({ ok: false, error: 'The project is still in use.' }),
+        controlDataViewer: control,
+        scrubDataViewers: (input: unknown) => handlers.get('varia:ssis-studio-viewer-scrub')!({}, input),
+        onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {},
+        onExecutionEvent: (listener: typeof toRenderer) => { toRenderer = listener; return () => { toRenderer = () => {} } }
+      }
+    } as never)
+    await vi.waitFor(() => expect(studio.getSnapshot().workspace.kind).toBe('solution'))
+    const toMain = (event: SsisExecutionEvent) => main.recordExecutionEvent(event)
+    return {
+      studio, main, control, toMain, toRenderer: (event: SsisExecutionEvent) => toRenderer(event),
+      emit: (...events: SsisExecutionEvent[]) => { for (const event of events) { toMain(event); toRenderer(event) } studio.flushPendingExecutionEvents() },
+      run: () => studio.startLocalExecution({ packageId: 'pkg-1', scope: 'package' }, 'LongLoop.dtsx'),
+      open: () => studio.openPackage({ id: 'pkg-1', name: 'LongLoop.dtsx', projectId: 'proj-1' }),
+      execution: () => studio.getSnapshot().executionsByPackage['pkg-1'],
+      viewers: () => Object.keys(studio.getSnapshot().liveViewersByPackage['pkg-1'] ?? {})
+    }
+  }
+
+  it('keeps its status, log, Timeline and end, and drops only its viewer rows', () => {
+    const calls = callbacks(), reducer = new SsisExecutionEventReducer(calls), run = of('run-1')
+    let snap = reducer.reduceExecutionEventBatch(initialSsisStudioSnapshot('linux'), [run.started])
+    reducer.rememberViewerTombstone('run-1', undefined, 'pkg-1')
+    snap = reducer.reduceExecutionEventBatch(snap, [run.meta('dv-1'), run.batch('dv-1'), run.task, run.log('Iteration 5')])
+    expect(snap.liveViewersByPackage['pkg-1']).toBeUndefined()
+    expect(snap.executionsByPackage['pkg-1']?.nodeStatuses['loop-1']).toBe('running')
+    expect(snap.executionsByPackage['pkg-1']?.logs.map(entry => entry.message)).toEqual(['Iteration 5'])
+    expect(snap.perfByPackage['pkg-1']?.spans.map(span => [span.nodeId, span.status])).toEqual([['loop-1', 'running']])
+
+    snap = reducer.reduceExecutionEventBatch(snap, [run.canceled])
+    expect(snap.executionsByPackage['pkg-1']).toMatchObject({ status: 'cancelled', elapsedMs: 2100, nodeStatuses: { 'loop-1': 'cancelled' } })
+    expect(snap.perfByPackage['pkg-1']).toMatchObject({ runId: 'run-1', status: 'cancelled' })
+    expect(snap.perfByPackage['pkg-1']?.spans.map(span => span.status)).not.toContain('running')
+    expect(calls.releaseLocalLongRun).toHaveBeenCalledWith('run-1')
+  })
+
+  it('goes on while its package tab is closed, ends as Canceled after Stop, and leaves the next run its viewers', async () => {
+    const { studio, emit, run, open, execution, viewers } = await openStudio()
+    const ended = vi.fn(), longRuns = studio.useLongRuns({ begin: () => ({ dispose: ended }) })
+    const first = of('run-1'), second = of('run-2')
+    open()
+    await run()
+    emit(first.started, first.meta('dv-1'), first.batch('dv-1'))
+    expect([viewers(), studio.dataViewersClosed('pkg-1')]).toEqual([['dv-1'], false])
+
+    studio.closePackage('pkg-1')
+    emit(first.log('While closed'), first.task, first.batch('dv-1'), first.meta('dv-2'))
+    open()
+    expect(execution()?.logs.map(entry => entry.message)).toEqual(['While closed'])
+    expect([execution()?.status, viewers(), studio.dataViewersClosed('pkg-1')]).toEqual(['running', [], true])
+    await studio.stopLocalExecution('run-1')
+    emit(first.canceled)
+    expect([execution()?.status, execution()?.nodeStatuses['loop-1']]).toEqual(['cancelled', 'cancelled'])
+    expect(ended).toHaveBeenCalledTimes(1)
+
+    // The next run has its viewers again, while a late row of the first one stays out.
+    await run()
+    emit(second.started, first.meta('dv-late'), second.meta('dv-1'), second.batch('dv-1'))
+    expect([viewers(), studio.dataViewersClosed('pkg-1')]).toEqual([['dv-1'], false])
+
+    longRuns.dispose()
+    studio.dispose()
+  })
+
+  const closings: [string, (studio: SsisStudioService) => Promise<unknown>][] = [
+    ['turning SSIS Studio off', studio => studio.deactivate()],
+    ['a solution close that fails', studio => studio.closeSolution()],
+    ['a project unload that fails', studio => studio.unloadProject('proj-1')]
+  ]
+  it.each(closings)('ends as Canceled when %s stops it, and takes nothing more', async (_, close) => {
+    const { studio, emit, run, execution, viewers } = await openStudio(), first = of('run-1')
+    await run()
+    emit(first.started, first.task, first.meta('dv-1'))
+    await close(studio)
+    const ended = execution()
+    expect(ended).toMatchObject({ runId: 'run-1', status: 'cancelled', nodeStatuses: { 'loop-1': 'cancelled' } })
+    expect(studio.getSnapshot().perfByPackage['pkg-1']?.status).toBe('cancelled')
+    emit(first.log('Too late'), first.task, first.batch('dv-1'), { ...first.canceled, status: 'failed' } as SsisExecutionEvent)
+    expect([execution(), viewers()]).toEqual([ended, []])
+    studio.dispose()
+  })
+
+  it('ends as Canceled also when it was stopped before it reported its start', async () => {
+    const { studio, run, execution } = await openStudio()
+    await run()
+    expect(execution()?.status).toBe('starting')
+    await studio.deactivate()
+    expect(execution()?.status).toBe('cancelled')
+    studio.dispose()
+  })
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['is refused', async () => ({ ok: false, error: 'The host did not answer.' })],
+    ['breaks off', async () => { throw new Error('The window lost its host.') }]
+  ])('is not called canceled when its stop %s, and shows only its end after that', async (_, stop) => {
+    const { studio, emit, run, execution, viewers } = await openStudio(stop), first = of('run-1')
+    await run()
+    emit(first.started, first.task)
+    await studio.deactivate()
+    emit(first.log('Too late'), first.batch('dv-1'))
+    expect([execution()?.status, execution()?.nodeStatuses['loop-1'], execution()?.logs, viewers()]).toEqual(['running', 'running', [], []])
+    emit({ ...first.canceled, status: 'succeeded' } as SsisExecutionEvent)
+    expect([execution()?.status, execution()?.nodeStatuses['loop-1']]).toEqual(['succeeded', 'succeeded'])
+    studio.dispose()
+  })
+
+  it.each([['succeeded', true], ['cancelled', false]] as const)('ends as %s when it ended by itself just before its stop (its end arrived: %s)', async (status, arrives) => {
+    const first = of('run-1')
+    let send: (event: SsisExecutionEvent) => void = () => {}
+    const { studio, emit, run, execution } = await openStudio(async ({ runId }) => {
+      if (arrives) send({ ...first.canceled, status: 'succeeded' } as SsisExecutionEvent)
+      return { ok: true, value: { runId, stopped: false, found: false } }
+    })
+    send = event => emit(event)
+    await run()
+    emit(first.started, first.task)
+    await studio.deactivate()
+    expect([execution()?.status, execution()?.nodeStatuses['loop-1']]).toEqual([status, status])
+    studio.dispose()
+  })
+
+  it('has its viewers closed also when its package tab was closed before it had an id, and the next run has them again', async () => {
+    let answer = () => {}
+    const { studio, main, control, emit, run, open, execution, viewers } = await openStudio(undefined, new Promise<void>(resolve => { answer = resolve }))
+    const first = of('run-1'), second = of('run-2')
+    studio.toggleAttachedDataViewer('pkg-1', { viewerId: 'dv-1', taskId: 'dft-1', pathId: 'path-dv-1', pathName: 'Rows' })
+    open()
+    const started = run()
+    studio.closePackage('pkg-1')
+    open()
+    answer()
+    await started
+    expect(control.mock.calls).toEqual([[{ runId: 'run-1', viewerId: 'dv-1', action: 'detach' }]])
+    emit(first.started, first.meta('dv-1'), first.batch('dv-1'))
+    expect([execution()?.status, viewers(), studio.dataViewersClosed('pkg-1'), main.viewerBuffers.bufferCount]).toEqual(['running', [], true, 0])
+    emit(first.canceled)
+    await run()
+    emit(second.started, second.meta('dv-1'))
+    expect([viewers(), studio.dataViewersClosed('pkg-1')]).toEqual([['dv-1'], false])
+    studio.dispose()
+  })
+
+  it('shows no viewer that main has no rows of, also when one started just as the panel closed', async () => {
+    const { studio, main, emit, toMain, toRenderer, run, viewers } = await openStudio(), first = of('run-1')
+    await run()
+    emit(first.started)
+    // Main has the viewer; the window learns of it only after it asked for the viewers to go.
+    toMain(first.meta('dv-1'))
+    studio.scrubDataViewers('pkg-1')
+    toRenderer(first.meta('dv-1'))
+    // The next pass of the loop announces it again, and another viewer for the first time.
+    emit(first.meta('dv-1', 2), first.batch('dv-1'), first.meta('dv-2', 2), first.batch('dv-2'))
+    expect([viewers(), main.viewerBuffers.bufferCount]).toEqual([[], 0])
+    studio.dispose()
+  })
+
+  it('detaches every viewer of the run as they close, so that none stays paused in the runner', async () => {
+    const { studio, emit, run, control } = await openStudio(), first = of('run-1')
+    for (const viewerId of ['dv-waiting', 'dv-finished', 'dv-detached']) studio.toggleAttachedDataViewer('pkg-1', { viewerId, taskId: 'flow-1', pathId: viewerId, pathName: viewerId })
+    const state = (viewerId: string, to: string) => ({ type: 'viewerStatus', runId: 'run-1', packageId: 'pkg-1', viewerId, state: to, iterationIndex: 1, totalRowsSeen: 1, rowsSampled: 1 }) as unknown as SsisExecutionEvent
+    await run()
+    // One has shown nothing yet, one has finished a pass of its loop, and one was detached by hand.
+    emit(first.started, first.meta('dv-finished'), first.meta('dv-detached'), state('dv-finished', 'completed'), state('dv-detached', 'detached'))
+    studio.detachActiveDataViewers('pkg-1')
+    studio.scrubDataViewers('pkg-1')
+    const detached = ['dv-waiting', 'dv-finished'].map(viewerId => [{ runId: 'run-1', viewerId, action: 'detach' }])
+    expect(control.mock.calls).toEqual(detached)
+    // Closing the package's tab after its panel has nothing left to detach.
+    studio.closePackage('pkg-1')
+    expect(control.mock.calls).toEqual(detached)
+    studio.dispose()
+  })
+
+  it('counts the rows of a viewer whose columns were all optimized out', () => {
+    const run = of('run-1'), store = new SsisDataViewerBufferStore(), events = [run.started, run.meta('dv-1', 1, []), run.batch('dv-1', [[], [], []], 500)]
+    const snap = new SsisExecutionEventReducer(callbacks()).reduceExecutionEventBatch(initialSsisStudioSnapshot('linux'), events)
+    expect(snap.liveViewersByPackage['pkg-1']?.['dv-1']).toMatchObject({ rows: [[], [], []], totalRowsSeen: 500, optimizedOutCount: 2 })
+    for (const event of events) store.recordEvent(event)
+    expect(store.getBuffer('run-1', 'dv-1')?.rows).toHaveLength(3)
+  })
+
+  it('remembers the latest closed runs only, dropping the oldest first', () => {
+    const reducer = new SsisExecutionEventReducer(callbacks())
+    for (let i = 0; i <= 500; i++) { reducer.rememberViewerTombstone(`run-${i}`, undefined, 'pkg-1'); reducer.rememberRunPackageTombstone(`run-${i}`, 'pkg-1') }
+    for (const runs of [reducer.closedViewerRuns, reducer.tombstonedRunPackages]) expect([runs.size, runs.has('run-0\0pkg-1'), runs.has('run-1\0pkg-1'), runs.has('run-500\0pkg-1')]).toEqual([500, false, true, true])
   })
 })

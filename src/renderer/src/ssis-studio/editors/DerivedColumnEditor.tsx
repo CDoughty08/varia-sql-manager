@@ -1,7 +1,7 @@
 // Calm Pro native Data Flow Derived Column Editor (PR 3C-1).
 // Supports Add as new column / Replace '<inputColumn>', SSIS Expression + live PR 2B fx ExpressionEditorModal,
 // Data Type / Length / Precision / Scale / Code Page, and Error / Truncation Row Disposition.
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
   applyDerivedColumnConfig,
@@ -15,14 +15,18 @@ import {
   type DerivedColumnEntry,
   type SsisErrorDisposition
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
+import type { SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
+import { uniqueName } from './unique-name'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface DerivedColumnEditorProps {
   readonly component: SsisDataFlowComponentDto
   readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
   readonly projectId?: string
   readonly packageId: string
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -35,11 +39,13 @@ export default function DerivedColumnEditor({
   upstreamColumns,
   projectId,
   packageId,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
 }: DerivedColumnEditorProps) {
-  const [config, setConfig] = useState<DerivedColumnConfig>(() => {
+  const openExpression = useExpressionOpener()
+  const [config, setConfig] = useItemState<DerivedColumnConfig>(() => {
     const parsed = parseDerivedColumnConfig(component)
     return {
       ...parsed,
@@ -55,7 +61,7 @@ export default function DerivedColumnEditor({
       })
     }
   })
-  const [facetDrafts, setFacetDrafts] = useState<Readonly<Record<string, string>>>({})
+  const [facetDrafts, setFacetDrafts] = useItemState<Readonly<Record<string, string>>>(() => ({}))
 
   const facetKey = (rowId: string, field: FacetField) => `${rowId}:${field}`
 
@@ -123,10 +129,9 @@ export default function DerivedColumnEditor({
 
   const addEntry = () => {
     onDirtyChange?.(true)
-    const idx = config.entries.length + 1
     const next: DerivedColumnEntry = {
       id: `dc-${crypto.randomUUID()}`,
-      name: `DerivedColumn${idx}`,
+      name: uniqueName('DerivedColumn', config.entries.length + 1, [...config.entries, ...upstreamColumns].map(column => column.name)),
       action: 'add',
       expression: '',
       dataType: 'wstr',
@@ -188,7 +193,7 @@ export default function DerivedColumnEditor({
   }
 
   const handleOpenFx = async (row: DerivedColumnEntry) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: component.refId,
@@ -202,25 +207,20 @@ export default function DerivedColumnEditor({
     }
   }
 
-  const handleSave = () => {
-    onApply(applyDerivedColumnConfig(component, config))
+  const nameCheck = useObjectNameCheck(config.name, nameProblem)
+  const buildUpdated = () => applyDerivedColumnConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
   }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
       <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Transform Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Derived Column Name"
-              maxLength={260}
-              value={config.name}
-              onChange={event => setConfig(prev => ({ ...prev, name: event.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Transform Name" ariaLabel="Derived Column Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Description</span>
             <input

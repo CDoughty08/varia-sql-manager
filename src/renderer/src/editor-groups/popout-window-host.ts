@@ -5,17 +5,13 @@ import { nextFrame } from '../core/frame'
 import { firstFocus } from '../core/start-focus'
 import type { Disposable } from '../core/types'
 import type { PopoutWindowKind } from '../core/windows'
-import { keptSize } from '../popouts/kept-size'
-import { preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
+import { KeptLength } from '../popouts/kept-length'
+import { pageZoomFactor, preparePopoutDocument, type PopoutDocument } from '../popouts/popout-document'
 import { EditorStatusService } from '../services/editor-status'
 import { clampPopoutCoordinate, clampPopoutSize } from './layout-bounds'
 import type { EditorPopoutRecord } from './tab-document-host'
 
-/** Current page zoom factor (e.g. 1.0 at 100%, 1.2 at +1 level), used to convert screen DIPs to CSS pixels for window.open. */
-export function pageZoomFactor(): number {
-  const raw = typeof window.varia?.zoomFactor === 'function' ? window.varia.zoomFactor() : 1
-  return Number.isFinite(raw) && raw > 0 ? raw : 1
-}
+export { pageZoomFactor }
 
 export function popoutSize(sourceRoot: HTMLElement | undefined, scale: number): { readonly width: number; readonly height: number } {
   const sourceWin = sourceRoot?.ownerDocument.defaultView ?? window
@@ -38,16 +34,17 @@ export function popoutBounds(sourceRoot: HTMLElement | undefined): { x: number; 
   const scale = pageZoomFactor()
   const sourceWin = sourceRoot?.ownerDocument.defaultView ?? window
   const screen = sourceWin.screen as Screen & { availLeft?: number; availTop?: number }
-  const availLeft = Math.ceil((screen.availLeft ?? 0) / scale)
-  const availTop = Math.ceil((screen.availTop ?? 0) / scale)
-  const availWidth = Math.max(editorPopoutLimits.minWidth / scale, (screen.availWidth || 1280) / scale)
-  const availHeight = Math.max(editorPopoutLimits.minHeight / scale, (screen.availHeight || 720) / scale)
+  const availLeft = Math.round(screen.availLeft ?? 0)
+  const availTop = Math.round(screen.availTop ?? 0)
+  const availWidth = Math.max(editorPopoutLimits.minWidth, screen.availWidth || 1280)
+  const availHeight = Math.max(editorPopoutLimits.minHeight, screen.availHeight || 720)
   const box = sourceRoot?.getBoundingClientRect()
   const { width, height } = popoutSize(sourceRoot, scale)
-  const desiredX = sourceWin.screenX / scale + (box ? box.x : 40 / scale) + 28 / scale
-  const desiredY = sourceWin.screenY / scale + (box ? box.y : 40 / scale) + 28 / scale
-  const maxX = Math.max(availLeft, Math.floor(availLeft + Math.max(0, availWidth - Math.min(width, editorPopoutLimits.grabWidth / scale) - 24 / scale)))
-  const maxY = Math.max(availTop, Math.floor(availTop + Math.max(0, availHeight - (editorPopoutLimits.grabHeight + 40) / scale)))
+  const dipWidth = Math.round(width * scale)
+  const desiredX = sourceWin.screenX + (box ? box.x * scale : 40) + 28
+  const desiredY = sourceWin.screenY + (box ? box.y * scale : 40) + 28
+  const maxX = Math.max(availLeft, Math.floor(availLeft + Math.max(0, availWidth - Math.min(dipWidth, editorPopoutLimits.grabWidth) - 24)))
+  const maxY = Math.max(availTop, Math.floor(availTop + Math.max(0, availHeight - (editorPopoutLimits.grabHeight + 40))))
   return {
     x: clampPopoutCoordinate(Math.max(availLeft, Math.min(desiredX, maxX))),
     y: clampPopoutCoordinate(Math.max(availTop, Math.min(desiredY, maxY))),
@@ -59,14 +56,14 @@ export function popoutBounds(sourceRoot: HTMLElement | undefined): { x: number; 
 export function popoutBoundsAt(sourceRoot: HTMLElement | undefined, at: { readonly x: number; readonly y: number }): { x: number; y: number; width: number; height: number } {
   const scale = pageZoomFactor()
   const { width, height } = popoutSize(sourceRoot, scale)
-  return { x: clampPopoutCoordinate(at.x - Math.round(80 / scale)), y: clampPopoutCoordinate(at.y - Math.round(16 / scale)), width, height }
+  return { x: clampPopoutCoordinate(at.x - 80), y: clampPopoutCoordinate(at.y - 16), width, height }
 }
 
 export function measureWindowBounds(record: EditorPopoutRecord): EditorPopoutBounds {
   const view = record.window
   // Minimized Windows BrowserWindows report (-32000, -32000) and 0×0 content size: keep the last visible bounds.
   if (view.closed || view.innerWidth <= 0 || view.innerHeight <= 0 || view.screenX <= -30_000 || view.screenY <= -30_000) return record.bounds
-  const scale = pageZoomFactor()
+  const scale = pageZoomFactor(), contentWidth = view.innerWidth * scale, contentHeight = view.innerHeight * scale
   const rawX = Math.round(view.screenX)
   let rawY = Math.round(view.screenY)
   const viewScreen = view.screen as Screen & { availTop?: number }
@@ -75,8 +72,8 @@ export function measureWindowBounds(record: EditorPopoutRecord): EditorPopoutBou
   return {
     x: clampPopoutCoordinate(rawX),
     y: clampPopoutCoordinate(rawY),
-    width: keptSize(clampPopoutSize(view.innerWidth * scale, editorPopoutLimits.minWidth), record.asked.width),
-    height: keptSize(clampPopoutSize(view.innerHeight * scale, editorPopoutLimits.minHeight), record.asked.height)
+    width: clampPopoutSize(record.keptSize.width.read(view.outerWidth || contentWidth, contentWidth), editorPopoutLimits.minWidth),
+    height: clampPopoutSize(record.keptSize.height.read(view.outerHeight || contentHeight, contentHeight), editorPopoutLimits.minHeight)
   }
 }
 
@@ -87,7 +84,7 @@ export interface OpenPopoutWindowOptions {
   readonly workspace: WorkspaceId
   readonly rootAttributes?: Readonly<Record<string, string>>
   readonly openRect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
-  readonly retryWithNudge?: { readonly sourceRoot: HTMLElement | undefined; readonly scale: number }
+  readonly retryWithNudge?: { readonly sourceRoot: HTMLElement | undefined }
   readonly attachWindow: (target: Window, scope: WorkspaceId, kind: PopoutWindowKind) => Disposable
 }
 
@@ -110,10 +107,10 @@ export function openEditorPopoutWindow(options: OpenPopoutWindowOptions): Opened
   }
   let child = openAt(rect)
   if (!child && options.retryWithNudge) {
-    const { sourceRoot, scale } = options.retryWithNudge
-    const downDy = Math.ceil(24 / scale)
-    const upDy = Math.ceil((editorPopoutLimits.grabHeight + 24) / scale)
-    const leftDx = Math.ceil(editorPopoutLimits.grabWidth / scale)
+    const { sourceRoot } = options.retryWithNudge
+    const downDy = 24
+    const upDy = editorPopoutLimits.grabHeight + 24
+    const leftDx = editorPopoutLimits.grabWidth
     const candidates = [
       { ...rect, y: clampPopoutCoordinate(rect.y + downDy) },
       { ...rect, y: clampPopoutCoordinate(rect.y - upDy) },
@@ -158,6 +155,8 @@ export interface BuildPopoutRecordOptions {
   readonly dipBounds: EditorPopoutBounds
   readonly pendingInit: NonNullable<EditorPopoutRecord['pendingInit']>
   readonly suppressInitialFocus?: boolean
+  /** Whether to keep the window when the user closes it, to ask about something first. */
+  readonly holdsClose: () => boolean
   /** Gives the keyboard to what a window restored behind the active one shows, once the user first comes to it. */
   readonly onFirstFocus?: () => void
   readonly onClosed: () => void
@@ -182,6 +181,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     try { target.removeEventListener('focus', onInitialFocus) } catch {}
     try { target.removeEventListener('pointerdown', clearSuppress, true) } catch {}
   }
+  const beforeUnload = (event: BeforeUnloadEvent) => { if (options.holdsClose()) event.preventDefault() }
   const first = suppressInitialFocus && options.onFirstFocus ? firstFocus(target, options.onFirstFocus) : undefined
   const resized = () => { record.bounds = measureWindowBounds(record) }
   const record: EditorPopoutRecord = {
@@ -191,12 +191,17 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
     root: frame.root,
     status,
     bounds: options.dipBounds,
-    asked: options.dipBounds,
+    // Above the content: the frame, the title bar and, until main hides it, the menu bar.
+    keptSize: {
+      width: new KeptLength(options.dipBounds.width, options.dipBounds.width, 16, 80),
+      height: new KeptLength(options.dipBounds.height, options.dipBounds.height, 16, 80)
+    },
     pendingInit: options.pendingInit,
     ...(suppressInitialFocus ? { suppressInitialFocus: true, refocusMainOnInitialFocus: false } : {}),
     title: frame.setTitle,
     dispose: () => {
       if (focusTimer !== undefined) { clearTimeout(focusTimer); focusTimer = undefined }
+      try { target.removeEventListener('beforeunload', beforeUnload) } catch {}
       try { target.removeEventListener('pagehide', options.onClosed) } catch {}
       try { target.removeEventListener('resize', resized) } catch {}
       if (suppressInitialFocus) {
@@ -209,6 +214,7 @@ export function buildPopoutRecord(options: BuildPopoutRecordOptions): EditorPopo
       frame.dispose()
     }
   }
+  target.addEventListener('beforeunload', beforeUnload)
   target.addEventListener('pagehide', options.onClosed)
   target.addEventListener('resize', resized)
   if (suppressInitialFocus) {

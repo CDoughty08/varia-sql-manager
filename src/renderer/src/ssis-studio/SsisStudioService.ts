@@ -40,6 +40,7 @@ import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
 import type { LongRunService } from '../services/long-runs'
 import type { WorkspaceService } from '../services/workspace'
 import type { SsisProjectEnvPreview } from './env-matrix-merge'
+import { isSsisEditorDirtyDoc, type SsisEditorKind } from './services/changed-files'
 import { SsisConnectionsAndPackagesController } from './services/connections-and-packages'
 import { SsisDiagnosticsAndDiffController } from './services/diagnostics-and-diff'
 import { SsisDirtyAndPanelsController } from './services/dirty-and-panels'
@@ -47,11 +48,12 @@ import { SsisExecutionEventBatcher, subscribeSsisStudioApiEvents } from './servi
 import { SsisExecutionController, type ExecutionScopeFilter } from './services/execution-controller'
 import { indexPackageExecutablesMeta, SsisExecutionEventReducer } from './services/execution-reducer'
 import { getExpressionScope } from './services/expression-scope'
+import { PackageLinkLock } from './services/package-link-lock'
 import { SsisRemoteAndPluginsController } from './services/remote-and-plugins'
 import { SsisSearchAndLibrariesController } from './services/search-and-libraries'
 import {
   deactivatedSsisStudioPatch, emptySsisWorkspace, initialSsisStudioSnapshot,
-  type DirtyEntry, type SsisConnectionEditorState, type SsisOpenPackageRef, type SsisPackageDiagnosticsState,
+  type DirtyEntry, type RegisterDirtyDocumentOptions, type SsisConnectionEditorState, type SsisOpenPackageRef, type SsisPackageDiagnosticsState,
   type SsisPackageExecutionState, type SsisPackagePortabilityState, type SsisServiceHost,
   type SsisSolutionAppearanceTarget, type SsisSolutionClosedEvent, type SsisStudioConfirmApi,
   type SsisStudioContextState, type SsisStudioSnapshot
@@ -100,6 +102,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   readonly context: ExternalStore<SsisStudioContextState>
   readonly dirtyCloseGuard: SsisDirtyCloseGuard
+  readonly packageLinks = new PackageLinkLock(notice => this.showNotice(notice), (packageId, link) => this.connPkgCtrl.savingPackage(packageId, link))
 
   constructor(
     private readonly api: SsisStudioConfirmApi,
@@ -127,7 +130,16 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       detectExternalChanges: options.detectExternalChanges ?? (() => true),
       discardDirtyDocument: id => this.dirtyPanelsCtrl.discardDirtyDocument(id),
       emitPackageReload: id => { for (const listener of [...this.packageReloadListeners]) listener(id) },
+      raisePackageReload: all => {
+        for (const id of all) if (this.packageLinks.isLocked(id)) void this.packageLinks.whenFree(id).then(() => { if (!host.isDisposed()) host.raisePackageReload([id]) })
+        const ids = all.filter(id => !this.packageLinks.isLocked(id))
+        for (const id of ids) this.diagDiffCtrl.clearValidationDiagnostics(id)
+        const seqs = { ...this.getSnapshot().packageReloadSeqByPackage }
+        for (const id of ids) seqs[id] = (seqs[id] ?? 0) + 1
+        this.patch({ packageReloadSeqByPackage: seqs })
+      },
       nativeEditor: (packageId, run) => this.connPkgCtrl.nativeEditor(packageId, run),
+      packageLinks: this.packageLinks,
       confirmDirty: (scope, opts) => this.dirtyPanelsCtrl.confirmDirty(scope, opts),
       confirmDirtyDocs: (docs, opts) => this.dirtyPanelsCtrl.confirmDirtyDocs(docs, opts),
       confirmActiveExecutions: scope => this.executionCtrl.confirmActiveExecutions(scope),
@@ -246,7 +258,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const current = this.getSnapshot()
     const reconciled = reconcileWorkspaceApply(current, workspace, this.api.platform, {
       tombstonedViewers: this.execReducer.tombstonedViewers,
-      tombstonedRunPackages: this.execReducer.tombstonedRunPackages,
+      rememberRunPackageTombstone: (runId, pkgId) => this.execReducer.rememberRunPackageTombstone(runId, pkgId),
       lintGenByPackage: this.diagDiffCtrl.lintGenByPackage,
       validateGenByPackage: this.diagDiffCtrl.validateGenByPackage,
       portabilityGenByPackage: this.executionCtrl.portabilityGenByPackage,
@@ -324,7 +336,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   private syncDirtyList(): void {
-    this.patch({ dirtyDocuments: [...this.dirtyMap.values()].map(entry => entry.doc) })
+    const editors: SsisDirtyDocument[] = []
+    const rest: SsisDirtyDocument[] = []
+    for (const { doc } of this.dirtyMap.values()) {
+      if (isSsisEditorDirtyDoc(doc.id)) editors.push(doc)
+      else rest.push(doc)
+    }
+    this.patch({ dirtyDocuments: editors.length === 0 ? rest : [...editors, ...rest] })
     this.syncContextStore(undefined, undefined, this.dirtyMap.size > 0)
   }
 
@@ -401,12 +419,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   async cancelRequest(requestId: string): Promise<void> { if (this.api.ssisStudio) await this.api.ssisStudio.cancel([requestId]).catch(() => {}) }
 
   // Delegations: Dirty & Panels
-  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable { return this.dirtyPanelsCtrl.registerDirtyDocument(doc, onSave) }
+  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>, options?: RegisterDirtyDocumentOptions): Disposable { return this.dirtyPanelsCtrl.registerDirtyDocument(doc, onSave, options) }
   markDocumentClean(id: string): void { this.dirtyPanelsCtrl.markDocumentClean(id) }
   confirmDirtyDocument(docId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmDirtyDocument(docId) }
+  confirmPackageEditorsDirty(packageId: string, kinds?: readonly SsisEditorKind[]): Promise<boolean> { return this.dirtyPanelsCtrl.confirmPackageEditorsDirty(packageId, kinds) }
+  confirmPackageDirty(packageId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmPackageDirty(packageId) }
   setActivePanel(panelId: string | null): void { this.dirtyPanelsCtrl.setActivePanel(panelId) }
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable { return this.dirtyPanelsCtrl.registerPanelCloseHandler(handler) }
   registerPackageTabProvider(provider: (packageId: string) => boolean): Disposable { return this.dirtyPanelsCtrl.registerPackageTabProvider(provider) }
+  registerVariablesPackageProvider(provider: () => string | undefined): Disposable { return this.dirtyPanelsCtrl.registerVariablesPackageProvider(provider) }
   registerActivePropertiesTargetProvider(provider: () => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null): Disposable { return this.dirtyPanelsCtrl.registerActivePropertiesTargetProvider(provider) }
   /** Fires when an open package is to be read from disk again, before its designer reloads. */
   onDidReloadPackage(listener: (packageId: string) => void): Disposable {
@@ -471,7 +492,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   addExistingPackage(projectId: string) { return this.connPkgCtrl.addExistingPackage(projectId) }
   renamePackage(input: SsisRenamePackageInput) { return this.connPkgCtrl.renamePackage(input) }
   duplicatePackage(input: SsisDuplicatePackageInput) { return this.connPkgCtrl.duplicatePackage(input) }
-  deletePackage(projectId: string, packageId: string, packageName: string) { return this.connPkgCtrl.deletePackage(projectId, packageId, packageName) }
+  deletePackage(projectId: string, packageId: string, packageName: string) { return this.packageLinks.after(packageId, () => this.connPkgCtrl.deletePackage(projectId, packageId, packageName)) }
   setEntryPointPackage(projectId: string, packageId: string, packageName?: string) { return this.connPkgCtrl.setEntryPointPackage(projectId, packageId, packageName) }
   resolveConnectionView(projectId: string, connectionSummaryId: string) { return this.connPkgCtrl.resolveConnectionView(projectId, connectionSummaryId) }
   openConnectionsTab() { this.connPkgCtrl.openConnectionsTab() }
@@ -479,9 +500,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   closeConnectionEditor() { this.connPkgCtrl.closeConnectionEditor() }
   refreshConnections(projectId?: string) { return this.connPkgCtrl.refreshConnections(projectId) }
   discardDraftConnectionSecret(projectId: string, ownerId: string) { return this.connPkgCtrl.discardDraftConnectionSecret(projectId, ownerId) }
-  saveConnection(input: SsisSaveConnectionManagerInput, pendingPassword?: string) { return this.connPkgCtrl.saveConnection(input, pendingPassword) }
-  deleteConnection(input: SsisDeleteConnectionManagerInput) { return this.connPkgCtrl.deleteConnection(input) }
-  moveConnectionScope(input: SsisMoveConnectionScopeInput) { return this.connPkgCtrl.moveConnectionScope(input) }
+  saveConnection(input: SsisSaveConnectionManagerInput, pendingPassword?: string) {
+    const save = () => this.connPkgCtrl.saveConnection(input, pendingPassword)
+    return input.scope === 'package' ? this.packageLinks.after(input.packageId, save) : save()
+  }
+  deleteConnection(input: SsisDeleteConnectionManagerInput) { return this.packageLinks.after(input.packageId, () => this.connPkgCtrl.deleteConnection(input)) }
+  moveConnectionScope(input: SsisMoveConnectionScopeInput) { return this.packageLinks.after(undefined, () => this.connPkgCtrl.moveConnectionScope(input)) }
   testConnection(input: SsisTestConnectionInput, pendingPassword?: string) { return this.connPkgCtrl.testConnection(input, pendingPassword) }
   testAllConnections(projectId?: string, subset?: readonly SsisConnectionManagerView[]) { return this.connPkgCtrl.testAllConnections(projectId, subset) }
   editConnectionExpression(conn: SsisConnectionManagerView, propertyName: string, currentExpression: string) { return this.connPkgCtrl.editConnectionExpression(conn, propertyName, currentExpression) }
@@ -489,6 +513,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   loadPackageGraph(packageId: string) { return this.connPkgCtrl.loadPackageGraph(packageId) }
   savePackageGraph(input: SsisSavePackageGraphInput) { return this.connPkgCtrl.savePackageGraph(input) }
   savePackageLayout(input: SsisSavePackageLayoutInput) { return this.connPkgCtrl.savePackageLayout(input) }
+  packageChangedOutside(packageId: string, held: string | undefined) { return this.connPkgCtrl.packageChangedOutside(packageId, held) }
   loadDataFlow(input: SsisLoadDataFlowInput) { return this.connPkgCtrl.loadDataFlow(input) }
   saveDataFlow(input: SsisSaveDataFlowInput) { return this.connPkgCtrl.saveDataFlow(input) }
   refreshMetadata(input: SsisRefreshMetadataInput) { return this.connPkgCtrl.refreshMetadata(input) }
@@ -497,14 +522,14 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   setSecret(input: SsisSetSecretInput) { return this.connPkgCtrl.setSecret(input) }
   getProjectParams(projectId: string) { return this.connPkgCtrl.getProjectParams(projectId) }
   saveProjectParams(input: SsisSaveProjectParamsInput) { return this.connPkgCtrl.saveProjectParams(input) }
-  getPackageVariables(projectId: string | undefined, packageId: string) { return this.connPkgCtrl.getPackageVariables(projectId, packageId) }
-  savePackageVariables(input: SsisSavePackageVariablesInput) { return this.connPkgCtrl.savePackageVariables(input) }
+  getPackageVariables(projectId: string | undefined, packageId: string) { return this.packageLinks.after(packageId, () => this.connPkgCtrl.getPackageVariables(projectId, packageId)) }
+  savePackageVariables(input: SsisSavePackageVariablesInput) { return this.packageLinks.after(input.packageId, () => this.connPkgCtrl.savePackageVariables(input)) }
   getExpressionScope(request: SsisExpressionEditorRequest, items?: readonly SsisScopeItem[]) { return getExpressionScope(this.api.ssisStudio, request, items) }
   evaluateExpression(input: SsisEvaluateExpressionInput) { return this.connPkgCtrl.evaluateExpression(input) }
   getProjectProperties(projectId: string) { return this.connPkgCtrl.getProjectProperties(projectId) }
   saveProjectProperties(input: SsisSaveProjectPropertiesInput) { return this.connPkgCtrl.saveProjectProperties(input) }
   getPackageProperties(packageId: string) { return this.connPkgCtrl.getPackageProperties(packageId) }
-  savePackageProperties(input: SsisSavePackagePropertiesInput) { return this.connPkgCtrl.savePackageProperties(input) }
+  savePackageProperties(input: SsisSavePackagePropertiesInput) { return this.packageLinks.after(input.packageId, () => this.connPkgCtrl.savePackageProperties(input)) }
 
   // Delegations: Execution, Data Viewers, Perf & Portability
   useLongRuns(longRuns: Pick<LongRunService, 'begin'>): Disposable { return this.executionCtrl.useLongRuns(longRuns) }
@@ -516,6 +541,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   controlDataViewer(input: SsisDataViewerControlInput) { return this.executionCtrl.controlDataViewer(input) }
   detachActiveDataViewers(packageId: string) { this.executionCtrl.detachActiveDataViewers(packageId) }
   scrubDataViewers(packageId: string, viewerId?: string) { this.executionCtrl.scrubDataViewers(packageId, viewerId) }
+  dataViewersClosed(packageId: string) { return this.executionCtrl.dataViewersClosed(packageId) }
   exportDataViewer(input: SsisDataViewerExportInput) { return this.executionCtrl.exportDataViewer(input) }
   clearExecutionOutput(packageId: string) { this.executionCtrl.clearExecutionOutput(packageId) }
   listPerfRuns(input: SsisPerfListRunsInput) { return this.executionCtrl.listPerfRuns(input) }
@@ -526,7 +552,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   selectExecutionTarget(targetId: string) { return this.executionCtrl.selectExecutionTarget(targetId) }
   analyzePortability(packageId: string, targetId?: string) { return this.executionCtrl.analyzePortability(packageId, targetId) }
   previewTierBMigration(input: SsisTierBMigrationPreviewInput) { return this.executionCtrl.previewTierBMigration(input) }
-  applyTierBMigration(input: SsisTierBMigrationApplyInput) { return this.executionCtrl.applyTierBMigration(input) }
+  applyTierBMigration(input: SsisTierBMigrationApplyInput) { return this.packageLinks.after(undefined, () => this.executionCtrl.applyTierBMigration(input)) }
   activeExecutionEntries(scope?: ExecutionScopeFilter) { return this.executionCtrl.activeExecutionEntries(scope) }
 
   // Delegations: Search, Libraries, Deploy & Import
@@ -557,14 +583,14 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   openScriptTargetSettings(opts: { readonly projectId?: string; readonly packageId: string; readonly targetId: string; readonly kind: 'scriptTask' | 'scriptComponent'; readonly dataFlowTaskId?: string }) { this.searchLibCtrl.openScriptTargetSettings(opts) }
   refreshSharedScripts(solutionId?: string) { return this.searchLibCtrl.refreshSharedScripts(solutionId) }
   scanScriptContract(input: SsisScriptScanContractInput) { return this.searchLibCtrl.scanScriptContract(input) }
-  updateScriptBindings(input: SsisScriptUpdateBindingsInput) { return this.searchLibCtrl.updateScriptBindings(input) }
-  detachSharedScript(input: SsisScriptDetachInput) { return this.searchLibCtrl.detachSharedScript(input) }
+  updateScriptBindings(input: SsisScriptUpdateBindingsInput) { return this.packageLinks.after(input.packageId, () => this.searchLibCtrl.updateScriptBindings(input)) }
+  detachSharedScript(input: SsisScriptDetachInput) { return this.packageLinks.after(input.packageId, () => this.searchLibCtrl.detachSharedScript(input)) }
   inspectScriptTarget(input: SsisScriptInspectTargetInput) { return this.dirtyPanelsCtrl.inspectScriptTarget(input) }
-  ensureScriptExternalized(input: SsisScriptEnsureExternalizedInput) { return this.dirtyPanelsCtrl.ensureScriptExternalized(input) }
-  updateScriptConfig(input: SsisScriptUpdateConfigInput) { return this.dirtyPanelsCtrl.updateScriptConfig(input) }
-  syncScriptWrappers(input: SsisScriptSyncWrappersInput) { return this.dirtyPanelsCtrl.syncScriptWrappers(input) }
+  ensureScriptExternalized(input: SsisScriptEnsureExternalizedInput) { return this.packageLinks.after(input.packageId, () => this.dirtyPanelsCtrl.ensureScriptExternalized(input)) }
+  updateScriptConfig(input: SsisScriptUpdateConfigInput) { return this.packageLinks.after(undefined, () => this.dirtyPanelsCtrl.updateScriptConfig(input)) }
+  syncScriptWrappers(input: SsisScriptSyncWrappersInput) { return this.packageLinks.after(undefined, () => this.dirtyPanelsCtrl.syncScriptWrappers(input)) }
   linkSharedScript(input: SsisScriptLinkSharedInput) { return this.dirtyPanelsCtrl.linkSharedScript(input) }
-  promoteScriptToShared(input: SsisScriptPromoteToSharedInput) { return this.dirtyPanelsCtrl.promoteScriptToShared(input) }
+  promoteScriptToShared(input: SsisScriptPromoteToSharedInput) { return this.packageLinks.after(input.packageId, () => this.dirtyPanelsCtrl.promoteScriptToShared(input)) }
   updateScriptManifestReferences(input: SsisScriptUpdateManifestRefsInput) { return this.dirtyPanelsCtrl.updateScriptManifestReferences(input) }
   createScriptFile(input: SsisScriptCreateFileInput) { return this.dirtyPanelsCtrl.createScriptFile(input) }
   listSolutionCSharpLibraries(input: SsisScriptListCSharpLibrariesInput) { return this.dirtyPanelsCtrl.listSolutionCSharpLibraries(input) }
@@ -580,7 +606,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   checkBlueprintUpdates(input?: SsisBlueprintCheckUpdatesInput) { return this.searchLibCtrl.checkBlueprintUpdates(input) }
   previewBlueprintReapply(input: SsisBlueprintPreviewReapplyInput) { return this.searchLibCtrl.previewBlueprintReapply(input) }
   hasDirtyPackageEdits(packageId: string) { return this.searchLibCtrl.hasDirtyPackageEdits(packageId) }
-  reapplyBlueprint(input: SsisBlueprintReapplyInput) { return this.searchLibCtrl.reapplyBlueprint(input) }
+  reapplyBlueprint(input: SsisBlueprintReapplyInput) { return this.packageLinks.after(input.packageId, () => this.searchLibCtrl.reapplyBlueprint(input)) }
 
   // Delegations: Diagnostics, Diff, EnvMatrix & Extensions
   lintPackage(packageId: string) { return this.diagDiffCtrl.lintPackage(packageId) }
@@ -602,7 +628,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   listExtensions(input?: SsisListExtensionsInput) { return this.diagDiffCtrl.listExtensions(input) }
 
   // Delegations: WinForms, Remote Hosts & Plugins
-  openWinFormsEditor(input: SsisOpenWinFormsInput) { return this.remotePluginsCtrl.openWinFormsEditor(input) }
+  /** Stays open for as long as the user likes, so a link does not wait for its end: what it saved is read again after the link. */
+  async openWinFormsEditor(input: SsisOpenWinFormsInput) {
+    while (this.packageLinks.runs(input.packageId)) await this.packageLinks.whenFree(input.packageId)
+    return this.remotePluginsCtrl.openWinFormsEditor(input)
+  }
   bringWinFormsToFront() { return this.remotePluginsCtrl.bringWinFormsToFront() }
   forceCloseWinFormsHost() { return this.remotePluginsCtrl.forceCloseWinFormsHost() }
   openRemoteHostsModal() { this.remotePluginsCtrl.openRemoteHostsModal() }
@@ -621,7 +651,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   removePlugin(input: SsisPluginsRemoveInput) { return this.remotePluginsCtrl.removePlugin(input) }
   probePluginTools(input?: SsisPluginsProbeToolsInput) { return this.remotePluginsCtrl.probePluginTools(input) }
   openRemoteExtensionEditor(input: SsisRemoteExtInspectInput) { return this.remotePluginsCtrl.openRemoteExtensionEditor(input) }
-  applyRemoteExtensionUpdates(updates: readonly SsisRemoteExtApplyInput['updates'][number][]) { return this.remotePluginsCtrl.applyRemoteExtensionUpdates(updates) }
+  applyRemoteExtensionUpdates(updates: readonly SsisRemoteExtApplyInput['updates'][number][]) { return this.packageLinks.after(this.getSnapshot().remoteExtensionEditor?.input.packageId, () => this.remotePluginsCtrl.applyRemoteExtensionUpdates(updates)) }
   closeRemoteExtensionEditor() { this.remotePluginsCtrl.closeRemoteExtensionEditor() }
   openRemoteWinFormsFromExtension(mode: SsisRemoteWinFormsMode) { return this.remotePluginsCtrl.openRemoteWinFormsFromExtension(mode) }
   switchRemoteWinFormsMode(mode: SsisRemoteWinFormsMode) { return this.remotePluginsCtrl.switchRemoteWinFormsMode(mode) }
@@ -640,6 +670,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.execReducer.clearAll()
     this.stagedLaunchIspac = null
     this.dirtyPanelsCtrl.clearPanelCloseHandler()
+    this.packageLinks.dispose()
     this.deactivateListeners.clear()
     this.solutionClosedListeners.clear()
     this.executionCtrl.releaseAllLocalLongRuns()

@@ -1,7 +1,7 @@
 import { ssisFileChangedCode, ssisNotSavedMessage, ssisPackageFileLimits, type SsisChangedFileRef, type SsisOutsideChange, type SsisPackageFileCheck } from '../../../../shared/ssis-studio/package-files'
 import type { ApiResult } from '../../../../shared/contracts'
 import type { SsisConnectionManagerView, SsisSaveConnectionManagerInput } from '../../../../shared/ssis-studio/connections'
-import type { SsisDirtyDocument } from '../../services/files'
+import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../../services/files'
 import { unwrap, type SsisServiceHost } from './types'
 
 /** The user kept a save from replacing another program's change: nothing was written, and nothing went wrong. */
@@ -15,9 +15,48 @@ export function saveFailureText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
 
-/** Whether a dirty document is one of the package's editors: designer, data flow, Variables, Properties or a connection manager in it. */
+/** Dirty document ID prefix for an open SSIS task/component/constraint modal editor tied to a package. */
+export const ssisEditorDirtyDocPrefix = (packageId: string): string => `ssis-editor:${packageId}:`
+
+/** Whether a dirty document ID represents an open SSIS modal editor (optionally scoped to one package). */
+export function isSsisEditorDirtyDoc(docId: string, packageId?: string): boolean {
+  return packageId !== undefined ? docId.startsWith(ssisEditorDirtyDocPrefix(packageId)) : docId.startsWith('ssis-editor:')
+}
+
+/** What an editor edits, as its dirty document ID names it: a task or container, a precedence constraint, or a Data Flow component. */
+export type SsisEditorKind = 'exec' | 'pc' | 'comp'
+
+/** The package's open editors with changes, optionally only those of some kinds. */
+export function ssisEditorsWithChanges(docs: readonly SsisDirtyDocument[] | undefined, packageId: string, kinds?: readonly SsisEditorKind[]): readonly SsisDirtyDocument[] {
+  const prefix = ssisEditorDirtyDocPrefix(packageId)
+  return (docs ?? []).filter(doc => kinds ? kinds.some(kind => doc.id.startsWith(`${prefix}${kind}:`)) : doc.id.startsWith(prefix))
+}
+
+/** Extracts the owning `packageId` from an `ssis-editor:<packageId>:<targetKey>` dirty document, or undefined. */
+export function ssisEditorPackageId(docOrId: SsisDirtyDocument | string): string | undefined {
+  const docId = typeof docOrId === 'string' ? docOrId : docOrId.id
+  if (!docId.startsWith('ssis-editor:')) return undefined
+  if (typeof docOrId !== 'string' && docOrId.packageId) return docOrId.packageId
+  const rest = docId.slice('ssis-editor:'.length)
+  for (const marker of [':exec:', ':pc:', ':comp:']) {
+    const idx = rest.lastIndexOf(marker)
+    if (idx > 0) return rest.slice(0, idx)
+  }
+  const sep = rest.indexOf(':')
+  return sep > 0 ? rest.slice(0, sep) : undefined
+}
+
+/** Whether a dirty document belongs to a package designer tab (Control Flow, Data Flow, or open task/component/constraint editor). */
+export function isPackageDesignerDirtyDoc(docId: string, packageId: string): boolean {
+  return docId === `pkg:${packageId}` || docId.startsWith(`df:${packageId}:`) || isSsisEditorDirtyDoc(docId, packageId)
+}
+
+/** Whether a dirty document is one of the package's editors: designer, data flow, open modal editor, Variables, Properties or a connection manager in it. */
 export function isPackageDirtyDoc({ id: docId, connection }: SsisDirtyDocument, packageId: string): boolean {
-  return connection?.packageId === packageId || docId === `pkg:${packageId}` || docId === `ssis-vars:${packageId}` || docId === `ssis-props:package:${packageId}` || docId.startsWith(`df:${packageId}:`)
+  return connection?.packageId === packageId
+    || isPackageDesignerDirtyDoc(docId, packageId)
+    || docId === `ssis-vars:${packageId}`
+    || docId === `ssis-props:package:${packageId}`
 }
 
 export interface SaveChangeActions {
@@ -108,7 +147,7 @@ export class PackageChangeGuard {
   }
 
   /** Runs a save of the package, which `check` waits for: the file and the editors' versions only agree once it ends. */
-  private async saving<T>(packageId: string | undefined, run: () => Promise<T>): Promise<T> {
+  async saving<T>(packageId: string | undefined, run: () => Promise<T>): Promise<T> {
     if (!packageId) return run()
     const saves = this.saves.get(packageId) ?? { running: 0, started: 0 }
     this.saves.set(packageId, saves)
@@ -131,9 +170,24 @@ export class PackageChangeGuard {
     return true
   }
 
+  private writing<T>(packageId: string | undefined, save: () => Promise<T>): Promise<T> {
+    return packageId ? this.host.packageLinks.track(packageId, () => this.saving(packageId, save)) : save()
+  }
+
   save<I extends { readonly packageId: string; readonly baseSha256?: string }, T>(input: I, write: (input: I) => Promise<ApiResult<T>>): Promise<T> {
     const { baseSha256, ...edit } = input
-    return this.saving(input.packageId, () => saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => write({ ...edit, ...base } as I), this.actions(input.packageId, baseSha256)))
+    return this.writing(input.packageId, () => saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => write({ ...edit, ...base } as I), this.actions(input.packageId, baseSha256)))
+  }
+
+  /**
+   * Whether another program has changed the package since an editor was given the version `held`. Varia's own later writes do not
+   * count. Anything that keeps the file from being compared does: then only what is read from it now is known to be in it.
+   */
+  async changedOutside(packageId: string, held: string | undefined): Promise<boolean> {
+    const check = this.host.api.ssisStudio?.checkPackageFiles
+    if (!held || !check) return true
+    const result = await check({ packages: [{ packageId, known: [held] }] }).catch(() => undefined)
+    return !result?.ok || result.value.find(file => file.packageId === packageId)?.state !== 'unchanged'
   }
 
   /** Runs a native editor of the package. Main saves its changes and asks about an outside change; the answer counts here as any other does. */
@@ -158,7 +212,7 @@ export class PackageChangeGuard {
     const file = packageId
       ? { packageId }
       : { projectId: edit.projectId, connectionManagerId: edit.originalId ?? '' }
-    return this.saving(packageId, () => saveUnlessChanged(this.host, file, baseSha256, base => write({ ...edit, ...base }), {
+    return this.writing(packageId, () => saveUnlessChanged(this.host, file, baseSha256, base => write({ ...edit, ...base }), {
       ...this.actions(packageId, baseSha256),
       reload: () => {
         closeEditor()
@@ -191,12 +245,16 @@ export class PackageChangeGuard {
 
   /** Reads a package again in every open editor, losing their unsaved edits to it. */
   reload(packageId: string): void {
+    const { packageLinks } = this.host
+    if (packageLinks.isLocked(packageId)) {
+      void packageLinks.whenFree(packageId).then(() => { if (!this.host.isDisposed()) this.reload(packageId) })
+      return
+    }
     this.answers.delete(packageId)
     this.given.delete(packageId)
     this.discard(doc => isPackageDirtyDoc(doc, packageId))
     this.host.emitPackageReload(packageId)
-    const seqs = this.host.getSnapshot().packageReloadSeqByPackage
-    this.host.patch({ packageReloadSeqByPackage: { ...seqs, [packageId]: (seqs[packageId] ?? 0) + 1 } })
+    this.host.raisePackageReload([packageId])
     const owner = this.host.solutionForPackage(packageId)
     this.refreshConnections(owner?.projects.find(project => project.packages.some(pkg => pkg.id === packageId))?.id ?? packageId)
   }
@@ -261,4 +319,30 @@ export class PackageChangeGuard {
       else if (fileSha256 && !saved(packageId)) this.answer(packageId, held.get(packageId) ?? [], fileSha256, false)
     }
   }
+}
+
+/** Waits until the document's package is not locked by a link. An editor that links waits for that itself, as its save is the rest of the same Apply. */
+export async function waitForLink({ dirtyMap, packageLinks }: Pick<SsisServiceHost, 'dirtyMap' | 'packageLinks'>, id: string): Promise<void> {
+  for (;;) {
+    const doc = dirtyMap.get(id)?.doc
+    const locked = doc && !isSsisEditorDirtyDoc(id) && [...packageLinks.getSnapshot()].find(packageId => isPackageDirtyDoc(doc, packageId))
+    if (!locked) return
+    await packageLinks.whenFree(locked)
+  }
+}
+
+/** Saves the documents one by one, as they change. A package whose open editor could not apply its changes is not written without them. */
+export async function saveOneByOne(guard: Pick<SsisDirtyCloseGuard, 'saveDocument'>, dirtyMap: SsisServiceHost['dirtyMap'], dirtyIds: () => readonly string[]): Promise<boolean> {
+  const attempted = new Set<string>(), heldBack = new Set<string>()
+  let allSaved = true
+  for (;;) {
+    const nextId = dirtyIds().find(id => !attempted.has(id) && ![...heldBack].some(packageId => isPackageDesignerDirtyDoc(id, packageId)))
+    if (!nextId) break
+    attempted.add(nextId)
+    const editorOf = ssisEditorPackageId(dirtyMap.get(nextId)?.doc ?? nextId)
+    if (await guard.saveDocument(nextId)) continue
+    allSaved = false
+    if (editorOf) heldBack.add(editorOf)
+  }
+  return attempted.size > 0 && allSaved
 }

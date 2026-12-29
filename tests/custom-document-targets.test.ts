@@ -47,6 +47,34 @@ describe('custom document exact target binding', () => {
     expect(bindings.coalesceTarget('legacy', 'provisional', 'canonical')).toBe(false)
   })
 
+  it('matches documents bound to the same target or legacy handle, never empty bindTarget handles or forgotten documents', () => {
+    const targetIds: Record<string, string> = { a1: 'target-a', a2: 'target-a', b: 'target-b' }
+    const bindings = new CustomDocumentTargets({ targetIdOf: id => targetIds[id] })
+    bindings.bind('docA1', 'a1')
+    bindings.bind('docA2', 'a2')
+    bindings.bind('docB', 'b')
+    bindings.bind('legacy1', 'raw-1')
+    bindings.bind('legacy2', 'raw-1')
+    bindings.bind('legacyOther', 'raw-2')
+    bindings.bindTarget('kept1', 'target-a')
+    bindings.bindTarget('kept2', 'target-b')
+    expect(bindings.sameTarget('docA1', 'docA2')).toBe(true)
+    expect(bindings.sameTarget('docA1', 'kept1')).toBe(true)
+    expect(bindings.sameTarget('docA1', 'docB')).toBe(false)
+    expect(bindings.sameTarget('docA1', 'legacy1')).toBe(false)
+    expect(bindings.sameTarget('legacy1', 'legacy2')).toBe(true)
+    expect(bindings.sameTarget('legacy1', 'legacyOther')).toBe(false)
+    expect(bindings.sameTarget('kept1', 'kept2')).toBe(false)
+    expect(bindings.sameTarget('docA1', 'missing')).toBe(false)
+    // Coalescing aligns target identity across previously distinct targets.
+    expect(bindings.coalesceTarget('docB', 'target-b', 'target-a')).toBe(true)
+    expect(bindings.sameTarget('docA1', 'docB')).toBe(true)
+    bindings.forget('docA2')
+    expect(bindings.sameTarget('docA1', 'docA2')).toBe(false)
+    bindings.clear()
+    expect(bindings.sameTarget('legacy1', 'legacy2')).toBe(false)
+  })
+
   it('preserves a designer draft, enables only its exact reconnected target, and refuses name-only reassociation', async () => {
     const { documents } = documentFixture()
     const connections = new ConnectionService()

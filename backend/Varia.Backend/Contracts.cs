@@ -1665,8 +1665,10 @@ internal sealed record QueryStoreQueryResult(string Operation, string Database, 
 /// <summary>What the Connect dialog shows under a failed connection: SQL Server's error number, state and class (level), and
 /// the server that answered, plus <c>Reason</c> "certificate" when the server's TLS certificate was not trusted (the dialog
 /// offers to trust it). <c>Exception</c> comes only with BACKEND_ERROR: the unexpected exception's types and HRESULTs for
-/// Copy details (<see cref="ErrorDetailsLimits.Summary"/>), never its message. Never the connection string or the password.</summary>
-internal sealed record ErrorDetails(int? Number, int? State, int? Class, string? Server, string? Reason = null, string? Exception = null);
+/// Copy details (<see cref="ErrorDetailsLimits.Summary"/>), never its message.
+/// <c>Row</c> (from 1) and <c>Field</c> ("name" or "value") say what an SSIS Studio save was refused for. Never the connection string or the password.</summary>
+internal sealed record ErrorDetails(int? Number, int? State, int? Class, string? Server, string? Reason = null, string? Exception = null,
+    int? Row = null, string? Field = null);
 
 internal static class ErrorDetailsLimits
 {
@@ -1674,6 +1676,8 @@ internal static class ErrorDetailsLimits
     internal const int MaxExceptionLength = 512;
     /// <summary>The reason a certificate failure carries, the only reason there is.</summary>
     internal const string Certificate = "certificate";
+    /// <summary>The fields of a refused row (refusedFields in protocol.ts); a namespace counts as part of the name.</summary>
+    internal const string NameField = "name", ValueField = "value";
 
     /// <summary>"System.InvalidOperationException (0x80131509) &gt; System.DllNotFoundException (0x80131524)": the types and
     /// HRESULTs from the outer exception inwards, at most four, cut at 512 characters. Messages are left out because they can
@@ -2387,7 +2391,7 @@ internal sealed record SsisStudioPackageVariablesResult(
     List<SsisStudioParamRefDto> PackageParameters,
     string? FileSha256 = null);
 
-internal sealed record SsisStudioExpressionOverrideDto(string? Value, string? DataType = null, bool IsNull = false);
+internal sealed record SsisStudioExpressionOverrideDto(string? Value, string? DataType = null, bool IsNull = false, string? Expression = null, bool Sensitive = false);
 internal sealed record SsisStudioEvaluateExpressionArgs(
     string SolutionSessionId,
     string Expression,
@@ -2398,7 +2402,8 @@ internal sealed record SsisStudioEvaluateExpressionArgs(
     string? ScopeId = null,
     Dictionary<string, SsisStudioExpressionOverrideDto>? Overrides = null,
     bool AllowAssignment = false,
-    List<string>? ParentScopeIds = null);
+    List<string>? ParentScopeIds = null,
+    List<string>? RemovedVariables = null);
 internal sealed record SsisStudioExprTokenDto(string Kind, int Start, int Length);
 internal sealed record SsisStudioExprDiagnosticDto(string Code, string Severity, string Message, int Start, int Length);
 internal sealed record SsisStudioExprRefDto(

@@ -21,12 +21,15 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
+import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface OleDbEditorProps {
   readonly component: SsisDataFlowComponentDto
   readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
   readonly connections: readonly SsisConnectionManagerView[]
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -39,10 +42,18 @@ export default function OleDbEditor(props: OleDbEditorProps) {
   return <OleDbSourceForm {...props} />
 }
 
-function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
+function OleDbSourceForm({ component, connections, nameProblem, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'columns'>('connection')
-  const [config, setConfig] = useState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
-  const [timeoutText, setTimeoutText] = useState(() => String(parseOleDbSourceConfig(component).commandTimeout))
+  const [config, setConfig] = useItemState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
+  const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('connection'))
+  const [timeoutText, setTimeoutText] = useItemState(() => String(parseOleDbSourceConfig(component).commandTimeout))
+  const buildUpdated = () => applyOleDbSourceConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
   const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
@@ -74,17 +85,7 @@ function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyCha
     <div className="ssis-ed-body">
       {tab === 'connection' && <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Source Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="OLE DB Source Name"
-              maxLength={260}
-              value={config.name}
-              onChange={e => setConfig(prev => ({ ...prev, name: e.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Source Name" ariaLabel="OLE DB Source Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">OLE DB Connection Manager</span>
             <select
@@ -241,7 +242,7 @@ function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyCha
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => onApply(applyOleDbSourceConfig(component, config))}>
+      <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
@@ -250,10 +251,18 @@ function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyCha
   </div>
 }
 
-function OleDbDestinationForm({ component, upstreamColumns, connections, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
+function OleDbDestinationForm({ component, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'mappings'>('connection')
-  const [config, setConfig] = useState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
-  const [commitSizeText, setCommitSizeText] = useState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
+  const [config, setConfig] = useItemState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
+  const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('connection'))
+  const [commitSizeText, setCommitSizeText] = useItemState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
+  const buildUpdated = () => applyOleDbDestinationConfig(component, config)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
   const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
@@ -330,17 +339,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
     <div className="ssis-ed-body">
       {tab === 'connection' && <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Destination Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="OLE DB Destination Name"
-              maxLength={260}
-              value={config.name}
-              onChange={e => setConfig(prev => ({ ...prev, name: e.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Destination Name" ariaLabel="OLE DB Destination Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">OLE DB Connection Manager</span>
             <select
@@ -586,7 +585,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => onApply(applyOleDbDestinationConfig(component, config))}>
+      <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>

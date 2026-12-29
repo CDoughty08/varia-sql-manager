@@ -1,5 +1,6 @@
 // Shared controlled SSIS Property Grid for the docked Properties pane and SsisEditorModal.
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { flushSync } from 'react-dom'
 import {
   MULTI_VALUE_PLACEHOLDER,
   canResetProperty,
@@ -29,6 +30,9 @@ export default function SsisPropertyGrid({
   readOnly = false,
   onChange: applyValue,
   checkValue,
+  refuseEdit,
+  onTypedLost,
+  asked,
   onEditExpression,
   onAddCustom,
   onRemoveCustom,
@@ -46,9 +50,26 @@ export default function SsisPropertyGrid({
   const [newCustomKey, setNewCustomKey] = useState('')
   const [newCustomValue, setNewCustomValue] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
-  // The last value that is not taken, until the next one is.
-  const [problem, setProblem] = useState<{ readonly id: string; readonly text: string } | null>(null)
+  // The last value that is not taken, until the next one is or the property gets another value elsewhere, such as in the task's editor.
+  const [refused, setRefused] = useState<{ readonly id: string; readonly text: string; readonly kept?: string; /** The value that is there cannot stay. */ readonly asked?: boolean } | null>(null)
+  const refusedDescriptor = refused ? descriptors.find(item => item.id === refused.id) : undefined
+  const problem = refused && refused.kept === refusedDescriptor?.value ? refused : null
+  const setProblem = (next: { readonly id: string; readonly text: string; readonly asked?: boolean } | null) => setRefused(next && { ...next, kept: descriptors.find(item => item.id === next.id)?.value })
   const problemId = useId()
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [shownRequest, setShownRequest] = useState(asked)
+  if (asked !== shownRequest) {
+    setShownRequest(asked)
+    if (asked) {
+      setProblem({ ...asked, asked: true })
+      setQuery('')
+      setFilterMode('all')
+      setCollapsedCategories(new Set())
+    } else setRefused(last => last?.asked ? null : last)
+  }
+  useEffect(() => {
+    if (asked) rootRef.current?.querySelector<HTMLElement>(`[data-descriptor-id="${CSS.escape(asked.id)}"] .ssis-props-val :is(input, select, textarea)`)?.focus()
+  }, [asked])
 
   const prevTargetKeyRef = useRef(targetKey)
   const onFocusDescriptorRef = useRef(onFocusDescriptor)
@@ -61,7 +82,7 @@ export default function SsisPropertyGrid({
     setNewCustomKey('')
     setNewCustomValue('')
     setAddError(null)
-    setProblem(null)
+    setRefused(null)
     onFocusDescriptorRef.current?.(null)
   }, [targetKey])
 
@@ -112,8 +133,10 @@ export default function SsisPropertyGrid({
     setProblem(text === null ? null : { id: descriptorId, text })
     return text === null
   }
-  const onChange = (descriptorId: string, nextValue: string | undefined): boolean => {
+  const onChange = (descriptorId: string, nextValue: string | undefined, typed = false): boolean | Promise<unknown> => {
     if (!check(descriptorId, nextValue)) return false
+    const later = refuseEdit?.(typed)
+    if (later) return later
     applyValue(descriptorId, nextValue)
     return true
   }
@@ -121,7 +144,7 @@ export default function SsisPropertyGrid({
     const text = await onEditExpression?.(descriptor)
     if (text !== undefined) setProblem(text === null ? null : { id: descriptor.id, text })
   }
-  const problemLabel = problem ? descriptors.find(item => item.id === problem.id)?.label : undefined
+  const problemLabel = refusedDescriptor?.label
   const descShown = !descCollapsed || problem !== null
 
   const toggleCategory = (category: string) => {
@@ -134,7 +157,7 @@ export default function SsisPropertyGrid({
   }
 
   const handleAddCustom = () => {
-    if (!onAddCustom || readOnly) return
+    if (!onAddCustom || readOnly || refuseEdit?.()) return
     const error = onAddCustom(newCustomKey, newCustomValue)
     if (error) {
       setAddError(error)
@@ -260,8 +283,11 @@ export default function SsisPropertyGrid({
             gridReadOnly={readOnly}
             exprActive={exprActive}
             problemId={problem?.id === descriptor.id ? problemId : undefined}
+            valueRefused={problem?.id === descriptor.id && problem.asked}
             onCheck={check}
+            onCommit={(id, value) => onChange(id, value, true)}
             onChange={onChange}
+            onTypedLost={onTypedLost}
           />
           {showReset && <button
             type="button"
@@ -277,7 +303,7 @@ export default function SsisPropertyGrid({
             className="ssis-props-action-btn"
             aria-label={`Remove ${descriptor.label}`}
             title={`Remove ${descriptor.label}`}
-            onClick={() => onRemoveCustom?.(descriptor)}
+            onClick={() => { if (!refuseEdit?.()) onRemoveCustom?.(descriptor) }}
           >
             <Icon name="trash" />
           </button>}
@@ -296,7 +322,7 @@ export default function SsisPropertyGrid({
     </div>
   }
 
-  return <div className={`ssis-props-root is-${variant}${longNames ? ' has-long-names' : ''}`} aria-label={ariaLabel}>
+  return <div ref={rootRef} className={`ssis-props-root is-${variant}${longNames ? ' has-long-names' : ''}`} aria-label={ariaLabel}>
     <div className="ssis-props-toolbar">
       <div className="ssis-props-sort-group" role="group" aria-label="Sort properties">
         <button
@@ -415,7 +441,7 @@ export default function SsisPropertyGrid({
       {descShown && <div className="ssis-props-desc-body">
         {problem && <p id={problemId} className="ssis-props-desc-warn is-error" role="alert">
           <Icon name="error" />
-          <span>{problemLabel ? `${problemLabel}: ${problem.text}` : problem.text}</span>
+          <span>{problemLabel && !problem.text.startsWith(`${problemLabel} `) ? `${problemLabel}: ${problem.text}` : problem.text}</span>
         </p>}
         {focusedDescriptor ? <>
           <p className="ssis-props-desc-text">{focusedDescriptor.description}</p>
@@ -440,9 +466,13 @@ interface PropertyValueEditorProps {
   readonly exprActive: boolean
   /** The message about this property's last value, when that is not taken. */
   readonly problemId?: string
+  /** The message is about the value the property has, not about one that was typed and given up. */
+  readonly valueRefused?: boolean
   readonly onCheck: (descriptorId: string, nextValue: string | undefined) => boolean
-  /** Whether the value was taken. */
-  readonly onChange: (descriptorId: string, nextValue: string | undefined) => boolean
+  readonly onChange: (descriptorId: string, nextValue: string | undefined) => void
+  /** Whether the typed value was taken, or when to try again: its field keeps it until then. */
+  readonly onCommit: (descriptorId: string, nextValue: string) => boolean | Promise<unknown>
+  readonly onTypedLost?: (descriptor: SsisPropertyDescriptor) => void
 }
 
 function PropertyValueEditor({
@@ -451,16 +481,34 @@ function PropertyValueEditor({
   gridReadOnly,
   exprActive,
   problemId,
+  valueRefused,
   onCheck,
-  onChange
+  onChange,
+  onCommit,
+  onTypedLost
 }: PropertyValueEditorProps) {
   const locked = Boolean(gridReadOnly || descriptor.readOnly || exprActive)
   const committedText = descriptor.isMixed ? '' : descriptor.value
   const [draft, setDraft] = useState(committedText)
   const [edited, setEdited] = useState(false)
   const [secretDraft, setSecretDraft] = useState('')
+  // Typed text that is committed once it can be. Typing on, or Escape, takes that back.
+  const heldRef = useRef<{ readonly text: string; lost(): void } | null>(null)
+  const [due, setDue] = useState<object | null>(null)
+  const commitRef = useRef(() => {})
+  const holdUntil = (free: Promise<unknown>, text: string) => {
+    const held = heldRef.current = { text, lost: () => onTypedLost?.(descriptor) }
+    // Drawn at once, so that a save that waits as well comes after the commit.
+    void free.then(() => { if (heldRef.current === held) flushSync(() => setDue(held)) })
+  }
+  const loseHeld = (shown?: string) => {
+    const held = heldRef.current
+    heldRef.current = null
+    if (held && held.text !== shown) held.lost()
+  }
 
   useEffect(() => {
+    loseHeld(committedText)
     setDraft(committedText)
     setEdited(false)
   }, [committedText, targetKey, descriptor.id])
@@ -468,6 +516,22 @@ function PropertyValueEditor({
   useEffect(() => {
     setSecretDraft('')
   }, [targetKey, descriptor.id])
+
+  // In an effect, so with the property and the object as they are after the wait.
+  useEffect(() => {
+    if (!due || heldRef.current !== due) return
+    if (locked) {
+      loseHeld()
+      setDraft(committedText)
+      setEdited(false)
+      setSecretDraft('')
+      return
+    }
+    heldRef.current = null
+    commitRef.current()
+  }, [due])
+
+  useEffect(() => () => loseHeld(), [])
 
   if (descriptor.type === 'readonly') {
     const display = descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : descriptor.value
@@ -480,10 +544,11 @@ function PropertyValueEditor({
     const secretLocked = Boolean(gridReadOnly || descriptor.readOnly || exprActive)
     const commitSecret = () => {
       if (secretLocked || !secretDraft) return
-      const payload = secretDraft
-      setSecretDraft('')
-      onChange(descriptor.id, payload)
+      const taken = onCommit(descriptor.id, secretDraft)
+      if (typeof taken === 'boolean') setSecretDraft('')
+      else holdUntil(taken, secretDraft)
     }
+    commitRef.current = commitSecret
     return <input
       type="password"
       className="ssis-props-input"
@@ -492,7 +557,7 @@ function PropertyValueEditor({
       placeholder={descriptor.hasSecret ? '(Set)' : '(Not set)'}
       disabled={secretLocked}
       value={secretDraft}
-      onChange={event => setSecretDraft(event.target.value)}
+      onChange={event => { heldRef.current = null; setSecretDraft(event.target.value) }}
       onBlur={commitSecret}
       onKeyDown={event => {
         if (event.key === 'Enter') {
@@ -501,6 +566,7 @@ function PropertyValueEditor({
         } else if (event.key === 'Escape' && secretDraft.length > 0) {
           event.preventDefault()
           event.stopPropagation()
+          heldRef.current = null
           setSecretDraft('')
         }
       }}
@@ -557,12 +623,12 @@ function PropertyValueEditor({
         return
       }
       const canonical = String(parsed)
+      const taken = (!descriptor.isMixed && canonical === descriptor.value) || onCommit(descriptor.id, canonical)
+      if (typeof taken !== 'boolean') return holdUntil(taken, canonical)
       setEdited(false)
       setDraft(canonical)
-      if (descriptor.isMixed || canonical !== descriptor.value) {
-        onChange(descriptor.id, canonical)
-      }
     }
+    commitRef.current = commitNumber
     return <input
       type="text"
       inputMode="numeric"
@@ -574,6 +640,7 @@ function PropertyValueEditor({
       value={draft}
       onChange={event => {
         if (locked) return
+        heldRef.current = null
         setDraft(event.target.value)
         setEdited(true)
       }}
@@ -584,6 +651,7 @@ function PropertyValueEditor({
           commitNumber()
         } else if (event.key === 'Escape') {
           const hadEdits = edited
+          heldRef.current = null
           setDraft(committedText)
           setEdited(false)
           if (hadEdits) {
@@ -600,18 +668,23 @@ function PropertyValueEditor({
   const valueOf = (text: string) => multiline && !/(?:^|[^\r])\n/.test(descriptor.value) ? unixLines(text).replaceAll('\n', '\r\n') : text
   const editString = (text: string) => {
     if (locked) return
+    heldRef.current = null
     setDraft(text)
     setEdited(true)
     onCheck(descriptor.id, valueOf(text))
   }
   const commitString = () => {
     if (locked || !edited) return
+    const same = !descriptor.isMixed && draft === (multiline ? unixLines(descriptor.value) : descriptor.value)
+    const taken = same || onCommit(descriptor.id, valueOf(draft))
+    if (typeof taken !== 'boolean') return holdUntil(taken, valueOf(draft))
     setEdited(false)
-    if (!descriptor.isMixed && draft === (multiline ? unixLines(descriptor.value) : descriptor.value)) return
-    if (!onChange(descriptor.id, valueOf(draft))) setDraft(committedText)
+    if (!taken) setDraft(committedText)
   }
+  commitRef.current = commitString
   const revertOnEscape = (event: KeyboardEvent) => {
     const hadEdits = edited
+    heldRef.current = null
     setDraft(committedText)
     setEdited(false)
     if (hadEdits) {
@@ -623,7 +696,7 @@ function PropertyValueEditor({
   // A tooltip over text being typed would cover it.
   const text = { title: edited ? undefined : committedText || undefined, spellCheck: false }
   const shown = multiline ? unixLines(draft) : draft
-  const invalid = { 'aria-invalid': edited && problemId ? true : undefined, 'aria-describedby': problemId }
+  const invalid = { 'aria-invalid': problemId && (edited || valueRefused) ? true : undefined, 'aria-describedby': problemId }
 
   // One line high until it has the focus, then it lies over the rows below, so nothing moves.
   if (multiline) return <>

@@ -4,7 +4,7 @@ import { join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { mapBounded } from '../src/main/async-pool'
 import { RecoveryStore, recoveryDiscardSchema, recoveryTakeSchema, recoveryWriteSchema, retentionDays } from '../src/main/recovery-store'
-import { writePageRecovery } from '../src/main/recovery-write'
+import { sanitizeRecoveryWriteTarget, writePageRecovery } from '../src/main/recovery-write'
 import { SettingsStore } from '../src/main/settings-store'
 import { writeJsonAtomic } from '../src/main/json-file'
 import { SqlFileStore } from '../src/main/sql-files'
@@ -534,5 +534,93 @@ describe('registering a recovered query\'s file', () => {
     expect(error).toBeInstanceOf(Error)
     expect((error as Error).message).toBe('boom-1')
     expect(claimed).toEqual([0, 1])
+  })
+
+  it('round-trips non-secret target registration on kept custom documents, rejects secrets and invalid shapes, and reads older copies without target', async () => {
+    const store = new RecoveryStore(folder)
+    const targetId = randomUUID(), profileId = randomUUID(), revision = randomUUID()
+    const target = {
+      options: { server: 'server-a', database: 'master', authentication: 'sql' as const, username: 'sa', trustServerCertificate: true, encrypt: 'mandatory' as const },
+      details: { displayName: 'Server A', autoReconnect: 'inherit' as const },
+      profileId,
+      expectedPrincipal: { provider: 'sqlserver' as const, authentication: 'sql' as const, id: 'sa' }
+    }
+    const copy: RecoveryWrite = {
+      id: randomUUID(), name: 'Schedules - server-a', kind: 'agentSchedules', eol: 'lf', server: 'server-a', database: 'msdb', targetId, target, text: '{}'
+    }
+    expect(recoveryWriteSchema.safeParse(copy).success).toBe(true)
+    await store.write(copy, 1)
+    const raw = await readFile(join(folder, `${copy.id}.json`), 'utf8')
+    expect(raw).not.toContain('password')
+    await store.list(2)
+    expect(await store.take(copy.id, 2)).toMatchObject({ kind: 'agentSchedules', targetId, target })
+
+    // Strict schema checks: never passwords, never credential references, never BigQuery options, never without targetId, never on SQL query tabs, never mismatched principal.
+    for (const invalid of [
+      { ...copy, target: { ...target, options: { ...target.options, password: 'secret' } } },
+      { ...copy, target: { ...target, credential: { profileId, revision } } },
+      { ...copy, target: { ...target, options: { provider: 'bigquery', project: 'p1', authentication: 'gcloud' } } },
+      { ...copy, targetId: undefined },
+      { ...query(), targetId, target },
+      { ...copy, target: { ...target, expectedPrincipal: { provider: 'sqlserver', authentication: 'windows', id: 'CONTOSO\\user' } } }
+    ]) expect(recoveryWriteSchema.safeParse(invalid).success).toBe(false)
+
+    // Backwards compatibility: older v2 and v3 kept custom records lacking `target` still list and take cleanly.
+    const legacyV2 = randomUUID(), legacyV3 = randomUUID(), owner = { instance: randomUUID(), generation: 1 }
+    const base = { owner, name: 'Schedules - server-a', kind: 'agentSchedules', eol: 'lf', server: 'server-a', database: 'msdb', targetId, savedAt: '2026-11-01T10:00:00.000Z', text: '{}' }
+    await writeFile(join(folder, `${legacyV2}.json`), JSON.stringify({ ...base, version: 2, id: legacyV2 }))
+    await writeFile(join(folder, `${legacyV3}.json`), JSON.stringify({ ...base, version: 3, id: legacyV3 }))
+    const reader = new RecoveryStore(folder)
+    const listed = await reader.list(3)
+    expect(listed.map(entry => entry.id)).toEqual(expect.arrayContaining([legacyV2, legacyV3]))
+    const takenV2 = await reader.take(legacyV2, 3)
+    const takenV3 = await reader.take(legacyV3, 3)
+    expect(takenV2.targetId).toBe(targetId)
+    expect(takenV2.target).toBeUndefined()
+    expect(takenV3.targetId).toBe(targetId)
+    expect(takenV3.target).toBeUndefined()
+  })
+
+  it('enforces main trust boundary on RecoveryWrite.target via sanitizeRecoveryWriteTarget', () => {
+    const targetId = randomUUID(), profileId = randomUUID()
+    const realOptions = { server: 'real-server', database: 'master', authentication: 'sql' as const, username: 'real-user', trustServerCertificate: false, encrypt: 'mandatory' as const }
+    const forgedOptions = { server: 'evil-server', database: 'master', authentication: 'sql' as const, username: 'evil-user', trustServerCertificate: true, encrypt: 'optional' as const }
+    const details = { displayName: 'Primary', autoReconnect: 'inherit' as const }
+    const request: RecoveryWrite = {
+      id: randomUUID(), name: 'Schedules - Primary', kind: 'agentSchedules', eol: 'lf', server: 'Primary', database: 'msdb', targetId, text: '{}',
+      target: {
+        options: forgedOptions,
+        details,
+        profileId,
+        expectedPrincipal: { provider: 'sqlserver', authentication: 'sql', id: 'evil-user' }
+      }
+    }
+
+    // Authoritative SQL Server pin overrides options and expectedPrincipal while keeping non-secret details/profileId.
+    const pinned = sanitizeRecoveryWriteTarget(request, {
+      options: realOptions,
+      expectedPrincipal: { provider: 'sqlserver', authentication: 'sql', id: 'real-user' }
+    })
+    expect(pinned.target).toEqual({
+      options: realOptions,
+      details,
+      profileId,
+      expectedPrincipal: { provider: 'sqlserver', authentication: 'sql', id: 'real-user' }
+    })
+
+    // Authoritative BigQuery pin drops any forged SQL Server target metadata.
+    const bigQueryDropped = sanitizeRecoveryWriteTarget(request, {
+      options: { provider: 'bigquery', project: 'proj-1', authentication: 'gcloud' }
+    })
+    expect(bigQueryDropped.target).toBeUndefined()
+
+    // Unpinned target strips renderer-forged expectedPrincipal while keeping non-secret options/details/profileId.
+    const unpinned = sanitizeRecoveryWriteTarget(request, undefined)
+    expect(unpinned.target).toEqual({ options: forgedOptions, details, profileId })
+    expect(unpinned.target?.expectedPrincipal).toBeUndefined()
+
+    // Non-kept-custom writes pass through unchanged.
+    const sqlWrite = query()
+    expect(sanitizeRecoveryWriteTarget(sqlWrite, undefined)).toBe(sqlWrite)
   })
 })

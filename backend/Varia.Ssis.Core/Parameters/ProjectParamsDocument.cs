@@ -31,6 +31,9 @@ public sealed class SsisProjectParameter
     public XElement? RawEncryptedValueElement { get; set; }
     public List<XElement> UnknownProperties { get; init; } = [];
 
+    /// <summary>The value is still encrypted, so neither the secret itself nor text to check against the type.</summary>
+    public bool IsCiphertext => SsisCiphertext.Is(RawEncryptedValueElement, Salt, Iv, UnknownValueAttributes);
+
     public bool HasValue => !string.IsNullOrEmpty(Value) || RawEncryptedValueElement is not null;
 
     public RedactedProjectParameter ToRedactedSnapshot() => new(

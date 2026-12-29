@@ -223,6 +223,31 @@ function createHarness(options: {
 }
 
 describe('PR 3 — SsisDocumentService', () => {
+  it('lists the shared scripts again once a save has renamed a component that uses one', async () => {
+    const { studio, apiMock } = createHarness()
+    const usage = (targetId: string, packageName = 'Main') => ({ projectId: 'proj-1', packageName, targetId, kind: 'scriptComponent', isLinked: true })
+    const shared = (...usages: object[]) => ({ ok: true, value: { sharedScripts: [{ name: 'Trim', kind: 'scriptComponent', sourcePath: 'shared-scripts/Trim', usages }] } } as never)
+    const flow = { id: 'df-1', refId: 'Package\\Load', hasDataFlow: true, executables: [], eventHandlers: [] }
+    const save = async (names: readonly string[]) => {
+      apiMock.saveDataFlow.mockResolvedValueOnce({ ok: true, value: { saved: true, packageId: 'pkg-1', taskId: 'df-1', dataFlow: { taskRefId: flow.refId, components: names.map(name => ({ refId: `${flow.refId}\\${name}` })) } } })
+      apiMock.listSharedScripts.mockClear()
+      await studio.saveDataFlow({ packageId: 'pkg-1', taskId: 'df-1', components: [], paths: [] })
+      return apiMock.listSharedScripts.mock.calls.length
+    }
+    const saveGraph = async (refId: string) => {
+      apiMock.listSharedScripts.mockClear()
+      await studio.savePackageGraph({ packageId: 'pkg-1', executables: [{ ...flow, refId: 'Package\\Seq', hasDataFlow: false, executables: [{ ...flow, refId }] }], precedenceConstraints: [], eventHandlers: [] } as unknown as Parameters<typeof studio.savePackageGraph>[0])
+      return apiMock.listSharedScripts.mock.calls.length
+    }
+    // One of another package, or of another task of this one, says nothing about this save.
+    apiMock.listSharedScripts.mockResolvedValue(shared(usage('Package\\Load\\Trim'), usage('Package\\Load\\Other', 'Child')))
+    await studio.refreshSharedScripts('sol-1')
+    expect(await save(['Trim', 'Source'])).toBe(0)
+    expect(await save(['Trim names', 'Source'])).toBe(1)
+    expect(await saveGraph('Package\\Load')).toBe(0)
+    expect(await saveGraph('Package\\Seq\\Load')).toBe(1)
+  })
+
   it('keeps the Variables pane on the package whose tab is active', async () => {
     const { docs } = createHarness()
     const one = docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
@@ -267,7 +292,7 @@ describe('PR 3 — SsisDocumentService', () => {
     const { docs, pushWorkspace } = createHarness({ initialWorkspace: makeWorkspace({ projects: [base, second] }) })
     docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
     await docs.variables.load('proj-1', 'pkg-1', 'Main.dtsx')
-    docs.variables.updateRow('pkg-1', 'none', {}) // An unsaved edit.
+    docs.variables.removeVariable('pkg-1', 'none') // An unsaved edit.
     const ops = docs.openPackage({ id: 'ops-1', name: 'Ops.dtsx', projectId: 'proj-2', solutionId: 'sol-1' })
     expect(docs.variables.boundTarget?.packageId).toBe('pkg-1')
     docs.activate(docs.openOverview('sol-1', 'Sales.sln').id)
@@ -276,6 +301,32 @@ describe('PR 3 — SsisDocumentService', () => {
     expect(docs.active?.kind).toBe('overview')
     expect(await docs.variables.save('pkg-1')).toBe(true)
     expect(docs.variables.boundTarget?.packageId).toBe(fate === 'open' ? 'ops-1' : 'pkg-1')
+  })
+
+  it('saves and closes only what the Variables pane shows while another package has unsaved variables too', async () => {
+    const { docs, studio, apiMock } = createHarness()
+    const one = docs.openPackage({ id: 'pkg-1', name: 'Main.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    docs.openPackage({ id: 'pkg-2', name: 'Child.dtsx', projectId: 'proj-1', solutionId: 'sol-1' })
+    for (const id of ['pkg-1', 'pkg-2']) {
+      await docs.variables.load('proj-1', id, id)
+      docs.variables.removeVariable(id, 'none') // An unsaved edit.
+    }
+    docs.activate(one.id)
+    expect(docs.variables.boundTarget?.packageId).toBe('pkg-2')
+    // Whichever package was the last one in front.
+    for (const packageId of ['pkg-1', 'pkg-2', undefined]) {
+      ;(studio as unknown as { publish(next: object): void }).publish({ ...studio.getSnapshot(), activePackageId: packageId, activePanelId: 'ssis-variables-dock' })
+      docs.variables.removeVariable('pkg-2', 'none')
+      apiMock.savePackageVariables.mockClear()
+      expect(await studio.saveActive()).toBe(true)
+      expect(apiMock.savePackageVariables.mock.calls).toEqual([[expect.objectContaining({ packageId: 'pkg-2' })]])
+      expect([docs.variables.isDirty('pkg-1'), docs.variables.isDirty('pkg-2')]).toEqual([true, false])
+      // Nothing in the pane is unsaved now, so there is nothing to save or to ask about.
+      await docs.variables.bindTarget({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Child.dtsx' }, { skipConfirm: true })
+      expect(studio.canSaveActive()).toBe(false)
+      expect(await studio.closeActiveTab()).toBe(true)
+      expect(docs.variables.isDirty('pkg-1')).toBe(true)
+    }
   })
 
   it('manages ordered documents across all 7 kinds, pinning, reordering, and close-successor delegation', async () => {

@@ -98,6 +98,8 @@ describe('what a workspace opens in the page\'s body', () => {
       ...['App.tsx', 'editor-groups/ServerDropLayer.tsx', 'kit/ModalPortal.tsx', 'menus/MenuLayer.tsx', 'popouts/DialogWindow.tsx', 'quickinput/QuickInput.tsx'],
       // The status bar's, which it shows for their workspace only, or for both.
       ...['languages/IntelliSensePopover.tsx', 'results/MemoryIndicator.tsx'],
+      // Watches its layer both ways: a pinned one is hidden there and comes back with its workspace (state-chip-popover.test.ts).
+      'kit/StateChipPopover.tsx',
       // `PlanViewer` watches for its card.
       'plans/PlanHoverCard.tsx'
     ].sort())

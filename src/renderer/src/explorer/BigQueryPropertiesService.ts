@@ -85,7 +85,7 @@ export interface BigQueryPropertiesSnapshot { readonly views: Readonly<Record<st
 export interface BigQueryPropertiesOptions extends FollowingDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'bigQueryProperties'> & Partial<Pick<VariaApi, 'explorerCancel' | 'scriptObjects' | 'cancelScripting' | 'execute' | 'cancel'>>
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider'> & Partial<Pick<DocumentService, 'activate' | 'get' | 'subscribe'>>
-  readonly connections?: ExternalStore<readonly (ConnectionAvailability & { readonly id: string })[]>
+  readonly connections?: ExternalStore<readonly (ConnectionAvailability & { readonly id: string; readonly server?: string })[]>
   readonly results?: Pick<ResultsService, 'begin' | 'finish' | 'release'>
   readonly scriptingOptions?: ExternalStore<{ readonly options: ScriptingOptions }>
   /** BigQuery's cost prompts before on-demand CREATE DDL runs its billed INFORMATION_SCHEMA query (BigQueryCostService.beforeScript). */
@@ -220,7 +220,9 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     const namePoints = [...identity.name]
     const shortName = namePoints.length > 28 ? `${namePoints.slice(0, 27).join('')}…` : identity.name
     const tabTitle = anonymousTemp ? `Temporary table · ${shortName}` : identity.name
-    const document = this.o.documents.openCustom('bigQueryProperties', tabTitle, connectionId, identity.dataset.startsWith('_') ? '' : identity.dataset)
+    const connection = this.o.connections?.getSnapshot().find(item => item.id === connectionId)
+    const documentDataset = identity.dataset.startsWith('_') || (connection?.server !== undefined && identity.project !== connection.server) ? '' : identity.dataset
+    const document = this.o.documents.openCustom('bigQueryProperties', tabTitle, connectionId, documentDataset)
     this.targetBindings.bind(document.id, connectionId)
     this.set(document.id, {
       connectionId,

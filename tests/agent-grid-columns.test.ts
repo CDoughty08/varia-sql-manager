@@ -104,7 +104,7 @@ describe('Agent lists size their columns to what arrives', () => {
     const monitor = fixture.jobActivity.open('c1')
     deliver('agent.jobs', jobs)
     await mount(fixture, JobActivityMonitor, monitor)
-    expect(asked('Jobs')).toMatchObject({ growColumns: true, pickedRows: true })
+    expect(asked('Jobs')).toMatchObject({ growColumns: true, pickedRows: true, columnSelection: false })
   })
 
   it('Fleet Job Activity Monitor widens a column for a longer value', async () => {
@@ -112,7 +112,7 @@ describe('Agent lists size their columns to what arrives', () => {
     const fleet = fixture.fleetJobActivity.open()
     deliver('agent.jobs', table(agentJobsProbe, 0, { name: 'Nightly', enabled: 'Yes', status: 'Idle', jobId }))
     await mount(fixture, FleetJobActivity, fleet)
-    expect(asked('Fleet Agent jobs')).toMatchObject({ growColumns: true, pickedRows: true })
+    expect(asked('Fleet Agent jobs')).toMatchObject({ growColumns: true, pickedRows: true, columnSelection: false })
   })
 
   it("every log's Message column takes the room the others leave", async () => {

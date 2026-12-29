@@ -576,28 +576,34 @@ export function ssisStudioContribution({
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.stopExecution?.() }
     }),
     commands.register('ssisCanvas.nudgeUp', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, -8) }
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, -8, args?.repeat) }
     }),
     commands.register('ssisCanvas.nudgeDown', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, 8) }
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, 8, args?.repeat) }
     }),
     commands.register('ssisCanvas.nudgeLeft', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(-8, 0) }
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(-8, 0, args?.repeat) }
     }),
     commands.register('ssisCanvas.nudgeRight', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(8, 0) }
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(8, 0, args?.repeat) }
     }),
     commands.register('ssisCanvas.nudgeUpLarge', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, -32) }
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, -32, args?.repeat) }
     }),
     commands.register('ssisCanvas.nudgeDownLarge', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, 32) }
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, 32, args?.repeat) }
     }),
     commands.register('ssisCanvas.nudgeLeftLarge', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(-32, 0) }
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(-32, 0, args?.repeat) }
     }),
     commands.register('ssisCanvas.nudgeRightLarge', {
-      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(32, 0) }
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(32, 0, args?.repeat) }
+    }),
+    commands.register('ssisCanvas.selectNext', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.selectBeside?.(1) }
+    }),
+    commands.register('ssisCanvas.selectPrevious', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.selectBeside?.(-1) }
     }),
     commands.register('ssisCanvas.rename', {
       run: args => {

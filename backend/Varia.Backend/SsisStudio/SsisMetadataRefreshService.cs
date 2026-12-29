@@ -9,6 +9,7 @@ using Microsoft.Data.SqlClient;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.DataFlow;
+using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Backend.SsisStudio;
 
@@ -700,6 +701,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         var compEdits = MapComponentEdits(args.Components);
         var pathEdits = MapPathEdits(args.Paths);
 
+        var scripts = new ScriptBindingTracker(package);
         DataFlowPipelineEditor.MergePipelineEdits(task, compEdits, pathEdits);
 
         var saveMode = args.CleanGitMode switch
@@ -729,6 +731,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         }
 
         PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, xml);
+        PackageGraphMapper.MoveScriptBindings(canonicalRoot, sidecarPath, scripts);
 
         var layoutSaved = false;
         if (args.TaskLayout is not null)
@@ -747,7 +750,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                 EventHandlers: []);
             var parsed = PackageGraphMapper.FromLayoutDto(tempDto);
             sidecar.DataFlows[taskRefId] = parsed.DataFlows[taskRefId];
-            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath!, sidecar);
+            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
             layoutSaved = true;
         }
 

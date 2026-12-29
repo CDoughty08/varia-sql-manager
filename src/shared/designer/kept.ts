@@ -105,6 +105,10 @@ export function decodeKeptDesignerState(text: string): KeptDesignerState | undef
 /** User-facing messages shown by restored Table Designer tabs and session/AutoRecover errors. */
 export const keptDesignerText = {
   restored: (server: string) => `Your unsaved table design was kept from the last session. Connect to ${server} to save it.`,
+  restoredAttach: (server: string, count: number) => count === 1
+    ? `Your unsaved table design was kept from the last session. ${server} is connected, but its login or settings were not matched automatically. Use this connection to save it, or connect another account.`
+    : `Your unsaved table design was kept from the last session. Choose a live connection to ${server} to save it, or connect another account.`,
+  notReread: 'Connected to the server, but database metadata could not be read again yet. Reconnect or try again before saving.',
   reconnected: (label: string) => `Connected to the server. Your unsaved design of ${label} is ready to save.`,
   notReopened: (name: string) => `${name} could not be reopened: this window cannot open table designers.`,
   unreadable: (name: string) => `${name} could not be reopened: what was kept of it is not a table design this version can read.`

@@ -7,7 +7,7 @@ import type {
   SsisRemoteExtensionInspectResponse,
   SsisRemoteHostsSnapshot
 } from '../../../../shared/ssis-studio/remote-hosts'
-import type { ApiResult, SsisStudioApi, VariaApi } from '../../../../shared/contracts'
+import type { ApiResult, ErrorDetails, SsisStudioApi, VariaApi } from '../../../../shared/contracts'
 import type {
   SsisProjectSummary,
   SsisRecentView,
@@ -65,6 +65,7 @@ import type { SsisLiveDataViewerState } from '../DataViewerPanel'
 import type { SsisProjectEnvPreview } from '../env-matrix-merge'
 import type { RemoteWinFormsSessionView } from '../RemoteWinFormsModal'
 import type { PackageChangeGuard } from './changed-files'
+import type { PackageLinkLock } from './package-link-lock'
 
 export interface SsisStudioContextState {
   readonly solutionOpen: boolean
@@ -302,9 +303,24 @@ export type SsisStudioConfirmApi = Pick<VariaApi, 'confirmClose'> & {
   readonly platform?: string
 }
 
+export interface RegisterDirtyDocumentOptions {
+  /** Called when the user cancels a close confirmation for this dirty document (e.g. to focus its editor window). */
+  readonly onCancel?: () => void
+  /** Called when a close stops after Don't Save was answered for this dirty document, which therefore stays open. */
+  readonly onStay?: () => void
+  /** Called before the user is asked about this dirty document, to commit a field still being typed in. */
+  readonly onPrepare?: () => void
+  /** Called once Don't Save is answered for this dirty document, before the close is certain: stops what is being applied, and ends when that has. */
+  readonly onLeave?: () => Promise<void>
+}
+
 export interface DirtyEntry {
   readonly doc: SsisDirtyDocument
   readonly onSave: () => Promise<boolean>
+  readonly onCancel?: () => void
+  readonly onStay?: () => void
+  readonly onPrepare?: () => void
+  readonly onLeave?: () => Promise<void>
 }
 
 export interface SsisServiceHost {
@@ -324,8 +340,12 @@ export interface SsisServiceHost {
   detectExternalChanges(): boolean
   discardDirtyDocument(docId: string): void
   emitPackageReload(packageId: string): void
+  /** Says that something other than their designers wrote these packages: open tabs read them again, and what Validate found in the earlier versions goes, open or not. */
+  raisePackageReload(packageIds: readonly string[]): void
   /** Runs a native editor of a package, and applies what the user answered if another program had changed the file. */
   readonly nativeEditor: PackageChangeGuard['native']
+  /** Which packages are locked, because a shared script is being linked in them. */
+  readonly packageLinks: PackageLinkLock
   confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
   confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean>
   confirmActiveExecutions(scope?: { readonly projectId?: string; readonly projectIds?: ReadonlySet<string>; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
@@ -480,8 +500,9 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
 
 export function unwrap<T>(result: ApiResult<T>): T {
   if (!result.ok) {
-    const err = new Error(result.error) as Error & { code?: string }
+    const err = new Error(result.error) as Error & { code?: string; details?: ErrorDetails }
     if (result.code) err.code = result.code
+    if (result.details) err.details = result.details
     throw err
   }
   return result.value

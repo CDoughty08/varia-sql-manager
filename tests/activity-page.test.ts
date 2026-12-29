@@ -303,10 +303,11 @@ describe('Activity Monitor page', () => {
     expect(getUnexpectedErrors().entries).toEqual([])
   })
 
+  const pickedFirst = { entry: 'live', active: { row: 0, column: 0 }, blocks: [{ kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 0 } }] }
   it('offers nothing on a row still selected when the monitor stops', async () => {
     const live = (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live' })
     const fx = await monitor(live), { handle } = fx.liveViews.last
-    const snapshot = { newRows: 0, following: true, lost: false, selection: {}, activeKey: '57' }
+    const snapshot = { newRows: 0, following: true, lost: false, selection: pickedFirst, activeKey: '57' }
     const cells = Object.fromEntries(Object.entries({ sessionId: '57', loginTime: '2026-11-09T08:00:00.000', hostProcessId: '4100' }).map(([id, value]) => [liveColumnId('sessions', id), value]))
     const grid = { getSnapshot: () => snapshot, subscribe: () => () => {}, activeRow: async () => (cells), peekActiveRow: () => cells } as unknown as LiveGrid
     const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
@@ -329,7 +330,7 @@ describe('Activity Monitor page', () => {
     }
     // The read of the row clicked never answers here: the menu asks before it can.
     let cells: Record<string, string> | undefined
-    const grid = { getSnapshot: () => ({ newRows: 0, following: true, lost: false, selection: {} }), subscribe: () => () => {}, activeRow: () => new Promise(() => {}), peekActiveRow: () => cells } as unknown as LiveGrid
+    const grid = { getSnapshot: () => ({ newRows: 0, following: true, lost: false, selection: pickedFirst }), subscribe: () => () => {}, activeRow: () => new Promise(() => {}), peekActiveRow: () => cells } as unknown as LiveGrid
     const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
     cleanups.push(() => { act(() => root.unmount()); host.remove() })
     const Rows = () => { const { onGrid } = useSessionRows(fx.documentId, 'sessions'); useEffect(() => onGrid(grid), [onGrid]); return null }

@@ -410,6 +410,56 @@ describe('Integration Services Operations documents', () => {
       expect(service.get(id)?.preview?.executionId).toBe(82)
     } finally { vi.useRealTimers() }
   })
+  it('brings the run already previewed back over the list a narrow tab shows only for a click or Space on its row, and not while it has its own tab', async () => {
+    const { operations: service, documents } = operations()
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    vi.useFakeTimers()
+    try {
+      grid.snapshot('81')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(service.get(id)?.preview?.executionId).toBe(81)
+      for (const again of [() => service.clickedRow(id), () => service.choosePreview(id, 'keyboard', true)]) {
+        service.showList(id, true)
+        // A right press, a press that may become a selection of cells, and a key that only moves along the row.
+        for (const gesture of ['context', 'click', 'keyboard'] as const) {
+          service.choosePreview(id, gesture)
+          await vi.advanceTimersByTimeAsync(400)
+          expect([gesture, service.get(id)?.listShown]).toEqual([gesture, true])
+        }
+        again()
+        await vi.advanceTimersByTimeAsync(400)
+        expect(service.get(id)?.listShown).toBeUndefined()
+      }
+      // A click on another run does not put off the preview its press asked for.
+      service.showList(id, true)
+      grid.snapshot('82')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(60)
+      service.clickedRow(id)
+      await vi.advanceTimersByTimeAsync(30)
+      expect(service.get(id)?.preview?.executionId).toBe(82)
+      grid.snapshot('81')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(service.get(id)?.preview?.executionId).toBe(81)
+      const fixed = service.openRunTab('c1', 81)
+      service.showList(id, true)
+      service.clickedRow(id)
+      await vi.advanceTimersByTimeAsync(400)
+      expect(service.get(id)?.listShown).toBe(true)
+      // The second click of a double-click goes to that tab, which closes before the click's own preview is due.
+      service.clickedRow(id)
+      await vi.advanceTimersByTimeAsync(20)
+      await documents.close(fixed)
+      await vi.advanceTimersByTimeAsync(400)
+      expect(service.get(id)?.listShown).toBe(true)
+      service.closePreview(id)
+      expect(service.get(id)?.listShown).toBeUndefined()
+    } finally { vi.useRealTimers() }
+  })
   it('moves through rows that are no execution without a word: only Open says why it opens nothing', async () => {
     const { operations: service, notifications } = operations()
     const id = service.open('c1', 'executions')
@@ -1138,6 +1188,108 @@ describe('Integration Services Operations documents', () => {
     // Widening back via Clear filters MUST pass { refresh: true } because fetchedFilters is now { statuses: [4] }.
     service.clearFilters(id)
     expect(setArgs).toHaveBeenLastCalledWith({ windowHours: 24, limit: 1000 }, { refresh: true })
+  })
+  it('keeps Move beside valid when returning to a narrow Operations preview clears previewFocused, and rejects if the preview changes', () => {
+    const { operations: service, documents, editorGroups, notifications } = operations()
+    const id = service.open('c1', 'executions')
+    const query = documents.newQuery().id
+    const sync = (left: string[], right: string[], activeGroup = 'left') => editorGroups.update({
+      activeGroup,
+      groups: [
+        { id: 'left', documents: left, active: left.includes(documents.active?.id ?? '') ? documents.active!.id : left[0] },
+        { id: 'right', documents: right, active: right.includes(documents.active?.id ?? '') ? documents.active!.id : right[0] }
+      ]
+    })
+    const host = editorGroups.attach({
+      move: (tabId, to) => {
+        if (!('group' in to)) return
+        const snap = editorGroups.getSnapshot().groups
+        const left = snap[0]!.documents.filter(doc => doc !== tabId)
+        const right = snap[1]!.documents.filter(doc => doc !== tabId)
+        if (to.group === 'right') right.unshift(tabId)
+        else left.unshift(tabId)
+        sync(left, right, to.group)
+      },
+      focusGroup: vi.fn(), join: vi.fn(), capture: vi.fn(), restore: vi.fn(), focusedDocument: vi.fn(), focusTab: vi.fn()
+    })
+    cleanups.push(() => host.dispose())
+    const stopDocs = documents.subscribe(() => {
+      const snap = editorGroups.getSnapshot().groups
+      if (!snap.length) return
+      const left = [...snap[0]!.documents], right = [...snap[1]!.documents]
+      for (const doc of documents.getSnapshot().documents) {
+        if (!left.includes(doc.id) && !right.includes(doc.id)) left.unshift(doc.id)
+      }
+      sync(left, right, editorGroups.getSnapshot().activeGroup)
+    })
+    cleanups.push(stopDocs)
+    documents.activate(id)
+    sync([id], [query])
+    service.preview(id, 103)
+    service.focusPreview(id, true)
+    const runId = service.openRunTab('c1', 103, id)
+    expect(editorGroups.groupOf(runId)?.id).toBe('left')
+    const moveAction = notifications.getSnapshot().visible.at(-1)?.actions?.find(action => action.label === 'Move beside')
+    expect(moveAction).toBeDefined()
+    // Returning to narrow Operations clears previewFocused while keeping preview on execution 103.
+    documents.activate(id)
+    service.focusPreview(id, false, false)
+    expect(service.actionPlace(id)?.kind).toBe('list')
+    moveAction!.run()
+    expect(editorGroups.groupOf(runId)?.id).toBe('right')
+
+    // Changing the preview to a different run invalidates a pending Move beside offer.
+    const second = service.open('c1', 'executions')
+    expect(second).toBe(id)
+    documents.activate(id)
+    service.preview(id, 104)
+    service.focusPreview(id, true)
+    const run104 = service.openRunTab('c1', 104, id)
+    expect(editorGroups.groupOf(run104)?.id).toBe('left')
+    const staleMove = notifications.getSnapshot().visible.at(-1)?.actions?.find(action => action.label === 'Move beside')
+    expect(staleMove).toBeDefined()
+    documents.activate(id)
+    service.preview(id, 105)
+    staleMove!.run()
+    expect(editorGroups.groupOf(run104)?.id).toBe('left')
+  })
+  it('preserves first-owner precedence and notifies subscribers when disconnected standalone tabs coalesce onto one target', () => {
+    const { operations: service, connections } = operations()
+    const accept = (targetId: string, id: string, server: string) => {
+      const opts = { ...connectionOptions, server }
+      const attempt = connections.beginConnect(opts, 1, targetId)!
+      expect(connections.accept(
+        { ...connectionInfo(id), server },
+        opts,
+        targetId,
+        { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } },
+        attempt
+      ).status).toBe('accepted')
+    }
+    const target1 = '11111111-1111-4111-8111-111111111111'
+    const target2 = '22222222-2222-4222-8222-222222222222'
+    const conn1 = '33333333-3333-4333-8333-333333333333'
+    const conn2 = '44444444-4444-4444-8444-444444444444'
+    accept(target1, conn1, 'one.example')
+    accept(target2, conn2, 'two.example')
+    const first = service.openRunTab(conn1, 103)
+    const second = service.openRunTab(conn2, 103)
+    connections.remove(conn1)
+    connections.remove(conn2)
+    expect([service.shadowed(first), service.shadowed(second)]).toEqual([false, false])
+    const updates = vi.fn()
+    const stop = service.subscribe(updates)
+    cleanups.push(stop)
+    expect(service.coalesceTarget(second, target2, target1)).toBe(true)
+    expect(updates).toHaveBeenCalledTimes(1)
+    expect([service.shadowed(first), service.shadowed(second)]).toEqual([false, true])
+    // A live later standalone tab takes precedence over an earlier disconnected tab coalesced onto its target.
+    const target3 = '55555555-5555-4555-8555-555555555555'
+    const conn3 = '66666666-6666-4666-8666-666666666666'
+    accept(target3, conn3, 'three.example')
+    const liveLater = service.openRunTab(conn3, 103)
+    expect(service.coalesceTarget(first, target1, target3)).toBe(true)
+    expect([service.shadowed(first), service.shadowed(liveLater)]).toEqual([true, false])
   })
 })
 
