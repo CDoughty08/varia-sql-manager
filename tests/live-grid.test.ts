@@ -1164,4 +1164,62 @@ describe('LiveGrid', () => {
     third.frame({ selection: selection({ active: cell(0, 0) }) })
     expect(third.view.unplaced.at(-1)).toEqual([])
   })
+
+  it('keeps the highlight of a row chosen while a sample was on its way when the order did not change, and withholds it when it did', async () => {
+    const pick = async () => {
+      const made = harness()
+      made.emit(table({ ids: ['10', '11', '12', '13'] }))
+      made.frame({ selection: selection({ active: cell(2, 0), blocks: [{ kind: 'cells', anchor: cell(1, 0), focus: cell(2, 0) }] }), viewport: { firstRow: 0, lastRow: 3, rows: 4, atEnd: true } })
+      await settle()
+      return made
+    }
+    // Sampled before the choice was sent: the revision answers no key, but its rows are where they were.
+    const same = await pick()
+    same.emit(table({ ids: ['10', '11', '12', '13'], tracked: { seq: 1, rows: [], keys: [] } }))
+    await settle()
+    expect([same.view.swaps.length, same.view.unplaced.at(-1), same.grid.getSnapshot().activeKey]).toEqual([1, [], '12'])
+
+    const moved = await pick()
+    moved.emit(table({ ids: ['9', '10', '11', '12', '13'], tracked: { seq: 1, rows: [], keys: [] } }))
+    await settle()
+    expect([moved.view.swaps.length, moved.view.unplaced.at(-1), moved.grid.getSnapshot().activeKey]).toEqual([1, [2, 1], '12'])
+
+    // Also a row chosen while the revision's first rows were being read.
+    const late = harness()
+    late.emit(table({ ids: ['10', '11', '12', '13'] }))
+    late.view.hold = true
+    late.emit(table({ ids: ['10', '11', '12', '13'], tracked: { seq: 1, rows: [], keys: [] } }))
+    late.frame({ selection: selection({ active: cell(2, 0) }), viewport: { firstRow: 0, lastRow: 3, rows: 4, atEnd: true } })
+    await settle()
+    late.view.prepares[0].finish()
+    await settle()
+    expect([late.view.swaps.length, late.view.unplaced.at(-1), late.grid.getSnapshot().activeKey]).toEqual([1, [], '12'])
+  })
+
+  it('shows the highlight again as soon as the row at its index is read to be the chosen one, without waiting for a sample', async () => {
+    const remount = async (ids: string[]) => {
+      const state: LiveGridState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, selection: selection({ active: cell(1, 0) }), keys: [[1, '102']], keysIn: 'gone' }
+      const made = harness(keySpec, { state })
+      made.emit(table({ ids }))
+      expect(made.view.unplaced).toEqual([[1]])
+      await settle()
+      expect(made.grid.getSnapshot().activeKey).toBe('102')
+      expect(made.live.track.mock.lastCall![1][0]).toBe('102')
+      return made.view.unplaced.at(-1)
+    }
+    expect(await remount(['101', '102', '103'])).toEqual([])
+    expect(await remount(['104', '101', '102', '103'])).toEqual([1])
+
+    // A revision that a newer one overtook swaps in unread; its rows are read right after.
+    const { view, emit, frame } = harness()
+    emit(table({ ids: ['10', '11', '12'] }))
+    frame({ selection: selection({ active: cell(1, 0) }), viewport: { firstRow: 0, lastRow: 2, rows: 3, atEnd: true } })
+    await settle()
+    view.hold = true
+    emit(table({ ids: ['10', '11', '12'] }))
+    emit(table({ ids: ['10', '11', '12'] }))
+    expect(view.unplaced.at(-1)).toEqual([1])
+    await settle()
+    expect(view.unplaced.at(-1)).toEqual([])
+  })
 })

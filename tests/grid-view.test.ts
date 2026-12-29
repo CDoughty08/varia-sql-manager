@@ -1204,6 +1204,20 @@ describe('unplaced rows during live tracking', () => {
     expect(onSelection).toHaveBeenCalledTimes(1)
     expect(cellAt(2, 0)?.classList.contains('is-act')).toBe(true)
     expect(cellAt(2, 0)?.classList.contains('is-sel')).toBe(true)
+
+    // A block with one end unplaced is hidden whole, not only its first or last row; a whole column holds whatever its rows are.
+    const block = source(5, 3)
+    state.selection = cells([1, 0], [3, 0])
+    view.swap(block.handle, descriptor(block.handle), row => row, { unplaced: [1] })
+    await frame()
+    expect([root.querySelectorAll('.is-sel').length, root.querySelectorAll('.rg-rn.sel').length, cellAt(3, 0)?.classList.contains('is-act')]).toEqual([0, 0, true])
+    view.setUnplaced([])
+    await frame()
+    expect(root.querySelectorAll('.is-sel').length).toBe(3)
+    state.selection = { entry: 'e1', active: { row: 1, column: 0 }, blocks: [{ kind: 'columns', anchor: { row: 1, column: 0 }, focus: { row: 1, column: 0 } }] }
+    view.setUnplaced([1])
+    await frame()
+    expect([root.querySelectorAll('.is-sel').length, root.querySelectorAll('.is-act').length]).toEqual([5, 0])
     view.dispose()
     root.remove()
   })
