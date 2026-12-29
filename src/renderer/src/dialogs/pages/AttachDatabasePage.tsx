@@ -4,21 +4,14 @@ import type { AttachServerFacts } from '../../../../shared/actions/schema.ts'
 import { displayText } from '../../../../shared/explorer/refs.ts'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
+import EndInput from '../../kit/EndInput'
+import PathText from '../../kit/PathText'
 import {
   addAttachDatabase, attachFileType, attachMessages, attachRowStates, browseAttachFile, checkAttachFile, ownerDefault, removeAttachDatabase, removeAttachFile, selectAttachFile, selectAttachRow,
   setAttachFilePath, setAttachName, setAttachOwner, type AttachDraft, type AttachHost
 } from '../attach-database'
 import type { PageProps } from '../ObjectDialog'
 import RunStatus from './RunStatus'
-
-/** A path whose file name stays visible: the folder gives way first, with an ellipsis, so files in one folder stay apart. */
-function PathText({ path }: { readonly path: string }) {
-  const text = displayText(path), cut = Math.max(text.lastIndexOf('\\'), text.lastIndexOf('/')) + 1
-  return <span className="attach-path"><bdi className="attach-path-folder">{text.slice(0, cut)}</bdi><bdi className="attach-path-name">{text.slice(cut)}</bdi></span>
-}
-
-/** Shows a path input's end (its file name) while it is not being edited. */
-const showEnd = (input: HTMLInputElement | null) => { if (input && input.ownerDocument.activeElement !== input) input.scrollLeft = input.scrollWidth }
 
 /**
  * Attach Databases' only page, as SSMS lays it out: "Databases to attach" (MDF File Location, Database Name, Attach As,
@@ -100,9 +93,9 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
             <td title={item.original}><PathText path={item.original} /></td>
             <td>{attachFileType(item.type)}</td>
             <td><span className="attach-database-path">
-              <input ref={input => showEnd(input)} className="attach-database-cell" type="text" aria-label={`Current File Path for ${displayText(item.original)}`} spellCheck={false} value={item.current} disabled={!editable}
+              <EndInput className="attach-database-cell" type="text" aria-label={`Current File Path for ${displayText(item.original)}`} spellCheck={false} value={item.current} disabled={!editable}
                 title={item.current} data-attach-file={index} aria-invalid={item.found === false || undefined} onChange={event => setAttachFilePath(host, selected.key, index, event.target.value)}
-                onKeyDown={event => { if (event.key === 'Enter') void checkAttachFile(host, selected.key, index) }} onBlur={event => { showEnd(event.currentTarget); void checkAttachFile(host, selected.key, index) }} />
+                onKeyDown={event => { if (event.key === 'Enter') void checkAttachFile(host, selected.key, index) }} onBlur={() => void checkAttachFile(host, selected.key, index)} />
               <button type="button" className="property-browse" aria-label={`Browse for ${displayText(item.original)}`} title="Browse" disabled={!editable} onClick={() => void browseAttachFile(host, selected.key, index)}>…</button>
             </span></td>
             <td className="object-dialog-cell-message">{item.checking ? 'Checking…' : item.found === false ? attachMessages.notFound : ''}</td>

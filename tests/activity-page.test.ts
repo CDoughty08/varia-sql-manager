@@ -303,12 +303,13 @@ describe('Activity Monitor page', () => {
     expect(getUnexpectedErrors().entries).toEqual([])
   })
 
+  const pickedFirst = { entry: 'live', active: { row: 0, column: 0 }, blocks: [{ kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 0, column: 0 } }] }
   it('offers nothing on a row still selected when the monitor stops', async () => {
     const live = (snapshot: LiveSnapshot): LiveSnapshot => ({ ...snapshot, status: 'live' })
     const fx = await monitor(live), { handle } = fx.liveViews.last
-    const snapshot = { newRows: 0, following: true, lost: false, selection: {}, activeKey: '57' }
+    const snapshot = { newRows: 0, following: true, lost: false, selection: pickedFirst, activeKey: '57' }
     const cells = Object.fromEntries(Object.entries({ sessionId: '57', loginTime: '2026-11-09T08:00:00.000', hostProcessId: '4100' }).map(([id, value]) => [liveColumnId('sessions', id), value]))
-    const grid = { getSnapshot: () => snapshot, subscribe: () => () => {}, activeRow: async () => (cells) } as unknown as LiveGrid
+    const grid = { getSnapshot: () => snapshot, subscribe: () => () => {}, activeRow: async () => (cells), peekActiveRow: () => cells } as unknown as LiveGrid
     const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
     cleanups.push(() => { act(() => root.unmount()); host.remove() })
     const Rows = () => { const { onGrid } = useSessionRows(fx.documentId, 'sessions'); useEffect(() => onGrid(grid), [onGrid]); return null }
@@ -317,6 +318,29 @@ describe('Activity Monitor page', () => {
     expect(enabled()).toEqual([true, true, true, true])
     await fx.show({ ...handle.getSnapshot(), status: 'ended', ended: { ended: 'failed', ticks: 4, elapsedMs: 1 }, error: { code: 'SQL_ERROR', message: 'It failed.' } })
     expect(enabled()).toEqual([false, false, false, false])
+  })
+
+  it('offers the job actions on the row a right-click has just made active only when it runs a job, before its read lands', async () => {
+    const fx = await monitor(snapshot => ({ ...snapshot, status: 'live' }))
+    const row = (values: Record<string, string>) => Object.fromEntries(Object.entries({ loginTime: '2026-11-09T08:00:00.000', hostProcessId: '4100', ...values }).map(([id, value]) => [liveColumnId('sessions', id), value]))
+    const rows = {
+      plain: row({ sessionId: '57', application: 'app_orders' }),
+      job: row({ sessionId: '61', application: 'SQLAgent - TSQL JobStep (Job 0x1D2C3B4A5E6F40718293A4B5C6D7E8F9 : Step 2)', job: 'Nightly, step 2', jobName: 'Nightly' }),
+      pool: row({ sessionId: '63', application: 'Varia SQL Manager - Activity Monitor', varia: 'Varia Activity Monitor' })
+    }
+    // The read of the row clicked never answers here: the menu asks before it can.
+    let cells: Record<string, string> | undefined
+    const grid = { getSnapshot: () => ({ newRows: 0, following: true, lost: false, selection: pickedFirst }), subscribe: () => () => {}, activeRow: () => new Promise(() => {}), peekActiveRow: () => cells } as unknown as LiveGrid
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove() })
+    const Rows = () => { const { onGrid } = useSessionRows(fx.documentId, 'sessions'); useEffect(() => onGrid(grid), [onGrid]); return null }
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fx.workbench, children: createElement(Rows) })) })
+    const enabled = (active?: Record<string, string>) => { cells = active; return (['openJob', 'stopJob', 'killProcess', 'sessionDetails'] as const).map(id => fx.commands.isEnabled(`activity.${id}`)) }
+    expect(enabled(rows.plain)).toEqual([false, false, true, true])
+    expect(enabled(rows.job)).toEqual([true, true, true, true])
+    expect(enabled(rows.pool)).toEqual([false, false, false, true])
+    // A row not in memory yet turns nothing off: the action reads it again.
+    expect(enabled()).toEqual([true, true, true, true])
   })
 
   it('disables what needs the connection in Details and Buffer Pool once it is gone, and says why', async () => {

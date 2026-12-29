@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { environmentTag } from '../../../shared/environments'
 import { useConnectionAccent } from '../core/WorkbenchContext'
-import { observeResize } from '../core/windows'
+import { observeResize, watchCovered } from '../core/windows'
 import EnvironmentTag from '../EnvironmentTag'
 import Icon from '../Icon'
 import { typeAheadMatch } from '../kit/list-box'
@@ -140,8 +140,9 @@ export default function ServerPicker({ id, labelledBy, options, value, onChange 
     // The window the pane is in, which is a popout's once it is popped out.
     const own = button.current?.ownerDocument ?? document, view = own.defaultView ?? window
     view.addEventListener('resize', place)
+    const covered = watchCovered(button.current, close)
     own.addEventListener('scroll', place, true)
-    return () => { observer?.dispose(); view.removeEventListener('resize', place); own.removeEventListener('scroll', place, true) }
+    return () => { observer?.dispose(); covered.dispose(); view.removeEventListener('resize', place); own.removeEventListener('scroll', place, true) }
   }, [open])
   useLayoutEffect(() => {
     if (active !== undefined) panel.current?.querySelector(`#${CSS.escape(optionId(active))}`)?.scrollIntoView({ block: 'nearest' })

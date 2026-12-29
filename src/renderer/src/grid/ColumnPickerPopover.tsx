@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { ResultColumn } from '../../../shared/contracts'
 import { Emitter } from '../core/events'
 import type { Disposable } from '../core/types'
-import { observeResize, windows } from '../core/windows'
+import { observeResize, watchCovered, windows } from '../core/windows'
 import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
 import { buildColumnViewLayout, MAX_PINNED_COLUMNS, normalizeColumnLayout, pinnedWidthCap, type ColumnLayoutState, type PinCheck } from './column-layout'
@@ -261,6 +261,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
     const adoption = windows.onDidAdopt(() => {
       if ((anchor?.ownerDocument ?? document).body !== host) closeRef.current(false)
     })
+    const covered = watchCovered(anchor, () => closeRef.current(false))
     doc.addEventListener('pointerdown', onPointerDown, true)
     win?.addEventListener('blur', onBlur)
     return () => {
@@ -268,6 +269,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
       doc.removeEventListener('pointerdown', onPointerDown, true)
       win?.removeEventListener('blur', onBlur)
       adoption.dispose()
+      covered.dispose()
     }
   }, [anchor, host])
 

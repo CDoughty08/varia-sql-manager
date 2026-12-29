@@ -1,13 +1,13 @@
 import { basename, dirname, join } from 'node:path'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult, ReloadAnswer } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisChangedFileRefSchema, ssisCheckPackageFilesSchema, ssisPackageReloadPromptSchema,
   type SsisChangedFileRef, type SsisCheckPackageFilesInput, type SsisFileOverwriteAnswer, type SsisPackageFileCheck
 } from '../../shared/ssis-studio/package-files'
 import type { SsisConnectionsService } from './connections'
 import type { SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 /** Main's questions about a file another program changed. Both name the file by main's own path for it. */
 export interface SsisFileChangePrompts {
@@ -76,8 +76,7 @@ export function registerSsisStudioPackageFilesIpc(deps: SsisStudioPackageFilesIp
       try {
         return { ok: true, value: await action(arg) }
       } catch (error) {
-        const { code } = error as { code?: ErrorCode }
-        return { ok: false, error: error instanceof Error && error.message ? error.message : fallback, ...(code ? { code } : {}) }
+        return asFailure(error, fallback)
       }
     })
   }

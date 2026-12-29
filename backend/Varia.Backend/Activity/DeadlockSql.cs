@@ -25,7 +25,7 @@ internal static partial class DeadlockSql
     public const string GetMethod = "deadlocks.get";
 
     public const string Prologue =
-        "SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;\n";
+        OwnSql.Marker + "SET LOCK_TIMEOUT 2000; SET DEADLOCK_PRIORITY LOW; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;\n";
 
     private static DeadlockParameter Int(string name) => new(name, SqlDbType.Int);
     private static DeadlockParameter BigInt(string name) => new(name, SqlDbType.BigInt);

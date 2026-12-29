@@ -7,7 +7,6 @@ import {
   serializeScriptTaskConfig,
   type ScriptTaskConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import {
   defaultTierATargetFramework,
@@ -24,6 +23,7 @@ import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ScriptTaskEditorProps {
   readonly executable: SsisExecutableDto
@@ -97,6 +97,7 @@ export default function ScriptTaskEditor({
   winFormsDisabledReason
 }: ScriptTaskEditorProps) {
   const [tab, setTab] = useState<ScriptTaskTab>('script')
+  const openExpression = useExpressionOpener()
   const [objectName, setObjectName] = useState(executable.objectName)
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
@@ -113,7 +114,6 @@ export default function ScriptTaskEditor({
   const [tier, setTier] = useState<SsisScriptTier>(initialTier)
   const [packages, setPackages] = useState<readonly SsisScriptNuGetPackageRef[]>([])
   const [sharedLibraries, setSharedLibraries] = useState<readonly SsisScriptSharedLibraryRef[]>([])
-  const [refsDirty, setRefsDirty] = useState(false)
   const [sourceMode, setSourceMode] = useState<'local' | 'shared'>('local')
   const [selectedSharedPath, setSelectedSharedPath] = useState('')
   const [linkingBusy, setLinkingBusy] = useState(false)
@@ -232,7 +232,7 @@ export default function ScriptTaskEditor({
   }
 
   const handleOpenFx = async (propName: string) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: executable.refId,
@@ -347,38 +347,49 @@ export default function ScriptTaskEditor({
     }
   }
 
-  const persistExternalizedRefsIfNeeded = async () => {
-    if (!isExternalized || !inspected?.sourcePath || !refsDirty) return
+  // The fields stay open while the references are saved, so what is applied after that is read again.
+  const latestRef = useRef({ build: buildUpdatedExecutable, tier, packages, sharedLibraries })
+  latestRef.current = { build: buildUpdatedExecutable, tier, packages, sharedLibraries }
+
+  const persistExternalizedRefsIfNeeded = async (): Promise<void> => {
+    if (!isExternalized || !inspected?.sourcePath || !refsDirtyRef.current) return
     const api = window.varia?.ssisStudio?.updateScriptManifestReferences
     if (!api) return
+    const saving = latestRef.current
     const res = await api({
       ...(projectId ? { projectId } : { packageId }),
       sourcePath: inspected.sourcePath,
-      packages: [...packages],
-      sharedLibraries: [...sharedLibraries]
+      packages: [...saving.packages],
+      sharedLibraries: [...saving.sharedLibraries]
     })
     if (!res.ok) {
       throw new Error(res.error || 'Could not save script reference changes.')
     }
+    if (!aliveRef.current) return
+    const latest = latestRef.current
+    if (latest.packages !== saving.packages || latest.sharedLibraries !== saving.sharedLibraries) return persistExternalizedRefsIfNeeded()
     refsDirtyRef.current = false
-    setRefsDirty(false)
   }
 
-  const handleApplyOnly = async () => {
-    if (actionBusy) return
+  const handleApplyOnly = async (): Promise<boolean> => {
+    if (actionBusy) return false
     setActionBusy(true)
     setActionError('')
     try {
       await persistExternalizedRefsIfNeeded()
-      if (!aliveRef.current) return
-      onApply(buildUpdatedExecutable())
+      if (!aliveRef.current) return false
+      onApply(latestRef.current.build())
+      return true
     } catch (err) {
-      if (!aliveRef.current) return
-      setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
+      if (aliveRef.current) {
+        setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
+      }
+      return false
     } finally {
       if (aliveRef.current) setActionBusy(false)
     }
   }
+  useRegisterSsisEditorApply(handleApplyOnly, buildUpdatedExecutable)
 
   const handleApplyAndEdit = async () => {
     if (actionBusy || isVisualBasic || !onApplyAndEditScript) return
@@ -386,11 +397,12 @@ export default function ScriptTaskEditor({
     setActionError('')
     try {
       await persistExternalizedRefsIfNeeded()
-      const updated = buildUpdatedExecutable()
-      await onApplyAndEditScript(updated, {
-        tier,
-        initialPackages: packages,
-        initialSharedLibraries: sharedLibraries
+      if (!aliveRef.current) return
+      const latest = latestRef.current
+      await onApplyAndEditScript(latest.build(), {
+        tier: latest.tier,
+        initialPackages: latest.packages,
+        initialSharedLibraries: latest.sharedLibraries
       })
     } catch (err) {
       if (!aliveRef.current) return
@@ -892,13 +904,11 @@ export default function ScriptTaskEditor({
           readOnly={isVisualBasic}
           onChangePackages={next => {
             refsDirtyRef.current = true
-            setRefsDirty(true)
             setPackages(next)
             onDirtyChange?.(true)
           }}
           onChangeSharedLibraries={next => {
             refsDirtyRef.current = true
-            setRefsDirty(true)
             setSharedLibraries(next)
             onDirtyChange?.(true)
           }}

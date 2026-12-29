@@ -175,7 +175,7 @@ internal sealed partial class ExplorerService : IDisposable
                 command.CommandTimeout = 30;
                 command.CommandText = CatalogSql.ModuleCall;
                 Add(command, "@db", SqlDbType.NVarChar, 128, database);
-                Add(command, "@stmt", SqlDbType.NVarChar, -1, PeekSql.MappingUsers);
+                Add(command, "@stmt", SqlDbType.NVarChar, -1, OwnSql.Mark(PeekSql.MappingUsers));
                 Add(command, "@decl", SqlDbType.NVarChar, -1, CatalogSql.Declarations);
                 command.Parameters.AddRange(Bind(values));
                 var found = new List<object?[]>();
@@ -623,7 +623,7 @@ internal sealed partial class ExplorerService : IDisposable
             {
                 command.CommandText = prologue + CatalogSql.ModuleCall;
                 Add(command, "@db", SqlDbType.NVarChar, 128, requestDatabase);
-                Add(command, "@stmt", SqlDbType.NVarChar, -1, statement);
+                Add(command, "@stmt", SqlDbType.NVarChar, -1, OwnSql.Mark(statement));
                 Add(command, "@decl", SqlDbType.NVarChar, -1, CatalogSql.Declarations);
             }
             else command.CommandText = prologue + statement;

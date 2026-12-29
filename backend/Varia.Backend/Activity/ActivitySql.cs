@@ -33,7 +33,7 @@ internal sealed record ActivityStatement(string Probe, string Id, string Text, I
 internal static partial class ActivitySql
 {
     /// <summary>A probe never waits more than a second behind a lock and loses deadlocks (D-live's live prologue).</summary>
-    public const string Prologue = "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
+    public const string Prologue = OwnSql.Marker + "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
     /// <summary>Statement texts Recent Expensive Queries fetches per statement (TypeScript's activityLimits.textBatch).</summary>
     public const int TextSlots = 50;
 
@@ -266,18 +266,21 @@ internal static partial class ActivitySql
             + "CROSS APPLY (SELECT DATEADD(second, CONVERT(int, q.last_elapsed_time / 1000000) + 1, q.last_execution_time) AS last_end) AS e\n"
             + "WHERE e.last_end >= @since\nORDER BY e.last_end DESC\nOPTION (MAXDOP 1);",
             columns, [Int("@rowCap"), new("@since", SqlDbType.DateTime)], ["recentQueries"], NoLiterals);
-        // Statement text and database only for shown hashes missing from the text cache; unused slots pass NULL handles.
+        // Statement text and database only for shown hashes missing from the text cache; unused slots pass NULL handles. own says
+        // whether the whole text starts as Varia's own reads do (OwnSql), after its parameters' declarations (at most 4000 characters).
         var slots = string.Join(",\n       ", Enumerable.Range(0, TextSlots).Select(slot => $"({slot}, @h{slot}, @p{slot}, @s{slot}, @e{slot})"));
-        var parameters = Enumerable.Range(0, TextSlots).SelectMany(slot => new[] { Handle($"@h{slot}"), Handle($"@p{slot}"), Int($"@s{slot}"), Int($"@e{slot}") }).ToList();
+        var parameters = Enumerable.Range(0, TextSlots).SelectMany(slot => new[] { Handle($"@h{slot}"), Handle($"@p{slot}"), Int($"@s{slot}"), Int($"@e{slot}") })
+            .Concat([new("@own", SqlDbType.NVarChar, 100), new("@ownCall", SqlDbType.NVarChar, 100)]).ToList();
         var text = new ActivityStatement("activity.queries", "text",
             $"SELECT h.slot, LEFT(SUBSTRING(t.text, h.s / 2 + 1, CASE WHEN h.e = -1 THEN 2147483647 ELSE (h.e - h.s) / 2 + 1 END), {Limit("statementChars")}) AS statement_text,\n"
-            + "       pa.dbid, d.name AS database_name\n"
+            + "       pa.dbid, d.name AS database_name,\n"
+            + "       CASE WHEN t.text IS NULL THEN NULL WHEN LEFT(t.text, 4000) LIKE @own OR LEFT(t.text, 4000) LIKE @ownCall THEN 1 ELSE 0 END AS own\n"
             + "FROM (VALUES " + slots + ") AS h(slot, handle, plan_handle, s, e)\n"
             + "OUTER APPLY sys.dm_exec_sql_text(h.handle) AS t\n"
             + "OUTER APPLY (SELECT CONVERT(int, a.value) AS dbid FROM sys.dm_exec_plan_attributes(h.plan_handle) AS a WHERE a.attribute = N'dbid') AS pa\n"
             + "LEFT JOIN sys.databases AS d ON d.database_id = pa.dbid\n"
             + "WHERE h.handle IS NOT NULL\nOPTION (MAXDOP 1);",
-            ["slot", "statement_text", "dbid", "database_name"], parameters, ["recentQueries"], new HashSet<string> { "N'dbid'" });
+            ["slot", "statement_text", "dbid", "database_name", "own"], parameters, ["recentQueries"], new HashSet<string> { "N'dbid'" });
         return [Clock("activity.queries"), stats, text];
     }
 

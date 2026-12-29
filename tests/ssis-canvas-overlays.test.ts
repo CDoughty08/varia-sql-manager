@@ -5,7 +5,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Camera, Rect } from '../src/renderer/src/plans/geometry'
-import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
+import { CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, computeRevealLineCamera, measureCanvasOverlays, MIN_READABLE_SCALE, minimapFits, needsRefit, unionRect } from '../src/renderer/src/ssis-studio/canvas/canvas-overlays'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { CARD_BADGE_HEIGHT, CARD_FIRST_BADGE_MIDDLE, CARD_SECOND_BADGE_MIDDLE, secondBadgeFits, TASK_HEIGHT } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { buildDataFlowScene, DF_CARD_HEADER_HEIGHT, lineageDims } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
@@ -171,6 +171,21 @@ describe('bringing added items into view', () => {
   it('shows the first of several items that do not fit, where the corner of the rectangle around them is empty', () => {
     const next = computeRevealItemsCamera([card(3000, 0), card(0, 2000)], { x: 0, y: -900, scale: 1 }, view, overlays)!
     expect(meets(onScreen(card(3000, 0), next), { x: 0, y: CANVAS_TOP_INSET, ...view })).toBe(true)
+  })
+
+  it('shows a line between two cards that do not fit together, or at least its label', () => {
+    const ends = [card(0, 200), card(330, 200)], y = 232, zoomed = { x: 0, y: -400, scale: 2.5 }
+    const line = [{ x: 228, y }, { x: 330, y }], label = { x: 224, y: y - 9, width: 110, height: 18 }
+    const shown = (rect: Rect, camera: Camera) => { const box = onScreen(rect, camera); return box.x >= 0 && box.x + box.width <= 600 && box.y >= CANVAS_TOP_INSET && box.y + box.height <= 700 }
+    const small = { width: 600, height: 700 }, near = computeRevealLineCamera(ends, line, label, zoomed, small, overlays)!
+    expect([shown(label, near), near.scale]).toEqual([true, 2.5])
+    // It stays where it is once the line can be seen, and both ends come first where they fit.
+    expect(computeRevealLineCamera(ends, line, label, near, small, overlays)).toBeNull()
+    const both = computeRevealLineCamera(ends, line, label, { x: -900, y: 0, scale: 1 }, small, overlays)!
+    expect(ends.map(end => shown(end, both))).toEqual([true, true])
+    // A line longer than the canvas shows its middle.
+    const long = computeRevealLineCamera([card(0, 200), card(4000, 200)], [{ x: 228, y }, { x: 4000, y }], { ...label, x: 2060 }, { x: 0, y: 0, scale: 1 }, small, overlays)!
+    expect(shown({ ...label, x: 2060 }, long)).toBe(true)
   })
 
   it('takes several items as one rectangle', () => {
@@ -446,12 +461,10 @@ describe('designer layout rules', () => {
     expect(rule('.ssis-exec-meta-pid')).toContain('min-width: 0; overflow: hidden; text-overflow: ellipsis;')
     expect(inContainer('ssis-dock-head (max-width: 539px)')).toContain('.ssis-exec-meta-pid { display: none; }')
     expect(inContainer('ssis-dock-head (max-width: 479px)')).toContain('.ssis-dock-tab > .tab-label { position: absolute;')
-    // The notice of an export has its format choice and buttons, which go below the text before any is cut off.
-    expect(css).toMatch(/\n\.ssis-dv-notice \{\n  display: flex;\n  flex-wrap: wrap;/)
-    expect(rule('.ssis-dv-notice > span:not(.codicon)')).toContain('flex: 1 1 200px;')
-    expect(rule('.ssis-dv-notice:has(> .ssis-dv-notice-actions) > span:not(.codicon)')).toContain('flex-basis: min(320px, ')
-    expect(rule('.ssis-dv-notice-actions')).toMatch(/flex-wrap: wrap;.*justify-content: flex-end;.*margin-left: auto;/)
-    const choices = viewers.slice(viewers.indexOf('className="ssis-dv-notice-actions"'))
+    // The question of an export has its format choice and buttons below the text, which wrap before any is cut off.
+    expect(rule('.state-chip-popover.ssis-dv-export-popover')).toContain('width: min(440px, calc(100vw - 16px));')
+    expect(rule('.ssis-dv-export-actions')).toMatch(/grid-column: 1 \/ -1;.*flex-wrap: wrap;.*justify-content: flex-end;/)
+    const choices = viewers.slice(viewers.indexOf('className="ssis-dv-export-actions"'))
     for (const text of ['<Segmented ', 'Choose File &amp; Export', '<span>Cancel</span>']) expect(choices.slice(0, choices.indexOf('</div>')), text).toContain(text)
     // The iteration of a loop gives way instead of folding a button when it appears.
     expect(rule('.ssis-dv-bar > .ssis-dv-iteration')).toContain('flex-shrink: 1;')

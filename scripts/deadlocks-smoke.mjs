@@ -71,6 +71,8 @@ try {
   await expect(deadlockToolbar(page)).toBeVisible()
   await expect(deadlockNodes(page).getByRole('option', { name: /SPID 54/ })).toBeVisible()
   await expect(deadlockNodes(page).getByRole('option', { name: /SalesDb\.dbo\.Orders/ })).toBeVisible()
+  // The opened file has the keyboard, on its selected node, whose arrow keys move between nodes.
+  await expect(deadlockNodes(page).getByRole('option', { selected: true })).toBeFocused()
   const inspector = deadlockInspector(page)
   await expect(inspector).toBeVisible()
   await expect(inspector).toContainText('EXEC dbo.usp_UpdateOrder @OrderId = 9001;')

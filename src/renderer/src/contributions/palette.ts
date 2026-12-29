@@ -11,6 +11,7 @@ import type { QuickInputAnchor, QuickInputMessage, QuickPickAnswerItem, QuickPic
 import { hitIcon, hitKindSpec, openHit } from '../search/hit-actions'
 import { quickSearchId, serverGroups, serverHitKey } from '../search/ObjectSearchService'
 import { queryConnectionPresentation } from '../query-connection'
+import { activeWorkspacesFromSnapshot, unloadedProjectsInScope } from '../ssis-studio/services/workspace-collection'
 
 /**
  * Quick access modes by prefix: commands, help, and no prefix, which is Go to Query, or Search when the header's search
@@ -49,6 +50,11 @@ const seeAllId = 'objects:all'
 export const seeAllSsisResults = 'See all in Find in SSIS Solution'
 const seeAllSsisId = 'ssis:all'
 const count = (value: number) => value.toLocaleString('en-US')
+/** "2 locked projects skipped", "1 locked and 1 unloaded project skipped". */
+const skippedProjects = (locked: number, unloaded: number) => {
+  const kinds = [locked > 0 ? `${count(locked)} locked` : '', unloaded > 0 ? `${count(unloaded)} unloaded` : ''].filter(Boolean)
+  return `${kinds.join(' and ')} ${(unloaded || locked) === 1 ? 'project' : 'projects'} skipped`
+}
 
 function ssisCategoryIcon(category: SsisSearchCategory): IconId {
   switch (category) {
@@ -112,7 +118,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       const connection = live.find(value => value.id === document.connectionId)
       const presentation = queryConnectionPresentation(document, connection, workbench.targets?.getSnapshot().find(target => target.id === document.targetId))
       const server = presentation.disconnected ? presentation.label : presentation.displayName || presentation.server || 'Disconnected'
-      return { id: document.id, label: document.name, icon: 'go-to-file', description: [...document.dirty ? ['unsaved'] : [], server, document.database].join(' · '), tooltip: document.file?.path }
+      return { id: document.id, label: document.name, icon: 'go-to-file', description: [document.dirty ? 'unsaved' : '', server, document.database].filter(Boolean).join(' · '), tooltip: document.file?.path }
     })
   }
   const queryPicker = (): Picker => {
@@ -253,6 +259,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
         if (disposed || currentSeq !== seq) return
         const reqId = `palette-ssis-${currentSeq}-${Date.now()}`
         activeReqId = reqId
+        const unloaded = unloadedProjectsInScope(activeWorkspacesFromSnapshot(ssisStudio.getSnapshot())).length
         void ssisStudio.searchSolution({ pattern: trimmed, maxMatches: 25, requestId: reqId }).then(result => {
           if (disposed || currentSeq !== seq) return
           if (activeReqId === reqId) activeReqId = undefined
@@ -284,8 +291,8 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
           ssisFound = { text: trimmed, hits }
           const message: QuickInputMessage | undefined = result.timedOut
             ? { text: 'Search timed out — refine your pattern or open Find in SSIS Solution', severity: 'info' }
-            : result.lockedProjectsSkipped.length > 0
-              ? { text: `${count(result.lockedProjectsSkipped.length)} locked ${result.lockedProjectsSkipped.length === 1 ? 'project' : 'projects'} skipped`, severity: 'info' }
+            : result.lockedProjectsSkipped.length + unloaded > 0
+              ? { text: skippedProjects(result.lockedProjectsSkipped.length, unloaded), severity: 'info' }
               : undefined
           quickInput.setAnswer({ items, busy: false, ...(message ? { message } : {}) })
         }, error => {
@@ -308,7 +315,8 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       }
     }
   }
-  // Each row's id says which list it is from.
+  // Each row's id says which list it is from. Commands stand above the objects, so one that only has the letters of an
+  // object's name spread through its title is left out: Enter on a table's name goes to the table.
   const searchPicker = (): Picker => {
     const ssisMode = isSsisWorkspace()
     const queries = ssisMode ? [] : queryItems().map(item => ({ ...item, id: 'query:' + item.id, group: searchGroups.queries }))
@@ -318,7 +326,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
         ? 'Search SSIS symbols, SQL, expressions, parameters, connections, scripts and commands (type > for commands, ? for help)'
         : 'Search open queries, commands and objects (type > for commands, ? for help)',
       noun: 'items', sort: 'grouped', matchOnDescription: true,
-      items: [...queries, ...commandItems().map(item => ({ ...item, id: 'command:' + item.id, group: searchGroups.commands }))],
+      items: [...queries, ...commandItems().map(item => ({ ...item, id: 'command:' + item.id, group: searchGroups.commands, skipScattered: true }))],
       // The previous query, as in Go to Query, so Enter switches back.
       activeId: queries[1]?.id,
       onDidAccept: item => {

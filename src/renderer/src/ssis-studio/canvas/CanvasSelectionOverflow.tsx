@@ -2,8 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 import type { IconId } from '../../../../shared/icons'
 import { isNode } from '../../core/focus'
-import { modalOpen } from '../../core/modal'
-import { observeIntersection, observeResize, watchModals, windowOf, windows } from '../../core/windows'
+import { coveredLayer, observeIntersection, observeResize, watchCovered, watchModals, windowOf, windows } from '../../core/windows'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 
@@ -120,8 +119,8 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
       return
     }
     const trigger = triggerRef.current
-    const isHidden = (el: HTMLElement | null) => !el || !el.isConnected || el.closest('.workspace-layer')?.getAttribute('data-workspace-hidden') === 'true' || el.getClientRects().length === 0
-    if (modalOpen() || isHidden(trigger)) {
+    const isHidden = (el: HTMLElement | null) => !el || !el.isConnected || coveredLayer(el.closest('.workspace-layer')) || el.getClientRects().length === 0
+    if (isHidden(trigger)) {
       setOpen(false)
       return
     }
@@ -141,16 +140,6 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     for (let at: Element | null = trigger; at; at = at.parentElement) observed.push(at)
     const resizeObs = observeResize(observed, onLayoutChange)
     const intersectionObs = observeIntersection(trigger!, onLayoutChange)
-    const layer = trigger!.closest('.workspace-layer')
-    const ViewMutationObserver = (win as unknown as { MutationObserver?: typeof MutationObserver }).MutationObserver
-      ?? (typeof MutationObserver === 'function' ? MutationObserver : undefined)
-    let layerObs: MutationObserver | undefined
-    if (layer && ViewMutationObserver) {
-      layerObs = new ViewMutationObserver(() => {
-        if (layer.getAttribute('data-workspace-hidden') === 'true') setOpen(false)
-      })
-      layerObs.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
-    }
     const adoption = windows.onDidAdopt(() => setOpen(false))
     const modalWatcher = watchModals(doc, () => setOpen(false))
     const mainModalWatcher = typeof document !== 'undefined' && doc !== document ? watchModals(document, () => setOpen(false)) : undefined
@@ -185,7 +174,6 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
       win.removeEventListener('scroll', onLayoutChange, true)
       resizeObs.dispose()
       intersectionObs.dispose()
-      layerObs?.disconnect()
       adoption.dispose()
       modalWatcher.dispose()
       mainModalWatcher?.dispose()
@@ -226,6 +214,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     }
     doc.addEventListener('pointerdown', onPointerDown, true)
     doc.addEventListener('focusin', onFocusIn, true)
+    const covered = watchCovered(triggerRef.current, () => setOpen(false))
     const menuController = workbench?.menus?.controller
     const unsubMenus = menuController?.subscribe(() => {
       const view = menuController.view
@@ -234,6 +223,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     return () => {
       doc.removeEventListener('pointerdown', onPointerDown, true)
       doc.removeEventListener('focusin', onFocusIn, true)
+      covered.dispose()
       unsubMenus?.()
     }
   }, [open, workbench])

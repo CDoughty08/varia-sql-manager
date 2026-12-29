@@ -1,6 +1,11 @@
+import { z } from 'zod'
 import type { LineEnding, SqlFile } from '../contracts'
 import type { ProviderId } from '../providers'
 import type { RestoredJob } from '../bigquery/jobs'
+import {
+  connectionDetailsSchema, expectedConnectionPrincipalSchema, isBigQueryTarget,
+  principalFits, sqlServerTargetOptionsSchema, type PersistedConnectionTarget
+} from '../connection-targets'
 import type { KeptDocumentKind } from './session'
 
 /**
@@ -35,6 +40,32 @@ export interface MultiTargetRecoveryEntry {
   readonly lastServer?: string
 }
 
+/**
+ * Non-secret SQL Server target registration kept alongside `targetId` on AutoRecover copies of SQL Server Agent
+ * documents and Table Designer drafts, so crash recovery can still identify the server and account when the server was
+ * added since the last clean quit. Never carries passwords, credential references, tokens or connection strings.
+ */
+export const recoveryTargetSchema = z.object({
+  options: sqlServerTargetOptionsSchema,
+  details: connectionDetailsSchema.optional(),
+  profileId: z.uuid().optional(),
+  expectedPrincipal: expectedConnectionPrincipalSchema.optional()
+}).strict()
+  .refine(value => !value.expectedPrincipal || principalFits(value.expectedPrincipal, value.options), 'The expected account must use the target authentication mode.')
+  .readonly()
+export type RecoveryTarget = z.infer<typeof recoveryTargetSchema>
+
+/** Extracts strictly non-secret SQL Server target registration metadata from a workspace target, or undefined for BigQuery. */
+export function recoveryTargetOf(target: Pick<PersistedConnectionTarget, 'options' | 'details' | 'profileId' | 'expectedPrincipal'> | undefined): RecoveryTarget | undefined {
+  if (!target || isBigQueryTarget(target.options)) return undefined
+  return recoveryTargetSchema.parse({
+    options: target.options,
+    details: target.details,
+    ...target.profileId ? { profileId: target.profileId } : {},
+    ...target.expectedPrincipal ? { expectedPrincipal: target.expectedPrincipal } : {}
+  })
+}
+
 /** What the renderer asks main to keep for one query: main adds the file's path from its own registration. `provider` is
  *  the query's engine (absent: SQL Server); a BigQuery query's `database` is its dataset. A SQL Server Agent document (AG-6g)
  *  keeps its state as `text` (shared/agent/kept.ts), never a file, provider or job key. */
@@ -49,8 +80,10 @@ export interface RecoveryWrite {
   readonly provider?: ProviderId
   /** A BigQuery query's job key, so a recovered copy re-attaches to its jobs. */
   readonly jobKey?: string
-  /** A SQL Server Agent document's connection target, which the recovered document follows once it connects (only on those copies). */
+  /** A kept custom document's connection target, which the recovered document follows once it connects (only on those copies). */
   readonly targetId?: string
+  /** Non-secret SQL Server target registration for `targetId` (kept custom documents only; never passwords or tokens). */
+  readonly target?: RecoveryTarget
   readonly text: string
   readonly multiMode?: 'same' | 'cross'
   readonly multiTargets?: readonly MultiTargetRecoveryEntry[]
@@ -79,8 +112,10 @@ export interface RecoveredDocument {
   /** Its job key, and the jobs main still has records of under it (docs/bigquery.md, Re-attaching to jobs). */
   readonly jobKey?: string
   readonly jobs?: readonly RestoredJob[]
-  /** A SQL Server Agent document's connection target, as kept. */
+  /** A kept custom document's connection target, as kept. */
   readonly targetId?: string
+  /** Non-secret SQL Server target registration for `targetId`, when kept. */
+  readonly target?: RecoveryTarget
   readonly multiMode?: 'same' | 'cross'
   readonly multiTargets?: readonly MultiTargetRecoveryEntry[]
   readonly crossView?: 'split' | 'file'

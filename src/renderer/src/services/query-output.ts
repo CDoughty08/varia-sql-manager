@@ -8,6 +8,7 @@ import type { QueryPlansService } from '../plans/QueryPlansService'
 import { OutputSplitDefaults, type OutputPosition } from '../results/output-split'
 import { availableViews, outputViewOf } from '../results/output-view'
 import type { OutputViewName, PanelRequest, ResultsService, TabResults } from '../results/ResultsService'
+import { isRunError } from '../results/status'
 import type { DocumentService } from './documents'
 import type { EditorGroupService } from './editor-groups'
 import type { PaneService } from './panes'
@@ -209,7 +210,7 @@ export class QueryOutputService extends SnapshotStore<number> {
       || tab.announced !== previous.announced || tab.completedBatches !== previous.completedBatches)
       || stats !== slot.statistics && stats?.some(sample => sample.status !== 'running')
       || liveState && liveState !== slot.liveState && !liveState.released
-    if (tab?.messages !== previous?.messages) slot.messageError = tab?.messages.some(entry => entry.kind === 'error')
+    if (tab?.messages !== previous?.messages) slot.messageError = tab?.messages.some(isRunError)
     slot.estimateState = estimate
     slot.liveState = liveState
     slot.previous = tab

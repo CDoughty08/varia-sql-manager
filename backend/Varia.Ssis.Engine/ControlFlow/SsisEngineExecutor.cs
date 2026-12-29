@@ -153,7 +153,11 @@ public sealed class SsisEngineExecutor
             secrets.Add(effectiveOptions.PackagePassword);
         }
 
-        var telemetry = new SsisExecutionTelemetryCollector(effectiveOptions.TelemetrySink, secrets);
+        var telemetry = new SsisExecutionTelemetryCollector(
+            effectiveOptions.TelemetrySink,
+            secrets,
+            effectiveOptions.CallingTaskNodeId,
+            string.IsNullOrWhiteSpace(package.DtsId) ? package.ObjectName : package.DtsId);
         var connections = new SsisEngineConnectionManager(package.ConnectionManagers, effectiveOptions.ProjectConnections);
         var instanceGuid = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
         var runners = BuildTaskRunners(effectiveOptions);
@@ -164,7 +168,7 @@ public sealed class SsisEngineExecutor
         var hybridActive = effectiveOptions.HybridRemoteProxy is not null;
         var localOrigin = hybridActive ? HybridTaskProxyExecutor.LocalHostOrigin : null;
         var startedAtMs = telemetry.ElapsedMs;
-        telemetry.RecordNodeState(package.DtsId, package.RefId, package.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: localOrigin);
+        telemetry.RecordNodeState(package.DtsId, package.RefId, package.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: localOrigin, nodeId: pkgNodeId, kind: "Package");
         telemetry.EmitLog(
             "information",
             package.ObjectName,
@@ -253,7 +257,9 @@ public sealed class SsisEngineExecutor
             durationMs: Math.Max(0, endedAtMs - startedAtMs),
             startedAtMs: startedAtMs,
             endedAtMs: endedAtMs,
-            hostOrigin: localOrigin);
+            hostOrigin: localOrigin,
+            nodeId: pkgNodeId,
+            kind: "Package");
         telemetry.RecordSpan(
             nodeId: pkgNodeId,
             parentNodeId: null,
@@ -274,7 +280,7 @@ public sealed class SsisEngineExecutor
         return new SsisExecutionResult(
             Succeeded: status == SsisExecutionStatus.Succeeded,
             Status: status,
-            ElapsedMs: endedAtMs,
+            ElapsedMs: Math.Max(0, endedAtMs - startedAtMs),
             ErrorCount: telemetry.ErrorCount,
             WarningCount: telemetry.WarningCount,
             Message: finalMessage,
@@ -383,7 +389,7 @@ public sealed class SsisEngineExecutor
                     {
                         var skippedExec = executables[i];
                         nodeOutcomes[i] = new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: true, Disabled: false, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
-                        state.Telemetry.RecordNodeState(skippedExec.DtsId, skippedExec.RefId, skippedExec.ObjectName, "skipped");
+                        state.Telemetry.RecordNodeState(skippedExec.DtsId, skippedExec.RefId, skippedExec.ObjectName, "skipped", nodeId: ResolveNodeId(skippedExec.DtsId, skippedExec.RefId, skippedExec.ObjectName), parentNodeId: containerNodeId, kind: ClassifyExecutableKind(skippedExec));
                         launchedAny = true;
                         continue;
                     }
@@ -417,7 +423,7 @@ public sealed class SsisEngineExecutor
                             {
                                 remaining++;
                                 var blockedExec = executables[i];
-                                state.Telemetry.RecordNodeState(blockedExec.DtsId, blockedExec.RefId, blockedExec.ObjectName, "failed");
+                                state.Telemetry.RecordNodeState(blockedExec.DtsId, blockedExec.RefId, blockedExec.ObjectName, "failed", nodeId: ResolveNodeId(blockedExec.DtsId, blockedExec.RefId, blockedExec.ObjectName), parentNodeId: containerNodeId, kind: ClassifyExecutableKind(blockedExec));
                             }
                         }
                         if (remaining > 0)
@@ -501,7 +507,7 @@ public sealed class SsisEngineExecutor
 
         if (exec.Disabled)
         {
-            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped");
+            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped", nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
             // In SSIS, a Disabled executable returns Success without running, satisfying downstream Success/Completion constraints.
             return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: false, Disabled: true, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
         }
@@ -537,7 +543,7 @@ public sealed class SsisEngineExecutor
             var failPkgFallback = ReadBoolProperty(null, exec.UnknownAttributes, "FailPackageOnFailure", defaultValue: false);
             state.IncrementPackageErrors();
             state.Telemetry.EmitLog("error", exec.ObjectName, ex.Message);
-            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "failed");
+            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "failed", nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
             return new ExecutableOutcome(SsisExecutionStatus.Failed, Skipped: false, Disabled: false, FailParentOnFailure: failParentFallback, FailPackageOnFailure: failPkgFallback, ErrorMessage: ex.Message);
         }
 
@@ -548,7 +554,7 @@ public sealed class SsisEngineExecutor
         if (ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disable", defaultValue: false)
             || ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disabled", defaultValue: false))
         {
-            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped");
+            state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped", nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
             return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: false, Disabled: true, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
         }
 
@@ -561,7 +567,7 @@ public sealed class SsisEngineExecutor
             : hybridProxy is not null
                 ? HybridTaskProxyExecutor.LocalHostOrigin
                 : null;
-        state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: nodeHostOrigin);
+        state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "running", startedAtMs: startedAtMs, hostOrigin: nodeHostOrigin, nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
         // A proxied leaf's log comes back from the Windows host, with its own start and finish lines.
         if (!willProxyRemotely)
         {
@@ -766,7 +772,10 @@ public sealed class SsisEngineExecutor
             durationMs: Math.Max(0, endedAtMs - startedAtMs),
             startedAtMs: startedAtMs,
             endedAtMs: endedAtMs,
-            hostOrigin: nodeHostOrigin);
+            hostOrigin: nodeHostOrigin,
+            nodeId: nodeId,
+            parentNodeId: parentNodeId,
+            kind: kind);
         state.Telemetry.RecordSpan(
             nodeId: nodeId,
             parentNodeId: parentNodeId,
@@ -1398,7 +1407,11 @@ public sealed class SsisEngineExecutor
                 ReadOnly = true,
             });
 
-            var handlerNodeId = ResolveNodeId(handler.DtsId, handler.RefId, $"{frame.ObjectName}:{eventName}");
+            // No node is recorded for the handler itself, so in a child package its tasks belong to that package: under a node
+            // that is not there they would look like the caller's.
+            var handlerNodeId = state.Telemetry.IsChildPackage
+                ? ResolveNodeId(state.Package.DtsId, state.Package.RefId, state.Package.ObjectName)
+                : ResolveNodeId(handler.DtsId, handler.RefId, $"{frame.ObjectName}:{eventName}");
             if (handler.Executables.Count > 0)
             {
                 // Execute handler body without re-entering the same event handler recursively.
@@ -1903,6 +1916,7 @@ public sealed class SsisEngineExecutor
         if (IsForLoopContainer(exec)) return "ForLoop";
         if (IsForEachLoopContainer(exec)) return "ForEachLoop";
         if (exec.DataFlow is not null || MatchesType(exec, "Microsoft.Pipeline")) return "DataFlow";
+        if (ExecutePackageTaskRunner.IsExecutePackageTask(exec)) return "ExecutePackage";
         return "Task";
     }
 

@@ -18,7 +18,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { isNode } from '../core/focus'
 import { modalOpen } from '../core/modal'
-import { observeIntersection, observeResize, watchModals, windowOf, windows } from '../core/windows'
+import { coveredLayer, observeIntersection, observeResize, watchCovered, watchModals, windowOf, windows } from '../core/windows'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import ReservedLabel from '../kit/ReservedLabel'
 import CornerCount from './CornerCount'
@@ -137,6 +137,8 @@ export interface ExecutionOutputDockProps {
   readonly onRefreshLint?: () => void
   readonly onValidatePackage?: () => void
   readonly onClearValidation?: () => void
+  /** Whether a problem has a place to go to; without one its row has no arrow. */
+  readonly canJumpToDiagnostic?: (diagnostic: SsisDiagnosticItem) => boolean
   readonly onJumpToDiagnostic?: (diagnostic: SsisDiagnosticItem) => void
   readonly onClear: () => void
   readonly onClose: () => void
@@ -254,7 +256,7 @@ export default function RunBar({
 
     const updatePosition = (): boolean => {
       const current = targetBtnRef.current
-      if (!current || !current.isConnected || current.closest('.workspace-layer')?.getAttribute('data-workspace-hidden') === 'true' || current.getClientRects().length === 0) {
+      if (!current || !current.isConnected || coveredLayer(current.closest('.workspace-layer')) || current.getClientRects().length === 0) {
         closeTargetMenu(false)
         return false
       }
@@ -310,16 +312,8 @@ export default function RunBar({
       intersectionObs.dispose()
     })
 
-    const layer = btn.closest('.workspace-layer')
-    const ViewMutationObserver = (view as unknown as { MutationObserver?: typeof MutationObserver }).MutationObserver
-      ?? (typeof MutationObserver === 'function' ? MutationObserver : undefined)
-    if (layer && ViewMutationObserver) {
-      const switched = new ViewMutationObserver(() => {
-        if (layer.getAttribute('data-workspace-hidden') === 'true') closeTargetMenu(false)
-      })
-      switched.observe(layer, { attributes: true, attributeFilter: ['data-workspace-hidden'] })
-      disposers.push(() => switched.disconnect())
-    }
+    const covered = watchCovered(btn, () => closeTargetMenu(false))
+    disposers.push(() => covered.dispose())
 
     type CloseWatcherLike = {
       addEventListener(type: 'close', listener: () => void): void
@@ -867,6 +861,7 @@ export function ExecutionOutputDock({
   onRefreshLint,
   onValidatePackage,
   onClearValidation,
+  canJumpToDiagnostic,
   onJumpToDiagnostic,
   onClear,
   onClose,
@@ -1009,6 +1004,7 @@ export function ExecutionOutputDock({
       onRefreshLint={onRefreshLint ?? (() => {})}
       onValidatePackage={onValidatePackage ?? (() => {})}
       onClearValidation={onClearValidation}
+      canJumpToDiagnostic={canJumpToDiagnostic ?? (() => false)}
       onJumpToDiagnostic={onJumpToDiagnostic ?? (() => {})}
     /> : <ExecutionOutputLog
       status={status}

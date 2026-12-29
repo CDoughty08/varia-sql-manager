@@ -7,6 +7,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { BigQueryJobSummary, MessageEntry, MultiTargetOutcome, QueryMultiResult, ResultColumn, ResultDescriptor, ResultsCombineResult, VariaApi } from '../src/shared/contracts'
 import { EventBus } from '../src/renderer/src/core/events'
+import { ResultError } from '../src/renderer/src/results/ResultClient'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ResultGridProps } from '../src/renderer/src/grid/ResultGrid'
@@ -18,7 +19,7 @@ import { combinedTargetCount, comparisonTabLabel, jumpResult, pickerRequests, pi
 import { CompareService, isCrossEnginePair } from '../src/renderer/src/results/CompareService'
 import ComparePopover from '../src/renderer/src/results/ComparePopover'
 import MessagesView from '../src/renderer/src/results/MessagesView'
-import MultiRunSummary, { normalizeMultiEnvironment } from '../src/renderer/src/results/MultiRunSummary'
+import MultiRunSummary, { multiOutcomeInfo, normalizeMultiEnvironment } from '../src/renderer/src/results/MultiRunSummary'
 import OutputPane, { discardNotice, hasResultsView, outputViewOf, summaryRoom, useLayoutFocus } from '../src/renderer/src/results/OutputPane'
 import { multiRowsText } from '../src/renderer/src/results/status'
 import { PivotService, pivotable, pivotGroup } from '../src/renderer/src/results/PivotService'
@@ -307,6 +308,25 @@ describe('MultiRunSummary, OutputPane, and ResultsToolbar', () => {
     act(() => { msgBtn.click() })
     expect(setView).toHaveBeenCalledWith(doc.id, 'messages')
     expect(f.output.get(doc.id)).toMatchObject({ shown: true, view: 'messages' })
+  })
+
+  it('says that a running query is being canceled, in the summary and in the output\'s line, until it ends', () => {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const doc = f.documents.create('update.sql', 'UPDATE dbo.T SET a = 1', 'SalesDB')
+    f.results.begin(doc.id, 'q1', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets } })
+    const run = (canceling?: true) => vi.spyOn(f.queries, 'getSnapshot').mockReturnValue({ [doc.id]: { running: { queryId: 'q1', connectionId: 'a', startedAt: 1, multi: true, ...canceling ? { canceling } : {} } } } as never)
+    const said = () => {
+      const host = mount(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(MultiRunSummary, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id]!, active: true }) }))
+      return host.querySelector('.multi-outcome-badge')!.textContent
+    }
+    run()
+    expect(said()).toBe('Running')
+    run(true)
+    expect(said()).toBe('Canceling…')
+    const running = f.results.getSnapshot()[doc.id]!
+    expect([multiOutcomeInfo(running).label, multiOutcomeInfo(running, true)]).toEqual(['Running', { label: 'Canceling…', tone: 'running', icon: 'loading' }])
+    expect(multiOutcomeInfo({ ...running, status: 'cancelled' }, true).label).toBe('Canceled')
   })
 
   it('says the same rows in the summary and in the output toolbar, and puts each card\'s state in one place', () => {
@@ -1769,9 +1789,10 @@ describe('Round 3 adversarial regression fixes (R3-1 through R3-12)', () => {
     expect(pivot.getSnapshot().tabs.t1.error).toContain('Region')
     expect(pivot.getSnapshot().tabs.t1.error).toContain('Amount')
 
+    const fail = vi.spyOn(results, 'fail')
     await pivot.update('t1', combinedKey)
     expect(missingHandle.pivot).not.toHaveBeenCalled()
-    expect(results.getSnapshot().t1.jobNotice).toContain('no longer in')
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', combinedKey, 'pivot', expect.stringMatching(/^Could not update .*no longer in/))
   })
 
   it('R3-3: Stacked stepResult/jumpResult step over every statement grid in stacked order and ResultsStack resets statement filter on reveal', () => {
@@ -1983,6 +2004,24 @@ describe('Round 3 adversarial regression fixes (R3-1 through R3-12)', () => {
     expect(tab.multi?.combineWarnings).toEqual(['Stmt 2 drift'])
     expect(entryNotices(tab, tab.sets.find(e => e.key === c1Key)!).some(n => n.kind === 'combineWarning')).toBe(false)
     expect(entryNotices(tab, tab.sets.find(e => e.key === c2Key)!).find(n => n.kind === 'combineWarning')?.text).toBe('Stmt 2 drift')
+  })
+
+  it('says a Combined grid that could not be rebuilt in an error notification, not in the toolbar', async () => {
+    const combine = vi.fn(async () => { throw new ResultError('TOO_LARGE', 'There is not enough result memory to combine these rows.') })
+    const client = Object.assign(fakeResultClient(), { combine }), events = new EventBus(), failed: unknown[] = []
+    events.subscribe(event => { if (event.type === 'results.failed') failed.push(event) })
+    const api = { copyResults: vi.fn<VariaApi['copyResults']>(), saveResults: vi.fn<VariaApi['saveResults']>(), cancelResultsJob: vi.fn<VariaApi['cancelResultsJob']>(), onResultsJob: vi.fn<VariaApi['onResultsJob']>(() => () => {}) }
+    const results = new ResultsService({ client, api, events, frame: callback => callback() })
+    cleanups.add(() => results.dispose())
+    results.begin('t1', 'q1', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets } })
+    const sets = [descriptor(1, { index: 0, targetKey: 'prod-east', statementSlot: 0 }), descriptor(2, { index: 1, targetKey: 'prod-west', statementSlot: 0 }), descriptor(3, { index: 2, targetKey: 'dev-01', statementSlot: 0 }), descriptor(10, { index: 3, kind: 'combined', statementSlot: 0 })]
+    void results.finish('t1', 'q1', { multiSummary: multiSummaryOf(sqlTargets.map((target, place) => multiOutcome(target, { resultSetIds: [place + 1] })), sets) })
+    const key = results.getSnapshot().t1.sets.find(entry => entry.descriptor.kind === 'combined')!.key
+    results.removeTargetEntries('t1', 'dev-01')
+    await results.rebuildCombined('t1', key)
+    expect(combine).toHaveBeenCalledOnce()
+    expect(failed).toEqual([{ type: 'results.failed', tabId: 't1', entry: key, work: 'combined', text: 'Could not rebuild Combined: There is not enough result memory to combine these rows.', code: 'TOO_LARGE' }])
+    expect(results.getSnapshot().t1.jobNotice).toBe('')
   })
 
   it('R3-7: picking Summary from ResultsPicker while fold===none removes data-fold on render and focuses the visible Summary tab', () => {
@@ -2395,7 +2434,7 @@ describe('Round 4 adversarial regression checks (Domain 4: Results & CSS)', () =
     })
     await results.rebuildCombined('t1', combinedKey)
     const rebuiltHandle = client.handle(710) as FakeHandle
-    const notifySpy = vi.spyOn(results, 'notify')
+    const fail = vi.spyOn(results, 'fail')
 
     // Update must refuse and name Amount rather than silently downgrading SUM(Amount) to COUNT(Amount).
     await pivot.update('t1', combinedKey)
@@ -2403,7 +2442,8 @@ describe('Round 4 adversarial regression checks (Domain 4: Results & CSS)', () =
     const error = pivot.getSnapshot().tabs.t1.error
     expect(error).toBeDefined()
     expect(error).toContain('Amount')
-    expect(notifySpy).toHaveBeenCalledWith('t1', error)
+    expect(fail).toHaveBeenCalledExactlyOnceWith('t1', combinedKey, 'pivot', expect.stringMatching(/^Could not update /))
+    expect(fail.mock.calls[0][3]).toContain(error)
     // Existing Pivot stays intact.
     expect(results.getSnapshot().t1.groups.find(group => group.table.key === combinedKey)?.pivot?.key).toBe(pivotKeyBefore)
   })

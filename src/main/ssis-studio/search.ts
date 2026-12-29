@@ -1,6 +1,5 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
-import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisFindReferencesSchema,
   ssisSearchLimits,
@@ -14,6 +13,7 @@ import {
 } from '../../shared/ssis-studio/search.ts'
 import { SsisPathViolationError } from '../ssis-workspace-registry'
 import type { SsisResolvedSearchWorkspace, SsisStudioSessionService } from './session'
+import { asFailure } from './failure'
 
 export type SsisSearchSessionLike = Pick<SsisStudioSessionService, 'resolveSearchWorkspace' | 'requestTrackedBackend'>
   & Partial<Pick<SsisStudioSessionService, 'resolveSearchWorkspaces'>>
@@ -293,14 +293,6 @@ export async function findSsisReferences(
       ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {})
     }, input.requestId)
   }, input.symbolName, input.symbolKind ?? 'auto')
-}
-
-function asFailure(error: unknown, fallback: string): ApiResult<never> {
-  const message = error instanceof Error && error.message ? error.message : fallback
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: ErrorCode }).code
-    : undefined
-  return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
 /** Registers opaque-handle IPC handlers for SSIS Solution Search & Find All References (PR 7C / PR 6 multi-solution). */

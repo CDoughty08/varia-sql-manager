@@ -1,0 +1,25 @@
+{
+  "comment": "Typed values by SSIS data type. SsisActionService.ConvertVariant takes `accept` and refuses `refuse` and `backendOnly`; src/shared/ssis/values.ts takes `accept` and `backendOnly` and refuses `refuse`.",
+  "types": {
+    "Boolean": { "accept": ["True", "false", " TRUE ", "1", "0", "-1"], "refuse": ["", "yes", "2", "+1"], "backendOnly": [] },
+    "Byte": { "accept": ["0", "255", "+7", "-0", " 12 ", "0007"], "refuse": ["", "256", "-1", "1.0", "abc", "0x10"], "backendOnly": [] },
+    "SByte": { "accept": ["-128", "127"], "refuse": ["-129", "128"], "backendOnly": [] },
+    "Int16": { "accept": ["-32768", "32767"], "refuse": ["-32769", "32768"], "backendOnly": [] },
+    "Int32": { "accept": ["-2147483648", "2147483647", "\t42"], "refuse": ["", " ", "abc", "2147483648", "1,000", "1e3", "- 5", "5-", "4 2"], "backendOnly": [] },
+    "Int64": { "accept": ["-9223372036854775808", "9223372036854775807"], "refuse": ["9223372036854775808", "-9223372036854775809"], "backendOnly": [] },
+    "UInt32": { "accept": ["0", "4294967295"], "refuse": ["-1", "4294967296"], "backendOnly": [] },
+    "UInt64": { "accept": ["0", "9223372036854775807"], "refuse": ["-1", "9223372036854775808", "18446744073709551615"], "backendOnly": [] },
+    "Single": { "accept": ["1.5", "-3.4e38", "1,234.5", ".5", "5.", "1E-50"], "refuse": ["", "1.5f", "3.5e38", "NaN", "Infinity", "."], "backendOnly": [] },
+    "Double": { "accept": ["1.5", "+2e10", "1,2,3", "1,", "-1.7e308"], "refuse": ["1.5.2", "1e400", ",5", "1e", "5-", "ten"], "backendOnly": [] },
+    "Decimal": { "accept": ["12.34", "-1,000.50", "5-", "5 +", "79228162514264337593543950335", ".5"], "refuse": ["", "1e3", "-5-", "79228162514264337593543950336", "$5"], "backendOnly": [] },
+    "DateTime": {
+      "accept": [
+        "2026-10-21", "2026-10-21 14:05", "2026-10-21T14:05:06Z", "2026-10-21T14:05:06.123+02:00", "10/21/2026", "10/21/2026 2:05 PM", "Oct 21, 2026", "21 October 2026",
+        "Wednesday, 21 October 2026", "Wed, 21 Oct 2026 14:05:06 GMT", "October 2026", "14:05", "10 AM", "2024-02-29", "1753-01-01"
+      ],
+      "refuse": ["", "next week", "today", "tomorrow 5", "abc", "Monday", "2026-13-01", "2026-02-30", "2026-10-00", "1752-12-31", "0001-01-01T00:00:00"],
+      "backendOnly": ["13/45/2026", "99999", "2026-10-21 25:00"]
+    },
+    "String": { "accept": ["", "anything"], "refuse": [], "backendOnly": [] }
+  }
+}

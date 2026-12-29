@@ -12,7 +12,9 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import DeadlockDocument from '../src/renderer/src/deadlocks/DeadlockDocument'
 import { DeadlockService } from '../src/renderer/src/deadlocks/DeadlockService'
 import RecentDeadlocksDocument from '../src/renderer/src/deadlocks/RecentDeadlocksDocument'
+import { SqlEditorHost } from '../src/renderer/src/editor-groups/SqlEditorHost'
 import { deadlocksGetResultSchema, type DeadlocksGetResult, type DeadlocksListResult } from '../src/shared/deadlocks/schema'
+import { deadlockLimits } from '../src/shared/deadlocks/schema'
 import { liveErrorCodes } from '../src/shared/live/schema'
 import { documentFixture } from './fixtures/documents'
 import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
@@ -75,12 +77,170 @@ describe('File Open dialog preferred kind for deadlocks', () => {
     expect(openFileKindSchema.safeParse('exe').success).toBe(false)
   })
 
-  it('deadlocks.openFile command passes preferredKind=xdl to openSqlFiles', async () => {
+  it('deadlocks.openFile command passes preferredKind=xdl to openSqlFiles and focuses only when a file opens', async () => {
     const fixture = workbenchFixture()
-    const openSpy = vi.spyOn(fixture.api, 'openSqlFiles').mockResolvedValue({ ok: true, value: { files: [], errors: [] } })
-    await fixture.commands.execute('deadlocks.openFile', undefined, 'palette')
-    expect(openSpy).toHaveBeenCalledWith('xdl')
-    fixture.dispose()
+    const frames: (() => void)[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => frames.push(callback))
+    try {
+      const focusSpy = vi.spyOn(fixture.documents, 'focusActive')
+      const openSpy = vi.spyOn(fixture.api, 'openSqlFiles').mockResolvedValueOnce({ ok: true, value: { files: [], errors: [] } })
+      await fixture.commands.execute('deadlocks.openFile', undefined, 'palette')
+      expect(openSpy).toHaveBeenCalledWith('xdl')
+      expect(focusSpy).not.toHaveBeenCalled()
+      expect(frames).toEqual([])
+
+      openSpy.mockResolvedValueOnce({
+        ok: true,
+        value: {
+          files: [{ id: 'xdl-1', path: 'C:/graph.xdl', name: 'graph.xdl', kind: 'xdl', content: '<deadlock-list/>', encoding: 'utf8', readOnly: false, eol: 'lf', mixedEol: false }],
+          errors: []
+        }
+      })
+      await fixture.commands.execute('deadlocks.openFile', undefined, 'palette')
+      expect(fixture.documents.active?.name).toBe('graph.xdl')
+      expect(focusSpy).toHaveBeenCalledTimes(1)
+      frames.shift()!()
+      expect(focusSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+      fixture.dispose()
+    }
+  })
+
+  /** Draws `doc` as the editor area does, over its hidden text editor, and gives its focus to the real `SqlEditorHost`. */
+  async function drawOpened(text: string) {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const fixture = workbenchFixture(), view = document.createElement('div'), page = document.createElement('div'), editorDom = document.createElement('div')
+    view.className = 'document-view'
+    editorDom.tabIndex = -1
+    view.append(page, editorDom)
+    document.body.append(view)
+    const doc = fixture.documents.openText({ name: 'graph.xdl', text, kind: 'xdl' })
+    let source = false
+    editorDom.checkVisibility = () => source
+    vi.spyOn(fixture.documents, 'editorOf').mockReturnValue({ getContainerDomNode: () => editorDom, focus: () => editorDom.focus(), layout: () => {} } as never)
+    const sqlHost = new SqlEditorHost(fixture as unknown as Workbench, () => true), root = createRoot(page)
+    sqlHost.attach()
+    const render = () => root.render(createElement(WorkbenchProvider, {
+      workbench: fixture as unknown as Workbench,
+      children: createElement(DeadlockDocument, { documentId: doc.id, source, onSource: value => { source = value; render() } })
+    }))
+    await act(async () => { render() })
+    return { fixture, doc, view, editorDom, dispose: async () => {
+      await act(async () => { root.unmount() })
+      sqlHost.dispose()
+      view.remove()
+      fixture.dispose()
+    } }
+  }
+
+  it('an opened .xdl takes the focus on its selected node, or on View XML source when it holds no graph', async () => {
+    const graph = await drawOpened(sampleDeadlockXml)
+    try {
+      graph.fixture.documents.focusActive()
+      expect(document.activeElement).toBe(graph.view.querySelector('[role="option"][aria-selected="true"]'))
+      expect(document.activeElement?.textContent).toContain('SPID 54')
+    } finally { await graph.dispose() }
+    const broken = await drawOpened('<deadlock-list')
+    try {
+      broken.fixture.documents.focusActive()
+      expect(document.activeElement?.textContent).toBe('View XML source')
+    } finally { await broken.dispose() }
+  })
+
+  it.each([
+    ['View XML source of a file without a graph', '<nope/>', 'View XML source'],
+    ['Open XML of an empty graph', '<deadlock-list><deadlock><process-list/><resource-list/></deadlock></deadlock-list>', 'Open XML'],
+    ['Open XML of a graph', sampleDeadlockXml, 'Open XML']
+  ])('%s puts the keyboard in the XML, and choosing XML source leaves it on the choice', async (_name, text, label) => {
+    const opened = await drawOpened(text)
+    const button = (name: string) => [...opened.view.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === name)!
+    try {
+      await act(async () => { button(label).focus() })
+      await act(async () => { button(label).click() })
+      expect(button(label)).toBeUndefined()
+      expect(document.activeElement).toBe(opened.editorDom)
+      // Choosing the view leaves the focus on the choice, also after the button was used.
+      await act(async () => { button('Graph').click() })
+      await act(async () => { button('XML source').focus() })
+      await act(async () => { button('XML source').click() })
+      expect(document.activeElement).toBe(button('XML source'))
+    } finally { await opened.dispose() }
+  })
+
+  it('an .xdl still being read shows no error, and takes the focus once its graph is drawn unless the user did something since', async () => {
+    vi.useFakeTimers()
+    const long = sampleDeadlockXml.replace('SET Status = 1;', `SET Status = 1; -- ${'x'.repeat(20_000)}`)
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    try {
+      for (const usedMeanwhile of [false, true]) {
+        elsewhere.focus()
+        const opened = await drawOpened(long)
+        try {
+          opened.fixture.documents.focusActive()
+          expect(opened.fixture.documents.isFilling(opened.doc.id)).toBe(true)
+          expect(document.activeElement).toBe(elsewhere)
+          expect(opened.view.querySelector('.deadlock-parse-error')).toBeNull()
+          expect(opened.view.querySelector('.deadlock-viewer')?.getAttribute('aria-busy')).toBe('true')
+          if (usedMeanwhile) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))
+          await act(async () => { opened.fixture.frames.splice(0).forEach(frame => frame()); await vi.advanceTimersByTimeAsync(200) })
+          const node = opened.view.querySelector('[role="option"][aria-selected="true"]')
+          expect(node).not.toBeNull()
+          expect(document.activeElement).toBe(usedMeanwhile ? elsewhere : node)
+        } finally { await opened.dispose() }
+      }
+    } finally {
+      elsewhere.remove()
+      vi.useRealTimers()
+    }
+  })
+
+  it('an .xdl too large for a graph takes the focus in its XML', async () => {
+    vi.useFakeTimers()
+    const opened = await drawOpened(sampleDeadlockXml.replace('SET Status = 1;', 'x'.repeat(deadlockLimits.xmlChars)))
+    try {
+      opened.fixture.documents.focusActive()
+      await act(async () => {
+        while (opened.fixture.frames.length) opened.fixture.frames.shift()!()
+        await vi.advanceTimersByTimeAsync(200)
+      })
+      expect(document.activeElement).toBe(opened.editorDom)
+    } finally {
+      await opened.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a .sqlplan showing its Statement SQL takes the focus there', () => {
+    const fixture = workbenchFixture()
+    const sqlHost = new SqlEditorHost(fixture as unknown as Workbench, () => true)
+    try {
+      const planDoc = fixture.documents.openText({ name: 'plan.sqlplan', text: '<ShowPlanXML/>', kind: 'sqlplan' })
+      const planHost = document.createElement('div')
+      planHost.className = 'document-view'
+      planHost.innerHTML = `
+        <div class="plan-canvas" hidden tabindex="0"></div>
+        <section class="plan-sql-view"><button type="button" class="back-btn">Back to graph</button><pre tabindex="0" class="plan-sql-pre">SELECT 1</pre></section>
+        <div class="editor-container" hidden><div class="editor-host"></div></div>`
+      document.body.append(planHost)
+      const planEditorDom = planHost.querySelector<HTMLElement>('.editor-host')!
+      const planCanvas = planHost.querySelector<HTMLElement>('.plan-canvas')!
+      const planSqlPre = planHost.querySelector<HTMLElement>('.plan-sql-pre')!
+      planEditorDom.checkVisibility = () => false
+      planCanvas.checkVisibility = () => false
+      planSqlPre.checkVisibility = () => true
+      vi.spyOn(fixture.documents, 'editorOf').mockImplementation(() => ({ getContainerDomNode: () => planEditorDom, focus: vi.fn() }) as never)
+      try {
+        expect(sqlHost.focusText(planDoc.id)).toBe(true)
+        expect(document.activeElement).toBe(planSqlPre)
+      } finally {
+        planHost.remove()
+      }
+    } finally {
+      sqlHost.dispose()
+      fixture.dispose()
+    }
   })
 })
 
@@ -233,6 +393,7 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     const connId = '33333333-3333-4333-8333-333333333333'
     fixture.connect(connectionInfo(connId))
     const openSpy = vi.spyOn(fixture.api, 'openSqlFiles').mockResolvedValue({ ok: true, value: { files: [], errors: [] } })
+    const execute = vi.spyOn(fixture.commands, 'execute')
 
     const states: DeadlocksListResult[] = [
       { state: 'empty', entries: [], sourceUsed: 'both', elapsedMs: 5 },
@@ -281,6 +442,8 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     for (const call of openSpy.mock.calls) {
       expect(call).toEqual(['xdl'])
     }
+    // Through the command, which puts the keyboard in the opened graph.
+    expect(execute.mock.calls).toEqual(Array(4).fill(['deadlocks.openFile', undefined, 'toolbar']))
 
     await act(async () => { root.unmount() })
     container.remove()

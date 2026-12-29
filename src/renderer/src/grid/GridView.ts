@@ -9,9 +9,9 @@ import { observeResize, requestFrame, windowOf, windows } from '../core/windows'
 import { typeScale } from '../../../shared/theme/metrics'
 import { monoFontFamily, uiFontFamily } from '../fonts'
 import type { ResultHandle, ResultSnapshot, RowWindow } from '../results/ResultClient'
-import type { GridViewState } from '../results/ResultsService'
+import type { GridViewState, PushedView } from '../results/ResultsService'
 import { formatCount, plural, truncationLimitFor, type CellCapLimits } from '../results/status'
-import { FLAG_ERROR, FLAG_NULL, FLAG_TRUNCATED } from '../results/worker-protocol'
+import { FLAG_CAPPED, FLAG_ERROR, FLAG_NULL, FLAG_TRUNCATED } from '../results/worker-protocol'
 import { registerGridAnchor, registerGridTarget, type GridTarget } from './anchor'
 import { gridLimits as g } from './constants'
 import { GridData, portBusy } from './data'
@@ -22,7 +22,7 @@ import { UniformLayout } from './uniform-layout'
 import { displayColumns, fitWidth, initialWidth, measureCharWidth, sqlTypeLabel, startMostWidth, typeHintChars, type StartMost } from './measure'
 import { freshRing, ringStep, rotation, slotOf, type RowRing } from './ring'
 import { RowSizes } from './row-sizes'
-import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, topRowOf, type ScrollModel } from './scroll'
+import { applyWheel, ensureVisible, normalizeWheel, offsetsDropped, onNativeScroll, rebaseRow, remap, rowsContainerY, rowTop, scrollCap, scrollModel, toNative, topRowOf, type ScrollModel } from './scroll'
 import { columnSelection, columnTitle, covered, dragSelection, navigate, pressButton, pressSelection, rotateSelection, selectAll, windowRanges, type CellRange, type GridHit, type GridSelection, withinCap } from './selection'
 import type { GridStats } from './stats'
 import { pickedSelection, remapSelection, remapTop, sameSelection, type RowMap } from './swap'
@@ -216,20 +216,27 @@ export interface GridViewOptions {
   /** Escape outside a drag or resize: cancels the tab's copy or save; false when there was none. */
   onEscape(): boolean
   onStatus(status: GridStatus): void
-  /** Whether the columns are wider than the grid, so it shows a horizontal scroll bar when it has no vertical one; reported on change. */
-  onWide?(wide: boolean): void
+  /** Whether the columns are wider than the grid, so it shows a horizontal scroll bar when it has no vertical one; reported on
+   *  change. `sized`: false while the columns still have the widths of their types, until the first rows are measured. */
+  onWide?(wide: boolean, sized: boolean): void
   onError(error: unknown): void
   /** Opens an XML, JSON or plan value, or what a live table's link cell names; without it no cell is a link. */
   onOpenValue?(row: number, column: number): void
   /** Previews any cell (double-click on a data cell) in the Cell Preview side panel. */
   onPreviewCell?(row: number, column: number): void
   /**
-   * The rows are what the owner's commands act on (a job monitor's Start, Disable): only a press or a key picks one. No
-   * first cell becomes current on its own, and a swap keeps exactly the picked rows still there (swap.ts, pickedSelection)
-   * where another grid moves on to a neighbour of a row that left. No column is selected whole, from its header or with
-   * Ctrl+Space: that would pick every row, which only Select All and the corner do.
+   * The rows are what the owner's commands act on (a job monitor's Start, Disable; Activity Monitor's Details, Kill,
+   * plan peeks): only a press or a key picks one. No first cell becomes current on its own, a swap keeps exactly the
+   * picked rows still there (swap.ts, pickedSelection) where another grid moves on to a neighbour of a row that left,
+   * and a menu asked for on the corner picks no row.
    */
   readonly pickedRows?: boolean
+  /**
+   * Whether a whole column can be selected from its header or with Ctrl+Space (true by default). False in a job monitor,
+   * where selecting a column would pick every row for bulk commands (only Select All and the corner do that). With
+   * `pickedRows` and column selection, commands act on the active row alone (pickedSelection's and pressSelection's `oneRow`).
+   */
+  readonly columnSelection?: boolean
   /** The rows change while the grid is open (a live table): a column the user has not sized grows when rows come with wider
    *  values, up to the width a first measure gives. It never shrinks, so samples do not make columns jump. A value still cut
    *  ends with an ellipsis. */
@@ -334,7 +341,7 @@ export class GridView {
   /** The size of the tiles the grid reads and looks cells up in. */
   private readonly tiles: TileShape
   /** Where the view's scroll offsets are kept: the grid's saved state, or its `transposed` part. */
-  private readonly offsets: { topRow: number; virtualTop: number; scrollLeft: number }
+  private readonly offsets: { topRow: number; virtualTop: number; scrollLeft: number; pushed?: PushedView }
   /** Transposed: the column that heads the drawn columns, the state's selection and the same as drawn (turned once per
    *  change), the frozen name column's width, the highlight bands and the first drawn column of the last frame. */
   private headerColumn: number | undefined
@@ -371,7 +378,7 @@ export class GridView {
   /** Search in results' marks, while the tab has a search. */
   private searchMarks: GridMarks | undefined
   /** A search match revealed in this grid, to bring into view in the panes around it (the results stack) once painted. */
-  private outerReveal: { readonly row: number; readonly column: number; frames: number } | undefined
+  private outerReveal: { readonly row: number; readonly column: number; readonly rowOnly?: true; frames: number } | undefined
   private links: Uint8Array
   private numeric: Uint8Array
   private readonly gid = nextGridId++
@@ -433,6 +440,7 @@ export class GridView {
   /** The scroller's width with its vertical scroll bar, if any. */
   private outerWidth = 0
   private wide: boolean | undefined
+  private wideSized = false
   private viewportHeight = 0
   private outerScroller: HTMLElement | undefined
   private outerViewportHeight = 0
@@ -606,37 +614,43 @@ export class GridView {
           return true
         }
         default: {
-          // As a press on a column's header: a whole column would be every row.
-          if (this.o.pickedRows && action.type === 'selectColumns') return true
+          // As a press on a column's header: a whole column would be every row when column selection is off.
+          if (this.o.columnSelection === false && action.type === 'selectColumns') return true
           // The keys move over what is drawn: in a transposed grid Right is the result's next row, and Ctrl+End the last
           // column's value in the last row drawn.
           const rows = this.drawnRows(), columns = this.drawnColumns()
           if (rows <= 0 || columns <= 0) return true
           const chosen = this.selection()
-          if (!chosen && this.o.pickedRows && action.type === 'move' && ['up', 'down', 'left', 'right'].includes(action.move)) {
+          if (!chosen && (this.o.pickedRows || this.o.state.cleared) && action.type === 'move' && ['up', 'down', 'left', 'right'].includes(action.move)) {
             // Nothing is picked: the first arrow picks the first row in view rather than the one after it.
             const row = Math.min(this.viewport?.firstRow ?? 0, rows - 1)
             this.select(cellSelection(this.o.entry, row, 0))
-            this.reveal(row, 0)
+            this.revealActive(row, 0)
             return true
           }
           const current = chosen ?? firstCell(this.o.entry)
           const pageHeight = this.o.outerScroll && this.outerViewportHeight > 0 ? Math.min(this.viewportHeight, this.outerViewportHeight) : this.viewportHeight
-          const next = navigate(current, action, { rows, columns, pageRows: pageStep(pageHeight - g.headerHeight) })
+          const next = navigate(current, action, { rows, columns, pageRows: pageStep(pageHeight - g.headerHeight), oneRow: this.oneRow })
           this.select(next)
-          this.reveal(next.active.row, next.active.column)
+          this.revealActive(next.active.row, next.active.column)
           return true
         }
       }
     } catch (error) { this.o.onError(error); return true }
   }
 
+  /** `pickedRows` whose commands act on the active row alone. */
+  private get oneRow(): boolean { return !!this.o.pickedRows && this.o.columnSelection !== false }
+
   /** Select All (Ctrl+A and the command): an open-ended block that grows as rows stream in. */
-  selectAll(): void { this.select(selectAll(this.o.entry, this.selection()?.active)) }
+  selectAll(): void {
+    if (this.o.pickedRows && this.drawnRows() <= 0) return
+    this.select(selectAll(this.o.entry, this.selection()?.active))
+  }
   /** Selects a whole column of the result (a column profile card) and scrolls it into view, keeping the active row and
    *  leaving the focus where it is. Transposed, the column is a drawn row. */
   selectColumn(column: number): void {
-    if (column < 0 || column >= this.columns) return
+    if (this.o.columnSelection === false || (this.o.pickedRows && this.drawnRows() <= 0) || column < 0 || column >= this.columns) return
     // Transposed, the active row is a drawn column: one past those drawn is brought within them.
     const kept = this.sourceSelection()?.active.row ?? 0
     const row = this.rotated ? Math.min(kept, wire.transpose.maxRows - 1, Math.max(0, this.rows() - 1)) : kept
@@ -1068,7 +1082,7 @@ export class GridView {
     const selection = this.sourceSelection()
     if (selection) {
       const nextRows = handle.getSnapshot().rowsAvailable
-      const moved = (from: GridSelection | undefined, columns: number) => this.o.pickedRows ? pickedSelection(from, mapRow, before, nextRows, columns) : remapSelection(from, mapRow, nextRows, columns)
+      const moved = (from: GridSelection | undefined, columns: number) => this.o.pickedRows ? pickedSelection(from, mapRow, before, nextRows, columns, this.oneRow) : remapSelection(from, mapRow, nextRows, columns)
       if (!this.rotated && !this.columnView.isDefault && state.drawnSelection?.entry === this.o.entry) {
         const remappedDrawn = moved(state.drawnSelection, this.columnView.visibleCount)
         state.drawnSelection = remappedDrawn
@@ -1088,6 +1102,7 @@ export class GridView {
     if (o.top !== undefined) {
       state.virtualTop = Math.max(0, o.top)
       state.topRow = topRowOf(state.virtualTop)
+      state.pushed = undefined
       if (state.transposed) { state.transposed.scrollLeft = 0; state.transposed.overrides.clear() }
     }
     if (this.hovered) { this.hovered.removeAttribute('title'); this.hovered = undefined }
@@ -1127,6 +1142,29 @@ export class GridView {
   }
   /** The grid's selection, when it is in this grid. */
   currentSelection(): GridSelection | undefined { return this.sourceSelection() }
+  /** Nothing is selected, not even the first cell, until a press or a key selects: the row that was chosen is gone, and no
+   *  other was chosen in its place. */
+  clearSelection(): void {
+    const { state } = this.o
+    if (state.cleared && !state.selection) return
+    state.cleared = true
+    state.selection = state.drawnSelection = undefined
+    this.o.onSelection(undefined)
+    this.schedule()
+  }
+  /** A row's stored texts in these columns (NULL as null), in the result's rows and columns, from the tiles in memory: undefined
+   *  while any of them is not read whole. */
+  peekRow(row: number, columns: readonly number[]): readonly (string | null)[] | undefined {
+    const texts: (string | null)[] = []
+    for (const column of columns) {
+      const window = this.data.peek(tileKey(Math.floor(row / this.tiles.rows), Math.floor(column / this.tiles.columns)))
+      if (!window || row < window.first || row >= window.first + window.count || column < window.colStart || column >= window.colEnd) return undefined
+      const index = (row - window.first) * (window.colEnd - window.colStart) + column - window.colStart, flags = window.flags[index]
+      if (flags & (FLAG_ERROR | FLAG_CAPPED)) return undefined
+      texts.push(flags & FLAG_NULL ? null : window.text[index])
+    }
+    return texts
+  }
   /** What the last frame showed. */
   lastViewport(): GridViewport | undefined { return this.viewport }
   /**
@@ -1251,6 +1289,7 @@ export class GridView {
   }
   /** Takes a selection as drawn; the state and the owner get it in the result's rows and columns. */
   private select(selection: GridSelection): void {
+    this.o.state.cleared = undefined
     if (!this.rotated) {
       if (this.columnView.isDefault) {
         if (selection === this.o.state.selection) return
@@ -1342,6 +1381,13 @@ export class GridView {
     this.schedule()
   }
 
+  /** Scrolls the cell a key moved to into view, in the stack around the grid too: a stacked grid can be taller than what
+   *  shows of it. */
+  private revealActive(row: number, column: number): void {
+    this.reveal(row, column)
+    this.outerReveal = { row, column, rowOnly: true, frames: 10 }
+  }
+
   /** Finds and watches the nearest vertically scrolling ancestor for natural-height outer-scroll virtualization. */
   private bindOuterScroller(): void {
     this.stopOuterScroll?.()
@@ -1382,12 +1428,27 @@ export class GridView {
         if (this.disposed || !el.isConnected) return
         const info = this.slots.get(el)
         if (!info?.row?.shown || info.row.row !== row || !info.cell?.shown || info.cell.column !== column) return
-        if (this.needsOuterReveal(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        if (target.rowOnly) this.revealRowAround(el, row)
+        else if (this.needsOuterReveal(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       })
       return
     }
     if (--target.frames <= 0) this.outerReveal = undefined
     else this.schedule()
+  }
+
+  /** Brings a cell's row into view in what scrolls around the grid, as little as it takes, and the header with the first
+   *  row. The grid's own scroll is `reveal`'s, which knows its header and pinned columns. */
+  private revealRowAround(el: HTMLElement, row: number): void {
+    const view = windowOf(this.root)
+    for (let around = this.root.parentElement; around; around = around.parentElement) {
+      if (around.scrollHeight <= around.clientHeight + 1 || around.clientHeight <= 0) continue
+      const cell = el.getBoundingClientRect(), start = around.getBoundingClientRect().top + around.clientTop, end = start + around.clientHeight
+      const top = row === 0 ? Math.min(cell.top, this.root.getBoundingClientRect().top) : cell.top
+      const by = top < start - 0.5 ? top - start : cell.bottom > end + 0.5 ? Math.min(cell.bottom - end, top - start) : 0
+      if (by === 0 || !/^(?:auto|scroll|overlay)$/.test(view.getComputedStyle(around).overflowY)) continue
+      around.scrollTop += by < 0 ? Math.floor(by) : Math.ceil(by)
+    }
   }
 
   /** Whether `el` falls outside the visible client box of `this.scroller` or any scrollable ancestor. */
@@ -1445,14 +1506,14 @@ export class GridView {
 
   /**
    * What a keyboard-opened menu opens below: the active cell, else the first cell in view, else the header row. With
-   * `pickedRows` and none picked, the header row: the menu is about no row. A frame still pending (a click or key just moved
+   * `pickedRows` or a cleared selection and none picked, the header row: the menu is about no row. A frame still pending (a click or key just moved
    * the active cell) is painted first.
    */
   private menuAnchor(): Element {
     this.flushFrame()
     if (this.activeEl) return this.activeEl
     const range = this.lastRange
-    if (range && this.rowSlots.length > 0 && this.ring && !this.o.pickedRows) {
+    if (range && this.rowSlots.length > 0 && this.ring && !this.o.pickedRows && !this.o.state.cleared) {
       const slot = this.rowSlots[slotOf(this.ring, range.firstRow, this.rowSlots.length)]
       const first = slot.shown && slot.row === range.firstRow
         ? (slot.pinnedCells?.find(cell => cell.shown) ?? slot.cells.find(cell => cell.shown && cell.column === range.firstColumn))
@@ -1624,10 +1685,12 @@ export class GridView {
       // A right-press on a border is a press on its column, which the menu then acts on (on the corner, for the name column's).
       hit = hit.column === frozenColumn ? { kind: 'corner' } : { kind: 'column', column: hit.column }
     }
-    // Where the rows are what commands act on, a column's header is not every row, and a menu asked for on the corner picks none.
-    if (this.o.pickedRows && (hit.kind === 'column' || (hit.kind === 'corner' && press !== 'primary'))) return
+    // Where whole-column selection is off, a column's header selects nothing.
+    if (this.o.columnSelection === false && hit.kind === 'column') return
+    // Where the rows are what commands act on, an empty grid has no rows to select and a menu asked for on the corner picks none.
+    if (this.o.pickedRows && (this.drawnRows() <= 0 || (hit.kind === 'corner' && press !== 'primary'))) return
     const add = press === 'primary' && this.gestures.matches('grid.addToSelection', event), shift = this.gestures.matches('grid.extendSelection', event)
-    this.select(pressSelection(this.selection(), hit, { entry: this.o.entry, shift, right: press === 'secondary', add, rows: this.drawnRows(), columns: this.drawnColumns() }))
+    this.select(pressSelection(this.selection(), hit, { entry: this.o.entry, shift, right: press === 'secondary', add, oneRow: this.oneRow, rows: this.drawnRows(), columns: this.drawnColumns() }))
     if (press !== 'primary' || hit.kind === 'corner') return
     this.drag = { pointerId: event.pointerId, x0: point.x, y0: point.y, x: point.x, y: point.y, dragging: false, hit, modifiers: shift || add }
     try { this.root.setPointerCapture(event.pointerId) } catch { /* A synthetic pointer has nothing to capture. */ }
@@ -2402,15 +2465,27 @@ export class GridView {
     // Apply drag auto-scroll before scroll mapping so drag scrolling takes effect on THIS frame (zero 1-frame lag, zero mid-frame reflow).
     const dragScroll = this.dragScrollDelta(rowHeader, width, height, outerBox, scrollerRect)
     const model = scrollModel(drawnRows, height, this.cap)
+    // A view near the end that got taller had to move up. It goes back once it is shorter again (an output mounted again is
+    // taller until its Messages section opens), unless it was scrolled, its rows changed or another row was chosen meanwhile.
+    const offsets = this.offsets, activeRow = this.selection()?.active.row
+    const taller = !!previous && height > previous.viewportHeight
+    const clampedBy = taller && scrollTop < this.lastTop && Math.abs(scrollTop - Math.max(0, previous.spacerHeight - height)) < 2
+    // The browser may also bring the focused cell back into view as the grid gets shorter: part of the same way back.
+    const broughtBack = !!previous && height < previous.viewportHeight && !!offsets.pushed && scrollTop > this.lastTop && scrollTop <= toNative(model, offsets.pushed.from) + 1
+    const userScrolled = wasScrolled && Math.abs(scrollTop - this.lastTop) > 1 && !clampedBy && !broughtBack
+    if (this.pendingTop !== undefined || dragScroll.dy !== 0 || userScrolled || previous && drawnRows !== previous.rows || offsets.pushed && offsets.pushed.activeRow !== activeRow) offsets.pushed = undefined
+    if (!offsets.pushed && (taller || !previous) && this.pendingTop === undefined && !userScrolled) offsets.pushed = { from: offsets.virtualTop, activeRow }
     let virtualTop: number
     if (this.pendingTop !== undefined) virtualTop = this.pendingTop
     // Follow tail: a log opens at its newest rows, and a view at the end as rows arrive stays at the end, unless the user scrolled up.
     else if (this.o.followTail && this.atEnd && !userScrolledUp && (!previous || rows !== previous.rows)) virtualTop = Number.MAX_SAFE_INTEGER
-    else if (restore) virtualTop = this.offsets.virtualTop
+    else if (offsets.pushed && (restore || height !== previous.viewportHeight)) virtualTop = offsets.pushed.from
+    else if (restore) virtualTop = offsets.virtualTop
     else virtualTop = onNativeScroll(previous, scrollTop, this.offsets.virtualTop, this.written)
     if (dragScroll.dy !== 0) virtualTop = Math.max(0, virtualTop + dragScroll.dy)
     const mapped = remap(model, virtualTop)
     virtualTop = mapped.virtualTop
+    if (offsets.pushed && offsets.pushed.from <= virtualTop) offsets.pushed = undefined
     const scrollMoved = wasScrolled || virtualTop !== this.offsets.virtualTop
     this.pendingTop = undefined
 
@@ -2431,7 +2506,9 @@ export class GridView {
     // Against the width beside a vertical scroll bar when there is one (a card past its rows): a grid sized to its rows
     // has none, and measuring it with one it only shows while short of room would flip back and forth.
     const wide = total > Math.min(this.viewportWidth, this.outerWidth)
-    if (wide !== this.wide && this.outerWidth > 0) { this.wide = wide; this.o.onWide?.(wide) }
+    const widths = this.rotated ? this.o.state.transposed! : this.o.state
+    const sized = !!widths.sized || this.unmeasured === widths || rows <= 0
+    if ((wide !== this.wide || sized !== this.wideSized) && this.outerWidth > 0) { this.wide = wide; this.wideSized = sized; this.o.onWide?.(wide, sized) }
     if (model.spacerHeight !== this.spacerHeight) { this.spacerHeight = model.spacerHeight; this.spacer.style.height = model.spacerHeight + 'px' }
     if ((model.mode === 'virtual') !== this.wheelAttached) {
       this.wheelAttached = model.mode === 'virtual'
@@ -2462,7 +2539,6 @@ export class GridView {
     this.lastTop = top
     this.lastLeft = left
     this.model = model
-    const offsets = this.offsets
     offsets.virtualTop = virtualTop
     offsets.topRow = topRowOf(virtualTop)
     offsets.scrollLeft = left
@@ -2487,7 +2563,7 @@ export class GridView {
     const pinnedSpan = nextPinnedCount > 0 ? { count: nextPinnedCount, width: nextPinnedWidth } : undefined
     // SSMS's current cell: once rows arrive, the first cell is selected until another is chosen, so Copy, Shift+click
     // and the keys start from it and screen readers hear it. It is not announced as a selection change.
-    if (drawnRows > 0 && drawnColumns > 0 && !this.o.pickedRows && !this.sourceSelection()) {
+    if (drawnRows > 0 && drawnColumns > 0 && !this.o.pickedRows && !state.cleared && !this.sourceSelection()) {
       const initial = firstCell(this.o.entry)
       if (!this.rotated && !this.columnView.isDefault) {
         state.drawnSelection = initial

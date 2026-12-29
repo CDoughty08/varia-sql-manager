@@ -57,7 +57,7 @@ import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
 import { leaveFields, notShownYet, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
-import { liveConnectionOn } from './kept-documents'
+import { liveConnectionOn, liveTargetConnection } from './kept-documents'
 import { disposeStepModels } from './step-models'
 import {
   applyReplace, copiedScheduleKey, createFromCompare, createFromDraft, createFromLimits, createFromProblems, createFromText, jobCopySource, replaceMatches, withCopyScheduleChoice,
@@ -139,6 +139,8 @@ export interface JobDocumentState {
   readonly flowBefore?: 'last'
   /** The last delete, for its notification and Undo until Save or Reload. */
   readonly deletion?: StepDeletion
+  /** The text a step's package fields took the place of, for its notification and Undo until the step has a command again, Save or Reload. */
+  readonly clearedText?: { readonly key: string; readonly command: string }
   /** The selected step's Parse: running, or its errors (none: it parsed). */
   readonly parse?: JobStepParse
   /** The selected step's Load from file… (AG-11): main's open dialog is up, or why the file could not be loaded. */
@@ -306,6 +308,8 @@ export function focusJobDocument(id: string, part?: JobDocumentPart): void {
 
 /** The notification that offers a deleted step's Undo, one per document. */
 export const stepDeletionToastKey = (id: string): string => `agent.document.stepDeleted:${id}`
+/** The notification that offers the text a step had before its package fields, one per document. */
+const stepTextToastKey = (id: string): string => `agent.document.stepText:${id}`
 
 export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> implements Disposable, CustomDocumentProvider {
   readonly kind = 'agentJob' as const
@@ -1148,7 +1152,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const next = steps[Math.min(result.deletion.position, steps.length - 1)]
     this.updateDraft(id, { steps: result.draft })
     // The last step gone, the docked editor has nothing to edit: it closes, rather than coming back on the next step added.
-    this.patch(id, { deletion: result.deletion, step: next?.key, parse: undefined, ...state.stepFile?.running ? {} : { stepFile: undefined }, ...steps.length ? {} : { stepEditor: undefined } })
+    this.patch(id, { deletion: result.deletion, step: next?.key, parse: undefined, ...state.clearedText?.key === key ? { clearedText: undefined } : {}, ...state.stepFile?.running ? {} : { stepFile: undefined }, ...steps.length ? {} : { stepEditor: undefined } })
     this.offerUndo(id, result.deletion)
   }
   /** The delete's notification, which waits until it is dismissed, undone, replaced by the next delete's or no longer true of the draft (`patch`). */
@@ -1179,6 +1183,33 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.patch(id, { deletion: undefined, step: deletion.deleted.key })
   }
   dismissDeletion(id: string): void { if (this.get(id)?.deletion) this.patch(id, { deletion: undefined }) }
+  /** An SSIS step's text gives way to the package fields, which start empty: a notification says so, and its Undo puts the text back. */
+  clearStepText(id: string, key: string): void {
+    const step = this.get(id)?.draft?.steps.steps.find(item => item.key === key)
+    if (!step?.command || !this.canEditSteps(id)) return
+    const cleared = { key, command: step.command }
+    this.updateStep(id, key, { command: '' })
+    this.patch(id, { clearedText: cleared })
+    this.offerStepText(id, cleared)
+  }
+  private offerStepText(id: string, cleared: NonNullable<JobDocumentState['clearedText']>): void {
+    const steps = this.get(id)?.draft?.steps.steps ?? [], at = steps.findIndex(step => step.key === cleared.key)
+    if (at < 0) return
+    this.options.notices?.notify({
+      key: stepTextToastKey(id), severity: 'info',
+      message: namedNotice(this.noticeName(id), `${stepText.textCleared(at + 1, steps[at]!.name)} ${stepText.notYet}`),
+      actions: [{ label: stepText.undo, run: () => {
+        if (!this.get(id)) return
+        this.show(id)
+        this.focus(id, 'steps')
+        if (this.canEditSteps(id)) { this.updateStep(id, cleared.key, { command: cleared.command }); this.selectStep(id, cleared.key); return }
+        this.patch(id, { clearedText: cleared })
+        this.offerStepText(id, cleared)
+        this.feedback.say(id, namedNotice(this.noticeName(id), stepText.packageLater), 'warning')
+      } }],
+      onDismiss: () => { if (this.get(id)?.clearedText) this.patch(id, { clearedText: undefined }) }
+    })
+  }
   /** One step's fields; a type change drops what the new type cannot keep. */
   updateStep(id: string, key: string, patch: Partial<Omit<AgentStepDraft, 'key' | 'from'>>): void {
     const state = this.get(id)
@@ -1377,7 +1408,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     this.rereadOn.delete(id)
     this.patch(id, {
       phase: create ? 'choosing' : 'ready', restored: undefined, unread: undefined, lastSeen: undefined, model, draft: create ? undefined : initialAgentJobDraft(model), revision: current.revision + 1, changes: 0, seen: undefined, error: undefined, stale: undefined,
-      script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, parse: undefined, stepFile: undefined,
+      script: { state: 'idle', message: noScriptNotice }, scriptRevision: undefined, deletion: undefined, clearedText: undefined, parse: undefined, stepFile: undefined,
       step: matchedStep ? `s${matchedStep.id}` : this.stepFollowing(current, model.steps.map(step => ({ key: `s${step.id}`, name: step.name }))),
       // The shared schedules and their jobs are read again when the section next asks: a save may have changed them.
       ...this.restartScheduleReads(id), scheduleSelected: undefined,
@@ -1462,7 +1493,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       const created = !state.model.job
       // The name as msdb keeps it: the save trims it, as sp_add_job and sp_update_job do.
       const target: ObjectRef = { kind: 'agentJob', name: built.agentJob.name ?? state.model.job?.name ?? state.draft.name.trim() }
-      this.patch(id, { phase: 'loading', restored: undefined, unread: true, target, changes: 0, deletion: undefined, ...created ? { created } : {} })
+      this.patch(id, { phase: 'loading', restored: undefined, unread: true, target, changes: 0, deletion: undefined, clearedText: undefined, ...created ? { created } : {} })
       this.options.documents.setDirty(id, false)
       this.options.documents.update(id, { name: agentJobTabName(target.name) })
       await this.describe(id, created ? jobDocumentText.created : jobDocumentText.saved)
@@ -1530,7 +1561,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
       ? remapPromoteAfterRebase(state.promote, state.model.steps, current.steps, state.draft.steps.steps, draft.steps.steps)
       : undefined
     // A pending delete's Undo would bring its step back with the id it was read under, which another session may since have changed.
-    this.patch(id, { model: current, draft, stale: undefined, error: undefined, revision: state.revision + 1, edits: state.edits + 1, deletion: undefined, parse: undefined, stepFile: undefined,
+    this.patch(id, { model: current, draft, stale: undefined, error: undefined, revision: state.revision + 1, edits: state.edits + 1, deletion: undefined, clearedText: undefined, parse: undefined, stepFile: undefined,
       ...(state.promote ? { promote } : {}),
       step: this.stepFollowing(state, draft.steps.steps), ...this.restartScheduleReads(id) })
     this.afterDraft(id)
@@ -1545,7 +1576,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const { current } = state.stale
     const draft = initialAgentJobDraft(current)
     this.feedback.clear(id)
-    this.patch(id, { model: current, draft, stale: undefined, error: undefined, revision: state.revision + 1, edits: state.edits + 1, deletion: undefined, parse: undefined, stepFile: undefined,
+    this.patch(id, { model: current, draft, stale: undefined, error: undefined, revision: state.revision + 1, edits: state.edits + 1, deletion: undefined, clearedText: undefined, parse: undefined, stepFile: undefined,
       source: undefined, replace: undefined, like: undefined, promote: undefined, promotePending: undefined, promoteSsis: undefined, promoteSsisConnectionId: undefined, pendingProdConfirm: undefined,
       ...state.frame.section === jobCopySection ? { frame: { ...state.frame, section: jobSections[0]!.id } } : {},
       step: this.stepFollowing(state, draft.steps.steps), ...this.restartScheduleReads(id) })
@@ -1762,16 +1793,18 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const draft = value?.draft as AgentJobDraft | undefined
     if (!value || !model || !draft || !Array.isArray(model.steps) || !sameShape(initialAgentJobDraft(model), draft) || !Array.isArray(draft.steps?.steps) || !Array.isArray(draft.schedules)) throw new Error(keptAgentText.unreadable(kept.name))
     if (!this.options.documents.openKeptCustom) throw new Error(keptAgentText.unreadable(kept.name))
+    const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
+    const server = live ? (live.displayName || live.server) : value.server
+    const login = live ? live.login : value.login
     const document = this.options.documents.openKeptCustom('agentJob', agentJobTabName(value.target.kind === 'agentJob' ? value.target.name : undefined), kept.database ?? 'msdb', kept.targetId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
-      id: document.id, target: value.target, server: value.server, ...value.login ? { login: value.login } : {}, phase: 'ready', model, draft, revision: 1, edits: 0, changes: 0, restored: true,
+      id: document.id, target: value.target, server, ...login ? { login } : {}, phase: 'ready', model, draft, revision: 1, edits: 0, changes: 0, restored: true,
       frame: initialFrameState(jobSections), script: { state: 'idle', message: noScriptNotice }
     })
     this.afterDraft(document.id)
     this.options.documents.setDirty(document.id, true)
-    const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
-    if (live) this.options.documents.update(document.id, { connectionId: live })
+    if (live) this.options.documents.update(document.id, { connectionId: live.id })
     return document
   }
   attachesOnReconnect(id: string): boolean { return !!this.get(id)?.restored }
@@ -1816,9 +1849,22 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  rebindKeptTarget(id: string, connectionId: string, targetId: string): boolean {
+    const state = this.get(id)
+    if (this.disposed || !state?.restored || this.live(id)) return false
+    const connection = liveTargetConnection(this.options.connections, this.options.targetIdOf, connectionId, targetId)
+    if (!connection) return false
+    this.targetBindings.bindTarget(id, targetId)
+    this.rereadOn.delete(id)
+    const server = connection.displayName || connection.server
+    if (state.server !== server || state.login !== connection.login)
+      this.patch(id, { server, login: connection.login })
+    return true
+  }
   closed(id: string): void {
     this.feedback.clear(id)
     this.options.notices?.dismissByKey(stepDeletionToastKey(id), { silent: true })
+    this.options.notices?.dismissByKey(stepTextToastKey(id), { silent: true })
     this.rereadOn.delete(id)
     this.expectedJobs.delete(id)
     this.verbs.delete(id)
@@ -2372,8 +2418,12 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (!state || this.disposed) return
     const next = { ...state, ...patch } as JobDocumentState & Record<string, unknown>
     for (const key of Object.keys(patch)) if (next[key] === undefined) delete next[key]
+    // The text on offer is for the command it left empty: one chosen or written since would be lost to it.
+    const cleared = next.clearedText
+    if (cleared && next.draft?.steps.steps.find(step => step.key === cleared.key)?.command) delete (next as Record<string, unknown>).clearedText
     this.put(next)
     if (state.deletion && !next.deletion) this.options.notices?.dismissByKey(stepDeletionToastKey(id), { silent: true })
+    if (state.clearedText && !next.clearedText) this.options.notices?.dismissByKey(stepTextToastKey(id), { silent: true })
     // The compare of a stale save is an answer the document waits for: it is drawn there, not said, and what was said before it goes.
     if (next.stale && !state.stale) this.feedback.drop(id)
     this.feedback.follow(id, next.stale || errorInDocument(next) ? undefined : next.error, () => {

@@ -124,7 +124,6 @@ export function tableStatusPills(model: TablePropertiesModel): readonly TableSta
   if (model.general.fileTable) pills.push({ id: 'fileTable', label: 'FileTable', tone: 'info' })
   if (model.general.external) pills.push({ id: 'external', label: 'External', tone: 'info' })
   if (model.general.graph) pills.push({ id: 'graph', label: model.general.graph === 'node' ? 'Graph node' : 'Graph edge', tone: 'info' })
-  if (model.readOnlyReason) pills.push({ id: 'readOnly', label: 'Read-only', tone: 'warning', title: model.readOnlyReason })
   return pills
 }
 
@@ -175,36 +174,43 @@ export interface TableCatalogCounts {
   readonly indexes?: { readonly count: number; readonly truncated?: boolean }
 }
 
+/** What each headline fact usually shows at its longest: it keeps that room, so its value moves none of the ones after it.
+ *  The digits after the space stand for the small bar beside it. */
+const rowsRoom = '0,000,000,000', spaceRoom = '0,000.00 MB 000000000', partitionsRoom = '1 Unpartitioned'
+
 /** Headline Hero KPIs for Full Table Properties view. */
-export function tableHeroKpis(model: TablePropertiesModel, counts?: TableCatalogCounts): readonly InspectorKpi[] {
+export function tableHeroKpis(model: TablePropertiesModel | undefined, counts?: TableCatalogCounts, loading = false): readonly InspectorKpi[] {
+  // Read with the lists of their tabs, so they come last and are listed before that: the ones before them stay in place.
+  const listed = (id: string, label: string, noun: string, list: TableCatalogCounts['columns']): InspectorKpi => {
+    if (!list) return { id, label, value: '—', reserve: '000', title: 'Counted when you open the Columns or Indexes & Keys tab.' }
+    const text = `${list.count.toLocaleString()}${list.truncated ? '+' : ''}`
+    return { id, label, value: text, reserve: '000', title: `${text} ${noun}` }
+  }
+  const lists = [listed('columns', 'Columns', 'columns', counts?.columns), listed('indexes', 'Indexes & Keys', 'indexes, keys, constraints and triggers', counts?.indexes)]
+  if (!model) return [
+    ...[{ id: 'rows', label: 'Rows', reserve: rowsRoom }, { id: 'space', label: 'Total Space', reserve: spaceRoom }, { id: 'partitions', label: 'Partitions', reserve: partitionsRoom }].map(kpi => ({ ...kpi, value: '—', pending: loading })),
+    ...lists
+  ]
   const { storage } = model
   const ratio = tableSpaceRatio(storage)
   const kpis: InspectorKpi[] = [
     {
-      id: 'rows', label: 'Rows', value: storage.rowCount === undefined ? '—' : storage.rowCount.toLocaleString(),
+      id: 'rows', label: 'Rows', reserve: rowsRoom, value: storage.rowCount === undefined ? '—' : storage.rowCount.toLocaleString(),
       title: storage.rowCount === undefined ? 'Row count unavailable' : `${storage.rowCount.toLocaleString()} rows`
     },
     {
-      id: 'space', label: 'Total Space', value: ratio ? ratio.totalLabel : '—',
+      id: 'space', label: 'Total Space', reserve: spaceRoom, value: ratio ? ratio.totalLabel : '—',
       ...(ratio && ratio.totalKb > 0 ? { ratio: ratio.segments } : {}),
       title: ratio ? `Total ${ratio.totalLabel} (${kilobytes(storage.dataSpaceKb ?? 0)} data, ${kilobytes(storage.indexSpaceKb ?? 0)} index)` : 'Space usage unavailable'
     }
   ]
-  if (counts?.columns) {
-    const text = `${counts.columns.count.toLocaleString()}${counts.columns.truncated ? '+' : ''}`
-    kpis.push({ id: 'columns', label: 'Columns', value: text, title: `${text} columns` })
-  }
-  if (counts?.indexes) {
-    const text = `${counts.indexes.count.toLocaleString()}${counts.indexes.truncated ? '+' : ''}`
-    kpis.push({ id: 'indexes', label: 'Indexes & Keys', value: text, title: `${text} indexes, keys, constraints and triggers` })
-  }
   const partText = `${storage.partitions.length.toLocaleString()}${storage.partitionsTruncated ? '+' : ''}`
   kpis.push({
-    id: 'partitions', label: 'Partitions', value: partText,
+    id: 'partitions', label: 'Partitions', reserve: partitionsRoom, value: partText,
     ...(storage.partitioned ? {} : { sub: 'Unpartitioned' }),
     title: storage.partitioned ? `${partText} partitions` : '1 partition (not partitioned)'
   })
-  return kpis
+  return [...kpis, ...lists]
 }
 
 /** Compact storage & identity facts for the right Vitals rail. */

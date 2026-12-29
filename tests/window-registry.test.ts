@@ -88,6 +88,19 @@ describe('WindowRegistry', () => {
     forget.dispose()
     expect([registry.active(), registry.has(popout.window)]).toEqual([main.window, false])
   })
+  it('tells of the focus coming back to any of its windows, and no longer once the listener or the window is gone', () => {
+    const main = fakeWindow(), popout = fakeWindow(), registry = new WindowRegistry(main.window), forget = registry.add(popout.window), focused = vi.fn()
+    const sub = registry.onDidFocus(focused)
+    popout.focus(true); popout.focus(false); popout.focus(true)
+    expect(focused).toHaveBeenCalledTimes(2)
+    main.focus(true)
+    expect(focused).toHaveBeenCalledTimes(3)
+    forget.dispose()
+    popout.focus(true)
+    sub.dispose()
+    main.focus(true)
+    expect(focused).toHaveBeenCalledTimes(3)
+  })
   it('limits Monaco dispatch to the input owner across simultaneous focus, native menus, moves and close', () => {
     const registry = new WindowRegistry(undefined)
     const editor = () => {
