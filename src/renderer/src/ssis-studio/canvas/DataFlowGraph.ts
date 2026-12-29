@@ -930,6 +930,9 @@ export function settleDroppedComponents(before: DataFlowModelState, after: DataF
   return holdComponentsInPlace({ ...after, layout: { ...after.layout, nodes } }, placed)
 }
 
+/** After this many looks at what still moves, all cards are held at once, so that the work stays bounded in any Data Flow. */
+const MAX_LOOKS = 12
+
 /**
  * Keeps components where they stood. An automatic layout follows the paths and makes room for a new component, and separating
  * compact cards starts from their saved positions, so a change can move components it is not about. One that would move is
@@ -938,8 +941,8 @@ export function settleDroppedComponents(before: DataFlowModelState, after: DataF
 function holdComponentsInPlace(after: DataFlowModelState, places: readonly PlacedDataFlowComponent[]): DataFlowModelState {
   const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
   const lowerNodes = lowerCaseNodes(after.layout.nodes), held = new Set<string>()
-  // Holding one can change what separates the others, so look again until all of them stay.
-  for (;;) {
+  // Holding one can change what separates the others, so look again until all of them stay. Each look costs a whole scene.
+  for (let look = 1; ; look++) {
     const next = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })
     const strayed = places.filter(stood => {
       const comp = next.componentById.get(stood.id)
@@ -947,7 +950,7 @@ function holdComponentsInPlace(after: DataFlowModelState, places: readonly Place
     })
     if (strayed.length === 0) break
     // One that is held already is pushed by another that is drawn in its place only because it was pushed there itself: hold them all.
-    const loose = strayed.filter(stood => !held.has(stood.id)), more = loose.length > 0 ? loose : places.filter(stood => !held.has(stood.id))
+    const loose = strayed.filter(stood => !held.has(stood.id)), more = loose.length > 0 && look < MAX_LOOKS ? loose : places.filter(stood => !held.has(stood.id))
     if (more.length === 0) break
     for (const stood of more) {
       held.add(stood.id)
@@ -961,6 +964,8 @@ function holdComponentsInPlace(after: DataFlowModelState, places: readonly Place
 
 /** A connected card that grew may move this far; past it, the cards in its way make room, as they do in its row or column. */
 const NEAR_MOVE = 96
+/** More grown cards than this make room together, in one pass over the Data Flow instead of one for each. */
+const MANY_GROWN = 50
 
 /**
  * Finishes a change that can make cards taller: an edit, or the answer of a save. All others stay where `before` drew them, and so
@@ -993,14 +998,18 @@ export function settleGrownComponents(before: DataFlowModelState, after: DataFlo
   }).map(comp => comp.id)
   // From the top, because of two cards that grew it is the upper one that reaches the lower.
   grown.sort((a, b) => places.get(a)!.y - places.get(b)!.y || places.get(a)!.x - places.get(b)!.x || a.localeCompare(b))
-  for (const id of grown) {
+  const push = (moves: ReadonlyMap<string, Point>) => {
+    for (const [id, move] of moves) places.set(id, { ...places.get(id)!, x: places.get(id)!.x + move.x, y: places.get(id)!.y + move.y })
+  }
+  if (grown.length > MANY_GROWN) push(makeRoomFor(new Set(grown), places, CARD_SPACING))
+  else for (const id of grown) {
     const place = places.get(id)!
     const { x, y } = nearestFreeOffset([place], [...places].filter(([other]) => other !== id).map(([, rect]) => rect), CARD_SPACING, undefined, true)
     const distance = Math.hypot(x, y)
     if (distance === 0) continue
     const room = connected.has(id) && distance > NEAR_MOVE ? makeRoomFor(new Set([id]), places, CARD_SPACING) : undefined
     if (room && [...room.values()].every(move => Math.hypot(move.x, move.y) < distance)) {
-      for (const [other, move] of room) places.set(other, { ...places.get(other)!, x: places.get(other)!.x + move.x, y: places.get(other)!.y + move.y })
+      push(room)
     } else {
       places.set(id, { ...place, x: place.x + x, y: place.y + y })
     }

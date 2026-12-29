@@ -1882,7 +1882,7 @@ describe('what the designers pass on', () => {
     expect(sessions.get(packageId)!.dfPendingLayout!.dataFlows[flowRef]!.nodes[`${flowRef}\\s`]).toMatchObject(at('s'))
   })
 
-  it('keeps the traced column when its component is renamed on the canvas, and when that is undone', async () => {
+  it('keeps the traced column when its component is renamed on the canvas, and when that is undone and redone', async () => {
     const before = `${flowRef}\\a.Outputs[Out].Columns[Id]`, after = `${flowRef}\\Renamed.Outputs[Out].Columns[Id]`
     const column = { lineageId: before, name: 'Id', formattedType: 'i4', componentId: 'a', componentName: 'a', originComponentId: 'a', originComponentName: 'a', isErrorColumn: false, isRenamed: false, hasBrokenLineage: false }
     const trace = {
@@ -1905,6 +1905,8 @@ describe('what the designers pass on', () => {
     expect(columnLineage.binding!.activeLineageId).toBe(after)
     act(() => canvas.undo())
     expect(columnLineage.binding!.activeLineageId).toBe(before)
+    act(() => canvas.redo())
+    expect(columnLineage.binding!.activeLineageId).toBe(after)
   })
 
   describe('a metadata refresh and the changes it finds', () => {
@@ -2554,15 +2556,19 @@ describe('a Data Flow component that a save gives another id', () => {
   const ref = (name: string) => `${flowRef}\\${name}`
   const thePackage: SsisPropertyTarget = { kind: 'package', packageId, packageName: 'Nightly' }
   /** Like the backend: the id is the RefId a component was saved with. The save waits for `answer`. */
-  const open = async (durable: boolean) => {
+  const open = async (durable: boolean, columnsOnceSaved = 0) => {
     let answer!: () => void, properties: SsisPropertiesStore | undefined
     const answered = new Promise<void>(resolve => { answer = resolve })
     const dataFlow = (names: readonly string[], descriptions: readonly (string | undefined)[] = []) => ({
-      ...flow, taskLayout: { nodes: {}, annotations: [] }, components: names.map((name, index) => ({ ...component(name, 'Sort'), id: ref(name), refId: ref(name), ...(descriptions[index] ? { description: descriptions[index] } : {}) }))
+      ...flow, taskLayout: { nodes: columnsOnceSaved ? { [ref('a')]: saved(60, 80), [ref('b')]: saved(60, 190) } : {}, annotations: [] }, components: names.map((name, index) => ({ ...component(name, 'Sort'), id: ref(name), refId: ref(name), ...(descriptions[index] ? { description: descriptions[index] } : {}) }))
     })
     const saveDataFlow = vi.fn(async ({ components }: { components: readonly { readonly name: string; readonly description?: string }[] }) => {
       await answered
-      return { dataFlow: dataFlow(components.map(item => item.name), components.map(item => item.description)) }
+      const saved = dataFlow(components.map(item => item.name), components.map(item => item.description)), [first, ...others] = saved.components
+      const columns = Array.from({ length: columnsOnceSaved }, (_, index) => ({
+        lineageId: `C${index}`, name: `C${index}`, formattedType: 'i4', componentId: first!.id, componentName: first!.name, originComponentId: first!.id, originComponentName: first!.name, isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+      }))
+      return { dataFlow: { ...saved, components: [{ ...first!, columns }, ...others] } }
     })
     const sessions = sessionStore({ saveDataFlow, componentIdsMoved: (id: string, { taskId, rekey }: { taskId: string; rekey: (id: string) => string }) => properties!.followComponentIds(id, taskId, rekey) })
     const view = await mountDesigner('Data Flow', nightly, 2, { pane: true, studio: { loadDataFlow: async () => dataFlow(['a', 'b']), saveDataFlow }, ...(durable ? { sessions } : {}) })
@@ -2601,6 +2607,19 @@ describe('a Data Flow component that a save gives another id', () => {
     // What is typed goes to the component, and the next one shown does not get it.
     await act(async () => { input.blur() })
     expect(properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.describe(properties.target!)!.find(item => item.label === 'Description')!.value).toBe('half typed')
+  })
+
+  it.each([['its own', false], ['the durable', true]])('stays selected when the save also makes its card taller, with %s session', async (_name, durable) => {
+    const { host, engine, properties, enter, save, answer, at } = await open(durable, 6)
+    await enter('Name', 'R1')
+    const stood = at(ref('b')), was = engine.items[0]!
+    await save()
+    await answer()
+    expect(engine.items[0]!.height).toBeGreaterThan(was.height)
+    expect(at(ref('b'))).toEqual(stood)
+    expect(at(ref('R1'))).not.toEqual({ x: was.x, y: was.y })
+    expect(properties.target).toMatchObject({ kind: 'dfComponent', componentId: ref('R1') })
+    expect(hud(host)).toContain('R1')
   })
 
   it.each([['its own', false], ['the durable', true]])('stays pinned, and leaves the package chosen in Properties there, with %s session', async (_name, durable) => {

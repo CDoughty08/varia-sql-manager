@@ -9,7 +9,7 @@ import {
 import {
   DataFlowHistory, addDataFlowComponentFromToolbox, addDataFlowExtensionFromToolbox, addDataFlowPath, addLibraryScriptComponentToDataFlow,
   applyPropagationSnapshotToModel, buildDataFlowScene, moveComponentsLayoutOnly, renameDataFlowComponent, settleDroppedComponents,
-  collectUpstreamColumns, deleteDataFlowSelection, followLineageId, replaceDataFlowComponent, settleGrownComponents, type DataFlowModelState
+  collectUpstreamColumns, deleteDataFlowSelection, followLineageId, replaceDataFlowComponent, settleGrownComponents, toComponentEdits, type DataFlowModelState
 } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { applyDerivedColumnConfig, parseDerivedColumnConfig } from '../src/shared/ssis-studio/editor-codecs'
@@ -1241,6 +1241,13 @@ describe('dropping on the Data Flow canvas', () => {
     const union = addDataFlowComponentFromToolbox(source.state, 'UnionAll', { x: 460, y: 80 }, task), count = addDataFlowComponentFromToolbox(union.state, 'Multicast', { x: 880, y: 80 }, task)
     const state = connect(connect(connect(count.state, union.created.id, count.created.id), count.created.id, union.created.id), source.id, union.created.id)
     expect(namesOn(state, union.created.id)).toEqual(['Id'])
+
+    // The first of the circle is worked out before the one that adds the column.
+    const first = addDataFlowComponentFromToolbox(empty, 'Multicast', { x: 40, y: 80 }, task), adds = addDataFlowComponentFromToolbox(first.state, 'DerivedColumn', { x: 460, y: 80 }, task), [output, errors] = adds.created.outputDetails!
+    const adding = replaceDataFlowComponent(adds.state, { ...adds.created, outputDetails: [{ ...output!, outputColumns: [{ name: 'Tax', lineageId: `${output!.refId}.Columns[Tax]`, dataType: 'i4' }] }, errors!] })
+    const round = connect(connect(adding, first.created.id, adds.created.id), adds.created.id, first.created.id)
+    expect(namesOn(round, first.created.id)).toEqual(['Tax'])
+    expect(round.paths.map(path => path.carriedLineageIds)).toEqual([[`${output!.refId}.Columns[Tax]`], [`${output!.refId}.Columns[Tax]`]])
   })
 
   it('UI-018: connecting a component in the busy Data Flow of the issue pushes its neighbors down only, and the save moves nothing', () => {
@@ -1310,6 +1317,13 @@ describe('dropping on the Data Flow canvas', () => {
     const edited = replaceDataFlowComponent(state, { ...reader, description: 'Adds' }).components[1]!
     expect(edited.columns.map(col => [col.lineageId, col.originComponentName])).toEqual(reader.columns.map(col => [col.lineageId, col.originComponentName]))
     expect(edited.columns.filter(col => upstream.includes(col.lineageId))).toHaveLength(2)
+
+    // The condition of a Conditional Split is a property of the output itself.
+    const split = addDataFlowComponentFromToolbox(source.state, 'ConditionalSplit', { x: 460, y: 80 }, task), [large, ...rest] = split.created.outputDetails!
+    const conditioned = replaceDataFlowComponent(connect(split.state, source.id, split.created.id), {
+      ...split.created, outputDetails: [{ ...large!, properties: [{ name: 'Expression', value: `#{${a!.lineageId}} > 1` }, { name: 'FriendlyExpression', value: 'A > 1' }] }, ...rest]
+    })
+    expect(toComponentEdits(renameDataFlowComponent(conditioned, source.id, 'Orders').components)[1]!.outputDetails![0]!.properties!.map(item => item.value)).toEqual([`#{${upstream[0]}} > 1`, 'A > 1'])
   })
 
   it('UI-018: renaming a component leaves one alone whose name starts with the same name and a dot', () => {

@@ -1,5 +1,6 @@
 // Which columns the cards of a Data Flow show, worked out as the backend's DataFlowLineageEngine does, so that a card has its
 // final height at the edit and not only once a save answers.
+// tests/fixtures/ssis/column-flow.json holds the two together: change both.
 import type { SsisDataFlowColumnDetailDto, SsisDataFlowColumnDto, SsisDataFlowComponentDto, SsisDataFlowPathDto } from '../../../../shared/ssis-studio/dataflow'
 
 function lineageIdOf(col: SsisDataFlowColumnDetailDto, ownerRef: string): string {

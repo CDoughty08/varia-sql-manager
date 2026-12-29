@@ -1199,6 +1199,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     change that is made after the link waits with `whenEditable`, so that a waiting save or close comes after it.
     A layout write waits too (`afterLink` in `PackageDesignerSessionStore`) and looks up what to write only then. A save or a
     read that is a step of the link leaves the layout it settled to that write and does not wait for it.
+  - **A Data Flow card has its saved height before the save.** The canvas lists the columns of a card and of a path itself
+    (`canvas/column-flow.ts`), as a twin of `DataFlowLineageEngine`; a difference would move components on save. Both are
+    held to `tests/fixtures/ssis/column-flow.json` (`SsisLineageChecks.cs`, `tests/ssis-column-flow.test.ts`).
   - **An open SSIS editor follows its item.** State a task, constraint or component editor reads from its item goes through
     `useItemState` (`editors/editor-apply-context.ts`), so that an editor without changes of its own shows a change made
     elsewhere; its tab, filters and text not added yet stay in `useState`. Whatever opens an editor gives its target
