@@ -322,6 +322,124 @@ describe('UI-139: Cell Preview and Column Profile preserve scroll position on hi
     scroller.scrollTop = 0
     await render(true)
     expect(host.querySelector<HTMLDivElement>('.profile-cards')!.scrollTop).toBe(842)
+
+    // Settled restore clears pendingScrollTop so a later programmatic/focus scroll + resize does not yank back to 842.
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 1400 })
+    scroller.scrollTop = 120
+    await act(async () => { scroller.dispatchEvent(new Event('scroll')) })
+    settingsSnap.values['queryResults.grid.columnProfileWidth'] = 360
+    await render(true)
+    expect(scroller.scrollTop).toBe(120)
+  })
+
+  it('preserves saved Column Profile scrollTop when returning while loading clamps scrollHeight and hides again before figures settle', async () => {
+    const viewState = {
+      stackScrollTop: 0, grids: new Map(), collapsed: new Set(),
+      profileScroll: { entry: 'e1', top: 842, active: 0 }
+    } as {
+      stackScrollTop: number; grids: Map<string, unknown>; collapsed: Set<string>
+      profileScroll?: { readonly entry: string; readonly top: number; readonly active: number | undefined }
+    }
+    const descriptor: ResultDescriptor = {
+      resultId: 1, index: 0,
+      columns: Array.from({ length: 12 }, (_, i) => ({ name: `col_${i}`, dataType: 'int', wire: 'int', role: 'number' }))
+    } as unknown as ResultDescriptor
+    let resolveProfile!: (result: { rows: number; complete: boolean; columns: { column: number; nulls: number; distinct: number; distinctExact: boolean }[] }) => void
+    const handleSnap = { state: 'complete' as const, rowsAvailable: 10, rowsTotal: 10, revision: 0 }
+    const handle = {
+      key: { generation: 1, resultId: 1 },
+      subscribe: () => () => {},
+      getSnapshot: () => handleSnap,
+      profile: vi.fn((cols: number[]) => new Promise(resolve => {
+        resolveProfile = resolve
+        void cols
+      }))
+    } as unknown as ResultHandle
+    const tab: TabResults = {
+      queryId: 'q1', status: 'completed', sets: [{ key: 'e1', number: 1, ordinal: 1, descriptor, handle }], messages: [], planSets: []
+    } as unknown as TabResults
+    const settingsSnap = { values: { 'queryResults.grid.columnProfilePosition': 'right', 'queryResults.grid.columnProfileWidth': 300, 'queryResults.grid.columnProfileSelectedOnly': false } }
+    const outputSnap = { tabs: {} }
+    const outputSlot = { grid: {} }
+    const compareSnap = { info: new Map() }
+    const gesturesSnap = {}
+    const resultsSnap = {}
+    const wb = {
+      settings: { subscribe: () => () => {}, getSnapshot: () => settingsSnap },
+      output: { subscribe: () => () => {}, getSnapshot: () => outputSnap, get: () => outputSlot, setGridSetting: vi.fn(), gridSetting: (_tab: string, key: string) => key === 'columnProfileSelectedOnly' ? false : 300 },
+      commands: { execute: vi.fn() },
+      menuTargets: { register: () => () => {} },
+      compare: { subscribe: () => () => {}, getSnapshot: () => compareSnap },
+      profilePeek: { subscribe: () => () => {}, getSnapshot: () => undefined, pointer: vi.fn(), leave: vi.fn() },
+      gestures: { subscribe: () => () => {}, getSnapshot: () => gesturesSnap, phrase: () => 'Ctrl+hover', matches: () => false },
+      documents: { subscribe: () => () => {}, get: () => ({ id: 't1' }) },
+      results: {
+        subscribe: () => () => {},
+        getSnapshot: () => resultsSnap,
+        selections: { subscribe: () => () => {}, getSnapshot: () => 0 },
+        columnLayouts: { subscribe: () => () => {}, getSnapshot: () => 0 },
+        operations: { begin: () => ({ progress: vi.fn(), end: vi.fn() }) },
+        focusedEntry: () => ({ key: 'e1' }),
+        selection: () => ({ active: { row: 0, column: 0 }, blocks: [] }),
+        columnLayout: () => undefined,
+        sortOf: () => undefined,
+        orientation: () => ({ transposed: false }),
+        viewState: () => viewState
+      }
+    } as unknown as Workbench
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove() })
+    const render = async (paneVisible: boolean) => {
+      await act(async () => {
+        root.render(withWorkbench(wb, createElement(ColumnProfilePanel, { tabId: 't1', tab, shown: 'e1', paneVisible })))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+    }
+
+    // Start hidden, then enter while profile is still loading and scroller clamps at 442 px.
+    await render(false)
+    const scroller = host.querySelector<HTMLDivElement>('.profile-cards')!
+    let maxScroll = 442
+    let currentTop = 0
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => 200 + maxScroll })
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => currentTop,
+      set: (value: number) => {
+        const clamped = Math.max(0, Math.min(maxScroll, value))
+        if (clamped !== currentTop) {
+          currentTop = clamped
+          scroller.dispatchEvent(new Event('scroll'))
+        }
+      }
+    })
+
+    await render(true)
+    expect(currentTop).toBe(442)
+    // Clamped scroll event must not overwrite saved 842 with 442.
+    expect(viewState.profileScroll?.top).toBe(842)
+
+    // Leave Results again before figures arrive -> saved 842 is still preserved.
+    await render(false)
+    expect(viewState.profileScroll?.top).toBe(842)
+
+    // Return and finish loading so cards grow -> restores 842 cleanly.
+    await render(true)
+    maxScroll = 1200
+    await act(async () => {
+      resolveProfile({
+        rows: 10, complete: true,
+        columns: Array.from({ length: 12 }, (_, column) => ({ column, nulls: 0, distinct: 10, distinctExact: true }))
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(currentTop).toBe(842)
   })
 })
 
@@ -725,9 +843,12 @@ describe('UI-241 & UI-253: MultiExecuteDialog layout stability / Sequential badg
       root.render(createElement(MultiExecuteDialogModal, { request, onConfirm: vi.fn(), onCancel: vi.fn() }))
     })
     const checkboxes = () => [...document.body.querySelectorAll<HTMLInputElement>('.multi-exec-options input[type="checkbox"]')]
-    // In Coordinated Transaction: both checkboxes stay rendered (disabled) so the Run button never moves.
+    // In Coordinated Transaction: both checkboxes stay rendered (disabled) so the Run button never moves,
+    // and only enabled checkbox labels get cursor: pointer.
     expect(checkboxes()).toHaveLength(2)
     expect(checkboxes().every(box => box.disabled)).toBe(true)
+    expect(cssValue('.multi-exec-options .checkbox-label', 'cursor')).toBeUndefined()
+    expect(cssValue('.multi-exec-options .checkbox-label:not(:has(input:disabled))', 'cursor')).toBe('pointer')
 
     // Switch to Fire and Forget: checkboxes enable, same count.
     const faf = document.body.querySelector<HTMLInputElement>('input[name="multiExecuteMode"][value="fireAndForget"]')!
@@ -861,8 +982,15 @@ describe('UI-320: Server pickers display environment tags and match environment 
     const doc = fixture.documents.create('Query1.sql', 'SELECT 1;', 'master', 'c-prod')
     fixture.documents.activate(doc.id)
 
-    const items = serverItems(fixture.connections.live())
+    const items = serverItems([
+      ...fixture.connections.live(),
+      { ...connectionInfo('c-blank'), server: 'server-d', environment: '   ' },
+      { ...connectionInfo('c-padded'), server: 'server-e', environment: '  Production  ' }
+    ])
     expect(items.find(i => i.id === 'c-prod')).toMatchObject({ environment: 'Production', keywords: expect.arrayContaining(['PROD', 'Production']) })
+    expect(items.find(i => i.id === 'c-blank')?.environment).toBeUndefined()
+    expect(items.find(i => i.id === 'c-blank')?.keywords).toBeUndefined()
+    expect(items.find(i => i.id === 'c-padded')).toMatchObject({ environment: 'Production', keywords: expect.arrayContaining(['PROD', 'Production']) })
 
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)

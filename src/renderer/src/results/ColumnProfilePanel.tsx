@@ -387,7 +387,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     if (!element) return
     const onScroll = () => {
       lastScrollTop.current = element.scrollTop
-      saveProfileScroll(element.scrollTop)
+      if (pendingScrollTop.current === undefined) saveProfileScroll(element.scrollTop)
     }
     element.addEventListener('scroll', onScroll, { passive: true })
     return () => {
@@ -440,7 +440,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     const element = scroller.current
     if (prev.visible && prev.entry !== undefined && (!paneVisible || prev.tabId !== tabId) && element) {
       const prevState = results.viewState?.(prev.tabId)
-      if (prevState) prevState.profileScroll = { entry: prev.entry, top: element.scrollTop || lastScrollTop.current, active: prev.active }
+      if (prevState) prevState.profileScroll = { entry: prev.entry, top: pendingScrollTop.current ?? (element.scrollTop || lastScrollTop.current), active: prev.active }
     }
     shownRef.current = { tabId, entry: entry?.key, active, visible: paneVisible }
     if (!paneVisible || !element) return
@@ -450,6 +450,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     if (entering && saved && saved.entry === entry?.key && saved.active === active) {
       pendingScrollTop.current = saved.top
       element.scrollTop = saved.top
+      if (shown && !shown.loading && (element.scrollTop >= saved.top - 1 || element.scrollHeight > element.clientHeight)) pendingScrollTop.current = undefined
       lastScrollTop.current = element.scrollTop
       arriving.current = undefined
       return
@@ -467,7 +468,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
       const current = shownRef.current
       const viewState = results.viewState?.(current.tabId)
       if (viewState && current.visible && current.entry !== undefined) {
-        viewState.profileScroll = { entry: current.entry, top: element.scrollTop || lastScrollTop.current, active: current.active }
+        viewState.profileScroll = { entry: current.entry, top: pendingScrollTop.current ?? (element.scrollTop || lastScrollTop.current), active: current.active }
       }
     }
   }, [results, isRemoteBigQuery])

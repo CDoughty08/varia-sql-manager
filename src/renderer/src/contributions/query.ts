@@ -19,8 +19,7 @@ export function serverItems(connections: readonly ConnectionInfo[], busy?: (id: 
     return {
       id: connection.id, label: connection.displayName || connection.server, icon: 'server',
       description: connection.displayName ? `${connection.server} · ${connection.serverVersion}` : connection.serverVersion,
-      ...environment ? { environment } : {},
-      ...keywords ? { keywords } : {},
+      ...tag ? { environment: environment!.trim(), keywords } : {},
       ...hint ? { disabled: true, disabledHint: hint } : {}
     }
   })
