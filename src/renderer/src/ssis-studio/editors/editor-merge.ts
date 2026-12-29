@@ -31,7 +31,7 @@ type Rec = Readonly<Record<string, unknown>>
 const isRecord = (value: unknown): value is Rec => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** Deep equality, for which a key without a value is no key. */
-function same(a: unknown, b: unknown): boolean {
+export function same(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((item, index) => same(item, b[index]))
   if (!isRecord(a) || !isRecord(b)) return false

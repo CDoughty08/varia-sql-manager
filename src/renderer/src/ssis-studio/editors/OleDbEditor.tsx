@@ -23,7 +23,7 @@ import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
-import { useRegisterSsisEditorApply } from './editor-apply-context'
+import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface OleDbEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -44,9 +44,9 @@ export default function OleDbEditor(props: OleDbEditorProps) {
 
 function OleDbSourceForm({ component, connections, nameProblem, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'columns'>('connection')
-  const [config, setConfig] = useState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
+  const [config, setConfig] = useItemState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
   const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('connection'))
-  const [timeoutText, setTimeoutText] = useState(() => String(parseOleDbSourceConfig(component).commandTimeout))
+  const [timeoutText, setTimeoutText] = useItemState(() => String(parseOleDbSourceConfig(component).commandTimeout))
   const buildUpdated = () => applyOleDbSourceConfig(component, config)
   const handleSave = (): boolean => {
     if (nameCheck.refuse()) return false
@@ -253,9 +253,9 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
 
 function OleDbDestinationForm({ component, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'mappings'>('connection')
-  const [config, setConfig] = useState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
+  const [config, setConfig] = useItemState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
   const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('connection'))
-  const [commitSizeText, setCommitSizeText] = useState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
+  const [commitSizeText, setCommitSizeText] = useItemState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
   const buildUpdated = () => applyOleDbDestinationConfig(component, config)
   const handleSave = (): boolean => {
     if (nameCheck.refuse()) return false

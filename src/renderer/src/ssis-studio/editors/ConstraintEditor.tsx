@@ -1,6 +1,5 @@
 // Calm Pro native Precedence Constraint Editor (PR 3C-1).
 // Edits EvaluationOperation, Value (Success/Failure/Completion), Expression + live fx hook, and Logical AND/OR.
-import { useState } from 'react'
 import {
   applyConstraintConfig,
   parseConstraintConfig,
@@ -16,7 +15,7 @@ import {
 } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import FieldProblem, { useRequiredExpression } from './FieldProblem'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConstraintEditorProps {
   readonly constraint: SsisPrecedenceConstraintDto
@@ -47,7 +46,7 @@ export default function ConstraintEditor({
   onDirtyChange
 }: ConstraintEditorProps) {
   const openExpression = useExpressionOpener()
-  const [config, setConfig] = useState<ConstraintEditorConfig>(() => parseConstraintConfig(constraint))
+  const [config, setConfig] = useItemState<ConstraintEditorConfig>(() => parseConstraintConfig(constraint))
 
   const expressionEnabled = config.evalOp !== 'Constraint'
   const valueEnabled = config.evalOp !== 'Expression'

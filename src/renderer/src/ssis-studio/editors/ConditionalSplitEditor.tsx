@@ -1,6 +1,6 @@
 // Calm Pro native Data Flow Conditional Split Editor (PR 3C-1).
 // Ordered conditional split branches with evaluation order up/down, live PR 2B fx ExpressionEditorModal, and Default Output Name.
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
   applyConditionalSplitConfig,
@@ -12,7 +12,7 @@ import type { SsisExpressionVariableRef } from '../../../../shared/ssis-studio/e
 import Icon from '../../Icon'
 import { uniqueName } from './unique-name'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ConditionalSplitEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -36,7 +36,7 @@ export default function ConditionalSplitEditor({
   onDirtyChange
 }: ConditionalSplitEditorProps) {
   const openExpression = useExpressionOpener()
-  const [config, setConfig] = useState<ConditionalSplitConfig>(() => parseConditionalSplitConfig(component))
+  const [config, setConfig] = useItemState<ConditionalSplitConfig>(() => parseConditionalSplitConfig(component))
 
   const exprVars = useMemo<readonly SsisExpressionVariableRef[]>(
     () => upstreamColumns.map(col => ({

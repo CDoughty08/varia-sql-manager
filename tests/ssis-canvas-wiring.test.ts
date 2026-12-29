@@ -1520,6 +1520,30 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
     })
 
+    it('leaves its editor following the item once its own button linked it, and not before', async () => {
+      let end!: () => void
+      const { properties, editor, choose, press } = await openEditor(false, undefined, '', { linking: new Promise(resolve => { end = resolve }) })
+      const source = properties.liveSource(controlFlow ? liveSourceKeyForPackage(packageId) : liveSourceKeyForDataFlow(packageId, flowId))!
+      const rename = (from: string, to: string, id = 'a') => act(() => {
+        if (controlFlow) source.apply({ kind: 'executable', packageId, executableId: id, executableName: from }, 'exec:objectName', to)
+        else source.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: id, componentName: from }, 'dfComp:name', to)
+      })
+      const name = () => editor()!.querySelector<HTMLInputElement>(`input[aria-label="Script ${controlFlow ? 'Task' : 'Component'} Name"]`)!.value
+      await choose('shared-scripts/Clean')
+      rename(controlFlow ? 'Child' : 'a', 'Renamed')
+      // The choice is a change of the editor, which then keeps what it shows.
+      expect(name()).toBe(controlFlow ? 'Child' : 'a')
+      await press(controlFlow ? 'Link Shared Script' : 'Link')
+      expect(name()).toBe(controlFlow ? 'Child' : 'a')
+      await act(async () => { end() })
+      await vi.waitFor(() => expect(editor()!.textContent).toContain('Linked to shared-scripts/Clean.'))
+      await vi.waitFor(() => expect(name()).toBe('Renamed'))
+      expect(editor()!.textContent).not.toContain('Unsaved')
+      // The save before the link gave the component another id.
+      rename('Renamed', 'Later', controlFlow ? 'a' : `${flowRef}\\Renamed`)
+      expect(name()).toBe('Later')
+    })
+
     it('is known to be linked by its own button also under a new name from Properties, without a DTSID before', async () => {
       const { properties, editor, choose, footer, press, applied, linkSharedScript } = await openEditor(false, undefined, '', { dtsId: '' })
       act(() => {

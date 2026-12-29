@@ -1791,8 +1791,11 @@ export default function DataFlowView({
     const owningTaskId = currentSessionTaskIdRef.current ?? undefined
     const owningTaskRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || ''
     editorTaskIdRef.current = owningTaskId
-    const now = (item: SsisDataFlowComponentDto) =>
-      rekeyDataFlowComponentForTaskRename(item, owningTaskRefId, (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId)
+    // Renaming the Data Flow Task meanwhile gave its components other ids.
+    const taskRefIdNow = () => (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId
+    let shownTaskRefId = owningTaskRefId
+    const now = (item: SsisDataFlowComponentDto) => rekeyDataFlowComponentForTaskRename(item, shownTaskRefId, taskRefIdNow())
+    const stateNow = () => (owningTaskId ? taskSessionsRef.current.get(owningTaskId)?.history : historyRef.current)?.current
     editedComponentRef.current = { key, live }
     let base = comp
     const upstream = collectUpstreamColumns(liveModel.components, liveModel.paths, comp.id)
@@ -1802,11 +1805,19 @@ export default function DataFlowView({
       component: comp,
       upstreamColumns: upstream,
       forceGeneric,
+      current: () => {
+        const component = live(), state = stateNow()
+        return component && state && { component, upstreamColumns: collectUpstreamColumns(state.components, state.paths, component.id) }
+      },
+      onFollow: () => {
+        base = live() ?? base
+        shownTaskRefId = taskRefIdNow()
+      },
       nameProblem: name => {
         const item = live()
         // The name it was opened with changes nothing, whatever the canvas calls it now.
         if (!item || name.trim() === base.name.trim()) return null
-        return componentNameProblem((owningTaskId ? taskSessionsRef.current.get(owningTaskId)?.history : historyRef.current)?.current.components ?? [], item, name)
+        return componentNameProblem(stateNow()?.components ?? [], item, name)
       },
       onApply: (updated, opened) => {
         const item = live()

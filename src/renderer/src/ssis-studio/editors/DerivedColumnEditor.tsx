@@ -1,7 +1,7 @@
 // Calm Pro native Data Flow Derived Column Editor (PR 3C-1).
 // Supports Add as new column / Replace '<inputColumn>', SSIS Expression + live PR 2B fx ExpressionEditorModal,
 // Data Type / Length / Precision / Scale / Code Page, and Error / Truncation Row Disposition.
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
   applyDerivedColumnConfig,
@@ -19,7 +19,7 @@ import type { SsisExpressionVariableRef } from '../../../../shared/ssis-studio/e
 import Icon from '../../Icon'
 import { uniqueName } from './unique-name'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface DerivedColumnEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -45,7 +45,7 @@ export default function DerivedColumnEditor({
   onDirtyChange
 }: DerivedColumnEditorProps) {
   const openExpression = useExpressionOpener()
-  const [config, setConfig] = useState<DerivedColumnConfig>(() => {
+  const [config, setConfig] = useItemState<DerivedColumnConfig>(() => {
     const parsed = parseDerivedColumnConfig(component)
     return {
       ...parsed,
@@ -61,7 +61,7 @@ export default function DerivedColumnEditor({
       })
     }
   })
-  const [facetDrafts, setFacetDrafts] = useState<Readonly<Record<string, string>>>({})
+  const [facetDrafts, setFacetDrafts] = useItemState<Readonly<Record<string, string>>>(() => ({}))
 
   const facetKey = (rowId: string, field: FacetField) => `${rowId}:${field}`
 
