@@ -1960,7 +1960,7 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 @media (forced-colors: active) { .results-segments button[aria-disabled="true"], .results-choice-trigger[aria-disabled="true"] { color: GrayText; opacity: 1; } }
 .results-segments button[aria-pressed="true"], .results-segments button[aria-expanded="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; transition: none; }
 @media (forced-colors: active) {
-  .results-segments button[aria-pressed="true"]:not(:disabled), .results-segments button[aria-expanded="true"]:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; transition: none; }
+  .results-segments button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]), .results-segments button[aria-expanded="true"]:not(:disabled):not([aria-disabled="true"]) { forced-color-adjust: none; background: Highlight; color: HighlightText; transition: none; }
   .results-segments button:disabled, .results-choice-trigger:disabled { color: GrayText; opacity: 1; }
 }
 /* Progressive-disclosure triggers (White space, Sort text by, Columns): compact icon at default, tinted chip when non-default. */
@@ -1981,9 +1981,14 @@ button:is(.options-theme-card[aria-checked="true"], .tab-style-card.is-active, .
 .results-choice-check { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; color: var(--varia-focusBorder); }
 .results-choice-item:hover .results-choice-check, .results-choice-item:focus-visible .results-choice-check { color: inherit; }
 @media (forced-colors: active) {
-  .results-choice-trigger[aria-expanded="true"]:not(:disabled), .results-choice-trigger[data-active]:not(:disabled),
-  .results-segments button.results-choice-trigger[aria-expanded="true"]:not(:disabled), .results-segments button.results-choice-trigger[data-active]:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; transition: none; }
-  .results-segments button.results-choice-trigger[data-active]:disabled { color: GrayText; opacity: 1; transition: none; }
+  .results-choice-trigger[aria-expanded="true"]:not(:disabled):not([aria-disabled="true"]),
+  .results-choice-trigger[data-active]:not(:disabled):not([aria-disabled="true"]),
+  .results-segments button.results-choice-trigger[aria-expanded="true"]:not(:disabled):not([aria-disabled="true"]),
+  .results-segments button.results-choice-trigger[data-active]:not(:disabled):not([aria-disabled="true"]) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; transition: none; }
+  .results-choice-trigger[data-active]:disabled,
+  .results-choice-trigger[data-active][aria-disabled="true"],
+  .results-segments button.results-choice-trigger[data-active]:disabled,
+  .results-segments button.results-choice-trigger[data-active][aria-disabled="true"] { color: GrayText; opacity: 1; transition: none; }
   .results-choice-menu { border-color: CanvasText; }
   .results-choice-item:focus-visible { forced-color-adjust: none; background: Highlight; color: HighlightText; outline-color: HighlightText; }
 }
@@ -16338,8 +16343,6 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .ssis-search-cat-pill.is-active,
     .ssis-search-row.is-selected,
     .ssis-script-file-row.is-selected,
-    .ssis-script-ed-mode-card.is-active,
-    .ssis-deploy-browse-btn.is-open,
     .ssis-deploy-catalog-folder.is-selected,
     .ssis-deploy-catalog-project.is-selected,
     .ssis-import-catalog-row.is-selected,
@@ -16386,10 +16389,8 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .compare-match-item.active,
     .column-filter-item.selected,
     .column-filter-list:focus .column-filter-item.active,
-    .column-filter-actionlist:focus .column-filter-action.active,
     .bq-plan-fallback-card.selected,
     .bq-tt-preset.active,
-    .qs-btn[aria-pressed="true"],
     .deadlock-node-chip[aria-selected="true"],
     .deadlock-recent-item[aria-selected="true"],
     .deadlock-matrix tbody tr[data-selected],
@@ -16467,11 +16468,16 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .ssis-toolbox-item.is-disabled .ssis-toolbox-ic,
     .ssis-toolbox-item.is-disabled .ssis-toolbox-name,
     .ssis-toolbox-item.is-disabled .ssis-toolbox-desc,
+    .ssis-toolbox-item.is-disabled .ssis-toolbox-vendor-badge,
+    .ssis-toolbox-item.is-disabled .ssis-toolbox-role-badge,
     .ssis-delivery-pill:disabled,
     .ssis-script-head-btn:disabled,
     .ssis-script-ref-rm:disabled,
     .ssis-prop-change-row > input[type="checkbox"]:disabled,
     .ssis-script-ed-mode-card:disabled,
+    .ssis-script-ed-mode-card:disabled .ssis-script-ed-mode-card-head,
+    .ssis-script-ed-mode-card:disabled .ssis-script-ed-mode-card-desc,
+    .ssis-script-ed-mode-card:disabled .ssis-script-ed-mode-card-desc code,
     .ssis-ed-fx-btn:disabled,
     .ssis-exec-action-btn:disabled,
     .ssis-deploy-browse-btn:disabled,
@@ -16484,8 +16490,28 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     .bq-profile-run-btn:disabled,
     .time-field[data-disabled]
   ) { opacity: 1; color: GrayText; }
-  .plan-tools button[aria-pressed="true"]:not(:disabled), .plan-tools button[aria-pressed="true"]:not(:disabled):hover { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; transition: none; }
-  .plan-tools button[aria-pressed="true"]:not(:disabled):focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
-  .plan-tools button[aria-pressed="true"]:disabled, .results-segments button[aria-pressed="true"]:disabled { opacity: 1; color: GrayText; background: transparent; transition: none; }
-  .menu-item[aria-disabled="true"] .menu-gutter, .notification-bell[aria-disabled="true"] .codicon { opacity: 1; }
+  /* Controls whose active/pressed state can also be disabled keep Highlight only while enabled. */
+  .plan-tools button[aria-pressed="true"]:not(:disabled),
+  .plan-tools button[aria-pressed="true"]:not(:disabled):hover,
+  .qs-btn[aria-pressed="true"]:not(:disabled),
+  .qs-btn[aria-pressed="true"]:not(:disabled):hover,
+  .ssis-deploy-browse-btn.is-open:not(:disabled),
+  .ssis-deploy-browse-btn.is-open:not(:disabled):hover,
+  .ssis-script-ed-mode-card.is-active:not(:disabled),
+  .ssis-script-ed-mode-card.is-active:not(:disabled):hover,
+  .column-filter-actionlist:not([aria-disabled="true"]):focus .column-filter-action.active:not([aria-disabled]) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; box-shadow: none; transition: none; }
+  .plan-tools button[aria-pressed="true"]:not(:disabled):focus-visible,
+  .qs-btn[aria-pressed="true"]:not(:disabled):focus-visible,
+  .ssis-deploy-browse-btn.is-open:not(:disabled):focus-visible,
+  .ssis-script-ed-mode-card.is-active:not(:disabled):focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
+  .ssis-script-ed-mode-card.is-active:not(:disabled) :is(.ssis-script-ed-mode-card-head, .ssis-script-ed-mode-card-desc, .ssis-script-ed-mode-card-desc code, .ssis-pill) { color: HighlightText; background: transparent; border-color: currentColor; }
+  .plan-tools button[aria-pressed="true"]:disabled,
+  .results-segments button[aria-pressed="true"]:disabled,
+  .qs-btn[aria-pressed="true"]:disabled,
+  .ssis-deploy-browse-btn.is-open:disabled,
+  .ssis-script-ed-mode-card.is-active:disabled { opacity: 1; color: GrayText; background: transparent; border-color: GrayText; transition: none; }
+  .column-filter-actionlist:focus .column-filter-action.active[aria-disabled],
+  .column-filter-actionlist[aria-disabled="true"]:focus .column-filter-action.active { background: Canvas; color: GrayText; opacity: 1; outline: 1px solid Highlight; outline-offset: -1px; }
+  .notification-bell[aria-disabled="true"], .notification-bell[aria-disabled="true"] .codicon { opacity: 1; color: GrayText; }
+  .menu-item[aria-disabled="true"] .menu-gutter { opacity: 1; }
 }

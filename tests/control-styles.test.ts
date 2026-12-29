@@ -1072,9 +1072,36 @@ describe('forced colors', () => {
     expect([plain.get('opacity'), plain.get('color')]).toEqual(['1', 'GrayText'])
     const planDisabled = computed(['button', '[aria-pressed="true"]', ':disabled'], true, [['.plan-tools']])
     expect([planDisabled.get('opacity'), planDisabled.get('color'), planDisabled.get('background-color')]).toEqual(['1', 'GrayText', 'transparent'])
+    const bell = computed(['.notification-bell', '[aria-disabled="true"]'], true)
+    expect([bell.get('opacity'), bell.get('color')]).toEqual(['1', 'GrayText'])
+    const bellIcon = computed(['.codicon'], true, [['.notification-bell', '[aria-disabled="true"]']])
+    expect([bellIcon.get('opacity'), bellIcon.get('color')]).toEqual(['1', 'GrayText'])
     const toolbox = computed(['.ssis-toolbox-item', '.is-disabled'], true)
     expect([toolbox.get('opacity'), toolbox.get('color')]).toEqual(['1', 'GrayText'])
-    expect(computed(['.ssis-toolbox-name'], true, [['.ssis-toolbox-item', '.is-disabled']]).get('color')).toBe('GrayText')
+    for (const part of ['.ssis-toolbox-ic', '.ssis-toolbox-name', '.ssis-toolbox-desc', '.ssis-toolbox-vendor-badge', '.ssis-toolbox-role-badge']) {
+      expect(computed([part], true, [['.ssis-toolbox-item', '.is-disabled']]).get('color'), part).toBe('GrayText')
+    }
+    // Active/open controls that can also be disabled keep GrayText instead of Highlight when disabled.
+    for (const activeDisabled of [
+      ['.ssis-deploy-browse-btn', '.is-open', ':disabled'],
+      ['.ssis-script-ed-mode-card', '.is-active', ':disabled'],
+      ['.qs-btn', '[aria-pressed="true"]', ':disabled']
+    ]) {
+      const style = computed(activeDisabled, true)
+      expect([style.get('opacity'), style.get('color'), style.get('background-color')], activeDisabled.join('')).toEqual(['1', 'GrayText', 'transparent'])
+    }
+    for (const [action, list] of [
+      [['.column-filter-action', '.active', '[aria-disabled]'], ['.column-filter-actionlist', ':focus']],
+      [['.column-filter-action', '.active'], ['.column-filter-actionlist', '[aria-disabled="true"]', ':focus']]
+    ] as const) {
+      const style = computed(action, true, [list])
+      expect([style.get('opacity'), style.get('color'), style.get('background-color'), style.get('outline-color')], list.join('') + ' ' + action.join('')).toEqual(['1', 'GrayText', 'Canvas', '1px solid Highlight'])
+    }
+    // Disabled .ssis-props-fx-btn.has-expr in ssis-properties.css stays GrayText instead of Highlight.
+    const propsForced = cssRules(readFileSync('src/renderer/src/ssis-studio/properties/ssis-properties.css', 'utf8')).filter(({ at }) => at.includes('@media (forced-colors: active)'))
+    expect(propsForced.some(({ selector }) => selector.includes('.ssis-props-fx-btn.has-expr:not(:disabled)'))).toBe(true)
+    const fxDisabled = propsForced.find(({ selector }) => selector.includes('.ssis-props-fx-btn.has-expr:disabled'))?.declarations
+    expect(fxDisabled).toEqual(expect.arrayContaining([{ property: 'opacity', value: '1' }, { property: 'color', value: 'GrayText' }, { property: 'background', value: 'transparent' }]))
     // Every rule across all stylesheets that dims a disabled control must reset opacity to 1 under forced colors.
     const forcedOpaque = new Set(allRules.filter(({ at, declarations }) => at.includes('@media (forced-colors: active)') && declarations.some(({ property, value }) => property === 'opacity' && value === '1'))
       .flatMap(({ selector }) => selectorAlternatives(selector).map(part => part.trim())))
@@ -1114,12 +1141,16 @@ describe('forced colors', () => {
 
   it('highlights Choose Columns and Pin as Baseline in forced colors when open or active inside .results-segments', () => {
     for (const state of ['[aria-expanded="true"]', '[data-active]']) {
-      const trigger = computed(['button', '.results-choice-trigger', state, ':not(:disabled)'], true, [['.results-segments']])
+      const trigger = computed(['button', '.results-choice-trigger', state, ':not(:disabled)', ':not([aria-disabled="true"])'], true, [['.results-segments']])
       expect([trigger.get('forced-color-adjust'), trigger.get('background-color'), trigger.get('color'), trigger.get('border-color')], state)
         .toEqual(['none', 'Highlight', 'HighlightText', 'Highlight'])
     }
-    const disabledActive = computed(['button', '.results-choice-trigger', '[data-active]', ':disabled'], true, [['.results-segments']])
-    expect([disabledActive.get('opacity'), disabledActive.get('color')]).toEqual(['1', 'GrayText'])
+    for (const state of [':disabled', '[aria-disabled="true"]']) {
+      const top = computed(['button', '.results-choice-trigger', '[data-active]', state], true)
+      expect([top.get('opacity'), top.get('color'), top.get('forced-color-adjust')], `top ${state}`).toEqual(['1', 'GrayText', undefined])
+      const inside = computed(['button', '.results-choice-trigger', '[data-active]', state], true, [['.results-segments']])
+      expect([inside.get('opacity'), inside.get('color'), inside.get('forced-color-adjust')], `segments ${state}`).toEqual(['1', 'GrayText', undefined])
+    }
   })
 
   it('draws object dialog table lines in CanvasText without opting out of forced colors, and hides read-only SSIS property borders', () => {

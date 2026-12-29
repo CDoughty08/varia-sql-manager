@@ -821,12 +821,20 @@
 @media (forced-colors: active) {
   .ssis-props-mod-dot { forced-color-adjust: none; background: CanvasText; }
   .ssis-props-readonly { border-color: Canvas; }
-  .ssis-props-fx-btn:disabled, .ssis-props-fx-strip:disabled { opacity: 1; color: GrayText; }
-  :is(.ssis-props-sort-btn.is-active, .ssis-props-fx-btn.has-expr):is(*, :hover:not(:disabled)) {
+  .ssis-props-sort-btn.is-active:is(*, :hover:not(:disabled)),
+  .ssis-props-fx-btn.has-expr:not(:disabled):is(*, :hover) {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .ssis-props-fx-btn:disabled,
+  .ssis-props-fx-btn.has-expr:disabled,
+  .ssis-props-fx-strip:disabled {
+    opacity: 1;
+    color: GrayText;
+    background: transparent;
+    border-color: GrayText;
   }
   .ssis-props-row.is-focused {
     outline: 1px solid Highlight;
