@@ -3501,6 +3501,12 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       await act(async () => {
         root.render(createElement(WorkbenchProvider, { workbench: fakeWb, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
       })
+      // The sample's preview arrives after a debounce and renders once more, reading the editor: on a slow machine that fell among the edits.
+      const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy')) as HTMLButtonElement
+      await vi.waitFor(() => {
+        expect(copyBtn.disabled).toBe(false)
+      }, { timeout: 10_000 })
+      await act(async () => {})
       // Default preview source is T-SQL Sample: model.onDidChangeContent MUST NOT be subscribed and getValue() MUST NOT be called!
       getValueSpy.mockClear()
       expect(onDidChangeSpy).not.toHaveBeenCalled()

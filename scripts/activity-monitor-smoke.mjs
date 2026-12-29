@@ -353,15 +353,37 @@ try {
   await expect(showVaria).toHaveAttribute('aria-pressed', 'true')
   await expect(monitor().getByText(/^4 sessions · system sessions hidden$/)).toBeVisible()
   await showVaria.click()
+  // Filtering out the selected session clears the selection instead of jumping to a neighbour, and clearing the filter
+  // leaves nothing selected; column selection via header click and Ctrl+Space still works.
+  const livePlan = filters.getByRole('button', { name: 'Live Plan', exact: true })
+  const cachedPlan = filters.getByRole('button', { name: 'Cached Plan', exact: true })
+  await expect(livePlan).toBeDisabled()
+  await expect(cachedPlan).toBeDisabled()
+  await sessionsGrid.getByRole('gridcell', { name: 'app_orders', exact: true }).click()
+  await expect(livePlan).toBeEnabled()
+  await expect(cachedPlan).toBeEnabled()
   // The filter box matches the text columns once typing settles.
   await filters.getByRole('searchbox', { name: 'Filter sessions', exact: true }).fill('billing')
   await expect(monitor().getByText(/^1 session · 1 filter on/)).toBeVisible()
   await expect(sessionsGrid.getByRole('gridcell', { name: 'app_billing', exact: true })).toBeVisible()
+  await expect(livePlan).toBeDisabled()
+  await expect(cachedPlan).toBeDisabled()
+  await expect(sessionsGrid.getByRole('gridcell', { selected: true })).toHaveCount(0)
   await filters.getByRole('button', { name: 'Clear filters', exact: true }).click()
   await expect(filters.getByRole('searchbox', { name: 'Filter sessions', exact: true })).toHaveValue('')
   // A facet column's header has the results grid's funnel: its popover lists the values with their counts from the
   // facets, and OK sends the ticked values to the backend as the source's args. A column the source cannot filter has none.
   await expect(monitor().getByText(/^3 sessions/)).toBeVisible()
+  await expect(livePlan).toBeDisabled()
+  await expect(cachedPlan).toBeDisabled()
+  await expect(sessionsGrid.getByRole('gridcell', { selected: true })).toHaveCount(0)
+  // Clicking a column header and pressing Ctrl+Space both select the whole column.
+  await columnHeader('Login').click({ position: { x: 8, y: 10 } })
+  for (const row of [0, 1, 2]) await expect(loginAt(row)).toHaveAttribute('aria-selected', 'true')
+  await sessionsGrid.getByRole('gridcell', { name: 'app_orders', exact: true }).click()
+  await expect(loginAt(1)).toHaveAttribute('aria-selected', 'false')
+  await page.keyboard.press('Control+Space')
+  for (const row of [0, 1, 2]) await expect(loginAt(row)).toHaveAttribute('aria-selected', 'true')
   await columnHeader('Session ID').hover()
   await expect(columnHeader('Session ID').locator(gridPart.funnelButton)).toBeHidden()
   await columnHeader('Database').hover()
@@ -594,7 +616,7 @@ try {
   // Details… and Kill Process… head Query Output's menu on a session row (Sessions, Blocking, Active Expensive Queries).
   const sessionMenu = async (grid, cell) => {
     // A click selects the row first, so the menu's enablement reads that row's session.
-    const target = grid.getByRole('gridcell', { name: cell, exact: true })
+    const target = typeof cell === 'string' ? grid.getByRole('gridcell', { name: cell, exact: true }) : cell
     await expect(target).toBeVisible()
     await target.click()
     await target.click({ button: 'right' })
@@ -650,18 +672,18 @@ try {
   await writeFile(join(control, 'activity-blocked'), '')
   await firstTabs.getByRole('tab', { name: /^Blocking/ }).click()
   await expect(chains.getByRole('gridcell', { name: '└─ 61', exact: true })).toBeVisible({ timeout: 15_000 })
-  await (await sessionMenu(chains, '57')).getByRole('menuitem', { name: /^Details…/ }).click()
+  await (await sessionMenu(chains, gridCell(chains, 0, 0))).getByRole('menuitem', { name: /^Details…/ }).click()
   const lead = monitor().getByRole('dialog', { name: /^Session 57/ })
   await expect(lead).toBeVisible()
   await expect.poll(async () => (await calls('activity.details')).at(-1)?.params).toMatchObject({ sessionId: 57, loginTime: '2026-11-09T08:00:00.000' })
   // Tab passes over the controls it covers, and Escape closes it from the pane under it too.
-  await chains.getByRole('gridcell', { name: '57', exact: true }).click()
+  await gridCell(chains, 0, 0).click()
   for (let stop = 0; stop < 12; stop++) {
     await page.keyboard.press('Shift+Tab')
     const [focused, over] = await Promise.all([box(monitor().locator('css=:focus')), box(lead)])
     expect(focused.x + Math.min(120, focused.width / 2), `stop ${stop} before the pane`).toBeLessThanOrEqual(focused.y + focused.height <= over.y ? Infinity : over.x + 1)
   }
-  await chains.getByRole('gridcell', { name: '57', exact: true }).click()
+  await gridCell(chains, 0, 0).click()
   await page.keyboard.press('Escape')
   await expect(lead).toHaveCount(0)
   await rm(join(control, 'activity-blocked'))
