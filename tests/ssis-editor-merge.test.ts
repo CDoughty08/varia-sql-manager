@@ -115,6 +115,18 @@ describe('what an editor changed, over an item that changed meanwhile', () => {
     expect(columns.map(item => item.refId)).toEqual(['A', 'B', 'C'].map(name => `Package\\DFT\\Totals.Outputs[O].Columns[${name}]`))
   })
 
+  it('lays an edited column over the one that a rename on the canvas gave another id', () => {
+    const shown = (name: string) => ({
+      lineageId: `${ref}.Outputs[O].Columns[${name}]`, name, formattedType: 'i4', componentId: ref, componentName: 'Derived', originComponentId: ref, originComponentName: 'Derived',
+      isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+    })
+    const base = { ...derived, columns: [shown('A'), shown('B')] }
+    const live = renameDataFlowComponent({ components: [base], paths: [], layout: { nodes: {}, annotations: [] } }, ref, 'Totals').components[0]!
+    const merged = mergeComponentEdit(live, { base, opened: base, updated: { ...base, columns: [{ ...shown('A'), formattedType: 'r8' }, shown('B')] } })
+    expect(merged.columns.map(item => [item.lineageId, item.componentName, item.formattedType]))
+      .toEqual([['A', 'r8'], ['B', 'i4']].map(([name, type]) => [`Package\\DFT\\Totals.Outputs[O].Columns[${name}]`, 'Totals', type]))
+  })
+
   it.each([
     ['no project name', []],
     ['an empty project name', [{ name: 'VSTAProjectName', value: '' }]]

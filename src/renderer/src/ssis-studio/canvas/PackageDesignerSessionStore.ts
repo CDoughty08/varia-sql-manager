@@ -135,26 +135,28 @@ export class PackageDesignerSessionStore implements Disposable {
     session.pendingLayout = merged
     session.pendingLayoutTimer = setTimeout(() => {
       session.pendingLayoutTimer = null
-      const pending = session.pendingLayout
-      session.pendingLayout = null
-      if (this.disposed || session.disposed || !pending) return
-      const latestAuth = session.authoritativeLayout
-      const payload = latestAuth ? { ...pending, dataFlows: latestAuth.dataFlows } : pending
-      const savedLayoutRev = session.history?.layoutRevision
-      session.layoutSaving = true
-      this.notify(packageId)
-      void this.host.savePackageLayout({ packageId, layout: payload }).then(() => {
-        if (this.disposed || session.disposed) return
-        if (session.history && savedLayoutRev !== undefined) {
-          session.history.markLayoutSaved(savedLayoutRev)
-        }
-        session.layoutSaving = false
+      void this.host.afterLink(packageId, async () => {
+        const pending = session.pendingLayout
+        session.pendingLayout = null
+        if (this.disposed || session.disposed || !pending) return
+        const latestAuth = session.authoritativeLayout
+        const payload = latestAuth ? { ...pending, dataFlows: latestAuth.dataFlows } : pending
+        const savedLayoutRev = session.history?.layoutRevision
+        session.layoutSaving = true
         this.notify(packageId)
-      }).catch(error => {
-        if (this.disposed || session.disposed) return
-        session.layoutSaving = false
-        session.saveError = error instanceof Error ? error.message : 'Could not save canvas layout sidecar.'
-        this.notify(packageId)
+        await this.host.savePackageLayout({ packageId, layout: payload }).then(() => {
+          if (this.disposed || session.disposed) return
+          if (session.history && savedLayoutRev !== undefined) {
+            session.history.markLayoutSaved(savedLayoutRev)
+          }
+          session.layoutSaving = false
+          this.notify(packageId)
+        }).catch(error => {
+          if (this.disposed || session.disposed) return
+          session.layoutSaving = false
+          session.saveError = error instanceof Error ? error.message : 'Could not save canvas layout sidecar.'
+          this.notify(packageId)
+        })
       })
     }, options?.delayMs ?? 350)
   }
@@ -173,30 +175,32 @@ export class PackageDesignerSessionStore implements Disposable {
     const targetTaskId = options?.taskId ?? session.activeDataFlowId
     session.dfPendingLayoutTimer = setTimeout(() => {
       session.dfPendingLayoutTimer = null
-      const pending = session.dfPendingLayout
-      session.dfPendingLayout = null
-      if (this.disposed || session.disposed || !pending) return
-      const latestAuth = this.getAuthoritativeSidecar(packageId)
-      const payload: SsisLayoutSidecarDto = {
-        ...latestAuth,
-        dataFlows: { ...latestAuth.dataFlows, ...pending.dataFlows }
-      }
-      const taskSess = targetTaskId ? session.dataFlows.get(targetTaskId) : undefined
-      const savedLayoutRev = taskSess?.history.layoutRevision
-      session.dfLayoutSaving = true
-      this.notify(packageId)
-      void this.host.savePackageLayout({ packageId, layout: payload }).then(() => {
-        if (this.disposed || session.disposed) return
-        if (taskSess && savedLayoutRev !== undefined) {
-          taskSess.history.markLayoutSaved(savedLayoutRev)
+      void this.host.afterLink(packageId, async () => {
+        const pending = session.dfPendingLayout
+        session.dfPendingLayout = null
+        if (this.disposed || session.disposed || !pending) return
+        const latestAuth = this.getAuthoritativeSidecar(packageId)
+        const payload: SsisLayoutSidecarDto = {
+          ...latestAuth,
+          dataFlows: { ...latestAuth.dataFlows, ...pending.dataFlows }
         }
-        session.dfLayoutSaving = false
+        const taskSess = targetTaskId ? session.dataFlows.get(targetTaskId) : undefined
+        const savedLayoutRev = taskSess?.history.layoutRevision
+        session.dfLayoutSaving = true
         this.notify(packageId)
-      }).catch(error => {
-        if (this.disposed || session.disposed) return
-        session.dfLayoutSaving = false
-        session.dfSaveError = error instanceof Error ? error.message : 'Could not save Data Flow layout sidecar.'
-        this.notify(packageId)
+        await this.host.savePackageLayout({ packageId, layout: payload }).then(() => {
+          if (this.disposed || session.disposed) return
+          if (taskSess && savedLayoutRev !== undefined) {
+            taskSess.history.markLayoutSaved(savedLayoutRev)
+          }
+          session.dfLayoutSaving = false
+          this.notify(packageId)
+        }).catch(error => {
+          if (this.disposed || session.disposed) return
+          session.dfLayoutSaving = false
+          session.dfSaveError = error instanceof Error ? error.message : 'Could not save Data Flow layout sidecar.'
+          this.notify(packageId)
+        })
       })
     }, options?.delayMs ?? 350)
   }
@@ -221,22 +225,55 @@ export class PackageDesignerSessionStore implements Disposable {
     session.dfPendingLayout = null
   }
 
-  flushPendingDataFlowLayout(packageId: string): Promise<void> {
+  async flushPendingDataFlowLayout(packageId: string): Promise<void> {
+    await this.writePendingDataFlowLayout(packageId)
+  }
+
+  /**
+   * Writes a layout that an answer from the backend settled, and returns why it could not. The next save of any Data Flow in the package
+   * then tries again. While a shared script is linked, the layout is written once that has ended, which the link must not wait for.
+   */
+  async saveSettledDataFlowLayout(packageId: string, taskId: string, taskKey: string, layout: SsisCanvasLayoutDto): Promise<string> {
     const session = this.sessions.get(packageId)
-    if (!session) return Promise.resolve()
-    if (session.dfPendingLayoutTimer) {
-      clearTimeout(session.dfPendingLayoutTimer)
-      session.dfPendingLayoutTimer = null
-    }
-    const pending = session.dfPendingLayout
-    session.dfPendingLayout = null
-    if (!pending || this.disposed || session.disposed) return Promise.resolve()
-    const auth = this.getAuthoritativeSidecar(packageId)
-    const merged: SsisLayoutSidecarDto = {
-      ...auth,
-      dataFlows: { ...auth.dataFlows, ...pending.dataFlows }
-    }
-    return this.host.savePackageLayout({ packageId, layout: merged }).then(() => undefined).catch(() => {})
+    if (!session || session.disposed) return ''
+    session.dfLayoutUnwritten = true
+    this.scheduleDataFlowLayoutSave(packageId, taskKey, layout, { taskId })
+    const written = this.writePendingDataFlowLayout(packageId)
+    if (!this.host.isLinking(packageId)) return written
+    void written.then(error => {
+      if (!error || this.disposed || session.disposed) return
+      session.dfSaveError = error
+      this.notify(packageId)
+    })
+    return ''
+  }
+
+  private async writePendingDataFlowLayout(packageId: string): Promise<string> {
+    let failure = ''
+    await this.host.afterLink(packageId, async () => {
+      const session = this.sessions.get(packageId)
+      if (!session) return
+      if (session.dfPendingLayoutTimer) {
+        clearTimeout(session.dfPendingLayoutTimer)
+        session.dfPendingLayoutTimer = null
+      }
+      const pending = session.dfPendingLayout
+      session.dfPendingLayout = null
+      if (!pending || this.disposed || session.disposed) return
+      const auth = this.getAuthoritativeSidecar(packageId)
+      const merged: SsisLayoutSidecarDto = {
+        ...auth,
+        dataFlows: { ...auth.dataFlows, ...pending.dataFlows }
+      }
+      try {
+        await this.host.savePackageLayout({ packageId, layout: merged })
+        session.dfLayoutUnwritten = false
+      } catch (error) {
+        session.dfLayoutUnwritten = true
+        failure = error instanceof Error ? error.message : 'Could not save Data Flow layout sidecar.'
+      }
+    })
+    return failure
   }
 
   syncControlFlowDirty(packageId: string): boolean {
@@ -461,6 +498,7 @@ export class PackageDesignerSessionStore implements Disposable {
           liveSess.selectedComponents = rekeyedIds(liveSess.selectedComponents, moved.rekey)
           this.host.componentIdsMoved?.(packageId, moved)
         }
+        const layoutBefore = liveHist.current.layout
         if (liveHist.logicalRevision === savedLogicalRev) {
           liveHist.replaceCanonicalModelInPlace({
             components: updated.dataFlow.components,
@@ -472,6 +510,18 @@ export class PackageDesignerSessionStore implements Disposable {
         liveSess.tracesByLineageId = liveHist.current.tracesByLineageId ?? {}
         liveSess.diagnostics = liveHist.current.diagnostics ?? []
         this.syncDataFlowDirty(packageId)
+        // The save wrote the layout from before its answer made a card taller. It is written with the save, so closing the package next does not lose it.
+        if (liveHist.logicalRevision === savedLogicalRev && (liveHist.current.layout !== layoutBefore || session.dfLayoutUnwritten)) {
+          const written = this.saveSettledDataFlowLayout(packageId, targetTaskId, layoutKey, liveHist.current.layout)
+          // The canvas has the new ids before the user can go on in it.
+          this.notify(packageId, moved)
+          const layoutError = await written
+          if (this.disposed || session.disposed) return true
+          if (layoutError) session.dfSaveError = layoutError
+          session.dfSaving = false
+          this.notify(packageId)
+          return true
+        }
         session.dfSaving = false
         this.notify(packageId, moved)
         return true

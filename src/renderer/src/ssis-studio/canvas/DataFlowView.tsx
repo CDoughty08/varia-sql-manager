@@ -82,6 +82,9 @@ import {
   pathPillRoom,
   remapTaskRefId,
   settleDroppedComponents,
+  followLineageId,
+  refIdRenamer,
+  withRenamedReferences,
   renameDataFlowComponent,
   findSavedComponent,
   rekeyedIds,
@@ -1344,7 +1347,7 @@ export default function DataFlowView({
 
   const isLogicalDirty = historyRef.current?.isLogicalDirty ?? false
 
-  const pruneSelectionForModel = useCallback((nextModel: DataFlowModelState) => {
+  const pruneSelectionForModel = useCallback((nextModel: DataFlowModelState, before: DataFlowModelState = nextModel) => {
     const validCompIds = new Set(nextModel.components.map(c => c.id))
     const validPathIds = new Set(nextModel.paths.map(p => p.id))
     setSelectedComponents(prev => {
@@ -1365,12 +1368,7 @@ export default function DataFlowView({
       }
       return changed ? next : prev
     })
-    setActiveLineageId(prev => {
-      if (!prev) return null
-      const traces = nextModel.tracesByLineageId
-      if (traces && !traces[prev]) return null
-      return prev
-    })
+    setActiveLineageId(id => followLineageId(before, nextModel, id))
   }, [])
   pruneSelectionForModelRef.current = pruneSelectionForModel
 
@@ -1399,6 +1397,7 @@ export default function DataFlowView({
           targetSess.propagationPlan = null
           targetSess.propagationPrevCols = []
         }
+        targetSess.activeLineageId = followLineageId(prev, next, targetSess.activeLineageId)
         if (next.tracesByLineageId !== undefined) targetSess.tracesByLineageId = next.tracesByLineageId
         if (next.diagnostics !== undefined) targetSess.diagnostics = next.diagnostics
         if (next.layout !== prev.layout) {
@@ -1436,13 +1435,14 @@ export default function DataFlowView({
       }
       if (next.tracesByLineageId !== undefined) {
         setTracesByLineageId(next.tracesByLineageId)
-        setActiveLineageId(curId => (curId && next.tracesByLineageId && !next.tracesByLineageId[curId] ? null : curId))
+        setActiveLineageId(id => followLineageId(prev, next, id))
       }
       if (next.diagnostics !== undefined) {
         setDiagnostics(next.diagnostics)
       }
       const sess = activeTaskId ? taskSessionsRef.current.get(activeTaskId) : undefined
       if (sess) {
+        sess.activeLineageId = followLineageId(prev, next, sess.activeLineageId)
         if (next.tracesByLineageId !== undefined) sess.tracesByLineageId = next.tracesByLineageId
         if (next.diagnostics !== undefined) sess.diagnostics = next.diagnostics
       }
@@ -1461,14 +1461,14 @@ export default function DataFlowView({
   const handleUndo = useCallback(() => {
     const hist = historyRef.current
     if (!hist?.canUndo || refuseEdit()) return
-    const beforeLayout = hist.current.layout
+    const before = hist.current, beforeLayout = before.layout
     const prev = hist.undo()
     if (!prev) return
     setRenamingCompId(null)
     setModel(prev)
     setTracesByLineageId(prev.tracesByLineageId ?? {})
     setDiagnostics(prev.diagnostics ?? [])
-    pruneSelectionForModel(prev)
+    pruneSelectionForModel(prev, before)
     setPropagationPlan(null)
     setPropagationDrawerOpen(false)
     setPropagationError('')
@@ -1491,14 +1491,14 @@ export default function DataFlowView({
   const handleRedo = useCallback(() => {
     const hist = historyRef.current
     if (!hist?.canRedo || refuseEdit()) return
-    const beforeLayout = hist.current.layout
+    const before = hist.current, beforeLayout = before.layout
     const next = hist.redo()
     if (!next) return
     setRenamingCompId(null)
     setModel(next)
     setTracesByLineageId(next.tracesByLineageId ?? {})
     setDiagnostics(next.diagnostics ?? [])
-    pruneSelectionForModel(next)
+    pruneSelectionForModel(next, before)
     setPropagationPlan(null)
     setPropagationDrawerOpen(false)
     setPropagationError('')
@@ -1757,25 +1757,33 @@ export default function DataFlowView({
   const leaveEditor = useEditorHandover<ComponentEditorRequest>(ssisStudio, packageGraph.packageId, dataFlowEditorKinds, request => runEditorRequestRef.current(request))
 
   /**
-   * Finds the component again. Renaming the Data Flow Task gives its components other ids, and so does saving a renamed component, as an
+   * Finds components again. Renaming the Data Flow Task gives its components other ids, and so does saving a renamed component, as an
    * Apply that links a shared script does.
    */
-  const followComponent = useCallback((comp: SsisDataFlowComponentDto) => {
-    const owningTaskId = currentSessionTaskIdRef.current ?? undefined
+  const followComponents = useCallback((comps: readonly SsisDataFlowComponentDto[], owningTaskId = currentSessionTaskIdRef.current ?? undefined, opened = historyRef.current) => {
     const owningSession = () => owningTaskId ? taskSessionsRef.current.get(owningTaskId) : undefined
-    let known = { identity: historyRef.current?.identityOf(comp.id), history: historyRef.current, session: owningSession() }
-    return (): SsisDataFlowComponentDto | undefined => {
+    let known = { identities: new Map(comps.map(comp => [comp.id, opened?.identityOf(comp.id)])), history: opened, session: owningSession() }
+    /** The component as it is now, by the id it had then. */
+    return (askedId: string): SsisDataFlowComponentDto | undefined => {
       const session = owningSession()
       const history = owningTaskId ? session?.history : historyRef.current
       if (!history) return undefined
       // Read again from the file, the Data Flow has a history of its own, where only the id says which component it is.
       if (history !== known.history) {
-        const id = known.history ? known.identity && known.history.packageId(known.identity) : comp.id
-        known = { identity: id === undefined ? undefined : history.identityOf(remapTaskRefId(id, known.session?.taskMeta.taskRefId ?? '', session?.taskMeta.taskRefId ?? '')), history, session }
+        const identities = new Map([...known.identities].map(([then, identity]) => {
+          const id = known.history ? identity && known.history.packageId(identity) : then
+          return [then, id === undefined ? undefined : history.identityOf(remapTaskRefId(id, known.session?.taskMeta.taskRefId ?? '', session?.taskMeta.taskRefId ?? ''))]
+        }))
+        known = { identities, history, session }
       }
-      return known.identity && history.componentOf(known.identity)
+      const identity = known.identities.get(askedId)
+      return identity && history.componentOf(identity)
     }
   }, [])
+  const followComponent = useCallback((comp: SsisDataFlowComponentDto) => {
+    const follow = followComponents([comp])
+    return () => follow(comp.id)
+  }, [followComponents])
 
   const openComponentEditor = useCallback((targetCompId?: string, forceGeneric = false) => {
     const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
@@ -1784,51 +1792,62 @@ export default function DataFlowView({
     const comp = liveModel.components.find(c => c.id === id)
     if (!comp) return
     const key = `comp:${comp.id || comp.refId}`
-    const edited = editedComponentRef.current, shown = edited?.live()?.id === comp.id
-    const live = followComponent(comp)
-    // The editor of a deleted component is not the one of a new component that has its id.
-    if (refuseEdit() || !leaveEditor({ kind: 'component', live, forceGeneric }, forceGeneric ? undefined : shown ? edited?.key : edited?.key === key ? undefined : key)) return
+    const edited = editedComponentRef.current, isOpen = edited?.live()?.id === comp.id
     const owningTaskId = currentSessionTaskIdRef.current ?? undefined
-    const owningTaskRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || ''
+    const taskRefIdNow = () => (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || ''
+    const historyNow = () => owningTaskId ? taskSessionsRef.current.get(owningTaskId)?.history : historyRef.current
+    // The Data Flow whose RefIds the form names everything by, until the form follows its component. The other components too,
+    // as it names their columns.
+    let shown = { id: comp.id, taskRefId: taskRefIdNow(), components: liveModel.components, follow: followComponents(liveModel.components) }
+    const live = () => shown.follow(shown.id)
+    // The editor of a deleted component is not the one of a new component that has its id.
+    if (refuseEdit() || !leaveEditor({ kind: 'component', live, forceGeneric }, forceGeneric ? undefined : isOpen ? edited?.key : edited?.key === key ? undefined : key)) return
     editorTaskIdRef.current = owningTaskId
-    // Renaming the Data Flow Task meanwhile gave its components other ids.
-    const taskRefIdNow = () => (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId
-    let shownTaskRefId = owningTaskRefId
-    const now = (item: SsisDataFlowComponentDto) => rekeyDataFlowComponentForTaskRename(item, shownTaskRefId, taskRefIdNow())
-    const stateNow = () => (owningTaskId ? taskSessionsRef.current.get(owningTaskId)?.history : historyRef.current)?.current
+    /** Gives what the form names the RefIds of now, after renames of the Data Flow Task and of components. */
+    const renamer = () => {
+      const { taskRefId, components, follow } = shown, taskRefIdNew = taskRefIdNow() || taskRefId
+      const rename = refIdRenamer(components.map(item => {
+        const before = remapTaskRefId(item.refId, taskRefId, taskRefIdNew)
+        return [before, follow(item.id)?.refId || before]
+      }))
+      return (item: SsisDataFlowComponentDto) => withRenamedReferences(rekeyDataFlowComponentForTaskRename(item, taskRefId, taskRefIdNew), rename)
+    }
     editedComponentRef.current = { key, live }
     let base = comp
     const upstream = collectUpstreamColumns(liveModel.components, liveModel.paths, comp.id)
-    setEditorTarget(shown => ({
+    setEditorTarget(last => ({
       kind: 'component',
-      opening: nextOpening(shown),
+      opening: nextOpening(last),
       component: comp,
       upstreamColumns: upstream,
       forceGeneric,
       current: () => {
-        const component = live(), state = stateNow()
+        const component = live(), state = historyNow()?.current
         return component && state && { component, upstreamColumns: collectUpstreamColumns(state.components, state.paths, component.id) }
       },
       onFollow: () => {
-        base = live() ?? base
-        shownTaskRefId = taskRefIdNow()
+        const item = live(), history = historyNow()
+        if (!item || !history) return
+        base = item
+        const { components } = history.current
+        shown = { id: item.id, taskRefId: taskRefIdNow(), components, follow: followComponents(components, owningTaskId, history) }
       },
       nameProblem: name => {
         const item = live()
         // The name it was opened with changes nothing, whatever the canvas calls it now.
         if (!item || name.trim() === base.name.trim()) return null
-        return componentNameProblem(stateNow()?.components ?? [], item, name)
+        return componentNameProblem(historyNow()?.current.components ?? [], item, name)
       },
       onApply: (updated, opened) => {
         const item = live()
         if (!item) return owningTaskId && !taskSessionsRef.current.has(owningTaskId) && dataFlowTasksRef.current.some(task => task.id === owningTaskId) ? 'notLoaded' : false
-        const change = { base: now(base), opened: now(opened), updated: now(updated) }
+        const renamed = renamer(), change = { base: renamed(base), opened: renamed(opened), updated: renamed(updated) }
         commitMutation('logical', cur => replaceDataFlowComponent(cur, mergeComponentEdit(item, change)), owningTaskId ? { targetTaskId: owningTaskId } : undefined)
         base = updated
         return true
       }
     }))
-  }, [selectedComponents, model, commitMutation, followComponent, leaveEditor, refuseEdit])
+  }, [selectedComponents, model, commitMutation, followComponents, leaveEditor, refuseEdit])
 
   // Undoing the deletion of a Data Flow Task, or reading the package again, brings back only the Data Flow on screen.
   const componentEditorOpen = editorTarget?.kind === 'component'
@@ -2011,7 +2030,15 @@ export default function DataFlowView({
       const outside = await ssisStudio.packageChangedOutside(packageId, sess.fileSha256)
       // Undo does not take the link back.
       if (linked) hist.updateComponentInPlace(target, item => takeLinkedComponentProject(item, linked))
+      const layoutBefore = hist.current.layout
       hist.replaceCanonicalModelInPlace({ components: loaded.components, paths: loaded.paths, tracesByLineageId: loaded.tracesByLineageId, diagnostics: loaded.diagnostics })
+      const { layout } = hist.current
+      if (layout !== layoutBefore) {
+        const layoutKey = sess.taskMeta.taskRefId || taskId
+        if (durableStore) void durableStore.saveSettledDataFlowLayout(packageId, taskId, layoutKey, layout)
+        else if (currentSessionTaskIdRef.current === taskId) scheduleLayoutSave(layout)
+        else mergeTaskLayoutIntoSidecar(layoutKey, layout)
+      }
       // Earlier states do not have what another program changed, and a save after Undo would remove it.
       if (outside) hist.reset(hist.current)
       sess.tracesByLineageId = loaded.tracesByLineageId
@@ -2028,7 +2055,7 @@ export default function DataFlowView({
       setRefreshNotice({ kind: 'ok', text: `Linked the Script Component to shared script ${sharedSourcePath}.` })
       return edited?.live() ?? live
     })
-  }, [packageLinks, durableStore, ofOpenTask, saveTaskSession, ssisStudio, packageGraph, readAuthoritativeSidecar])
+  }, [packageLinks, durableStore, mergeTaskLayoutIntoSidecar, ofOpenTask, saveTaskSession, scheduleLayoutSave, ssisStudio, packageGraph, readAuthoritativeSidecar])
 
   const handleOpenPromoteScriptComp = useCallback((targetCompId?: string) => {
     const liveModel = historyRef.current?.current ?? model
@@ -2508,6 +2535,7 @@ export default function DataFlowView({
           const loaded = ofOpenTask(saved)
           const detachedComp = loaded.components.find(c => c.id === comp.id || (comp.refId && c.refId === comp.refId))
           if (targetHistory && targetHistory.logicalRevision === logicalRevBefore) {
+            const layoutBefore = targetHistory.current.layout
             if (targetHistory.isLogicalDirty && detachedComp) {
               // Preserve unsaved edits & Undo stack by updating only the detached component in place
               targetHistory.replaceCanonicalModelInPlace({
@@ -2523,6 +2551,8 @@ export default function DataFlowView({
                 diagnostics: loaded.diagnostics
               })
             }
+            // The detached component can come back taller.
+            if (targetHistory.current.layout !== layoutBefore) scheduleLayoutSave(targetHistory.current.layout)
             const sess = taskSessionsRef.current.get(targetTaskId)
             if (sess) {
               sess.tracesByLineageId = loaded.tracesByLineageId
@@ -2541,7 +2571,7 @@ export default function DataFlowView({
         setSaveError(err instanceof Error ? err.message : 'Could not detach linked Script Component.')
       }
     })
-  }, [model, packageGraph.projectId, packageGraph.packageId, selectedComponents, ssisStudio, resolvedTaskId, followComponent, leaveEditor, saveLogicalDataFlow, ofOpenTask, refuseEdit, withoutLink])
+  }, [model, packageGraph.projectId, packageGraph.packageId, selectedComponents, ssisStudio, resolvedTaskId, followComponent, leaveEditor, saveLogicalDataFlow, ofOpenTask, refuseEdit, withoutLink, scheduleLayoutSave])
 
   const upstreamColumnOptions = useMemo<readonly UpstreamColumnOption[]>(() => {
     if (!model) return []

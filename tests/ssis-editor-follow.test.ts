@@ -258,8 +258,11 @@ describe('an open editor and changes made beside it', () => {
     }
     const subscribe = () => () => {}
     const constant = (value: unknown) => ({ getSnapshot: () => value, subscribe })
+    const links = packageLinks()
     const studio: Record<string, unknown> = {
-      packageLinks: packageLinks(),
+      packageLinks: links,
+      isLinking: (id: string) => links.isLocked(id),
+      afterLink: (id: string, write: () => Promise<void>) => links.after(id, write),
       getSnapshot: () => snapshot,
       subscribe,
       loadPackageGraph: async () => packageGraph,
@@ -458,7 +461,7 @@ describe('an open editor and changes made beside it', () => {
         columns: [{ id: lineage(flowRef), lineageId: lineage(flowRef), name: 'Id', dataType: 'i4', formattedType: 'i4' }] },
       { ...scriptComponent(derivedId), inputs: [{ id: `${derivedId}.Inputs[In]`, refId: `${derivedId}.Inputs[In]`, name: 'In', columnCount: 0 }] }
     ] as unknown as SsisDataFlowComponentDto[],
-    paths: [{ id: 'path', refId: `${flowRef}.Paths[P]`, name: 'P', sourceComponentId: sourceId, targetComponentId: derivedId, carriedLineageIds: [], startId: `${sourceId}.Outputs[Out]`, endId: `${derivedId}.Inputs[In]` }] as unknown as SsisDataFlowGraphDto['paths'],
+    paths: [{ id: 'path', refId: `${flowRef}.Paths[P]`, name: 'P', sourceComponentId: sourceId, targetComponentId: derivedId, sourceOutputId: `${sourceId}.Outputs[Out]`, targetInputId: `${derivedId}.Inputs[In]`, carriedLineageIds: [], startId: `${sourceId}.Outputs[Out]`, endId: `${derivedId}.Inputs[In]` }] as unknown as SsisDataFlowGraphDto['paths'],
     taskLayout: { nodes: { [sourceId]: saved(60, 80), [derivedId]: saved(60, 220) }, annotations: [] }
   }
   const columnBox = () => [...document.querySelectorAll<HTMLInputElement>('.ssis-editor-modal input[type="checkbox"]')].find(box => box.closest('tr, label, [role="row"]')?.textContent?.includes('Id'))

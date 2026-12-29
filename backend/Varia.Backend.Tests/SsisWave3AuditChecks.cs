@@ -231,6 +231,27 @@ internal static class SsisWave3AuditChecks
         var chainAnalysis = DataFlowLineageEngine.Analyze(chainDf);
         check(chainAnalysis.Diagnostics.Count == 0, $"C-08: chained rename A->B, B->C produces zero lineage diagnostics (got {chainAnalysis.Diagnostics.Count})");
 
+        // UI-018: a component whose name starts with the renamed one's and a dot is another component, and keeps its columns and paths.
+        var dottedTask = DataFlowPipelineEditor.FindDataFlowTask(DtsxSerializer.Parse(chainXml.Replace(@"DFT\B", @"DFT\A.v2", StringComparison.Ordinal)), @"Package\DFT")!;
+        DataFlowPipelineEditor.MergePipelineEdits(
+            dottedTask,
+            [
+                new("1", @"Package\DFT\Extract", "Extract", "Microsoft.OLEDBSource", null),
+                new("2", @"Package\DFT\A.v2", "A.v2", "Microsoft.OLEDBSource", null),
+                new("3", @"Package\DFT\Sink", "Sink", "Microsoft.UnionAll", null),
+            ],
+            [
+                new("p1", @"Package\DFT.Paths[P1]", "P1", @"Package\DFT\Extract.Outputs[Out]", @"Package\DFT\Sink.Inputs[In1]"),
+                new("p2", @"Package\DFT.Paths[P2]", "P2", @"Package\DFT\A.v2.Outputs[Out]", @"Package\DFT\Sink.Inputs[In2]"),
+            ]);
+        var dottedDf = dottedTask.DataFlow!;
+        var dottedSink = dottedDf.Components.First(c => c.Id == "3");
+        check(dottedSink.Inputs[0].InputColumns[0].LineageId == @"Package\DFT\Extract.Outputs[Out].Columns[CA]", "UI-018: what reads the renamed component follows it");
+        check(dottedSink.Inputs[1].InputColumns[0].LineageId == @"Package\DFT\A.v2.Outputs[Out].Columns[CB]"
+            && dottedDf.Components.First(c => c.Id == "2").Outputs[0].OutputColumns[0].LineageId == @"Package\DFT\A.v2.Outputs[Out].Columns[CB]"
+            && dottedDf.Paths.First(p => p.Id == "p2").StartId == @"Package\DFT\A.v2.Outputs[Out]",
+            "UI-018: renaming A leaves the columns and paths of A.v2 as they are");
+
         // A component renamed before its first save leaves its first name free, also in a package where an earlier version kept that name as its id.
         const string first = @"Package\DFT\Script Component", clean = @"Package\DFT\Clean";
         foreach (var staleId in new[] { false, true })

@@ -59,6 +59,10 @@ export interface PackageDesignerStoreHost {
   saveDataFlow(input: SsisSaveDataFlowInput): Promise<SsisSaveDataFlowResult>
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
   markDocumentClean(id: string): void
+  /** Whether a shared script is being linked in the package. */
+  isLinking(packageId: string): boolean
+  /** Runs a write once no shared script is being linked in the package. A link asked for meanwhile waits for it. The write looks up what to write only then, as the link can change it. */
+  afterLink(packageId: string, write: () => Promise<void>): Promise<void>
   /** For what names components outside the designer, whose tab need not be open. */
   componentIdsMoved?(packageId: string, moved: DataFlowIdsMoved): void
   lintPackage?(packageId: string): Promise<unknown>
@@ -106,6 +110,8 @@ export interface PackageDesignerSession {
   pendingLayout: SsisLayoutSidecarDto | null
   dfPendingLayoutTimer: ReturnType<typeof setTimeout> | null
   dfPendingLayout: SsisLayoutSidecarDto | null
+  /** The layout that a save or a link settled is not written yet, or could not be. */
+  dfLayoutUnwritten: boolean
   saveChain: Promise<unknown>
   inFlightSave: { readonly logicalRev: number; readonly layoutRev: number; readonly promise: Promise<boolean> } | null
   dfSaveChain: Promise<unknown>
@@ -175,6 +181,7 @@ export function createPackageDesignerSession(
     pendingLayout: null,
     dfPendingLayoutTimer: null,
     dfPendingLayout: null,
+    dfLayoutUnwritten: false,
     saveChain: Promise.resolve(),
     inFlightSave: null,
     dfSaveChain: Promise.resolve(),

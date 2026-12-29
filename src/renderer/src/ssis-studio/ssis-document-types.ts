@@ -384,6 +384,8 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps, isPackage
       saveDataFlow: input => ssisStudio.saveDataFlow(input),
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
+      isLinking: pkgId => ssisStudio.packageLinks.isLocked(pkgId),
+      afterLink: (pkgId, write) => ssisStudio.packageLinks.after(pkgId, write),
       componentIdsMoved: (pkgId, { taskId, rekey }) => properties.followComponentIds(pkgId, taskId, rekey),
       ...(ssisStudio.lintPackage ? { lintPackage: pkgId => ssisStudio.lintPackage!(pkgId) } : {}),
       ...(ssisStudio.analyzePortability ? { analyzePortability: (pkgId, targetId) => ssisStudio.analyzePortability!(pkgId, targetId) } : {}),

@@ -20,6 +20,7 @@ import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/
 import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
 import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
 import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
+import { addDataFlowComponentFromToolbox, addDataFlowPath, buildDataFlowScene, replaceDataFlowComponent, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import { ssisNotSavedMessage } from '../src/shared/ssis-studio/package-files'
 import type { SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
@@ -143,6 +144,38 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
   afterEach(() => {
     document.body.innerHTML = ''
     vi.restoreAllMocks()
+  })
+
+  it('UI-018: makes room for hundreds of cards that grow at once without looking at the whole Data Flow for each', () => {
+    const task = 'Package\\Load', count = 400, perRow = 20
+    const empty: DataFlowModelState = { components: [], paths: [], layout: { nodes: {}, annotations: [] } }
+    const { state: first, created: source } = addDataFlowComponentFromToolbox(empty, 'OleDbSource', { x: 40, y: 40 }, task), [output, errors] = source.outputDetails!
+    const start = replaceDataFlowComponent(first, { ...source, outputDetails: [{ ...output!, outputColumns: Array.from({ length: 20 }, (_, index) => ({ name: `Col${index}`, lineageId: `${output!.refId}.Columns[Col${index}]`, dataType: 'i4' })) }, errors!] })
+    const cast = addDataFlowComponentFromToolbox(empty, 'Multicast', { x: 0, y: 0 }, task).created, castText = JSON.stringify(cast)
+    const casts = Array.from({ length: count }, (_, index) => JSON.parse(castText.replaceAll('\\\\Multicast', `\\\\Cast ${index}`).replace('"name":"Multicast"', `"name":"Cast ${index}"`)) as typeof cast)
+    const paths = casts.slice(1).map((target, index) => {
+      const from = casts[index]!, out = from.outputs[0]!, into = target.inputs[0]!
+      return { id: `p${index}`, refId: '', name: `p${index}`, startId: out.refId, endId: into.refId, sourceComponentId: from.id, sourceOutputId: out.id, sourceOutputName: out.name, targetComponentId: target.id, targetInputId: into.id, targetInputName: into.name, isErrorOutput: false, carriedLineageIds: [] }
+    })
+    // Rows that have room for the cards only as they are.
+    const nodes = Object.fromEntries(casts.map((item, index) => [item.refId, { x: 40 + (index % perRow) * 382, y: 240 + Math.floor(index / perRow) * 100, width: 246, height: 56 }]))
+    const before: DataFlowModelState = { ...start, components: [...start.components, ...casts], paths, layout: { nodes: { ...start.layout.nodes, ...nodes }, annotations: [] } }
+    const sceneOf = (state: DataFlowModelState) => buildDataFlowScene(state.components, state.paths, state.layout).components
+
+    // Each pair of cards that is compared takes a few of these.
+    const min = Math.min
+    let compared = 0
+    Math.min = (...values) => { compared++; return min(...values) }
+    let after: DataFlowModelState
+    try { after = addDataFlowPath(before, source.id, false, casts[0]!.id, task).state } finally { Math.min = min }
+    expect(compared).toBeLessThan(40 * count * count)
+
+    const cards = sceneOf(after)
+    expect(cards.every(card => card.height > 56)).toBe(true)
+    // What is drawn is free of the others.
+    const overlapping = cards.filter((a, index) => cards.some((b, other) => other > index && a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height))
+    expect(overlapping).toEqual([])
+    expect(cards.filter(card => nodes[card.refId] && (nodes[card.refId]!.x !== card.x || nodes[card.refId]!.y !== card.y)).length).toBeGreaterThan(count / 2)
   })
 
   it('encodes, decodes, and zod-validates deeply nested SSIS graphs with >500-byte refId keys and >280-byte XML attributes', () => {
@@ -480,6 +513,8 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     const themeSnap = { active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }
     const ssisProxy = new Proxy<Record<string, unknown>>({
       packageLinks: packageLinks(),
+      isLinking: () => false,
+      afterLink: (_packageId: string, write: () => Promise<void>) => write(),
       getSnapshot: () => ssisSnapshot,
       subscribe: () => () => {},
       loadDataFlow,
