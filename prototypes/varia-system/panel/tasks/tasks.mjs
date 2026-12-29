@@ -1,9 +1,9 @@
 // The three tasks: what the person reads, where each one starts, and how it has to end. Both programs start each task
 // where the task before it ended, so a slip in one task does not spoil the next one.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ExtensionProcess } from '../app/extension-process.mjs'
-import { launch, makeProject, remove, steps } from '../project.mjs'
+import { launch, makeProject, remove, savedStep, steps } from '../project.mjs'
 
 export const tasks = [
   { name: 'Pick and add', text: 'From an empty step, pick the connection "warehouse" and the table dbo.Orders, and add the rows. Columns with the same name go together.' },
@@ -103,10 +103,13 @@ export function makeStudioPackage(folder, { server, database }) {
 
 /** What the saved package says about the destination of a task, in the shape of `studioValues`. */
 export function studioSaved(file, index) {
-  const text = readFileSync(file, 'utf8'), component = text.match(new RegExp(`<component\\b[^>]*\\bname="Task ${index + 1}"[\\s\\S]*?</component>`))?.[0]
-  if (!component) throw new Error(`The package has no Task ${index + 1}.`)
+  const text = readFileSync(file, 'utf8'), attribute = (tag, name) => tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1], start = tag => tag.slice(0, tag.indexOf('>'))
+  // Whoever types into the first field of the editor gives the box another name, and its refId goes with it. The line that
+  // leads to it keeps its own name.
+  const line = text.match(/<path\b[^>]*>/g)?.find(tag => attribute(tag, 'name') === `Rows ${index + 1}`), box = line && attribute(line, 'endId')?.split('.Inputs[')[0]
+  const component = text.match(/<component\b[\s\S]*?<\/component>/g)?.find(item => box ? attribute(start(item), 'refId') === box : attribute(start(item), 'name') === `Task ${index + 1}`)
+  if (!component) throw new Error(`the box of task ${index + 1} is not in the package any more.`)
   const property = name => component.match(new RegExp(`<property\\b[^>]*\\bname="${name}"[^>]*>([^<]*)</property>`))?.[1] ?? '', options = property('FastLoadOptions')
-  const attribute = (tag, name) => tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1]
   const names = new Map([...component.matchAll(/<externalMetadataColumn\b[^>]*>/g)].map(([tag]) => [attribute(tag, 'refId'), attribute(tag, 'name')]))
   return {
     connection: /connectionManager(?:ID|RefId)="[^"]*warehouse/.test(component), table: property('OpenRowset'), keepIdentity: property('FastLoadKeepIdentity') === 'true',
@@ -117,21 +120,25 @@ export function studioSaved(file, index) {
 
 // --- What is still missing, in words. Only what the tasks ask for: whatever else somebody changed is their own business. ---
 
-const sentences = found => found.filter(Boolean)
+const sentences = found => found.filter(Boolean), sameName = (one, other) => one?.toLowerCase() === other.toLowerCase()
+/** Both programs take a table without its schema, and with brackets, as the same one. */
+const isOrders = table => sameName(String(table).replace(/[[\]]/g, '').trim().replace(/^dbo\./i, ''), 'orders')
 /** For the new panel, from its saved step. Columns count by what fills them, by hand or by name. */
 export function panelMissing(index, { values, described }) {
-  const now = (name, otherwise) => values[name] === undefined ? otherwise : values[name].mode === 'fixed' ? values[name].value : undefined, map = now('Map', {})
-  const fills = name => map && Object.keys(map).find(key => key.toLowerCase() === name.toLowerCase()), from = name => fills(name) === undefined ? incoming.find(item => item.name.toLowerCase() === name.toLowerCase())?.name : map[fills(name)]
+  const now = (name, otherwise) => values[name]?.mode === 'fixed' ? values[name].value : otherwise, map = now('Map', {})
+  /** What is wrong with a setting. A variable or C# has no value before the step runs, so nobody can say that it is right. */
+  const wrong = (name, label, otherwise, isRight, says) => (values[name]?.mode ?? 'fixed') !== 'fixed' ? `${label} has no fixed value.` : !isRight(now(name, otherwise)) && says
+  const from = name => { const key = Object.keys(map).find(key => sameName(key, name)); return key === undefined ? incoming.find(item => sameName(item.name, name))?.name : map[key] }
   const wanted = Object.entries(index ? { OrderNo: 'order_no', OrderId: 'OrderId' } : {}).concat(['CustomerId', 'Amount', 'Region'].map(name => [name, name]))
   return sentences([
-    now('Target') !== 'warehouse' && 'The connection is not warehouse.',
-    String(now('Table')).replace(/[[\]]/g, '').toLowerCase() !== 'dbo.orders' && 'The table is not dbo.Orders.',
-    now('Mode', 'Add') !== 'Add' && 'How to load is not Add.',
+    wrong('Target', 'Connection', '', value => value === 'warehouse', 'The connection is not warehouse.'),
+    wrong('Table', 'Table', '', isOrders, 'The table is not dbo.Orders.'),
+    wrong('Mode', 'How to load', 'Add', value => value === 'Add', 'How to load is not Add.'),
     !described?.Map && 'The columns of the table have not been read.',
-    ...map ? wanted.map(([to, name]) => from(to) !== name && `${to} is not filled by ${name}.`) : ['The column mappings are not fixed any more.'],
-    index >= 1 && now('KeepIdentity', false) !== true && 'Keep identity is not on.',
-    index >= 2 && now('TableLock', false) !== true && 'Table lock is not on.',
-    index >= 2 && Number(now('BatchSize', 5000)) !== 20000 && 'The batch size is not 20000.'
+    ...wrong('Map', 'Column mappings', {}, () => true) ? ['The column mappings have no fixed value.'] : wanted.map(([to, name]) => from(to) !== name && `${to} is not filled by ${name}.`),
+    index >= 1 && wrong('KeepIdentity', 'Keep identity', false, value => value === true, 'Keep identity is not on.'),
+    index >= 2 && wrong('TableLock', 'Table lock', false, value => value === true, 'Table lock is not on.'),
+    index >= 2 && wrong('BatchSize', 'Batch size', 5000, value => Number(value) === 20000, 'The batch size is not 20000.')
   ])
 }
 /** For SSIS Studio, from what `studioSaved` found in the package. */
@@ -139,10 +146,24 @@ export function studioMissing(index, { connection, table, keepIdentity, lock, ro
   const wanted = studioValues[index + 1], names = Object.entries(wanted.to).filter(([from]) => index || from !== 'order_no' && from !== 'OrderId')
   return sentences([
     !connection && 'The connection is not warehouse.',
-    table.replace(/[[\]]/g, '').replace(/^dbo\./i, '').toLowerCase() !== 'orders' && 'The table is not Orders.',
-    ...names.map(([from, name]) => to[from] !== name && `${from} does not go to ${name}. ${to[from] ? `It goes to ${to[from]}.` : 'It goes nowhere.'}`),
+    !isOrders(table) && 'The table is not Orders.',
+    ...names.map(([from, name]) => !sameName(to[from], name) && `${from} does not go to ${name}. ${to[from] ? `It goes to ${to[from]}.` : 'It goes nowhere.'}`),
     index >= 1 && !keepIdentity && 'Keep identity is not on.',
     index >= 2 && !lock && 'Table lock is not on.',
     index >= 2 && rows !== wanted.rows && `The rows per batch are not ${wanted.rows}.`
   ])
+}
+
+const changedAt = file => existsSync(file) ? statSync(file).mtimeMs : undefined
+/** What is left of a task in the window of the new panel, from now on. */
+export function panelLeft(folder, index) {
+  const file = join(folder, 'step.json'), before = changedAt(file)
+  // What stands in the window can be right, so a list of what is missing would only be odd.
+  return () => changedAt(file) === before ? ['Nothing was applied in the window.'] : panelMissing(index, savedStep(folder))
+}
+/** The same in SSIS Studio. */
+export function studioLeft(file, index) {
+  const before = changedAt(file)
+  // It can be right without that, if somebody did the next task too and saved both.
+  return () => { const missing = studioMissing(index, studioSaved(file, index)); return missing.length && changedAt(file) === before ? ['The package was not saved since this task began.'] : missing }
 }

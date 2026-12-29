@@ -99,7 +99,7 @@ export default function Mapper({ id, label, rows, mapping, incoming, known, wait
     </div>}
     {state.failed && (state.failed.why === 'gone' ? <p className="mapper-note" role="status">{state.failed.message}{known ? ' These are the columns as they were last read.' : ''}</p> : <InlineError message={state.failed.message} copy={false} />)}
     {!known && <div className="mapper-add">
-      <input ref={add} className="property-input" data-draft={extra ? true : undefined} type="text" aria-label={`Name of a column for ${label}`} placeholder="Or type the name of a column" maxLength={400} value={extra} onChange={event => setExtra(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addExtra() } }} />
+      <input ref={add} className="property-input" data-draft={extra ? true : undefined} type="text" aria-label={`Name of a column for ${label}`} placeholder="Or type the name of a column" maxLength={400} value={extra} onChange={event => setExtra(event.target.value)} onBlur={addExtra} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addExtra() } }} />
       <button type="button" aria-label={`Add the column to ${label}`} onClick={addExtra}><Icon name="add" />Add</button>
     </div>}
   </div>

@@ -26,10 +26,11 @@ Then it says what to do, one task after the other:
 
 1. Press Enter in the terminal when you start a task, and when you are done. It takes the time in between. If that was less
    than two seconds, it asks whether the task is really done.
-2. In SSIS Studio, press Ctrl+S when it asks for it. That is after the time.
-3. It says at once whether the task ended as asked, and otherwise what is still missing. Press Enter to go on with the task,
-   and the time goes on too. Or write `leave`.
-4. Write a remark, or just press Enter. After both programs it asks whether the new panel was at least as quick and clear.
+2. In the new panel, end each task with **OK**, as you end it with **Apply Changes** in SSIS Studio. Nothing counts before that.
+3. In SSIS Studio, press Ctrl+S when it asks for it. That is after the time.
+4. It says at once whether the task ended as asked, and otherwise what is still missing. Press Enter to go on with the task,
+   and the time goes on too. A window that you closed opens again. Or write `leave`.
+5. Write a remark, or just press Enter. After both programs it asks whether the new panel was at least as quick and clear.
 
 To do only some of them, write their numbers. `merge` is the last part, with the new panel alone:
 
@@ -68,4 +69,4 @@ VARIA_TEST_SQL_SERVER=localhost node prototypes/varia-system/panel/tasks/count.m
 ```
 
 Each does the tasks in the shortest way we know without dragging the mouse, twice, and fails if the second count is another one or if a task does not
-end as asked. Counting starts when the editor is open, and *Apply Changes* counts.
+end as asked. Counting starts when the editor is open, and the click on *OK* or *Apply Changes* counts.

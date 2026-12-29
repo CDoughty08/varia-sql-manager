@@ -1,5 +1,5 @@
 // What the panel works out from a description and the values, without drawing anything.
-import type { Context, Described, DraftOf, Field, Fixed, Incoming, Mapping, Setting, Step, TargetColumn, Values, Written } from '../../description'
+import type { Context, Described, DraftOf, Field, Fixed, Incoming, Mapping, Saved, Setting, Step, TargetColumn, Values, Written } from '../../description'
 import reservedWords from '../../csharp-words.json'
 
 const emptyOf = (setting: Setting): Fixed => {
@@ -223,6 +223,23 @@ export function draftOf(facts: Facts): DraftOf {
   }
   return { settings, described, incoming: facts.context.incoming }
 }
+// --- What is applied ---
+
+export type Content = Omit<Saved, 'step'>
+/** What the step holds if it is applied now. */
+export const contentOf = (step: Step, values: Values, answers: DescribedBy): Content => ({
+  values, described: Object.fromEntries(step.settings.flatMap(setting => { const asked = describedFor(setting, step, values), known = asked === undefined ? undefined : answers[answerKey(setting, asked)]; return known ? [[setting.id, known]] : [] }))
+})
+/** Whether two values say the same. The order of the names in an object means nothing, and neither does a name without a value. */
+function alike(one: unknown, other: unknown): boolean {
+  if (one === other || (one ?? null) === null && (other ?? null) === null) return true
+  if (typeof one !== 'object' || typeof other !== 'object' || !one || !other || Array.isArray(one) !== Array.isArray(other)) return false
+  const first = one as Record<string, unknown>, second = other as Record<string, unknown>
+  return [...new Set([...Object.keys(first), ...Object.keys(second)])].every(name => alike(first[name], second[name]))
+}
+/** A setting that somebody changed and changed back is not changed, also if it now has its default written out. */
+export const differ = (step: Step, one: Content, other: Content) => step.settings.some(setting => !alike(valueOf(setting, one.values), valueOf(setting, other.values)) || !alike(one.described[setting.id], other.described[setting.id]))
+
 /** The value that a button gave, as the panel keeps it. Its shape was looked at before it came here. */
 export function changedTo(setting: Setting, value: unknown): Fixed | undefined {
   if (value === undefined || value === null) return undefined

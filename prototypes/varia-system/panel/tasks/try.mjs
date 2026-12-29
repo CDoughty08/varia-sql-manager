@@ -2,11 +2,11 @@
 // Only some of them: node prototypes/varia-system/panel/tasks/try.mjs 2 3 merge
 // SSIS Studio is the app of this repository, with a profile folder of its own. The scratch database goes away at the end.
 import { spawn } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { connectionText, launch, prepare, remove, repository, savedStep, tool, work } from '../project.mjs'
+import { connectionText, launch, prepare, remove, repository, tool, work } from '../project.mjs'
 import { chosen, lead, newFile, questions, Stopped } from './guide.mjs'
-import { makePanelTask, makeStudioPackage, panelMissing, studioMissing, studioSaved } from './tasks.mjs'
+import { makePanelTask, makeStudioPackage, panelLeft, studioLeft } from './tasks.mjs'
 
 let choice
 try { choice = chosen(process.argv.slice(2)) } catch (error) { console.error(`${error.message}\nUsage: node prototypes/varia-system/panel/tasks/try.mjs [1] [2] [3] [merge]`); process.exit(2) }
@@ -22,10 +22,10 @@ function open(args, env, cwd) {
   const child = spawn(electron, args, { env, cwd, stdio: 'ignore' })
   windows.add(child)
   child.on('exit', () => windows.delete(child)).on('error', error => { windows.delete(child); console.error(error.message) })
-  return { close: () => new Promise(done => { if (!windows.has(child)) { done(); return } child.on('exit', done); child.kill() }) }
+  return { isOpen: () => windows.has(child), close: () => new Promise(done => { if (!windows.has(child)) { done(); return } child.on('exit', done); child.kill() }) }
 }
 
-/** Both programs save a moment after the last change, so what is missing is looked at for a while. */
+/** A program may still be writing, so what is missing is looked at for a while. */
 async function whatIsMissing(look) {
   for (const end = Date.now() + 3000; ;) {
     let missing
@@ -43,28 +43,37 @@ async function openPanel(index) {
   const folder = join(work, `try-${++opened}`)
   await makePanelTask(folder, index, connections)
   goOn()
-  const { args, env } = launch(folder, 'write', connections), panel = open(args, env)
-  for (const end = Date.now() + 30_000; !existsSync(join(folder, 'step.json')) || !existsSync(join(folder, 'open.pid'));) {
-    goOn()
-    if (Date.now() > end) throw new Error('The window of the new panel did not open.')
-    await new Promise(done => setTimeout(done, 100))
+  const shown = join(folder, 'shown'), missing = panelLeft(folder, index)
+  let panel
+  async function show() {
+    remove(shown)
+    const { args, env } = launch(folder, 'write', connections, { shown })
+    panel = open(args, env)
+    for (const end = Date.now() + 30_000; !existsSync(shown);) {
+      goOn()
+      if (Date.now() > end) throw new Error('The window of the new panel did not open.')
+      await new Promise(done => setTimeout(done, 100))
+    }
   }
+  await show()
   return {
     // A window that is killed cannot take back its mark.
     close: async () => { await panel.close(); remove(join(folder, 'open.pid')) },
-    missing: () => whatIsMissing(() => panelMissing(index, savedStep(folder)))
+    // OK, Cancel and the cross close it, and the task may still go on.
+    again: async () => { if (panel.isOpen()) return false; await show(); return true },
+    missing: () => whatIsMissing(missing)
   }
 }
 
 try {
-  const file = makeStudioPackage(join(studioFolder, 'package'), { server, database }), made = statSync(join(studioFolder, 'package', 'LoadOrders.dtsx')).mtimeMs
+  const file = makeStudioPackage(join(studioFolder, 'package'), { server, database }), openStudio = () => open(['.', `--user-data-dir=${join(studioFolder, 'profile')}`, file], env, repository)
   remove(join(studioFolder, 'profile'))
-  if (choice.only.length) open(['.', `--user-data-dir=${join(studioFolder, 'profile')}`, file], env, repository)
+  let program = choice.only.length ? openStudio() : undefined
   const report = await lead({
     ask, file: kept, ...choice, openPanel,
-    async studioMissing(index) {
-      const missing = await whatIsMissing(() => studioMissing(index, studioSaved(file, index)))
-      return missing.length && statSync(file).mtimeMs === made ? ['The package has never been saved. Press "Apply Changes" in the editor, and then Ctrl+S.', ...missing] : missing
+    studio(index) {
+      const missing = studioLeft(file, index)
+      return { missing: () => whatIsMissing(missing), again() { if (program.isOpen()) return false; program = openStudio(); return true } }
     }
   })
   console.log(`\n${report}\nThis is also in ${kept}`)

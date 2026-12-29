@@ -1,6 +1,7 @@
 // A panel drawn from a description. It knows kinds of controls, and nothing about any step.
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import Icon from '../../../../../../src/renderer/src/Icon'
+import DialogFooter from '../../../../../../src/renderer/src/kit/DialogFooter'
 import InlineError from '../../../../../../src/renderer/src/kit/InlineError'
 import PropertyField, { fieldAria, FieldHints, FieldHintStrip } from '../../../../../../src/renderer/src/kit/PropertyField'
 import Segmented, { segmentedMaximum } from '../../../../../../src/renderer/src/kit/Segmented'
@@ -15,7 +16,7 @@ import Fields from './Fields'
 import { useHistory } from './history'
 import Mapper, { type AskState } from './Mapper'
 import ModeButton from './ModeButton'
-import { answerKey, asCode, columnsOf, describedFor, draftOf, errorOf, fits, isShown, changedTo, mappedBy, needsOf, unusedOf, valueOf, variableNow, type DescribedBy, type Facts, type Need } from './model'
+import { answerKey, asCode, columnsOf, contentOf, describedFor, differ, draftOf, errorOf, fits, isShown, changedTo, mappedBy, needsOf, unusedOf, valueOf, variableNow, type DescribedBy, type Facts, type Need } from './model'
 import SampleView from './SampleView'
 import TextView from './TextView'
 
@@ -41,14 +42,61 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const facts: Facts = useMemo(() => ({ step, values, context, answers }), [step, values, context, answers]), latest = useRef(facts)
   latest.current = facts
   // Each stay in a field is one typing. The number goes into the history.
-  const stay = useRef(0), before = useRef(new Map<string, Written>())
+  const visit = useRef(0), before = useRef(new Map<string, Written>())
   /** The field with typing in it that has not been left yet. Only that makes leaving a field a change. */
   const touched = useRef<string>(undefined)
 
+  // Everything here is a draft. Only OK and Apply write it into the step.
+  const content = useMemo(() => contentOf(step, values, answers), [step, values, answers]), [applied, setApplied] = useState(content), changed = useMemo(() => differ(step, content, applied), [step, content, applied])
+  /** OK or Apply was pressed. It may still wait for an answer of the extension that belongs into the step, such as the columns. */
+  const [ending, setEnding] = useState<'ok' | 'apply'>(), [settling, setSettling] = useState(0), [did, setDid] = useState<{ readonly failed?: string }>(), [leaving, setLeaving] = useState(false)
+  const now = useRef({ changed, ending, leaving }), okButton = useRef<HTMLButtonElement>(null), keepButton = useRef<HTMLButtonElement>(null), back = useRef<{ readonly at: HTMLElement; readonly field: string | undefined }>(undefined)
+  now.current = { changed, ending, leaving }
+  const waits = settling > 0 || Object.values(asking).some(state => state.busy), held = ending === 'ok' || leaving
+  const stopEnding = (failed?: string) => { setEnding(undefined); if (failed) { setDid({ failed }); if (!document.activeElement?.closest('.dialog-footer')) okButton.current?.focus() } }
+  /** What went wrong while OK or Apply waited was not seen before, so nothing is applied until somebody presses again. */
+  const failedMeanwhile = (why: string) => { if (now.current.ending && why !== 'gone') stopEnding('The extension reported an error, so nothing is applied yet. Press again to apply it like this.') }
+  const finish = async (how: 'ok' | 'apply') => {
+    if (changed) {
+      const answer = await window.panel.save({ step: step.id, ...content })
+      if (!answer.ok) { stopEnding(answer.message); return }
+      setApplied(content); setDid({})
+    }
+    if (how === 'ok') window.panel.close(); else setEnding(before => before === how ? undefined : before)
+  }
+  useEffect(() => { if (ending && !waits) void finish(ending) }, [ending, waits]) // eslint-disable-line
+  useEffect(() => { setDid(before => before?.failed ? undefined : before) }, [content])
+  const press = (how: 'ok' | 'apply') => { setDid(before => before?.failed ? undefined : before); setEnding(how) }
+
+  /** Closes, or asks first if something is not applied. A text that was typed and not taken yet is taken by leaving its field. */
+  const leave = () => {
+    if (now.current.leaving) return
+    if (now.current.ending) stopEnding()
+    const at = document.activeElement as HTMLElement | null
+    back.current = at ? { at, field: at.closest<HTMLElement>('[data-field]')?.dataset.field?.slice('setting-'.length) } : undefined
+    at?.blur()
+    setTimeout(() => { if (now.current.changed) setLeaving(true); else window.panel.close() })
+  }
+  const stay = () => { setLeaving(false) }
   useEffect(() => {
-    const described = Object.fromEntries(step.settings.flatMap(setting => { const asked = describedFor(setting, step, values), known = asked === undefined ? undefined : answers[answerKey(setting, asked)]; return known ? [[setting.id, known]] : [] }))
-    window.panel.save({ step: step.id, values, described })
-  }, [step, values, answers])
+    if (leaving) { keepButton.current?.focus(); return }
+    if (!back.current) return
+    const { at, field } = back.current
+    back.current = undefined
+    if (now.current.ending) okButton.current?.focus(); else if (at.isConnected) at.focus(); else if (field) fieldOf(field)?.querySelector<HTMLElement>(focusable)?.focus()
+  }, [leaving])
+  useEffect(() => {
+    const unapplied = () => now.current.changed || document.querySelector('[data-draft]') !== null
+    const unload = (event: BeforeUnloadEvent) => { if (unapplied()) { event.preventDefault(); leave() } }
+    const escape = (event: globalThis.KeyboardEvent) => {
+      // An open list or menu, and a cell with typing in it, take the key themselves. A list of the browser does not say so.
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || document.querySelector('select:open')) return
+      event.preventDefault()
+      if (now.current.leaving) stay(); else if (now.current.ending) stopEnding(); else leave()
+    }
+    addEventListener('beforeunload', unload); addEventListener('keydown', escape)
+    return () => { removeEventListener('beforeunload', unload); removeEventListener('keydown', escape) }
+  }, []) // eslint-disable-line
 
   const describe = useCallback(async (setting: Setting, again: boolean) => {
     const now = latest.current, asked = describedFor(setting, step, now.values)
@@ -60,10 +108,11 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     const missing = answer.ok ? answer.result.missing : undefined
     if (answer.ok && !missing) setAnswers(all => ({ ...all, [key]: { for: asked, items: answer.result.items } }))
     setAsking(all => ({ ...all, [key]: missing ? { failed: { why: 'missing', message: missingIs(missing) } } : answer.ok ? {} : { failed: answer } }))
+    if (missing || !answer.ok) failedMeanwhile(answer.ok ? 'missing' : answer.why)
   }, [step])
   const missingIs = (id: string) => `${step.settings.find(item => item.id === id)?.label ?? id} has no value that can be used.`
   /** Presses a button of the extension. Its answer is one change, unless somebody changed a setting that it was asked with. */
-  const press = async (setting: Setting) => {
+  const pressButton = async (setting: Setting) => {
     const key = `button ${setting.id}`, asked = draftOf(latest.current)
     setAsking(all => ({ ...all, [key]: { busy: true } }))
     const answer = await ask<Change>(setting.button!.method, asked, new AbortController().signal)
@@ -71,11 +120,12 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     const value = answer.ok && !missing && !late ? changedTo(setting, answer.result.value) : undefined
     if (value !== undefined) { history.set(setting.id, { mode: 'fixed', value }); settled(setting.id) }
     setAsking(all => ({ ...all, [key]: !answer.ok ? { failed: answer } : missing ? { failed: { why: 'missing', message: missingIs(missing) } } : late ? { failed: { why: 'late', message: 'A setting was changed meanwhile, so nothing was done. Press again.' } } : { did: answer.result.message } }))
+    if (!answer.ok || missing || late) failedMeanwhile(answer.ok ? 'missing' : answer.why)
   }
   /** A typed value is settled when its field is left. A change that was taken back is none. */
   const left = (id: string) => { if (touched.current === id) { touched.current = undefined; settled(id) } }
   /** A new value is settled. Columns that depend on it are read, as when somebody connects. */
-  const settled = (id: string) => setTimeout(() => { setSettles(times => times + 1); for (const setting of step.settings) if (setting.describe?.reads.includes(id)) void describe(setting, false) })
+  const settled = (id: string) => { setSettling(count => count + 1); setTimeout(() => { setSettling(count => count - 1); setSettles(times => times + 1); for (const setting of step.settings) if (setting.describe?.reads.includes(id)) void describe(setting, false) }) }
 
   const shown = step.settings.filter(setting => isShown(setting, step, values))
   /** Why the columns could not be read. An extension that is not here is no error of the setting. */
@@ -123,13 +173,13 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return
     const key = event.key.toLowerCase(), undo = key === 'z' && !event.shiftKey, redo = key === 'y' || key === 'z' && event.shiftKey
     // A text that is not a value yet is taken back by the field itself.
-    if (!undo && !redo || (event.target as HTMLElement).closest('[data-draft]')) return
+    if (!undo && !redo || held || (event.target as HTMLElement).closest('[data-draft]')) return
     event.preventDefault(); event.stopPropagation()
     goBack(undo)
   }
 
   const control = (setting: Setting, now: Written, aria: object): ReactNode => {
-    const id = `setting-${setting.id}`, type = (written: Written) => history.set(setting.id, written, `${setting.id} ${stay.current}`), pick = (value: Fixed) => { history.set(setting.id, { mode: 'fixed', value }); settled(setting.id) }
+    const id = `setting-${setting.id}`, type = (written: Written) => history.set(setting.id, written, `${setting.id} ${visit.current}`), pick = (value: Fixed) => { history.set(setting.id, { mode: 'fixed', value }); settled(setting.id) }
     if (now.mode === 'code') return <CodeBox key="code" value={now.text} language="csharp" label={`${setting.label}, C#`} lines={2} describedBy={(aria as { 'aria-describedby'?: string })['aria-describedby']} onChange={text => type({ mode: 'code', text })} />
     if (now.mode === 'variable') {
       return <Combo key="variable" id={id} value={now.text} label={`Variables for ${setting.label}`} aria={aria} placeholder={setting.modes && setting.whenEmpty || 'Name of a variable'} onType={text => type({ mode: 'variable', text })} onPick={item => history.set(setting.id, { mode: 'variable', text: item.value })}
@@ -175,7 +225,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const pressable = (setting: Setting, name: string) => {
     const { busy, failed, did } = asking[`button ${setting.id}`] ?? {}
     return <div className="panel-button">
-      <button type="button" aria-disabled={busy || undefined} onClick={() => { if (!busy) void press(setting) }}><Icon name="refresh" spin={busy} />{name}</button>
+      <button type="button" aria-disabled={busy || undefined} onClick={() => { if (!busy) void pressButton(setting) }}><Icon name="refresh" spin={busy} />{name}</button>
       {failed ? failed.why === 'gone' ? <p className="mapper-note" role="status">{failed.message}</p> : <InlineError message={failed.message} copy={false} /> : <p className="mapper-note" role="status">{did}</p>}
     </div>
   }
@@ -198,8 +248,11 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const askSample = useCallback((method: string, of: DraftOf, signal: AbortSignal) => ask<Sample>(method, of, signal), [])
   const changedLabel = history.last && step.settings.find(item => item.id === history.last?.setting)?.label
 
-  return <FieldHints><Moves value={history.moves}><main className="panel" aria-label={step.name} onKeyDownCapture={keyDown} onFocusCapture={() => { stay.current++ }}>
-    <header>
+  const wrong = `${errors.size} ${errors.size === 1 ? 'error' : 'errors'}`
+  const says = ending && waits ? 'Waiting for the extension. Then it is applied.' : changed ? errors.size ? `Not applied yet. It can be applied, also with ${wrong}.` : 'Not applied yet.' : did && !did.failed ? errors.size ? `Applied, with ${wrong}.` : 'Applied.' : 'Nothing to apply.'
+
+  return <FieldHints><Moves value={history.moves}><main className="panel" aria-label={step.name} onKeyDownCapture={keyDown} onFocusCapture={() => { visit.current++ }}>
+    <header inert={held}>
       <h1>{step.icon && <Icon name={step.icon as IconId} />}{step.name}</h1>
       {step.help && <p>{step.help}</p>}
       <div className="panel-bar">
@@ -217,12 +270,28 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
         {mappers.length > 0 && need('warning', !mapped.length ? 'Which incoming columns are used is not known yet' : unused.length ? `${unused.length} incoming ${unused.length === 1 ? 'column is' : 'columns are'} not used: ${unused.map(item => item.text).join(', ')}` : 'Every incoming column is used', unused)}
       </div>
     </header>
-    <div className="panel-rows">
+    <div className="panel-rows" inert={held}>
       {listed.map((setting, index) => <Fragment key={setting.id}>{setting.section && setting.section !== listed[index - 1]?.section && <h2>{setting.section}</h2>}{row(setting)}</Fragment>)}
       {!listed.length && <p className="mapper-note">{filter === 'errors' ? 'No errors.' : 'Every setting is fixed.'}</p>}
       {step.samples.map(sample => <SampleView key={sample.method} sample={sample} draft={draft} settles={settles} ask={askSample} missingIs={missingIs} />)}
       {step.views.map(view => <TextView key={view.method} view={view} draft={draft} typing={history.typing} ask={askView} />)}
     </div>
     <FieldHintStrip />
+    {/* One of the two is always there, and both are as high, so nothing above moves. */}
+    {leaving ? <DialogFooter className="is-confirming">
+      <div role="alertdialog" aria-labelledby="leaving" className="panel-leaving">
+        <span id="leaving" title="There are changes that are not applied.">There are changes that are not applied.</span>
+        <button ref={keepButton} type="button" className="ui-button" onClick={stay}>Keep editing</button>
+        <button type="button" className="ui-button" onClick={() => window.panel.close()}>Discard</button>
+        <button type="button" className="ui-button primary" onClick={() => { setLeaving(false); press('ok') }}>Apply and close</button>
+      </div>
+    </DialogFooter> : <DialogFooter>
+      {did?.failed ? <span className="panel-state" data-failed="" role="alert" title={did.failed}><Icon name="error" /><span id="state">{did.failed}</span></span> : <span className="panel-state" title={says}><span id="state">{says}</span></span>}
+      {/* Not on every key. A screen reader hears the rest from the buttons. */}
+      <span className="unseen" role="status">{did?.failed ? '' : ending && waits || did && !changed ? says : ''}</span>
+      <button ref={okButton} type="button" className="ui-button primary" aria-describedby="state" onClick={() => press('ok')}>OK</button>
+      <button type="button" className="ui-button" title="Close, and drop what is not applied" onClick={() => { if (ending) stopEnding(); else window.panel.close() }}>Cancel</button>
+      <button type="button" className="ui-button" aria-describedby="state" aria-disabled={!changed || undefined} onClick={() => { if (changed) press('apply') }}>Apply</button>
+    </DialogFooter>}
   </main></Moves></FieldHints>
 }

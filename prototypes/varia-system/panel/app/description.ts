@@ -80,7 +80,10 @@ export type Answer<T> = { readonly ok: true; readonly result: T } | { readonly o
 
 export interface PanelApi {
   open(): Promise<{ readonly step: Step; readonly saved: Saved | null; readonly context: Context }>
-  save(saved: Saved): void
+  /** Writes the step. Nothing else does. */
+  save(saved: Saved): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }>
+  /** Closes the window without asking. */
+  close(): void
   ask<T>(question: Question): Promise<Answer<T>>
   cancel(id: number): void
 }

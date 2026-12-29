@@ -1,5 +1,5 @@
 // The write panel against a real SQL Server, in a scratch database with 5,000 tables. Uses the VARIA_TEST_SQL_* variables.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionText, here, makeProject, savedStep, tool, work } from '../project.mjs'
 import { check, runCases, same, until } from './cases.mjs'
@@ -12,10 +12,12 @@ const began = performance.now(), database = tool('Scratch', ['make', '5000']).tr
 console.log(`Made a scratch database with 5,002 tables in ${((performance.now() - began) / 1000).toFixed(1)} s`)
 const connections = { warehouse: connectionText({ server, database, user, password }) }
 const saved = () => savedStep(folder).values
-const savedAs = async wanted => { try { await until('the saved step', () => { try { same(saved(), wanted); return true } catch { return false } }, 5) } catch { same(saved(), wanted) } }
+let opened
+/** Applies what is in the panel, and looks at the step. A step that was never applied has no file. */
+const savedAs = async wanted => { await opened.hands.apply(); same(existsSync(join(folder, 'step.json')) ? saved() : {}, wanted) }
 async function using(run) {
   makeProject(folder, connections)
-  const panel = await openPanel(folder, 'write', connections)
+  const panel = opened = await openPanel(folder, 'write', connections)
   try { await run(panel) } finally { await panel.close() }
   same(panel.problems, [])
 }
@@ -111,6 +113,7 @@ try {
       await type('master.dbo.Orders')
       await press('Enter')
       await page.locator('.mapper').getByText('Connection has no value that can be used.').waitFor()
+      await opened.hands.apply()
       same(savedStep(folder).described, {})
       await reach('combobox', 'Connection')
       await press('End')
@@ -148,6 +151,7 @@ try {
         await type('dbo.Orders')
         await press('Enter')
         await find('gridcell', /^Note: /).waitFor()
+        await panel.hands.apply()
         const items = savedStep(folder).described.Map.items, all = { CheckConstraints: true, FireTriggers: true, KeepNulls: true, TableLock: false, KeepIdentity: false }
         let number = 0
         const rows = (count, more) => Array.from({ length: count }, () => ({ OrderId: 100_000 - ++number, OrderNo: `L${number}`, CustomerId: 1, Amount: 5, Note: null, ...more }))
@@ -216,6 +220,7 @@ try {
     'the shown SQL of a merge does what the panel says': () => using(async panel => {
       await fill(panel)
       // The editor draws only what is in view, so the text comes from the same question that the view asked.
+      await panel.hands.apply()
       const { step, values, described } = savedStep(folder)
       same(step, 'SqlServer.WriteToSqlServer')
       const draft = {

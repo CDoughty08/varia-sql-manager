@@ -9,7 +9,10 @@ export async function openPanel(folder, step, connections, more) {
   page.on('pageerror', error => problems.push(error.message))
   page.on('console', message => { if (message.type() === 'error') problems.push(message.text()) })
   await page.getByRole('main').waitFor()
-  return { app, page, problems, starts: () => app.evaluate(() => globalThis.extension.starts), running: () => app.evaluate(() => globalThis.extension.running), hands: hands(page), close: () => app.close() }
+  const ended = new Promise(done => app.once('close', done))
+  return { app, page, problems, starts: () => app.evaluate(() => globalThis.extension.starts), running: () => app.evaluate(() => globalThis.extension.running), hands: hands(page), ended,
+    // Without the question about what is not applied.
+    close: async () => { if (!page.isClosed()) await page.evaluate(() => window.panel.close()).catch(() => {}); await ended } }
 }
 
 export function hands(page) {
@@ -29,7 +32,12 @@ export function hands(page) {
   const type = text => page.keyboard.type(text)
   /** Replaces the text of the field that has the focus. */
   const retype = async text => { await press('ControlOrMeta+a'); await type(text) }
-  return { press, find, reach, type, retype }
+  /** Presses Apply if it is on, without moving the focus, so a test can go on where it was. Waits until nothing is on its way. */
+  const apply = async () => {
+    const press = () => page.evaluate(() => { const button = [...document.querySelectorAll('.dialog-footer button')].find(item => item.textContent === 'Apply'); if (button?.getAttribute('aria-disabled') !== 'true') button?.click(); return document.getElementById('state')?.textContent })
+    for (const end = Date.now() + 5000; !/^(Applied|Nothing)/.test(await press()) && Date.now() < end;) await new Promise(done => setTimeout(done, 50))
+  }
+  return { press, find, reach, type, retype, apply }
 }
 
 /** Every element that takes the focus and has no role or no name, as a screen reader gets them. */

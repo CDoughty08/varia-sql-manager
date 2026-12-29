@@ -51,6 +51,16 @@ export const report = ({ results, merge }) => [
 ].join('\n')
 
 const fault = 'Look at the first thing you change: this editor can lose it, or mix it with the old text.'
+/** The most likely reason, and what was saved cannot show it. */
+const notSaved = {
+  panel: 'What the window shows counts only after OK or Apply there.',
+  studio: 'What the editor shows counts only after "Apply Changes" there, and then Ctrl+S in SSIS Studio.'
+}
+const toBoxes = 'Click "Open Control Flow Designer", and then the tab "Data Flow".'
+const reopened = {
+  panel: '  The window was closed, so it opens again now, with what was applied last.',
+  studio: `  SSIS Studio was closed, so it opens again now, with what was saved last. ${toBoxes}`
+}
 const opening = '  The window of the new panel is being opened. Wait for the next question.'
 /** What to do, from the command line: the numbers of the tasks and "merge". Nothing means all. */
 export function chosen(words) {
@@ -59,21 +69,23 @@ export function chosen(words) {
   return words.length ? { only: all.filter(index => words.includes(String(index + 1))), merge: words.includes('merge') } : { only: all, merge: true }
 }
 
-/** Leads through the tasks. `openPanel(index)` gives a window with `missing` and `close`. Both `missing(index)` say in words what
- * is not yet as the task asks. Whatever is known is written into `file` at once. `clock` gives milliseconds. */
-export async function lead({ ask, say = console.log, file, only = [...tasks.keys()], merge = true, openPanel, studioMissing, clock = () => performance.now() }) {
+/** Leads through the tasks. `openPanel(index)` gives the window of the new panel, and `studio(index)` that of SSIS Studio. Their
+ * `missing` says in words what is not yet as the task asks, and their `again` opens the window once more if it was closed, and
+ * says whether it did. Whatever is known is written into `file` at once. `clock` gives milliseconds. */
+export async function lead({ ask, say = console.log, file, only = [...tasks.keys()], merge = true, openPanel, studio, clock = () => performance.now() }) {
   const found = { results: tasks.map(() => ({})) }
   const keep = () => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, report(found)) }
-  async function time(index, program, what, missing) {
+  async function time(index, program, what, { missing, again }) {
     await ask(`${what}\n  Press Enter here when you start.`)
     const done = {}
     // Only the time in which somebody works on the task counts, and not the time for reading what is missing.
+    const goOn = async () => { if (await again()) say(reopened[program]) }
     for (let spent = 0; ;) {
       const began = clock()
       await ask('  Press Enter here when you are done.')
       spent += clock() - began
       if (spent < 2000) {
-        if (!/^yes$/i.test(await ask(`  That was only ${(spent / 1000).toFixed(1)} s. Write yes if the task is really done. Just press Enter to go on with it:`))) continue
+        if (!/^yes$/i.test(await ask(`  That was only ${(spent / 1000).toFixed(1)} s. Write yes if the task is really done. Just press Enter to go on with it:`))) { await goOn(); continue }
         done.sure = true
       } else delete done.sure
       done.seconds = Math.round(spent / 1000)
@@ -83,8 +95,9 @@ export async function lead({ ask, say = console.log, file, only = [...tasks.keys
       done.missing = await missing()
       keep()
       if (!done.missing.length) { say('  The task ended as asked.'); break }
-      say(`  The task is not yet as asked:\n${done.missing.map(text => `    - ${text}`).join('\n')}`)
+      say(`  The task is not yet as asked:\n${done.missing.map(text => `    - ${text}`).join('\n')}\n  ${notSaved[program]}`)
       if (/^leave$/i.test(await ask('  Press Enter to go on with it, and the time goes on too. Or write leave to leave it like this:'))) break
+      await goOn()
     }
     done.remark = await ask(`  ${done.seconds} s. Write what you noticed, or just press Enter:`)
     keep()
@@ -92,7 +105,7 @@ export async function lead({ ask, say = console.log, file, only = [...tasks.keys
   }
   if (only.length) await ask(`
 SSIS Studio opens with the package LoadOrders. It is not your own Varia, and it shares no settings with it.
-  1. Click "Open Control Flow Designer", and then the tab "Data Flow".
+  1. ${toBoxes}
   2. You see three boxes called Task 1, Task 2 and Task 3. A double click on a box opens its editor.
 SSIS Studio has a known fault. Each time an editor opens, it can lose the first change you make in a list or a text field. A
 list jumps back to the old value. A text field loses the first letter, or keeps its old text in front of the new one. Look
@@ -104,10 +117,14 @@ Press Enter here when you see the boxes.`)
     const inPanel = async () => {
       say(opening)
       const panel = await openPanel(index)
-      await time(index, 'panel', `  New panel: use the window that opens now. It saves by itself.${index ? `\n  It starts where task ${index} ends if it is done as asked, whatever you did there.` : ''}`, () => panel.missing())
+      await time(index, 'panel', `  New panel: use the window that opens now, and end with "OK".${index ? `\n  It starts where task ${index} ends if it is done as asked, whatever you did there.` : ''}`, panel)
       await panel.close()
     }
-    const inStudio = () => time(index, 'studio', `  SSIS Studio: double-click the box Task ${index + 1}, and end with "Apply Changes".\n  ${fault}`, () => studioMissing(index))
+    const inStudio = async () => {
+      const program = studio(index)
+      if (await program.again()) say(reopened.studio)
+      await time(index, 'studio', `  SSIS Studio: double-click the box Task ${index + 1}, and end with "Apply Changes".\n  ${fault}`, program)
+    }
     // Whoever has done a task once is quicker the next time, so the two take turns at being first.
     for (const run of index % 2 ? [inStudio, inPanel] : [inPanel, inStudio]) await run()
     found.results[index].verdict = await ask(`  Task ${index + 1}: is the new panel at least as quick and clear as SSIS Studio? Write yes or no, and why if you like:`)
@@ -118,6 +135,7 @@ Press Enter here when you see the boxes.`)
   const panel = await openPanel(2)
   found.merge = await ask(`
 Only in the new panel, without a time: change the step to a merge with the key OrderNo, and look at its Exact SQL.
+You need not press OK for that.
 Write what you noticed, or just press Enter:`)
   keep()
   await panel.close()

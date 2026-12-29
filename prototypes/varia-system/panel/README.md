@@ -19,7 +19,7 @@ panel with an empty step. When you close the window or press Ctrl+C, it drops th
 | --- | --- |
 | `--server <name>` | Another server than `localhost` |
 | `--database <name>` | A database of your own instead of `--scratch`. It is only read |
-| without `--new` | Goes on with the step as you left it |
+| without `--new` | Goes on with the step as you last applied it |
 | `--step loop` | *For each*. It needs no `--scratch` |
 | `--step file` | *Read a text file*. The connection is called `landing`. Its files are in `artifacts/varia-panel/project-file/files`, and you can add your own |
 | `--step labels` | The made-up step, in the same panel |
@@ -37,7 +37,11 @@ One step can be open in one window at a time. It signs in with Windows, or with 
 | Enter on *Go to* at the top | To the first thing that is missing or wrong, or to the first incoming column that is not used |
 | The arrow keys in a list of columns | Another cell. Enter changes it, Delete takes the column away |
 | Enter on the small button at the end of a row | Fixed, Variable or C# |
-| Ctrl+Z, Ctrl+Y | Undo and redo, for the whole panel |
+| Ctrl+Z, Ctrl+Y | Undo and redo, for the whole panel, also back over an Apply |
+| Escape | Closes an open list or menu. Otherwise it is *Cancel*, and asks first if something is not applied |
+
+Nothing is written before **OK** or **Apply**. *OK* applies and closes, *Apply* applies and stays open, and *Cancel* closes and drops
+what is not applied. Closing the window asks first. The columns, the sample and the exact SQL already follow what you change.
 
 ## What is where
 

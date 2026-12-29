@@ -18,20 +18,17 @@ const extension = new ExtensionProcess({ host: start.host, file: join(start.proj
 // The tests read how often a process was started.
 globalThis.extension = extension
 
-let latest, saving
-/** Writes the newest state, and never half of it. Windows refuses to replace a file that a scanner has open for a moment. */
-async function save() {
-  while (latest) {
-    const text = latest
-    latest = undefined
-    await writeFile(stepFile + '.new', text)
-    for (let left = 40; ; left--) {
-      try { await rename(stepFile + '.new', stepFile); break } catch (error) { if (!left || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error }
-      await new Promise(done => setTimeout(done, 50))
-    }
+let saving = Promise.resolve()
+/** Writes the step, and never half of it. Windows refuses to replace a file that a scanner has open for a moment. */
+async function write(saved) {
+  await writeFile(stepFile + '.new', JSON.stringify(saved, null, 2))
+  for (let left = 40; ; left--) {
+    try { await rename(stepFile + '.new', stepFile); return } catch (error) { if (!left || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error }
+    await new Promise(done => setTimeout(done, 50))
   }
 }
-const saveSoon = saved => { latest = JSON.stringify(saved, null, 2); saving ??= save().catch(error => console.error(`The step was not saved: ${error.message}`)).finally(() => { saving = undefined }) }
+/** One after the other, so two of them never write into the same file. A failure is an answer, and the panel stays open with it. */
+const save = saved => saving = saving.then(() => write(saved)).then(() => ({ ok: true }), error => { console.error(`The step was not saved: ${error.message}`); return { ok: false, message: `The step could not be written${error.code ? ` (${error.code})` : ''}. Nothing was applied.` } })
 
 // Which methods the page may ask for, and what each of them has to answer.
 const methods = new Map([
@@ -70,8 +67,11 @@ async function open() {
     return said.ok && !methods.get(method)(said.result) ? { ok: false, why: 'failed', message: 'The extension answered with something else than what belongs here.' } : said
   })
   ipcMain.on('cancel', (event, id) => { if (trusted(event)) extension.cancel(id) })
-  ipcMain.on('save', (event, saved) => { if (trusted(event)) saveSoon(saved) })
+  answer('save', save)
+  // Closing by hand goes through the page, which asks first if something is not applied. This is its own word, so nothing asks again.
+  ipcMain.on('close', event => { if (trusted(event)) window.destroy() })
   await window.loadURL(page)
+  if (start.shown) writeFileSync(start.shown, '')
 }
 
 app.enableSandbox()

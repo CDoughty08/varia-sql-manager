@@ -59,7 +59,7 @@ export default function Fields({ id, label, setting, fields, aria, onChange }: {
       </div>)}
     </div>}
     <div className="mapper-add">
-      <input ref={add} className="property-input" data-draft={added ? true : undefined} type="text" aria-label={`Name of a new column in ${label}`} placeholder="Name of a new column" maxLength={400} value={added} onChange={event => setAdded(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addOne() } }} />
+      <input ref={add} className="property-input" data-draft={added ? true : undefined} type="text" aria-label={`Name of a new column in ${label}`} placeholder="Name of a new column" maxLength={400} value={added} onChange={event => setAdded(event.target.value)} onBlur={addOne} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addOne() } }} />
       <button type="button" aria-label={`Add the column to ${label}`} onClick={addOne}><Icon name="add" />Add</button>
     </div>
   </div>

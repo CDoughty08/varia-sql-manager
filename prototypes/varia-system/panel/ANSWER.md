@@ -14,7 +14,7 @@ and [forms and looks](../../../docs/platform-extensions.md#forms-and-looks).
 **Not given yet.** Whether the panel is at least as quick and clear as the one in SSIS Studio is for the owner to say. The
 owner did [the three tasks](tasks/README.md) on 2026-12-28 and said *yes*, *mostly* and *yes*
 ([word for word](#by-hand-the-three-tasks)). *Mostly* is not a yes, so this is not a keep now. The panel was [repaired
-afterwards](#repaired-after-the-tasks), and the verdict stays open until the owner has looked at it again. That has not been
+afterwards](#repaired-after-the-tasks) and got [OK, Cancel and Apply](#ok-cancel-and-apply), and the verdict stays open until the owner has looked at it again. That has not been
 done. No fair comparison of times exists yet either. What the proof shows so far:
 
 - The three panels can be described and drawn. No code of the panel names SQL Server or a step. *For each* and *Read a text
@@ -22,10 +22,11 @@ done. No fair comparison of times exists yet either. What the proof shows so far
 - Every setting can be filled, undone and redone with the keyboard only, and every control has a role and a name.
 - Without its extension a panel opens with all values. Only the lists, the columns, the sample and the SQL say that they
   need it.
+- Nothing is written into the step before OK or Apply, and Cancel drops the rest.
 - Opening a panel starts no code of the extension. Opening a list does, in a process of its own.
 - The sample of a text file shows each line beside the row it gives, or beside what is wrong with it.
-- The shortest way through each task takes fewer keys and clicks than in SSIS Studio. That is a count, and not how a person
-  does it for the first time.
+- The shortest way through tasks 1 and 2 takes fewer keys and clicks than in SSIS Studio, and through task 3 as many. That is a
+  count, and not how a person does it for the first time.
 - The list of controls in the design is not complete. See [What would change in the design](#what-would-change-in-the-design).
 
 ## Numbers
@@ -38,17 +39,19 @@ With dragging, some of these counts would be lower.
 
 | Task | New panel | SSIS Studio |
 | --- | --- | --- |
-| 1. Pick the connection and the table, and add rows | 4 + 0 | 4 + 10 |
-| 2. Map one column by hand, and keep the identity numbers | 3 + 0 | 5 + 7 |
-| 3. Turn the table lock on, and change the batch size | 2 + 3 | 3 + 3 |
+| 1. Pick the connection and the table, and add rows | 5 + 0 | 4 + 10 |
+| 2. Map one column by hand, and keep the identity numbers | 4 + 0 | 5 + 7 |
+| 3. Turn the table lock on, and change the batch size | 3 + 3 | 3 + 3 |
 | Change to a merge with a key, and show its SQL | 4 + 0 | It has no merge |
 
-Both programs were counted twice, with the same result, and again after the repairs. No number changed. What to know about the numbers:
+Both programs were counted twice, with the same result, and again after the buttons came. Each task has one click more in the new
+panel since then, for *OK*. What to know about the numbers:
 
 - In SSIS Studio the name of the table is typed, as `Orders`. It has no list of tables there. With `dbo.Orders` it is 4 more.
 - The names of the target columns are typed there too, because a new destination does not know them.
   *Refresh Metadata*, outside the editor, was not used.
-- *Apply Changes* is one of the clicks. Saving the package with Ctrl+S is not counted. The new panel saves by itself.
+- *OK* and *Apply Changes* are one of the clicks. *OK* writes the step. In SSIS Studio the package is saved with Ctrl+S after that,
+  which is not counted. The merge ends with a look at its SQL, so it has no *OK*.
 - One key of task 1 is there only because of a fault: each time the editor opens, it can lose the first change in a list or a
   text field. In tasks 2 and 3 a checkbox is changed first, which is not lost. Whoever begins with the text there gets
   `order_norderNo` or `50000000` and has to put it right, so the times of the owner can hold more than these counts.
@@ -86,6 +89,8 @@ run the tests with your own SQL Server.
 - The loop as it stands in a graph. Nothing runs, and a name used in the steps inside is not followed.
 - A mapping with C# in one column. All of the mapping can be a variable or C#, not a single row of it.
 - Views, and tables in another database than that of the connection. Such a name is refused.
+- Shutting the computer down while something is not applied. Only closing the window was tried.
+- Escape in an open list of the browser, on a Mac. It is a menu of the system there. The lists of the panel were tried.
 - What to do with extra incoming columns, foreign keys and triggers under Replace, and the warnings that go with them.
 - Limits on memory and on what the process of an extension may reach. It is only ended when it takes more than 20
   seconds or sends more than 8 MB.
@@ -135,6 +140,7 @@ The same section would also have to say:
   it worked, nothing is written. Reading the names from a file must keep the types that were settled before.
 - **A column mapper also shows the other side.** Incoming columns that fill nothing have rows of their own, from which they
   can be sent to a column. The panel says above all settings what is missing, and leads there.
+- **What is applied, and when.** See [OK, Cancel and Apply](#ok-cancel-and-apply).
 - **A text view gets old.** Until the new text is there, the old one is marked as old.
 - **Answers are not trusted.** An extension can answer with anything, so the app looks at the shape of every answer before the
   panel gets it.
@@ -146,6 +152,29 @@ Two sentences elsewhere:
 - The mock calls the settings *Keep identity values*, *Lock the whole table* and *Keep empty values*. The new names stand in
   [the next section](#names).
 
+### OK, Cancel and Apply
+
+The design does not say how a panel ends. The owner decided it on 2026-12-28, asked whether panels should work without these
+buttons: *Keep the buttons, a user should be able to cancel a change if they want. With no buttons, even if undo/redo can "fix"
+it, it feels odd.*
+
+So every panel has the three. The owner's words say no more than that. How they work is our suggestion, and is built like this:
+
+- What you change is a draft. The step changes only with *OK* and *Apply*. The columns, the sample and the exact SQL follow the draft.
+- *OK* applies and closes. *Apply* applies and stays open, and is off while nothing has changed. A setting that was changed back
+  counts as not changed.
+- *Cancel* closes and drops what came after the last *Apply*. It does not ask, because it says what it does.
+- Closing the window asks first if something is not applied: keep editing, discard, or apply and close. Escape does the same
+  if no list or menu is open.
+- Undo and redo work in the draft, also back over an *Apply*. The step then changes with the next *OK* or *Apply*.
+- A step with errors can be applied, because nobody has to finish it in one go. The line beside the buttons says so, with the
+  number of errors. After task 1 the step still has one.
+- If columns are still being read, or a button of the extension still works, *OK* and *Apply* wait for the answer. If the extension reports an error meanwhile, nothing is applied
+  until you press again, so that closing does not hide it.
+- If the step cannot be written, the panel says so and stays open.
+- A name in *Add a column* counts when you leave its field, so *OK* does not lose it.
+- Without its extension a step keeps every byte until something is applied, and then every value that was not changed.
+
 ## Repaired after the tasks
 
 The remarks of the owner led to these repairs. Each has a test that fails without it.
@@ -156,6 +185,7 @@ The remarks of the owner led to these repairs. Each has a test that fails withou
 | Odd wording | [New names](#names) |
 | Batch size 0 | It is allowed. The help says that all rows then go in one batch, and that the load is committed once at its end, whatever the number |
 | No check constraints, triggers and keep nulls | Three switches, all on, for Add and Replace. A merge has none, and says why |
+| No cancel, apply and OK buttons | It has them, as [the owner decided](#ok-cancel-and-apply) |
 | A delay without feedback | The old text turns pale at once and says *Updating. This is still the old text*. Then it says *Updated*. A screen reader hears that it is updated, and before that only if it takes longer than a second. It is also [quicker](#numbers) |
 
 One more fault came up on the way. The Exact SQL for Add and Replace showed `KEEPIDENTITY` and `ROWS_PER_BATCH`. The server
@@ -209,23 +239,12 @@ What each setting does was tried in a scratch database, and `test/live.mjs` does
 FOREIGN KEY was not tried by itself. A merge checked the constraint, fired the trigger and kept the nulls, without any
 word for it. `MERGE` has no word that switches one of them off for rows like these.
 
-## Open question for the owner
-
-The owner also remarked that *there are no cancel/apply/ok action buttons on the form*. Now every change is saved at once, and
-Undo takes it back. Nothing was built here, because this is a decision:
-
-- keep saving at once, with undo, or
-- add OK, Apply and Cancel, so that nothing is saved before one presses OK or Apply.
-
-A [note of an agent on the pull request](https://github.com/CDoughty08/varia-sql-manager/pull/1142#issuecomment-8170974641)
-reports that the owner wants the buttons, and suggests how they work. The guide does not count such a note as the owner's
-decision, so it waits for the owner's own word. With the buttons, the guide of the tasks and the counts change too.
-
 ## By hand: the count in SSIS Studio
 
 Done on the computer above, with the app and the Release backend built by `npm run build:smoke`:
 `node prototypes/varia-system/run.mjs panel --by-hand` with `VARIA_TEST_SQL_SERVER` set. Passed, and the numbers are in the
-table [above](#numbers). It looks at the saved package, so all three tasks ended as asked.
+table [above](#numbers). It looks at the saved package, so all three tasks ended as asked. A second case gives a box another
+name and finds it again, because whoever starts typing in that editor renames the box.
 
 ## By hand: the three tasks
 
@@ -248,7 +267,8 @@ Merge and its SQL, in the new panel alone: There are no options to toggle check 
   the target column was still `order_no`, and *Keep identity* was off.
 - Only tasks 1 and 3 in the new panel ended as asked, and there is nothing to compare them with.
 
-`try.mjs` now says after each task what is still missing, and asks when a task took less than two seconds.
+`try.mjs` now says after each task what is still missing, asks when a task took less than two seconds, and opens a window again that
+was closed too early. It was rehearsed with its real windows and a script that answered. Nobody did the tasks in it.
 
 ## By hand: the verdict of the owner
 

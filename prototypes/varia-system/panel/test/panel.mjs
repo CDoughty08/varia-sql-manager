@@ -1,6 +1,6 @@
 // The panel on every system, without a database: a made-up step, a loop, a text file, an extension that is not there, one
 // that leaves a mark when its code runs, one that hangs, one that answers nonsense, and a server that does not answer.
-import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { ExtensionProcess } from '../app/extension-process.mjs'
@@ -9,15 +9,17 @@ import { check, runCases, same, until } from './cases.mjs'
 import { openPanel, withoutName } from './keyboard.mjs'
 
 const folder = join(work, 'test'), fixed = value => ({ mode: 'fixed', value })
+let opened
 async function using(step, { connections = {}, more, prepare } = {}, run) {
   makeProject(folder, connections)
   prepare?.()
-  const panel = await openPanel(folder, step, connections, more)
+  const panel = opened = await openPanel(folder, step, connections, more)
   try { await run(panel) } finally { await panel.close() }
   same(panel.problems, [])
 }
 const saved = () => existsSync(join(folder, 'step.json')) ? savedStep(folder).values : undefined
-const savedAs = async wanted => { try { await until('the saved step', () => { try { same(saved(), wanted); return true } catch { return false } }, 5) } catch { same(saved(), wanted) } }
+/** Applies what is in the panel, and looks at the step. A step that was never applied has no file. */
+const savedAs = async wanted => { await opened.hands.apply(); same(saved() ?? {}, wanted) }
 
 /** Every setting of the made-up step, filled with the keyboard. */
 async function fillLabels({ hands: { reach, press, type, retype, find } }) {
@@ -156,6 +158,15 @@ async function viewText(page) {
 }
 const viewSays = async (page, wanted) => { let text; try { await until('the text', async () => (text = await viewText(page)).includes(wanted), 10) } catch { throw new Error(`Not in the text: ${wanted}\n${text}`) } return text }
 
+/** From here the extension answers only when the test calls `answer`. */
+const holdAnswers = app => app.evaluate(() => {
+  const { extension } = globalThis, ask = extension.ask.bind(extension)
+  globalThis.questions = 0
+  extension.ask = async question => { globalThis.questions++; await new Promise(done => { globalThis.answer = done }); return ask(question) }
+})
+/** What stands beside OK, Cancel and Apply. */
+const state = page => page.locator('#state').textContent()
+
 await runCases({
   'the header says what is missing, and leads to it': () => using('write', withTable({}), async ({ page, hands: { find, press, reach } }) => {
     const left = page.getByRole('group', { name: 'What is left to do' }), top = () => page.locator('.panel-rows').evaluate(rows => rows.getBoundingClientRect().top), before = await top()
@@ -188,7 +199,6 @@ await runCases({
     await left.getByText('Which incoming columns are used is not known yet').waitFor()
     await find('button', 'Go to Printer').click()
     await focused('the setting', find('combobox', 'Printer'))
-    await press('Escape')
     await reach('button', 'Refresh the columns of What is printed where')
     await press('Enter')
     await left.getByText('5 incoming columns are not used: order_no, CustomerId, amount, Region, old_id').waitFor()
@@ -257,12 +267,7 @@ await runCases({
     await find('button', 'What the printer gets').click()
     await viewSays(page, 'not chosen yet')
     same([await says.textContent(), await state.textContent()], ['', ''])
-    // From here the extension answers only when the test lets it.
-    await app.evaluate(() => {
-      const { extension } = globalThis, ask = extension.ask.bind(extension)
-      globalThis.questions = 0
-      extension.ask = async question => { globalThis.questions++; await new Promise(done => { globalThis.answer = done }); return ask(question) }
-    })
+    await holdAnswers(app)
     await reach('textbox', 'Give up after', 'Shift+Tab')
     await page.keyboard.press('End')
     // Read in the page right after the key, because later proves nothing.
@@ -299,6 +304,245 @@ await runCases({
     // It once waited 300 ms before it even asked.
     check(times[0] < 300, `The quickest took ${times[0].toFixed(0)} ms.`)
   }),
+
+  'nothing is written before Apply, and Cancel drops what came after it': () => using('labels', {}, async ({ page, ended, hands: { find, reach, press, retype } }) => {
+    const apply = find('button', 'Apply'), off = () => apply.getAttribute('aria-disabled')
+    same([await state(page), await off()], ['Nothing to apply.', 'true'])
+    // An off button does nothing.
+    await apply.click({ force: true })
+    // What is shown follows the draft: the columns, and the exact text.
+    await find('button', 'Refresh the columns of What is printed where').click()
+    await find('gridcell', /^Name: filled by Name/).waitFor()
+    await find('button', 'What the printer gets').click()
+    await reach('textbox', 'Give up after', 'Shift+Tab')
+    await retype('90 s')
+    await viewSays(page, '"seconds": 90')
+    await reach('textbox', 'Copies')
+    await retype('3')
+    same([saved(), await off()], [undefined, null])
+    check((await state(page)).startsWith('Not applied yet.'), await state(page))
+    await apply.click()
+    await page.getByText(/^Applied/).first().waitFor()
+    const values = { GiveUp: fixed('90 s'), Copies: fixed('3') }
+    same([saved(), Object.keys(savedStep(folder).described), await off(), page.isClosed()], [values, ['Places'], 'true', false])
+    await reach('textbox', 'Copies', 'Shift+Tab')
+    await retype('4')
+    await until('Apply to be on', async () => await off() === null)
+    // It says itself that it closes, so it does not ask.
+    await find('button', 'Cancel').click()
+    await ended
+    same(saved(), values)
+  }),
+
+  'OK applies and closes, with the keyboard only': () => using('labels', {}, async ({ page, ended, hands: { reach, press, retype } }) => {
+    await reach('textbox', 'Copies')
+    await retype('3')
+    await reach('button', 'OK')
+    // Both buttons say to a screen reader whether the values can be applied.
+    same(await page.getByRole('button', { name: 'OK', exact: true, description: await state(page) }).count(), 1)
+    await press('Enter')
+    await ended
+    same(saved(), { Copies: fixed('3') })
+  }),
+
+  'undo and redo work in the draft, also back over an Apply': () => using('labels', {}, async ({ ended, hands: { find, reach, press, retype, apply } }) => {
+    const off = () => find('button', 'Apply').getAttribute('aria-disabled'), isOff = wanted => until(`Apply to be ${wanted ? 'off' : 'on'}`, async () => (await off() === 'true') === wanted, 5)
+    await reach('textbox', 'Copies')
+    await retype('3')
+    await isOff(false)
+    await press('ControlOrMeta+z')
+    await isOff(true)
+    same(saved(), undefined)
+    await press('ControlOrMeta+y')
+    await apply()
+    await press('ControlOrMeta+z')
+    await isOff(false)
+    same(saved(), { Copies: fixed('3') })
+    await press('ControlOrMeta+y')
+    await isOff(true)
+    // The default written out is no change either.
+    await retype('1')
+    await isOff(false)
+    await apply()
+    await press('ControlOrMeta+z', 'ControlOrMeta+z')
+    await isOff(true)
+    await find('button', 'Cancel').click()
+    await ended
+    same(saved(), { Copies: fixed('1') })
+  }),
+
+  'closing the window asks first if something is not applied': async () => {
+    const closeIt = app => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()).catch(() => {})
+    await using('labels', {}, async ({ app, ended }) => { await closeIt(app); await ended })
+    same(saved(), undefined)
+    for (const [answer, wanted] of [['Discard', undefined], ['Apply and close', { Places: fixed({ Street: 'Region' }) }]]) {
+      await using('labels', {}, async ({ app, page, ended, hands: { find, reach, press, type } }) => {
+        await reach('button', 'Refresh the columns of What is printed where')
+        await press('Enter')
+        await find('gridcell', /^Street: empty/).click()
+        // Typed, and not taken yet. Whoever closes the window does not leave the cell first.
+        await type('Region')
+        const top = () => page.locator('.panel-rows').boundingBox(), before = await top(), keep = find('button', 'Keep editing')
+        await closeIt(app)
+        await focused('the question', keep)
+        await page.getByRole('alertdialog', { name: 'There are changes that are not applied.' }).waitFor()
+        same([await top(), saved()], [before, undefined])
+        // Only its three buttons can be reached.
+        same(await withoutName(page), { count: 3, bad: [] })
+        // Closing again, and undo, change nothing.
+        await closeIt(app)
+        await press('ControlOrMeta+z', 'Enter')
+        const cell = find('gridcell', /^Street: filled by Region/)
+        await focused('the cell again', page.locator('[data-field="setting-Places"]').locator(':focus'))
+        same([await cell.count(), await keep.count()], [1, 0])
+        await closeIt(app)
+        await find('button', answer).click()
+        await ended
+      })
+      same(saved(), wanted)
+    }
+  },
+
+  'Escape is Cancel, but first it closes what is open': () => using('labels', {}, async ({ page, ended, hands: { find, reach, press, type } }) => {
+    const popup = page.locator('.combo-popup'), keep = find('button', 'Keep editing')
+    await reach('combobox', 'Printer')
+    await type('Printer 007')
+    await find('option', /^Printer 007/).waitFor()
+    await press('Escape')
+    same([await popup.count(), await keep.count(), page.isClosed()], [0, 0, false])
+    await reach('button', 'Paper: Fixed')
+    await press('Enter')
+    await find('menuitemradio', /^Variable/).waitFor()
+    await press('Escape')
+    same([await page.getByRole('menu').count(), await keep.count()], [0, 0])
+    // A list of the browser. On a Mac it is a menu of the system, which keeps the key to itself.
+    if (process.platform !== 'darwin') {
+      const paper = await reach('combobox', 'Paper', 'Shift+Tab'), isOpen = () => paper.evaluate(list => list.matches(':open'))
+      await press('Alt+ArrowDown')
+      await until('the list of the browser', isOpen)
+      await press('Escape')
+      await until('the list to close', async () => !await isOpen())
+      same(await keep.count(), 0)
+    }
+    await reach('button', 'Refresh the columns of What is printed where')
+    await press('Enter')
+    await find('gridcell', /^Street: empty/).click()
+    await popup.waitFor()
+    await press('Escape')
+    await focused('the cell', find('gridcell', /^Street: empty/))
+    // Nothing is open any more, so it asks. Escape there goes back to the same place.
+    await press('Escape')
+    await focused('the question', keep)
+    await press('Escape')
+    await focused('the cell', find('gridcell', /^Street: empty/))
+    same([await keep.count(), saved()], [0, undefined])
+    await press('Escape')
+    await find('button', 'Discard').click()
+    await ended
+    same(saved(), undefined)
+  }),
+
+  'Escape closes at once when nothing has changed': () => using('labels', {}, async ({ ended, hands: { reach, press, type } }) => {
+    await reach('textbox', 'Greeting')
+    await press('End')
+    await type('x')
+    await press('Backspace', 'Escape')
+    await ended
+    same(saved(), undefined)
+  }),
+
+  'a value that is not valid is shown, and can be applied': () => using('write', withTable({ Map: fixed({ OrderNo: 'order_no' }) }), async ({ page, ended, hands: { find, reach, retype } }) => {
+    await reach('textbox', 'Batch size')
+    await retype('many')
+    await page.locator('.panel-rows').getByText('Write a whole number.').waitFor()
+    same(await state(page), 'Not applied yet. It can be applied, also with 1 error.')
+    await find('button', 'Apply').click()
+    await until('the word that it is applied', async () => await state(page) === 'Applied, with 1 error.')
+    same(saved().BatchSize, fixed('many'))
+    await find('button', 'OK').click()
+    await ended
+  }),
+
+  'OK waits for the columns that are on their way': () => using('labels', {}, async ({ app, page, ended, hands: { find } }) => {
+    await holdAnswers(app)
+    await find('button', 'Refresh the columns of What is printed where').click()
+    await find('button', 'OK').click()
+    await until('the word that it waits', async () => await state(page) === 'Waiting for the extension. Then it is applied.')
+    // Nothing can be changed under it, and Cancel or Escape only take it back.
+    same(await page.locator('.panel-rows').evaluate(rows => rows.inert), true)
+    for (const takeBack of [() => find('button', 'Cancel').click(), () => page.keyboard.press('Escape')]) {
+      await takeBack()
+      await until('the end of the wait', async () => await state(page) === 'Nothing to apply.')
+      same([page.isClosed(), await page.locator('.panel-rows').evaluate(rows => rows.inert)], [false, false])
+      await find('button', 'OK').click()
+    }
+    await app.evaluate(() => globalThis.answer())
+    await ended
+    same(savedStep(folder).described.Places.items.map(item => item.name), ['Name', 'Street', 'Remark', 'Printed at'])
+  }),
+
+  'an error that comes while OK waits is not hidden by closing': () => using('write', { connections: { warehouse: 'Server=nothing' } }, async ({ page, ended, hands: { find, reach, type } }) => {
+    await reach('combobox', 'Connection')
+    await type('warehouse')
+    await reach('combobox', 'Table')
+    await type('master.dbo.Nope')
+    // Leaving the field asks for the columns, and the extension refuses this name.
+    await find('button', 'OK').click()
+    await page.locator('.dialog-footer').getByRole('alert').getByText('The extension reported an error, so nothing is applied yet. Press again to apply it like this.').waitFor()
+    same(saved(), undefined)
+    await focused('OK', find('button', 'OK'))
+    await page.keyboard.press('Enter')
+    await ended
+    same(saved(), { Target: fixed('warehouse'), Table: fixed('master.dbo.Nope') })
+  }),
+
+  'a step that cannot be written says so and stays open': () => using('labels', { prepare: () => mkdirSync(join(folder, 'step.json.new')) }, async ({ app, page, problems, hands: { find, reach, retype } }) => {
+    await reach('textbox', 'Copies')
+    await retype('3')
+    for (const name of ['OK', 'Apply']) {
+      await find('button', name).click()
+      await page.locator('.dialog-footer').getByRole('alert').getByText(/^The step could not be written \(E\w+\)\. Nothing was applied\.$/).waitFor()
+      same([page.isClosed(), await find('button', 'Apply').getAttribute('aria-disabled'), existsSync(join(folder, 'step.json'))], [false, null, false])
+    }
+    rmSync(join(folder, 'step.json.new'), { recursive: true })
+    await savedAs({ Copies: fixed('3') })
+  }),
+
+  'a name that was typed and not added is not lost by OK': async () => {
+    await using('labels', {}, async ({ ended, hands: { find, reach, type } }) => {
+      await reach('textbox', 'Name of a column for What is printed where')
+      await type('Region')
+      await find('button', 'OK').click()
+      await ended
+      same(saved(), { Places: fixed({ Region: 'Region' }) })
+    })
+    await using('file', {}, async ({ ended, hands: { find, reach, type } }) => {
+      await reach('textbox', 'Name of a new column in Columns')
+      await type('One')
+      await find('button', 'OK').click()
+      await ended
+      same(saved(), { Columns: fixed([{ name: 'One', type: 'text' }]) })
+    })
+  },
+
+  'without its extension a step keeps every byte until something is applied, and then every other value': async () => {
+    // Written by a newer version, with a setting that nobody here knows, and laid out in another way.
+    const values = { Later: { mode: 'fixed', value: { deep: [1, null, 'Øya'] } }, Table: fixed('dbo.Orders'), Target: fixed('warehouse'), BatchSize: fixed(' 5000'), Map: fixed({ Gone: 'x', OrderNo: 'order_no' }) }
+    const text = `${JSON.stringify({ values, step: steps.write, described: { Map: { for: '["warehouse","dbo.Orders"]', items: orders } } }, null, 1)}\n\n`, without = { connections: { warehouse: 'nothing' }, prepare: () => { rmSync(join(folder, 'extensions'), { recursive: true }); writeFileSync(join(folder, 'step.json'), text) } }
+    await using('write', without, async ({ page, ended, hands: { find } }) => {
+      same(await state(page), 'Nothing to apply.')
+      await find('button', 'OK').click()
+      await ended
+      same(readFileSync(join(folder, 'step.json'), 'utf8'), text)
+    })
+    await using('write', without, async ({ ended, starts, hands: { find } }) => {
+      await find('switch', 'Table lock').click()
+      same(await starts(), 0)
+      await find('button', 'OK').click()
+      await ended
+      same(JSON.stringify(saved()), JSON.stringify({ ...values, TableLock: fixed(true) }))
+    })
+  },
 
   'a made-up step is filled with the keyboard only': () => using('labels', {}, async panel => { await fillLabels(panel); await savedAs(filled) }),
 
@@ -451,6 +695,7 @@ await runCases({
     await reach('button', 'Read the names from the file')
     await press('Enter')
     await page.getByText('The file has 5 columns, and 3 of them are new here. It does not have Gone.').waitFor()
+    await opened.hands.apply()
     const text = name => ({ name, type: 'text' })
     same(saved().Columns, fixed([text('OrderNo'), { name: 'Customer', type: 'nonsense' }, { name: 'amount', type: 'decimal(9,2)' }, text('OrderDate'), text('Note'), { name: 'Gone', type: 'int' }]))
     await page.locator('.sample').getByText('The header of the file has no column Gone.').waitFor()
@@ -580,7 +825,8 @@ await runCases({
       await reach(role, label)
       await press('ControlOrMeta+a')
       await type('(abc)')
-      await press('Escape')
+      // Closes the list. Without one it would be Cancel.
+      if (role === 'combobox') await press('Escape')
       await again()
       await type(' bad')
       await press(undo)

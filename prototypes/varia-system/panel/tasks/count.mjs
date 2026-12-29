@@ -3,14 +3,14 @@
 //   node tasks/count.mjs studio    SSIS Studio, from the built app of this repository
 // It needs VARIA_TEST_SQL_SERVER, and makes and drops a scratch database there. A click is one press of the mouse button, so
 // a double click is two. Every key that goes down is one, Shift too. Both editors are open before the counting starts.
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { _electron } from '@playwright/test'
 import { backendReady, dialogWindow } from '../../../../scripts/fixtures/ui.mjs'
 import { connectionText, remove, repository, savedStep, tool, work } from '../project.mjs'
 import { check, runCases, same, until } from '../test/cases.mjs'
 import { openPanel } from '../test/keyboard.mjs'
-import { makePanelTask, makeStudioPackage, panelValues, studioSaved, studioValues, tasks } from './tasks.mjs'
+import { makePanelTask, makeStudioPackage, panelValues, studioLeft, studioMissing, studioSaved, studioValues, tasks } from './tasks.mjs'
 
 const program = process.argv[2], { VARIA_TEST_SQL_SERVER: server, VARIA_TEST_SQL_USER: user, VARIA_TEST_SQL_PASSWORD: password } = process.env
 if (!['panel', 'studio'].includes(program) || !server) { console.error('Usage: node tasks/count.mjs panel|studio, with VARIA_TEST_SQL_SERVER'); process.exit(2) }
@@ -71,13 +71,14 @@ async function countPanel(index, then) {
     await listen(panel.page)
     await (then ?? inPanel[index])(panel)
     const found = await counted(panel.page)
-    if (!then) {
-      const wanted = panelValues[index + 1]
-      try { await until('the saved step', () => { try { same(savedStep(folder).values, wanted); return true } catch { return false } }, 5) } catch { same(savedStep(folder).values, wanted) }
-      // Only the first task ends with something left to do, which is the second task.
-      same(await panel.hands.find('radio', index === 0 ? 'Errors (1)' : 'Errors (0)').count(), 1)
-    }
-    return found
+    if (then) return found
+    // Only the first task ends with something left to do, which is the second task.
+    same(await panel.hands.find('radio', index === 0 ? 'Errors (1)' : 'Errors (0)').count(), 1)
+    await panel.hands.find('button', 'OK').click()
+    await panel.ended
+    same(savedStep(folder).values, panelValues[index + 1])
+    // The last click closes the window with its counter.
+    return { ...found, clicks: found.clicks + 1 }
   } finally { await panel.close() }
 }
 /** Only in the new panel: from the end of the second task to a merge, and to its SQL. */
@@ -127,18 +128,19 @@ const inStudio = [
     await changeBatchSize(page, field(page, 'Rows per batch'))
   }
 ]
-async function countStudio() {
+/** Opens the package in SSIS Studio. `run` gets the file, the main window, and a function that opens the editor of a task. */
+async function inApp(run) {
   const folder = join(work, 'count-studio'), file = makeStudioPackage(join(folder, 'package'), { server, database }), { ELECTRON_RUN_AS_NODE: _, ...env } = process.env
   remove(join(folder, 'profile'))
   const app = await _electron.launch({ cwd: repository, args: ['.', file], env: { ...env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: join(folder, 'profile'), VARIA_TEST_SAFE_STORAGE: 'test' }, chromiumSandbox: process.getuid?.() !== 0 })
   try {
-    const page = await app.firstWindow(), counts = []
+    const page = await app.firstWindow()
     await backendReady(page).waitFor({ timeout: 60_000 })
     await page.getByRole('button', { name: 'Open Control Flow Designer', exact: true }).click()
     await page.getByRole('tablist', { name: 'Package design surfaces' }).getByRole('tab', { name: /Data Flow/ }).click()
     const canvas = page.getByRole('application', { name: 'SSIS Data Flow Canvas' })
     await canvas.locator('canvas').first().waitFor()
-    for (const index of tasks.keys()) {
+    return await run(file, page, async index => {
       // The canvas is one picture. Its boxes stand in two columns, 146 pixels apart, with the second one in the middle.
       await until('the editor to open', async () => {
         const { x, y, width, height } = await canvas.boundingBox()
@@ -149,21 +151,32 @@ async function countStudio() {
       await field(editor, 'OLE DB Destination Name').waitFor()
       same(await field(editor, 'OLE DB Destination Name').inputValue(), `Task ${index + 1}`)
       await until('the focus in the editor', () => field(editor, 'OLE DB Destination Name').evaluate(element => element === document.activeElement))
-      await listen(editor)
-      await inStudio[index](editor)
-      const { keys, clicks } = await counted(editor), closed = editor.waitForEvent('close')
-      await press(editor, 'Apply Changes')
-      await closed
-      // The last click closes the window with its counter.
-      counts.push({ keys, clicks: clicks + 1 })
-    }
-    await page.keyboard.press('ControlOrMeta+s')
-    await until('the saved package', () => { try { same(studioSaved(file, 2), studioValues[3]); return true } catch { return false } }).catch(() => {})
-    for (const index of tasks.keys()) same(studioSaved(file, index), index === 0 ? { ...studioSaved(file, 0), connection: true, table: 'Orders', keepIdentity: false, to: studioValues[1].to } : studioValues[index + 1])
-    return counts
+      return editor
+    })
     // Closing would ask about what is not saved, and nobody answers here.
   } finally { await app.evaluate(({ app }) => app.exit(0)).catch(() => {}); await app.close().catch(() => {}) }
 }
+async function applyChanges(editor) {
+  const closed = editor.waitForEvent('close')
+  await press(editor, 'Apply Changes')
+  await closed
+}
+const countStudio = () => inApp(async (file, page, openEditor) => {
+  const counts = []
+  for (const index of tasks.keys()) {
+    const editor = await openEditor(index)
+    await listen(editor)
+    await inStudio[index](editor)
+    const { keys, clicks } = await counted(editor)
+    await applyChanges(editor)
+    // The last click closes the window with its counter.
+    counts.push({ keys, clicks: clicks + 1 })
+  }
+  await page.keyboard.press('ControlOrMeta+s')
+  await until('the saved package', () => { try { same(studioSaved(file, 2), studioValues[3]); return true } catch { return false } }).catch(() => {})
+  for (const index of tasks.keys()) same(studioSaved(file, index), index === 0 ? { ...studioSaved(file, 0), connection: true, table: 'Orders', keepIdentity: false, to: studioValues[1].to } : studioValues[index + 1])
+  return counts
+})
 
 // --- Both ---
 
@@ -185,6 +198,17 @@ try {
       check(existsSync(join(repository, 'out/main/index.js')), 'Run npm run build:smoke first.')
       const counts = await twice(countStudio)
       counts.forEach((found, index) => print(tasks[index].name, found))
-    }
+    },
+    'a box with another name is still the box of its task': () => inApp(async (file, page, openEditor) => {
+      const left = studioLeft(file, 2), editor = await openEditor(2), name = field(editor, 'OLE DB Destination Name')
+      // The checkbox comes first, because the first typing in an editor can be lost.
+      await inStudio[2](editor)
+      await name.fill('Orders of today')
+      await applyChanges(editor)
+      same(left(), ['The package was not saved since this task began.'])
+      await page.keyboard.press('ControlOrMeta+s')
+      await until('the saved package', () => readFileSync(file, 'utf8').includes('name="Orders of today"'), 10)
+      same([left(), studioMissing(0, studioSaved(file, 0)).length > 0], [[], true])
+    })
   })
 } finally { tool('Scratch', ['drop', database]); console.log('Dropped the scratch database') }
