@@ -540,7 +540,7 @@ export default function ControlFlowCanvasView({
           if (w > 0 && h > 0) {
             viewportSizeRef.current = { width: w, height: h }
           }
-          if (!disposed) setCameraReady(true)
+          if (!disposed && w > 1 && h > 1) setCameraReady(true)
           notifyCameraListeners()
           latestRef.current.onCameraLiveChanged?.(nextCam, latestRef.current.scopeKey)
           if (userInitiated) scheduleViewportCommit(nextCam)
@@ -548,10 +548,7 @@ export default function ControlFlowCanvasView({
         onInitialized: () => {
           const eng = engineRef.current
           if (!eng) return
-          if (!disposed) {
-            setCameraReady(true)
-            setEngineReadyTick(t => t + 1)
-          }
+          if (!disposed) setEngineReadyTick(t => t + 1)
           if (pendingZoomToFitRef.current) {
             pendingZoomToFitRef.current = false
             eng.zoomToFit(false)

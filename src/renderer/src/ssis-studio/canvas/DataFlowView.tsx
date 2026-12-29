@@ -3020,7 +3020,7 @@ export default function DataFlowView({
             const sess = taskSessionsRef.current.get(activeTid)
             if (sess) sess.camera = nextCam
           }
-          if (!disposed) setCameraReady(true)
+          if (!disposed && w > 1 && h > 1) setCameraReady(true)
           notifyCameraListeners()
           if (userInitiated) latestRef.current.handleViewportChanged(nextCam)
         },
@@ -3036,7 +3036,6 @@ export default function DataFlowView({
             engineRef.current?.zoomToFit(false)
           }
           fitIfLost(latestRef.current.scene)
-          setCameraReady(true)
           setEngineReadyTick(t => t + 1)
         },
         onFailed: () => { if (!disposed) setFailed(true) }

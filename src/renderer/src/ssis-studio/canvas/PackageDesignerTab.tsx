@@ -3385,6 +3385,7 @@ export default function PackageDesignerTab({
     }
   }, [])
   const handleSubTabKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return
     event.preventDefault()
     const index = packageSubTabOrder.indexOf(subTab)

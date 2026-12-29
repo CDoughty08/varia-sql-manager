@@ -23,6 +23,7 @@ import { CANVAS_TOP_INSET, computeFitCamera, MIN_FIT_SCALE } from '../src/render
 import { registerSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import { buildSingleExecOverflowItems } from '../src/renderer/src/ssis-studio/canvas/CanvasSelectionOverflow'
 import ColumnLineagePanel from '../src/renderer/src/ssis-studio/canvas/ColumnLineagePanel'
+import ControlFlowCanvasView from '../src/renderer/src/ssis-studio/canvas/ControlFlowCanvasView'
 import { buildControlFlowScene, computeAutoPositions, ControlFlowHistory } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { buildDataFlowScene, DataFlowHistory } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
@@ -40,11 +41,22 @@ import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDe
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 
+const fakeEngineHooks = vi.hoisted(() => ({
+  deferCamera: false,
+  lastOpts: null as null | {
+    onInitialized?: () => void
+    onCameraChanged?: (c: { x: number; y: number; scale: number }, w: number, h: number, u: boolean) => void
+  }
+}))
+
 vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
   class FakeSsisCanvasEngine {
     constructor(opts: { onInitialized?: () => void; onCameraChanged?: (c: { x: number; y: number; scale: number }, w: number, h: number, u: boolean) => void }) {
+      fakeEngineHooks.lastOpts = opts
       queueMicrotask(() => {
-        opts.onCameraChanged?.({ x: 0, y: 0, scale: 1 }, 960, 600, false)
+        if (!fakeEngineHooks.deferCamera) {
+          opts.onCameraChanged?.({ x: 0, y: 0, scale: 1 }, 960, 600, false)
+        }
         opts.onInitialized?.()
       })
     }
@@ -82,6 +94,8 @@ const cleanups: Array<() => void> = []
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()!()
   document.body.replaceChildren()
+  fakeEngineHooks.deferCamera = false
+  fakeEngineHooks.lastOpts = null
   resetCanvasEngineLoaderForTests()
 })
 
@@ -684,6 +698,17 @@ describe('UI-173: Package design surfaces tablist supports roving tabIndex and a
     act(() => { tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true })) })
     expect(tabs.map(t => t.tabIndex)).toEqual([0, -1, -1])
     expect(document.activeElement).toBe(tabs[0])
+
+    // Modified shortcuts (Alt+ArrowRight, Ctrl+End) must not hijack navigation or call preventDefault
+    const altRight = new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true, cancelable: true })
+    act(() => { tablist.dispatchEvent(altRight) })
+    expect(altRight.defaultPrevented).toBe(false)
+    expect(tabs.map(t => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false'])
+
+    const ctrlEnd = new KeyboardEvent('keydown', { key: 'End', ctrlKey: true, bubbles: true, cancelable: true })
+    act(() => { tablist.dispatchEvent(ctrlEnd) })
+    expect(ctrlEnd.defaultPrevented).toBe(false)
+    expect(tabs.map(t => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false'])
   })
 })
 
@@ -774,6 +799,55 @@ describe('UI-244: Canvas engine preload and deferred minimap draw until first ca
     })
     expect(wrapper.style.visibility).toBe('')
     expect(getContextSpy).toHaveBeenCalled()
+  })
+
+  it('keeps Minimap hidden in ControlFlowCanvasView if onInitialized fires before a positive-size onCameraChanged', async () => {
+    fakeEngineHooks.deferCamera = true
+    const themeSnap = { active: darkTheme }
+    const fakeWorkbench = {
+      platform: 'win32',
+      theme: { getSnapshot: () => themeSnap, subscribe: () => () => {} },
+      gestures: { matches: () => false },
+      menuTargets: { register: () => ({ dispose: () => {} }) }
+    } as unknown as Workbench
+
+    const host = mount(createElement(WorkbenchProvider, {
+      workbench: fakeWorkbench,
+      children: createElement(ControlFlowCanvasView, {
+        packageId: 'pkg-cam',
+        scopeKey: 'Package',
+        executables: [makeExec('t1', 'Task 1')],
+        precedenceConstraints: [],
+        layout: { nodes: {}, annotations: [] },
+        selectedNodes: new Set<string>(),
+        selectedConstraints: new Set<string>(),
+        interactionMode: 'select',
+        showMinimap: true,
+        onInteractionModeChange: vi.fn(),
+        onSelectNodes: vi.fn(),
+        onSelectConstraint: vi.fn(),
+        onToggleContainerCollapse: vi.fn(),
+        onCommitDrag: vi.fn(),
+        onConnect: vi.fn(),
+        onDropToolboxItem: vi.fn(),
+        onDoubleClickNode: vi.fn(),
+        onDoubleClickConstraint: vi.fn(),
+        onViewportChanged: vi.fn()
+      })
+    }))
+
+    // Let dynamic engine import and onInitialized microtask settle without a positive-size camera report
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
+    const minimapEl = host.querySelector<HTMLDivElement>('.ssis-minimap')!
+    expect(minimapEl.style.visibility).toBe('hidden')
+
+    // Zero-size camera report must still keep Minimap hidden
+    act(() => { fakeEngineHooks.lastOpts?.onCameraChanged?.({ x: 0, y: 0, scale: 1 }, 0, 0, false) })
+    expect(minimapEl.style.visibility).toBe('hidden')
+
+    // Once the engine reports a positive-size camera, Minimap becomes visible
+    act(() => { fakeEngineHooks.lastOpts?.onCameraChanged?.({ x: 60, y: 40, scale: 0.9 }, 960, 600, false) })
+    expect(minimapEl.style.visibility).toBe('')
   })
 })
 
