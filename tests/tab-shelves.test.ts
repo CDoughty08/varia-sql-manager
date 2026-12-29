@@ -1686,6 +1686,22 @@ describe('editor group tab shelves', () => {
       })
     })
 
+    it('keeps the active tab of a stack in view when unpinning another tab puts its row lower', () => {
+      const view = fixture(2, 30, { pinned: 1, unpinned: 9 })
+      view.resize(600, 250)
+      const top = () => parseFloat(view.nodes.get('q15')!.style.top), height = () => parseFloat(view.list.style.height)
+      view.activate('q15')
+      flushFrames()
+      view.wheel(10, -9999, { ctrlKey: false })
+      flushFrames()
+      expect(top() + 36).toBeLessThanOrEqual(height())
+      Object.assign(view.tabs[1], { pinned: false })
+      view.documents.set([...view.tabs])
+      flushFrames()
+      expect(top()).toBeGreaterThanOrEqual(0)
+      expect(top() + 36).toBeLessThanOrEqual(height())
+    })
+
     it('leaves nothing held after a move, so the tabs take their natural width at once', () => {
       const { view, pointer, drawn } = strip(799, 4)
       view.activate('q4')
