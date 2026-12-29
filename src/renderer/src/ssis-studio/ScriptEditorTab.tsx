@@ -286,6 +286,7 @@ export default function ScriptEditorTab({
   const addLibSelectRef = useRef<HTMLSelectElement | null>(null)
   const addLibCancelBtnRef = useRef<HTMLButtonElement | null>(null)
   const bindingsBtnRef = useRef<HTMLButtonElement | null>(null)
+  const inspectorSlotRef = useRef<HTMLDivElement | null>(null)
 
   const closeAddFile = useCallback((restoreFocus = false) => {
     setAddFileOpen(false)
@@ -483,6 +484,37 @@ export default function ScriptEditorTab({
   const inspectorDocked = inspectorOpen && !inspectorNarrow
   const inspectorOverlay = inspectorNarrow && inspectorOverlayOpen
   const inspectorShown = inspectorDocked || inspectorOverlay
+
+  useEffect(() => {
+    setInspectorOverlayOpen(false)
+  }, [record.key])
+
+  useEffect(() => {
+    if (!inspectorOverlay) return
+    const doc = bindingsBtnRef.current?.ownerDocument ?? inspectorSlotRef.current?.ownerDocument ?? document
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      const active = doc.activeElement
+      const shouldReturnFocus = active === bindingsBtnRef.current
+        || (active instanceof Node && Boolean(inspectorSlotRef.current?.contains(active)))
+      setInspectorOverlayOpen(false)
+      if (shouldReturnFocus) bindingsBtnRef.current?.focus()
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (inspectorSlotRef.current?.contains(target) || bindingsBtnRef.current?.contains(target)) return
+      setInspectorOverlayOpen(false)
+    }
+    doc.addEventListener('keydown', onKeyDown, true)
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      doc.removeEventListener('keydown', onKeyDown, true)
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+    }
+  }, [inspectorOverlay])
 
   const scriptRailSpecs = useMemo(() => ([
     { id: 'files' as const, storageKey: 'ssis.script.files', bounds: SCRIPT_FILES_BOUNDS, open: true },
@@ -1273,11 +1305,11 @@ export default function ScriptEditorTab({
 
   const handleOpenAddLib = useCallback(async () => {
     if (addLibOpen) {
-      setAddLibOpen(false)
+      closeAddLib(false)
       return
     }
-    setAddNugetOpen(false)
-    setAddFileOpen(false)
+    closeAddNuget(false)
+    closeAddFile(false)
     setAddLibOpen(true)
     setLibError('')
     if (!resolvedApi?.listSolutionCSharpLibraries) {
@@ -1308,7 +1340,7 @@ export default function ScriptEditorTab({
     } finally {
       if (mountedRef.current) setLoadingLibs(false)
     }
-  }, [addLibOpen, resolvedApi, session.projectId, session.packageId, session.sharedLibraries])
+  }, [addLibOpen, closeAddFile, closeAddLib, closeAddNuget, resolvedApi, session.projectId, session.packageId, session.sharedLibraries])
 
   const handleAddSharedLib = useCallback(async () => {
     if (!selectedLibPath) return
@@ -1838,7 +1870,7 @@ export default function ScriptEditorTab({
               void handleCreateFile()
             }}
             onKeyDown={event => {
-              if (event.key === 'Escape') {
+              if (event.key === 'Escape' && !creatingFile) {
                 event.preventDefault()
                 event.stopPropagation()
                 closeAddFile(true)
@@ -1949,7 +1981,7 @@ export default function ScriptEditorTab({
               void handleAddNuGet()
             }}
             onKeyDown={event => {
-              if (event.key === 'Escape') {
+              if (event.key === 'Escape' && !updatingRefs) {
                 event.preventDefault()
                 event.stopPropagation()
                 closeAddNuget(true)
@@ -2040,7 +2072,7 @@ export default function ScriptEditorTab({
           {addLibOpen && <div
             className="ssis-script-inline-card"
             onKeyDown={event => {
-              if (event.key === 'Escape') {
+              if (event.key === 'Escape' && !updatingRefs) {
                 event.preventDefault()
                 event.stopPropagation()
                 closeAddLib(true)
@@ -2333,6 +2365,7 @@ export default function ScriptEditorTab({
       />}
 
       <div
+        ref={inspectorSlotRef}
         className={`ssis-script-inspector-slot${inspectorOverlay ? ' is-overlay' : ''}`}
         hidden={!inspectorShown}
         style={inspectorDocked
@@ -2340,14 +2373,6 @@ export default function ScriptEditorTab({
           : inspectorOverlay
             ? { width: `${Math.min(splitWidth!, Math.max(SCRIPT_INSPECTOR_BOUNDS.minSize, scriptRails.bindingInspector.size))}px` }
             : undefined}
-        onKeyDown={event => {
-          if (inspectorOverlay && event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
-            setInspectorOverlayOpen(false)
-            bindingsBtnRef.current?.focus()
-          }
-        }}
       >
         <ScriptBindingInspector
           scriptName={session.scriptName}

@@ -192,11 +192,13 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
       onJumpToDiagnostic: () => {}
     }))
 
-    // Zero flow banners above the list; toolbar chip shows real plurals.
+    // Zero flow banners above the list; toolbar chip shows real plurals and keeps its clickable trigger while collapsing its label first.
     expect(el.querySelector('.ssis-problems-banners')).toBeNull()
-    const chip = el.querySelector('.ssis-problem-status-chip')
-    expect(chip?.textContent).toContain('3 warnings, 3 info')
-    expect(chip?.textContent).not.toContain('warning(s)')
+    const chip = el.querySelector<HTMLButtonElement>('.ssis-problem-status-chip')!
+    expect(chip.textContent).toContain('3 warnings, 3 info')
+    expect(chip.textContent).not.toContain('warning(s)')
+    expect(chip.hasAttribute('data-overflow-text')).toBe(false)
+    expect(chip.querySelector('.ssis-problem-status-text')?.getAttribute('data-overflow-label')).toBe('1')
 
     // 6 merged rows (not 10), and the 4 shared rows display both Validate and Linter labels.
     const list = el.querySelector('.ssis-problems-list')
@@ -212,6 +214,21 @@ describe('PR 8C — ProblemsPanel interpolated Validate diagnostics & banner pol
     expect(el.textContent).toContain('Info (3)')
     expect(el.textContent).toContain('Linter (4)')
     expect(el.textContent).toContain('Validate (6)')
+
+    // Filtering to a single-source row (e.g. searching PORT001) keeps has-merged-sources so columns never shift horizontally.
+    const searchInput = el.querySelector<HTMLInputElement>('input[aria-label="Filter problems"]')!
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(searchInput, 'PORT001')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(el.querySelectorAll('[role="listitem"]')).toHaveLength(1)
+    expect(list?.classList.contains('has-merged-sources')).toBe(true)
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(searchInput, '')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
 
     // Filtering by Linter still shows the 4 merged rows; Validate shows all 6.
     const linterBtn = [...el.querySelectorAll<HTMLButtonElement>('button[role="radio"]')].find(b => b.textContent?.includes('Linter (4)'))!

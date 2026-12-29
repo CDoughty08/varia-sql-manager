@@ -2271,6 +2271,28 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     await act(async () => { cancelBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(container.querySelector('.ssis-script-inline-card')).toBeNull()
     expect(document.activeElement).toBe(addLibBtn)
+
+    // 5. Switching from + NuGet (with draft text) to + Lib clears the stale NuGet draft, and Escape while busy does not close the form.
+    await act(async () => { addNugetBtn.click() })
+    await act(async () => { setInputVal(container!.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')!, 'CsvHelper') })
+    await act(async () => { addLibBtn.click() })
+    await act(async () => { addNugetBtn.click() })
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')?.value).toBe('')
+    await act(async () => { container!.querySelector('input[aria-label="NuGet package ID"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+
+    let resolveCreate!: (res: unknown) => void
+    ;(api.createScriptFile as ReturnType<typeof vi.fn>).mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve }))
+    await act(async () => { addFileBtn.click() })
+    const busyInput = container.querySelector<HTMLInputElement>('input[aria-label="New C# file name"]')!
+    await act(async () => { setInputVal(busyInput, 'Pending.cs') })
+    const createBtn = [...container.querySelectorAll<HTMLButtonElement>('.ssis-script-inline-card button[type="submit"]')][0]!
+    act(() => { createBtn.click() })
+    // While creatingFile is true, Escape must not close the form or drop focus.
+    await act(async () => { busyInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(container.querySelector('input[aria-label="New C# file name"]')).not.toBeNull()
+    await act(async () => { resolveCreate({ ok: false, error: 'cancelled' }) })
+    await act(async () => { container!.querySelector('input[aria-label="New C# file name"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(container.querySelector('input[aria-label="New C# file name"]')).toBeNull()
   })
 
   it('keeps Roslyn status in front of free space and reserves Save* width so toolbar buttons do not shift (UI-239)', async () => {
@@ -2407,12 +2429,42 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     expect(Number.parseInt(files.style.width, 10)).toBeGreaterThanOrEqual(130)
 
     // Clicking Bindings opens the panel as an overlay >= 240 px without shrinking the file list.
+    bindingsBtn.focus()
     await act(async () => { bindingsBtn.click() })
     expect(slot.hasAttribute('hidden')).toBe(false)
     expect(slot.classList.contains('is-overlay')).toBe(true)
     expect(Number.parseInt(slot.style.width, 10)).toBeGreaterThanOrEqual(240)
     expect(bindingsBtn.getAttribute('aria-pressed')).toBe('true')
     expect(Number.parseInt(files.style.width, 10)).toBeGreaterThanOrEqual(130)
+
+    // Pressing Escape while focus is still on the Bindings button dismisses the overlay and keeps focus on Bindings.
+    await act(async () => { bindingsBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(slot.hasAttribute('hidden')).toBe(true)
+    expect(bindingsBtn.getAttribute('aria-pressed')).toBe('false')
+    expect(document.activeElement).toBe(bindingsBtn)
+
+    // Reopen and verify an outside pointerdown (e.g. clicking the file list) dismisses the overlay.
+    await act(async () => { bindingsBtn.click() })
+    expect(slot.classList.contains('is-overlay')).toBe(true)
+    await act(async () => { files.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })) })
+    expect(slot.hasAttribute('hidden')).toBe(true)
+    expect(bindingsBtn.getAttribute('aria-pressed')).toBe('false')
+
+    // Reopen and verify switching to another script (record.key change) resets the overlay cleanly.
+    await act(async () => { bindingsBtn.click() })
+    expect(slot.classList.contains('is-overlay')).toBe(true)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, {
+          session: makeBoundSession({ sessionId: 'sess-narrow-2', sourcePath: 'shared-scripts/OtherScript', isLinked: true }),
+          api,
+          initialContractScan: scanWithSlots
+        })
+      }))
+    })
+    expect(slot.hasAttribute('hidden')).toBe(true)
+    expect(bindingsBtn.getAttribute('aria-pressed')).toBe('false')
 
     // Resizing to 680 px restores the docked column cleanly.
     splitClientWidth = 680

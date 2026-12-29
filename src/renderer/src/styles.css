@@ -9868,11 +9868,13 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="error"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="info"],
 .state-chip-trigger.ssis-problem-status-chip[data-tone="info"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
+.state-chip-trigger.ssis-problem-status-chip:has(> .ssis-problem-status-text[data-overflowed]) { padding: 0 var(--varia-space-1); }
 .state-chip-trigger.ssis-problem-status-chip[aria-expanded="true"] { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 @media (forced-colors: active) { .state-chip-trigger.ssis-problem-status-chip { border: 1px solid CanvasText; } }
 .ssis-problem-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ssis-problem-status-popover { display: flex; flex-direction: column; gap: 6px; max-width: 420px; padding: 8px 10px; font-size: var(--varia-size-xs); line-height: 1.45; }
+.ssis-problem-status-popover { display: flex; flex-direction: column; gap: 6px; max-width: 420px; font-size: var(--varia-size-xs); line-height: 1.45; }
 .ssis-problem-status-popover-row { display: flex; align-items: flex-start; gap: 6px; color: var(--varia-foreground); }
+.ssis-problem-status-popover-row > [data-icon], .ssis-problem-status-popover-row > .codicon { flex: none; margin-top: 1px; }
 .ssis-problem-status-popover-row.is-error { color: var(--varia-errorForeground); }
 .ssis-problem-status-popover-row.is-warning { color: var(--varia-warningForeground); }
 .ssis-problem-status-popover-row.is-ok { color: var(--varia-statusPill-successForeground); }

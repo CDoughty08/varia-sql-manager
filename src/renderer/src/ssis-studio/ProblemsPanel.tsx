@@ -18,7 +18,7 @@ import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
 import StateChipPopover, { type StateChipTone } from '../kit/StateChipPopover'
 import BarChoice from './BarChoice'
-import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel, overflowText } from './ToolbarOverflow'
+import ToolbarOverflow, { overflowFigure, overflowItem, overflowLabel } from './ToolbarOverflow'
 
 export type ProblemSeverityFilter = 'all' | SsisDiagnosticSeverity
 export type ProblemSourceFilter = 'all' | SsisDiagnosticSource
@@ -102,7 +102,7 @@ export default function ProblemsPanel({
     })
   }, [combined, severityFilter, sourceFilter, search])
 
-  const hasMergedSources = useMemo(() => filtered.some(entry => entry.sources.length > 1), [filtered])
+  const hasMergedSources = useMemo(() => combined.some(entry => entry.sources.length > 1), [combined])
 
   const counted = (value: string, name: string, count: number) => ({ value, label: `${name} (${count})`, widest: `${name} (999)` })
   const severities = [
@@ -172,10 +172,9 @@ export default function ProblemsPanel({
         triggerClassName="ssis-problem-status-chip"
         triggerTitle={lintError}
         triggerAriaLabel={`Linter error: ${lintError}`}
-        triggerDataAttributes={overflowText}
         triggerContent={<>
           <Icon name="error" />
-          <span className="ssis-problem-status-text">{lintError}</span>
+          <span {...overflowLabel(1)} className="ssis-problem-status-text">{lintError}</span>
         </>}
         popoverRole="alert"
         popoverAriaLabel="Linter error details"
@@ -197,10 +196,9 @@ export default function ProblemsPanel({
         triggerClassName="ssis-problem-status-chip"
         triggerTitle={validationSummary ?? validationFullText}
         triggerAriaLabel={`Validation result: ${validationFullText}`}
-        triggerDataAttributes={overflowText}
         triggerContent={<>
           <Icon name={validationChipIcon} />
-          <span className="ssis-problem-status-text" title={validationSummary ?? validationFullText}>{validationChipLabel}</span>
+          <span {...overflowLabel(1)} className="ssis-problem-status-text" title={validationSummary ?? validationFullText}>{validationChipLabel}</span>
         </>}
         popoverRole="status"
         popoverAriaLabel="Validation result details"
