@@ -27,28 +27,32 @@ function setup(top = 116) {
     const node = boxed(() => ({ height: state.height }))
     return { getId: () => id, getDomNode: () => node, getPosition: () => state.shown ? { position: { lineNumber: 1, column: 14 }, preference: [above, below] } : null }
   }
-  const card = widget('editor.widget.parameterHintsWidget'), other = widget('editor.contrib.resizableContentHoverWidget')
+  const card = widget('editor.widget.parameterHintsWidget'), hover = widget('editor.contrib.resizableContentHoverWidget'), other = widget('editor.contrib.modesGlyphHoverWidget')
   instance.addContentWidget(card as never)
+  instance.addContentWidget(hover as never)
   instance.addContentWidget(other as never)
   const listNode = boxed(() => ({ height: state.listHeight }))
   const list: Widget = { getId: () => 'editor.widget.suggestWidget', getDomNode: () => listNode, getPosition: () => state.list ? { position: { lineNumber: 1, column: 14 }, preference: [state.list] } : null }
   instance.addContentWidget(list as never)
   /** Monaco places the open list on `side`, or closes it, and asks each widget for its place. */
   const showList = (side: number | undefined) => { state.list = side; list.getPosition(); return card.getPosition()!.preference[0] }
-  return { state, card, other, list, showList, added, layoutContentWidget, scroll: () => scrolled(), room: () => host.style.getPropertyValue('--function-help-room') }
+  return { state, card, hover, other, list, showList, added, layoutContentWidget, scroll: () => scrolled(), room: () => host.style.getPropertyValue('--function-help-room') }
 }
 
 describe('function help', () => {
   it('opens below the line where the editor has no room above, and moves the suggestion list under it', () => {
     const f = setup()
-    expect(f.added.mock.calls.map(call => call[0])).toEqual([f.card, f.other, f.list])
+    expect(f.added.mock.calls.map(call => call[0])).toEqual([f.card, f.hover, f.other, f.list])
     expect(f.card.getPosition()).toEqual({ position: { lineNumber: 1, column: 14 }, preference: [below, above] })
     expect(f.room()).toBe('62px')
-    // Other cards keep Monaco's place.
+    // Hover cards near the top open below the line so the query bar stays clickable; lower lines stay above.
+    expect(f.hover.getPosition()).toEqual({ position: { lineNumber: 1, column: 14 }, preference: [below, above] })
+    // Other widgets keep Monaco's place.
     expect(f.other.getPosition()!.preference).toEqual([above, below])
     expect(stylesheetRules().find(rule => rule.selector === '.editor-overflow-widgets .suggest-widget')?.declarations.find(item => item.property === 'margin-top')?.value).toBe('var(--function-help-room, 0)')
     f.state.shown = false
     expect(f.card.getPosition()).toBeNull()
+    expect(f.hover.getPosition()).toBeNull()
     expect(f.room()).toBe('')
   })
 
@@ -56,13 +60,17 @@ describe('function help', () => {
     const f = setup()
     f.state.line = 142
     expect(f.card.getPosition()!.preference).toEqual([above, below])
+    expect(f.hover.getPosition()!.preference).toEqual([above, below])
     expect(f.room()).toBe('')
     // A lower group of a short window: 20 px under the line.
-    expect(setup(646).card.getPosition()!.preference).toEqual([above, below])
+    const short = setup(646)
+    expect(short.card.getPosition()!.preference).toEqual([above, below])
+    expect(short.hover.getPosition()!.preference).toEqual([above, below])
     // Not measured yet: Monaco asks again once the card has its text.
     const empty = setup()
     empty.state.height = 0
     expect(empty.card.getPosition()!.preference).toEqual([above, below])
+    expect(empty.hover.getPosition()!.preference).toEqual([above, below])
   })
 
   it('opens below in a lower group too, and goes above only while a list there needs the room', () => {

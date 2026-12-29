@@ -9,6 +9,30 @@
 ### Fixes
 
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
+- **Cell Preview scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the value. A large value returns to it once it has loaded, unless you have scrolled in the meantime.
+- **Column Profile scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the list of columns.
+- **Word Wrap doing nothing on very long values in Cell Preview:** Values over 65,536 characters without an early line break cannot wrap. Word Wrap is now off for them, its tooltip says why, and your setting stays for the next cell.
+- **Uneven controls in the Cell Preview toolbar:** The syntax language list and Copy Raw are now as tall as the buttons beside them.
+- **Resume Recording looking switched on in Query History:** The button was highlighted while recording was paused. It now looks like any other button, and a Paused label marks the state.
+- **Different clocks in Query History:** The list and the preview now both use the 24-hour clock.
+- **Keyboard focus lost in Query History:** Reset, and Resume Recording in the empty list, now put focus in the filter box.
+- **Keyboard focus lost when comparing plans in Plan History:** Compare plans now puts focus in the first plan list, and Close comparison puts it back on Compare plans.
+- **Query History's SQL narrower than its list:** In a small window the SQL preview now gets more room than the list.
+- **Find covering a match on the first line of a query:** The text now moves down when the current match is behind the Find box, and moves back when Find closes.
+- **Hover cards covering the query bar:** A card for one of the first lines of a query now opens below the line.
+- **Plan, Client Statistics and Read-Only showing "on" in different ways:** The three buttons on the query bar now look the same when they are on.
+- **Query bar buttons moving when a server connects:** The server and database boxes were as wide as the longest connected name. They now fit what the query itself uses.
+- **Execute off without saying which server is disconnected:** With several targets, its tooltip now names the disconnected ones.
+- **Disconnected servers listed under Connected SQL Servers:** The headings in the target picker now say SQL Servers and BigQuery Projects.
+- **Run button moving in the multi-server Execute dialog:** It now stays in place when you switch between Coordinated Transaction and Fire and Forget.
+- **"No rollback" missing from Sequential rollout:** The label in the multi-server Execute dialog now says it.
+- **Internal codes in multi-server errors:** The card of a failed server now shows only the server's message.
+- **Server names cut on Cross-Engine targets:** A server name now shows whole before any database gets room, and a database that could not be read is left out. The tooltip has both, and screen readers still read the database.
+- **Little room for Cross-Engine targets in a narrow pane:** Add / Change is now an icon button when the row is tight.
+- **Files with the same name in Go to Query:** Open files that share a name now show the folder that tells them apart.
+- **Long folder paths in Open Recent File:** Paths are now shortened, and you can still search for every folder in them.
+- **No environment in server pickers:** Change Connection, Disconnect, Set Connection Environment, Activity Monitor, SQL Server Agent and Search Objects now show each server's environment, and you can filter by it.
+- **Getting Started titles cut off in the navigation:** Long titles now wrap.
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
@@ -68,6 +92,27 @@
 - **A connection folder's count left out saved connections:** The number on a folder in Object Explorer now shows how many of all its connections are open, for example 1/6, including saved ones you have not opened yet.
 - **Changed words were hard to see in a text comparison:** The words that differ within a changed line now have a green or red underline as well as their background.
 - **Tabs and facts moved as counts arrived:** In Table Properties, Peek and the SQL Server Agent pages, tabs keep room for their counts from the start. Table Properties lists Columns and Indexes & Keys last, with a dash until they are counted.
+- **Focus on Cancel after closing the connection details question:** When you cancel **Use selected connection details?** in Connect, the focus goes back to **Connect** instead of **Cancel**.
+- **Typing did nothing after a saved password was refused:** The focus now goes to the empty Password field, also when Connect opens because a reconnect was refused.
+- **The refused password was reported twice in Connect:** The sentence now shows once, under the Password field. On the other tabs it shows above the buttons.
+- **Long folder names in Connect hid their count:** The name is now shortened, the count stays visible, and the whole name shows when you point at it.
+- **The Connection String tab in Connect moved when you changed an Advanced setting:** It now stays in place.
+- **Load projects in Connect did not say what it found:** It now says how many projects it loaded.
+- **Advanced settings of a BigQuery connection said they applied at once:** They apply when you save or connect, and the tab no longer says otherwise.
+- **Version details in About Varia opened out of view:** The window now scrolls to them.
+- **Disconnect did not say what happens to running queries:** It now says that you will be asked before they are canceled.
+- **Recovery called every document a query:** The dialog, its command in the File menu and the AutoRecover options now say documents, since they also keep pages such as New Job or Schedules.
+- **Release Notes changed the order of the releases:** Choosing an older release no longer moves it. The newest is always first.
+- **A failed statement of a script was not marked in Query Plan:** It now says Failed in red, and the SQL of every statement starts at the same place.
+- **Actions in Job History's details looked like text:** They are now buttons, and Re-run, Cancel Job and the copy commands are in a **More job actions** menu beside them. **Details** in the header looks pressed while the details are open.
+- **A script's statements in Job History's details ran together:** They are now in columns, with Failed in red. In a narrow pane the SQL has a line of its own.
+- **Job History's details gave the reason of an error twice:** The message no longer starts with a second copy of it.
+- **An extra scroll bar in Query Plan:** Opening **Slot Timeline** no longer adds one.
+- **Job details in Messages started with the long job ID:** The short facts now come first and the ID is last, on a line of its own. The button that closes them is now called **Hide job details**.
+- **Run Profile moved when you pressed it:** On a result kept in BigQuery, the button now turns into **Stop** in the same place.
+- **Load Sample changed size while you used it:** The dialog now keeps its size when you type a number or choose another kind of sample. It also no longer writes "about < $0.01".
+- **Save Results to BigQuery Table did not say why a name was refused:** The reason now shows in red under the field. **Load Sample** and **Time Travel** show theirs in the same way.
+- **BigQuery's transaction questions used SQL Server's words:** They no longer mention a transaction count or nesting levels.
 - **Switched-on buttons looked switched off under the pointer:** In Search Objects, Match Case, Whole Word and Regex turned gray under the pointer, also right after you switched them on. They now keep their color, as do the selected deadlock and process in Deadlocks and other switched-on buttons.
 - **Details pane button never looked switched on:** In Search Objects, the button now shows whether the pane is open.
 - **Object Explorer lost the keyboard after a click on its title:** A click on the title, the blank space of the search row or the footer now keeps the arrow keys in the tree. It no longer draws a frame around the pane.
@@ -89,6 +134,20 @@
 - **Search jumping to another result:** Searching the results always went to the first match in Result 1, even with another result on screen. It now starts in the result you are looking at, from the active cell on, and moves to another result only when that one has no match. In a result so wide that thousands of matches lie just above the active cell, it still starts at that cell.
 - **Last row lost behind Messages:** With the Messages section open under the grid, hiding and showing the output or switching query tabs scrolled the grid up from its last rows. It now keeps its place, also after moving the output to the right and back.
 - **SSIS pages that could not be read said Failed:** When an execution, a package's runs, a comparison, a properties page or Execute Package cannot be read and has nothing to show yet, for example after a time-out, its header now says **Not loaded** in the warning color. **Failed** in red is kept for runs that failed. When **Refresh** fails in Execute Package after it was loaded, the header now says since when its values are out of date.
+- **A row of filter chips scrolled the page as well:** Turning the mouse wheel over chips that do not all fit, such as the message filters of an SSIS run, moved the chips and the page together. It now moves only the chips until their end.
+- **Execute Package said Ready while Execute was gray:** With an event code that is not valid, or no customized logging level, the header now names the field that needs a value and takes you to it.
+- **Stars for a sensitive SSIS parameter without a value:** Execute Package showed `********` for it. Stars now appear only when the parameter has a value.
+- **References lost its mark in Project Properties:** Adding or removing a reference marked another section in the list on the left. **References** now stays marked.
+- **Adding an SSIS environment reference moved the page:** The outcome came as a line above the list. It is now a notification, and the reference you added is selected in the list.
+- **Wrong row highlighted on returning to a live list:** Coming back to Integration Services Operations just as a run was added highlighted another run for about two seconds. A row is now highlighted only when it is the one you chose. The same goes for other lists that refresh on their own.
+- **Operations kept the title Active Operations after Clear filters:** The page now says **All Operations** once the filters are cleared.
+- **Uneven filters in Operations:** The filter fields and **Clear filters** now have the same height.
+- **Show errors went away when you pressed it:** On a failed SSIS run the button now stays, and the keyboard goes to the messages.
+- **Two scroll bars on the Details tab of an SSIS run:** The page now has one.
+- **Columns cut off when comparing SSIS runs in a small window:** Delta, Status and Studio now fit beside a task name of any length. The name is cut short first, and a changed status takes two lines in the narrowest pages.
+- **Arrow keys on SSIS page tabs:** The arrow keys, Home and End now move between the tabs of a run and of Execute Package, and through the list of connection managers.
+- **Catalog Properties tabs of two servers looked the same:** The tab now includes the server's name.
+- **SSIS errors shown twice or in different places:** When a package, an environment, a project, a run or a comparison cannot be read or no longer exists, its page now says so once, in the middle, with what you can do.
 - **Pin as Baseline and Compare Results in the palette:** Right after a run they were not available until you clicked a grid, and did not say why. They now take the first result when no grid was used yet. When they or Compare with Previous Result can't run, they say why.
 - **Canceling a query counted as an error:** Your own cancel no longer adds to the error count or puts an error mark on Messages, in a multi-server run either. If BigQuery may still bill a script you canceled, the Messages line stays under its results. The line under the grid now says that the query was canceled, timed out or stopped on an error, instead of listing all three. If an error came before the cancel or the timeout, it names those two. When a failure on another server stopped the result, it says that.
 - **Failed sorts and filters:** The reason was cut off in grey text beside "Completed" and went away after a few seconds. It is now an error notification with the whole text that stays until you dismiss it or the same action fails again on that result. Failed highlights, comparisons, Pivot updates and Combined rebuilds are shown the same way. A failed comparison names its two results.

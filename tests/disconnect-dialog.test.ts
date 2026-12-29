@@ -65,7 +65,7 @@ describe('disconnect dialog', () => {
     expect(view.dialog().querySelector('h2')?.textContent).toBe('Disconnect Production?')
     expect([...view.dialog().querySelectorAll('[aria-label="Affected query tabs"] > li')].map(item => item.textContent)).toEqual(['Deployment.sql — unsaved changes', 'Report.sql — running'])
     const lines = ['Keep Tabs leaves query tabs open with their text and results.', 'Close Query Tabs asks about unsaved changes first.']
-    expect(text()).toEqual(['These query tabs use the connection:', ...lines, 'Running queries are canceled once you confirm. Statements that already completed may have taken effect.', 'You will be asked about open transactions.'])
+    expect(text()).toEqual(['These query tabs use the connection:', ...lines, 'You will be asked before running queries are canceled.', 'You will be asked about open transactions.'])
     // Keeping the tabs loses nothing, so it leads; the focus stays on Cancel.
     expect([...view.dialog().querySelectorAll('button.primary')]).toEqual([view.button('Disconnect and Keep Tabs')])
     expect(document.activeElement).toBe(view.button('Cancel'))
@@ -91,7 +91,7 @@ describe('disconnect dialog', () => {
     expect(list('Multi-server query tabs')).toEqual(['Everywhere.sql', 'Cross.sql — running'])
     expect(view.dialog().textContent).toContain('These multi-server tabs use it and stay open:')
     // Its run ends with the disconnect, so the question says so.
-    expect(view.dialog().textContent).toContain('Running queries are canceled once you confirm.')
+    expect(view.dialog().textContent).toContain('You will be asked before running queries are canceled.')
     await act(async () => { void view.service.request({ servers: [production, { ...development, tabs: [], targetOf: [shared] }] }); view.button('Cancel').click() })
     expect(list('Multi-server query tabs that use Development')).toEqual(['Everywhere.sql'])
     expect(view.dialog().textContent).toContain('Development — no query tabs of its ownThis multi-server tab uses it and stays open:')
@@ -104,7 +104,7 @@ describe('disconnect dialog', () => {
   })
   it('says what becomes of a running BigQuery job: asked next, or as remembered, never that it is canceled when it may be left running', async () => {
     const jobs: DisconnectPromptServer = { targetId: 'target-q', name: 'varia-emulator', tabs: [{ id: 'query-q', name: 'Scan.sql', dirty: false, running: true, job: true }] }
-    const ask = 'You choose next whether to cancel a running BigQuery job or leave it running.', canceled = 'Running queries are canceled once you confirm.'
+    const ask = 'You choose next whether to cancel a running BigQuery job or leave it running.', canceled = 'You will be asked before running queries are canceled.'
     const view = await mount({ servers: [jobs] }), text = () => view.dialog().textContent!
     expect(text()).toContain('Scan.sql — running')
     expect(text()).toContain(ask)
