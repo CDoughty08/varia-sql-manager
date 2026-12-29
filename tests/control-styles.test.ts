@@ -580,6 +580,20 @@ describe('shared control styles', () => {
     expect(allRules.filter(({ selector, declarations }) => selector !== 'body' && declarations.some(({ property }) => property === 'accent-color')).map(({ selector }) => selector)).toEqual([])
   })
 
+  it('shows the input fill and border on empty check boxes and radio buttons without replacing native states or switches', () => {
+    const field = 'select, input, textarea.property-input'
+    expect([value(field, 'background'), value(field, 'border')]).toEqual(['var(--varia-input-background)', '1px solid var(--varia-input-border)'])
+    // Chromium reports the field colors even while its native control paints over them. Only the empty state opts out.
+    const empty = 'input:where([type="checkbox"]:not(:indeterminate), [type="radio"]):where(:enabled:not(:checked, [aria-disabled="true"], .switch))'
+    const paint = rules.find(rule => rule.selector === empty)!
+    expect(paint?.at).toEqual(['@media (forced-colors: none) and (prefers-contrast: no-preference)'])
+    expect(Object.fromEntries(paint.declarations.map(({ property, value }) => [property, value]))).toMatchObject({ appearance: 'none', padding: '0', width: '13px', height: '13px' })
+    // The 14 and 16 px controls still set their own size. The dialog's text padding would stretch a radio button to 18 px.
+    expect(specificity(empty)).toEqual(specificity('input'))
+    expect(base.some(rule => rule.selector.startsWith('.connection-modal input:not([type="checkbox"])') && rule.selector.includes('[type="radio"]'))).toBe(true)
+    expect(rules.find(rule => rule.selector === 'input:where([type="radio"])')?.declarations).toContainEqual({ property: 'border-radius', value: '50%' })
+  })
+
   it('styles links once: a link keeps its color and stays unfilled while hovered', () => {
     const hover = '.link-button:hover:not(:disabled)'
     expect(value(hover, 'background')).toBe('none')
