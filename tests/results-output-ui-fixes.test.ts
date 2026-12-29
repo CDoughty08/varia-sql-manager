@@ -616,6 +616,16 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
     await vi.waitFor(() => expect(held(other)).toBe(true))
   })
 
+  it('UI-220: holds the headers of other columns while their own open result has no rows', async () => {
+    const first = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, complete: true })
+    first.view.invalidate()
+    await vi.waitFor(() => expect(first.state.waitedForRows).toBe(true))
+    first.view.dispose()
+    const other = makeGrid({ columns: ['a', 'b', 'c'], state: first.state, root: first.root, rows: 0, complete: false })
+    other.view.invalidate()
+    await vi.waitFor(() => expect(other.root.dataset.measuring).toBe('all'))
+  })
+
   it('UI-220: holds other columns under a kept state, which have not been shown', async () => {
     const first = makeGrid({ columns: ['a', 'b'], unsized: true })
     first.view.invalidate()
