@@ -69,7 +69,7 @@ export function diffSidesOf(info: Pick<CompareInfo, 'left' | 'right' | 'leftNumb
 }
 
 const lostText = 'These results are no longer available because the SQL backend restarted.'
-export const windowedText = 'This result is windowed in BigQuery: rows are read as you scroll. Load it into memory to sort, filter, search or pivot it.'
+export const windowedText = 'This result is windowed in BigQuery: rows are read as you scroll, and sorting and filtering run in BigQuery. Load it into memory to search or pivot it.'
 /** A windowed result too large for the result memory free now: Load into memory is not offered until there is room, and
  *  a sample is offered instead. */
 export const windowedFullText = 'This result is windowed in BigQuery: rows are read as you scroll. It is too large to load into the result memory free now; load a sample, or close other results to make room.'
@@ -85,8 +85,8 @@ export const plainHighlightNote = (o: { readonly pivoted?: Pick<PivotInfo, 'part
 /** What runs over a windowed result, as its strip shows it: a load into memory (`loading`), a sample (`sample`) or a re-run
  *  (`rerun`), each with its stopping state, or nothing (''). */
 export type LoadingState = '' | 'loading' | 'stopping' | 'sample' | 'sampleStopping' | 'rerun' | 'rerunStopping'
-export function loadingState(load: { readonly stopping: boolean; readonly kind?: 'sample' | 'rerun' } | undefined): LoadingState {
-  if (!load) return ''
+export function loadingState(load: { readonly stopping: boolean; readonly kind?: 'sample' | 'rerun'; readonly pending?: boolean } | undefined): LoadingState {
+  if (!load || load.pending) return ''
   if (!load.kind) return load.stopping ? 'stopping' : 'loading'
   return load.stopping ? `${load.kind}Stopping` : load.kind
 }
@@ -99,6 +99,8 @@ export function loadOffer(o: { loading: string; loadable: boolean; other: string
   if (o.loadable && o.other === windowedText) return 'load'
   return o.sampleable && o.other === windowedFullText ? 'sample' : undefined
 }
+/** An expired result's strip from Re-run… until its query runs: neither its estimate nor its cost prompt costs anything. */
+export const estimatingText = 'Estimating the query before it runs again in BigQuery…'
 /** A load into memory's strip: how many rows it has read of how many, or that it is stopping; a sample's or re-run's, that
  *  it runs in BigQuery or is stopping. */
 export function loadingText(loading: string, snapshot: { rowsAvailable: number; rowsExpected?: number; rowsTotal?: number; residence?: string }): string | undefined {
@@ -573,7 +575,7 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const stopTitle = loading === 'sample' ? 'Stop the sample: no new result is made' : loading === 'rerun' ? 'Stop running the query again: the result stays as it was' : 'Stop loading: the result stays windowed in BigQuery'
   const stopLoad = () => { if (loadStatus && current()) results.stopLoad(tabId, key, loadStatus) }
   const load = offer === 'stop' ? { label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: stopLoad }
-    : offer === 'load' ? { label: 'Load into memory', icon: commandDescriptor('output.loadIntoMemory').icon, title: 'Read every row of this result into result memory, so it can be sorted, filtered, searched and pivoted',
+    : offer === 'load' ? { label: 'Load into memory', icon: commandDescriptor('output.loadIntoMemory').icon, title: 'Read every row of this result into result memory, so it can be searched and pivoted (sorting and filtering already run in BigQuery)',
       run: () => void commands.execute('output.loadIntoMemory', gridArgs, 'toolbar') }
     : offer === 'sample' ? { label: 'Load sample…', icon: commandDescriptor('output.loadSample').icon, title: 'Read some of this result\'s rows into a new result in memory, where Pivot, Compare and Column Profile work',
       run: () => void commands.execute('output.loadSample', gridArgs, 'toolbar') }
@@ -585,6 +587,8 @@ function ResultGridBody({ visible = true, tabId, entry, count, focused, budget, 
   const rerun = snapshot.residence !== 'remote' || bare ? undefined
     // Stop pressed again while stopping does nothing (stopLoad keeps the first).
     : rerunning ? { text: loadingText(loading, snapshot), label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: stopLoad }
+      // Asked for and not begun: BigQuery estimates it, or its cost prompt waits for an answer.
+      : loadStatus?.pending ? { text: loadStatus.stopping ? loadingText('rerunStopping', snapshot) : estimatingText, label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: 'Stop before the query runs again: the result stays as it was', run: stopLoad }
       : { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Run this result\'s query again in BigQuery and show the new result here: it is estimated first',
         run: () => { if (current()) void results.rerun(tabId, key).then(refused => { if (refused && current()) results.announce(tabId, refused) }) } }
   const quiet = loadNote !== undefined && other === loadNote

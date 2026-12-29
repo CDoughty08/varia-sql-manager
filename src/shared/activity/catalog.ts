@@ -1,5 +1,5 @@
 // The Activity Monitor: its probes (one live source, five probes), panes, tables and columns, tiles and the series they
-// draw, view chips and filters, Query Store's wait categories with Varia's benign list, the blocking rules and limits. It
+// draw, views and filters, Query Store's wait categories with Varia's benign list, the blocking rules and limits. It
 // is the only declaration of what the monitor samples and shows: the document, the settings page, the palette and
 // docs/activity-monitor.md read it, and the backend embeds activityCatalogJson() as Activity/activity-catalog.json (a
 // vitest file snapshot keeps that copy in sync), so C# holds no column list or wait map of its own. Erasable TypeScript
@@ -647,7 +647,7 @@ export const tileSpecs: readonly TileSpec[] = [
     thresholds: [{ series: 'runnablePerScheduler', warning: 1 }, { series: 'workQueue', error: 1 }] },
   { caption: 'Memory Grants Pending', series: 'grantsPending', value: 'instant', secondary: ['pageLifeExpectancy', 'deadlocks'], thresholds: [{ series: 'grantsPending', warning: 1 }] }
 ]
-/** Sessions' view chips (one at a time) and toggles. */
+/** Sessions' views (one at a time) and toggles. */
 export const viewChips = ['all', 'active', 'blocked', 'blocking', 'idleOpenTransaction', 'rollingBack'] as const
 export type ViewChip = typeof viewChips[number]
 export const viewChipTitles: { readonly [V in ViewChip]: string } = {
@@ -686,7 +686,7 @@ export const fileViewNotes: { readonly [V in FileView]: string } = {
   overThreshold: 'Files whose read or write latency in the interval reached the warning threshold.'
 }
 
-/** Recent Expensive Queries' rank chips and the column each sorts by. */
+/** Recent Expensive Queries' rankings and the column each sorts by. */
 export const rankChips = {
   cpu: { title: 'CPU', column: 'cpuRate' },
   duration: { title: 'Duration', column: 'averageDurationMs' },

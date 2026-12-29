@@ -796,7 +796,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     expect(host.querySelector('.plan-outline-summary')?.textContent).toBe('200 operators')
     expect(treeMenuRegistrations).toBe(0)
     await vi.waitFor(() => {
-      expect(host.querySelector('.plan-outline-summary')?.textContent).toBe('1 matching operator')
+      expect(host.querySelector('.plan-outline-summary')?.textContent).toBe('1 match')
     })
     expect(host.querySelectorAll('[role="treeitem"]').length).toBe(1)
 
@@ -812,7 +812,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
       filterInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await vi.waitFor(() => {
-      expect(host.querySelector('.plan-outline-summary')?.textContent).toBe('1 matching operator')
+      expect(host.querySelector('.plan-outline-summary')?.textContent).toBe('1 match')
     })
     expect(host.querySelectorAll('[role="treeitem"]').length).toBe(1)
   })

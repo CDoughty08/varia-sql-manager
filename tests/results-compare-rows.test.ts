@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ResultsJobProgress, VariaApi } from '../src/shared/contracts'
 import { EventBus } from '../src/renderer/src/core/events'
-import { CompareService, compareDetails, comparisonNotices, contextOf, publishText, rememberedLabel, rowsRefusedText, type CompareInfo, type CompareRows } from '../src/renderer/src/results/CompareService'
+import { CompareService, compareDetails, comparisonNotices, contextOf, hiddenUnchanged, publishText, rememberedLabel, rowsRefusedText, type CompareInfo, type CompareRows } from '../src/renderer/src/results/CompareService'
 import { DerivedJobs } from '../src/renderer/src/results/derived-jobs'
 import { ResultError, type ResultHandle } from '../src/renderer/src/results/ResultClient'
 import { ResultsService, setKey, type TabResults } from '../src/renderer/src/results/ResultsService'
@@ -301,6 +301,15 @@ describe('a comparison\'s notices', () => {
     expect(publishText(base, false)).toBe('Comparison ready: matched by Id, no differences.')
     // Two empty results have no rows to call equal.
     expect(compareDetails({ ...base, leftRows: 0, rightRows: 0, same: 0 })).toBe('rows matched by Id: 0 changed rows, 0 added rows, 0 removed rows, 0 unchanged.')
+    // UI-125: collation-only unchanged rows stay visible in Changes only and must not count as hidden.
+    expect(hiddenUnchanged({ ...base, context: 0, same: 2, changed: 1, added: 1, removed: 0, layout: 'unified', storedRows: 4 })).toBe(1)
+    expect(compareDetails({ ...base, context: 0, same: 2, changed: 1, added: 1, removed: 0, soft: 1, layout: 'unified', storedRows: 4 }))
+      .toBe('rows matched by Id: 1 changed row, 1 added row, 0 removed rows, 2 unchanged (1 hidden).')
+    expect(compareDetails({ ...base, context: 0, same: 2, changed: 1, added: 1, removed: 0, soft: 1, layout: 'entry', storedRows: 3 }))
+      .toBe('rows matched by Id: 1 changed row, 1 added row, 0 removed rows, 2 unchanged (1 hidden).')
+    // When every unchanged row differs by collation alone, none are hidden.
+    expect(compareDetails({ ...base, context: 0, same: 1, changed: 0, added: 0, removed: 0, soft: 1, layout: 'unified', storedRows: 1 }))
+      .toBe('no differences: rows matched by Id, 1 unchanged.')
   })
 
   it('offers nothing when the refused change asked only for All rows, and forgets a pair set back to Automatic', async () => {

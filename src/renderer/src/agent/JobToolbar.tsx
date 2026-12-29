@@ -27,7 +27,7 @@ export function useToolbarFold(widths: readonly number[]): { readonly ref: (node
 }
 
 /** A bulk verb's icon is its command's, so the toolbar, More actions and the context menus draw the same one. */
-export const bulkIcon = (verb: keyof typeof agentBulkCommands): IconId | undefined => commandDescriptor(agentBulkCommands[verb]).icon
+export const bulkIcon = (verb: keyof typeof agentBulkCommands | 'suspendJobs'): IconId | undefined => commandDescriptor(verb === 'suspendJobs' ? 'agent.suspendJobs' : agentBulkCommands[verb]).icon
 
 export interface JobToolbarVerb extends JobMenuItem {
   /** The fold at which the button moves into More actions; absent for one that always shows. */

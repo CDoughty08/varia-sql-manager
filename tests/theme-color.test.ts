@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { alpha, canonical, composite, contrast, deltaEOK, ensureContrast, hexColor, nativeOverlay, parseHex } from '../src/shared/theme/color'
-import { connectionAccent, connectionAccentSurfaces, connectionPresets } from '../src/shared/theme/connection-colors'
+import { connectionAccent, connectionAccentSurfaces, connectionPickerCheck, connectionPresets } from '../src/shared/theme/connection-colors'
 import { isColorText, parseThemeValue, themePatterns } from '../src/shared/theme/format'
 import { builtinPalettes } from '../src/shared/theme/palette'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
@@ -99,6 +99,14 @@ describe('contrast repair and window chrome', () => {
     expect(ensureContrast('#ffffff', ['#000000'], 3, '#000000')).toBe('#ffffff')
     // 21:1 against both black and white is impossible; 10% toward black has the best worst case (4.42:1).
     expect(ensureContrast('#808080', ['#000000', '#ffffff'], 21, '#000000')).toBe('#737373')
+  })
+  it('marks only custom picker colors, with a check that reads against the unadjusted swatch', () => {
+    for (const stored of [undefined, '', 'invalid', ...connectionPresets.map(preset => preset.stored.toUpperCase())]) {
+      expect(connectionPickerCheck(stored)).toBeUndefined()
+    }
+    for (const stored of ['#101010', '#fefefe', '#757575', '#767676', '#d946ef']) {
+      expect(contrast(hexColor(connectionPickerCheck(stored)!), hexColor(stored))).toBeGreaterThanOrEqual(4.5)
+    }
   })
   it('maps preset connection colors to theme variables and repairs custom ones', () => {
     expect(connectionPresets.map(preset => [preset.label, preset.stored])).toEqual([['Red', '#e66b73'], ['Orange', '#e6a15c'], ['Yellow', '#dec766'], ['Green', '#79bb8b'], ['Blue', '#71a7df'], ['Purple', '#ad8bd8']])

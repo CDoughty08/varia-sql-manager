@@ -86,6 +86,14 @@ async function mount(setup: { initial?: ProviderConnectionOptions; bigQuery?: Bi
 }
 
 describe('Connect dialog: BigQuery', () => {
+  it('limits the Connect suggestion chevrons to the two list fields for each server type', async () => {
+    const view = await mount()
+    const suggestions = () => [...view.host.querySelectorAll<HTMLInputElement>('.connect-dialog input.ui-field[list]')].map(input => [input.id, input.getAttribute('list')])
+    expect(suggestions()).toEqual([['connect-server', 'known-servers'], ['connect-database', 'available-databases']])
+    await view.setServerType('bigquery')
+    expect(suggestions()).toEqual([['connect-bq-project', 'bq-projects'], ['connect-bq-dataset', 'bq-datasets']])
+  })
+
   it('swaps the field block for BigQuery, keeps each type\'s fields across switches, and Undo restores the previous type', async () => {
     const view = await mount()
     await view.set('#connect-server', 'sql01.example')
