@@ -414,7 +414,7 @@ describe('UI-192: ClientStatisticsPane passes fillColumn for Definition', () => 
 })
 
 describe('UI-219 & UI-220: Live grid header control room and first-measure paint hold', () => {
-  function makeGrid(o: { growColumns?: boolean; onSort?: boolean; filterable?: ReadonlySet<number>; columns: readonly string[]; unsized?: boolean; rows?: number; complete?: boolean; state?: GridViewState; measureDelay?: () => Promise<{ rows: number; widths: Uint16Array }> }) {
+  function makeGrid(o: { growColumns?: boolean; onSort?: boolean; filterable?: ReadonlySet<number>; columns: readonly string[]; unsized?: boolean; rows?: number; complete?: boolean; transposed?: boolean; state?: GridViewState; measureDelay?: () => Promise<{ rows: number; widths: Uint16Array }> }) {
     const cols = o.columns.map(name => ({ name, dataType: 'nvarchar', wire: 'text' as const, nullable: true }))
     const snapshotOf = (rows: number) => ({ rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells: 0, state: o.rows === undefined || o.complete ? 'complete' as const : 'open' as const, incomplete: false })
     let snapshot = snapshotOf(o.rows ?? 2), notify = () => {}
@@ -436,6 +436,7 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
     const view = new GridView({
       root, scroller, handle, descriptor: desc, state, entry: 'live', resultNumber: 1, resultCount: 1,
       showTypes: false, growColumns: o.growColumns, platform: 'win32',
+      ...o.transposed ? { transposed: true } : {},
       ...o.onSort ? { onSort: () => {} } : {},
       ...o.filterable ? { onFilter: () => {}, filterable: o.filterable } : {},
       onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: err => { throw err }
@@ -551,6 +552,31 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
     grid.view.invalidate()
     await frame()
     expect(seen).toEqual(['rows', null])
+  })
+
+  // A result that settles is drawn by a new view under the same state: its few rows often come with the run's end.
+  it.each(['table', 'transposed'] as const)('UI-220: keeps headers already shown when the first rows come with a new view (%s)', async orientation => {
+    const transposed = orientation === 'transposed'
+    const first = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, transposed, measureDelay: stalled })
+    first.view.invalidate()
+    await vi.waitFor(() => expect(held(first)).toBe(true))
+    await vi.waitFor(() => expect(held(first)).toBe(false))
+    first.view.dispose()
+    const settled = makeGrid({ columns: ['a', 'b'], state: first.state, transposed, measureDelay: stalled })
+    settled.view.invalidate()
+    // The first hold this view makes is of its rows alone.
+    await vi.waitFor(() => expect(settled.root.hasAttribute('data-measuring')).toBe(true), { interval: 1 })
+    expect(rowsHeld(settled)).toBe(true)
+  })
+
+  it('UI-220: holds the headers of other columns under a state whose empty grid was shown', async () => {
+    const first = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, complete: true })
+    first.view.invalidate()
+    await vi.waitFor(() => expect(first.state.headersShown).toBe(true))
+    first.view.dispose()
+    const other = makeGrid({ columns: ['a', 'b', 'c'], state: first.state, measureDelay: stalled })
+    other.view.invalidate()
+    await vi.waitFor(() => expect(held(other)).toBe(true))
   })
 
   it('UI-220: holds other columns under a kept state, which have not been shown', async () => {
