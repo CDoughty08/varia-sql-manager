@@ -51,7 +51,7 @@ export function paneTable(handle: Pick<LiveHandle, 'table'>, snapshot: LiveSnaps
 
 /** A pane's toolbar: one row at any width. What does not fit scrolls behind arrows, and the choice that shapes the rows
  *  (`chosen`, a selector) stays in view; `end` never scrolls away. */
-export function PaneTools({ label, chosen = '[aria-checked="true"], [aria-pressed="true"]', end, children }: { readonly label: string; readonly chosen?: string; readonly end?: ReactNode; readonly children: ReactNode }) {
+export function PaneTools({ label, chosen = '[aria-checked="true"], [aria-pressed="true"]', end, children }: { readonly label: string; readonly chosen?: string; readonly end?: ReactNode; readonly children?: ReactNode }) {
   return <ScrollStrip className="activity-pane-strip" label={label} chosen={chosen} end={end}>{children}</ScrollStrip>
 }
 

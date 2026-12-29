@@ -374,7 +374,8 @@ short identifier. Hover for the full path or capture context.
 - The active comparison keeps its own two frozen XML inputs outside the snapshot budget, even after you
   clear history. Choosing another input, comparing again, closing the comparison or closing the tab releases them.
 - Retained inputs keep capture type, estimation mode, batch/repetition, outcome and partial/incomplete/truncated flags.
-  Saved XML has none of these, and they are shown as unavailable; runtime fields do not imply a capture type.
+  For saved XML, the comparison shows the file name, revision and whether unsaved edits were included. Runtime fields
+  alone cannot establish a capture type.
 
 ### Pairing
 

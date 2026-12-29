@@ -44,7 +44,7 @@ usable height (the document scrolls when they and the panes do not fit), and the
 are expanded on first open. An expanded chart draws the tile's value and its secondary
 series that share its unit, with axes, a crosshair shared by the charts and, in its title row, "View as table" (then "View as chart"): up to 60 samples spread
 across its window, newest first, in a results grid in the plot's place that follows each sample and copies as a result does (Ctrl+Shift+C
-with headers, ⇧⌘C on macOS). A tile
+with headers, ⇧⌘C on macOS). The tooltip leaves the chart buttons in view even at the newest point. A tile
 past a threshold is outlined in its tone with a glyph, and the crossing is announced once. Without the server-state
 permission the document still opens: it says which permission it needs (VIEW SERVER PERFORMANCE STATE from SQL Server
 2022, VIEW SERVER STATE before it and on Managed Instance), offers **Copy GRANT statement** when it knows the login
@@ -133,7 +133,7 @@ are not shown is paused (no SQL).
 | `activity.queries` | snapshot | `recentQueries` | 30 s | 15 s | 30 s | 10 s, MAXDOP 1 | 15 s | In memory |
 | `activity.memory` | snapshot | `tempdbSpace`, `tempdbSessions`, `memoryClerks` | 5 s | 2 s | 5 s | 5 s | — | In memory |
 
-The monitor has one interval: 1 s, 2 s, 3 s, 5 s, 10 s, 15 s, 30 s, 60 s (default 2 s). Each probe uses it raised
+Choose a refresh interval of 1 s, 2 s, 3 s, 5 s, 10 s, 15 s, 30 s, 1 min (default 2 s). Each probe uses it raised
 to its "At least" value; query statistics use their own setting (15 to 60 s, default 30 s), because reading the plan cache
 costs more. Longer intervals are left out: the charts keep history. When a probe's sample costs more
 than 20 % of its interval 3 times in a row, its interval doubles (up to 60 s) and the header says so; it steps back

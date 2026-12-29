@@ -10,7 +10,7 @@
 // probe fills the tiles, and Pause stops it.
 import { electron, expect, within } from './fixtures/smoke.mjs'
 import {
-  backendReady, bufferPoolGrid, bufferPoolSurface, chartTable, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, tileCharts, tileValues, toolbarButton, seeToast
+  backendReady, bufferPoolGrid, bufferPoolSurface, chartTable, chartTooltip, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, tileCharts, tileValues, toolbarButton, seeToast
 } from './fixtures/ui.mjs'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -261,7 +261,14 @@ try {
   await expect(tile('Blocked Sessions')).toHaveAccessibleName(/^Blocked Sessions: 0/)
   // View as table, from the chart's title row, gives several rows their room in the plot's place.
   const waitingChart = charts().locator(':scope > *').first()
-  await waitingChart.getByRole('button', { name: 'View as table', exact: true }).click()
+  const showTable = waitingChart.getByRole('button', { name: 'View as table', exact: true })
+  const plot = await box(waitingChart.getByRole('img'))
+  await page.mouse.move(plot.x + plot.width - 4, plot.y + plot.height / 2)
+  await expect(chartTooltip(waitingChart)).toBeVisible()
+  const reading = await box(chartTooltip(waitingChart))
+  expect(reading.x + reading.width).toBeLessThan((await box(showTable)).x)
+  expect(reading.y + reading.height).toBeLessThan(plot.y + 8)
+  await showTable.click()
   const waitingTable = chartTable(waitingChart)
   await expect.poll(async () => { const [grid, row] = await Promise.all([waitingTable.boundingBox(), gridCell(waitingTable, 0, 0).boundingBox()]); return Math.floor((grid.height - row.height) / row.height) }).toBeGreaterThanOrEqual(3)
   await waitingChart.getByRole('button', { name: 'View as chart', exact: true }).click()
@@ -1092,7 +1099,9 @@ try {
     await expect(control).toHaveAttribute('title', /Reconnect to the server first\./)
   }
   const lostPane = monitor().getByRole('region', { name: 'First pane', exact: true })
-  await expect(lostPane.getByText('No rows: the monitor stopped sampling.', { exact: true })).toBeVisible()
+  const stoppedNote = lostPane.getByText('No rows: the monitor stopped sampling.', { exact: true })
+  await expect(stoppedNote).toBeVisible()
+  await expect(stoppedNote).toHaveCSS('text-align', 'center')
   await expect(lostPane.getByText(/^\d+ sessions?\b/)).toHaveCount(0)
   await expect(lostPane.getByRole('grid')).toHaveCount(0)
   // At a pane's smallest the note has less room than it needs: none of it lies over the pane's status line.

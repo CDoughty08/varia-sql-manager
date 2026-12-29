@@ -785,6 +785,17 @@ describe('shared control styles', () => {
     expect([value('.connect-folder-summary > .ui-summary-text', 'display'), value('.connect-folder-summary > .ui-summary-text', 'justify-content')]).toEqual(['flex', 'space-between'])
   })
 
+  it('draws the same changed-operator bar inside either plan, clear of the sash and selection outline', () => {
+    const bars = allRules.filter(rule => rule.selector.includes('[data-comparison-change]'))
+    expect(bars.map(rule => rule.selector)).toEqual(['.comparison-viewers [data-comparison-change]::before'])
+    expect(bars.flatMap(rule => rule.declarations)).toEqual(expect.arrayContaining([
+      { property: 'content', value: "''" },
+      { property: 'position', value: 'absolute' },
+      { property: 'inset', value: '1px auto 1px 3px' },
+      { property: 'border-left', value: '3px solid var(--varia-warningForeground)' }
+    ]))
+  })
+
   it('gives a plan comparison\'s inputs more of their row than the counts, and a narrow outline\'s operator count a line of its own', () => {
     const own = (selector: string, property: string) => allRules.filter(rule => rule.selector === selector && !rule.at.length).flatMap(rule => rule.declarations).filter(item => item.property === property).at(-1)?.value
     const grown = (selector: string) => { const [grow, , basis] = own(selector, 'flex')!.split(' '); return [Number(grow), parseFloat(basis)] }

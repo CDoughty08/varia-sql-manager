@@ -1056,9 +1056,11 @@ meanwhile (`LogViewerService.show`). A list that a refused or failed read takes 
 The header has a **Sources** toggle, a **Recycle** menu, Refresh, Delete History… and the Live pill; in a narrow
 document the commands show as icons. Recycle's **Agent log…** and **SQL Server log…** always show, and one that does not
 apply is grayed and says why. The **Select logs** rail has a search, the jobs the login may see with All jobs, and the
-error logs; at most `historyJobs` jobs may be checked unless all are. The filter bar has Window (24 h, Last 7 days, 30
-days, All; the server's clock, read in the same sample), Outcome, Job, step or message text, Step # and Clear. Every
-list's Message column takes the width the others leave (`fillColumn` in `GridView.ts`), unless you size it.
+error logs; at most `historyJobs` jobs may be checked unless all are. The filter bar has Window (24 h, Last 7 days,
+30 days or All), Outcome, a text filter, Step # and Clear. The window uses the server's clock from the same sample.
+**Filter runs** matches job names, step names and messages. **Filter logs** matches error log messages. When you
+check both jobs and error logs, **Filter text** searches both. Each Message column takes the width the others leave
+(`fillColumn` in `GridView.ts`), unless you size it.
 
 While Agent cannot run jobs, a header chip (**Agent stopped**, **Agent XPs off**, **Agent unavailable**) says why, as in
 Job Activity Monitor but without **Start Agent…**; with Agent stopped it says that no new job history is written.
