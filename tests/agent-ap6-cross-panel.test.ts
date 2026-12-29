@@ -345,9 +345,9 @@ describe('AP-6 merged CSS isolation, anchors, and protected contracts', () => {
       '.agent-job-history-fill .agent-job-history-runs button[aria-pressed="true"]',
       '.agent-schedules-grid tbody tr[aria-selected="true"]:hover',
       '.agent-timeline-overlaps-head',
-      '.agent-operators-head[aria-pressed="true"]',
+      'button.agent-operators-head[aria-pressed="true"]',
       '.agent-operators-cell[data-set]',
-      '.agent-alert-method[aria-pressed="true"]',
+      'button.agent-alert-method[aria-pressed="true"]',
       '.agent-operators-grid td[data-changed] .agent-operators-cell'
     ]) {
       expect(forcedSelectors.has(required), `forced-colors rule missing for ${required}`).toBe(true)

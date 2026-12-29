@@ -143,13 +143,43 @@ describe('settings catalogue', () => {
     expect(selectTopRowsScript(source, top.max)).toContain('TOP (2147483647)')
     expect(() => selectTopRowsScript(source, top.min - 1)).toThrow()
   })
-  it('greys rows only after a boolean setting on the same page', () => {
+  it('greys rows only after settings on the same page', () => {
     for (const def of settingDefs) {
-      for (const key of [def.disabledWhen, def.enabledBy]) {
-        if (key === undefined) continue
-        const other = settingDefs.find(item => item.key === key)
+      if (def.disabledWhen !== undefined) {
+        const other = settingDefs.find(item => item.key === def.disabledWhen)
         expect(other?.type, def.key).toBe('boolean')
         expect(other?.page, def.key).toBe(def.page)
+      }
+      const rule = def.enabledBy
+      if (rule === undefined) continue
+      if (typeof rule === 'string') {
+        const other = settingDefs.find(item => item.key === rule)
+        expect(other?.type, def.key).toBe('boolean')
+        expect(other?.page, def.key).toBe(def.page)
+      } else if ('values' in rule) {
+        const other = settingDefs.find(item => item.key === rule.key)
+        expect(other?.type, def.key).toBe('enum')
+        expect(other?.page, def.key).toBe(def.page)
+        expect(rule.values.length, def.key).toBeGreaterThan(0)
+        if (other?.type === 'enum') {
+          const valid = new Set(other.values.map(choice => choice.value))
+          for (const value of rule.values) expect(valid.has(value), `${def.key} -> ${value}`).toBe(true)
+        }
+      } else {
+        const base = settingDefs.find(item => item.key === rule.defaultKey)
+        expect(base?.type, def.key).toBe('enum')
+        expect(base?.page, def.key).toBe(def.page)
+        if (base?.type === 'enum') expect(base.values.some(choice => choice.value === rule.value), def.key).toBe(true)
+        expect(rule.routes.length, def.key).toBeGreaterThan(0)
+        for (const routeKey of rule.routes) {
+          const route = settingDefs.find(item => item.key === routeKey)
+          expect(route?.type, `${def.key} -> ${routeKey}`).toBe('enum')
+          expect(route?.page, `${def.key} -> ${routeKey}`).toBe(def.page)
+          if (route?.type === 'enum') {
+            expect(route.values.some(choice => choice.value === 'default'), routeKey).toBe(true)
+            expect(route.values.some(choice => choice.value === rule.value), routeKey).toBe(true)
+          }
+        }
       }
     }
   })
