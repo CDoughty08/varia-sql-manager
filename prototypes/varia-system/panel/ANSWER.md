@@ -172,7 +172,8 @@ So every panel has the three. The owner's words say no more than that. How they 
 - If columns are still being read, or a button of the extension still works, *OK* and *Apply* wait for the answer. An answer
   about an earlier table counts for nothing. If the extension reports an error meanwhile, nothing is applied until you press
   again, so that closing does not hide it.
-- If the step cannot be written, the panel says so and stays open.
+- If the step cannot be written, the panel says so and stays open. While *OK* writes it, *Cancel* and the settings are off,
+  because that cannot be taken back. While *Apply* writes it, the settings stay on, and closing the panel waits for the end of it.
 - A name in *Add a column* counts when you leave its field, so *OK* does not lose it.
 - Without its extension a step keeps every byte until something is applied, and then every value that was not changed.
 
@@ -269,7 +270,8 @@ Merge and its SQL, in the new panel alone: There are no options to toggle check 
 - Only tasks 1 and 3 in the new panel ended as asked, and there is nothing to compare them with.
 
 `try.mjs` now says after each task what is still missing, asks when a task took less than two seconds, and opens a window again that
-was closed too early. It was rehearsed with its real windows and a script that answered. Nobody did the tasks in it.
+was closed too early. The time stands still until SSIS Studio has started again. It was rehearsed with its real windows and a
+script that answered. Nobody did the tasks in it.
 
 ## By hand: the verdict of the owner
 

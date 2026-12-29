@@ -121,8 +121,11 @@ export function studioSaved(file, index) {
 // --- What is still missing, in words. Only what the tasks ask for: whatever else somebody changed is their own business. ---
 
 const sentences = found => found.filter(Boolean), sameName = (one, other) => one?.toLowerCase() === other.toLowerCase()
-/** Both programs take a table without its schema, and with brackets, as the same one. */
-const isOrders = table => sameName(String(table).replace(/[[\]]/g, '').trim().replace(/^dbo\./i, ''), 'orders')
+/** Both programs take a table without its schema, and with brackets, as the same one. Each name has its own brackets: a table
+ * could also be called "dbo.Orders". */
+const isOrders = table => /^(?:(?:dbo|\[dbo\])\.)?(?:orders|\[orders\])$/i.test(String(table).trim())
+/** A number as the panel takes it, and not `2e4`, which it shows as an error. */
+const isNumber = (value, wanted) => /^\d+$/.test(String(value).trim()) && Number(value) === wanted
 /** For the new panel, from its saved step. Columns count by what fills them, by hand or by name. */
 export function panelMissing(index, { values, described }) {
   const now = (name, otherwise) => values[name]?.mode === 'fixed' ? values[name].value : otherwise, map = now('Map', {})
@@ -138,7 +141,7 @@ export function panelMissing(index, { values, described }) {
     ...wrong('Map', 'Column mappings', {}, () => true) ? ['The column mappings have no fixed value.'] : wanted.map(([to, name]) => from(to) !== name && `${to} is not filled by ${name}.`),
     index >= 1 && wrong('KeepIdentity', 'Keep identity', false, value => value === true, 'Keep identity is not on.'),
     index >= 2 && wrong('TableLock', 'Table lock', false, value => value === true, 'Table lock is not on.'),
-    index >= 2 && wrong('BatchSize', 'Batch size', 5000, value => Number(value) === 20000, 'The batch size is not 20000.')
+    index >= 2 && wrong('BatchSize', 'Batch size', 5000, value => isNumber(value, 20000), 'The batch size is not 20000.')
   ])
 }
 /** For SSIS Studio, from what `studioSaved` found in the package. */

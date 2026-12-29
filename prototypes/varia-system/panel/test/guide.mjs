@@ -11,14 +11,16 @@ import { check, runCases, same } from './cases.mjs'
 
 const folder = join(work, 'test-guide')
 /** Goes through the guide. `answers` has what the person writes, by a part of the question. A list is for one question that
- * comes more than once. Everything else gets just Enter. Each question takes `seconds`, or the next of them. */
-async function through({ answers = {}, seconds = 5, more, openPanel = () => ({}), studio = () => ({}) } = {}) {
+ * comes more than once. Everything else gets just Enter. Each task takes `seconds`, or the next of them, and a question in
+ * `waits` its own. */
+async function through({ answers = {}, seconds = 5, waits = {}, more, openPanel = () => ({}), studio = () => ({}) } = {}) {
   remove(folder)
   const asked = [], said = [], file = newFile(folder)
   let clock = 0
   const ask = async text => {
     asked.push(text)
     if (text.includes('when you are done')) clock += 1000 * (Array.isArray(seconds) ? seconds.shift() ?? 5 : seconds)
+    clock += 1000 * (Object.entries(waits).find(([part]) => text.includes(part))?.[1] ?? 0)
     const given = Object.entries(answers).find(([part]) => text.includes(part))?.[1], answer = (Array.isArray(given) ? given.shift() : given) ?? ''
     if (answer instanceof Error) throw answer
     return answer
@@ -87,9 +89,12 @@ await runCases({
     const opened = { panel: 0, studio: 0 }, isOpen = { panel: true, studio: false }, look = { panel: [['Nothing was applied in the window.'], []], studio: [['Table lock is not on.'], []] }
     // OK, Cancel or the cross closes the new panel each time. SSIS Studio was closed before its first task.
     const program = name => ({ missing: () => { isOpen[name] = false; return look[name].shift() }, again: () => { if (isOpen[name]) return false; opened[name]++; return isOpen[name] = true } })
-    const { said, text, error } = await through({ more: { only: [0], merge: false }, seconds: [10, 20, 30, 40], openPanel: () => program('panel'), studio: () => program('studio') })
+    // Starting SSIS Studio again takes long, and is no part of the task.
+    const { said, asked, text, error } = await through({ more: { only: [0], merge: false }, seconds: [10, 20, 30, 40], waits: { 'see the boxes again': 60 }, openPanel: () => program('panel'), studio: () => program('studio') })
     same(error, undefined)
     same(rows(text)[0].slice(0, 2), ['30 s', '70 s'])
+    // Before the task it is asked anyway when somebody starts.
+    same(asked.filter(line => line.includes('see the boxes again')).length, 1)
     // Not once more after a task that ended as asked.
     same(opened, { panel: 1, studio: 2 })
     same([said.filter(line => line.includes('The window was closed, so it opens again')).length, said.filter(line => line.includes('SSIS Studio was closed, so it opens again') && line.includes('Open Control Flow Designer')).length], [1, 2])
@@ -124,6 +129,11 @@ await runCases({
     // Names that both programs take as the same ones.
     for (const table of ['Orders', '[dbo].[Orders]', 'DBO.orders ']) { same(found(0, { Table: fixed(table) }), []); same(studioMissing(0, { ...studioValues[1], table }), []) }
     same(studioMissing(1, { ...studioValues[2], to: { ...studioValues[2].to, order_no: 'orderno' } }), [])
+    // A table with a dot in its name, and names that no program takes.
+    for (const table of ['[dbo.Orders]', '[dbo].[Orders', 'dbo]Orders', 'sales.Orders']) { same(found(0, { Table: fixed(table) }), ['The table is not dbo.Orders.']); same(studioMissing(0, { ...studioValues[1], table }), ['The table is not Orders.']) }
+    // What the panel shows as an error is not right, also if JavaScript reads it as the number.
+    for (const text of ['2e4', '20000.0', '0x4e20', '']) same(found(2, { BatchSize: fixed(text) }), ['The batch size is not 20000.'])
+    same(found(2, { BatchSize: fixed(' 20000 ') }), [])
     // It may be right when it runs, but nobody can say so now.
     same(found(2, { BatchSize: { mode: 'variable', text: 'batchSize' }, Map: { mode: 'code', text: '' } }), ['The column mappings have no fixed value.', 'Batch size has no fixed value.'])
     // As the owner left task 2 on 2026-12-28.

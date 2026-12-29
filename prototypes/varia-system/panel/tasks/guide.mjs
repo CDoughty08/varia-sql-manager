@@ -79,7 +79,12 @@ export async function lead({ ask, say = console.log, file, only = [...tasks.keys
     await ask(`${what}\n  Press Enter here when you start.`)
     const done = {}
     // Only the time in which somebody works on the task counts, and not the time for reading what is missing.
-    const goOn = async () => { if (await again()) say(reopened[program]) }
+    const goOn = async () => {
+      if (!await again()) return
+      say(reopened[program])
+      // The new panel is there when `again` ends. SSIS Studio still has to start, and that is nobody's work on the task.
+      if (program === 'studio') await ask('  Press Enter here when you see the boxes again. The time goes on then.')
+    }
     for (let spent = 0; ;) {
       const began = clock()
       await ask('  Press Enter here when you are done.')

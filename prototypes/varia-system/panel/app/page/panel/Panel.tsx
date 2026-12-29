@@ -50,36 +50,51 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const content = useMemo(() => contentOf(step, values, answers), [step, values, answers]), [applied, setApplied] = useState(content), changed = useMemo(() => differ(step, content, applied), [step, content, applied])
   /** OK or Apply was pressed. It may still wait for an answer of the extension that belongs into the step, such as the columns. */
   const [ending, setEnding] = useState<'ok' | 'apply'>(), [settling, setSettling] = useState(0), [did, setDid] = useState<{ readonly failed?: string }>(), [leaving, setLeaving] = useState(false)
-  const now = useRef({ changed, ending, leaving }), okButton = useRef<HTMLButtonElement>(null), keepButton = useRef<HTMLButtonElement>(null), back = useRef<{ readonly at: HTMLElement; readonly field: string | undefined }>(undefined)
-  now.current = { changed, ending, leaving }
+  /** The step is being written. That cannot be taken back, so whoever wants to leave meanwhile is heard when it is done. */
+  const [writing, setWriting] = useState<'ok' | 'apply'>(), [going, setGoing] = useState<'cancel' | 'leave'>()
+  const now = useRef({ changed, ending, leaving, writing, going }), okButton = useRef<HTMLButtonElement>(null), keepButton = useRef<HTMLButtonElement>(null), back = useRef<{ readonly at: HTMLElement; readonly field: string | undefined }>(undefined)
+  now.current = { changed, ending, leaving, writing, going }
   // A question about an earlier value may still be on its way, and take long. Nobody waits for that one.
   const belongs = step.settings.flatMap(setting => { const asked = describedFor(setting, step, values); return [`button ${setting.id}`, ...asked === undefined ? [] : [answerKey(setting, asked)]] })
-  const waits = settling > 0 || belongs.some(key => asking[key]?.busy), held = ending === 'ok' || leaving
+  const waits = settling > 0 || belongs.some(key => asking[key]?.busy), held = ending === 'ok' || writing === 'ok' || leaving || going !== undefined
   const stopEnding = (failed?: string) => { setEnding(undefined); if (failed) { setDid({ failed }); if (!document.activeElement?.closest('.dialog-footer')) okButton.current?.focus() } }
   /** What went wrong while OK or Apply waited was not seen before, so nothing is applied until somebody presses again. */
   const failedMeanwhile = (why: string) => { if (now.current.ending && why !== 'gone') stopEnding('The extension reported an error, so nothing is applied yet. Press again to apply it like this.') }
   const finish = async (how: 'ok' | 'apply') => {
+    setEnding(undefined)
     if (changed) {
+      setWriting(how)
       const answer = await window.panel.save({ step: step.id, ...content })
+      setWriting(undefined)
       if (!answer.ok) { stopEnding(answer.message); return }
       setApplied(content); setDid({})
     }
-    if (how === 'ok') window.panel.close(); else setEnding(before => before === how ? undefined : before)
+    if (how === 'ok') window.panel.close()
   }
-  useEffect(() => { if (ending && !waits) void finish(ending) }, [ending, waits]) // eslint-disable-line
+  // What is pressed while the step is written comes after it, with what is in the panel then.
+  useEffect(() => { if (ending && !waits && !writing) void finish(ending) }, [ending, waits, writing]) // eslint-disable-line
+  useEffect(() => {
+    if (!going || writing) return
+    setGoing(undefined)
+    // It could not be written. The panel says so and stays open.
+    if (did?.failed) return
+    if (going === 'leave' && changed) setLeaving(true); else window.panel.close()
+  }, [going, writing]) // eslint-disable-line
   useEffect(() => { setDid(before => before?.failed ? undefined : before) }, [content])
-  const press = (how: 'ok' | 'apply') => { setDid(before => before?.failed ? undefined : before); setEnding(how) }
+  const press = (how: 'ok' | 'apply') => { if (writing === 'ok' || going) return; setDid(before => before?.failed ? undefined : before); setEnding(how) }
 
   /** Closes, or asks first if something is not applied. A text that was typed and not taken yet is taken by leaving its field. */
   const leave = () => {
-    if (now.current.leaving) return
+    // OK closes it by itself, or says why not.
+    if (now.current.leaving || now.current.going || now.current.writing === 'ok') return
     if (now.current.ending) stopEnding()
     const at = document.activeElement as HTMLElement | null
     back.current = at ? { at, field: at.closest<HTMLElement>('[data-field]')?.dataset.field?.slice('setting-'.length) } : undefined
     at?.blur()
-    setTimeout(() => { if (now.current.changed) setLeaving(true); else window.panel.close() })
+    setTimeout(() => { if (now.current.writing) setGoing('leave'); else if (now.current.changed) setLeaving(true); else window.panel.close() })
   }
   const stay = () => { setLeaving(false) }
+  const cancel = () => { if (writing === 'ok' || going) return; if (ending) stopEnding(); else if (writing) setGoing('cancel'); else window.panel.close() }
   useEffect(() => {
     if (leaving) { keepButton.current?.focus(); return }
     if (!back.current) return
@@ -88,7 +103,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     if (now.current.ending) okButton.current?.focus(); else if (at.isConnected) at.focus(); else if (field) fieldOf(field)?.querySelector<HTMLElement>(focusable)?.focus()
   }, [leaving])
   useEffect(() => {
-    const unapplied = () => now.current.changed || document.querySelector('[data-draft]') !== null
+    const unapplied = () => now.current.changed || now.current.writing !== undefined || document.querySelector('[data-draft]') !== null
     const unload = (event: BeforeUnloadEvent) => { if (unapplied()) { event.preventDefault(); leave() } }
     const escape = (event: globalThis.KeyboardEvent) => {
       // An open list or menu, and a cell with typing in it, take the key themselves. A list of the browser does not say so.
@@ -251,7 +266,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const changedLabel = history.last && step.settings.find(item => item.id === history.last?.setting)?.label
 
   const wrong = `${errors.size} ${errors.size === 1 ? 'error' : 'errors'}`
-  const says = ending && waits ? 'Waiting for the extension. Then it is applied.' : changed ? errors.size ? `Not applied yet. It can be applied, also with ${wrong}.` : 'Not applied yet.' : did && !did.failed ? errors.size ? `Applied, with ${wrong}.` : 'Applied.' : 'Nothing to apply.'
+  const says = ending && waits ? 'Waiting for the extension. Then it is applied.' : writing ? 'Writing the step.' : changed ? errors.size ? `Not applied yet. It can be applied, also with ${wrong}.` : 'Not applied yet.' : did && !did.failed ? errors.size ? `Applied, with ${wrong}.` : 'Applied.' : 'Nothing to apply.'
 
   return <FieldHints><Moves value={history.moves}><main className="panel" aria-label={step.name} onKeyDownCapture={keyDown} onFocusCapture={() => { visit.current++ }}>
     <header inert={held}>
@@ -292,7 +307,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
       {/* Not on every key. A screen reader hears the rest from the buttons. */}
       <span className="unseen" role="status">{did?.failed ? '' : ending && waits || did && !changed ? says : ''}</span>
       <button ref={okButton} type="button" className="ui-button panel-main" aria-describedby="state" onClick={() => press('ok')}>OK</button>
-      <button type="button" className="ui-button" data-control-variant="secondary" title="Close, and drop what is not applied" onClick={() => { if (ending) stopEnding(); else window.panel.close() }}>Cancel</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" title="Close, and drop what is not applied" aria-disabled={writing === 'ok' || undefined} onClick={cancel}>Cancel</button>
       <button type="button" className="ui-button" data-control-variant="secondary" aria-describedby="state" aria-disabled={!changed || undefined} onClick={() => { if (changed) press('apply') }}>Apply</button>
     </DialogFooter>}
   </main></Moves></FieldHints>

@@ -533,6 +533,105 @@ await runCases({
     await savedAs({ Copies: fixed('3') })
   }),
 
+  'what is pressed while the step is written loses nothing': async () => {
+    const closeIt = app => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+    /** Presses OK or Apply, and the step is not written before the test calls `write`. With `false` it cannot be written. */
+    const whileWriting = (name, run) => using('labels', {}, async panel => {
+      const { app, page, hands: { find, reach, retype } } = panel
+      await app.evaluate(({ ipcMain }) => {
+        const save = ipcMain._invokeHandlers.get('save')
+        globalThis.writes = 0
+        ipcMain.removeHandler('save')
+        ipcMain.handle('save', async (...given) => { globalThis.writes++; return await new Promise(done => { globalThis.write = done }) ? save(...given) : { ok: false, message: 'Refused.' } })
+      })
+      await reach('textbox', 'Copies')
+      await retype('3')
+      await find('button', name).click()
+      const writes = wanted => until(`write ${wanted}`, () => app.evaluate((_, wanted) => globalThis.writes === wanted, wanted))
+      await writes(1)
+      await until('the word that it is written', async () => await state(page) === 'Writing the step.')
+      await run({ ...panel, writes, write: can => app.evaluate((_, can) => { globalThis.write(can) }, can), held: () => page.locator('.panel-rows').evaluate(rows => rows.inert), failed: page.locator('.dialog-footer').getByRole('alert').getByText('Refused.') })
+    })
+    // OK cannot be called off any more. Nothing can be typed that would be lost when it closes.
+    await whileWriting('OK', async ({ app, page, endedBy, write, held, hands: { find, press } }) => {
+      const cancel = find('button', 'Cancel')
+      same([await cancel.getAttribute('aria-disabled'), await held()], ['true', true])
+      await cancel.click({ force: true })
+      await find('button', 'Apply').click({ force: true })
+      await press('Escape')
+      await closeIt(app)
+      // Another question to the page, so what the keys do is drawn.
+      await page.evaluate(() => new Promise(done => setTimeout(done, 100)))
+      same([await held(), await find('button', 'Keep editing').count(), await state(page)], [true, 0, 'Writing the step.'])
+      await endedBy(write(true))
+    })
+    same(saved(), { Copies: fixed('3') })
+    // If it fails, everything can be used again.
+    await whileWriting('OK', async ({ page, endedBy, write, held, failed, hands: { find } }) => {
+      await write(false)
+      await failed.waitFor()
+      same([page.isClosed(), await held(), await find('button', 'Cancel').getAttribute('aria-disabled')], [false, false, null])
+      await endedBy(find('button', 'Cancel').click())
+    })
+    same(saved(), undefined)
+    // Apply leaves the panel free. What is typed meanwhile is not applied by it, and OK writes it afterwards.
+    await whileWriting('Apply', async ({ page, endedBy, writes, write, held, hands: { find, reach, retype } }) => {
+      same(await held(), false)
+      await reach('textbox', 'Copies', 'Shift+Tab')
+      await retype('4')
+      // Leaving the field settles the value.
+      await reach('textbox', 'Greeting')
+      await write(true)
+      await until('the word that something is left', async () => (await state(page)).startsWith('Not applied yet.'))
+      same([saved(), await page.evaluate(() => new Promise(done => setTimeout(done, 100, 'waited')))], [{ Copies: fixed('3') }, 'waited'])
+      await writes(1)
+      await find('button', 'Apply').click()
+      await writes(2)
+      await reach('textbox', 'Copies', 'Shift+Tab')
+      await retype('5')
+      await find('button', 'OK').click()
+      await until('the panel to be held', held)
+      same(await page.evaluate(() => new Promise(done => setTimeout(done, 100, 'waited'))), 'waited')
+      // One after the other, and OK closes only after its own.
+      await writes(2)
+      await write(true)
+      await writes(3)
+      same(saved(), { Copies: fixed('4') })
+      await endedBy(write(true))
+    })
+    same(saved(), { Copies: fixed('5') })
+    // Cancel and the cross wait for it. Cancel then drops the rest, and the cross asks about it.
+    await whileWriting('Apply', async ({ endedBy, write, held, hands: { find, reach, retype } }) => {
+      await reach('textbox', 'Copies', 'Shift+Tab')
+      await retype('4')
+      await find('button', 'Cancel').click()
+      await until('the panel to be held', held)
+      await endedBy(write(true))
+    })
+    same(saved(), { Copies: fixed('3') })
+    await whileWriting('Apply', async ({ app, endedBy, write, held, hands: { find, reach, retype } }) => {
+      // The value from before the first Apply again. Without waiting this would look as if nothing had changed.
+      await reach('textbox', 'Copies', 'Shift+Tab')
+      await retype('1')
+      await closeIt(app)
+      await until('the panel to be held', held)
+      same(await find('button', 'Keep editing').count(), 0)
+      await write(true)
+      await focused('the question', find('button', 'Keep editing'))
+      await endedBy(find('button', 'Discard').click())
+    })
+    same(saved(), { Copies: fixed('3') })
+    // And neither closes if it could not be written.
+    for (const leave of [({ hands: { find } }) => find('button', 'Cancel').click(), ({ app }) => closeIt(app)]) await whileWriting('Apply', async panel => {
+      await leave(panel)
+      await until('the panel to be held', panel.held)
+      await panel.write(false)
+      await panel.failed.waitFor()
+      await until('the panel to be free', async () => !await panel.held())
+      same([panel.page.isClosed(), await panel.hands.find('button', 'Keep editing').count()], [false, 0])
+    })
+  },
+
   'a name that was typed and not added is not lost by OK': async () => {
     await using('labels', {}, async ({ endedBy, hands: { find, reach, type } }) => {
       await reach('textbox', 'Name of a column for What is printed where')
