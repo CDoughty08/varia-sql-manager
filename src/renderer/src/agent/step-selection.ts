@@ -4,15 +4,14 @@ import { failedStep, type JobHistoryStep } from '../../../shared/agent/job-histo
 import { runPasses, runStepIndex, runStepNames, type FlowRunStep } from '../../../shared/agent/flow-run.ts'
 import type { AgentStepDraft } from '../../../shared/agent/steps.ts'
 
-/** A step as a run recorded it, of which the job has none now. */
-export interface GoneStep { readonly stepId: number; readonly name: string; readonly names: ReadonlySet<string> }
 export interface StepSelection {
   /** The selected step's key: once the steps are read there always is one, unless the job has none. */
   readonly step?: string
   /** The person chose it, so opening Run or another run keeps it; else it is a default. */
   readonly stepPicked?: true
-  /** A pass of a step the job no longer has is chosen: the graph shows none selected until the job has that step again or the person changes it. */
-  readonly goneStep?: GoneStep
+  /** A pass of a step the job no longer has is chosen, and this is the step's name: the graph shows none selected until the job has a step of that
+   *  name again or the person changes it. Never found by its id: a save or another session gives that to another step. */
+  readonly goneStep?: string
   /** The row (its instance) chosen in Run's list: a pass of the selected step. */
   readonly runPass?: number
   /** Run or another run was opened with nothing picked: its rows, once Run shows them, give the default (its failed step), once. */
@@ -21,19 +20,19 @@ export interface StepSelection {
 type Change = { readonly [Key in keyof StepSelection]: StepSelection[Key] | undefined }
 
 const runSteps = (steps: readonly AgentStepDraft[]): FlowRunStep[] => steps.map(step => ({ ...step.from !== undefined ? { from: step.from } : {}, name: step.name }))
-/** The step (its key) a run recorded, if the job has it. */
-const stepOf = (steps: readonly AgentStepDraft[], ran: GoneStep): string | undefined => ran.stepId > 0 ? steps[runStepIndex(runSteps(steps), ran, ran.names)]?.key : undefined
-const recorded = (rows: readonly JobHistoryStep[], row: JobHistoryStep): GoneStep => ({ stepId: row.stepId, name: row.name, names: runStepNames(rows) })
+/** The step (its key) a row of a run is a pass of, if the job has it: where the graph and the list draw it, also a step renamed since. */
+const stepOfRow = (steps: readonly AgentStepDraft[], rows: readonly JobHistoryStep[], row: JobHistoryStep): string | undefined =>
+  row.stepId > 0 ? steps[runStepIndex(runSteps(steps), row, runStepNames(rows))]?.key : undefined
 
 /** The person picks a step, or names one from elsewhere (a link, Add, Undo). */
 export const pickStep = (key: string | undefined): Change => ({ step: key, stepPicked: key === undefined ? undefined : true, goneStep: undefined, runPass: undefined, runDefault: undefined })
 /** The person picks a pass of a run, and with it its step, if the job still has it. */
 export function pickPass(steps: readonly AgentStepDraft[], rows: readonly JobHistoryStep[], row: JobHistoryStep): Partial<Change> {
-  const ran = recorded(rows, row), key = stepOf(steps, ran)
-  return key === undefined ? { goneStep: ran, runPass: row.instance, runDefault: undefined } : { ...pickStep(key), runPass: row.instance }
+  const key = stepOfRow(steps, rows, row)
+  return key === undefined ? { goneStep: row.name, runPass: row.instance, runDefault: undefined } : { ...pickStep(key), runPass: row.instance }
 }
 /** The person opens Run or another run. */
-export const openRun = (selection: StepSelection): Partial<Change> => selection.stepPicked && !selection.goneStep ? {} : { stepPicked: undefined, runDefault: true }
+export const openRun = (selection: StepSelection): Partial<Change> => selection.stepPicked && selection.goneStep === undefined ? {} : { stepPicked: undefined, runDefault: true }
 /** The person leaves Run or Flow: the selected step stays. */
 export const leaveRun: Partial<Change> = { goneStep: undefined, runDefault: undefined }
 
@@ -45,17 +44,17 @@ export const leaveRun: Partial<Change> = { goneStep: undefined, runDefault: unde
 export function settled(selection: StepSelection, steps: readonly AgentStepDraft[], shown: readonly JobHistoryStep[] | 'none' | 'live' | undefined): Change {
   let { step, stepPicked, goneStep, runPass, runDefault } = selection
   const rows = typeof shown === 'string' ? undefined : shown
-  const back = goneStep && stepOf(steps, goneStep)
-  if (back !== undefined) { step = back; stepPicked = runDefault ? undefined : true; goneStep = undefined }
+  const back = steps.filter(item => item.name === goneStep)
+  if (back.length === 1) { step = back[0]!.key; stepPicked = runDefault ? undefined : true; goneStep = undefined }
   if (shown && runDefault) {
-    const failed = rows && failedStep(rows), ran = failed && recorded(rows, failed), key = ran && stepOf(steps, ran)
-    if (rows) { goneStep = key === undefined ? ran : undefined; runPass = failed?.instance ?? runPass; step = key ?? step }
+    const failed = rows && failedStep(rows), key = failed && stepOfRow(steps, rows, failed)
+    if (rows) { goneStep = key === undefined ? failed?.name : undefined; runPass = failed?.instance ?? runPass; step = key ?? step }
     runDefault = undefined
   }
   if (!steps.some(item => item.key === step)) { step = steps[0]?.key; stepPicked = undefined }
-  if (rows && !goneStep) {
+  if (rows && goneStep === undefined) {
     const chosen = rows.find(row => row.instance === runPass)
-    if (!chosen || stepOf(steps, recorded(rows, chosen)) !== step) {
+    if (!chosen || stepOfRow(steps, rows, chosen) !== step) {
       const at = steps.findIndex(item => item.key === step)
       runPass = at < 0 ? undefined : runPasses(rows, runSteps(steps)).findLast(pass => pass.at === at)?.rows.at(-1)?.instance
     }

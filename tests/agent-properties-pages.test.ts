@@ -90,6 +90,7 @@ describe('SQL Server Agent Properties pages', () => {
     // The columns are as wide whatever their cells say.
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
     expect(css).toContain('.agent-retention-table { table-layout: fixed; }')
+    expect(css).toMatch(/\.agent-retention-table td:first-child \{[^}]*unicode-bidi: plaintext;/)
     expect(css).toMatch(/\.agent-retention-table \.agent-retention-rate \{ width: calc\(/)
     expect(css).toMatch(/\.agent-retention-table \.agent-retention-kept \{ width: calc\(/)
     for (const page of [host, afterHost]) expect([...page.querySelectorAll('.agent-retention-table col')].map(col => col.className)).toEqual(['', 'agent-retention-rate', 'agent-retention-kept', 'agent-retention-kept'])

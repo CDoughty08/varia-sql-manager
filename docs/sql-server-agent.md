@@ -623,7 +623,7 @@ graph from History's own `agent.history` view, which runs while an overlay shows
   switching views or a reload that renumbers the steps. Each run's list chooses the selected step's last pass; a step
   without a row in the run chooses none, and the panel says that it did not run. The step's keys, menu and buttons act
   on the step the graph shows selected. A pass of a step the job no longer has can be picked too. Then no step in the
-  graph is selected, also under Live run, until a reload brings the step back, which selects it, or the person picks
+  graph is selected, also under Live run, until a reload brings a step of that name back, which selects it, or the person picks
   another or leaves Run.
 - History keeps its own chosen row. **Show in Flow** takes that row's step to the graph, and **Open in History** takes
   the pass chosen in the panel to History.

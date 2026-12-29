@@ -1071,7 +1071,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
    *  also while Live run stands in for Run. */
   flowStep(id: string): AgentStepDraft | undefined {
     const state = this.get(id)
-    return state?.goneStep && this.flowShows(state) ? undefined : this.selectedStep(id)
+    return state?.goneStep !== undefined && this.flowShows(state) ? undefined : this.selectedStep(id)
   }
   /** What the selection lacks after `state` changed (step-selection.ts, its one owner). */
   private settledSelection(state: JobDocumentState): ReturnType<typeof settled> | undefined {
@@ -1105,7 +1105,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const state = this.get(id)
     if (!state?.draft?.steps.steps.some(step => step.key === key)) return
     // The step already selected keeps the pass chosen of it.
-    if (state.step === key && !state.goneStep) { if (!state.stepPicked || state.runDefault) this.patch(id, { ...pickStep(key), runPass: state.runPass }); return }
+    if (state.step === key && state.goneStep === undefined) { if (!state.stepPicked || state.runDefault) this.patch(id, { ...pickStep(key), runPass: state.runPass }); return }
     this.patch(id, { ...pickStep(key), ...this.stepAnswers(id, key) })
   }
   /** A refused file's message belongs to the step it was refused for, as Parse's does (a running load stays, and drops its answer itself). */
@@ -1194,7 +1194,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     if (moved === state.draft.steps) return
     this.updateDraft(id, { steps: moved })
     // Moving the step shown is choosing it.
-    if (state.step === key && !state.goneStep) this.setSelectedStep(id, key)
+    if (state.step === key && state.goneStep === undefined) this.setSelectedStep(id, key)
   }
   moveStepBy(id: string, key: string, delta: number): void {
     const at = this.get(id)?.draft?.steps.steps.findIndex(step => step.key === key) ?? -1
@@ -1280,7 +1280,7 @@ export class JobDocumentService extends SnapshotStore<JobDocumentSnapshot> imple
     const state = this.get(id)
     if (!state?.draft || !this.canEditSteps(id)) return
     // Editing the step shown is choosing it.
-    if (key === state.step && !state.goneStep && !state.stepPicked) this.setSelectedStep(id, key)
+    if (key === state.step && state.goneStep === undefined && !state.stepPicked) this.setSelectedStep(id, key)
     let changed = false
     let reverifySsis = false
     let envRefChanged = false

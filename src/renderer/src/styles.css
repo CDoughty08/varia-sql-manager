@@ -8387,7 +8387,8 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .agent-retention-table tbody .num { font-family: inherit; white-space: nowrap; }
 .agent-retention-table .agent-retention-rate { width: calc(21ch + 2 * var(--varia-space-2)); }
 .agent-retention-table .agent-retention-kept { width: calc(27ch + 2 * var(--varia-space-2)); }
-.agent-retention-table td:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A name from right to left that does not fit keeps its first words, as any name does: its line goes its own way, the column stays left. */
+.agent-retention-table td:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
 .agent-retention-table td[data-tone="warning"] { color: var(--varia-warningForeground); }
 .agent-retention-table td[data-tone="success"] { color: var(--varia-successForeground); }
 .agent-properties .ratio-bar { margin: 0; }

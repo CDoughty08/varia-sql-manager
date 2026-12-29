@@ -7,6 +7,7 @@ import type { ActionDescribeResult } from '../src/shared/actions/schema'
 import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
 import type { AgentOperatorsModel } from '../src/shared/actions/agent-operator'
 import { agentHistoryProbe } from '../src/shared/agent/history'
+import type { JobHistoryStep } from '../src/shared/agent/job-history'
 import { stepText, type AgentStepDraft } from '../src/shared/agent/steps'
 import { liveProbes } from '../src/shared/live/catalog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -16,7 +17,7 @@ import { agentDialogText } from '../src/renderer/src/dialogs/agent-dialogs'
 import type { OpenObjectDialog } from '../src/renderer/src/dialogs/ObjectDialogService'
 import JobDocument from '../src/renderer/src/agent/JobDocument'
 import OperatorsDocument from '../src/renderer/src/agent/OperatorsDocument'
-import { stepAfterRead } from '../src/renderer/src/agent/step-selection'
+import { leaveRun, openRun as openAnotherRun, pickPass, settled as settledSelection, stepAfterRead, type StepSelection } from '../src/renderer/src/agent/step-selection'
 import { compare, selectorParts, specificity } from './fixtures/css-cascade'
 import { stylesheetRules } from './fixtures/css-rules'
 import type { FakeLiveHandle } from './fixtures/live-handle'
@@ -630,6 +631,48 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
       expect(graph()).toBe('s2')
     }
   })
+  it('UI-304: never takes the step that got a removed step\'s number for it, after a save or a reload', async () => {
+    for (const read of ['save', 'reload'] as const) {
+      const flow = await openFlowRun(), { jobs, id, host, sendTick, fixture, graph } = flow
+      // The run failed at step 2 and quit there, so it recorded nothing of step 3.
+      const rows = [runRow(24), runRow(14)]
+      await sendTick(3, [[0, rows], [1, []]])
+      await sendTick(4, [[0, rows], [1, stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Failed']])]])
+      await act(async () => { jobs.deleteStepOf(id, 's2'); await settled() })
+      await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.agent-flow-passes button')][1]!.click(); await settled() })
+      expect(graph()).toBeUndefined()
+      const model = sampleJobModel(), left = [model.steps[0]!, { ...model.steps[2]!, id: 2 }]
+      fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: { ...model, steps: left }, elapsedMs: 1 } as ActionDescribeResult }))
+      fixture.api.executeObjectAction.mockImplementation(async () => ({ ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }) as never)
+      await act(async () => { if (read === 'save') expect(await jobs.save(id)).toBe(true); else jobs.confirmReload(id); await settled() })
+      expect(jobs.get(id)?.draft?.steps.steps.map(step => [step.from, step.name])).toEqual([[1, 'Extract'], [2, 'Load']])
+      expect([graph(), jobs.flowStep(id)]).toEqual([undefined, undefined])
+    }
+  })
+  it('UI-304: fills in the selection by its rules', () => {
+    const step = (key: string, name: string) => ({ key, name, from: Number(key.slice(1)) }) as AgentStepDraft
+    const row = (instance: number, stepId: number, name: string, tone: 'ok' | 'error' = 'ok') => ({ instance, stepId, name, tone, outcome: tone === 'error' ? 'Failed' : 'Succeeded' }) as JobHistoryStep
+    const all = [step('s1', 'Extract'), step('s2', 'Transform'), step('s3', 'Load')], rest = [all[0]!, all[2]!]
+    const rows = [row(11, 1, 'Extract'), row(12, 2, 'Transform', 'error'), row(13, 3, 'Load')]
+    const filled = (selection: object, steps = all, shown?: Parameters<typeof settledSelection>[2]) => JSON.parse(JSON.stringify(settledSelection(selection as StepSelection, steps, shown))) as unknown
+    const gone = { step: 's1', goneStep: 'Transform', runPass: 12 }
+    // Leaving Run, or opening another run, ends the pick of a removed step.
+    expect(filled({ ...gone, ...leaveRun })).toEqual({ step: 's1', runPass: 12 })
+    expect(openAnotherRun({ ...gone, stepPicked: true })).toEqual({ stepPicked: undefined, runDefault: true })
+    expect(openAnotherRun({ step: 's1', stepPicked: true })).toEqual({})
+    // A default whose failed step is gone selects none.
+    expect(filled({ step: 's1', runDefault: true }, rest, rows)).toEqual(gone)
+    expect(filled({ step: 's1', runDefault: true }, all, rows)).toEqual({ step: 's2', runPass: 12 })
+    expect(filled({ step: 's1', runDefault: true }, all, 'live')).toEqual({ step: 's1' })
+    // A step that came back counts as picked, the first step in place of one that is gone does not.
+    expect(filled(gone, all)).toEqual({ step: 's2', stepPicked: true, runPass: 12 })
+    expect(filled({ step: 's2', stepPicked: true }, rest)).toEqual({ step: 's1' })
+    // The chosen pass follows the step, also while its own row is still there.
+    expect(filled({ step: 's3', stepPicked: true, runPass: 11 }, all, rows)).toEqual({ step: 's3', stepPicked: true, runPass: 13 })
+    // A pass is of the step the graph draws it on, renamed since or not; a removed step's id finds nothing.
+    expect(pickPass([all[0]!, step('s2', 'Shape'), all[2]!], rows, rows[1]!)).toMatchObject({ step: 's2', stepPicked: true, runPass: 12, goneStep: undefined })
+    expect(filled(gone, [all[0]!, step('s2', 'Load')])).toEqual(gone)
+  })
   // Sequences made up from a seed, against the rule in a few lines: what the person does last says which step is selected, a default is answered
   // once, by Run's rows, and nothing else moves the selection. The graph, the list and the commands' step are compared after every event.
   it('UI-304: keeps the rule through made-up sequences of picks, views, runs, reads, deletes and reloads', async () => {
@@ -715,7 +758,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
         expect([jobs.flowStep(id)?.name, jobs.selectedStep(id)?.name], where).toEqual([shown, step])
         const selection = jobs.get(id)!
         expect(!!selection.stepPicked && !!selection.runDefault, where).toBe(false)
-        expect([!!selection.goneStep, !!selection.runDefault], where).toEqual([!!gone, awaited])
+        expect([selection.goneStep !== undefined, !!selection.runDefault], where).toEqual([!!gone, awaited])
         if (!flowShows()) continue
         expect(nameOf(graph()), where).toBe(shown)
         if (overlay() === 'last' && rowsRead()) {
