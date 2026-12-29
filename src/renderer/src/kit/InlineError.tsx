@@ -44,7 +44,7 @@ export default function InlineError({ actions = [], copy = true, icon, role = 'a
     <Icon name={icon ?? (tone === 'warning' ? 'stop-circle' : 'error')} />
     <div className="inline-error-body">
       {/* Only the sentence is the live region: the copy outcome below is a status of its own, announced once. */}
-      <p className="inline-error-message" role={role}>{report.message}{note && <span className="inline-error-note">{note}</span>}</p>
+      <p className="inline-error-message" role={role} title={inline ? report.message : undefined}>{report.message}{note && <span className="inline-error-note">{note}</span>}</p>
       {(actions.length > 0 || copy) && <div className="inline-error-actions">
         {actions.map(action => <button key={action.label} type="button" ref={action.buttonRef} aria-disabled={action.disabled || undefined} onClick={action.disabled ? undefined : action.run}>{action.label}</button>)}
         {copy && <button type="button" onClick={copyDetails}>Copy details</button>}

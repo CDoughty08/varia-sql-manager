@@ -273,6 +273,8 @@ export function FrameSectionView({ id, section, collapsed, onToggle }: { readonl
 export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
   readonly verbs?: readonly HeaderVerb[]
   readonly facts?: readonly Fact[]
+  /** At the far end of the fact line, which stays one line and as high as it was: why what is shown has stopped, and what to do. */
+  readonly factsEnd?: ReactNode
   /** What the document says about its last action, between the header and the content: an InlineError, a notice. */
   readonly banner?: ReactNode
   /** Sections with a list beside them; without them the frame shows `children` under the header. */
@@ -303,13 +305,13 @@ export interface DocumentFrameViewProps extends Omit<HeaderProps, 'verbs'> {
  * service, and every change goes back through `onFrame`.
  */
 export function DocumentFrameView(props: DocumentFrameViewProps) {
-  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], banner, sections, brief, body, children, outcome, hint, frame, onFrame, script, attributes, onKeyDown } = props
+  const { id, title, crumbs, subtitle, state, tools, verbs, facts = [], factsEnd, banner, sections, brief, body, children, outcome, hint, frame, onFrame, script, attributes, onKeyDown } = props
   const change = onFrame ?? (() => {})
   // A run begun from a field (Enter in New Database, Ctrl+S) turns the fields off: Stop has the focus until the field can take it back.
   const root = useRef<HTMLDivElement>(null), heldFocus = useHeldFocus(root, () => undefined, () => runStop(root.current))
   return <div ref={root} className="document-frame" role="region" aria-labelledby={`${id}-title`} data-document-frame={id} {...attributes} onKeyDown={onKeyDown} {...heldFocus}>
     <DocumentHeader id={id} title={title} crumbs={crumbs} subtitle={subtitle} state={state} tools={tools} verbs={verbs} />
-    {facts.length > 0 && <FactLine facts={facts} />}
+    {factsEnd ? <div className="document-facts-row"><FactLine facts={facts} />{factsEnd}</div> : facts.length > 0 && <FactLine facts={facts} />}
     {banner && <div className="document-banner">{banner}</div>}
     {body ?? (sections && frame ? <DocumentSections id={id} title={title} sections={sections} brief={brief} frame={frame} onFrame={change} /> : <div className="document-content">{children}</div>)}
     {outcome && <div className="document-outcome">{outcome}</div>}

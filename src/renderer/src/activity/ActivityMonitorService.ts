@@ -55,7 +55,7 @@ export interface MonitorState {
   readonly expanded: readonly number[]
   /** Bumps when the monitor subscribes again (Retry), so the view takes the new handle. */
   readonly generation: number
-  /** Sessions' view chip, Show chips, filter box and column value filters, sent as the source's args (the backend filters). */
+  /** Sessions' view, Show chips, filter box and column value filters, sent as the source's args (the backend filters). */
   readonly processes: ProcessesFilter
   /** Resource Waits: by category or by type, and Hide benign waits (both tables), sent as the source's args. */
   readonly waits: WaitsFilter
@@ -345,7 +345,7 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
     this.put(next)
     if (before !== JSON.stringify(after)) this.handles.get(state.id)?.setArgs(after)
   }
-  /** Clear filters: the view chip, the filter box and the column filters; the toggles stay as chosen. */
+  /** Clear filters: the view, the filter box and the column filters; the toggles stay as chosen. */
   clearProcessesFilter(id: string): void {
     const state = this.get(id)
     if (state) this.setProcessesFilter(id, { view: 'all', text: '', columnFilters: [] })
@@ -818,10 +818,12 @@ export class ActivityMonitorService extends SnapshotStore<ActivityMonitorSnapsho
   }
 
   /** What the tiles' live region says for these readings: each threshold crossed upward since the monitor's last ones. */
-  noteTones(id: string, readings: readonly Pick<TileReading, 'caption' | 'tone'>[]): string | undefined {
+  noteTones(id: string, readings: readonly Pick<TileReading, 'caption' | 'tone' | 'stale'>[]): string | undefined {
     if (!this.get(id)) return undefined
-    const said = crossings(this.tones.get(id) ?? [], readings)
-    this.tones.set(id, readings.map(reading => reading.tone))
+    const before = this.tones.get(id) ?? []
+    const said = crossings(before, readings)
+    // A held figure is no news either way: the tone before it stays the one the next sample is compared with.
+    this.tones.set(id, readings.map((reading, index) => reading.stale ? before[index] : reading.tone))
     return said
   }
 

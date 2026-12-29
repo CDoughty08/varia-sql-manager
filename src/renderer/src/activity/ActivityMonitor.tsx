@@ -43,7 +43,7 @@ import RecentQueriesPane from './panes/RecentQueriesPane'
 import TempDbMemoryPane from './panes/TempDbMemoryPane'
 import ScrollStrip from '../kit/ScrollStrip'
 import { followPointerDrag } from '../kit/pointer-drag'
-import { chartScaleOf, gridRows, lateNote, lateProbes, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewProbe, seriesIndex, tileReadings, type Announcement, type LateProbe, type TileReading } from './tiles'
+import { chartScaleOf, gridRows, lateNote, lateProbes, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewProbe, seriesIndex, tileReadings, type Announcement, type LateProbe, type MonitorNotice, type TileReading } from './tiles'
 
 const noHandle = { subscribe: () => () => {}, getSnapshot: () => undefined }
 const activitySettingKeys: readonly string[] = [
@@ -134,9 +134,12 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
   const offline = !connection || snapshot.status === 'lost' || snapshot.ended?.ended === 'disconnected'
   const savedFacts = activity.serverFacts?.(documentId) ?? []
   const headerFacts = liveFacts.length > 0 ? liveFacts : savedFacts.length > 0 ? savedFacts : state.server ? [{ label: 'Server', value: state.server }] : []
+  // A monitor that stopped says so at the end of its server line, so nothing under it moves. The other messages may be longer than a line.
+  const notice = monitorNotice(snapshot), stoppedNotice = notice?.kind === 'lost' || notice?.kind === 'disconnected'
+  const banner = <Banner notice={notice} documentId={documentId} login={connection?.login} version={connection?.productVersion ?? connection?.serverVersion} edition={connection?.engineEdition} />
   return <DocumentFrame id={`activity-${documentId}`} title="Activity Monitor" crumbs={[{ label: server, title: connection ? `${connection.server} · ${connection.serverVersion}` : state.server }]}
     state={<ActivityStateBadge documentId={documentId} snapshot={snapshot} shown={shown} />} onKeyDown={keyDown}
-    tools={<HeaderTools state={state} snapshot={snapshot} shown={shown} />} verbs={verbs} facts={headerFacts}
+    tools={<HeaderTools state={state} snapshot={snapshot} shown={shown} />} verbs={verbs} facts={headerFacts} factsEnd={stoppedNotice ? banner : undefined}
     attributes={{ 'data-activity-monitor': documentId, ...offline ? { 'data-activity-disconnected': '' } : {} }}
     // The Details flyout lies over the monitor's right side, so nothing under it changes size; the rest stays usable (nonmodal).
     body={<div className="document-body activity-layout" onPointerDownCapture={() => { tabbed.current = 0 }} onFocus={event => {
@@ -146,7 +149,7 @@ export default function ActivityMonitor({ documentId }: { readonly documentId: s
     }}>
       <div className="document-content">
         <div className="activity-body">
-          <Banner snapshot={snapshot} documentId={documentId} login={connection?.login} version={connection?.productVersion ?? connection?.serverVersion} edition={connection?.engineEdition} />
+          {!stoppedNotice && banner}
           <Tiles documentId={documentId} connectionId={tabConnectionId} server={server} state={state} handle={handle} readings={readings} snapshot={snapshot} />
           {state.expanded.length > 0 && <Charts count={state.expanded.length}>
             {state.expanded.map(index => <ExpandedChart key={index} index={index} handle={handle} state={state} link={link} />)}
@@ -189,13 +192,12 @@ function HeaderTools({ state, snapshot, shown }: { readonly state: MonitorState;
 
 /** Why the monitor cannot show the server now, and what to do: one document-level message, never a modal. A sample that
  *  failed is not one of them: the figures stay, and the header's Stale chip says why. */
-function Banner({ snapshot, documentId, login, version, edition }: { readonly snapshot: LiveSnapshot; readonly documentId: string; readonly login?: string; readonly version?: string; readonly edition?: number }) {
+function Banner({ notice, documentId, login, version, edition }: { readonly notice: MonitorNotice | undefined; readonly documentId: string; readonly login?: string; readonly version?: string; readonly edition?: number }) {
   const { activity, commands } = useWorkbench()
   const [copied, setCopied] = useState<boolean>()
   const retry: ErrorAction = { label: 'Retry', run: () => activity.retry(documentId) }
   // The banner goes away once the server is back: the focus stays with this page.
   const reconnect: ErrorAction = { label: 'Reconnect…', run: () => void commands.execute('connection.reconnect', { keepFocus: true }, 'toolbar') }
-  const notice = monitorNotice(snapshot)
   // Every banner is the kit's InlineError with the same class, so all of them have the same inset in the same box.
   switch (notice?.kind) {
     case undefined: return null

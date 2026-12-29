@@ -194,11 +194,8 @@ function BufferPoolView({ state }: { readonly state: MonitorState }) {
 
   return <>
     <div className="activity-pane-grid" data-activity-buffer-pool={panel.status}>
-      {panel.status === 'idle' && <EmptyState icon="database" title="Buffer Pool"
-        detail="Captured on demand rather than automatically. Choose Capture Buffer Pool Snapshot… above to inspect cached pages by database." />}
-      {panel.status === 'loading' && <EmptyState icon="loading" title="Capturing Buffer Pool Snapshot…"
-        detail={`Scanning sys.dm_os_buffer_descriptors with OPTION (MAXDOP 1) (at most ${bufferPoolBudgetSeconds} s)…`}
-        actions={[{ label: 'Cancel', run: () => activity.cancelBufferPoolSnapshot(state.id) }]} />}
+      {panel.status === 'idle' && <EmptyState title="Buffer Pool" detail="Capture a snapshot to see cached pages by database." />}
+      {panel.status === 'loading' && <EmptyState title="Capturing Buffer Pool Snapshot…" detail={`This takes at most ${bufferPoolBudgetSeconds} s.`} />}
       {panel.status === 'failed' && <div className="activity-pane-notice">
         <InlineError message={panel.error ?? 'Buffer pool snapshot could not be captured.'}
           actions={[

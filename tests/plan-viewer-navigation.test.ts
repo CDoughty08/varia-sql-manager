@@ -186,3 +186,34 @@ it('says in words and with an icon which outline rows have a warning', async () 
   expect(rows.map(row => row.textContent!.includes('Warning'))).toEqual([true, false])
   expect(rows.map(row => !!row.querySelector('.plan-operator-warning'))).toEqual([true, false])
 })
+
+it('says when no operator matches, and Clear filters brings them back with the focus in the box', async () => {
+  const { host, render } = mount()
+  await render({ prepared: prepared(), identity: 'no-match' })
+  const tree = host.querySelector<HTMLElement>('[role="tree"]')!
+  viewport(tree)
+  const find = host.querySelector<HTMLInputElement>('[aria-label="Find plan operators"]')!, count = () => host.querySelector('[role="status"].plan-outline-summary')!.textContent
+  const filter = async (text: string) => {
+    vi.useFakeTimers()
+    try {
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(find, text); find.dispatchEvent(new Event('input', { bubbles: true })) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(150) })
+    } finally { vi.useRealTimers() }
+  }
+  const all = count()
+  expect(host.textContent).not.toContain('No operators match.')
+  await filter('zzz')
+  expect(host.textContent).toContain('No operators match.')
+  expect([count(), host.querySelectorAll('[role="treeitem"]').length]).toEqual(['0 matches', 0])
+  await act(async () => { button(host, 'Clear filters').click() })
+  expect(document.activeElement).toBe(find)
+  await vi.waitFor(() => expect(count()).toBe(all))
+  expect([find.value, host.querySelectorAll('[role="treeitem"]').length > 0]).toEqual(['', true])
+  expect(host.textContent).not.toContain('No operators match.')
+  // A ranking lists the operators that have its value; its count is as short, so neither is cut in the narrow outline.
+  const ranking = host.querySelector<HTMLSelectElement>('[aria-label="Operator ranking"]')!
+  await act(async () => { ranking.value = 'cost'; ranking.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(count()).toMatch(/^\d+ ranked$/)
+  await filter('Operator 9')
+  expect(count()).toMatch(/^\d+ match(es)?$/)
+})

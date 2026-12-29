@@ -1,7 +1,8 @@
-import { useMemo, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { scriptDestinations, scriptDestinationSpecs, type ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { frameLimits, scriptLinesLabel, scriptPreview, scriptPreviewNote, scriptSizeKey } from './document-frame'
 import type { IconId } from '../../../shared/icons'
+import { observeResize } from '../core/windows'
 import Icon from '../Icon'
 import type { ErrorReport } from './format'
 import InlineError from './InlineError'
@@ -20,6 +21,12 @@ export type ScriptContent =
 /** The drawer's ways out, the destinations Script As and the object dialogs' Script button deliver to, worded and drawn as the catalogue says. */
 export const scriptDrawerActions: readonly { readonly destination: ScriptDestination; readonly label: string; readonly icon: IconId }[] =
   scriptDestinations.map(destination => ({ destination, label: scriptDestinationSpecs[destination].drawerTitle, icon: scriptDestinationSpecs[destination].icon }))
+
+/** The share of its document's height the drawer has now. */
+function shareOf(element: Element): number | undefined {
+  const drawer = element.closest('.document-script')?.getBoundingClientRect(), frame = element.closest('.document-frame')?.getBoundingClientRect()
+  return drawer && frame && frame.height > 0 ? drawer.height / frame.height : undefined
+}
 
 const dragEnds = ['pointerup', 'pointercancel', 'lostpointercapture'] as const
 
@@ -69,21 +76,28 @@ export default function ScriptDrawer({ id, open, size, autoSize, content, onTogg
     for (const type of dragEnds) target.addEventListener(type, end)
   }
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
-    let base = size
-    if (autoSize) {
-      const drawer = event.currentTarget.closest('.document-script')?.getBoundingClientRect()
-      const frame = event.currentTarget.closest('.document-frame')?.getBoundingClientRect()
-      if (drawer && frame && frame.height > 0) base = drawer.height / frame.height
-    }
-    const next = scriptSizeKey(base, event.key)
+    const next = scriptSizeKey(autoSize ? shareOf(event.currentTarget) ?? size : size, event.key)
     if (next === undefined) return
     event.preventDefault()
     onResize(next)
   }
-  const autoLines = autoSize ? Math.min(Math.max(preview.lines, 1), 10) : undefined
-  return <section className="document-script" aria-labelledby={headId} data-open={open ? '' : undefined} data-auto-size={open && autoSize ? '' : undefined} style={open && !autoSize ? { flexBasis: `${size * 100}%` } : undefined}>
+  // While it sizes itself, the splitter reports the size it has, not the one it would be given.
+  const section = useRef<HTMLElement>(null)
+  const [measured, setMeasured] = useState<number>()
+  useLayoutEffect(() => {
+    const element = section.current
+    if (!element || !open || !autoSize) return
+    const measure = () => setMeasured(shareOf(element))
+    measure()
+    const watch = observeResize([element, element.closest('.document-frame') ?? element], measure)
+    return () => watch.dispose()
+  }, [open, autoSize])
+  const percent = Math.round((autoSize ? measured ?? size : size) * 100), smallest = Math.round(frameLimits.scriptMinimum * 100)
+  // The lines the box draws: a final line end draws an empty one after it.
+  const autoLines = autoSize ? Math.min(preview.text.split('\n', 10).length, 10) : undefined
+  return <section ref={section} className="document-script" aria-labelledby={headId} data-open={open ? '' : undefined} data-auto-size={open && autoSize ? '' : undefined} style={open && !autoSize ? { flexBasis: `${size * 100}%` } : undefined}>
     {open && <div className="document-script-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize Script" tabIndex={0}
-      aria-valuenow={Math.round(size * 100)} aria-valuemin={Math.round(frameLimits.scriptMinimum * 100)} aria-valuemax={Math.round(frameLimits.scriptMaximum * 100)} onPointerDown={drag} onKeyDown={key} />}
+      aria-valuenow={percent} aria-valuemin={Math.min(smallest, percent)} aria-valuemax={Math.round(frameLimits.scriptMaximum * 100)} onPointerDown={drag} onKeyDown={key} />}
     <div className="document-script-head">
       <button type="button" id={headId} className="document-script-toggle" aria-expanded={open} aria-controls={bodyId} onClick={onToggle}>
         <Icon name={open ? 'chevron-down' : 'chevron-right'} />Script

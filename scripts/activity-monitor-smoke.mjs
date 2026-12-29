@@ -12,6 +12,7 @@ import { electron, expect, within } from './fixtures/smoke.mjs'
 import {
   backendReady, bufferPoolGrid, bufferPoolSurface, chartTable, connectDialogWindow, documentActions, documentContent, documentFrame, documentTab, documentTabs, documentTitle, explorerTree, gridCell, gridCellSelector, gridPart, inspectorTab, livePill, memoryClerksGrid, outputPane, pane, quickInput, serverRows, staleBadge, submitConnect, tempdbFilesGrid, tempdbMemoryTools, tempdbSessionsGrid, tileCaptions, tileCharts, tileValues, toolbarButton, seeToast
 } from './fixtures/ui.mjs'
+import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -860,6 +861,11 @@ try {
   await memTools.getByRole('radio', { name: 'Buffer Pool', exact: true }).click()
   await expect(bufferPoolSurface(monitor())).toHaveAttribute('data-activity-buffer-pool', 'idle')
   await expect.poll(async () => (await memoryPatches()).at(-1)?.paused).toBe(true)
+  // What the page is for is read whole in a pane at its smallest.
+  const paneSplitter = monitor().getByRole('separator', { name: 'Resize the panes', exact: true })
+  await paneSplitter.press('Home')
+  await expect.poll(() => bufferPoolSurface(monitor()).evaluate(surface => surface.scrollHeight - surface.clientHeight), 'the Buffer Pool page fits the smallest pane').toBeLessThanOrEqual(0)
+  await paneSplitter.dblclick()
   expect(await calls('activity.bufferPoolSnapshot')).toEqual([])
   const captureSnapshot = memTools.getByRole('button', { name: 'Capture Buffer Pool Snapshot…', exact: true })
   const snapshotConfirm = page.getByRole('alertdialog', { name: 'Capture Buffer Pool Snapshot', exact: true })
@@ -1031,12 +1037,39 @@ try {
   await expect.poll(async () => (await handles()).length).toBe(1)
   console.log('Permission passed: the monitor opens, says which permission it needs, offers Retry, and Shift+Esc closes it.')
 
+  step = 'disconnected'
+  const leaving = 'disconnect-server.reporting.example.com', tilesTop = async () => Math.round((await box(monitor().getByRole('region', { name: 'Server overview', exact: true }))).y)
+  await connect(leaving)
+  await menu('activity.open')
+  await expect(tile('% Processor Time')).toHaveAccessibleName(/^% Processor Time: \d/, { timeout: 10000 })
+  await size(1024, 768)
+  const narrowTop = await tilesTop()
+  await size(1500, 960)
+  const wideTop = await tilesTop()
+  await chooseExplorerMenuItem(page, [leaving], 'Disconnect')
+  await page.getByRole('button', { name: 'Disconnect and Keep Tabs', exact: true }).click()
+  await expect(monitor().getByRole('button', { name: 'Reconnect…', exact: true })).toBeVisible()
+  // The server line stays, and says at its end what happened: the tiles are where they were.
+  await expect(monitor().getByText(leaving, { exact: true }).last()).toBeVisible()
+  expect(await tilesTop(), 'the tiles after a disconnect').toBe(wideTop)
+  await size(1024, 768)
+  expect(await tilesTop(), 'the tiles after a disconnect at 1024 px').toBe(narrowTop)
+  await size(1500, 960)
+  await monitor().getByRole('button', { name: '% Processor Time chart', exact: true }).focus()
+  await page.keyboard.press('Shift+Escape')
+  await expect(queryTabs().filter({ hasText: `Activity Monitor - ${leaving}` })).toHaveCount(0)
+  await expect.poll(async () => (await handles()).length).toBe(1)
+  console.log('Disconnect passed: the server line stays with Reconnect… at its end, and the tiles do not move.')
+
   step = 'backend lost'
   await queryTabs().filter({ hasText: 'Activity Monitor - activity-server' }).click()
+  const runningTop = await tilesTop()
   const lostGeneration = (await backendState()).generation
   await app.evaluate(() => globalThis.__variaTest.kill())
   await expect.poll(async () => (await viewOf(id)).status, { timeout: 30000 }).toBe('lost')
   await expect(livePill(monitor())).toHaveText('Stopped · backend unavailable')
+  await expect(monitor().getByRole('button', { name: 'Reconnect…', exact: true })).toBeVisible()
+  expect(await tilesTop(), 'the tiles after a backend loss').toBe(runningTop)
   await monitor().getByRole('tablist', { name: 'First pane', exact: true }).getByRole('tab', { name: 'Sessions', exact: true }).click()
   // What needs a running monitor is off, with the reason, and no count is left of the rows that went.
   for (const name of ['Pause', 'Refresh Now', 'Live Plan', 'Cached Plan']) {

@@ -420,7 +420,10 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
     const monitor = read('src', 'renderer', 'src', 'activity', 'ActivityMonitor.tsx')
     const body = sliceBetween(monitor, 'className="activity-body"', '<Tiles', 'ActivityMonitor.tsx')
-    expect(body.match(/<[A-Z]\w*/g) ?? []).toEqual(['<Banner'])
+    expect(body.match(/<[A-Z]\w*/g) ?? []).toEqual([])
+    // The one message there is why the monitor cannot show this server; one that stopped says so at the end of its server line.
+    expect(body.match(/\{[^}]*\}/g)).toEqual(['{!stoppedNotice && banner}'])
+    expect(monitor).toContain('factsEnd={stoppedNotice ? banner : undefined}')
     expect(monitor).not.toMatch(/case 'failing'/)
     const pane = read('src', 'renderer', 'src', 'activity', 'panes', 'PaneState.tsx')
     expect(pane).toContain('{problem && !hasRows && <InlineError')

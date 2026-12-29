@@ -41,9 +41,12 @@ function Facts({ values }: { values: readonly (readonly [string, string])[] }) {
 function Attributes({ properties }: { properties: readonly Property[] }) {
   return <Facts values={properties.map(property => [property.name, property.value])} />
 }
-function Details({ title, items }: { title: string; items?: readonly { kind: string; properties: Property[] }[] }) {
+const shortenedNote = 'None kept. Some details of this plan were shortened: inspect the XML source for complete information.'
+/** What an empty list says: "None." only where the plan could list something and all it lists was kept. */
+const emptyList = (shortened: boolean | undefined) => shortened ? shortenedNote : 'None.'
+function Details({ title, items, shortened, unrecorded }: { title: string; items?: readonly { kind: string; properties: Property[] }[]; shortened?: boolean; unrecorded?: string }) {
   return <details><Summary>{title} ({items?.length ?? 0})</Summary>{items?.length ? items.map((item, index) => <div key={index} className="plan-diagnostic-detail"><strong>{item.kind || 'Unavailable'}</strong><Attributes properties={item.properties} /></div>)
-    : <p>{items ? 'None.' : 'Detailed data unavailable in this view. Inspect the XML source for complete information.'}</p>}</details>
+    : <p>{items ? unrecorded ?? emptyList(shortened) : 'Detailed data unavailable in this view. Inspect the XML source for complete information.'}</p>}</details>
 }
 
 /**
@@ -171,10 +174,10 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
     ]} />
     <p className="plan-diagnostic-note">Costs are optimizer estimates, including in actual plans. Operator times may overlap and include child work; do not add them to obtain query time.</p>
     {statement.warnings.map((warning, index) => <p className="plan-warning" key={index}>{warning}</p>)}
-    <Details title="Statement warning details" items={data?.warnings} />
+    <Details title="Statement warning details" items={data?.warnings} shortened={statement.detailsShortened} />
     <details><Summary>Parameters ({data?.parameters.length ?? 0})</Summary>{data?.parameters.length ? data.parameters.map((parameter, index) => <div key={index} className="plan-diagnostic-detail"><strong>{parameter.name || 'Unavailable'}</strong><Facts values={[
       ['Data type', parameter.dataType], ['Compiled value', parameter.compiledValue === '' ? '(empty)' : parameter.compiledValue ?? 'Unavailable'], ['Runtime value', parameter.runtimeValue === '' ? '(empty)' : parameter.runtimeValue ?? 'Unavailable']
-    ]} /></div>) : <p>{data ? 'None.' : 'Parameter values unavailable in this view.'}</p>}</details>
+    ]} /></div>) : <p>{data ? emptyList(statement.detailsShortened) : 'Parameter values unavailable in this view.'}</p>}</details>
     <details><Summary>Memory grant</Summary>{data?.memoryGrant.length ? <><p className="plan-diagnostic-note">Memory amounts are KiB; GrantWaitTime is milliseconds. Other attributes retain their XML names and values.</p><Attributes properties={data.memoryGrant} /></> : <p>{statement.partial ? 'Grant details require captured actual XML.' : 'Unavailable in this view.'}</p>}</details>
     <details><Summary>Missing indexes ({missingIndexes.length})</Summary>{missingIndexes.length ? <>
       <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
@@ -198,8 +201,10 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
           ]} />
         </div>
       })}
-    </> : <p>No structured suggestions retained. Inspect the XML source for complete information.</p>}</details>
+    </> : <p>{data ? emptyList(statement.detailsShortened) : 'Unavailable in this view.'}</p>}</details>
   </>
+  // SQL Server writes a spill with the operator's runtime counters; an estimated plan and a live one have none to show.
+  const spillsRecorded = !!node && !statement?.partial && diagnostic?.runtimeDetailsAvailable !== false && (!!diagnostic?.threads.length || [node.actualRows, node.executions, node.cpuMs, node.elapsedMs].some(value => value !== null))
   const statementWarnings = Math.max(statement?.warnings.length ?? 0, data?.warnings.length ?? 0)
 
   return <>
@@ -219,11 +224,11 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
       {statement?.partial && <p className="plan-diagnostic-note">Live totals are partial. Thread, spill and grant details require captured actual XML.</p>}
       <details><Summary>Predicates ({diagnostic?.predicates.filter(p => p.columns.length || p.expressions.length).length ?? 0})</Summary>{diagnostic?.predicates.filter(p => p.columns.length || p.expressions.length).map((predicate, index) => <div key={index} className="plan-diagnostic-detail"><strong>{predicate.kind}</strong><Facts values={[
         ['Comparison', predicate.comparison], ['Columns', predicate.columns.join(', ')], ['Expressions', predicate.expressions.join('; ')]
-      ]} /></div>)}{!diagnostic?.predicates.some(p => p.columns.length || p.expressions.length) && <p>{diagnostic ? 'None.' : 'Unavailable in this view.'}</p>}</details>
-      <details><Summary>Output columns ({diagnostic?.outputColumns.length ?? 0})</Summary>{diagnostic?.outputColumns.length ? <ul>{diagnostic.outputColumns.map((column, index) => <li key={index}>{column || 'Unavailable'}</li>)}</ul> : <p>{diagnostic ? 'None.' : 'Unavailable in this view.'}</p>}</details>
+      ]} /></div>)}{!diagnostic?.predicates.some(p => p.columns.length || p.expressions.length) && <p>{diagnostic ? emptyList(node.detailsShortened) : 'Unavailable in this view.'}</p>}</details>
+      <details><Summary>Output columns ({diagnostic?.outputColumns.length ?? 0})</Summary>{diagnostic?.outputColumns.length ? <ul>{diagnostic.outputColumns.map((column, index) => <li key={index}>{column || 'Unavailable'}</li>)}</ul> : <p>{diagnostic ? emptyList(node.detailsShortened) : 'Unavailable in this view.'}</p>}</details>
       {node.warnings.map((warning, index) => <p className="plan-warning" key={index}>{warning}</p>)}
-      <Details title="Operator warning details" items={diagnostic?.warnings} />
-      <Details title="Spill details" items={diagnostic?.spills} />
+      <Details title="Operator warning details" items={diagnostic?.warnings} shortened={node.detailsShortened} />
+      <Details title="Spill details" items={diagnostic?.spills} shortened={node.detailsShortened} unrecorded={spillsRecorded ? undefined : 'Unavailable: only an operator with captured runtime data records spills.'} />
       <details><Summary>Thread runtime ({diagnostic?.threads.length ?? 0} {(diagnostic?.threads.length ?? 0) === 1 ? 'entry' : 'entries'})</Summary>
         <p className="plan-diagnostic-note">Each entry contains SQL Server's cumulative counters across its executions. Entries are preserved separately, even with repeated thread IDs. Thread 0 can be a coordinator. Detail retention is bounded; aggregates use all entries. Missing values are unavailable.</p>
         {diagnostic?.threads.length ? diagnostic.threads.map((thread, index) => {

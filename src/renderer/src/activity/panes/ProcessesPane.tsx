@@ -1,6 +1,6 @@
 // The Sessions pane (docs/activity-monitor.md, Sessions; SSMS's Processes): one row per session from the sessions probe,
 // in the results grid (LiveGridPane mounts ResultGrid's shell: no React per row), with its header's sort buttons and funnels
-// (ColumnFilterPopover over the sessions facets) and Query Output's menu. Its toolbar and the funnels set the monitor's sessions filter (view chip, Show chips, filter box, column value filters), which
+// (ColumnFilterPopover over the sessions facets) and Query Output's menu. Its toolbar and the funnels set the monitor's sessions filter (view, Show chips, filter box, column value filters), which
 // ActivityMonitorService sends as the source's args; the backend filters (and sorts) the sample in memory.
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { activityLimits, sessionToggles, tableSpecs, viewChipNotes, viewChipTitles, viewChips, type ViewChip } from '../../../../shared/activity/catalog'
@@ -26,7 +26,7 @@ const sessions = tableSpecs.sessions
 const toneWords: Partial<Record<LiveTone, string>> = { error: 'blocked', warning: 'blocking others', running: 'rolling back', muted: 'system or ended session' }
 export const processesToneLabel = (tone: LiveTone): string | undefined => toneWords[tone]
 export const columnCaption = (column: string): string => sessions.columns.find(item => item.id === column)?.caption ?? column
-/** How many filters are on besides the Show chips (the view chip, the filter box, each column's funnel): what Clear filters clears. */
+/** How many filters are on besides the Show chips (the view, the filter box, each column's funnel): what Clear filters clears. */
 export const activeFilters = (filter: ProcessesFilter): number => (filter.view === 'all' ? 0 : 1) + (filter.text.trim() ? 1 : 0) + filter.columnFilters.length
 
 /** The status line's words: rows shown, and why the list may be short. */

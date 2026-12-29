@@ -23,7 +23,7 @@ interface Props {
   readonly failed?: boolean
   /** Reserve one line for the context slot even before a sample supplies it, so tiles keep one height from the first frame. */
   readonly reserveContext?: boolean
-  /** The figure is carried over from an earlier sample while waiting for a fresh rate, so draw it dimmed. */
+  /** The figure is carried over from an earlier sample while waiting for a fresh rate: drawn dimmed, and named as the last known one. */
   readonly stale?: boolean
   /** The sparkline or chart slot (L4's ChartView). */
   readonly children?: ReactNode
@@ -32,10 +32,11 @@ interface Props {
 const toneGlyphs: Readonly<Record<TileTone, IconId>> = { warning: 'warning', critical: 'error' }
 const toneWords: Readonly<Record<TileTone, string>> = { warning: 'above its warning threshold', critical: 'above its critical threshold' }
 
-/** The accessible name: "Waiting Tasks: 12, avg 4, above its warning threshold", or "…: no data yet". */
-export function tileName({ caption, value, unit, context, tone, toneText }: Omit<Props, 'children' | 'brief' | 'drawnUnit'>): string {
+/** The accessible name: "Waiting Tasks: 12, avg 4, above its warning threshold", "…: 12 (last known), avg 4" for a figure
+ *  carried over, or "…: no data yet". */
+export function tileName({ caption, value, unit, context, tone, toneText, stale }: Omit<Props, 'children' | 'brief' | 'drawnUnit'>): string {
   const reading = value === undefined ? 'no data yet' : unit ? `${value} ${unit}` : value
-  return [`${caption}: ${reading}`, context, tone && (toneText ?? toneWords[tone])].filter(Boolean).join(', ')
+  return [`${caption}: ${reading}${stale && value !== undefined ? ' (last known)' : ''}`, context, tone && (toneText ?? toneWords[tone])].filter(Boolean).join(', ')
 }
 
 /** A count of failures is drawn as a problem only when there is one. */

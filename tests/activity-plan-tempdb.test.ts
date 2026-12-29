@@ -368,7 +368,7 @@ describe('TempDbMemoryPane layout and status formatting', () => {
     expect(idleHtml).toContain('Buffer Pool')
     expect(idleHtml).toContain('data-activity-buffer-pool="idle"')
     expect(idleHtml).toContain('Capture Buffer Pool Snapshot…')
-    expect(idleHtml).toContain('Captured on demand')
+    expect(idleHtml).toContain('Capture a snapshot to see cached pages by database.')
 
     fixture.activity.askBufferPoolSnapshot(id)
     // The question is a dialog over the monitor (activity-page.test.ts), so the pane stays as it was, with one button in the toolbar.

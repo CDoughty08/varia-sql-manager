@@ -950,7 +950,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         <SearchField inputRef={filterInput} className="plan-outline-search" label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
-          <span className="plan-outline-summary" role="status">{appliedQuery.trim() || warningsOnly ? counted(shown.length, 'match', 'matches') : counted(shown.length, 'operator')}{ranking !== 'plan' ? ' available' : ''}</span>
+          <span className="plan-outline-summary" role="status">{appliedQuery.trim() || warningsOnly ? counted(shown.length, 'match', 'matches') : ranking === 'plan' ? counted(shown.length, 'operator') : `${shown.length} ranked`}</span>
         </div>
         <div className="plan-outline-actions">
           <select className="ui-field plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>

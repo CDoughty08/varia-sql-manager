@@ -22,7 +22,7 @@ let app
 let page
 const failures = []
 // Long enough that the toolbar has to shorten it.
-const server = 'qs-smoke-sql.reporting.example.com'
+const server = 'qs-smoke-production-sql-01.emea.reporting.example.com'
 const watchdog = setTimeout(() => { console.error('Query Store smoke suite exceeded its time limit.'); app?.process()?.kill(); process.exit(1) }, 180_000)
 
 const calls = async method => parseCalls(await readFile(join(control, 'calls.jsonl'), 'utf8').catch(() => '')).filter(call => call.method === method)
@@ -109,7 +109,9 @@ try {
     await divider.dblclick()
     await expect.poll(heights, name).toEqual(before)
   }
-  // Script button previews the ActionService T-SQL in the docked Script drawer, which takes its room from the plan alone.
+  // Script button previews the ActionService T-SQL in the docked Script drawer, as high as its script; the plan keeps its height and zoom.
+  const planLook = async () => ({ height: Math.round((await queryStorePlanArea(page).boundingBox()).height), zoom: await queryStorePlanArea(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true }).textContent() })
+  const planBefore = await planLook()
   await planActions.getByRole('button', { name: 'Script', exact: true }).click()
   const scriptText = page.getByLabel('Script text', { exact: true })
   const plans = page.getByRole('group', { name: 'Query Store plans', exact: true })
@@ -120,6 +122,8 @@ try {
   await expect(scriptText).toHaveValue(/sp_query_store_unforce_plan .*@plan_id = 107;/)
   expect(await calls('actions.execute')).toHaveLength(0)
   expect(await heights()).toEqual(before)
+  await expect.poll(() => scriptText.evaluate(text => text.scrollHeight <= text.clientHeight), 'the whole script in view').toBe(true)
+  expect(await planLook()).toEqual(planBefore)
   // The button closes the drawer it opened, and shows as pressed while it is open.
   const scriptButton = planActions.getByRole('button', { name: 'Script', exact: true })
   for (const open of [false, true]) {
@@ -189,12 +193,14 @@ try {
   const viewList = controls.getByLabel('Query Store view', { exact: true })
   const source = controls.getByTitle(`${server} / AppData`, { exact: true })
   const rankedPane = page.getByRole('region', { name: 'Ranked queries', exact: true })
-  for (const width of [1280, 1600]) {
+  for (const width of [1280, 1440, 1600]) {
     await resizeContent(app, page, width, 960)
     const offsets = []
     for (const [view, last] of [['overview', viewList], ['regressed', controls.getByLabel('Statistic', { exact: true })], ['tracked', rankedPane.getByRole('button', { name: 'Find', exact: true })]]) {
       await viewList.selectOption(view)
       await expect(last).toBeVisible()
+      // Where the filters have their room, a long server name takes none of it: all of them are in view.
+      if (width >= 1440) await expect(controls.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
       if (view === 'tracked') {
         await expect(rankedPane.getByRole('searchbox', { name: 'Query ID or SQL text', exact: true })).toBeInViewport({ ratio: 1 })
         await expect(last).toBeInViewport({ ratio: 1 })

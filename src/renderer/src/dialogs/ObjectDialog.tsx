@@ -58,7 +58,7 @@ const progressText: Readonly<Record<DialogPhase, string>> = {
 }
 
 /** The Script split button: the main part scripts to a new query window; the arrow lists the three destinations. */
-function ScriptButton({ disabled, onScript }: { disabled: boolean; onScript(destination: ScriptDestination): void }) {
+export function ScriptButton({ disabled, onScript }: { disabled: boolean; onScript(destination: ScriptDestination): void }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const arrow = useRef<HTMLButtonElement>(null)
