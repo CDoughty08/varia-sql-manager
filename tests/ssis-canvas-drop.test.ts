@@ -9,7 +9,7 @@ import {
 import {
   DataFlowHistory, addDataFlowComponentFromToolbox, addDataFlowExtensionFromToolbox, addDataFlowPath, addLibraryScriptComponentToDataFlow,
   applyPropagationSnapshotToModel, buildDataFlowScene, moveComponentsLayoutOnly, renameDataFlowComponent, settleDroppedComponents,
-  followLineageId, replaceDataFlowComponent, settleGrownComponents, type DataFlowModelState
+  collectUpstreamColumns, deleteDataFlowSelection, followLineageId, replaceDataFlowComponent, settleGrownComponents, type DataFlowModelState
 } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { applyDerivedColumnConfig, parseDerivedColumnConfig } from '../src/shared/ssis-studio/editor-codecs'
@@ -1048,5 +1048,155 @@ describe('dropping on the Data Flow canvas', () => {
     expect(state.components[1]!.columns.map(col => [col.name, col.formattedType, col.originComponentName, col.originalName])).toEqual([
       ['ErrorCode', 'i4', target.created.name, undefined], ['ErrorColumn', 'i4', target.created.name, undefined], ['Order', 'i4', source.created.name, 'OrderId'], ['Other', 'unknown', 'Elsewhere', undefined]
     ])
+  })
+
+  /** A source with these columns, as the backend reads it from the package. */
+  const sourceOf = (state: DataFlowModelState, names: readonly string[], x: number, y: number) => {
+    const { state: next, created } = addDataFlowComponentFromToolbox(state, 'OleDbSource', { x, y }, task)
+    const [output, errors] = created.outputDetails!
+    const outputColumns = names.map(name => ({ id: `${output!.refId}.Columns[${name}]`, refId: `${output!.refId}.Columns[${name}]`, lineageId: `${output!.refId}.Columns[${name}]`, name, dataType: 'i4' }))
+    return { state: replaceDataFlowComponent(next, { ...created, outputDetails: [{ ...output!, outputColumns }, errors!] }), id: created.id }
+  }
+  const letters = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot']
+  const namesOn = (state: DataFlowModelState, id: string) => state.components.find(comp => comp.id === id)!.columns.map(col => col.name)
+  const connect = (state: DataFlowModelState, from: string, to: string, isError = false) => addDataFlowPath(state, from, isError, to, task).state
+
+  it.each(['RowCount', 'Multicast', 'UnionAll', 'Sort'] as const)('UI-018: a %s shows the columns that arrive as soon as it is connected, so the save moves nothing', kind => {
+    const source = sourceOf(empty, letters, 100, 100)
+    const middle = addDataFlowComponentFromToolbox(source.state, kind, { x: 100, y: 268 }, task)
+    const target = addDataFlowComponentFromToolbox(middle.state, 'OleDbDestination', { x: 100, y: 384 }, task)
+    const height = (state: DataFlowModelState) => scene(state).componentById.get(middle.created.id)!.height
+    const wired = connect(connect(target.state, source.id, middle.created.id), middle.created.id, target.created.id)
+    // The backend's rule for a component that declares no columns: what arrives, without the error columns of the source.
+    expect(namesOn(wired, middle.created.id)).toEqual(letters)
+    expect(wired.components[1]!.columns[0]).toMatchObject({ componentId: middle.created.id, componentName: middle.created.name, originComponentId: source.id, isErrorColumn: false, isRenamed: false })
+    expect(height(wired)).toBeGreaterThan(height(target.state))
+    // Nothing of this goes into the package.
+    expect([...wired.components[1]!.inputDetails!.flatMap(input => input.inputColumns), ...wired.components[1]!.outputDetails!.flatMap(output => output.outputColumns)]).toEqual([])
+    const cards = scene(wired).components
+    for (const [index, item] of cards.entries()) for (const other of cards.slice(index + 1)) expect(meets(item, other)).toBe(false)
+
+    const history = new DataFlowHistory(wired), was = placesOf(wired)
+    history.replaceCanonicalModelInPlace({ components: wired.components.map(comp => ({ ...comp, columns: comp.columns.map(col => ({ ...col })) })) })
+    expect(placesOf(history.current)).toEqual(was)
+    expect(history.current.layout).toBe(wired.layout)
+
+    const cut = deleteDataFlowSelection(wired, new Set(), new Set([wired.paths[0]!.id]))
+    expect(namesOn(cut, middle.created.id)).toEqual([])
+    expect(height(cut)).toBe(56)
+    expect(namesOn(deleteDataFlowSelection(wired, new Set([source.id]), new Set()), middle.created.id)).toEqual([])
+  })
+
+  it('UI-018: passes arriving columns on through further components, but not through one that starts new rows', () => {
+    const source = sourceOf(empty, ['Id', 'Name'], 40, 80)
+    const made = (['RowCount', 'Multicast', 'Sort', 'RowCount'] as const).reduce<{ readonly state: DataFlowModelState; readonly ids: readonly string[] }>((all, kind, index) => {
+      const { state, created } = addDataFlowComponentFromToolbox(all.state, kind, { x: 460 + index * 420, y: 80 }, task)
+      return { state, ids: [...all.ids, created.id] }
+    }, { state: source.state, ids: [] })
+    const [count, multicast, sort, last] = made.ids as [string, string, string, string]
+    // Connected from the end, so that each new path reaches all that follow.
+    let state = connect(connect(connect(made.state, sort, last), multicast, sort), count, multicast)
+    expect(made.ids.map(id => namesOn(state, id))).toEqual([[], [], [], []])
+    state = connect(state, source.id, count)
+    expect(made.ids.map(id => namesOn(state, id))).toEqual([['Id', 'Name'], ['Id', 'Name'], ['Id', 'Name'], []])
+
+    // An edit upstream reaches them as well.
+    const from = state.components[0]!, [output, errors] = from.outputDetails!
+    state = replaceDataFlowComponent(state, { ...from, outputDetails: [{ ...output!, outputColumns: output!.outputColumns.slice(1) }, errors!] })
+    expect(made.ids.map(id => namesOn(state, id))).toEqual([['Name'], ['Name'], ['Name'], []])
+    // An edit that is not about columns leaves them.
+    expect(namesOn(replaceDataFlowComponent(state, { ...state.components[2]!, description: 'Copies' }), multicast)).toEqual(['Name'])
+  })
+
+  it('UI-018: an error path brings the error columns, and a column changed in place arrives under its new name', () => {
+    const source = sourceOf(empty, ['Id'], 40, 80)
+    const errors = addDataFlowComponentFromToolbox(source.state, 'RowCount', { x: 40, y: 300 }, task)
+    const wired = connect(errors.state, source.id, errors.created.id, true)
+    expect(wired.components[1]!.columns.map(col => [col.name, col.isErrorColumn])).toEqual([['ErrorCode', true], ['ErrorColumn', true]])
+
+    const convert = addDataFlowComponentFromToolbox(source.state, 'DerivedColumn', { x: 460, y: 80 }, task)
+    const [input] = convert.created.inputDetails!
+    const renamed = replaceDataFlowComponent(connect(convert.state, source.id, convert.created.id), {
+      ...convert.created, inputDetails: [{ ...input!, inputColumns: [{ name: 'Key', lineageId: source.state.components[0]!.columns[0]!.lineageId, dataType: 'wstr', length: 10, usageType: 'readWrite' }] }]
+    })
+    const count = addDataFlowComponentFromToolbox(renamed, 'RowCount', { x: 880, y: 80 }, task)
+    const after = connect(count.state, convert.created.id, count.created.id).components.at(-1)!.columns
+    expect(after.map(col => [col.name, col.originalName, col.formattedType, col.usageType])).toEqual([['Key', 'Id', 'wstr(10)', undefined]])
+  })
+
+  it('UI-018: components connected in a circle still get their columns', () => {
+    const source = sourceOf(empty, ['Id'], 40, 80)
+    const union = addDataFlowComponentFromToolbox(source.state, 'UnionAll', { x: 460, y: 80 }, task), count = addDataFlowComponentFromToolbox(union.state, 'Multicast', { x: 880, y: 80 }, task)
+    const state = connect(connect(connect(count.state, union.created.id, count.created.id), count.created.id, union.created.id), source.id, union.created.id)
+    expect(namesOn(state, union.created.id)).toEqual(['Id'])
+  })
+
+  it('UI-018: connecting a component in the busy Data Flow of the issue pushes its neighbors down only, and the save moves nothing', () => {
+    // LoadSales.dtsx names its inputs and outputs by numbers, which the designer gets only from its paths.
+    const at = (name: string) => `${task}\\${name}`, input = (name: string) => `${at(name)}.Inputs[In]`, output = (name: string) => `${at(name)}.Outputs[Out]`
+    const detail = (name: string, lineageId: string) => ({ name, lineageId, dataType: 'i4' })
+    const part = (name: string, kind: SsisDataFlowComponentDto['kind'], read: readonly string[], made: readonly string[], through?: string): SsisDataFlowComponentDto => {
+      const shown = [...made, ...read].map(column => ({ lineageId: column, name: column, dataType: 'i4', formattedType: 'i4', componentId: at(name), componentName: name, originComponentId: made.includes(column) ? at(name) : at('Src Sales'), originComponentName: made.includes(column) ? name : 'Src Sales', isErrorColumn: false, isRenamed: false, hasBrokenLineage: false }))
+      return {
+        id: at(name), refId: at(name), name, componentClassId: `Microsoft.${kind}`, kind, role: kind === 'OleDbSource' ? 'Source' : kind === 'OleDbDestination' ? 'Destination' : 'Transform', displayLabel: kind, columns: shown,
+        inputs: kind === 'OleDbSource' ? [] : [{ id: input(name), refId: input(name), name: 'In', isErrorOut: false, columnCount: read.length }],
+        inputDetails: kind === 'OleDbSource' ? [] : [{ id: input(name), refId: input(name), name: 'In', externalMetadataColumns: [], inputColumns: read.map(column => detail(column, column)) }],
+        outputs: kind === 'OleDbDestination' ? [] : [{ id: output(name), refId: output(name), name: 'Out', isErrorOut: false, ...(through ? { synchronousInputId: through } : {}), columnCount: made.length }],
+        outputDetails: kind === 'OleDbDestination' ? [] : [{ id: output(name), refId: output(name), name: 'Out', isErrorOut: false, ...(through ? { synchronousInputId: through } : {}), externalMetadataColumns: [], outputColumns: made.map(column => detail(column, column)) }]
+      }
+    }
+    const path = (id: string, from: string, startId: string, to: string, endId: string) => ({
+      id, refId: '', name: id, startId, endId, sourceComponentId: at(from), sourceOutputId: output(from), sourceOutputName: 'Out', targetComponentId: at(to), targetInputId: input(to), targetInputName: 'In', isErrorOutput: false, carriedLineageIds: []
+    })
+    const spots: readonly (readonly [string, number, number, number])[] = [
+      ['Src Sales', 48, 56, 86], ['Calc NetAmount', 358, 56, 86], ['Dst FactSales', 668, 56, 86], ['Multicast', 418, 186, 56], ['Sort', 438, -44, 56], ['Aggregate', 378, 286, 56], ['Row Count', 398, 386, 56], ['Union All', 358, -144, 56]
+    ]
+    const before: DataFlowModelState = {
+      components: [
+        part('Src Sales', 'OleDbSource', [], ['OrderId', 'GrossAmount']), part('Calc NetAmount', 'DerivedColumn', ['OrderId', 'GrossAmount'], ['NetAmount'], '20'), part('Dst FactSales', 'OleDbDestination', ['OrderId', 'NetAmount'], []),
+        part('Multicast', 'Multicast', [], [], input('Multicast')), part('Sort', 'Sort', [], []), part('Aggregate', 'Aggregate', [], []), part('Row Count', 'RowCount', [], []), part('Union All', 'UnionAll', [], [])
+      ],
+      paths: [path('p1', 'Src Sales', '10', 'Calc NetAmount', '20'), path('p2', 'Calc NetAmount', '21', 'Dst FactSales', '30')],
+      layout: { nodes: Object.fromEntries(spots.map(([name, x, y, height]) => [at(name), { x, y, width: 246, height }])), annotations: [] }
+    }
+    expect([...placesOf(before)]).toEqual(spots.map(([name, x, y]) => [name, [x, y]]))
+    const wired = connect(before, at('Calc NetAmount'), at('Sort'))
+    expect(namesOn(wired, at('Sort'))).toEqual(['OrderId', 'GrossAmount', 'NetAmount'])
+    expect(Object.fromEntries(placesOf(wired))).toEqual({
+      'Src Sales': [48, 56], 'Calc NetAmount': [358, 86], 'Dst FactSales': [668, 86], Multicast: [418, 216], Sort: [438, -44], Aggregate: [378, 316], 'Row Count': [398, 416], 'Union All': [358, -144]
+    })
+    const history = new DataFlowHistory(wired)
+    history.replaceCanonicalModelInPlace({ components: wired.components.map(comp => ({ ...comp })) })
+    expect(placesOf(history.current)).toEqual(placesOf(wired))
+
+    // Drawn anew, the path to the numbered input names it by its RefId.
+    const again = connect(deleteDataFlowSelection(wired, new Set(), new Set(['p1'])), at('Src Sales'), at('Calc NetAmount'))
+    expect(namesOn(again, at('Sort'))).toEqual(['OrderId', 'GrossAmount', 'NetAmount'])
+  })
+
+  it('UI-018: a card that makes room stays as near to the ones beside it as it was', () => {
+    const cards = new Map<string, Rect>([['grown', { x: 0, y: 0, width: 246, height: 86 }], ['beside', { x: -310, y: 100, width: 246, height: 86 }], ['below', { x: 0, y: 100, width: 246, height: 86 }]])
+    expect(Object.fromEntries(makeRoomFor(new Set(['grown']), cards, { minX: 56, minY: 36, gapX: 136, gapY: 44 }))).toEqual({ below: { x: 0, y: 30 } })
+  })
+
+  it('UI-018: a renamed component keeps its columns matched with what the components after it read', () => {
+    const source = sourceOf(empty, ['A', 'B', 'C'], 40, 80), [a, b] = source.state.components[0]!.columns
+    const target = addDataFlowComponentFromToolbox(source.state, 'ScriptComponent', { x: 460, y: 80 }, task), [input] = target.created.inputDetails!, [output, errors] = target.created.outputDetails!
+    const wired = replaceDataFlowComponent(connect(target.state, source.id, target.created.id), {
+      ...target.created,
+      inputDetails: [{ ...input!, inputColumns: [a!, b!].map(col => ({ id: `${input!.refId}.Columns[${col.name}]`, refId: `${input!.refId}.Columns[${col.name}]`, name: col.name, lineageId: col.lineageId })) }],
+      outputDetails: [{ ...output!, outputColumns: [{ name: 'Sum', lineageId: `${output!.refId}.Columns[Sum]`, properties: [{ name: 'Expression', value: `#{${a!.lineageId}} + #{${b!.lineageId}}` }, { name: 'SourceInputColumnLineageID', value: a!.lineageId }] }] }, errors!]
+    })
+    const state = renameDataFlowComponent(wired, source.id, 'Orders')
+    const upstream = collectUpstreamColumns(state.components, state.paths, target.created.id).map(col => col.lineageId)
+    expect(upstream[0]).toContain('\\Orders.')
+    const reader = state.components[1]!
+    expect(reader.inputDetails![0]!.inputColumns.map(col => col.lineageId)).toEqual(upstream.slice(0, 2))
+    expect(reader.outputDetails![0]!.outputColumns[0]!.properties!.map(item => item.value)).toEqual([`#{${upstream[0]}} + #{${upstream[1]}}`, upstream[0]])
+    expect(reader.refId).toBe(target.created.refId)
+    // Editing it afterwards builds its card from the same ids.
+    const edited = replaceDataFlowComponent(state, { ...reader, description: 'Adds' }).components[1]!
+    expect(edited.columns.map(col => [col.lineageId, col.originComponentName])).toEqual(reader.columns.map(col => [col.lineageId, col.originComponentName]))
+    expect(edited.columns.filter(col => upstream.includes(col.lineageId))).toHaveLength(2)
   })
 })

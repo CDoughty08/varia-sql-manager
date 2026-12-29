@@ -5,7 +5,6 @@ import {
   dataFlowToolboxItemForKind,
   installedComponentKind,
   type SsisColumnTraceDto,
-  type SsisDataFlowColumnDetailDto,
   type SsisDataFlowColumnDto,
   type SsisDataFlowComponentDto,
   type SsisDataFlowComponentEditDto,
@@ -25,6 +24,7 @@ import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/
 import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
 import type { Rect } from '../../plans/geometry'
 import { isValidSsisObjectName, placeCanvasAnnotations, rekeySidecarLayoutsOnRename, type PlacedCanvasAnnotation, type Point } from './ControlFlowGraph'
+import { columnsOnCard, withArrivingColumns } from './column-flow'
 import { cardsTooClose, makeRoomFor, nearestFreeOffset, type CardSpacing } from './free-spot'
 
 export const DF_CARD_WIDTH = 246
@@ -976,7 +976,7 @@ export function settleGrownComponents(before: DataFlowModelState, after: DataFlo
   grown.sort((a, b) => places.get(a)!.y - places.get(b)!.y || places.get(a)!.x - places.get(b)!.x || a.localeCompare(b))
   for (const id of grown) {
     const place = places.get(id)!
-    const { x, y } = nearestFreeOffset([place], [...places].filter(([other]) => other !== id).map(([, rect]) => rect), CARD_SPACING)
+    const { x, y } = nearestFreeOffset([place], [...places].filter(([other]) => other !== id).map(([, rect]) => rect), CARD_SPACING, undefined, true)
     const distance = Math.hypot(x, y)
     if (distance === 0) continue
     const room = connected.has(id) && distance > NEAR_MOVE ? makeRoomFor(new Set([id]), places, CARD_SPACING) : undefined
@@ -1084,81 +1084,6 @@ function buildOutputDetailsFromEndpoints(
   }))
 }
 
-function formatInitialDataType(
-  dataType?: string,
-  length?: number,
-  precision?: number,
-  scale?: number
-): string {
-  const dt = dataType?.trim()
-  if (!dt) return 'unknown'
-  const lower = dt.toLowerCase()
-  if (length !== undefined && length > 0 && (lower === 'wstr' || lower === 'str' || lower === 'bytes')) {
-    return `${dt}(${length})`
-  }
-  if (precision !== undefined && precision > 0 && (lower === 'numeric' || lower === 'decimal')) {
-    return scale !== undefined && scale >= 0 ? `${dt}(${precision},${scale})` : `${dt}(${precision})`
-  }
-  if (scale !== undefined && scale > 0 && lower === 'dbtimestamp2') {
-    return `${dt}(${scale})`
-  }
-  return dt
-}
-
-/**
- * The columns a card shows, listed as the backend's DataFlowLineageEngine lists them, so that a save does not change its height:
- * those of its data outputs, of its error outputs and then of its inputs. `known` has what is known of a column by its lineage id.
- */
-function columnsOnCard(
-  comp: Pick<SsisDataFlowComponentDto, 'id' | 'name' | 'inputDetails' | 'outputDetails'>,
-  known: ReadonlyMap<string, SsisDataFlowColumnDto> = new Map()
-): readonly SsisDataFlowColumnDto[] {
-  const columns = new Map<string, SsisDataFlowColumnDto>()
-  const add = (col: SsisDataFlowColumnDetailDto, ownerRef: string, origin: 'output' | 'errorOutput' | 'input') => {
-    const lineageId = (col.lineageId || col.refId || col.id || `${ownerRef}.Columns[${col.name}]`).trim()
-    const key = lineageId.toLowerCase()
-    if (columns.has(key)) return
-    const from = known.get(key)
-    const type = col.dataType ? col : from ?? col
-    const name = col.name || col.cachedName || from?.name || lineageId
-    const originalName = origin === 'input' ? from?.originalName ?? from?.name : undefined
-    const isRenamed = originalName !== undefined && originalName.toLowerCase() !== name.toLowerCase()
-    const property = (wanted: string) => col.properties?.find(item => item.name.toLowerCase() === wanted)?.value?.trim()
-    const expression = property('friendlyexpression') || property('expression') || from?.expression
-    const cachedName = col.cachedName ?? from?.cachedName
-    // Until the save says so, the lineage id tells where a column that nothing is known of comes from.
-    const source = origin === 'input' ? from?.originComponentId ?? /^(.+)\.Outputs\[/i.exec(lineageId)?.[1] : undefined
-    columns.set(key, {
-      lineageId,
-      name,
-      ...(cachedName ? { cachedName } : {}),
-      ...(type.dataType ? { dataType: type.dataType } : {}),
-      ...(type.length !== undefined ? { length: type.length } : {}),
-      ...(type.precision !== undefined ? { precision: type.precision } : {}),
-      ...(type.scale !== undefined ? { scale: type.scale } : {}),
-      ...(type.codePage !== undefined ? { codePage: type.codePage } : {}),
-      formattedType: formatInitialDataType(type.dataType, type.length, type.precision, type.scale),
-      componentId: comp.id,
-      componentName: comp.name,
-      originComponentId: source ?? comp.id,
-      originComponentName: source === undefined ? comp.name : from?.originComponentName ?? source.slice(source.lastIndexOf('\\') + 1),
-      ...(expression ? { expression } : {}),
-      ...(origin === 'input' && col.usageType ? { usageType: col.usageType } : {}),
-      isErrorColumn: origin === 'errorOutput' || (origin === 'input' && (from?.isErrorColumn ?? false)),
-      isRenamed,
-      ...(isRenamed ? { originalName } : {}),
-      hasBrokenLineage: from?.componentId === comp.id && from.hasBrokenLineage
-    })
-  }
-  for (const isErrorOut of [false, true]) {
-    for (const out of comp.outputDetails ?? []) {
-      if (out.isErrorOut === isErrorOut) for (const col of out.outputColumns) add(col, out.refId || out.id, isErrorOut ? 'errorOutput' : 'output')
-    }
-  }
-  for (const input of comp.inputDetails ?? []) for (const col of input.inputColumns) add(col, input.refId || input.id, 'input')
-  return [...columns.values()]
-}
-
 /** The columns of a component that an editor changed. */
 function columnsAfterEdit(state: DataFlowModelState, existing: SsisDataFlowComponentDto, updated: SsisDataFlowComponentDto): readonly SsisDataFlowColumnDto[] {
   if (!updated.outputDetails || (!updated.inputDetails && updated.inputs.length > 0)) return updated.columns
@@ -1166,8 +1091,14 @@ function columnsAfterEdit(state: DataFlowModelState, existing: SsisDataFlowCompo
   for (const comp of state.components) for (const col of comp.columns) if (col.originComponentId === comp.id) known.set(col.lineageId.toLowerCase(), col)
   for (const col of [...existing.columns, ...updated.columns]) known.set(col.lineageId.toLowerCase(), col)
   const columns = columnsOnCard(updated, known)
-  // One without columns of its own shows those that arrive.
-  return columns.length > 0 ? columns : existing.columns.filter(col => !col.isErrorColumn && col.originComponentId !== existing.id)
+  // One without columns of its own shows those that arrive, which passOnColumns sees to.
+  return columns.length > 0 ? columns : existing.columns
+}
+
+/** Finishes an edit that can change which columns arrive where: the cards that show them are as high now as after the save. */
+function passOnColumns(before: DataFlowModelState, after: DataFlowModelState): DataFlowModelState {
+  const components = withArrivingColumns(before, after)
+  return components === after.components ? after : settleGrownComponents(after, { ...after, components })
 }
 
 function measureCardHeight(componentId: string, columns: readonly SsisDataFlowColumnDto[], width = DF_CARD_WIDTH): number {
@@ -1660,11 +1591,11 @@ export function addDataFlowPath(
 
   return {
     created,
-    state: {
+    state: passOnColumns(state, {
       ...state,
       components: nextComponents,
       paths: [...state.paths, created]
-    }
+    })
   }
 }
 
@@ -1713,13 +1644,13 @@ export function deleteDataFlowSelection(
   const nextDiagnostics = state.diagnostics
     ? state.diagnostics.filter(d => !d.componentId || !componentIds.has(d.componentId))
     : undefined
-  return {
+  return passOnColumns(state, {
     components: nextComponents,
     paths: nextPaths,
     layout: { ...state.layout, nodes: nextNodes },
     ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {}),
     ...(nextDiagnostics !== undefined ? { diagnostics: nextDiagnostics } : {})
-  }
+  })
 }
 
 function cascadeComponentRefId(value: string, oldRefId: string, newRefId: string): string {
@@ -1730,20 +1661,41 @@ function cascadeComponentRefId(value: string, oldRefId: string, newRefId: string
   return value
 }
 
-/** The component under another RefId, which its inputs, outputs, connections and columns carry on. */
-export function withComponentRefId(c: SsisDataFlowComponentDto, newRefId: string): SsisDataFlowComponentDto {
-  if (c.refId === newRefId) return c
-  const cascadePrefix = (value: string): string => cascadeComponentRefId(value, c.refId, newRefId)
-  const cascadeColDetail = <T extends { readonly id?: string; readonly refId?: string; readonly lineageId?: string; readonly externalMetadataColumnId?: string }>(col: T): T => ({
-    ...col,
+/** An expression names its columns as #{RefId}, other properties are a RefId. */
+function cascadeProperties<T extends { readonly properties?: readonly SsisDataFlowPropertyDto[] }>(item: T, cascade: (value: string) => string): T {
+  return item.properties
+    ? { ...item, properties: item.properties.map(property => property.value ? { ...property, value: cascade(property.value.replace(/#\{([^}]*)\}/g, (_, id: string) => `#{${cascade(id)}}`)) } : property) }
+    : item
+}
+
+/** A component that names other components' columns, or its own, by the RefIds that `renames` ([before, after]) gave them. */
+export function withRenamedReferences(c: SsisDataFlowComponentDto, renames: readonly (readonly [string, string])[]): SsisDataFlowComponentDto {
+  let changed = false
+  const cascadePrefix = (value: string): string => {
+    for (const [before, after] of renames) {
+      const next = cascadeComponentRefId(value, before, after)
+      if (next === value) continue
+      changed = true
+      return next
+    }
+    return value
+  }
+  const cascadeColDetail = <T extends {
+    readonly id?: string
+    readonly refId?: string
+    readonly lineageId?: string
+    readonly externalMetadataColumnId?: string
+    readonly properties?: readonly SsisDataFlowPropertyDto[]
+  }>(col: T): T => ({
+    ...cascadeProperties(col, cascadePrefix),
     ...(col.id ? { id: cascadePrefix(col.id) } : {}),
     ...(col.refId ? { refId: cascadePrefix(col.refId) } : {}),
     ...(col.lineageId ? { lineageId: cascadePrefix(col.lineageId) } : {}),
     ...(col.externalMetadataColumnId ? { externalMetadataColumnId: cascadePrefix(col.externalMetadataColumnId) } : {})
   })
-  return {
+  const next: SsisDataFlowComponentDto = {
     ...c,
-    refId: newRefId,
+    refId: cascadePrefix(c.refId),
     inputs: c.inputs.map(inp => ({
       ...inp,
       id: cascadePrefix(inp.id),
@@ -1774,7 +1726,7 @@ export function withComponentRefId(c: SsisDataFlowComponentDto, newRefId: string
     } : {}),
     ...(c.outputDetails ? {
       outputDetails: c.outputDetails.map(d => ({
-        ...d,
+        ...cascadeProperties(d, cascadePrefix),
         id: cascadePrefix(d.id),
         ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
         ...(d.synchronousInputId ? { synchronousInputId: cascadePrefix(d.synchronousInputId) } : {}),
@@ -1783,6 +1735,12 @@ export function withComponentRefId(c: SsisDataFlowComponentDto, newRefId: string
       }))
     } : {})
   }
+  return changed ? next : c
+}
+
+/** The component under another RefId, which its inputs, outputs, connections and columns carry on. */
+export function withComponentRefId(c: SsisDataFlowComponentDto, newRefId: string): SsisDataFlowComponentDto {
+  return c.refId === newRefId ? c : { ...withRenamedReferences(c, [[c.refId, newRefId]]), refId: newRefId }
 }
 
 /** A component as `rekeyDataFlowModelForTaskRename` leaves it in the model. */
@@ -1826,18 +1784,17 @@ export function renameDataFlowComponent(
   const cascadePrefix = (value: string): string => cascadeComponentRefId(value, oldRefId, newRefId)
   const cascadeOpt = (value: string | undefined): string | undefined => (value ? cascadePrefix(value) : value)
 
-  const cascadeColumn = (col: SsisDataFlowColumnDto): SsisDataFlowColumnDto => ({
-    ...col,
-    lineageId: cascadePrefix(col.lineageId),
-    componentName: col.componentId === componentId ? trimmed : col.componentName,
-    originComponentName: col.originComponentId === componentId ? trimmed : col.originComponentName
-  })
-
+  // Its columns are named by their lineage ids all over the Data Flow: on the cards, in what the other components read, and in expressions.
   const nextComponents = state.components.map(c => {
-    const affected = c.columns.some(col => col.componentId === componentId || col.originComponentId === componentId || cascadePrefix(col.lineageId) !== col.lineageId)
-    const columns = affected ? c.columns.map(cascadeColumn) : c.columns
-    if (c.id === componentId) return { ...withComponentRefId(c, newRefId), name: trimmed, columns }
-    return affected ? { ...c, columns } : c
+    const item = withRenamedReferences(c, [[oldRefId, newRefId]])
+    const columns = item.columns.some(col => col.componentId === componentId || col.originComponentId === componentId)
+      ? item.columns.map(col => ({
+          ...col,
+          componentName: col.componentId === componentId ? trimmed : col.componentName,
+          originComponentName: col.originComponentId === componentId ? trimmed : col.originComponentName
+        }))
+      : item.columns
+    return c.id === componentId ? { ...item, name: trimmed, columns } : columns === item.columns ? item : { ...item, columns }
   })
 
   const nextPaths = oldRefId && newRefId && oldRefId !== newRefId
@@ -1956,10 +1913,10 @@ export function replaceDataFlowComponent(
     refId: existing.refId
   }
   const mergedComp: SsisDataFlowComponentDto = { ...editedComp, columns: columnsAfterEdit(state, existing, editedComp) }
-  const mergedState: DataFlowModelState = {
+  const mergedState = passOnColumns(state, {
     ...state,
     components: state.components.map(c => c.id === updated.id ? mergedComp : c)
-  }
+  })
   if (!collides && existing.name !== trimmedName) {
     return renameDataFlowComponent(mergedState, updated.id, trimmedName)
   }
@@ -1984,10 +1941,6 @@ export function rekeyDataFlowModelForTaskRename(
 ): DataFlowModelState {
   if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return state
   const cascade = (value: string): string => remapTaskRefId(value, oldTaskRefId, newTaskRefId)
-  // An expression names its columns as #{RefId}, other properties are a RefId.
-  const cascadeProperties = <T extends { readonly properties?: readonly SsisDataFlowPropertyDto[] }>(item: T): T => item.properties
-    ? { ...item, properties: item.properties.map(property => property.value ? { ...property, value: cascade(property.value.replace(/#\{([^}]*)\}/g, (_, id: string) => `#{${cascade(id)}}`)) } : property) }
-    : item
   const cascadeColDetail = <T extends {
     readonly id?: string
     readonly refId?: string
@@ -1995,7 +1948,7 @@ export function rekeyDataFlowModelForTaskRename(
     readonly externalMetadataColumnId?: string
     readonly properties?: readonly SsisDataFlowPropertyDto[]
   }>(col: T): T => ({
-    ...cascadeProperties(col),
+    ...cascadeProperties(col, cascade),
     ...(col.id ? { id: cascade(col.id) } : {}),
     ...(col.refId ? { refId: cascade(col.refId) } : {}),
     ...(col.lineageId ? { lineageId: cascade(col.lineageId) } : {}),
@@ -2041,7 +1994,7 @@ export function rekeyDataFlowModelForTaskRename(
     } : {}),
     ...(c.outputDetails ? {
       outputDetails: c.outputDetails.map(d => ({
-        ...cascadeProperties(d),
+        ...cascadeProperties(d, cascade),
         id: cascade(d.id),
         ...(d.refId ? { refId: cascade(d.refId) } : {}),
         ...(d.synchronousInputId ? { synchronousInputId: cascade(d.synchronousInputId) } : {}),

@@ -82,6 +82,7 @@ import {
   remapTaskRefId,
   settleDroppedComponents,
   followLineageId,
+  withRenamedReferences,
   renameDataFlowComponent,
   findSavedComponent,
   rekeyDataFlowComponentForTaskRename,
@@ -1667,17 +1668,34 @@ export default function DataFlowView({
     // Renaming the Data Flow Task meanwhile gave its components other ids, and so does saving a renamed component.
     const now = (item: SsisDataFlowComponentDto) =>
       rekeyDataFlowComponentForTaskRename(item, owningTaskRefId, (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId)
-    let known = { id: comp.id, history: historyRef.current, ids: historyRef.current?.ids, taskRefId: owningTaskRefId }
-    const live = () => {
+    /** The ids now of the components there were, by the RefId each had then. */
+    let known = { ids: new Map(liveModel.components.map(item => [item.refId, item.id])), history: historyRef.current, saves: historyRef.current?.ids, taskRefId: owningTaskRefId }
+    const follow = () => {
       const session = owningTaskId ? taskSessionsRef.current.get(owningTaskId) : undefined
       const history = owningTaskId ? session?.history : historyRef.current
       if (!history) return undefined
       const taskRefId = session?.taskMeta.taskRefId || known.taskRefId
-      const renamed = remapTaskRefId(known.id, known.taskRefId, taskRefId)
-      const id = known.history ? known.history.currentId(renamed, known.ids) : renamed
+      const ids = new Map<string, string>()
+      for (const [refId, was] of known.ids) {
+        const renamed = remapTaskRefId(was, known.taskRefId, taskRefId)
+        const id = known.history ? known.history.currentId(renamed, known.saves) : renamed
+        if (id !== undefined) ids.set(refId, id)
+      }
       // Read again from the file, the Data Flow has a history of its own, which later renames are looked up in.
-      if (id !== undefined && history !== known.history) known = { id, history, ids: history.ids, taskRefId }
-      return history.current.components.find(item => item.id === id)
+      if (ids.has(comp.refId) && history !== known.history) known = { ids, history, saves: history.ids, taskRefId }
+      return { ids, items: new Map(history.current.components.map(item => [item.id, item])), taskRefId }
+    }
+    const live = () => {
+      const found = follow()
+      return found?.items.get(found.ids.get(comp.refId) ?? '')
+    }
+    /** The components renamed since: the editor still names their columns by the RefIds from before. */
+    const renames = () => {
+      const found = follow()
+      return [...found?.ids ?? []].flatMap(([refId, id]): (readonly [string, string])[] => {
+        const before = remapTaskRefId(refId, owningTaskRefId, found!.taskRefId), after = found!.items.get(id)?.refId
+        return before && after && before !== after ? [[before, after]] : []
+      })
     }
     editedComponentRef.current = { key, live }
     let base = comp
@@ -1691,7 +1709,8 @@ export default function DataFlowView({
       onApply: (updated, opened) => {
         const item = live()
         if (!item) return owningTaskId && !taskSessionsRef.current.has(owningTaskId) && dataFlowTasksRef.current.some(task => task.id === owningTaskId) ? 'notLoaded' : false
-        const change = { base: now(base), opened: now(opened), updated: now(updated) }
+        const renamed = renames(), current = (edited: SsisDataFlowComponentDto) => withRenamedReferences(now(edited), renamed)
+        const change = { base: current(base), opened: current(opened), updated: current(updated) }
         commitMutation('logical', cur => replaceDataFlowComponent(cur, mergeComponentEdit(item, change)), owningTaskId ? { targetTaskId: owningTaskId } : undefined)
         base = updated
         return true

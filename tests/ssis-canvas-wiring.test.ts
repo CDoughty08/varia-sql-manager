@@ -1225,6 +1225,34 @@ describe('an open editor with changes', () => {
     expect(saveDataFlow.mock.lastCall![0].components[0]).toMatchObject({ name: 'Sorted', refId: 'Package\\Load all\\Sorted', description: 'From the pane' })
   })
 
+  it('of a component reads a column by the name its source has now, when that was renamed meanwhile', async () => {
+    const guard = asking(), saveDataFlow = savedFlow()
+    const outRef = `${flowRef}\\a.Outputs[Out]`, inRef = `${flowRef}\\s.Inputs[In]`, id = (name: string) => `${outRef}.Columns[${name}]`
+    const column = (name: string) => ({
+      lineageId: id(name), name, dataType: 'i4', formattedType: 'i4', componentId: 'a', componentName: 'a', originComponentId: 'a', originComponentName: 'a', isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+    })
+    const source: SsisDataFlowComponentDto = {
+      ...component('a', 'OleDbSource'), role: 'Source', columns: ['Id', 'Total'].map(column), outputs: [{ id: outRef, refId: outRef, name: 'Out', isErrorOut: false, columnCount: 2 }], inputDetails: [],
+      outputDetails: [{ id: outRef, refId: outRef, name: 'Out', isErrorOut: false, externalMetadataColumns: [], outputColumns: ['Id', 'Total'].map(name => ({ id: id(name), refId: id(name), lineageId: id(name), name, dataType: 'i4' })) }]
+    }
+    const script: SsisDataFlowComponentDto = {
+      ...component('s', 'ScriptComponent'), inputs: [{ id: inRef, refId: inRef, name: 'In', isErrorOut: false, columnCount: 1 }], outputDetails: [],
+      inputDetails: [{ id: inRef, refId: inRef, name: 'In', externalMetadataColumns: [], inputColumns: [{ id: `${inRef}.Columns[Id]`, refId: `${inRef}.Columns[Id]`, lineageId: id('Id'), name: 'Id', dataType: 'i4', usageType: 'readOnly' }] }]
+    }
+    const path = {
+      id: 'p', refId: 'p', name: 'Out', startId: outRef, endId: inRef, sourceComponentId: 'a', sourceOutputId: outRef, sourceOutputName: 'Out', targetComponentId: 's', targetInputId: inRef, targetInputName: 'In',
+      isErrorOutput: false, carriedLineageIds: [id('Id'), id('Total')]
+    }
+    const { host, properties } = await mountDesigner('Data Flow', nightly, 2, { bind: guard.bind, studio: { ...guard.studio, saveDataFlow, loadDataFlow: async () => ({ ...flow, components: [source, script], paths: [path] }) } })
+    await edit(host, 's')
+    await act(async () => { [...editors()[0]!.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent!.includes('Input Columns'))!.click() })
+    await act(async () => { editors()[0]!.querySelector<HTMLInputElement>('input[aria-label="Include upstream column Total"]')!.click() })
+    act(() => { properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 'a', componentName: 'a' }, 'dfComp:name', 'Orders') })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save Data Flow pipeline"]')!.click() })
+    const saved = saveDataFlow.mock.lastCall![0].components[1] as unknown as SsisDataFlowComponentDto
+    expect(saved.inputDetails![0]!.inputColumns.map(col => col.lineageId)).toEqual(['Id', 'Total'].map(name => id(name).replace('\\a.', '\\Orders.')))
+  })
+
   it.each(['Data Flow', 'Control Flow'] as const)('in the %s still finds its item after a save under another name', async designer => {
     const guard = asking('save'), saveDataFlow = savedFlow(), savePackageGraph = savedPackage()
     const { host, properties } = await mountDesigner(designer, nightly, 2, { bind: guard.bind, studio: { ...guard.studio, saveDataFlow, savePackageGraph } })
