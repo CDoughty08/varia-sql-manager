@@ -431,9 +431,10 @@ export default function WindowedProfileView({
 
       {estimating && <div className="bq-windowed-profile-status">Estimating bytes processed (free dry run)…</div>}
 
-      {billedRunning && (
-        <div className="bq-profile-actions bq-profile-running-bar" role="status">
-          <span>Running the profile query…</span>
+      <span className="visually-hidden" role="status">{billedRunning ? 'Running the profile query…' : ''}</span>
+
+      {billedRunning && (!estimate || !!result) && (
+        <div className="bq-profile-actions">
           <button type="button" className="profile-strip-action" disabled={stopping} onClick={stopProfile}>
             {stopping ? 'Stopping…' : 'Stop'}
           </button>
@@ -452,8 +453,15 @@ export default function WindowedProfileView({
             </div>
           )}
           <div className="bq-profile-actions">
-            <button type="button" className="bq-profile-run-btn" disabled={billedRunning || !connectionId} onClick={() => void runProfile()}>
-              {billedRunning ? 'Running Profile…' : 'Run Profile'}
+            <button type="button" className="bq-profile-run-btn" disabled={billedRunning ? stopping : !connectionId} onKeyDown={event => {
+              // A held Enter clicks again at every repeat (Space clicks once, as it is let go); only its first press counts.
+              if (event.repeat && event.key === 'Enter') event.preventDefault()
+            }} onClick={event => {
+              // Run Profile and Stop are one button: the second press of a double-click is not a press of what it turned into.
+              if (event.detail > 1) return
+              if (billedRunning) stopProfile(); else void runProfile()
+            }}>
+              {billedRunning ? (stopping ? 'Stopping…' : 'Stop') : 'Run Profile'}
             </button>
           </div>
         </div>
