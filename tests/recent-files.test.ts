@@ -219,7 +219,7 @@ describe('File › Recent Files items', () => {
   })
   it('becomes native items whose paths keep their ampersands and whose number is the access key', () => {
     const actions: ApplicationMenuActions = {
-      command: vi.fn(), isChecked: () => false, pageHasKeyFocus: () => true, sendActionToFirstResponder: vi.fn(), setTheme: vi.fn(), createTheme: vi.fn(), openThemesFolder: vi.fn(), reloadThemes: vi.fn(),
+      command: vi.fn(), zoom: vi.fn(), isChecked: () => false, pageHasKeyFocus: () => true, sendActionToFirstResponder: vi.fn(), setTheme: vi.fn(), createTheme: vi.fn(), openThemesFolder: vi.fn(), reloadThemes: vi.fn(),
       openRecent: vi.fn(), clearRecent: vi.fn()
     }
     const list = [...recent(9), { id: 'id-10', name: 'r&d.sql', path: 'C:\\R&D\\r&d.sql' }]

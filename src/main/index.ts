@@ -94,7 +94,7 @@ import { SettingsConflictError } from '../shared/settings/schema'
 import { anyPopoutWindowName, dialogWindowKind, dialogWindowName, editorPopoutWindowName } from '../shared/popouts'
 import { scaledOverlayHeight, windowControls } from '../shared/theme/metrics'
 import { AppearanceService, windowChromeFor } from './appearance'
-import { applicationMenuTemplate, dispatchApplicationCommand, type ApplicationMenuActions } from './application-menu'
+import { applicationMenuTemplate, dispatchApplicationCommand, type ApplicationMenuActions, type ZoomRole } from './application-menu'
 import { NativeMenuBridge } from './native-menu'
 import { nextActivationSequence, rendererRoleSchema, runRole, UserActivation } from './window-roles'
 import { installPermissionHandlers } from './permissions'
@@ -959,8 +959,17 @@ function rendererCanConfirm(window: BrowserWindow): boolean {
   return (rendererReady || sessionCheckpoint?.generation === rendererGeneration) && !rendererUnresponsive && !window.webContents.isCrashed()
 }
 
+function applyZoomRole(role: ZoomRole): void {
+  const main = mainWindow
+  if (!main || main.isDestroyed() || main.webContents.isDestroyed()) return
+  runRole(role, main, () => true)
+  popouts.zoom(main.webContents.getZoomLevel())
+  applyWindowChrome()
+}
+
 const menuActions: ApplicationMenuActions = {
   command,
+  zoom: applyZoomRole,
   isChecked: id => menuBridge.isChecked(id),
   pageHasKeyFocus: () => {
     if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && !mainWindow.webContents.isDevToolsFocused()) return true
@@ -1108,7 +1117,10 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
   contents.session.webRequest.onHeadersReceived((details, callback) => {
     callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [policy] } })
   })
-  contents.on('did-finish-load', () => { rendererLoaded = true })
+  contents.on('did-finish-load', () => {
+    rendererLoaded = true
+    if (mainWindow === window) applyWindowChrome()
+  })
   // will-navigate cancels navigation elsewhere, so only a same-URL main-frame navigation is a reload (View › Reload Window, the palette, or dev HMR).
   contents.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument && rendererLoaded && details.url === contents.getURL()) resetRendererState({ replacePage: true })
@@ -2120,7 +2132,11 @@ app.whenReady().then(async () => {
       reloadRefresh = 'waiting'
     }
     const zoom = role === 'zoomIn' || role === 'zoomOut' || role === 'resetZoom'
-    const target = role === 'reload' || zoom
+    if (zoom) {
+      applyZoomRole(role)
+      return
+    }
+    const target = role === 'reload'
       ? { window: main, activation: userActivation }
       : targeted
         ? (targeted.targetWindow === 'main' ? { window: main, activation: userActivation } : popouts.byName(targeted.targetWindow))
@@ -2130,10 +2146,6 @@ app.whenReady().then(async () => {
     const recentInput = target.activation.recent() || userActivation.recent() || !!popouts.recent()
     try { runRole(role, target.window, () => windowFocused && recentInput) }
     catch (error) { if (role === 'reload') sessionCheckpoint = undefined; throw error }
-    if (zoom) {
-      popouts.zoom(main.webContents.getZoomLevel())
-      applyWindowChrome()
-    }
   })
   // Beforeunload cannot wait for an async handoff. Only the trusted page with a pending reload can replace its
   // checkpoint here, and the handler does only bounded validation and encoding in memory.
