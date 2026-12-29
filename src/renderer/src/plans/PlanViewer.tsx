@@ -78,7 +78,7 @@ function PlanTool({ icon, label, note, description, pressed, disabled, buttonRef
   readonly icon: IconId; readonly label: string; readonly note?: string; readonly description?: string; readonly pressed?: boolean; readonly disabled?: boolean
   readonly buttonRef?: Ref<HTMLButtonElement>; readonly run: () => void
 }) {
-  return <button ref={buttonRef} type="button" className="icon-button" aria-label={label} aria-description={description ?? note} title={note ? `${label}: ${note}` : label} aria-pressed={pressed} disabled={disabled} onClick={run}><Icon name={icon} /></button>
+  return <button ref={buttonRef} type="button" className="icon-button" aria-label={label} aria-description={[note, description].filter(Boolean).join('. ') || undefined} title={note ? `${label}: ${note}` : label} aria-pressed={pressed} disabled={disabled} onClick={run}><Icon name={icon} /></button>
 }
 const filterDebounceMs = 120
 
@@ -895,7 +895,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     </StateChipPopover>}
   </>
   // Half as wide beside another plan, the toolbar scrolls: the zoom then stays in view with the chips.
-  const zoom = <ZoomControls store={zoomStore} disabled={noGraph} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
+  const zoom = <ZoomControls store={zoomStore} disabled={noGraph} note={forcedNote} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
   return <section ref={viewer} className="plan-viewer" aria-label="Execution plan viewer" onKeyDownCapture={event => {
     if (event.key !== 'Escape' || !hovered) return
     canvas.current?.dismissHover()
@@ -932,7 +932,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         })}
       </select>
       <div className="plan-tools-group">
-        <PlanTool icon="fit-statement" label="Fit statement" disabled={noGraph} run={() => canvas.current?.fit(activeStatement)} />
+        <PlanTool icon="fit-statement" label="Fit statement" disabled={noGraph} note={forcedNote} run={() => canvas.current?.fit(activeStatement)} />
         {!paired && zoom}
       </div>
       <span className="toolbar-divider" aria-hidden="true" />

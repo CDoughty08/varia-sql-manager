@@ -1365,9 +1365,12 @@ it('disables graph-only toolbar controls and skips GPU preparation in forced col
     for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom out', 'Reset zoom to 100%', 'Zoom in']) {
       expect(btn(label).disabled, label).toBe(true)
     }
-    for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all']) {
-      expect(btn(label).title, label).toContain('not drawn in high contrast')
+    // Each says why, to a screen reader too; Row flow then goes on with what its widths mean.
+    const why = 'the graph is not drawn in high contrast'
+    for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Expand all', 'Fit statement', 'Fit batch', 'Zoom out', 'Reset zoom to 100%', 'Zoom in']) {
+      expect([btn(label).title, btn(label).getAttribute('aria-description')?.startsWith(why)], label).toEqual([`${label}: ${why}`, true])
     }
+    expect(btn('Row flow').getAttribute('aria-description')).toContain('Edge width')
     // Non-graph controls remain usable in high contrast.
     for (const label of ['Outline', 'Properties', 'Statement SQL']) {
       expect(btn(label).disabled, label).toBe(false)
@@ -1379,6 +1382,7 @@ it('disables graph-only toolbar controls and skips GPU preparation in forced col
     expect(handle.current!.drawsGraph()).toBe(true)
     for (const label of ['Minimap', 'Row flow', 'Collapse inputs', 'Fit statement', 'Fit batch', 'Zoom out', 'Reset zoom to 100%', 'Zoom in']) {
       expect(btn(label).disabled, `${label} after forced-colors off`).toBe(false)
+      expect(`${btn(label).title} ${btn(label).getAttribute('aria-description')}`, label).not.toContain('high contrast')
     }
   } finally { await act(async () => localRoot.unmount()); preparation.dispose(); localHost.remove() }
 })
