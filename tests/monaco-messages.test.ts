@@ -618,6 +618,20 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(reopened.getScrollTop()).toBe(Math.floor(limit / 19) * 19)
   })
 
+  it('keeps a cancellation in view when the strip is shorter than one line', () => {
+    const { f, tabId, render, lines } = messageViews()
+    f.results.begin(tabId, 'cancel')
+    const strip = render('strip')
+    const layout = strip.getLayoutInfo()
+    strip.getLayoutInfo = () => ({ ...layout, height: 44 })
+    strip.getLineHeightForPosition = () => 48
+    strip.lineTops = { 1: 4, 4: 148 }
+    strip.scrollHeight = 4 + 4 * 48 + 6
+    const messages = [...lines.slice(0, 3), { text: 'The query was canceled.', kind: 'error' as const }]
+    void f.results.finish(tabId, 'cancel', { summary: summaryOf([descriptor(1)], { status: 'cancelled', messages }) })
+    expect(render('strip').getScrollTop()).toBe(148)
+  })
+
   it('keeps the last error visible as a running strip grows and shrinks until the reader scrolls', () => {
     const { f, tabId, render, lines } = messageViews()
     f.results.begin(tabId, 'short')

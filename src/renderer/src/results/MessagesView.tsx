@@ -67,12 +67,16 @@ function positionOf(instance: MonacoEditor.IStandaloneCodeEditor, following: boo
 
 /** Show the last visual line without cutting the first one, even in a wrapped message. */
 function stripEnd(instance: MonacoEditor.IStandaloneCodeEditor): number {
-  const limit = instance.getScrollHeight() - instance.getLayoutInfo().height
+  const height = instance.getLayoutInfo().height
+  const scrollHeight = instance.getScrollHeight()
+  const limit = scrollHeight - height
   const padding = instance.getRawOptions().padding?.bottom ?? compactPaddingBottomPx
   if (limit <= padding) return 0
   const first = instance.getTopForLineNumber(1)
   const line = instance.getLineHeightForPosition({ lineNumber: 1, column: 1 })
-  const end = first + Math.ceil((limit - padding - first) / line) * line
+  // Even when the strip is shorter than one line, stop at the start of the last visual line.
+  const content = scrollHeight - padding - first
+  const end = first + Math.ceil((content - Math.max(height, line)) / line) * line
   // Monaco clamps the requested scroll. Leave just enough space for the final error to fit.
   if (end > limit) instance.updateOptions({ padding: { top: first, bottom: padding + end - limit } })
   return end
