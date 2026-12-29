@@ -11,8 +11,11 @@ and [forms and looks](../../../docs/platform-extensions.md#forms-and-looks).
 
 ## Answer
 
-**Not given yet.** Whether the panel is at least as quick and clear as the one in SSIS Studio is for the owner to say, after
-[the three tasks](tasks/README.md). That has not been done. What the proof shows so far:
+**Not given yet.** Whether the panel is at least as quick and clear as the one in SSIS Studio is for the owner to say. The
+owner did [the three tasks](tasks/README.md) on 2026-12-28 and said *yes*, *mostly* and *yes*
+([word for word](#by-hand-the-three-tasks)). *Mostly* is not a yes, so this is not a keep now. The panel was [repaired
+afterwards](#repaired-after-the-tasks), and the verdict stays open until the owner has looked at it again. That has not been
+done. No fair comparison of times exists yet either. What the proof shows so far:
 
 - The three panels can be described and drawn. No code of the panel names SQL Server or a step. *For each* and *Read a text
   file* needed new kinds of controls, which any step can use.
@@ -21,7 +24,8 @@ and [forms and looks](../../../docs/platform-extensions.md#forms-and-looks).
   need it.
 - Opening a panel starts no code of the extension. Opening a list does, in a process of its own.
 - The sample of a text file shows each line beside the row it gives, or beside what is wrong with it.
-- The shortest way through each task takes fewer keys and clicks than in SSIS Studio.
+- The shortest way through each task takes fewer keys and clicks than in SSIS Studio. That is a count, and not how a person
+  does it for the first time.
 - The list of controls in the design is not complete. See [What would change in the design](#what-would-change-in-the-design).
 
 ## Numbers
@@ -39,7 +43,7 @@ With dragging, some of these counts would be lower.
 | 3. Turn the table lock on, and change the batch size | 2 + 3 | 3 + 3 |
 | Change to a merge with a key, and show its SQL | 4 + 0 | It has no merge |
 
-Both programs were counted twice, with the same result. What to know about the numbers:
+Both programs were counted twice, with the same result, and again after the repairs. No number changed. What to know about the numbers:
 
 - In SSIS Studio the name of the table is typed, as `Orders`. It has no list of tables there. With `dbo.Orders` it is 4 more.
 - The names of the target columns are typed there too, because a new destination does not know them.
@@ -52,6 +56,11 @@ Both programs were counted twice, with the same result. What to know about the n
 
 A search in 5,002 tables took 235 ms in the middle of nine runs and 358 ms at the longest, from the first key to the
 answer. That includes 150 ms in which the panel waits for the next key.
+
+From a click on a switch to the new Exact SQL took 315 ms in the middle of nine clicks. Of these, 300 ms were a wait for more
+changes. Now a picked value is asked for at once, which took 15 or 16 ms in the middle and 31 ms at the longest in three runs of
+nine. Typing still waits 150 ms for the next key. If nobody has asked the extension for a minute, its process has to start
+again, and then it took 112 to 177 ms.
 
 ## Machine and versions
 
@@ -81,8 +90,11 @@ run the tests with your own SQL Server.
 - Limits on memory and on what the process of an extension may reach. It is only ended when it takes more than 20
   seconds or sends more than 8 MB.
 - Asking first in a project that is not trusted, or after the code of an extension changed.
-- Whether the SQL for Add and Replace is what the writer will send. `INSERT BULK` cannot be run as text, and no writer exists
-  yet. The SQL for Merge was run and did what the panel says.
+- A writer of our own. The statement for Add is word for word what `SqlBulkCopy` of Microsoft.Data.SqlClient 7.1.2 sends with
+  the same settings, except that `SqlBulkCopy` also writes the collation of each text column, and types in other letters.
+  Replace uses the same statement, but was not run as a whole. The SQL for Merge was run and did what the panel says.
+- What a table lock holds back while a load runs, and how much faster it is. Both sentences in the help are what the
+  documentation says.
 
 ## What would change in the design
 
@@ -91,8 +103,8 @@ offers** lacks some that the three panels need:
 
 | Missing | Where the write panel uses it |
 | --- | --- |
-| One of a few choices, with a sentence for the chosen one | How to load, identity column |
-| Yes or no | Lock the whole table |
+| One of a few choices, with a sentence for the chosen one | How to load |
+| Yes or no | Keep identity, Table lock, Check constraints, Fire triggers, Keep nulls |
 | A connection of the project. The list comes from Varia and not from the extension, and only one kind fits | Connection |
 | Some of the columns, in an order. The design has *a column* and a *column list*, which is a grid that describes columns | Key columns |
 | A setting without a fixed value, only a variable or C#. It may also be C# alone, which runs for each item | Loop over and Key, in *For each* |
@@ -106,7 +118,7 @@ The same section would also have to say:
 - **What else is data.** The example cannot say these: a setting that must be filled only while it is shown (the key), a
   chosen column that must also be filled in the mapping, the range of a number, a sentence for each choice, and which
   settings the columns depend on.
-- **A target column can depend on a setting.** An identity column can be filled only with *Keep the incoming numbers*. So
+- **A target column can depend on a setting.** An identity column can be filled only with *Keep identity*. So
   *Describe* gives a column with a condition, and the panel needs no code to follow the choice.
 - **Default values.** An attribute cannot hold a duration, so its default is written as text, such as `"5 min"`.
 - **When *Describe* runs.** "You connect or refresh" became: a setting that the columns depend on gets a new value by hand,
@@ -121,8 +133,91 @@ The same section would also have to say:
   and not after an undo: the earlier sample comes back, or the panel says that the lines were read with other settings.
 - **What a *Button* changes.** Its own setting, as one change that one undo takes back. If somebody changed a setting while
   it worked, nothing is written. Reading the names from a file must keep the types that were settled before.
+- **A column mapper also shows the other side.** Incoming columns that fill nothing have rows of their own, from which they
+  can be sent to a column. The panel says above all settings what is missing, and leads there.
+- **A text view gets old.** Until the new text is there, the old one is marked as old.
 - **Answers are not trusted.** An extension can answer with anything, so the app looks at the shape of every answer before the
   panel gets it.
+
+Two sentences elsewhere:
+
+- [platform-proposal.md](../../../docs/platform-proposal.md) says that a batch is only a unit of sending. It could add that 0
+  means all rows in one batch. The sentence that a very large load can lock the table and grow the log is not in the panel.
+- The mock calls the settings *Keep identity values*, *Lock the whole table* and *Keep empty values*. The new names stand in
+  [the next section](#names).
+
+## Repaired after the tasks
+
+The remarks of the owner led to these repairs. Each has a test that fails without it.
+
+| What the owner met | What the panel does now |
+| --- | --- |
+| The column mismatch is not obvious | A column that must be filled has a red box with *Choose a column* and a sign like that of a list, and says *It must get a value*. An incoming column that is not used has a row with *Choose where it goes*. Two lines at the top name both and have a button that goes there. The keyboard does the same |
+| Odd wording | [New names](#names) |
+| Batch size 0 | It is allowed. The help says that all rows then go in one batch, and that the load is committed once at its end, whatever the number |
+| No check constraints, triggers and keep nulls | Three switches, all on, for Add and Replace. A merge has none, and says why |
+| A delay without feedback | The old text turns pale at once and says *Updating. This is still the old text*. Then it says *Updated*. A screen reader hears that it is updated, and before that only if it takes longer than a second. It is also [quicker](#numbers) |
+
+One more fault came up on the way. The Exact SQL for Add and Replace showed `KEEPIDENTITY` and `ROWS_PER_BATCH`. The server
+refuses the first one in `INSERT BULK`, and `SqlBulkCopy` sends neither. It keeps the numbers by naming the column. Both
+words are gone.
+
+### Names
+
+The measure is what a user finds in the documentation of
+[SqlBulkCopy](https://learn.microsoft.com/en-us/dotnet/api/microsoft.data.sqlclient.sqlbulkcopyoptions) and of the [OLE DB
+destination](https://learn.microsoft.com/en-us/sql/integration-services/data-flow/ole-db-destination). Every label of the
+panel:
+
+| Before | Now | Why |
+| --- | --- | --- |
+| Lock the whole table | Table lock | Both |
+| Identity column, with two choices | Keep identity, yes or no | Both |
+| Column mapping | Column mappings | `ColumnMappings` in SqlBulkCopy. The OLE DB destination has a page *Mappings* |
+| not there | Check constraints, Keep nulls | Both |
+| not there | Fire triggers | `FireTriggers` in SqlBulkCopy, and `FIRE_TRIGGERS` in the property FastLoadOptions |
+| Batch size | the same | `BatchSize` in SqlBulkCopy. *Rows per batch* in the OLE DB destination is a hint for the server and something else |
+| Connection, Table | the same | The OLE DB destination says *OLE DB connection manager* and *Name of the table or the view*, and SqlBulkCopy says *DestinationTableName*. Views cannot be picked here |
+| How to load, Key columns | the same | Neither has a merge, a replace or a key |
+| Exact SQL | the same | Neither has it |
+
+*Column*, *Type* and *Filled by* stand above every column mapper, whatever the step, and stay.
+
+### Every option of the two
+
+| Option | In the panel |
+| --- | --- |
+| Keep identity, Keep nulls, Table lock, Check constraints, Fire triggers | Yes |
+| `BatchSize`, Maximum insert commit size | Batch size. It never commits by itself, because a Data Flow commits once |
+| Rows per batch (`ROWS_PER_BATCH`), `KILOBYTES_PER_BATCH` | No. They only tell the server how much to expect, and `SqlBulkCopy` cannot send them |
+| `ORDER` (`ColumnOrderHints` in SqlBulkCopy) | No. The rows must really arrive in that order, and nothing in this panel can know it. It can help a table with a clustered index, so it is worth a look when the writer is built |
+| `UseInternalTransaction` | No. It commits each batch by itself, which the design rules out |
+| `AllowEncryptedValueModifications` | No. It writes encrypted values without looking at them, and the driver warns that this can damage the data |
+| `CacheMetadata` | No. It saves a question between two loads of one table, and is a matter of the writer |
+| `Default` | It is the name for none of the others |
+| `BulkCopyTimeout`, `EnableStreaming`, `NotifyAfter` | No. They are properties and no options. A time limit belongs to every step, and the other two to the writer |
+
+What each setting does was tried in a scratch database, and `test/live.mjs` does it again with the real `SqlBulkCopy`:
+
+| Setting | Off | On |
+| --- | --- | --- |
+| Check constraints | A row that breaks a CHECK goes in, and the server no longer trusts the constraint. UNIQUE and NOT NULL still hold | The row is refused |
+| Fire triggers | The INSERT trigger does not run | It runs once for each batch. Five rows with batch size 2 ran it for 2, 2 and 1 rows, and with 0 once for all 5 |
+| Keep nulls | A null becomes the default of the column | It stays null |
+| Keep identity | The table numbers the rows | The incoming numbers are kept |
+
+FOREIGN KEY was not tried by itself. A merge checked the constraint, fired the trigger and kept the nulls, without any
+word for it. `MERGE` has no word that switches one of them off for rows like these.
+
+## Open question for the owner
+
+The owner also remarked that *there are no cancel/apply/ok action buttons on the form*. Now every change is saved at once, and
+Undo takes it back. Nothing was built here, because this is a decision:
+
+- keep saving at once, with undo, or
+- add OK, Apply and Cancel, so that nothing is saved before one presses OK or Apply.
+
+No answer of the owner was there when this was written.
 
 ## By hand: the count in SSIS Studio
 
@@ -132,18 +227,30 @@ table [above](#numbers). It looks at the saved package, so all three tasks ended
 
 ## By hand: the three tasks
 
-**Not done yet.** Only the owner can do them: `node prototypes/varia-system/panel/tasks/try.mjs`, as
-[tasks/README.md](tasks/README.md) says. The table that it prints goes here.
+Done by the owner on 2026-12-28, with the panel as it was before the repairs. The remarks and verdicts are the owner's own
+words, unchanged.
 
 | Task | New panel | SSIS Studio | Remarks on the new panel | Remarks on SSIS Studio | At least as quick and clear? |
 | --- | --- | --- | --- | --- | --- |
-| 1. Pick and add | not done | not done | not done | not done | not done |
-| 2. Map and identity | not done | not done | not done | not done | not done |
-| 3. Change a finished step | not done | not done | not done | not done | not done |
+| 1. Pick and add | 20 s | 1 s (not saved, or did not end as asked) | none | none | yes |
+| 2. Map and identity | 37 s (not saved, or did not end as asked) | 17 s (not saved, or did not end as asked) | You can't set batch size 0 for single commit mode, there are no cancel/apply/ok action buttons on the form. The column mismatch is not obvious you can click it to choose a column | first key pressed in a text field seems to be ignored | mostly, some of the wording is odd "Lock the table" instead of "Table Lock" which matches the documentation a user would find for the driver |
+| 3. Change a finished step | 9 s | 1 s (not saved, or did not end as asked) | There is a slight non-obvious delay when an option is changed and the exact sql update with little/no feedback | none | yes |
 
-Merge and its SQL, in the new panel alone: not done.
+Merge and its SQL, in the new panel alone: There are no options to toggle check constrainsts, triggers, keep nulls, etc
+
+**These are not times to compare.** What the saved files show:
+
+- In the package of SSIS Studio, the boxes of tasks 1 and 3 were never changed. So the two 1 s are no times for these tasks.
+- In task 2 neither program ended as asked, so 37 s and 17 s are no times for it either. In the new panel, *OrderNo* was
+  never mapped. *Keep* was chosen for the identity column, the table lock was on and the batch size was 0. In SSIS Studio
+  the target column was still `order_no`, and *Keep identity* was off.
+- Only tasks 1 and 3 in the new panel ended as asked, and there is nothing to compare them with.
+
+`try.mjs` now says after each task what is still missing, and asks when a task took less than two seconds.
 
 ## By hand: the verdict of the owner
 
-**Not done yet.** Nobody but the owner says whether the new panel is at least as quick and clear, for each task in the last
-column above. It is a keep only with a yes for all three. Until then this proof has no answer.
+**Still open.** On 2026-12-28 the owner said *yes* for tasks 1 and 3 and *mostly* for task 2, in the last column above. It is
+a keep only with a yes for all three. The owner's second look, at the repaired panel, is **not done yet**. Until then this
+proof has no answer. `node prototypes/varia-system/panel/tasks/try.mjs` does all of it again, and with a `2` behind it only
+task 2.

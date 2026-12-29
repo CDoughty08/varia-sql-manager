@@ -142,7 +142,164 @@ const undoAll = async ({ press, find }) => {
 const redoAll = async ({ press, find }) => { while (await find('button', 'Redo').getAttribute('aria-disabled') !== 'true') await press('ControlOrMeta+y') }
 const names = async (page, where) => { const { count, bad } = await withoutName(page); check(count > 5, `Only ${count} controls were found ${where}.`); same([where, ...bad], [where]) }
 
+/** The write panel with a table that was read before, so it needs no database. */
+const column = (name, type, more) => ({ name, type, ...more })
+const orders = [column('OrderId', 'int', { openIf: { setting: 'KeepIdentity', value: 'true', otherwise: 'The table numbers it' } }), column('OrderNo', 'nvarchar(20)'), column('CustomerId', 'int'), column('Region', 'nvarchar(40)', { whenEmpty: 'NULL' }), column('Total', 'int', { closed: 'The table works it out' })]
+const withTable = values => ({
+  connections: { warehouse: 'nothing' },
+  prepare: () => writeFileSync(join(folder, 'step.json'), JSON.stringify({ step: steps.write, values: { Target: fixed('warehouse'), Table: fixed('dbo.Orders'), ...values }, described: { Map: { for: '["warehouse","dbo.Orders"]', items: orders } } }))
+})
+/** The text of an open view, once it is not an old one any more. */
+async function viewText(page) {
+  await page.locator('.text-view-text:not([data-old]) .view-lines').waitFor()
+  return page.evaluate(() => [...document.querySelectorAll('.text-view .view-line')].sort((one, other) => parseFloat(one.style.top) - parseFloat(other.style.top)).map(line => line.innerText.replaceAll('\u00a0', ' ')).join('\n'))
+}
+const viewSays = async (page, wanted) => { let text; try { await until('the text', async () => (text = await viewText(page)).includes(wanted), 10) } catch { throw new Error(`Not in the text: ${wanted}\n${text}`) } return text }
+
 await runCases({
+  'the header says what is missing, and leads to it': () => using('write', withTable({}), async ({ page, hands: { find, press, reach } }) => {
+    const left = page.getByRole('group', { name: 'What is left to do' }), top = () => page.locator('.panel-rows').evaluate(rows => rows.getBoundingClientRect().top), before = await top()
+    await left.getByText('Column mappings, OrderNo: It must get a value.', { exact: true }).waitFor()
+    await left.getByText('4 incoming columns are not used: order_no, amount, old_id, Name', { exact: true }).waitFor()
+    // The place itself says it in words too, and looks like a list that opens.
+    const cell = find('gridcell', 'OrderNo: empty, It must get a value. Choose a column')
+    check(await cell.getByText('Choose a column').isVisible() && await cell.getByText('It must get a value.').isVisible(), 'The empty column does not say what to do.')
+    same(await cell.getAttribute('aria-haspopup'), 'listbox')
+    check(await page.getByText('Incoming columns that are not used').isVisible(), 'The incoming columns have no place of their own.')
+    // By mouse.
+    await find('button', 'Go to OrderNo').click()
+    await focused('the column', cell)
+    await cell.click()
+    await find('option', /^order_no/).click()
+    await left.getByText('Nothing is missing or wrong').waitFor()
+    same([await top(), await find('button', 'Go to OrderNo').count(), await find('gridcell', /^order_no: comes in/).count()], [before, 0, 0])
+    // By keyboard, also when a filter hides the row.
+    await press('ControlOrMeta+z')
+    await reach('radio', 'All', 'Shift+Tab')
+    await press('ArrowRight')
+    await reach('button', 'Go to OrderNo')
+    await press('Enter')
+    await focused('the column', cell)
+    check(await find('radio', 'All').isChecked(), 'The filter still hides the rest.')
+  }),
+
+  'an incoming column that is not used can be sent to its place': () => using('labels', {}, async ({ page, hands: { find, press, reach, type } }) => {
+    const left = page.getByRole('group', { name: 'What is left to do' })
+    await left.getByText('Which incoming columns are used is not known yet').waitFor()
+    await find('button', 'Go to Printer').click()
+    await focused('the setting', find('combobox', 'Printer'))
+    await press('Escape')
+    await reach('button', 'Refresh the columns of What is printed where')
+    await press('Enter')
+    await left.getByText('5 incoming columns are not used: order_no, CustomerId, amount, Region, old_id').waitFor()
+    await reach('button', 'Go to order_no', 'Shift+Tab')
+    await press('Enter')
+    const unused = name => find('gridcell', `${name}: comes in and is not used. Choose where it goes`)
+    await focused('the incoming column', unused('order_no'))
+    await press('Enter')
+    await find('combobox', 'Column that order_no fills').waitFor()
+    // Empty ones first, and never one that the printer fills itself.
+    await find('option', /^Street/).waitFor()
+    same((await page.locator('.combo-popup [role="option"]').allInnerTexts()).map(text => text.replace(/\s+/g, ' ')), ['Street empty', 'Remark empty', 'Name now filled by Name'])
+    await press('ArrowDown', 'Enter')
+    await focused('the column that it fills', find('gridcell', 'Street: filled by order_no, by hand'))
+    await savedAs({ Places: fixed({ Street: 'order_no' }) })
+    // A name that is not there changes nothing, and a typed one may have other letters.
+    await unused('Region').click()
+    await type('nowhere')
+    await press('Enter')
+    await focused('the incoming column', unused('Region'))
+    await press('Enter')
+    await type('remark')
+    await press('Enter')
+    await savedAs({ Places: fixed({ Street: 'order_no', Remark: 'Region' }) })
+  }),
+
+  'the header leads to a wrong row in a list of columns': () => using('file', {
+    prepare: () => writeFileSync(join(folder, 'step.json'), JSON.stringify({ step: steps.file, described: {}, values: { ...filledFile('orders.csv'), Columns: fixed([{ name: 'One', type: 'text' }, { name: 'Two', type: 'nonsense' }]) } }))
+  }, async ({ page, hands: { find } }) => {
+    await find('button', 'Go to Two').click()
+    await focused('the wrong column', find('gridcell', /^Name of Two: /))
+    // Nothing here takes the incoming columns.
+    same(await page.locator('.panel-need').count(), 1)
+  }),
+
+  'each setting of a load stands in its exact text': () => using('write', withTable({ Map: fixed({ OrderNo: 'order_no' }) }), async ({ page, hands: { find, reach, retype } }) => {
+    await find('button', 'Exact SQL').click()
+    const text = await viewSays(page, 'WITH (KEEP_NULLS, CHECK_CONSTRAINTS, FIRE_TRIGGERS)')
+    check(text.includes('Once for each batch of 5000 rows') && !text.includes('[OrderId]'), text)
+    for (const [name, wanted] of [['Check constraints', 'WITH (KEEP_NULLS, FIRE_TRIGGERS)'], ['Fire triggers', 'WITH (KEEP_NULLS)'], ['Table lock', 'WITH (KEEP_NULLS, TABLOCK)'], ['Keep nulls', 'WITH (TABLOCK)']]) { await find('switch', name).click(); await viewSays(page, wanted) }
+    await find('switch', 'Table lock').click()
+    await until('the text without options', async () => !(await viewText(page)).includes('WITH ('))
+    // Until then it takes nothing, and names the setting that opens it.
+    await find('gridcell', 'OrderId: empty, The table numbers it. Keep identity decides this').waitFor()
+    await find('switch', 'Keep identity').click()
+    // Its incoming column has another name here.
+    await find('gridcell', /^OrderId: empty, It must get a value/).click()
+    await find('option', /^old_id/).click()
+    check(!(await viewSays(page, '[OrderId] int')).includes('KEEPIDENTITY'), 'The server refuses this word there.')
+    await reach('textbox', 'Batch size')
+    await retype('0')
+    await viewSays(page, 'Once, with all rows in one batch')
+    same(await find('radio', 'Errors (0)').count(), 1)
+    check((await page.locator('[data-field="setting-BatchSize"] .property-field-description').textContent()).includes('With 0, all rows go in one batch. Whatever the number, the load is committed once'), 'The help does not say what 0 does.')
+    // A merge has no such switches, and says why.
+    await find('radio', 'Merge').click()
+    await page.getByText('A merge always checks constraints, fires triggers and keeps nulls', { exact: false }).waitFor()
+    for (const name of ['Check constraints', 'Fire triggers', 'Keep nulls']) same([name, await find('switch', name).count()], [name, 0])
+    await viewSays(page, 'Once, with all rows in one batch. @rows is')
+    await find('radio', 'Replace').click()
+    same(await find('switch', 'Fire triggers').count(), 1)
+  }),
+
+  'a text that is being made again says at once that it is old': () => using('labels', {}, async ({ app, page, hands: { find, reach, type } }) => {
+    const view = page.locator('.text-view'), says = view.locator('.unseen'), state = view.locator('.text-view-state')
+    await find('button', 'What the printer gets').click()
+    await viewSays(page, 'not chosen yet')
+    same([await says.textContent(), await state.textContent()], ['', ''])
+    // From here the extension answers only when the test lets it.
+    await app.evaluate(() => {
+      const { extension } = globalThis, ask = extension.ask.bind(extension)
+      globalThis.questions = 0
+      extension.ask = async question => { globalThis.questions++; await new Promise(done => { globalThis.answer = done }); return ask(question) }
+    })
+    await reach('textbox', 'Give up after', 'Shift+Tab')
+    await page.keyboard.press('End')
+    // Read in the page right after the key, because later proves nothing.
+    await page.evaluate(() => { globalThis.after = undefined; document.addEventListener('input', () => requestAnimationFrame(() => { globalThis.after = [document.querySelector('.text-view-text').hasAttribute('data-old'), document.querySelector('.text-view .unseen').textContent] })) })
+    await type('s')
+    await until('the next picture', () => page.evaluate(() => globalThis.after !== undefined))
+    // Only a long wait is told to a screen reader, and once.
+    same(await page.evaluate(() => globalThis.after), [true, ''])
+    same(await state.textContent(), 'Updating. This is still the old text')
+    check(await view.getByText('not chosen yet', { exact: false }).first().isVisible(), 'The old text is gone.')
+    same(await find('textbox', 'What the printer gets, old text').count(), 1)
+    await until('the word for a screen reader', async () => await says.textContent() === 'What the printer gets is being updated')
+    await until('the question', () => app.evaluate(() => globalThis.questions > 0))
+    await app.evaluate(() => globalThis.answer())
+    await until('the new text', async () => await state.textContent() === 'Updated')
+    same([await says.textContent(), await view.locator('[data-old]').count(), await app.evaluate(() => globalThis.questions)], ['What the printer gets is updated', 0, 1])
+  }),
+
+  'a picked value is in the exact text at once': () => using('write', withTable({}), async ({ app, page, hands: { find } }) => {
+    await find('button', 'Exact SQL').click()
+    await viewSays(page, 'INSERT BULK')
+    const change = (press, wanted) => page.evaluate(([press, wanted]) => new Promise(done => {
+      const text = () => document.querySelector('.text-view .view-lines').innerText.replaceAll('\u00a0', ' '), began = performance.now()
+      new MutationObserver((_, all) => { if (text().includes('TABLOCK') === wanted && !document.querySelector('.text-view-text[data-old]')) { all.disconnect(); done(performance.now() - began) } }).observe(document.querySelector('.text-view'), { subtree: true, childList: true, characterData: true, attributes: true })
+      document.getElementById(press).click()
+    }), [press, wanted])
+    const times = []
+    for (let time = 0; time < 9; time++) times.push(await change('setting-TableLock', time % 2 === 0))
+    times.sort((one, other) => one - other)
+    console.log(`  From a click on a switch to the new text: ${times[4].toFixed(0)} ms in the middle of nine, ${times[8].toFixed(0)} ms at the longest`)
+    // After a minute without a question the process of the extension is ended, and the next one starts it again.
+    await app.evaluate(() => globalThis.extension.stop())
+    console.log(`  The same when the process of the extension has to start first: ${(await change('setting-TableLock', false)).toFixed(0)} ms`)
+    // It once waited 300 ms before it even asked.
+    check(times[0] < 300, `The quickest took ${times[0].toFixed(0)} ms.`)
+  }),
+
   'a made-up step is filled with the keyboard only': () => using('labels', {}, async panel => { await fillLabels(panel); await savedAs(filled) }),
 
   'every change is undone and redone with the keyboard': () => using('labels', {}, async panel => {
@@ -369,10 +526,10 @@ await runCases({
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(620, 600))
     await until('the small window', () => page.evaluate(() => innerHeight === 600))
     await reach('textbox', 'Batch size')
-    await retype('0')
+    await retype('-1')
     await reach('button', 'Exact SQL')
     await press('Enter')
-    await page.locator('.text-view .view-lines').getByText('Batch size: 0 is not valid').first().waitFor()
+    await page.locator('.text-view .view-lines').getByText('Batch size: -1 is not valid').first().waitFor()
     const [view, rows] = await page.evaluate(() => ['.text-view', '.panel-rows'].map(name => { const { top, bottom } = document.querySelector(name).getBoundingClientRect(); return { top, bottom } }))
     check(view.top >= rows.top - 1 && view.bottom <= rows.bottom + 1, `The view is at ${JSON.stringify(view)} and the rows are at ${JSON.stringify(rows)}.`)
   }),
@@ -493,7 +650,7 @@ await runCases({
 
   'without its extension the panel opens with all values, and only lists say so': () => {
     const values = {
-      Target: fixed('warehouse'), Table: fixed('dbo.Orders'), Mode: fixed('Merge'), Key: fixed(['OrderNo']), Identity: { mode: 'variable', text: 'howToNumber' }, Map: fixed({ OrderNo: 'order_no' }), BatchSize: { mode: 'code', text: 'isNight ? 50000 : 5000' }, LockTable: fixed(true)
+      Target: fixed('warehouse'), Table: fixed('dbo.Orders'), Mode: fixed('Merge'), Key: fixed(['OrderNo']), KeepIdentity: { mode: 'variable', text: 'howToNumber' }, Map: fixed({ OrderNo: 'order_no' }), BatchSize: { mode: 'code', text: 'isNight ? 50000 : 5000' }, TableLock: fixed(true)
     }
     const described = { Map: { for: '["warehouse","dbo.Orders"]', items: [{ name: 'OrderNo', type: 'nvarchar(20)' }, { name: 'Amount', type: 'decimal(12,2)' }, { name: 'Note', type: 'nvarchar(40)', whenEmpty: 'NULL' }] } }
     return using('write', {
@@ -504,14 +661,14 @@ await runCases({
       same(await find('combobox', 'Table').inputValue(), 'dbo.Orders')
       check(await find('radio', 'Merge').isChecked(), 'Merge is not chosen.')
       check(await find('button', 'Remove OrderNo from Key columns').isVisible(), 'The key is not there.')
-      same(await find('combobox', 'Identity column').inputValue(), 'howToNumber')
+      same(await find('combobox', 'Keep identity').inputValue(), 'howToNumber')
       check(await find('gridcell', /^OrderNo: filled by order_no, by hand/).isVisible() && await find('gridcell', /^Amount: filled by amount, by name/).isVisible() && await find('gridcell', /^Note: empty, gets NULL/).isVisible(), 'The columns are not there.')
       check((await page.locator('.code-box').innerText()).replaceAll('\u00a0', ' ').includes('isNight ? 50000 : 5000'), 'The C# is not there.')
-      check(await find('switch', 'Lock the whole table').isChecked(), 'The switch is not on.')
+      check(await find('switch', 'Table lock').isChecked(), 'The switch is not on.')
       const message = page.getByText('The extension is not installed here', { exact: false })
       same(await message.count(), 0)
       const errors = await find('radio', /^Errors/).innerText()
-      await reach('button', 'Refresh the columns of Column mapping')
+      await reach('button', 'Refresh the columns of Column mappings')
       await press('Enter')
       await page.getByText('These are the columns as they were last read.', { exact: false }).waitFor()
       // An extension that is not here is no error of a setting.

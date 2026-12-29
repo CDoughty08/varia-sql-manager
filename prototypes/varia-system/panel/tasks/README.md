@@ -22,9 +22,20 @@ node prototypes/varia-system/panel/tasks/try.mjs
 
 It builds both programs, makes a scratch database with the test table, and opens SSIS Studio with a package made for this.
 That is the app of this repository with a profile folder of its own, so your own Varia and its settings are not touched.
-Then it says what to do, one task after the other. Press Enter in the terminal when you start a task and when you are done.
-It takes the time, asks for a remark, and looks at whether the task ended as asked. After each task it asks whether the new
-panel was at least as quick and clear.
+Then it says what to do, one task after the other:
+
+1. Press Enter in the terminal when you start a task, and when you are done. It takes the time in between. If that was less
+   than two seconds, it asks whether the task is really done.
+2. In SSIS Studio, press Ctrl+S when it asks for it. That is after the time.
+3. It says at once whether the task ended as asked, and otherwise what is still missing. Press Enter to go on with the task,
+   and the time goes on too. Or write `leave`.
+4. Write a remark, or just press Enter. After both programs it asks whether the new panel was at least as quick and clear.
+
+To do only some of them, write their numbers. `merge` is the last part, with the new panel alone:
+
+```sh
+node prototypes/varia-system/panel/tasks/try.mjs 2 merge
+```
 
 Everything you did is written at once into `artifacts/varia-panel/tasks-result.md`, also if you stop halfway. If you start
 again, the next number is added to the name, and the earlier file stays. The table belongs in [ANSWER.md](../ANSWER.md), under

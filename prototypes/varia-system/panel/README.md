@@ -33,7 +33,8 @@ One step can be open in one window at a time. It signs in with Windows, or with 
 | --- | --- |
 | Tab | To the next control, also out of a code box |
 | Down | Opens a list. Enter picks, Escape closes. You can always type the value |
-| Up and Down in the column mapping | Another row. Enter changes what fills it, Delete leaves it empty |
+| Up and Down in the column mappings | Another row. Enter opens the list of what can fill it, Delete leaves it empty. The incoming columns that are not used come last, and Enter lists where they can go |
+| Enter on *Go to* at the top | To the first thing that is missing or wrong, or to the first incoming column that is not used |
 | The arrow keys in a list of columns | Another cell. Enter changes it, Delete takes the column away |
 | Enter on the small button at the end of a row | Fixed, Variable or C# |
 | Ctrl+Z, Ctrl+Y | Undo and redo, for the whole panel |

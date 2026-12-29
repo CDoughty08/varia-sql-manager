@@ -15,7 +15,7 @@ import Fields from './Fields'
 import { useHistory } from './history'
 import Mapper, { type AskState } from './Mapper'
 import ModeButton from './ModeButton'
-import { answerKey, asCode, columnsOf, describedFor, draftOf, errorOf, fits, isShown, changedTo, mappedBy, valueOf, variableNow, type DescribedBy, type Facts } from './model'
+import { answerKey, asCode, columnsOf, describedFor, draftOf, errorOf, fits, isShown, changedTo, mappedBy, needsOf, unusedOf, valueOf, variableNow, type DescribedBy, type Facts, type Need } from './model'
 import SampleView from './SampleView'
 import TextView from './TextView'
 
@@ -88,6 +88,20 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   // A row that was listed stays until the filter changes, so it does not vanish under the hands of whoever repairs it.
   for (const setting of filter === 'errors' ? shown.filter(item => errors.has(item.id)) : filter === 'open' ? open : []) kept.current.add(setting.id)
   const listed = filter === 'all' ? shown : shown.filter(setting => kept.current.has(setting.id))
+
+  // What the header says: what is wrong first, and then which incoming columns fill nothing.
+  const needs = needsOf(shown, errors, facts), mappers = shown.filter(setting => setting.control === 'mapper')
+  const mapped = mappers.filter(setting => valueOf(setting, values).mode === 'fixed' && columnsOf(setting, facts))
+  const unused = mapped.flatMap(setting => { const rows = mappedBy(setting, facts); return unusedOf(rows, context.incoming).map(({ name }, index): Need => ({ setting: setting.id, text: name, row: rows.length + index, place: name })) })
+  const goTo = ({ setting, row }: Need) => {
+    if (!listed.some(item => item.id === setting)) { kept.current = new Set(); setFilter('all') }
+    // Its row may only be drawn now.
+    requestAnimationFrame(() => { const field = fieldOf(setting); (field?.querySelector<HTMLElement>(row === undefined ? focusable : `[data-row="${row}"], [data-cell="${row} 0"]`) ?? field?.querySelector<HTMLElement>(focusable))?.focus() })
+  }
+  const need = (icon: IconId, text: string, found: readonly Need[]) => <div className="panel-need" data-kind={found.length ? icon : undefined}>
+    <Icon name={found.length ? icon : 'check'} /><span title={text}>{text}</span>
+    {found.length > 0 && <button type="button" onClick={() => goTo(found[0])}>Go to {found[0].place}</button>}
+  </div>
 
   useEffect(() => {
     if (!history.last) return
@@ -197,12 +211,17 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
         </span>
         <span className="unseen" role="status" key={history.moves}>{history.last && `${history.last.did}: ${changedLabel}`}</span>
       </div>
+      {/* Always there, so nothing below it moves. */}
+      <div role="group" aria-label="What is left to do">
+        {need('error', needs.length ? `${needs[0].text}${needs.length > 1 ? ` And ${needs.length - 1} more.` : ''}` : 'Nothing is missing or wrong', needs)}
+        {mappers.length > 0 && need('warning', !mapped.length ? 'Which incoming columns are used is not known yet' : unused.length ? `${unused.length} incoming ${unused.length === 1 ? 'column is' : 'columns are'} not used: ${unused.map(item => item.text).join(', ')}` : 'Every incoming column is used', unused)}
+      </div>
     </header>
     <div className="panel-rows">
       {listed.map((setting, index) => <Fragment key={setting.id}>{setting.section && setting.section !== listed[index - 1]?.section && <h2>{setting.section}</h2>}{row(setting)}</Fragment>)}
       {!listed.length && <p className="mapper-note">{filter === 'errors' ? 'No errors.' : 'Every setting is fixed.'}</p>}
       {step.samples.map(sample => <SampleView key={sample.method} sample={sample} draft={draft} settles={settles} ask={askSample} missingIs={missingIs} />)}
-      {step.views.map(view => <TextView key={view.method} view={view} draft={draft} ask={askView} />)}
+      {step.views.map(view => <TextView key={view.method} view={view} draft={draft} typing={history.typing} ask={askView} />)}
     </div>
     <FieldHintStrip />
   </main></Moves></FieldHints>

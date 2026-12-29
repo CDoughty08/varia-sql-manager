@@ -1,12 +1,15 @@
 // Leads a person through the three tasks in both programs, and takes the time: node prototypes/varia-system/panel/tasks/try.mjs
+// Only some of them: node prototypes/varia-system/panel/tasks/try.mjs 2 3 merge
 // SSIS Studio is the app of this repository, with a profile folder of its own. The scratch database goes away at the end.
 import { spawn } from 'node:child_process'
-import { isDeepStrictEqual } from 'node:util'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { connectionText, launch, prepare, remove, repository, savedStep, tool, work } from '../project.mjs'
-import { lead, newFile, questions, Stopped } from './guide.mjs'
-import { makePanelTask, makeStudioPackage, panelValues, studioSaved, studioValues } from './tasks.mjs'
+import { chosen, lead, newFile, questions, Stopped } from './guide.mjs'
+import { makePanelTask, makeStudioPackage, panelMissing, studioMissing, studioSaved } from './tasks.mjs'
+
+let choice
+try { choice = chosen(process.argv.slice(2)) } catch (error) { console.error(`${error.message}\nUsage: node prototypes/varia-system/panel/tasks/try.mjs [1] [2] [3] [merge]`); process.exit(2) }
 
 const { VARIA_TEST_SQL_SERVER: server = 'localhost', VARIA_TEST_SQL_USER: user, VARIA_TEST_SQL_PASSWORD: password } = process.env, env = { ...process.env, VARIA_TEST_SQL_SERVER: server }
 delete env.ELECTRON_RUN_AS_NODE
@@ -22,6 +25,15 @@ function open(args, env, cwd) {
   return { close: () => new Promise(done => { if (!windows.has(child)) { done(); return } child.on('exit', done); child.kill() }) }
 }
 
+/** Both programs save a moment after the last change, so what is missing is looked at for a while. */
+async function whatIsMissing(look) {
+  for (const end = Date.now() + 3000; ;) {
+    let missing
+    try { missing = look() } catch (error) { missing = [`What was saved cannot be read: ${error.message}`] }
+    if (!missing.length || Date.now() > end) return missing
+    await new Promise(done => setTimeout(done, 100))
+  }
+}
 const { ask, goOn, close } = questions()
 const database = tool('Scratch', ['make'], { env }).trim(), connections = { warehouse: connectionText({ server, database, user, password }) }
 const studioFolder = join(work, 'try-studio'), kept = newFile(work)
@@ -40,26 +52,19 @@ async function openPanel(index) {
   return {
     // A window that is killed cannot take back its mark.
     close: async () => { await panel.close(); remove(join(folder, 'open.pid')) },
-    // Only what the task asked for. Somebody may also press what is chosen already.
-    endedAsAsked() {
-      const { values } = savedStep(folder), add = { mode: 'fixed', value: 'Add' }
-      return Object.entries(panelValues[index + 1]).every(([name, wanted]) => isDeepStrictEqual(values[name], wanted)) && isDeepStrictEqual(values.Mode ?? add, add)
-    }
+    missing: () => whatIsMissing(() => panelMissing(index, savedStep(folder)))
   }
 }
 
 try {
-  const file = makeStudioPackage(join(studioFolder, 'package'), { server, database })
+  const file = makeStudioPackage(join(studioFolder, 'package'), { server, database }), made = statSync(join(studioFolder, 'package', 'LoadOrders.dtsx')).mtimeMs
   remove(join(studioFolder, 'profile'))
-  open(['.', `--user-data-dir=${join(studioFolder, 'profile')}`, file], env, repository)
+  if (choice.only.length) open(['.', `--user-data-dir=${join(studioFolder, 'profile')}`, file], env, repository)
   const report = await lead({
-    ask, file: kept, openPanel,
-    studioEndedAsAsked(index) {
-      // Somebody may have saved nothing, or given a box another name.
-      try {
-        const { connection, table, keepIdentity, lock, rows, to } = studioSaved(file, index), wanted = studioValues[index + 1], plain = name => name.replace(/[[\]]/g, '').replace(/^dbo\./i, '').toLowerCase()
-        return connection && plain(table) === 'orders' && keepIdentity === wanted.keepIdentity && isDeepStrictEqual(to, wanted.to) && (index === 0 || lock === wanted.lock && rows === wanted.rows)
-      } catch { return false }
+    ask, file: kept, ...choice, openPanel,
+    async studioMissing(index) {
+      const missing = await whatIsMissing(() => studioMissing(index, studioSaved(file, index)))
+      return missing.length && statSync(file).mtimeMs === made ? ['The package has never been saved. Press "Apply Changes" in the editor, and then Ctrl+S.', ...missing] : missing
     }
   })
   console.log(`\n${report}\nThis is also in ${kept}`)

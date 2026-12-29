@@ -4,7 +4,11 @@
 //   dotnet Scratch.dll sql <database>                    runs the SQL from standard input and prints the first column
 //   dotnet Scratch.dll run <database>                    runs the SQL from standard input with @rows from VARIA_PANEL_ROWS,
 //                                                        and prints the rows of dbo.Orders as JSON
+//   dotnet Scratch.dll load <database> <batch> <options> loads VARIA_PANEL_ROWS into dbo.Orders with SqlBulkCopy, in one
+//                                                        transaction, and prints each statement that it sent as JSON
+using System.Data;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 
@@ -54,4 +58,22 @@ else if (args[0] == "run")
 {
     await Run(args[1], await new StreamReader(Console.OpenStandardInput()).ReadToEndAsync(), ("@rows", Environment.GetEnvironmentVariable("VARIA_PANEL_ROWS") ?? "[]"));
     Console.WriteLine(await Run(args[1], "SELECT OrderNo, CustomerId, Amount, Region FROM dbo.Orders ORDER BY OrderNo FOR JSON PATH, INCLUDE_NULL_VALUES;"));
+}
+else if (args[0] == "load")
+{
+    var rows = JsonSerializer.Deserialize<Dictionary<string, JsonElement>[]>(Environment.GetEnvironmentVariable("VARIA_PANEL_ROWS") ?? "[]")!;
+    var table = new DataTable();
+    foreach (var (name, value) in rows[0]) table.Columns.Add(name, value.ValueKind == JsonValueKind.Number ? typeof(decimal) : typeof(string));
+    foreach (var row in rows) table.Rows.Add([.. row.Values.Select(value => value.ValueKind switch { JsonValueKind.Null => DBNull.Value, JsonValueKind.Number => value.GetDecimal(), _ => (object)value.GetString()! })]);
+    await using var connection = new SqlConnection(Text(args[1]));
+    await connection.OpenAsync();
+    await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+    using var copy = new SqlBulkCopy(connection, Enum.Parse<SqlBulkCopyOptions>(args[3]), transaction) { DestinationTableName = "dbo.Orders", BatchSize = int.Parse(args[2]), NotifyAfter = 1 };
+    foreach (DataColumn column in table.Columns) copy.ColumnMappings.Add(column.ColumnName, column.ColumnName);
+    var sent = new SortedSet<string>();
+    // While the rows are on their way, another connection can read what the server was asked to do.
+    copy.SqlRowsCopied += (_, _) => sent.Add(Run("master", "SELECT event_info FROM sys.dm_exec_input_buffer(@session, NULL);", ("@session", connection.ServerProcessId)).GetAwaiter().GetResult());
+    await copy.WriteToServerAsync(table);
+    await transaction.CommitAsync();
+    Console.WriteLine(JsonSerializer.Serialize(sent));
 }

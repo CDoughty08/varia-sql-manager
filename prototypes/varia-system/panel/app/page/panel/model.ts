@@ -54,7 +54,7 @@ export function mapColumns(mapping: Mapping, columns: readonly TargetColumn[] | 
   const known = (columns ?? []).map((column): MappedColumn => {
     const { name, openIf } = column
     const other = openIf && step.settings.find(item => item.id === openIf.setting), now = other && valueOf(other, values)
-    const closed = column.closed ?? (openIf && now?.mode === 'fixed' && now.value !== openIf.value ? openIf.otherwise : undefined)
+    const closed = column.closed ?? (openIf && now?.mode === 'fixed' && String(now.value) !== openIf.value ? `${openIf.otherwise}. ${other!.label} decides this` : undefined)
     const key = keys.get(name) ?? name, byHand = Object.hasOwn(mapping, key)
     if (closed) return { name, key, column, from: '', byHand: false, closed }
     const from = byHand ? mapping[key] : match(name)
@@ -70,6 +70,9 @@ export function mapColumns(mapping: Mapping, columns: readonly TargetColumn[] | 
   }))
   return [...known, ...extra]
 }
+
+/** The incoming columns that fill nothing. */
+export const unusedOf = (rows: readonly MappedColumn[], incoming: readonly Incoming[]) => incoming.filter(item => !rows.some(row => row.from === item.name))
 
 /** The values of the settings that an answer depends on, or undefined if one of them is not fixed or empty. */
 export function describedFor(setting: Setting, step: Step, values: Values): string | undefined {
@@ -165,6 +168,17 @@ export function errorOf(setting: Setting, facts: Facts): string | undefined {
   }
   return undefined
 }
+/** Something that is wrong or missing, and the row of the setting that it is about, if it has rows. */
+export interface Need { readonly setting: string; readonly text: string; readonly row?: number; readonly place: string }
+/** `errors` has what is wrong with each setting. A setting with rows says it for each of them. */
+export const needsOf = (settings: readonly Setting[], errors: ReadonlyMap<string, string>, facts: Facts): Need[] => settings.flatMap((setting): Need[] => {
+  const error = errors.get(setting.id), now = valueOf(setting, facts.values), { id, label } = setting
+  if (error === undefined) return []
+  const fields = setting.control === 'fields' && now.mode === 'fixed' ? now.value as readonly Field[] : [], wrong = fieldErrors(setting, fields)
+  const rows = (setting.control === 'mapper' ? mappedBy(setting, facts) : fields.map((field, index) => ({ name: field.name, error: wrong[index] })))
+    .flatMap((row, index) => row.error ? [{ setting: id, text: `${label}, ${row.name}: ${row.error}`, row: index, place: row.name || label }] : [])
+  return rows.length ? rows : [{ setting: id, text: error.startsWith(label) ? error : `${label}: ${error}`, place: label }]
+})
 /** A setting without a fixed value starts empty, and that is only wrong if it is needed. */
 const mayBeEmpty = (setting: Setting) => setting.modes !== undefined && !setting.needed
 /** A variable of the first type can be used where the second is asked for. A list of any type is a list. */

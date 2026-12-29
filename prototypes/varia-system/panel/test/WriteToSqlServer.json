@@ -46,7 +46,7 @@
             {
               "value": "Merge",
               "label": "Merge",
-              "help": "Updates the row with the same key and inserts the rest. It deletes nothing."
+              "help": "Updates the row with the same key and inserts the rest. It deletes nothing. A merge always checks constraints, fires triggers and keeps nulls, so there are no settings for these."
             },
             {
               "value": "Replace",
@@ -75,27 +75,17 @@
           }
         },
         {
-          "id": "Identity",
-          "label": "Identity column",
-          "help": "Where the numbers of an identity column come from. Without such a column this changes nothing.",
+          "id": "KeepIdentity",
+          "label": "Keep identity",
+          "help": "Yes: an identity column gets the incoming numbers. No: the table numbers the rows. Without such a column this changes nothing.",
           "section": "Columns",
-          "control": "choice",
-          "type": "IdentityValues",
-          "default": "FromTable",
-          "choices": [
-            {
-              "value": "FromTable",
-              "label": "The table numbers the rows"
-            },
-            {
-              "value": "Keep",
-              "label": "Keep the incoming numbers"
-            }
-          ]
+          "control": "switch",
+          "type": "bool",
+          "default": false
         },
         {
           "id": "Map",
-          "label": "Column mapping",
+          "label": "Column mappings",
           "help": "Columns are matched by name unless you map them.",
           "section": "Columns",
           "control": "mapper",
@@ -111,24 +101,72 @@
         {
           "id": "BatchSize",
           "label": "Batch size",
-          "help": "How many rows are sent at a time.",
+          "help": "How many rows are sent at a time. With 0, all rows go in one batch. Whatever the number, the load is committed once, at its end.",
           "section": "How",
           "control": "number",
           "type": "int",
           "default": 5000,
           "range": [
-            1,
+            0,
             1000000
           ]
         },
         {
-          "id": "LockTable",
-          "label": "Lock the whole table",
-          "help": "Faster for a large load into an empty table. Nobody else can write to it until the load has ended.",
+          "id": "TableLock",
+          "label": "Table lock",
+          "help": "Locks the whole table until the load has ended, so others who write to it wait. Faster for a large load into an empty table.",
           "section": "How",
           "control": "switch",
           "type": "bool",
           "default": false
+        },
+        {
+          "id": "CheckConstraints",
+          "label": "Check constraints",
+          "help": "Yes: CHECK and FOREIGN KEY constraints are checked. No: they are not, and the server no longer trusts them. UNIQUE and NOT NULL always hold.",
+          "section": "How",
+          "control": "switch",
+          "type": "bool",
+          "default": true,
+          "showIf": {
+            "setting": "Mode",
+            "values": [
+              "Add",
+              "Replace"
+            ]
+          }
+        },
+        {
+          "id": "FireTriggers",
+          "label": "Fire triggers",
+          "help": "Yes: the INSERT triggers of the table run, once for each batch. No: they do not run.",
+          "section": "How",
+          "control": "switch",
+          "type": "bool",
+          "default": true,
+          "showIf": {
+            "setting": "Mode",
+            "values": [
+              "Add",
+              "Replace"
+            ]
+          }
+        },
+        {
+          "id": "KeepNulls",
+          "label": "Keep nulls",
+          "help": "Yes: an incoming null stays null. No: the column gets its default instead, if it has one.",
+          "section": "How",
+          "control": "switch",
+          "type": "bool",
+          "default": true,
+          "showIf": {
+            "setting": "Mode",
+            "values": [
+              "Add",
+              "Replace"
+            ]
+          }
         }
       ],
       "samples": [],

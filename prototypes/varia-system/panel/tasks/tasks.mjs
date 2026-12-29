@@ -15,9 +15,9 @@ export const incoming = [{ name: 'order_no', type: 'string' }, { name: 'Customer
 // --- The new panel ---
 
 const fixed = value => ({ mode: 'fixed', value })
-const picked = { Target: fixed('warehouse'), Table: fixed('dbo.Orders') }, mapped = { ...picked, Map: fixed({ OrderNo: 'order_no' }), Identity: fixed('Keep') }
+const picked = { Target: fixed('warehouse'), Table: fixed('dbo.Orders') }, mapped = { ...picked, Map: fixed({ OrderNo: 'order_no' }), KeepIdentity: fixed(true) }
 /** The values before each task, and after the last one. */
-export const panelValues = [{}, picked, mapped, { ...mapped, LockTable: fixed(true), BatchSize: fixed('20000') }]
+export const panelValues = [{}, picked, mapped, { ...mapped, TableLock: fixed(true), BatchSize: fixed('20000') }]
 
 /** Makes the project of a task. The columns of the table are saved in it, as they are when somebody has worked in the step. */
 export async function makePanelTask(folder, index, connections) {
@@ -113,4 +113,36 @@ export function studioSaved(file, index) {
     lock: options.includes('TABLOCK'), rows: options.match(/ROWS_PER_BATCH\s*=\s*(\d+)/)?.[1],
     to: Object.fromEntries([...component.matchAll(/<inputColumn\b[^>]*>/g)].map(([tag]) => [attribute(tag, 'cachedName'), names.get(attribute(tag, 'externalMetadataColumnId'))]))
   }
+}
+
+// --- What is still missing, in words. Only what the tasks ask for: whatever else somebody changed is their own business. ---
+
+const sentences = found => found.filter(Boolean)
+/** For the new panel, from its saved step. Columns count by what fills them, by hand or by name. */
+export function panelMissing(index, { values, described }) {
+  const now = (name, otherwise) => values[name] === undefined ? otherwise : values[name].mode === 'fixed' ? values[name].value : undefined, map = now('Map', {})
+  const fills = name => map && Object.keys(map).find(key => key.toLowerCase() === name.toLowerCase()), from = name => fills(name) === undefined ? incoming.find(item => item.name.toLowerCase() === name.toLowerCase())?.name : map[fills(name)]
+  const wanted = Object.entries(index ? { OrderNo: 'order_no', OrderId: 'OrderId' } : {}).concat(['CustomerId', 'Amount', 'Region'].map(name => [name, name]))
+  return sentences([
+    now('Target') !== 'warehouse' && 'The connection is not warehouse.',
+    String(now('Table')).replace(/[[\]]/g, '').toLowerCase() !== 'dbo.orders' && 'The table is not dbo.Orders.',
+    now('Mode', 'Add') !== 'Add' && 'How to load is not Add.',
+    !described?.Map && 'The columns of the table have not been read.',
+    ...map ? wanted.map(([to, name]) => from(to) !== name && `${to} is not filled by ${name}.`) : ['The column mappings are not fixed any more.'],
+    index >= 1 && now('KeepIdentity', false) !== true && 'Keep identity is not on.',
+    index >= 2 && now('TableLock', false) !== true && 'Table lock is not on.',
+    index >= 2 && Number(now('BatchSize', 5000)) !== 20000 && 'The batch size is not 20000.'
+  ])
+}
+/** For SSIS Studio, from what `studioSaved` found in the package. */
+export function studioMissing(index, { connection, table, keepIdentity, lock, rows, to }) {
+  const wanted = studioValues[index + 1], names = Object.entries(wanted.to).filter(([from]) => index || from !== 'order_no' && from !== 'OrderId')
+  return sentences([
+    !connection && 'The connection is not warehouse.',
+    table.replace(/[[\]]/g, '').replace(/^dbo\./i, '').toLowerCase() !== 'orders' && 'The table is not Orders.',
+    ...names.map(([from, name]) => to[from] !== name && `${from} does not go to ${name}. ${to[from] ? `It goes to ${to[from]}.` : 'It goes nowhere.'}`),
+    index >= 1 && !keepIdentity && 'Keep identity is not on.',
+    index >= 2 && !lock && 'Table lock is not on.',
+    index >= 2 && rows !== wanted.rows && `The rows per batch are not ${wanted.rows}.`
+  ])
 }

@@ -56,10 +56,10 @@ const inPanel = [
   async ({ hands: { find } }) => {
     await find('gridcell', /^OrderNo: empty/).click()
     await find('option', /^order_no/).click()
-    await find('radio', 'Keep the incoming numbers').click()
+    await find('switch', 'Keep identity').click()
   },
   async ({ page, hands: { find } }) => {
-    await find('switch', 'Lock the whole table').click()
+    await find('switch', 'Table lock').click()
     await changeBatchSize(page, find('textbox', 'Batch size'))
   }
 ]

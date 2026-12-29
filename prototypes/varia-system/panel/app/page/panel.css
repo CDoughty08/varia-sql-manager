@@ -7,6 +7,11 @@ body { background: var(--varia-editor-background); color: var(--varia-foreground
 .panel > header > p { margin: var(--varia-space-0) 0 var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .panel-bar { display: flex; align-items: center; gap: var(--varia-space-3); }
 .panel-undo { display: flex; margin-left: auto; }
+.panel-need { display: flex; align-items: center; gap: var(--varia-space-1); min-height: var(--varia-control); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
+.panel-need > span:not(.codicon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-need > button { flex: none; max-width: 200px; margin-left: auto; padding: 1px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-color: var(--varia-input-border); }
+.panel-need[data-kind="error"] { color: var(--varia-errorForeground); }
+.panel-need[data-kind="warning"] .codicon, .mapper-unused .codicon, .mapper-group .codicon { color: var(--varia-warningForeground); }
 .panel [aria-disabled="true"]:not([role="radiogroup"]) { opacity: .5; cursor: default; }
 .panel-rows { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--varia-space-4) var(--varia-space-6); }
 .panel-rows h2 { margin: var(--varia-space-4) 0 var(--varia-space-1); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; color: var(--varia-descriptionForeground); }
@@ -58,14 +63,25 @@ body { background: var(--varia-editor-background); color: var(--varia-foreground
 .mapper { display: grid; gap: var(--varia-space-1); }
 .mapper-bar { display: flex; align-items: center; justify-content: space-between; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .mapper-bar > button { padding: 2px 6px; }
-.mapper-grid { display: grid; grid-template-columns: minmax(110px, auto) minmax(90px, auto) minmax(180px, 1fr); max-height: 320px; overflow: auto; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
+.mapper-grid { display: grid; grid-template-columns: minmax(110px, auto) minmax(90px, auto) minmax(180px, 1fr); max-height: 400px; overflow: auto; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
 .mapper-grid > [role="row"] { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; border-bottom: 1px solid var(--varia-panel-border); }
 .mapper-grid > [role="row"]:last-child { border-bottom: 0; }
 .mapper-grid [role="gridcell"], .mapper-grid [role="columnheader"] { min-width: 0; padding: 3px var(--varia-space-2); overflow-wrap: anywhere; line-height: var(--varia-line-md); }
 .mapper-grid > .mapper-head { position: sticky; top: 0; z-index: 1; background: var(--varia-editor-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .mapper-type, .mapper-how { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .mapper-grid .mapper-cell { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--varia-space-2); cursor: pointer; }
-.mapper-grid .mapper-cell:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+/* Also after a click on the button that leads here, for which a browser draws no ring by itself. */
+.mapper-grid .mapper-cell:focus { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
+.mapper-box { display: inline-flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); min-width: 170px; padding: 0 6px; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); }
+.mapper-box[data-empty] { color: var(--varia-descriptionForeground); }
+.mapper-cell:hover > .mapper-box { border-color: var(--varia-focusBorder); }
+[data-error] > .mapper-cell > .mapper-box { border-color: var(--varia-errorForeground); }
+:is([data-error], [data-unused]) > .mapper-cell > .mapper-box[data-empty] { color: var(--varia-input-foreground); font-weight: 600; }
+.mapper-grid > [data-error] { box-shadow: inset 3px 0 var(--varia-errorForeground); }
+.mapper-grid > [data-unused] { box-shadow: inset 3px 0 var(--varia-warningForeground); }
+.mapper-group > span { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); font-weight: 600; }
+.mapper-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--varia-space-3); }
+.mapper-unused { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .mapper-cell > .combo { flex: 1; margin: -2px calc(-1 * var(--varia-space-1)); }
 [data-closed] > .mapper-cell { cursor: default; }
 .mapper-error { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-errorForeground); font-size: var(--varia-size-sm); }
@@ -91,7 +107,13 @@ body { background: var(--varia-editor-background); color: var(--varia-foreground
 .sample-lines tr:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 
 .text-view { margin-top: var(--varia-space-4); }
-.text-view h2 { margin: 0; }
+.text-view h2 { display: flex; align-items: center; gap: var(--varia-space-2); margin: 0; }
+.text-view-state { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-sm); font-weight: 400; color: var(--varia-descriptionForeground); border-radius: var(--varia-radius-sm); }
+.text-view-text[data-old] { opacity: .5; }
+@media (prefers-reduced-motion: no-preference) {
+  .text-view-state[data-state="new"] { animation: text-view-new 1.5s ease-out; }
+  @keyframes text-view-new { from { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); } }
+}
 .text-view h2 > button { padding: 2px 4px; margin-left: -4px; font-weight: 600; }
 @media (forced-colors: active) {
   .combo-popup [role="option"][data-active] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
