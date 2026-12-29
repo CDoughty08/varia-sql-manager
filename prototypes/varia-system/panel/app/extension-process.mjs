@@ -65,7 +65,8 @@ export class ExtensionProcess {
       text += decoder.write(data)
       for (let end; (end = text.indexOf('\n')) >= 0; text = text.slice(end + 1)) {
         let said
-        try { said = JSON.parse(text.slice(0, end)) } catch { this.#end(child, 'The extension sent something that is not an answer and was stopped.'); return }
+        try { said = JSON.parse(text.slice(0, end)) } catch {}
+        if (!Number.isInteger(said?.id)) { this.#end(child, 'The extension sent something that is not an answer and was stopped.'); return }
         const { id, result, error } = said
         this.#answer(id, error === undefined ? { ok: true, result } : { ok: false, why: 'failed', message: String(error) })
       }

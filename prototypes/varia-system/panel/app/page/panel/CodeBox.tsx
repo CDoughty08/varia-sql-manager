@@ -31,8 +31,16 @@ export default function CodeBox({ value, language, label, lines, describedBy, ma
     made.onDidChangeModelContent(() => { if (!setting.current) flushSync(() => change.current?.(made.getValue())) })
     // Undo can bring a whole box back, and then the typing goes on behind the text, as in a plain field.
     if (change.current) made.setPosition(made.getModel()!.getFullModelRange().getEndPosition())
+    // The editor takes over the caret from the text that it keeps for screen readers, whenever the browser reports a change of
+    // the selection. It draws that text only with the next frame, and the report can come late, behind newer keys. The caret
+    // would then jump back to where it was drawn last. So a newer caret is drawn before the editor hears the report. If there
+    // is none, a screen reader moved it, and drawing would undo that.
+    let newer = false
+    made.onDidChangeCursorSelection(() => { if (!newer) { newer = true; requestAnimationFrame(() => { newer = false }) } })
+    const report = () => { if (newer && made.hasTextFocus()) made.render() }
+    window.addEventListener('selectionchange', report, true)
     editor.current = made
-    return () => { made.getModel()?.dispose(); made.dispose() }
+    return () => { window.removeEventListener('selectionchange', report, true); made.getModel()?.dispose(); made.dispose() }
   }, []) // eslint-disable-line
 
   useEffect(() => {

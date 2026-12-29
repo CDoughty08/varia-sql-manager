@@ -5,14 +5,8 @@ namespace SqlServer;
 public enum LoadMode
 {
     [Help("Inserts the rows. Running it again adds them again.")] Add,
-    [Help("Updates the row with the same key and inserts the rest. It deletes nothing.")] Merge,
+    [Help("Updates the row with the same key and inserts the rest. It deletes nothing. A merge always checks constraints, fires triggers and keeps nulls, so there are no settings for these.")] Merge,
     [Help("Empties the table and loads it, in one transaction. If the load fails, the old rows are still there.")] Replace
-}
-
-public enum IdentityValues
-{
-    [Label("The table numbers the rows")] FromTable,
-    [Label("Keep the incoming numbers")] Keep
 }
 
 [Step("Write to SQL Server", Icon = "table", Help = "Loads the incoming rows into one table.")]
@@ -30,17 +24,26 @@ public sealed class WriteToSqlServer
     [Label("Key columns"), ShowIf(nameof(Mode), LoadMode.Merge), Needed, ColumnsOf(nameof(Map), OnlyFilled = true), Help("Rows with the same values in these columns are the same row.")]
     public string[]? Key { get; set; }
 
-    [Section("Columns"), Label("Identity column"), Default(IdentityValues.FromTable), Help("Where the numbers of an identity column come from. Without such a column this changes nothing.")]
-    public IdentityValues Identity { get; set; }
+    [Section("Columns"), Default(false), Help("Yes: an identity column gets the incoming numbers. No: the table numbers the rows. Without such a column this changes nothing.")]
+    public bool KeepIdentity { get; set; }
 
-    [Label("Column mapping"), Describe(nameof(FindColumns), nameof(Target), nameof(Table)), Help("Columns are matched by name unless you map them.")]
+    [Label("Column mappings"), Describe(nameof(FindColumns), nameof(Target), nameof(Table)), Help("Columns are matched by name unless you map them.")]
     public ColumnMap? Map { get; set; }
 
-    [Section("How"), Default(5000), Range(1, 1_000_000), Help("How many rows are sent at a time.")]
+    [Section("How"), Default(5000), Range(0, 1_000_000), Help("How many rows are sent at a time. With 0, all rows go in one batch. Whatever the number, the load is committed once, at its end.")]
     public int BatchSize { get; set; }
 
-    [Label("Lock the whole table"), Default(false), Help("Faster for a large load into an empty table. Nobody else can write to it until the load has ended.")]
-    public bool LockTable { get; set; }
+    [Default(false), Help("Locks the whole table until the load has ended, so others who write to it wait. Faster for a large load into an empty table.")]
+    public bool TableLock { get; set; }
+
+    [ShowIf(nameof(Mode), LoadMode.Add, LoadMode.Replace), Default(true), Help("Yes: CHECK and FOREIGN KEY constraints are checked. No: they are not, and the server no longer trusts them. UNIQUE and NOT NULL always hold.")]
+    public bool CheckConstraints { get; set; }
+
+    [ShowIf(nameof(Mode), LoadMode.Add, LoadMode.Replace), Default(true), Help("Yes: the INSERT triggers of the table run, once for each batch. No: they do not run.")]
+    public bool FireTriggers { get; set; }
+
+    [ShowIf(nameof(Mode), LoadMode.Add, LoadMode.Replace), Default(true), Help("Yes: an incoming null stays null. No: the column gets its default instead, if it has one.")]
+    public bool KeepNulls { get; set; }
 
     public static async Task<ChoicePage> Tables(Draft<WriteToSqlServer> now, Search search, CancellationToken stop)
         => now.Known(s => s.Target, out var target) ? await Catalog.FindTables(target, search, stop) : ChoicePage.AskFor(nameof(Target));

@@ -54,7 +54,7 @@ internal static class Catalog
             found.Add(
                 reader.GetBoolean(8) ? new(name, type, Closed: "The table works it out")
                 : reader.GetByte(9) != 0 || type == "timestamp" ? new(name, type, Closed: "The server fills it")
-                : reader.GetBoolean(7) ? new(name, type, OpenIf: new(nameof(WriteToSqlServer.Identity), nameof(IdentityValues.Keep), "The table numbers it"))
+                : reader.GetBoolean(7) ? new(name, type, OpenIf: new(nameof(WriteToSqlServer.KeepIdentity), "true", "The table numbers it"))
                 : new(name, type, whenEmpty));
         }
         return found.Count > 0 ? new(found) : throw new InvalidOperationException($"There is no table {table} on this connection, or you may not see it.");

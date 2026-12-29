@@ -24,6 +24,8 @@ function next(state: State, action: Action): State {
 export function useHistory(start: Values) {
   const [state, dispatch] = useReducer(next, { values: start, past: [], future: [], moves: 0 })
   return {
+    /** The newest change came from typing, so more of it may follow at once. */
+    typing: !state.last && state.past.at(-1)?.typing !== undefined,
     values: state.values, last: state.last, moves: state.moves, canUndo: state.past.length > 0, canRedo: state.future.length > 0,
     set: useCallback((setting: string, written: Written, typing?: string) => dispatch({ do: 'set', setting, written, typing }), []),
     undo: useCallback(() => dispatch({ do: 'undo' }), []), redo: useCallback(() => dispatch({ do: 'redo' }), [])

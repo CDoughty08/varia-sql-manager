@@ -18,9 +18,17 @@
       "commands": [
         { "name": "build", "run": ["node", "build.mjs"] },
         { "name": "description", "run": ["node", "test/reader.mjs"], "writesCases": true },
+        { "name": "guide", "run": ["node", "test/guide.mjs"], "writesCases": true },
         { "name": "panel", "run": ["node", "test/panel.mjs"], "writesCases": true },
-        { "name": "database", "run": ["node", "test/live.mjs"], "systems": ["linux"], "containers": ["sql"], "writesCases": true }
+        { "name": "database", "run": ["node", "test/live.mjs"], "systems": ["linux"], "containers": ["sql"], "writesCases": true },
+        { "name": "count", "run": ["node", "tasks/count.mjs", "panel"], "systems": ["linux"], "containers": ["sql"], "writesCases": true },
+        { "name": "count-studio", "run": ["node", "tasks/count.mjs", "studio"], "systems": ["windows"], "writesCases": true }
       ]
     }
+  ],
+  "byHand": [
+    { "command": "count-studio", "needs": "a server", "heading": "By hand: the count in SSIS Studio" },
+    { "case": "the owner does the three tasks in both panels", "needs": "a person", "heading": "By hand: the three tasks" },
+    { "case": "the owner says whether the new panel is as quick and clear", "needs": "a person", "heading": "By hand: the verdict of the owner" }
   ]
 }

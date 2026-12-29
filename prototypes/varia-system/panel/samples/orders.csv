@@ -1,0 +1,8 @@
+OrderNo;Customer;Amount;OrderDate;Note
+A-1001;17;1234,50;03.11.2026;
+A-1002;4;99,00;03.11.2026;"Ring først; porten er låst"
+A-1003;17;0,75;04.11.2026;""
+A-1004;203;18250,00;05.11.2026;"To linjer
+i samme felt"
+A-1005;8;-40,00;05.11.2026;Retur
+TRAILER;5;;;

@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.SqlClient" Version="[7.1.2]" />
+    <EmbeddedResource Include="../tasks/make-table.sql" LogicalName="make-table.sql" />
   </ItemGroup>
 </Project>

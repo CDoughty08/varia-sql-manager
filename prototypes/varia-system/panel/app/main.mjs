@@ -1,10 +1,11 @@
 // The window around the panel. It reads the saved description and the saved step, and hands questions to the process of
 // the extension. It never opens the compiled file itself.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, ipcMain, protocol } from 'electron'
+import { fits } from './answers.mjs'
 import { ExtensionProcess } from './extension-process.mjs'
 
 /** Folders, the id of the step, and the text of each connection. Not on the command line, where other users could read it. */
@@ -17,22 +18,23 @@ const extension = new ExtensionProcess({ host: start.host, file: join(start.proj
 // The tests read how often a process was started.
 globalThis.extension = extension
 
-let latest, saving
-/** Writes the newest state, and never half of it. Windows refuses to replace a file that a scanner has open for a moment. */
-async function save() {
-  while (latest) {
-    const text = latest
-    latest = undefined
-    await writeFile(stepFile + '.new', text)
-    for (let left = 40; ; left--) {
-      try { await rename(stepFile + '.new', stepFile); break } catch (error) { if (!left || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error }
-      await new Promise(done => setTimeout(done, 50))
-    }
+let saving = Promise.resolve()
+/** Writes the step, and never half of it. Windows refuses to replace a file that a scanner has open for a moment. */
+async function write(saved) {
+  await writeFile(stepFile + '.new', JSON.stringify(saved, null, 2))
+  for (let left = 40; ; left--) {
+    try { await rename(stepFile + '.new', stepFile); return } catch (error) { if (!left || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error }
+    await new Promise(done => setTimeout(done, 50))
   }
 }
-const saveSoon = saved => { latest = JSON.stringify(saved, null, 2); saving ??= save().catch(error => console.error(`The step was not saved: ${error.message}`)).finally(() => { saving = undefined }) }
+/** One after the other, so two of them never write into the same file. If it cannot be written, that is an answer, and the panel stays open with it. */
+const save = saved => saving = saving.then(() => write(saved)).then(() => ({ ok: true }), error => { console.error(`The step was not saved: ${error.message}`); return { ok: false, message: `The step could not be written${error.code ? ` (${error.code})` : ''}. Nothing was applied.` } })
 
-const methods = new Set([...step.settings.flatMap(setting => [setting.list, setting.describe?.method]), ...step.views.map(view => view.method)].filter(Boolean))
+// Which methods the page may ask for, and what each of them has to answer.
+const methods = new Map([
+  ...step.settings.flatMap(setting => [[setting.list, answer => fits.list(answer)], [setting.describe?.method, answer => fits.describe(answer)], [setting.button?.method, answer => fits.button(answer, setting)]]),
+  ...step.samples.map(sample => [sample.method, answer => fits.sample(answer)]), ...step.views.map(view => [view.method, answer => fits.view(answer)])
+].filter(([method]) => method))
 const page = 'panel://app/', types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.ttf': 'font/ttf' }
 // The editor writes its colours into style elements.
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; worker-src 'self'"
@@ -53,7 +55,7 @@ async function open() {
   const trusted = event => event.senderFrame === window.webContents.mainFrame && event.senderFrame.url.startsWith(page)
   const answer = (name, run) => ipcMain.handle(name, (event, value) => { if (!trusted(event)) throw new Error('Not the page of the panel.'); return run(value) })
   answer('open', () => ({ step, context, saved: existsSync(stepFile) ? read('step.json') : null }))
-  answer('ask', ({ id, method, draft, search }) => {
+  answer('ask', async ({ id, method, draft, search }) => {
     if (!Number.isInteger(id) || !methods.has(method)) throw new Error('The description has no such method.')
     // Only here a connection gets its text, on its way to the process of the extension. The page knows only names.
     const settings = Object.fromEntries(Object.entries(draft.settings).flatMap(([name, setting]) => {
@@ -61,14 +63,22 @@ async function open() {
       const text = start.connections[setting.value]
       return text === undefined ? [] : [[name, { value: { name: setting.value, text } }]]
     }))
-    return extension.ask({ id, step: step.id, method, draft: { ...draft, settings }, search })
+    const said = await extension.ask({ id, step: step.id, method, draft: { ...draft, settings }, search })
+    return said.ok && !methods.get(method)(said.result) ? { ok: false, why: 'failed', message: 'The extension answered with something else than what belongs here.' } : said
   })
   ipcMain.on('cancel', (event, id) => { if (trusted(event)) extension.cancel(id) })
-  ipcMain.on('save', (event, saved) => { if (trusted(event)) saveSoon(saved) })
+  answer('save', save)
+  // Closing by hand goes through the page, which asks first if something is not applied. This is its own word, so nothing asks again.
+  ipcMain.on('close', event => { if (trusted(event)) window.destroy() })
   await window.loadURL(page)
+  if (start.shown) writeFileSync(start.shown, '')
 }
 
 app.enableSandbox()
 app.setPath('userData', join(start.project, 'browser'))
+// Says that this folder is in use, so that nobody empties it under the window.
+const openFile = join(start.project, 'open.pid')
+writeFileSync(openFile, String(process.pid))
+app.on('will-quit', () => rmSync(openFile, { force: true }))
 app.on('window-all-closed', async () => { extension.stop(); await saving; app.quit() })
 app.whenReady().then(open).catch(error => { console.error(error); app.exit(1) })
