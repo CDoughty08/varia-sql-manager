@@ -338,7 +338,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       return existing.id
     }
     const label = connection.displayName || project
-    // No database: a new query opened from Job History takes the active document's, and the project is no dataset.
+    // No database: the project is no dataset, so a new query opened from Job History falls back to the connection's default dataset.
     const document = this.options.documents.openCustom('bigQueryJobs', jobHistoryTabName(label), connection.id, '')
     this.targetBindings.bind(document.id, connection.id)
     const state: JobHistoryState = {
