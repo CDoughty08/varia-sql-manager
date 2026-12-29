@@ -1439,7 +1439,7 @@ it('shows a stop on its way once: in the list\'s header, or in a narrow tab in t
   expect(button(document, 'Cancel stopping operation 105')).toBeDefined()
 })
 
-it('keeps the list visible in a narrow group when the previewed run is open in its own tab, keeps Focus run wide, and restores preview when closed', async () => {
+it('keeps the list visible in a narrow group when the previewed run is open in its own tab, keeps Focus run wide, and still keeps the list when that tab closes', async () => {
   const { operations, documents, connections, connect, api, host, mount } = setup()
   document.body.append(host)
   cleanups.push(() => host.remove())
@@ -1537,12 +1537,21 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   // Only the standalone tab re-reads run 103; the shadowed Operations preview must not issue a redundant read.
   expect(api.executionSsis.mock.calls.length - readsBeforeReconnect).toBe(1)
 
-  // Closing the standalone tab while still narrow restores compact preview behavior for run 103.
+  // Closing the standalone tab while still narrow keeps the list and the focus in it, and the picker offers run 103.
+  const listStays = () => {
+    expect([monitor().dataset.compact, monitor().dataset.preview, monitor().dataset.picker, list().hasAttribute('inert')]).toEqual(['true', 'true', 'true', false])
+    expect(picker()!.textContent).toBe('Return to execution #103')
+    expect(operations.actionPlace(id)?.kind).toBe('list')
+  }
+  const inList = list().querySelector<HTMLElement>('button:not(:disabled)')!
+  await act(async () => inList.focus())
+  expect(document.activeElement).toBe(inList)
   await act(async () => { await documents.close(fixed) })
   await settle()
-  expect([monitor().dataset.compact, monitor().dataset.preview, monitor().dataset.picker]).toEqual(['true', 'true', 'false'])
-  expect(list().hasAttribute('inert')).toBe(true)
-  expect(picker()!.textContent).toBe('Choose another execution')
+  listStays()
+  expect(document.activeElement).toBe(inList)
+  await act(async () => picker()!.click())
+  expect([monitor().dataset.picker, list().hasAttribute('inert'), picker()!.textContent]).toEqual(['false', true, 'Choose another execution'])
   expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 103')
   expect(detail()!.textContent).not.toContain('This execution is open in its own tab.')
 
@@ -1558,18 +1567,16 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   await act(async () => { await documents.close(fromPicker) })
   await act(async () => documents.activate(id))
   await settle()
+  listStays()
 
-  // Picker state resets across owned transitions: choosing the list before opening in its own tab does not leave stale data-picker="true".
-  await act(async () => picker()!.click())
-  expect(monitor().dataset.picker).toBe('true')
+  // The list chosen through the picker stays too, while the run has its own tab and after it.
   const fromPicked = await act(async () => operations.openRunTab('source', 103))
   await act(async () => documents.activate(id))
   await settle()
-  expect([monitor().dataset.preview, monitor().dataset.picker, list().hasAttribute('inert'), detail()]).toEqual(['false', 'false', false, null])
+  expect([monitor().dataset.preview, list().hasAttribute('inert'), detail()]).toEqual(['false', false, null])
   await act(async () => { await documents.close(fromPicked) })
   await settle()
-  expect([monitor().dataset.compact, monitor().dataset.preview, monitor().dataset.picker, list().hasAttribute('inert')]).toEqual(['true', 'true', 'false', true])
-  expect(picker()!.textContent).toBe('Choose another execution')
+  listStays()
   expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 103')
 
   // Reopening the standalone tab and closing it as the group widens back restores the wide side-by-side preview.
@@ -1585,6 +1592,17 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   expect(picker()).toBeNull()
   expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 103')
   expect(detail()!.textContent).not.toContain('This execution is open in its own tab.')
+
+  // Closing the standalone tab in a wide group while Focus run has the focus: the run's page takes its place, and the focus goes to the list.
+  const wide = await act(async () => operations.openRunTab('source', 103))
+  await act(async () => documents.activate(id))
+  await settle()
+  await act(async () => { button(detail()!, 'Focus run').focus() })
+  focused.length = 0
+  await act(async () => { await documents.close(wide) })
+  await settle()
+  expect(detail()!.textContent).not.toContain('This execution is open in its own tab.')
+  expect(focused).toEqual([[id, { preventScroll: true }]])
 
   // Explicit disconnect (connections.remove) also keeps the narrow list visible while the standalone tab stays open, without cross-server shadowing.
   await resize(700)
@@ -1687,7 +1705,7 @@ it('re-reads and renders the preview cleanly after a sequential target reconnect
   await settle()
   expect(operations.executionHandle(ops)).toBeDefined()
 
-  // Opening a standalone tab directly from a preview whose live stream ended clears failedStreamKey so closing the tab resumes live updates.
+  // Opening a standalone tab directly from a preview whose live stream ended also shadows it, which clears failedStreamKey, so closing the tab resumes live updates.
   const resumedHandle = live.handles.filter(handle => handle.source === 'ssis.execution').at(-1) as FakeLiveHandle
   await act(async () => { resumedHandle.set({ status: 'ended', ended: { ended: 'disconnected' } } as never) })
   await settle()
@@ -1731,6 +1749,25 @@ it('re-reads and renders the preview cleanly after a sequential target reconnect
   expect(operations.shadowed(ops)).toBe(true)
   expect(operations.get(ops)!.failedStreamKey).toBeUndefined()
   expect(operations.get(ops)!.confirm).toBe(listConfirm)
+
+  // A Stop confirmation on the preview goes as it becomes shadowed, also before its stream has sent anything.
+  const conn5 = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+  await act(async () => {
+    connections.remove(conn4)
+    documents.update(ops, { connectionId: undefined })
+    documents.update(listFixed, { connectionId: undefined })
+  })
+  await settle()
+  await act(async () => { accept(conn5, 5) })
+  await act(async () => { documents.update(ops, { connectionId: conn5 }) })
+  await settle()
+  await act(async () => { operations.focusPreview(ops, true); await operations.requestStop(ops) })
+  expect(operations.get(ops)!.confirm).toMatchObject({ id: 105, placeKey: operations.get(ops)!.preview!.key })
+  expect([operations.get(ops)!.liveExecution, operations.get(ops)!.failedStreamKey]).toEqual([undefined, undefined])
+  await act(async () => { documents.update(listFixed, { connectionId: conn5 }) })
+  await settle()
+  expect(operations.shadowed(ops)).toBe(true)
+  expect(operations.get(ops)!.confirm).toBeUndefined()
 })
 
 it('says as of when its counts are once the server is disconnected, and turns the filters off where they are', async () => {

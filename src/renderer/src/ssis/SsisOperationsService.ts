@@ -584,7 +584,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       this.put(state)
       if (previous && original && this.detailPlace(previous.id)?.key === original.key) {
         this.closeLiveExecution(previous.id)
-        this.patch(previous.id, { liveExecution: undefined, failedStreamKey: undefined })
+        this.patch(previous.id, { liveExecution: undefined })
         const gridKey = `${previous.id}:${original.key}`
         const grid = this.execGridStates.get(gridKey)
         if (grid) this.execGridStates.set(`${document.id}:${place.key}`, { ...grid })
@@ -1401,8 +1401,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (this.shadowed(id)) {
         this.closeLiveExecution(id)
         const key = this.detailPlace(id)!.key
-        if (this.live(id) || !this.options.places.run(key)?.model) this.options.places.keepOnly(new Set(), [key])
-        else this.options.places.stopReads([key])
+        this.options.places.stopReads([key])
         const current = this.get(id)
         if (current && (current.liveExecution || current.failedStreamKey || current.confirm?.placeKey === key)) {
           this.patch(id, { liveExecution: undefined, failedStreamKey: undefined })

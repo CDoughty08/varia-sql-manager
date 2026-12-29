@@ -1314,15 +1314,10 @@ function previewPlaceholder({ label, selected }: SsisOperationsState, connected:
   return { title: 'No preview open', detail: 'Click an execution, or press Space on the selected one, to preview its messages, tasks and details here.' }
 }
 
-function OwnedPreview({ documentId, executionId, previewed, locked, connected, onFocus, onLoseFocus }: {
-  readonly documentId: string; readonly executionId: number; readonly previewed: Previewed; readonly locked: boolean; readonly connected: boolean; readonly onFocus: () => void; readonly onLoseFocus: () => void
+function OwnedPreview({ documentId, executionId, previewed, locked, connected, onFocus }: {
+  readonly documentId: string; readonly executionId: number; readonly previewed: Previewed; readonly locked: boolean; readonly connected: boolean; readonly onFocus: () => void
 }) {
-  const frame = `ssis-preview-${documentId}`
-  // Narrowing a wide group drops this placeholder in favour of the list: record focus loss before React removes the DOM.
-  useLayoutEffect(() => () => {
-    if (windows.activeElement()?.closest(`[data-document-frame="${CSS.escape(frame)}"]`)) onLoseFocus()
-  }, [onLoseFocus, frame])
-  return <DocumentFrame id={frame} title={`Execution ${executionId}`} attributes={{ 'data-ssis-operations': documentId, 'data-ssis-run': 'done' }}
+  return <DocumentFrame id={`ssis-preview-${documentId}`} title={`Execution ${executionId}`} attributes={{ 'data-ssis-operations': documentId, 'data-ssis-run': 'done' }}
     state={<PreviewEnd previewed={previewed} locked={locked} />}
     verbs={[{ command: 'ssis.openRunTab', args: { tabId: documentId }, label: 'Focus run', disabled: !connected || locked, run: onFocus }]}
     body={<div className="ssis-page"><p className="ssis-properties-note">This execution is open in its own tab.</p></div>} />
@@ -1366,16 +1361,16 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
   useLayoutEffect(() => {
     if (compact && preview && !state.confirm) operations.focusPreview(id, showingRun, false)
   }, [operations, id, compact, showingRun, preview?.key, state.confirm])
-  useLayoutEffect(() => { setPicker(false) }, [shownPreview?.key])
+  useLayoutEffect(() => { setPicker(false) }, [preview?.key])
+  // The list stays when the run's own tab closes: the user may be working in it, and the picker then offers the run.
+  useLayoutEffect(() => { if (compact && owned) setPicker(true) }, [compact, owned, preview?.key])
   // Restore focus in the layout phase after DOM deletions and attribute updates commit, so the list is already visible and not inert.
   const restoreFocus = useRef(false)
   const loseFocus = useCallback(() => { restoreFocus.current = true }, [])
   useLayoutEffect(() => {
     if (!restoreFocus.current) return
     restoreFocus.current = false
-    if (documents.getSnapshot().activeId === id && operations.place(id)?.kind === 'list') {
-      operations.focus(id, { preventScroll: true })
-    }
+    if (documents.getSnapshot().activeId === id) operations.focus(id, { preventScroll: true })
   }, [operations, documents, id, compact, owned, shownPreview?.key])
   // The preview takes the list's place, and the focus the hidden list would lose goes to the way back to it.
   const rowsRef = useRef<HTMLDivElement>(null), pickerRef = useRef<HTMLButtonElement>(null)
@@ -1430,8 +1425,9 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
       {pane && !preview && <section className="ssis-monitor-detail" aria-label="Execution preview">
         <EmptyState icon="ssis-package" {...previewPlaceholder(state, operations.connected(id))} />
       </section>}
-      {shownPreview && previewed && <PreviewDetail executionId={shownPreview.executionId} onFocus={() => focus(true)} onLoseFocus={loseFocus}>
-        {owned ? <OwnedPreview documentId={id} executionId={shownPreview.executionId} previewed={previewed} locked={!!state.confirm} connected={operations.connected(id)} onFocus={() => act('ssis.openRunTab')} onLoseFocus={loseFocus} />
+      {/* Keyed, so the focus on Focus run is not lost either when the run's own tab closes and its page takes the placeholder's place. */}
+      {shownPreview && previewed && <PreviewDetail key={owned ? 'owned' : 'run'} executionId={shownPreview.executionId} onFocus={() => focus(true)} onLoseFocus={loseFocus}>
+        {owned ? <OwnedPreview documentId={id} executionId={shownPreview.executionId} previewed={previewed} locked={!!state.confirm} connected={operations.connected(id)} onFocus={() => act('ssis.openRunTab')} />
           : <RunPage key={shownPreview.key} documentId={id} state={state} place={shownPreview} steps={steps} previewed={previewed} />}
       </PreviewDetail>}
     </div>

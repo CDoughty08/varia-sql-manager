@@ -666,8 +666,13 @@ try {
   await expect(grid()).toBeVisible()
   await expect(preview).toHaveCount(0)
   await expect(page.getByText('This execution is open in its own tab.')).toHaveCount(0)
+  // Closing the run's tab leaves the list where it is while the group stays narrow, also once it has the window to itself.
+  await size(1200, 800)
   await page.getByRole('button', { name: 'Close Daily.dtsx #103 - server-a', exact: true }).click()
   await expect(runTab).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Return to execution #103', exact: true })).toBeVisible()
+  await expect(grid()).toBeVisible()
+  await size(1440, 900)
   await expect(preview).toContainText('Failed at Load facts')
   await expect(grid()).toBeVisible()
   await preview.getByRole('button', { name: 'Close preview', exact: true }).click()
