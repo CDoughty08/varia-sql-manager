@@ -118,7 +118,7 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
   async refresh(): Promise<readonly RecoveryEntry[]> {
     let entries: readonly RecoveryEntry[]
     try { entries = unwrap(await this.options.api.listRecovery()) } catch (error) {
-      this.warnOnce(`AutoRecover could not list the queries it kept: ${failed(error)}`)
+      this.warnOnce(`AutoRecover could not list the documents it kept: ${failed(error)}`)
       return this.getSnapshot().entries
     }
     if (!this.disposed) this.publish({ ...this.getSnapshot(), entries })
