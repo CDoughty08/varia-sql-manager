@@ -481,8 +481,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const connectButton = useRef<HTMLButtonElement>(null)
   const saveButton = useRef<HTMLButtonElement>(null)
   const wasReviewOpen = useRef(false)
+  const stopFocusedForReview = useRef(false)
   const redirectStopToConnect = useRef(false)
   const focusPasswordAfter = useRef(false)
+  const passwordReturnButton = useRef<'connect' | 'save'>('connect')
   // The entry whose remembered password main would use for this form: Password left empty sends that entry's id.
   const match = rememberedProfile(library.profiles, savedIds, options, selectedId)
   const rememberable = canRememberPassword(options.authentication) && !!storage?.available
@@ -722,35 +724,40 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   })
   // Connect disables the form, so focus moves to Stop, where Escape and Enter still reach the dialog, and back to Connect after.
   useEffect(() => {
-    if (busy) stopButton.current?.focus()
+    if (busy) { passwordReturnButton.current = 'connect'; stopButton.current?.focus() }
     else if (focusPasswordAfter.current) return
     else if ((dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current) connectButton.current?.focus()
   }, [busy])
   // ConnectionDetailsDialog opens while focus is on Stop, which turns back into Cancel before review closes.
   // Redirect focus from Cancel back to Connect when review closes with Connect still open.
   useLayoutEffect(() => {
+    const opened = !wasReviewOpen.current && !!reviewOpen
     const closed = wasReviewOpen.current && !reviewOpen
     wasReviewOpen.current = !!reviewOpen
-    if (!closed || busy || testing?.kind === 'save') return
-    if ((dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current) {
-      connectButton.current?.focus()
+    if (opened) {
+      stopFocusedForReview.current = busy || (dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current
       return
     }
+    if (!closed) return
+    const shouldRedirect = stopFocusedForReview.current
+    stopFocusedForReview.current = false
+    if (!shouldRedirect || busy || testing?.kind === 'save') return
+    // Focus Connect before useKeepFocus runs, then catch ConnectionDetailsDialog's single returnFocusTo(stopButton) after flushSync.
+    connectButton.current?.focus()
     redirectStopToConnect.current = true
-    const timer = setTimeout(() => {
-      if (redirectStopToConnect.current && (dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current) {
-        connectButton.current?.focus()
-      }
-      redirectStopToConnect.current = false
-    }, 0)
-    return () => clearTimeout(timer)
+    const timer = setTimeout(() => { redirectStopToConnect.current = false }, 0)
+    return () => { redirectStopToConnect.current = false; clearTimeout(timer) }
   }, [reviewOpen, busy, testing?.kind])
-  // When a saved password is refused during Connect, Test, or Load databases, focus the now-empty Password field once enabled.
+  // When a saved password is refused during Connect, Test, or Load databases, focus the now-empty Password field once enabled,
+  // or restore focus off Cancel when on another tab where the Password field is not mounted.
   useEffect(() => {
     if (!focusPasswordAfter.current || locked || changePasswordPrompt || reviewOpen) return
     focusPasswordAfter.current = false
     const input = dialog.current?.querySelector<HTMLInputElement>('#connect-password')
-    if (input && !input.disabled) input.focus()
+    if (input && !input.disabled) { input.focus(); return }
+    if ((dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current) {
+      (passwordReturnButton.current === 'save' ? saveButton : connectButton).current?.focus()
+    }
   }, [locked, changePasswordPrompt, reviewOpen, rejections.current])
   // After the answer's own render, so the entry just saved and its password are the ones used; Connect then submits the loaded form.
   useEffect(() => {
@@ -782,7 +789,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // Escape pressed meanwhile reaches the page instead of the dialog.
   const checkingSave = testing?.kind === 'save'
   useEffect(() => {
-    if (checkingSave) stopButton.current?.focus()
+    if (checkingSave) { passwordReturnButton.current = 'save'; stopButton.current?.focus() }
     else if (focusPasswordAfter.current) return
     else if ((dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current && !busy) saveButton.current?.focus()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2507,7 +2514,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
           <div className="connect-footer-end">
             <button ref={saveButton} className="ui-button" data-control-variant="secondary" type="button" title={activeAdvancedError || saveTitle} {...advancedBlocked} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => void save()}>Save</button>
             <button ref={connectButton} className="ui-button primary" type={changePasswordPrompt ? 'button' : 'submit'} data-reserve-label={pendingConnectLabel ?? connectLabel} data-reserve-busy-label={connectingLabel} title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onKeyDown={() => { redirectStopToConnect.current = false }}><span>{busy ? connectingLabel : connectLabel}</span></button>
-            <button ref={stopButton} className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={cancelLabel} disabled={saving} onPointerDown={() => { redirectStopToConnect.current = false }} onFocus={() => { if (redirectStopToConnect.current && !busy && !checkingSave) connectButton.current?.focus() }} onClick={changingPassword ? stopChangePassword : busy ? stop : testing ? stopTest : requestClose}><span>{busy ? 'Stop' : cancelLabel}</span></button>
+            <button ref={stopButton} className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={cancelLabel} disabled={saving} onPointerDown={() => { redirectStopToConnect.current = false }} onFocus={() => { if (redirectStopToConnect.current) { redirectStopToConnect.current = false; if (!busy && !checkingSave) connectButton.current?.focus() } }} onClick={changingPassword ? stopChangePassword : busy ? stop : testing ? stopTest : requestClose}><span>{busy ? 'Stop' : cancelLabel}</span></button>
           </div>
         </DialogFooter>
       </div>

@@ -1105,13 +1105,23 @@ describe('Save and Test Connection', () => {
     expect(view.host.querySelector('.connect-outcome > p[role="status"]')?.textContent).toContain(expectedNotice)
   })
 
-  it('focuses the Password field after passwordForgotten too (UI-183)', async () => {
+  it('focuses the Password field after passwordForgotten too, and restores Connect instead of Cancel when rejected on Advanced tab (UI-183)', async () => {
     const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
     await view.choose('Sql profile')
     view.api.connect.mockResolvedValueOnce({ ok: false, error: 'Login failed.', code: 'SQL_ERROR', passwordForgotten: true })
     await act(async () => view.button('Connect').click())
     expect(document.activeElement?.id).toBe('connect-password')
     expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain('The saved password was rejected, so it has been removed.')
+
+    // On Advanced tab where #connect-password is not mounted, saved-password rejection during Connect must restore focus
+    // to Connect rather than leaving focus stranded on Cancel, while keeping the rejection notice in the footer.
+    const saved2 = sqlProfile(), view2 = await mount(undefined, { profiles: [saved2], savedPasswords: [saved2.id] })
+    await view2.choose('Sql profile')
+    await act(async () => view2.button('Advanced').click())
+    view2.api.connect.mockResolvedValueOnce({ ok: false, error: 'Login failed.', code: 'SQL_ERROR', credentialRejected: true })
+    await act(async () => view2.button('Connect').click())
+    expect(document.activeElement).toBe(view2.button('Connect'))
+    expect(notice(view2)).toEqual(['The saved password was rejected. Enter the password to try again.', 'warning', true])
   })
 
   it('shows the rejected-credential notice immediately when opening a profile with a persisted rejected saved password', async () => {
@@ -2290,6 +2300,9 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     await act(async () => { reviewDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     expect(host.querySelector('.connection-details-dialog')).toBeNull()
     expect(document.activeElement).toBe(btn('Connect'))
+    // Immediately after Escape (even before any macrotask timer fires), focusing Cancel stays on Cancel instead of bouncing back.
+    btn('Cancel').focus()
+    expect(document.activeElement).toBe(btn('Cancel'))
   })
 
   it('keeps long folder names ellipsized with visible count and title, and reserves Advanced badge space at 0 (UI-196, UI-227)', async () => {
