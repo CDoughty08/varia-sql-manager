@@ -475,6 +475,9 @@ export class GridView {
   /** Headers and cells wait, hidden, for the first widths (holdColumns); the timer ends the wait, which is for the first
    *  rows until `heldForMeasure`. */
   private columnsHeld: 'all' | 'rows' | undefined
+  /** The widths whose headers each shell's root has on screen. A settling result's new view takes over the root and what it
+   *  shows; a hidden grid shows nothing, and another tab, group or window has a root of its own. */
+  private static readonly headersOn = new WeakMap<HTMLElement, object>()
   private heldForMeasure = false
   private holdTimer: ReturnType<typeof setTimeout> | undefined
   private waitRow = -1
@@ -546,8 +549,9 @@ export class GridView {
         o.state.sized = false
         delete o.state.fillBase
         // Other columns than the state last showed: these have not been on screen.
-        delete o.state.headersShown
+        delete o.state.waitedForRows
         delete o.state.columnsShown
+        GridView.headersOn.delete(o.root)
       } else if (o.state.widths.some(Number.isNaN)) {
         // A rebuilt Pivot keeps the widths of the columns it shares with the old one by name; the rest start as new.
         o.state.widths = o.state.widths.map((width, index) => Number.isNaN(width) ? initialWidth(this.headerTextWidth(index), typeHintChars(o.descriptor.columns[index]), this.charWidth, startMostWidth(o.startMost?.[index], undefined)) : width)
@@ -1197,6 +1201,7 @@ export class GridView {
     }
   }
   private suspendReads(): void {
+    GridView.headersOn.delete(this.root)
     this.cancelMeasure()
     this.data.suspend()
     this.sizes?.suspend()
@@ -3360,15 +3365,13 @@ export class GridView {
 
   /** Until columns have been on screen with rows: keeps the headers and cells hidden in place while the first rows are on
    *  their way and while they are measured, each for at most g.measureRevealMs, so the columns appear once, at their fitted
-   *  widths. Headers already shown (`headersShown`: an empty grid's, or after the wait for the rows) stay, and only the rows
-   *  wait: the headers then move once, as the rows appear. Columns shown with rows are never held again (`columnsShown`),
-   *  whatever has them measured again. Both are kept with the widths: a result that settles is drawn by a new view. */
+   *  widths. Headers on screen now (`headersOn`: an empty grid's, or after the wait for the rows) stay, and only the rows wait:
+   *  the headers then move once, as the rows appear. Columns shown with rows are never held again (`columnsShown`),
+   *  whatever has them measured again. */
   private holdColumns(kept: NonNullable<GridViewState['transposed']> | GridViewState, rows: number, state: string): void {
-    if (kept.sized || this.unmeasured === kept || this.columns === 0 || rows <= 0 && (state !== 'open' || kept.headersShown)) { this.showColumns(kept, rows > 0); return }
-    if (!this.columnsHeld) {
-      this.columnsHeld = kept.headersShown ? 'rows' : 'all'
-      this.root.setAttribute('data-measuring', this.columnsHeld)
-    }
+    if (kept.sized || this.unmeasured === kept || this.columns === 0 || rows <= 0 && (state !== 'open' || kept.waitedForRows)) { this.showColumns(kept, rows > 0); return }
+    const held = GridView.headersOn.get(this.root) === kept ? 'rows' : 'all'
+    if (held !== this.columnsHeld) this.root.setAttribute('data-measuring', this.columnsHeld = held)
     const measuring = rows > 0
     if (this.holdTimer !== undefined) {
       if (!measuring || this.heldForMeasure) return
@@ -3377,8 +3380,9 @@ export class GridView {
     this.heldForMeasure = measuring
     this.holdTimer = setTimeout(() => { this.holdTimer = undefined; this.showColumns(kept, measuring) }, g.measureRevealMs)
   }
-  private showColumns(kept: { headersShown?: boolean; columnsShown?: boolean }, withRows: boolean): void {
-    kept.headersShown = true
+  private showColumns(kept: { waitedForRows?: boolean; columnsShown?: boolean }, withRows: boolean): void {
+    kept.waitedForRows = true
+    GridView.headersOn.set(this.root, kept)
     if (withRows && this.columns > 0) kept.columnsShown = true
     if (this.holdTimer !== undefined) { clearTimeout(this.holdTimer); this.holdTimer = undefined }
     if (this.columnsHeld) { this.columnsHeld = undefined; this.root.removeAttribute('data-measuring') }

@@ -414,7 +414,7 @@ describe('UI-192: ClientStatisticsPane passes fillColumn for Definition', () => 
 })
 
 describe('UI-219 & UI-220: Live grid header control room and first-measure paint hold', () => {
-  function makeGrid(o: { growColumns?: boolean; onSort?: boolean; filterable?: ReadonlySet<number>; columns: readonly string[]; unsized?: boolean; rows?: number; complete?: boolean; transposed?: boolean; state?: GridViewState; measureDelay?: () => Promise<{ rows: number; widths: Uint16Array }> }) {
+  function makeGrid(o: { growColumns?: boolean; onSort?: boolean; filterable?: ReadonlySet<number>; columns: readonly string[]; unsized?: boolean; rows?: number; complete?: boolean; transposed?: boolean; root?: HTMLElement; state?: GridViewState; measureDelay?: () => Promise<{ rows: number; widths: Uint16Array }> }) {
     const cols = o.columns.map(name => ({ name, dataType: 'nvarchar', wire: 'text' as const, nullable: true }))
     const snapshotOf = (rows: number) => ({ rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells: 0, state: o.rows === undefined || o.complete ? 'complete' as const : 'open' as const, incomplete: false })
     let snapshot = snapshotOf(o.rows ?? 2), notify = () => {}
@@ -429,7 +429,8 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
       measure: vi.fn(async (_f: number, _c: number, s: number, e: number) => o.measureDelay ? o.measureDelay() : { rows: 2, widths: Uint16Array.from({ length: e - s }, () => 3) })
     } as unknown as ResultHandle
     const desc: ResultDescriptor = { generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: cols, rowsRead: 2, rowsStored: 2, rowsAvailable: 2, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor
-    const root = document.body.appendChild(document.createElement('div'))
+    const root = o.root ?? document.body.appendChild(document.createElement('div'))
+    if (o.root) root.replaceChildren()
     const scroller = root.appendChild(document.createElement('div'))
     for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
     const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized }
@@ -554,27 +555,63 @@ describe('UI-219 & UI-220: Live grid header control room and first-measure paint
     expect(seen).toEqual(['rows', null])
   })
 
-  // A result that settles is drawn by a new view under the same state: its few rows often come with the run's end.
-  it.each(['table', 'transposed'] as const)('UI-220: keeps headers already shown when the first rows come with a new view (%s)', async orientation => {
+  describe.each(['table', 'transposed'] as const)('headers seen before the first rows (%s)', orientation => {
     const transposed = orientation === 'transposed'
-    const first = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, transposed, measureDelay: stalled })
-    first.view.invalidate()
-    await vi.waitFor(() => expect(held(first)).toBe(true))
-    await vi.waitFor(() => expect(held(first)).toBe(false))
-    first.view.dispose()
-    const settled = makeGrid({ columns: ['a', 'b'], state: first.state, transposed, measureDelay: stalled })
-    settled.view.invalidate()
-    // The first hold this view makes is of its rows alone.
-    await vi.waitFor(() => expect(settled.root.hasAttribute('data-measuring')).toBe(true), { interval: 1 })
-    expect(rowsHeld(settled)).toBe(true)
+    /** A grid whose headers show over no rows, once the wait for them is over. */
+    async function waited() {
+      const grid = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, transposed, measureDelay: stalled })
+      grid.view.invalidate()
+      await vi.waitFor(() => expect(held(grid)).toBe(true))
+      await vi.waitFor(() => expect(held(grid)).toBe(false))
+      return grid
+    }
+    const holds = async (grid: { root: HTMLElement; view: GridView }) => {
+      grid.view.invalidate()
+      await vi.waitFor(() => expect(grid.root.hasAttribute('data-measuring')).toBe(true), { interval: 1 })
+      return grid.root.getAttribute('data-measuring')
+    }
+
+    // A result that settles is drawn by a new view in the same shell: its few rows often come with the run's end.
+    it('UI-220: stay when the first rows come with a new view in the same shell', async () => {
+      const first = await waited()
+      first.view.dispose()
+      expect(await holds(makeGrid({ columns: ['a', 'b'], state: first.state, transposed, root: first.root, measureDelay: stalled }))).toBe('rows')
+    })
+
+    it('UI-220: wait with the rows in another shell (a query tab shown again, another group or window)', async () => {
+      const first = await waited()
+      first.view.dispose()
+      expect(await holds(makeGrid({ columns: ['a', 'b'], state: first.state, transposed, measureDelay: stalled }))).toBe('all')
+    })
+
+    it('UI-220: wait with the rows that came while the grid was hidden, and show at once while there are none', async () => {
+      const grid = await waited()
+      grid.view.setVisible(false)
+      grid.view.setVisible(true)
+      await frame()
+      expect(grid.root.hasAttribute('data-measuring')).toBe(false)
+      grid.view.setVisible(false)
+      grid.arrive(2)
+      grid.view.setVisible(true)
+      expect(await holds(grid)).toBe('all')
+    })
+
+    it('UI-220: wait with the rows when the grid is hidden while only the rows waited', async () => {
+      const grid = await waited()
+      grid.arrive(2)
+      expect(await holds(grid)).toBe('rows')
+      grid.view.setVisible(false)
+      grid.view.setVisible(true)
+      await vi.waitFor(() => expect(held(grid)).toBe(true), { interval: 1 })
+    })
   })
 
   it('UI-220: holds the headers of other columns under a state whose empty grid was shown', async () => {
     const first = makeGrid({ columns: ['a', 'b'], unsized: true, rows: 0, complete: true })
     first.view.invalidate()
-    await vi.waitFor(() => expect(first.state.headersShown).toBe(true))
+    await vi.waitFor(() => expect(first.state.waitedForRows).toBe(true))
     first.view.dispose()
-    const other = makeGrid({ columns: ['a', 'b', 'c'], state: first.state, measureDelay: stalled })
+    const other = makeGrid({ columns: ['a', 'b', 'c'], state: first.state, root: first.root, measureDelay: stalled })
     other.view.invalidate()
     await vi.waitFor(() => expect(held(other)).toBe(true))
   })

@@ -584,14 +584,15 @@ BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is
   with: a script statement's alone), after its estimate and the cost prompts, outside the tab's session, and the new
   result replaces the old one in place, keeping its number, column widths and place; its sort and filters are removed
   (the screen reader hears so). Until the cost prompt is answered the strip says that the query is being estimated, then
-  that it runs; both offer Stop, which leaves the result as it was, and closing the result cancels it. Only a query's own result (or a re-run's) runs again: a view, value list or sample reads
-  a table that may be gone, so its query is run again from the editor. A result whose job BigQuery names a script, or
-  anything but one SELECT (a script whose statements were not listed; in emulator mode, which names no type, text that
-  is not one query), is refused with `INVALID_PARAMS`, so a script never runs again whole, and a legacy SQL job with
-  `LEGACY_SQL`. It runs outside the session, so a statement that reads the tab's temp tables or variables fails
-  as BigQuery says, and session settings (`@@dataset_id`) and an open transaction's changes do not carry over: its rows
-  may differ, and when the job ran in a session Messages says so. A cache hit's destination table is an older one, which may expire sooner, so a
-  windowed cache hit's caption adds "cached result: may expire early".
+  that it runs; both offer Stop, which leaves the result as it was, and closing the result cancels it. Only a query's
+  own result (or a re-run's) runs again: a view, value list or sample reads a table that may be gone, so its query is
+  run again from the editor. A result whose job BigQuery names a script, or anything but one SELECT (a script whose
+  statements were not listed; in emulator mode, which names no type, text that is not one query), is refused with
+  `INVALID_PARAMS`, so a script never runs again whole, and a legacy SQL job with `LEGACY_SQL`. It runs outside the
+  session, so a statement that reads the tab's temp tables or variables fails as BigQuery says, and session settings
+  (`@@dataset_id`) and an open transaction's changes do not carry over: its rows may differ, and when the job ran in a
+  session Messages says so. A cache hit's destination table is an older one, which may expire sooner, so a windowed
+  cache hit's caption adds "cached result: may expire early".
 - **What waits.** Search, in-memory `results.profile`, pivots, row identities and comparisons of a windowed result (its sorts, filters,
   value lists and opt-in push-down column profiling run in BigQuery, below) answer "This result is windowed in BigQuery" (`REMOTE_RESULT`) for now; a request whose result switches to
   windowed while it runs gets the same answer, and a grid's sort and filters are removed when its result switches (the

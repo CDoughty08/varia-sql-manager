@@ -421,8 +421,8 @@ export interface GridViewState {
   userSized?: Set<number>; sized: boolean
   /** These columns have been on screen with rows (GridView.holdColumns): measuring them again never hides them. */
   columnsShown?: boolean
-  /** Their headers have been on screen, over rows or none: only the rows wait for the first measure. */
-  headersShown?: boolean
+  /** The wait for the first rows is over: a grid still without rows shows its headers at once when it is drawn again. */
+  waitedForRows?: boolean
   /** The widths the first rows asked for, without the user's own (NaN for a column sized before them): what a re-run's grid
    *  starts from (ResultsService.keepWidths). */
   measured?: Float64Array
@@ -444,7 +444,7 @@ export interface GridViewState {
   /** What the transposed view keeps apart from the table's: its scroll offsets, the width its drawn columns share and the
    *  columns sized apart from it (grid/uniform-layout.ts), whether the first rows have set that width, and the name column's
    *  width once the user has sized it. The selection is the one above, in the result's rows and columns, in both. */
-  transposed?: { topRow: number; virtualTop: number; scrollLeft: number; pushed?: PushedView; width: number; overrides: Map<number, number>; sized: boolean; columnsShown?: boolean; headersShown?: boolean; nameWidth?: number }
+  transposed?: { topRow: number; virtualTop: number; scrollLeft: number; pushed?: PushedView; width: number; overrides: Map<number, number>; sized: boolean; columnsShown?: boolean; waitedForRows?: boolean; nameWidth?: number }
   /** Per-result-entry pinned, hidden and reordered column layout (independent of `hidden-columns.ts` protocol suffixes). */
   columnLayout?: ColumnLayoutState
   /** Display-coordinate selection while `columnLayout` is non-default, kept in sync with descriptor-space `selection`. */
