@@ -18,7 +18,7 @@ import {
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import Icon from '../../Icon'
 import TabLabel from '../../kit/TabLabel'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface LoopEditorProps {
   readonly executable: SsisExecutableDto
@@ -38,11 +38,11 @@ export function ForLoopEditor({
   onDirtyChange
 }: LoopEditorProps) {
   const openExpression = useExpressionOpener()
-  const [objectName, setObjectName] = useState(executable.objectName)
-  const [description, setDescription] = useState(executable.description ?? '')
-  const [disabled, setDisabled] = useState(executable.disabled)
-  const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
-  const [loop, setLoop] = useState<ForLoopConfig>(() => parseForLoopConfig(executable.attributes))
+  const [objectName, setObjectName] = useItemState(() => executable.objectName)
+  const [description, setDescription] = useItemState(() => executable.description ?? '')
+  const [disabled, setDisabled] = useItemState(() => executable.disabled)
+  const [delayValidation, setDelayValidation] = useItemState(() => executable.delayValidation)
+  const [loop, setLoop] = useItemState<ForLoopConfig>(() => parseForLoopConfig(executable.attributes))
 
   const openLoopFx = async (field: keyof ForLoopConfig, label: string) => {
     const res = await openExpression({
@@ -191,16 +191,16 @@ export function ForEachLoopEditor({
 }: LoopEditorProps) {
   const [tab, setTab] = useState<'collection' | 'mappings' | 'expressions'>('collection')
   const openExpression = useExpressionOpener()
-  const [objectName, setObjectName] = useState(executable.objectName)
-  const [description, setDescription] = useState(executable.description ?? '')
-  const [disabled, setDisabled] = useState(executable.disabled)
-  const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
-  const [parseResult] = useState(() => parseForEachLoopConfigResult(executable.forEachXml))
-  const [config, setConfig] = useState<ForEachLoopConfig>(() => parseResult.config)
-  const [indexDrafts, setIndexDrafts] = useState<Readonly<Record<string, string>>>(() =>
+  const [objectName, setObjectName] = useItemState(() => executable.objectName)
+  const [description, setDescription] = useItemState(() => executable.description ?? '')
+  const [disabled, setDisabled] = useItemState(() => executable.disabled)
+  const [delayValidation, setDelayValidation] = useItemState(() => executable.delayValidation)
+  const [parseResult] = useItemState(() => parseForEachLoopConfigResult(executable.forEachXml))
+  const [config, setConfig] = useItemState<ForEachLoopConfig>(() => parseResult.config)
+  const [indexDrafts, setIndexDrafts] = useItemState<Readonly<Record<string, string>>>(() =>
     Object.fromEntries(parseResult.config.variableMappings.map(m => [m.id, String(m.valueIndex)]))
   )
-  const [propertyExpressions, setPropertyExpressions] = useState<readonly SsisPropertyExpressionDto[]>(executable.propertyExpressions)
+  const [propertyExpressions, setPropertyExpressions] = useItemState<readonly SsisPropertyExpressionDto[]>(() => executable.propertyExpressions)
   const xmlReadOnly = !parseResult.ok
 
   const enumExprs = config.enumeratorPropertyExpressions ?? []

@@ -22,7 +22,7 @@ import {
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import TabLabel from '../../kit/TabLabel'
-import { useRegisterSsisEditorApply } from './editor-apply-context'
+import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface OleDbEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -42,8 +42,8 @@ export default function OleDbEditor(props: OleDbEditorProps) {
 
 function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'columns'>('connection')
-  const [config, setConfig] = useState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
-  const [timeoutText, setTimeoutText] = useState(() => String(parseOleDbSourceConfig(component).commandTimeout))
+  const [config, setConfig] = useItemState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
+  const [timeoutText, setTimeoutText] = useItemState(() => String(parseOleDbSourceConfig(component).commandTimeout))
   const buildUpdated = () => applyOleDbSourceConfig(component, config)
   useRegisterSsisEditorApply(() => { onApply(buildUpdated()); return true }, buildUpdated)
 
@@ -255,8 +255,8 @@ function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyCha
 
 function OleDbDestinationForm({ component, upstreamColumns, connections, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'mappings'>('connection')
-  const [config, setConfig] = useState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
-  const [commitSizeText, setCommitSizeText] = useState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
+  const [config, setConfig] = useItemState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
+  const [commitSizeText, setCommitSizeText] = useItemState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
   const buildUpdated = () => applyOleDbDestinationConfig(component, config)
   useRegisterSsisEditorApply(() => { onApply(buildUpdated()); return true }, buildUpdated)
 

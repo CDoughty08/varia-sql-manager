@@ -1,7 +1,7 @@
 // Calm Pro native Control Flow Script Task Editor (Wave 2).
 // Fixed-height 4-tab editor: Script & Source, Variables (dual searchable pickers),
 // References (NuGet + Verify + Shared C# Libraries), and Expressions (<DTS:PropertyExpression>).
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   parseScriptTaskConfigResult,
   serializeScriptTaskConfig,
@@ -23,7 +23,7 @@ import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { SsisEditorItemVersionContext, useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ScriptTaskEditorProps {
   readonly executable: SsisExecutableDto
@@ -98,13 +98,13 @@ export default function ScriptTaskEditor({
 }: ScriptTaskEditorProps) {
   const [tab, setTab] = useState<ScriptTaskTab>('script')
   const openExpression = useExpressionOpener()
-  const [objectName, setObjectName] = useState(executable.objectName)
-  const [description, setDescription] = useState(executable.description ?? '')
-  const [disabled, setDisabled] = useState(executable.disabled)
-  const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
-  const [parseResult] = useState(() => parseScriptTaskConfigResult(executable.objectDataXml))
-  const [config, setConfig] = useState<ScriptTaskConfig>(() => parseResult.config)
-  const [propertyExpressions, setPropertyExpressions] = useState<readonly SsisPropertyExpressionDto[]>(executable.propertyExpressions)
+  const [objectName, setObjectName] = useItemState(() => executable.objectName)
+  const [description, setDescription] = useItemState(() => executable.description ?? '')
+  const [disabled, setDisabled] = useItemState(() => executable.disabled)
+  const [delayValidation, setDelayValidation] = useItemState(() => executable.delayValidation)
+  const [parseResult] = useItemState(() => parseScriptTaskConfigResult(executable.objectDataXml))
+  const [config, setConfig] = useItemState<ScriptTaskConfig>(() => parseResult.config)
+  const [propertyExpressions, setPropertyExpressions] = useItemState<readonly SsisPropertyExpressionDto[]>(() => executable.propertyExpressions)
   const [newExprProp, setNewExprProp] = useState<string>('Disable')
 
   // Live backend inspection state
@@ -133,12 +133,29 @@ export default function ScriptTaskEditor({
   const refsDirtyRef = useRef(false)
   const aliveRef = useRef(true)
 
-  const targetId = executable.refId || executable.dtsId || executable.id
+  // The package file still has the old RefId of a task renamed since the last save.
+  const targetId = executable.dtsId || executable.refId || executable.id
 
   const taskSharedScripts = useMemo(
     () => sharedScripts.filter(s => s.kind === 'scriptTask'),
     [sharedScripts]
   )
+
+  const protectedRef = useRef(false)
+  protectedRef.current = Boolean(executable.hasProtectedObjectData)
+  // What the task itself does not tell, or not readably.
+  const fillFromInspection = useCallback((data: SsisScriptInspectTargetView) => {
+    const isProtected = protectedRef.current
+    if (!data.initialized || (!isProtected && configDirtyRef.current)) return
+    setConfig(prev => ({
+      ...prev,
+      projectName: prev.projectName || data.vstaProjectName,
+      language: isProtected ? (data.language || prev.language) : prev.language,
+      entryPoint: isProtected ? (data.entryPoint || prev.entryPoint) : prev.entryPoint,
+      readOnlyVariables: isProtected && prev.readOnlyVariables.length === 0 ? data.readOnlyVariables : prev.readOnlyVariables,
+      readWriteVariables: isProtected && prev.readWriteVariables.length === 0 ? data.readWriteVariables : prev.readWriteVariables
+    }))
+  }, [setConfig])
 
   const refreshInspection = useCallback(async () => {
     const api = window.varia?.ssisStudio?.inspectScriptTarget
@@ -167,33 +184,26 @@ export default function ScriptTaskEditor({
         if (data.isLinked && data.sourcePath) {
           setSelectedSharedPath(data.sourcePath)
         }
-        if ((executable.hasProtectedObjectData || !configDirtyRef.current) && data.initialized) {
-          setConfig(prev => ({
-            ...prev,
-            projectName: prev.projectName || data.vstaProjectName,
-            language: executable.hasProtectedObjectData ? (data.language || prev.language) : prev.language,
-            entryPoint: executable.hasProtectedObjectData ? (data.entryPoint || prev.entryPoint) : prev.entryPoint,
-            readOnlyVariables: executable.hasProtectedObjectData && prev.readOnlyVariables.length === 0
-              ? data.readOnlyVariables
-              : prev.readOnlyVariables,
-            readWriteVariables: executable.hasProtectedObjectData && prev.readWriteVariables.length === 0
-              ? data.readWriteVariables
-              : prev.readWriteVariables
-          }))
-        }
+        fillFromInspection(data)
       }
     } catch {
       // Unsaved brand-new tasks may not exist on disk yet; local DTO state stays authoritative.
     } finally {
       if (aliveRef.current) setInspectLoading(false)
     }
-  }, [projectId, packageId, targetId, executable.hasProtectedObjectData])
+  }, [projectId, packageId, targetId, fillFromInspection])
 
   useEffect(() => {
     aliveRef.current = true
     void refreshInspection()
     return () => { aliveRef.current = false }
-  }, [refreshInspection])
+  }, [refreshInspection, executable.hasProtectedObjectData])
+
+  // The settings were read again from the task, which has changed elsewhere.
+  const itemVersion = useContext(SsisEditorItemVersionContext)
+  useLayoutEffect(() => {
+    if (inspected) fillFromInspection(inspected)
+  }, [itemVersion])
 
   useEffect(() => {
     if (!selectedSharedPath && taskSharedScripts.length > 0) {

@@ -1,5 +1,5 @@
 // Thin modal wrapper over the shared `<SsisPropertyGrid variant="modal" />` for SsisEditorModal.
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
@@ -17,7 +17,7 @@ import {
 import Icon from '../../Icon'
 import { unlistedSettingsNote } from './editor-router'
 import SsisPropertyGrid from '../properties/SsisPropertyGrid'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface GenericExecutablePropertyGridProps {
   readonly mode: 'executable'
@@ -61,7 +61,7 @@ function GenericExecutableGrid({
   winFormsDisabledReason
 }: GenericExecutablePropertyGridProps) {
   const openExpression = useExpressionOpener()
-  const [draft, setDraft] = useState<SsisExecutableDto>(executable)
+  const [draft, setDraft] = useItemState<SsisExecutableDto>(() => executable)
   const descriptors = useMemo(() => buildExecutablePropertyDescriptors(draft, connections), [draft, connections])
 
   const handleChange = (descriptorId: string, nextValue: string | undefined) => {
@@ -169,7 +169,7 @@ function GenericDataFlowGrid({
   onCancel,
   onDirtyChange
 }: GenericDataFlowPropertyGridProps) {
-  const [draft, setDraft] = useState<SsisDataFlowComponentDto>(component)
+  const [draft, setDraft] = useItemState<SsisDataFlowComponentDto>(() => component)
   const descriptors = useMemo(() => buildDataFlowComponentPropertyDescriptors(draft), [draft])
 
   const handleChange = (descriptorId: string, nextValue: string | undefined) => {

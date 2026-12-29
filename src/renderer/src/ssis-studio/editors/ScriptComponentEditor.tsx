@@ -38,7 +38,7 @@ import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
 import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
-import { useRegisterSsisEditorApply } from './editor-apply-context'
+import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ScriptComponentEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -91,11 +91,11 @@ export default function ScriptComponentEditor({
   onDirtyChange
 }: ScriptComponentEditorProps) {
   const [tab, setTab] = useState<ScriptCompTab>('script')
-  const [config, setConfig] = useState<ScriptComponentConfig>(() => extractScriptComponentConfig(component))
-  const [roVarsText, setRoVarsText] = useState(() => formatVarCsv(extractScriptComponentConfig(component).readOnlyVariables))
-  const [rwVarsText, setRwVarsText] = useState(() => formatVarCsv(extractScriptComponentConfig(component).readWriteVariables))
+  const [config, setConfig] = useItemState<ScriptComponentConfig>(() => extractScriptComponentConfig(component))
+  const [roVarsText, setRoVarsText] = useItemState(() => formatVarCsv(extractScriptComponentConfig(component).readOnlyVariables))
+  const [rwVarsText, setRwVarsText] = useItemState(() => formatVarCsv(extractScriptComponentConfig(component).readWriteVariables))
   const [selectedOutputIdx, setSelectedOutputIdx] = useState(0)
-  const [facetDrafts, setFacetDrafts] = useState<Readonly<Record<string, string>>>({})
+  const [facetDrafts, setFacetDrafts] = useItemState<Readonly<Record<string, string>>>(() => ({}))
 
   // Live backend inspection state
   const [inspected, setInspected] = useState<SsisScriptInspectTargetView | null>(null)
@@ -113,7 +113,8 @@ export default function ScriptComponentEditor({
   const refsDirtyRef = useRef(false)
   const aliveRef = useRef(true)
 
-  const targetId = component.refId || component.id
+  // A component renamed since the last save keeps the id that the package file has for it.
+  const targetId = component.id || component.refId
   const compSharedScripts = useMemo(
     () => sharedScripts.filter(s => s.kind === 'scriptComponent'),
     [sharedScripts]

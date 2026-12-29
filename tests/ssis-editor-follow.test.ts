@@ -4,12 +4,15 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SsisDataFlowComponentDto, SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisNodeGeometryDto, SsisPackageGraphDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
-import { serializeExecuteSqlConfig, parseExecuteSqlConfig } from '../src/shared/ssis-studio/editor-codecs'
+import {
+  parseExecuteSqlConfig, parseForEachLoopConfigResult, parseScriptTaskConfigResult, serializeExecuteSqlConfig, serializeForEachLoopConfig, serializeScriptTaskConfig
+} from '../src/shared/ssis-studio/editor-codecs'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { getSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
 import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
+import { PackageDesignerSessionStore, type PackageDesignerStoreHost } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import type { SsisCanvasOptions } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 import { registerExpressionEditorHook, type SsisExpressionEditorResult } from '../src/shared/ssis-studio/expression-hook'
 import SsisEditorModal, { type SsisEditorModalProps } from '../src/renderer/src/ssis-studio/editors/SsisEditorModal'
@@ -152,6 +155,13 @@ function makeOleDbSource(overrides: Partial<SsisDataFlowComponentDto> = {}): Ssi
   }
 }
 
+function scriptComponent(refId: string, overrides: Partial<SsisDataFlowComponentDto> = {}): SsisDataFlowComponentDto {
+  return {
+    ...makeOleDbSource(), id: refId, refId, name: refId.split('\\').at(-1)!, componentClassId: 'Microsoft.ManagedComponentHost', kind: 'ScriptComponent', role: 'Transform', displayLabel: 'Script Component',
+    sqlCommand: undefined, outputs: [], properties: [], ...overrides
+  }
+}
+
 describe('an open editor and changes made beside it', () => {
   const packageId = '11111111-1111-4111-8111-111111111111'
   const flowId = '{44444444-4444-4444-8444-444444444444}'
@@ -217,7 +227,7 @@ describe('an open editor and changes made beside it', () => {
     fileSha256: 'a'.repeat(64)
   }
 
-  async function mountDesigner(kind: 'Control Flow' | 'Data Flow') {
+  async function mountDesigner(kind: 'Control Flow' | 'Data Flow', graph = dfGraph) {
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
       disconnect() {}
@@ -251,12 +261,15 @@ describe('an open editor and changes made beside it', () => {
       getSnapshot: () => snapshot,
       subscribe,
       loadPackageGraph: async () => pkgGraph,
-      loadDataFlow: async () => dfGraph,
+      loadDataFlow: async () => graph,
       registerActiveDocumentSaveHandler: () => () => {},
-      registerDirtyDocument: () => ({ dispose() {} })
+      registerDirtyDocument: () => ({ dispose() {} }),
+      markDocumentClean: () => {},
+      savePackageLayout: vi.fn(async () => ({}))
     }
     const properties = new SsisPropertiesStore()
-    const columnLineage = new ColumnLineageStore()
+    const columnLineage = new ColumnLineageStore(), sessions = new PackageDesignerSessionStore(studio as unknown as PackageDesignerStoreHost)
+    cleanups.push(() => sessions.dispose())
     const workbench = {
       platform: 'win32',
       commands: { execute: vi.fn() },
@@ -267,7 +280,7 @@ describe('an open editor and changes made beside it', () => {
       gestures: { ...constant({}), onGesture: subscribe, matches: () => false },
       menuTargets: { register: () => {} },
       ssisPanes: { ...constant({}), location: () => 'grid' },
-      ssisDocuments: { properties, columnLineage },
+      ssisDocuments: { properties, columnLineage, packages: sessions },
       ssisStudio: new Proxy(studio, { get: (target, key) => key in target ? target[key as string] : vi.fn().mockResolvedValue(undefined) })
     } as unknown as Workbench
 
@@ -291,7 +304,7 @@ describe('an open editor and changes made beside it', () => {
     })))
     render()
     await act(async () => {})
-    const expectedCount = kind === 'Control Flow' ? 3 : 1
+    const expectedCount = kind === 'Control Flow' ? 3 : graph.components.length
     await vi.waitFor(async () => {
       await act(async () => {})
       expect(engines.some(e => e.items.length === expectedCount)).toBe(true)
@@ -299,6 +312,7 @@ describe('an open editor and changes made beside it', () => {
     return {
       host,
       properties,
+      changedModel: () => sessions.get(packageId)!.dataFlows.get(flowId)!.history.current,
       changeDfProps: (patch: Record<string, unknown>) => {
         dfProps = { ...dfProps, ...patch }
         render()
@@ -329,10 +343,12 @@ describe('an open editor and changes made beside it', () => {
     expect(document.querySelector('[role="dialog"]')!.textContent).not.toContain('Unsaved')
 
     // An edit in the editor's own window keeps the keyboard there.
-    timeoutOf('Command Timeout Seconds').focus()
+    const field = timeoutOf('Command Timeout Seconds')
+    field.focus()
     set('50')
     describeAs('Second')
-    expect(document.activeElement).toBe(timeoutOf('Execute SQL Task Name'))
+    expect(field.value).toBe('50')
+    expect(document.activeElement).toBe(field)
 
     // With a change of its own it keeps that change, and what was set beside it, also when that is the value it opened with.
     act(() => { setInputValue(timeoutOf('Execute SQL Task Name'), 'Renamed') })
@@ -358,28 +374,17 @@ describe('an open editor and changes made beside it', () => {
     clickButton(document.body, 'Discard & Switch')
     const fields = () => [...document.querySelectorAll<HTMLInputElement>('.ssis-editor-modal input')].map(field => field.value)
     expect(fields()).toContain('45')
+    const search = document.querySelector<HTMLInputElement>('.ssis-editor-modal input[aria-label="Search properties"]')!
+    act(() => { setInputValue(search, 'TimeOut') })
+    const rows = fields().length
     set('60')
     expect(fields()).toContain('60')
+    expect(search.value).toBe('TimeOut')
+    expect(fields()).toHaveLength(rows)
     expect(document.querySelector('.ssis-editor-modal')!.textContent).toContain('Native View')
     clickButton(document.body, 'Native View')
     expect(timeoutOf('Command Timeout Seconds').value).toBe('60')
     expect(timeoutOf('Execute SQL Task Name').value).toBe('Exec SQL')
-  })
-
-  it('says that a deleted task is gone, and applies after the deletion is undone, from another tab of the designer too', async () => {
-    const { properties } = await mountDesigner('Control Flow')
-    const controller = getSsisCanvasController()!, source = properties.liveSource(liveSourceKeyForPackage(packageId))!
-    act(() => { controller.editSelected!('sql-1') })
-    act(() => { setInputValue(timeoutOf('Execute SQL Task Name'), 'Kept') })
-    act(() => { controller.deleteSelection('sql-1') })
-    clickButton(document.body, 'Apply Changes')
-    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('no longer on the canvas')
-    act(() => { controller.undo() })
-    clickButton(document.body, 'Keep Editing')
-    clickButton(document.body, 'Event Handlers')
-    clickButton(document.body, 'Apply Changes')
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(source.labelOf({ kind: 'executable', packageId, executableId: 'sql-1', executableName: '' })).toBe('Kept')
   })
 
   it('shows a constraint\'s new outcome and the new names of its tasks', async () => {
@@ -421,55 +426,279 @@ describe('an open editor and changes made beside it', () => {
     expect(source.labelOf(target)).toBe('Orders')
     expect(timeOut().value).toBe('30')
   })
+
+  const sourceId = `${flowRef}\\OLE DB Source`, derivedId = `${flowRef}\\Script`
+  const lineage = (ref: string) => `${ref}\\OLE DB Source.Outputs[Out].Columns[Id]`
+  const piped: SsisDataFlowGraphDto = {
+    ...dfGraph,
+    components: [
+      { ...dfSource, id: sourceId, outputs: [{ id: `${sourceId}.Outputs[Out]`, refId: `${sourceId}.Outputs[Out]`, name: 'Out', isErrorOut: false, columnCount: 1 }],
+        outputDetails: [{ id: `${sourceId}.Outputs[Out]`, refId: `${sourceId}.Outputs[Out]`, name: 'Out', isErrorOut: false, externalMetadataColumns: [], outputColumns: [{ id: lineage(flowRef), refId: lineage(flowRef), lineageId: lineage(flowRef), name: 'Id', dataType: 'i4' }] }],
+        columns: [{ id: lineage(flowRef), lineageId: lineage(flowRef), name: 'Id', dataType: 'i4', formattedType: 'i4' }] },
+      { ...scriptComponent(derivedId), inputs: [{ id: `${derivedId}.Inputs[In]`, refId: `${derivedId}.Inputs[In]`, name: 'In', columnCount: 0 }] }
+    ] as unknown as SsisDataFlowComponentDto[],
+    paths: [{ id: 'path', refId: `${flowRef}.Paths[P]`, name: 'P', sourceComponentId: sourceId, targetComponentId: derivedId, carriedLineageIds: [], startId: `${sourceId}.Outputs[Out]`, endId: `${derivedId}.Inputs[In]` }] as unknown as SsisDataFlowGraphDto['paths'],
+    taskLayout: { nodes: { [sourceId]: saved(60, 80), [derivedId]: saved(60, 220) }, annotations: [] }
+  }
+  const columnBox = () => [...document.querySelectorAll<HTMLInputElement>('.ssis-editor-modal input[type="checkbox"]')].find(box => box.closest('tr, label, [role="row"]')?.textContent?.includes('Id'))
+
+  it('shows that a column no longer arrives at the component', async () => {
+    await mountDesigner('Data Flow', piped)
+    const controller = getSsisCanvasController()!
+    act(() => { controller.editSelected!(derivedId) })
+    clickButton(document.body, 'Input Columns')
+    expect(columnBox()).toBeTruthy()
+    act(() => { controller.deleteSelection!(undefined, 'path') })
+    expect(columnBox()).toBeUndefined()
+    expect(document.querySelector('.ssis-editor-modal [role="tab"][aria-selected="true"]')!.textContent).toContain('Input Columns')
+  })
+
+  it('applies a column picked between two renames of the Data Flow Task under the last name', async () => {
+    const { changeDfProps, changedModel } = await mountDesigner('Data Flow', piped)
+    act(() => { getSsisCanvasController()!.editSelected!(derivedId) })
+    clickButton(document.body, 'Input Columns')
+    const renameTask = async (name: string) => {
+      changeDfProps({ dataFlowTasks: [{ ...dfTask, refId: `Package\\${name}`, objectName: name }] })
+      await act(async () => {})
+    }
+    await renameTask('Second')
+    act(() => { columnBox()!.click() })
+    await renameTask('Third')
+    clickButton(document.body, 'Apply')
+    await act(async () => {})
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    const model = JSON.stringify(changedModel())
+    expect(model).toContain('"usageType"')
+    expect(model).toContain(JSON.stringify(lineage('Package\\Third')))
+    expect(model).not.toContain('Second')
+  })
 })
 
-describe('a form that waits for an answer', () => {
-  const editor = (executable: SsisExecutableDto, live: { item: SsisExecutableDto }, more: Partial<SsisEditorModalProps> = {}, onApply = vi.fn()) => createElement(SsisEditorModal, {
-    target: { kind: 'executable', executable, current: () => ({ executable: live.item }), onApply }, packageId: 'pkg-1', connections: [], onClose: vi.fn(), ...more
-  } as SsisEditorModalProps)
+const editor = (target: object, props: Partial<SsisEditorModalProps> = {}) => createElement(SsisEditorModal, {
+  target: { onApply: vi.fn(), ...target }, packageId: 'pkg-1', connections: [], onClose: vi.fn(), ...props
+} as SsisEditorModalProps)
 
-  it('stays while an Expression Editor is open from it, and takes the expression', async () => {
+/** An open editor of `item`, which `change` replaces from elsewhere. */
+function openOn<T extends object>(kind: 'executable' | 'constraint' | 'component', item: T, props: Partial<SsisEditorModalProps> = {}, more: object = {}) {
+  let live = item
+  const onApply = vi.fn()
+  const element = () => editor({ kind, [kind]: item, ...more, onApply, current: () => ({ [kind]: live, ...more }) }, props)
+  const { host, rerender } = mount(element())
+  return { host, onApply, change: (patch: Partial<T>) => { live = { ...live, ...patch }; rerender(element()) }, live: () => live, set: (next: T) => { live = next } }
+}
+const labelled = (host: ParentNode, label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+const selectedTab = (host: ParentNode) => host.querySelector('[role="tab"][aria-selected="true"]')!.textContent
+const makeScript = (overrides: Partial<SsisExecutableDto> = {}) => makeExec({ kind: 'ScriptTask', creationName: 'Microsoft.ScriptTask', executableType: 'Microsoft.ScriptTask', objectName: 'Load', refId: 'Package\\Load', objectDataXml: undefined, ...overrides })
+
+describe('each editor, given an item changed elsewhere', () => {
+  const connection = { connectionManagerRef: 'Package.ConnectionManagers[Other]', connectionManagerId: 'Package.ConnectionManagers[Other]' }
+  const changed = { objectName: 'After', description: 'New', disabled: true, delayValidation: true, propertyExpressions: [{ name: 'Disable', expression: '1 == 1' }] }
+  const named = (kind: string, role: string, value: string) => ({
+    kind, role, name: value, ...(value === 'After' ? connection : {}),
+    outputs: [{ id: 'out', refId: 'out', name: `Out ${value}`, isErrorOut: false, columnCount: 1 }],
+    outputDetails: [{ id: 'out', refId: 'out', name: `Out ${value}`, isErrorOut: false, externalMetadataColumns: [], properties: [{ name: 'FriendlyExpression', value: `1 + ${value.length}` }], outputColumns: [{ id: 'col', refId: 'col', lineageId: 'col', name: `Col ${value}`, dataType: 'wstr', length: value.length, properties: [] }] }],
+    properties: [{ name: 'CommandTimeout', value: String(value.length) }, { name: 'FastLoadMaxInsertCommitSize', value: String(value.length) }, { name: 'ReadOnlyVariables', value: `User::${value}` }, { name: 'ReadWriteVariables', value: `User::Rw${value}` }]
+  } as unknown as Partial<SsisDataFlowComponentDto>)
+  const loopXml = (value: string) => serializeForEachLoopConfig({ ...parseForEachLoopConfigResult(undefined).config, variableMappings: [{ id: 'm', variableName: `User::${value}`, valueIndex: value.length }] })
+  const scriptXml = (value: string) => serializeScriptTaskConfig({ ...parseScriptTaskConfigResult(undefined).config, readOnlyVariables: [`User::${value}`], entryPoint: value }, undefined)
+  const forms: readonly (readonly [string, 'executable' | 'constraint' | 'component', object, object])[] = [
+    ['Execute SQL Task', 'executable', makeExec(), { ...makeExec(), ...changed, objectDataXml: makeSqlXml(45, 'SELECT 2') }],
+    ['Script Task', 'executable', makeScript({ objectDataXml: scriptXml('Before') }), { ...makeScript({ objectDataXml: scriptXml('After') }), ...changed }],
+    ['For Loop', 'executable', makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP' }), { ...makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', attributes: { 'DTS:EvalExpression': '@i < 9' } }), ...changed }],
+    ['Foreach Loop', 'executable', makeExec({ kind: 'ForEachLoop', creationName: 'STOCK:FOREACHLOOP', forEachXml: loopXml('Before') }), { ...makeExec({ kind: 'ForEachLoop', creationName: 'STOCK:FOREACHLOOP', forEachXml: loopXml('After') }), ...changed }],
+    ['task without an editor', 'executable', makeExec({ kind: 'Other' as never, creationName: 'Vendor.Task' }), { ...makeExec({ kind: 'Other' as never, creationName: 'Vendor.Task' }), ...changed }],
+    ['constraint', 'constraint', makeConstraint(), makeConstraint({ value: 'Failure', objectName: 'After', logicalAnd: false })],
+    ...([['OleDbSource', 'Source'], ['OleDbDestination', 'Destination'], ['FlatFileSource', 'Source'], ['FlatFileDestination', 'Destination'], ['DerivedColumn', 'Transform'], ['Lookup', 'Transform'], ['ConditionalSplit', 'Transform'], ['ScriptComponent', 'Transform'], ['Sort', 'Transform']] as const).map(([kind, role]) =>
+      [kind, 'component', { ...makeOleDbSource(), ...named(kind, role, 'Before') }, { ...makeOleDbSource(), ...named(kind, role, 'After') }] as const)
+  ]
+  const shown = (host: HTMLElement) => {
+    // An element that stays has its attributes in another order, and `checked` and `value` as it was first drawn.
+    const read = () => [...host.querySelectorAll('*')].map(element => [
+      element.tagName,
+      ...[...element.attributes].filter(({ name }) => name !== 'checked' && name !== 'value').map(({ name, value }) => `${name}=${value.replace(/_r_\w+_|«r\w+»|:r\w+:/g, 'id')}`).sort(),
+      element.children.length ? '' : element.textContent,
+      `${(element as HTMLInputElement).value}|${(element as HTMLInputElement).checked}`
+    ].join(' '))
+    const tabs = [...host.querySelectorAll<HTMLElement>('[role="tab"]')]
+    if (!tabs.length) return [read()]
+    return tabs.map(tab => { act(() => { tab.click() }); return read() })
+  }
+
+  it.each(forms)('shows it as one opened on it does: %s', (_, kind, before, after) => {
+    const more = kind === 'component' ? { upstreamColumns: [] } : {}
+    for (const forceGeneric of [false, true]) {
+      const { host, change } = openOn(kind, before, {}, { ...more, ...(kind === 'constraint' ? {} : { forceGeneric }) })
+      const was = shown(host)
+      change(after)
+      const now = shown(host)
+      expect(now).not.toEqual(was)
+      expect(now).toEqual(shown(mount(editor({ kind, [kind]: after, ...more, forceGeneric })).host))
+    }
+  })
+})
+
+describe('an open script editor and changes made beside it', () => {
+  const externalized = (over: object = {}) => ({ ok: true, value: { externalized: true, initialized: true, tier: 'tierA', packages: [{ id: 'CsvHelper', version: '30.0.0' }], sharedLibraries: [], isLinked: false, sourcePath: 'scripts/Load', vstaProjectName: 'ST_1', language: 'CSharp', entryPoint: 'Main', readOnlyVariables: [], readWriteVariables: [], ...over } })
+  function stubScripts(known: readonly string[], over: object = {}) {
+    const inspectScriptTarget = vi.fn(async ({ targetId }: { targetId: string }) => known.includes(targetId) ? externalized(over) : { ok: false, error: 'No Script Task or Script Component found' })
+    const updateScriptManifestReferences = vi.fn(async (_: { packages: readonly { id: string }[] }) => ({ ok: true, value: {} }))
+    vi.stubGlobal('varia', { ssisStudio: { inspectScriptTarget, updateScriptManifestReferences } })
+    return { inspectScriptTarget, updateScriptManifestReferences }
+  }
+  const addPackage = (host: HTMLElement, id: string) => {
+    act(() => { setInputValue(labelled(host, 'NuGet Package ID'), id); setInputValue(labelled(host, 'NuGet Package Version'), '2.1.0') })
+    act(() => { labelled(host, 'NuGet Package ID').closest('.ssis-ref-nuget-bar')!.querySelectorAll<HTMLButtonElement>('button').forEach(button => { if (button.textContent!.includes('Add')) button.click() }) })
+  }
+
+  it.each([
+    ['task', 'executable', makeScript(), { refId: 'Package\\Load2', objectName: 'Load2' }, ['{11111111-1111-1111-1111-111111111111}', 'Package\\Load']],
+    // Renaming its Data Flow Task gives a component another id as well, which the package file does not have yet.
+    ['component', 'component', scriptComponent('Package\\Flow\\Load'), { id: 'Package\\Flow2\\Load', refId: 'Package\\Flow2\\Load' }, ['Package\\Flow\\Load']]
+  ] as const)('keeps the script of a renamed %s, and saves references added after that', async (_, kind, item, renamed, known) => {
+    const { updateScriptManifestReferences } = stubScripts(known)
+    const { host, change, onApply } = openOn<object>(kind, item, {}, kind === 'component' ? { upstreamColumns: [] } : {})
+    await act(async () => {})
+    clickButton(host, 'References')
+    change(renamed)
+    await act(async () => {})
+    expect(selectedTab(host)).toContain('References')
+    expect(host.textContent).toContain('CsvHelper')
+    addPackage(host, 'Dapper')
+    clickButton(host, 'Apply')
+    await act(async () => {})
+    expect(updateScriptManifestReferences).toHaveBeenCalledTimes(1)
+    expect(updateScriptManifestReferences.mock.calls[0]![0].packages.map(item => item.id)).toEqual(['CsvHelper', 'Dapper'])
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['executable', makeScript({ refId: 'Package\\Renamed' }), '{11111111-1111-1111-1111-111111111111}'],
+    ['component', { ...scriptComponent('Package\\Flow\\Load'), refId: 'Package\\Flow\\Renamed' }, 'Package\\Flow\\Load']
+  ] as const)('looks for the script of an %s under the id that a rename leaves', async (kind, item, id) => {
+    const { inspectScriptTarget } = stubScripts([])
+    openOn<object>(kind, item, {}, kind === 'component' ? { upstreamColumns: [] } : {})
+    await act(async () => {})
+    expect(inspectScriptTarget.mock.calls[0]![0].targetId).toBe(id)
+  })
+
+  it('keeps text that is not added yet', async () => {
+    const { host, change } = openOn('executable', makeScript())
+    clickButton(host, 'Variables')
+    const custom = [...host.querySelectorAll<HTMLInputElement>('input[data-ssis-non-dirty="true"]')].find(field => field.type === 'text')!
+    act(() => { setInputValue(custom, 'User::SourcePath') })
+    change({ disabled: true })
+    expect(custom.isConnected).toBe(true)
+    expect(custom.value).toBe('User::SourcePath')
+    clickButton(host, 'References')
+    act(() => { setInputValue(labelled(host, 'NuGet Package ID'), 'Dapper') })
+    change({ disabled: false })
+    expect(labelled(host, 'NuGet Package ID').value).toBe('Dapper')
+  })
+
+  it('keeps showing what only the script itself tells about a protected task', async () => {
+    stubScripts(['{11111111-1111-1111-1111-111111111111}'], { language: 'VisualBasic' })
+    const { host, change } = openOn('executable', makeScript({ hasProtectedObjectData: true }))
+    await act(async () => {})
+    expect(host.textContent).toContain('preserved losslessly')
+    change({ description: 'New' })
+    expect(host.textContent).toContain('preserved losslessly')
+  })
+
+  it('says how linking went after the package was read again for it', async () => {
+    stubScripts(['{11111111-1111-1111-1111-111111111111}'], { isLinked: true, sourcePath: 'shared-scripts/Audit' })
+    const shared = { kind: 'scriptTask', sourcePath: 'shared-scripts/Audit', tier: 'tierA', usageSummary: 'Unused', usages: [] }
+    const form = openOn('executable', makeScript(), {
+      sharedScripts: [shared] as never,
+      onLinkSharedScript: async () => { form.set({ ...form.live(), description: 'Read again' }); await Promise.resolve() }
+    })
+    await act(async () => {})
+    act(() => { [...form.host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.getAttribute('role') !== 'radio' && button.textContent!.trim() === 'Link Shared Script')!.click() })
+    form.change({})
+    await act(async () => {})
+    expect(form.host.textContent).toContain('Linked to shared-scripts/Audit.')
+    expect([...form.host.querySelectorAll('input')].map(field => field.value)).toContain('Read again')
+  })
+
+  it('says how extracting went after the package was read again for it', async () => {
+    const form = openOn('executable', makeScript({ hasProtectedObjectData: true }), {
+      onExtractProtectedScript: async () => { form.set({ ...form.live(), hasProtectedObjectData: false, description: 'Read again' }); await Promise.resolve(); return true }
+    })
+    clickButton(form.host, 'Extract to Clean Git')
+    form.change({})
+    await act(async () => {})
+    expect(form.host.textContent).toContain('Extracted script to Clean Git folder.')
+    expect([...form.host.querySelectorAll('input')].map(field => field.value)).toContain('Read again')
+  })
+
+  it('shows the task as it is, and why its script did not open', async () => {
+    const form = openOn('executable', makeScript(), { onEditScript: async () => { throw new Error('The script is locked') } })
+    const values = () => [...form.host.querySelectorAll('input')].map(field => field.value)
+    const name = [...form.host.querySelectorAll('input')].find(field => field.value === 'Load')!
+    act(() => { setInputValue(name, 'Load all') })
+    form.change({ description: 'New beside' })
+    expect(values()).not.toContain('New beside')
+    form.onApply.mockImplementation((updated: SsisExecutableDto) => { form.set({ ...form.live(), objectName: updated.objectName }); return true })
+    clickButton(form.host, 'Edit Script')
+    await act(async () => {})
+    expect(form.host.textContent).toContain('The script is locked')
+    expect(form.host.textContent).not.toContain('Unsaved')
+    expect(values()).toEqual(expect.arrayContaining(['Load all', 'New beside']))
+    form.change({ objectName: 'Changed since' })
+    expect(form.host.textContent).toContain('The script is locked')
+    expect(values()).toContain('Changed since')
+  })
+})
+
+describe('an edit and a change made beside it', () => {
+  it('leaves the edit when both come before the editor is drawn', () => {
+    const { host, change, onApply } = openOn('executable', makeExec({ description: 'Old' }), {}, { forceGeneric: true })
+    change({ description: 'Older' })
+    act(() => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="Reset Description"]')!.click()
+      change({ objectName: 'New beside' })
+    })
+    clickButton(host, 'Apply Changes')
+    expect(onApply.mock.calls[0]![0].description).toBeUndefined()
+  })
+})
+
+describe('an editor with an Expression Editor open', () => {
+  it('takes the expression, and shows the task as it is after that', async () => {
     let answer!: (result: SsisExpressionEditorResult) => void
     cleanups.push(registerExpressionEditorHook(() => new Promise(resolve => { answer = resolve })))
-    const opened = makeExec(), live = { item: opened }, onApply = vi.fn()
-    const { host, rerender } = mount(editor(opened, live, {}, onApply))
+    const { host, change, onApply } = openOn('executable', makeExec())
     const press = () => act(() => { host.querySelector<HTMLButtonElement>('.ssis-ed-fx-btn')!.click() })
-    const timeOut = () => host.querySelector<HTMLInputElement>('input[aria-label="Command Timeout Seconds"]')!.value
+    const timeOut = () => labelled(host, 'Command Timeout Seconds').value
 
     press()
-    live.item = { ...opened, objectDataXml: makeSqlXml(45) }
-    rerender(editor(opened, live, {}, onApply))
+    change({ objectDataXml: makeSqlXml(45) })
     expect(timeOut()).toBe('30')
     await act(async () => { answer({ accepted: false, expression: '' }) })
     await vi.waitFor(async () => { await act(async () => {}); expect(timeOut()).toBe('45') })
 
     press()
-    live.item = { ...opened, objectDataXml: makeSqlXml(60) }
-    rerender(editor(opened, live, {}, onApply))
+    change({ objectDataXml: makeSqlXml(60) })
     await act(async () => { answer({ accepted: true, expression: '1 + 1' }) })
-    // The form may be built again from the next task on.
+    // The form may take the item over from the next task on.
     await act(async () => { await new Promise(resolve => setTimeout(resolve)) })
     expect(timeOut()).toBe('45')
     clickButton(host, 'Apply Changes')
     expect(onApply.mock.calls[0]![0]).toMatchObject({ propertyExpressions: [{ expression: '1 + 1' }] })
   })
 
-  it('still says why its script did not open after the package was read again for it', async () => {
-    const opened = makeExec({ id: 'script-1', kind: 'ScriptTask', creationName: 'Microsoft.ScriptTask', objectDataXml: undefined }), live = { item: opened }
-    const onEditScript = async () => {
-      live.item = { ...opened, description: 'Read again' }
-      rerender(editor(opened, live, { onEditScript }))
-      await Promise.resolve()
-      throw new Error('The script is locked')
-    }
-    const { host, rerender } = mount(editor(opened, live, { onEditScript }))
-    clickButton(host, 'Apply & Edit Script')
+  it('shows the task as it is once an expression that held back Edit Script is cancelled', async () => {
+    let answer!: (result: SsisExpressionEditorResult) => void, session!: Parameters<Parameters<typeof registerExpressionEditorHook>[0]>[1]
+    cleanups.push(registerExpressionEditorHook((_, given) => { session = given; return new Promise(resolve => { answer = resolve }) }))
+    const { host, change, onApply } = openOn('executable', makeScript({ propertyExpressions: [{ name: 'Disable', expression: '1 == 1' }] }), { onEditScript: vi.fn() })
+    clickButton(host, 'Expressions')
+    act(() => { [...host.querySelectorAll<HTMLButtonElement>('.ssis-ed-body button')].find(button => /expression/i.test(button.title + button.ariaLabel) && !/remove|delete/i.test(button.title + button.ariaLabel))!.click() })
+    act(() => { session!.opened?.({ raise: vi.fn(), close: vi.fn() } as never); session!.edited?.(true) })
+    change({ description: 'New beside' })
+    clickButton(host, 'Script & Source')
+    clickButton(host, 'Edit Script')
     await act(async () => {})
-    expect(host.textContent).toContain('The script is locked')
-    rerender(editor(opened, live, { onEditScript }))
-    expect(host.textContent).toContain('The script is locked')
-    live.item = { ...live.item, objectName: 'Changed since' }
-    rerender(editor(opened, live, { onEditScript }))
-    expect([...host.querySelectorAll('input')].map(field => field.value)).toContain('Changed since')
+    expect(onApply).not.toHaveBeenCalled()
+    await act(async () => { answer({ accepted: false, expression: '' }) })
+    await vi.waitFor(async () => { await act(async () => {}); expect([...host.querySelectorAll('input')].map(field => field.value)).toContain('New beside') })
   })
 })
