@@ -221,6 +221,19 @@ describe('a page that is still being read', () => {
     expect({ ...after, controls: after.controls.filter(label => !['Add Recommended Alerts…', 'New Operator'].includes(label)) }).toEqual(before)
   })
   it.each([
+    ['alert', AlertDocument, (fixture: Fixture) => fixture.alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' })],
+    ['operator', OperatorDocument, (fixture: Fixture) => fixture.operatorDocuments.open('c1', { kind: 'agentOperator', name: 'DBA' })],
+    ['proxy', ProxyDocument, (fixture: Fixture) => fixture.proxyDocuments.openProxy('c1', 'FileShareWriter')],
+    ['credential', CredentialDocument, (fixture: Fixture) => fixture.credentialDocuments.openCredential('c1', 'FileShareWriterCred')]
+  ] as const)('keeps Save instead of Create when an existing %s cannot be read', async (_name, component, open) => {
+    const view = await opening(component, open)
+    expect(view.shape().controls).toContain('Save')
+    expect(view.shape().controls).not.toContain('Create')
+    await view.answer(failure)
+    expect(view.shape().controls).toContain('Save')
+    expect(view.shape().controls).not.toContain('Create')
+  })
+  it.each([
     ['Database Properties', DatabaseProperties, (fixture: Fixture) => fixture.properties.open(appData), { databaseProperties: databaseModel() }, 'Reading the database…', 'Normal'],
     ['New Database', NewDatabase, openNewDatabase, { newDatabase: created }, 'Reading the server…', undefined],
     ['Restore Database', RestoreDatabase, (fixture: Fixture) => fixture.restore.open('c1', 'AppData', 41), { restore: { server, historyDatabases: ['AppData'], sets: [backup], setsTruncated: false, files: [], filesTruncated: false } }, 'Reading the backups…', undefined]

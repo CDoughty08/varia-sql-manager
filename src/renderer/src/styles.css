@@ -4687,7 +4687,10 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 /* Only the room the header has left over, whatever the progress says: an idle header keeps its whole path, and nothing moves as
    progress comes and goes. Without room for the pill the spinner stands alone in the gap before the controls. */
 .document-progress { container: document-progress / inline-size; position: relative; display: flex; flex: 1 1 0; align-self: center; min-width: 0; height: 20px; margin-inline-start: calc(-1 * var(--varia-space-2)); }
-.document-progress > .status-pill { flex: 0 1 auto; margin-inline-start: var(--varia-space-2); }
+.document-crumbs ~ .document-progress, .document-crumbs ~ .document-state-room:has(> .document-progress) { margin-inline-end: calc(-1 * var(--document-path-gap, 0px)); }
+.document-progress > .status-pill { flex: none; margin-inline-start: var(--varia-space-2); }
+/* The words are whole or left out: they have their width only where the slot holds the pill's margin, paddings, border and glyph besides them. */
+.document-progress > .status-pill > .status-pill-label { flex: none; margin-inline-start: calc(-1 * var(--varia-space-1)); text-indent: var(--varia-space-1); text-overflow: clip; width: calc-size(max-content, clamp(0px, (100cqi - 3 * var(--varia-space-2) - var(--varia-glyph-sm) - 2px - size) * 9999, size)); }
 /* In the place of the state it waits for, with what the header has left over as well. */
 .document-state-room:has(> .document-progress) { flex-grow: 1; }
 .document-state-room > .document-progress { flex: none; align-self: stretch; }
@@ -4955,6 +4958,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-step-parse { font-size: var(--varia-size-sm); }
 .agent-step-parse p, .agent-step-parse li { display: flex; align-items: center; gap: var(--varia-space-1); margin: 0; }
 .agent-step-parse ul { margin: 0; padding: 0; list-style: none; }
+.agent-step-parse-inline { flex: 1 1 0; min-width: 0; overflow: hidden; display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.agent-step-parse-inline > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-step-more { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-step-fold { display: inline-flex; align-items: center; gap: var(--varia-space-1); align-self: flex-start; max-width: 100%; background: transparent; border-color: transparent; padding-left: 0; }
 .agent-step-summary { margin-left: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -5024,7 +5029,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-flow-item { position: absolute; pointer-events: none; opacity: 0; }
 .agent-flow-drop { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .agent-flow-failed { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); padding: var(--varia-space-4); text-align: center; }
-.agent-flow-side { display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; padding: var(--varia-space-3); overflow: auto; }
+.agent-flow-side { display: flex; flex-direction: column; min-width: 0; padding: 0; overflow: auto; }
+.agent-flow-side-inner { display: flex; flex-direction: column; gap: var(--varia-space-3); min-width: 0; padding: var(--varia-space-3); }
 /* A pane too narrow for the graph beside its panel (a split editor): the panel goes under the graph, which keeps a usable height. */
 @container agent-flow (max-width: 760px) {
   .agent-flow-body, .agent-flow-body[data-wide] { grid-template-columns: minmax(0, 1fr); grid-template-rows: clamp(280px, 50vh, 520px) auto; height: auto; }
@@ -5048,11 +5054,12 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-flow-fact { display: contents; }
 .agent-flow-facts dt { color: var(--varia-descriptionForeground); }
 .agent-flow-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.agent-flow-check { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: var(--varia-space-0) var(--varia-space-2); align-items: center; padding: var(--varia-space-2) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
+.agent-flow-check { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: var(--varia-space-0) var(--varia-space-2); align-items: start; padding: var(--varia-space-2) 0; border-bottom: 1px solid var(--varia-panel-border); font-size: var(--varia-size-sm); }
 .agent-flow-check:last-child { border-bottom: 0; }
-.agent-flow-check > .icon { grid-row: 1 / span 2; align-self: start; color: var(--varia-warningForeground); }
-.agent-flow-check[data-tone="ok"] > .icon { color: var(--varia-successForeground); }
-.agent-flow-check > button { grid-row: 1 / span 2; grid-column: 3; }
+.agent-flow-check > [data-icon] { grid-row: 1 / span 2; align-self: start; margin-top: 2px; color: var(--varia-warningForeground); }
+.agent-flow-check[data-tone="ok"] > [data-icon] { color: var(--varia-successForeground); }
+.agent-flow-check[data-tone="error"] > [data-icon] { color: var(--varia-errorForeground); }
+.agent-flow-check > button { grid-column: 2; justify-self: start; margin-top: var(--varia-space-1); border-color: var(--varia-button-border); }
 .agent-flow-check-title { grid-column: 2; }
 .agent-flow-check-detail { grid-column: 2; color: var(--varia-descriptionForeground); }
 .agent-flow-legend { display: grid; grid-template-columns: 1fr 1fr; gap: var(--varia-space-1) var(--varia-space-3); margin: 0; padding: 0; list-style: none; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
@@ -5070,6 +5077,8 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .agent-flow-show .segmented-option { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .agent-flow-run { width: 100%; max-width: none; }
 .agent-flow-passes { width: 100%; font-size: var(--varia-size-sm); }
+/* The line is a shadow alone, which stays with the stuck header; a border there would draw it twice. */
+.agent-table.agent-flow-passes thead th { border-bottom: 0; box-shadow: inset 0 -1px 0 var(--varia-panel-border); }
 .agent-flow-passes tr[aria-selected="true"] { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .agent-flow-agent-message { display: block; margin-top: var(--varia-space-1); font-size: var(--varia-size-xs); }
 .agent-flow-running { color: var(--varia-focusBorder); }
@@ -5222,7 +5231,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .property-field-control { display: flex; align-items: center; min-width: 0; }
 .property-field-note, .property-field-error { grid-column: 2 / -1; margin: var(--varia-space-0) 0 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
 /* In a document's sections a field shares the fact grid's columns and label, so facts and fields under one another read as one list. */
-:where(.document-sections) .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 360px); column-gap: 0; }
+:where(.document-sections) .property-field { grid-template-columns: minmax(156px, min(28%, 220px)) minmax(0, 360px); column-gap: 0; }
 :where(.document-sections) .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 /* A sections column too narrow for a label beside its control stacks each label over its control. */
 @container document-sections (max-width: 540px) {
@@ -6224,7 +6233,8 @@ button.help-ssis-filter-chip[aria-pressed="true"] { background: var(--varia-chip
 .agent-table thead th { position: sticky; top: 0; z-index: 1; height: var(--varia-row); padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; text-align: left; white-space: nowrap; }
 .agent-table tbody td, .agent-table tbody th { height: var(--varia-row); padding: var(--varia-space-0) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); font-weight: normal; text-align: left; vertical-align: middle; }
 .agent-table tbody tr:last-child td, .agent-table tbody tr:last-child th { border-bottom: 0; }
-.agent-table .num { text-align: right; font-family: var(--varia-font-mono); font-variant-numeric: tabular-nums; }
+.agent-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.agent-table tbody .num { font-family: var(--varia-font-mono); }
 .agent-table tbody tr:hover { background: var(--varia-list-hoverBackground); }
 .agent-table tbody tr[aria-selected="true"], .agent-table tbody tr[data-selected] { transition: none; background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); }
 .agent-table tbody tr[data-removed] { opacity: 0.6; text-decoration: line-through; }
@@ -6607,7 +6617,9 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .varia-sash:not([aria-disabled="true"]):hover::after { left: 1px; width: 3px; background: var(--varia-sash-hoverBorder); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
 .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after { left: 1px; width: 3px; background: var(--varia-sash-hoverBorder); transition: none; }
 .varia-sash[aria-orientation="horizontal"]:not([aria-disabled="true"]):hover::after, .varia-sash[aria-orientation="horizontal"][data-dragging]::after, .varia-sash[aria-orientation="horizontal"]:focus-visible::after { top: 1px; left: 0; width: auto; height: 3px; }
+.inspector-split { position: relative; }
 .inspector-vitals-rail { flex: 0 0 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--varia-sideBar-background); }
+.inspector-vitals-overlay { position: absolute; top: 0; right: 0; bottom: 0; z-index: 12; width: min(var(--inspector-vitals-width, 272px), calc(100% - 24px)); border-left: 1px solid var(--varia-panel-border); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); }
 .inspector-vitals-head { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); height: var(--varia-bar); padding: 0 var(--varia-space-2) 0 var(--varia-space-4); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); color: var(--varia-sideBarTitle-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; }
 .inspector-vitals-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-vitals-close { flex: none; }
@@ -6620,7 +6632,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
   .inspector-vitals-rail, .inspector-vitals-sash, .inspector-vitals-toggle { display: none; }
 }
 /* Unified FactGrid: flush 16 px left alignment, label rail matched with editable PropertyField. */
-.fact-grid { display: grid; grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+.fact-grid { display: grid; grid-template-columns: minmax(156px, min(28%, 220px)) minmax(0, 1fr); margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .fact-grid.compact { grid-template-columns: minmax(84px, 38%) minmax(0, 1fr); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 /* A label and its value share a baseline; a value that wraps keeps the label on its first line. */
 .fact-grid-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: var(--varia-space-1) 0; border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
@@ -6651,7 +6663,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .fact-grid-copy.copied { color: var(--varia-successForeground); transition: none; }
 .fact-grid-copy > .codicon { font-size: var(--varia-glyph-sm); }
 /* Align editable PropertyField rows on FactGrid's exact label rail and match Options / toolbar control sizing. */
-.inspector-pane-flow .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
+.inspector-pane-flow .property-field { grid-template-columns: minmax(156px, min(28%, 220px)) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
 .inspector-pane-flow .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .inspector-pane-flow .property-field-control > .property-input, .inspector-pane-flow .property-field-control > select { width: min(100%, 240px); }
 .inspector-pane-flow .property-field-control > select, .inspector-pane-flow select.property-input { height: var(--varia-control); min-width: 0; padding: 0; border: 1px solid transparent; border-inline: var(--varia-space-0) solid transparent; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
@@ -6802,13 +6814,13 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .agent-timeline-row[data-disabled] .agent-timeline-title { color: var(--varia-descriptionForeground); }
 .agent-timeline-head { position: sticky; top: 0; z-index: 3; height: var(--varia-row); color: var(--varia-descriptionForeground); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
 .agent-timeline-name { display: flex; flex: 0 0 340px; align-items: center; gap: var(--varia-space-1); min-width: 0; padding: 0 var(--varia-space-2); overflow: hidden; white-space: nowrap; border-right: 1px solid var(--varia-panel-border); }
-.agent-timeline-title { overflow: hidden; text-overflow: ellipsis; }
-.agent-timeline-label { margin-left: auto; padding-left: var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.agent-timeline-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.agent-timeline-label { flex: 0 1e6 auto; min-width: 0; margin-left: auto; padding-left: var(--varia-space-2); overflow: hidden; text-overflow: ellipsis; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .agent-timeline-lane { position: relative; flex: 1; min-width: 0; overflow: hidden; }
 .agent-timeline-lane:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .agent-timeline-tick { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; padding-left: var(--varia-space-1); white-space: nowrap; border-left: 1px solid var(--varia-panel-border); font-variant-numeric: tabular-nums; }
 .agent-timeline-midnight { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--varia-descriptionForeground); }
-.agent-timeline-bar { position: absolute; top: 25%; height: 50%; min-width: 2px; box-sizing: border-box; border-radius: var(--varia-radius-sm); background: var(--varia-charts-blue); opacity: 0.75; }
+.agent-timeline-bar { position: absolute; top: 25%; height: 50%; min-width: 2px; box-sizing: border-box; border-radius: var(--varia-radius-sm); background: var(--varia-charts-succeeded); opacity: 0.75; }
 .agent-timeline-bar[data-overlap] { z-index: 1; background: var(--varia-warningForeground); opacity: 1; }
 .agent-timeline-bar[data-off] { opacity: 1; background: transparent; border: 1px dashed var(--varia-descriptionForeground); }
 .agent-timeline-bar[data-active] { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; z-index: 2; }
@@ -6979,7 +6991,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-history-legend i[data-outcome="succeeded"], .ssis-history-plot > .ssis-history-bar[data-outcome="succeeded"] { background: var(--varia-charts-succeeded); }
 .ssis-history-legend i[data-outcome="failed"], .ssis-history-plot > .ssis-history-bar[data-outcome="failed"] { background: var(--varia-errorForeground); }
 .ssis-history-legend i[data-outcome="canceled"], .ssis-history-plot > .ssis-history-bar[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
-.ssis-history-legend i[data-outcome="running"], .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-warningForeground) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-warningForeground); }
+.ssis-history-legend i[data-outcome="running"], .ssis-history-plot > .ssis-history-bar[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-charts-succeeded) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-charts-succeeded); }
 .ssis-history-legend .ssis-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-descriptionForeground); border-radius: 0; vertical-align: 2px; }
 .ssis-history-legend .ssis-history-key-band { background: var(--varia-charts-succeeded); opacity: .3; }
 .ssis-history-legend .ssis-history-key-warnings { width: 4px; height: 4px; border-radius: var(--varia-radius-pill); background: var(--varia-warningForeground); vertical-align: 1px; }
@@ -7025,7 +7037,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .ssis-history-card-head { display: flex; align-items: center; gap: var(--varia-space-2); margin-bottom: var(--varia-space-1); font-weight: 600; }
 .ssis-history-card-status { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); font-size: var(--varia-size-xs); }
 .ssis-history-card-status[data-outcome="failed"] { color: var(--varia-errorForeground); }
-.ssis-history-card-status[data-outcome="running"] { color: var(--varia-warningForeground); }
+.ssis-history-card-status[data-outcome="running"] { color: var(--varia-statusPill-runningForeground); }
 .ssis-history-card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 var(--varia-space-3); margin: 0; }
 .ssis-history-card dl > div { display: contents; }
 .ssis-history-card dt { color: var(--varia-descriptionForeground); }
@@ -7893,6 +7905,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-step-edit .agent-step-foot-targets > .agent-step-row > label.agent-step-foot-ok { color: var(--varia-successForeground); }
 .agent-step-edit .agent-step-foot-targets > .agent-step-row > label.agent-step-foot-bad { color: var(--varia-errorForeground); }
 @container step-edit (max-width: 440px) {
+  .agent-job-steps-fill .varia-split-main .agent-step-tools { flex-wrap: nowrap; }
+  .agent-job-steps-fill .varia-split-main .agent-step-tools > button { position: relative; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; }
+  .agent-job-steps-fill .varia-split-main .agent-step-tools .agent-step-tool-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: calc(50% - 1px); }
   .agent-job-steps-fill .varia-split-main .agent-ssis-foot { display: none; }
   /* The path needs the room: the status keeps its icon (and its name for screen readers and on hover). */
@@ -7934,7 +7949,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-schedules-fill .agent-schedule-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .agent-job-schedules-fill .agent-job-schedules-main { container-type: inline-size; container-name: job-schedules-main; overflow-y: auto; scrollbar-gutter: stable; padding: var(--varia-space-3) var(--varia-space-4); }
 .agent-job-schedules-main > .agent-schedule-detail:has(> .empty-state) { height: 100%; }
-.agent-job-schedules-main .property-field { grid-template-columns: minmax(156px, 28%) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
+.agent-job-schedules-main .property-field { grid-template-columns: minmax(156px, min(28%, 220px)) minmax(0, 1fr); column-gap: 0; min-height: var(--varia-control); padding: var(--varia-space-1) 0; }
 .agent-job-schedules-main .property-field-label { padding-right: var(--varia-space-4); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 @container job-schedules-main (max-width: 440px) {
   .agent-job-schedules-main .property-field { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-0); }
@@ -8438,6 +8453,7 @@ button.agent-operators-head[aria-pressed="true"] { background: var(--varia-list-
 button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
 .agent-alert-method:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; transition: none; }
 .agent-alert-chip > button[aria-label^="Remove"] { padding: 0; min-width: 20px; min-height: 20px; }
+.agent-alert-chip > button[aria-label^="Remove"]:disabled, .agent-proxy-chip > button:disabled { color: var(--varia-disabledForeground); }
 .agent-alert-chips { width: min(100%, 420px); }
 .agent-alert-chip-list:empty { display: none; }
 .agent-alert-add { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--varia-space-1); flex: 1 1 250px; min-width: 0; max-width: 100%; }
@@ -8474,6 +8490,14 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .agent-properties .agent-purge-row select.ui-field { height: var(--ui-control-height); min-width: 92px; }
 .agent-properties .agent-purge-row > button { min-height: var(--varia-control); padding: 0 var(--varia-space-2); border-color: var(--varia-button-border); }
 .agent-retention td.agent-retention-server { font-style: normal; }
+/* Set widths, so that switching the size limit moves no column: the longest rate, and the longest time with "(the log's size)". The cells are words, so they
+   are not mono, which would leave the job's name no room. */
+.agent-retention-table { table-layout: fixed; }
+.agent-retention-table tbody .num { font-family: inherit; white-space: nowrap; }
+.agent-retention-table .agent-retention-rate { width: calc(21ch + 2 * var(--varia-space-2)); }
+.agent-retention-table .agent-retention-kept { width: calc(27ch + 2 * var(--varia-space-2)); }
+/* A name from right to left that does not fit keeps its first words, as any name does: its line goes its own way, the column stays left. */
+.agent-retention-table td:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
 .agent-retention-table td[data-tone="warning"] { color: var(--varia-warningForeground); }
 .agent-retention-table td[data-tone="success"] { color: var(--varia-successForeground); }
 .agent-properties .ratio-bar { margin: 0; }
@@ -16108,7 +16132,7 @@ button.deadlock-recent-item[aria-selected="true"] { border-color: var(--varia-fo
 .agent-job-history-legend i[data-outcome="failed"], .agent-step-track > i[data-outcome="failed"] { background: var(--varia-errorForeground); }
 .agent-job-history-legend i[data-outcome="retry"], .agent-step-track > i[data-outcome="retry"] { background: var(--varia-charts-orange); }
 .agent-job-history-legend i[data-outcome="canceled"], .agent-step-track > i[data-outcome="canceled"] { background: var(--varia-descriptionForeground); }
-.agent-job-history-legend i[data-outcome="running"], .agent-step-track > i[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-charts-yellow) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-charts-yellow); }
+.agent-job-history-legend i[data-outcome="running"], .agent-step-track > i[data-outcome="running"] { background: repeating-linear-gradient(45deg, var(--varia-charts-succeeded) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--varia-charts-succeeded); }
 .agent-job-history-legend i[data-outcome="unknown"], .agent-step-track > i[data-outcome="unknown"] { background: none; box-shadow: inset 0 0 0 1px var(--varia-descriptionForeground); }
 .agent-job-history-legend .agent-job-history-key-median { width: 12px; height: 0; border-top: 1px dashed var(--varia-charts-foreground); border-radius: 0; }
 .agent-job-history-legend .agent-job-history-key-band { background: var(--varia-charts-succeeded); opacity: .28; }
@@ -16140,7 +16164,8 @@ button.deadlock-recent-item[aria-selected="true"] { border-color: var(--varia-fo
 .agent-job-history-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); margin-bottom: var(--varia-space-1); font-weight: 600; font-variant-numeric: tabular-nums; }
 .agent-job-history-card-status { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); background: var(--varia-chip-background); font-size: var(--varia-size-xs); }
 .agent-job-history-card-status[data-outcome="failed"] { color: var(--varia-errorForeground); }
-.agent-job-history-card-status[data-outcome="retry"], .agent-job-history-card-status[data-outcome="running"], .agent-job-history-card-status[data-outcome="unknown"] { color: var(--varia-warningForeground); }
+.agent-job-history-card-status[data-outcome="retry"], .agent-job-history-card-status[data-outcome="unknown"] { color: var(--varia-warningForeground); }
+.agent-job-history-card-status[data-outcome="running"] { color: var(--varia-statusPill-runningForeground); }
 .agent-job-history-card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 var(--varia-space-3); margin: 0; }
 .agent-job-history-card dl > div { display: contents; }
 .agent-job-history-card dt { color: var(--varia-descriptionForeground); }
@@ -16183,7 +16208,7 @@ button.deadlock-recent-item[aria-selected="true"] { border-color: var(--varia-fo
 .agent-job-diff-step-list { list-style: none; margin: 0; padding: var(--varia-space-1); display: flex; flex-direction: column; gap: 2px; }
 .agent-job-diff-step-btn { width: 100%; display: flex; flex-direction: column; gap: 3px; text-align: left; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); cursor: pointer; font-size: var(--varia-size-sm); }
 .agent-job-diff-step-btn:hover { background: var(--varia-list-hoverBackground); }
-button.agent-job-diff-step-btn[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+button.agent-job-diff-step-btn[aria-pressed="true"], .agent-job-diff-step-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .agent-job-diff-step-btn[aria-pressed="true"] .field-note { color: var(--varia-list-activeSelectionForeground); }
 .agent-job-diff-step-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-job-diff-step-meta { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; font-size: var(--varia-size-xs); }

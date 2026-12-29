@@ -8,6 +8,7 @@ import {
   agentOperatorChangeCount, agentOperatorCommandEntries, agentOperatorText, agentOperatorProblems, agentOperatorSave, agentOperatorSaveSchema, initialAgentOperatorDraft, matrixChangeCount, matrixChanges,
   matrixProblems, notifyMatrix, operatorUses, withCell, type AgentOperatorDocumentModel, type AgentOperatorRecord, type AgentOperatorsModel
 } from '../src/shared/actions/agent-operator'
+import { noScriptNotice } from '../src/shared/actions/database'
 import type { AgentJobOperator } from '../src/shared/actions/agent-job'
 import { actionMenuState, dialogSpecs } from '../src/shared/actions/catalog'
 import { actionExecuteRequestSchema, type ActionDescribeResult, type ActionExecuteResult, type ActionRequest, type DeleteTarget } from '../src/shared/actions/schema'
@@ -189,7 +190,9 @@ describe("the operator document's and grid's shared rules", () => {
     // One tab stop: the arrows move it within the grid and stop at its edges; Home and End go to a row's ends, with Ctrl to the corners.
     expect(gridStep('ArrowDown', false, { row: 0, column: 1 }, 3, 2)).toEqual({ row: 1, column: 1 })
     expect(deleteBlocked(0, gridModel())).toBeUndefined()
-    expect(alertsNote(gridModel({ alerts: [] }))).toContain('no alerts')
+    expect(alertsNote(gridModel({ alerts: [], sysadmin: true }))).toBe('The server has no alerts. Add Recommended Alerts creates the usual set.')
+    // Only sysadmin has that button.
+    expect(alertsNote(gridModel({ alerts: [], sysadmin: false }))).toBe('The server has no alerts.')
     expect(alertsNote(gridModel({ alerts: undefined, platform: 'linux' }))).toBe(agentAlertText.platformAlerts)
     expect(readFileSync('src/renderer/src/agent/OperatorsDocument.tsx', 'utf8')).toContain('const alerts = model.alerts ?? []')
     expect(deleteBlocked(1, gridModel())).toBe(agentObjectText.saveFirst)
@@ -279,6 +282,26 @@ function opened() {
 }
 
 describe('the alert and operator documents', () => {
+  it('offers Script exactly while there is something to script, and says why not', async () => {
+    const { alertDocuments, operatorDocuments, operatorsDocuments, connections } = opened()
+    const alert = alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' })
+    const operator = operatorDocuments.open('c1', { kind: 'agentOperator', name: 'DBA' })
+    const grid = operatorsDocuments.open('c1', { kind: 'agent' })
+    const blocked = () => [alertDocuments.scriptBlocked(alert), operatorDocuments.scriptBlocked(operator), operatorsDocuments.scriptBlocked(grid)]
+    expect(blocked()).toEqual(Array(3).fill(noScriptNotice))
+    await settled()
+    expect(blocked()).toEqual(Array(3).fill(noScriptNotice))
+    alertDocuments.updateDraft(alert, draft => ({ ...draft, enabled: false }))
+    operatorDocuments.updateDraft(operator, draft => ({ ...draft, pager: 'p@example.test' }))
+    operatorsDocuments.updateDraft(grid, matrix => withCell(matrix, 'Severity 017', 'Backup', notifyEmail))
+    expect(blocked()).toEqual([undefined, undefined, undefined])
+    connections.markLostBefore(2)
+    expect(blocked()).toEqual(['alert', 'operator', 'notifications'].map(noun => agentObjectText.disconnected(noun)))
+    alertDocuments.updateDraft(alert, draft => ({ ...draft, name: '' }))
+    operatorDocuments.updateDraft(operator, draft => ({ ...draft, name: '' }))
+    expect(alertDocuments.scriptBlocked(alert)).toBe(alertDocuments.problems(alert).find(problem => problem.severity === 'error')!.message)
+    expect(operatorDocuments.scriptBlocked(operator)).toBe(operatorDocuments.problems(operator).find(problem => problem.severity === 'error')!.message)
+  })
   it('opens one tab per alert, saves the changes with its id and reads it again', async () => {
     const { alertDocuments, documents, executes, setAlert, notifications } = opened()
     const id = alertDocuments.open('c1', { kind: 'agentAlert', name: 'Severity 017' })

@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
+import { noScriptNotice } from '../src/shared/actions/database'
 import { actionRequestSchema, type ActionDescribeResult, type ActionExecuteResult, type ActionRequest, type ActionScriptResult } from '../src/shared/actions/schema'
 import { actionPromptBox, actionPromptRequestSchema } from '../src/shared/actions/prompts'
 import { tableLimits, tableMessages, type TablePropertiesModel } from '../src/shared/actions/tables'
@@ -207,6 +208,16 @@ function mount(fixture: ReturnType<typeof opened>): HTMLElement {
 }
 
 describe('Table Properties as a document', () => {
+  it('offers Script exactly while there is a change to script, and says why not', async () => {
+    const { tableProperties, id, connections } = opened()
+    expect(tableProperties.scriptBlocked(id)).toBe(noScriptNotice)
+    await settled()
+    expect(tableProperties.scriptBlocked(id)).toBe(noScriptNotice)
+    tableProperties.updateDraft(id, { lockEscalation: 'DISABLE' })
+    expect(tableProperties.scriptBlocked(id)).toBeUndefined()
+    connections.markLostBefore(2)
+    expect(tableProperties.scriptBlocked(id)).toBe(tablePropertiesMessages.disconnected)
+  })
   it('says that a new property has no name once the name is left or Apply is pressed', async () => {
     const fixture = opened(), { tableProperties, id } = fixture
     await settled()

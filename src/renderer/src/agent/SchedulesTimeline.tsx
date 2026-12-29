@@ -13,6 +13,7 @@ import { TimelineView, type TimelineActive, type TimelineViewport } from './Time
 interface Props {
   readonly documentId: string
   readonly model: AgentSchedulesModel
+  readonly filtered?: boolean
   readonly span: TimelineSpan
   readonly onSpan: (span: TimelineSpan) => void
   readonly onOpenJob: (name: string) => void
@@ -56,7 +57,7 @@ function rowSummary(model: TimelineModel, row: TimelineRow): string {
   return [row.name, row.label, runs, overlaps ? `${overlaps} overlapping` : ''].filter(Boolean).join(', ')
 }
 
-export default function SchedulesTimeline({ documentId, model: read, span, onSpan, onOpenJob, onOpenSchedule }: Props) {
+export default function SchedulesTimeline({ documentId, model: read, filtered = false, span, onSpan, onOpenJob, onOpenSchedule }: Props) {
   const seconds = timelineSpans.find(item => item.id === span)?.seconds ?? 86_400
   const model = useMemo(() => {
     const now = momentOfText(read.now)
@@ -234,7 +235,7 @@ export default function SchedulesTimeline({ documentId, model: read, span, onSpa
       </div>)}
     </div>
     <p id={`${spanId}-run`} className="visually-hidden" aria-live="polite">{announced}</p>
-    {!rows.length && <p className="field-note">{timelineText.none}</p>}
+    {!rows.length && <p className="field-note">{filtered ? timelineText.noMatch : timelineText.none}</p>}
     {(totalNotes > 0 || hasOverflow) && <div className="agent-timeline-notes tl-overlap-drawer" role="region" aria-label="Overlaps">
       {(totalNotes === 1 && !hasOverflow) || (totalNotes === 0 && model.moreOverlaps === 0 && model.overlapsCut) ? renderOverlapNotes() : <>
         <button type="button" className="agent-timeline-overlaps-head" aria-expanded={overlapsOpen} onClick={() => setOverlapOverride({ key: overlapKey, open: !overlapsOpen })}>

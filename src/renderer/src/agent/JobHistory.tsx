@@ -146,7 +146,7 @@ export const outcomeChartColor: Readonly<Record<JobHistoryOutcomeKind, ChartSeri
   failed: 'charts.red',
   retry: 'charts.orange',
   canceled: 'charts.gray',
-  running: 'charts.yellow',
+  running: 'charts.succeeded',
   // Drawn hollow, which tells it from Canceled: a hue would read as an outcome.
   unknown: 'charts.gray'
 }

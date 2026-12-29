@@ -43,6 +43,10 @@ export interface ScriptDrawerProps {
   readonly onResize: (size: number) => void
   /** Delivers the whole script (never the cut preview) through `deliverScript`. */
   readonly onDeliver: (destination: ScriptDestination) => void
+  /** Whether the document can produce a script on demand even while the drawer is closed. Defaults to whether a non-empty preview is ready. */
+  readonly canDeliver?: boolean
+  /** Why the delivery buttons are disabled, appended to their tooltips. */
+  readonly disabledReason?: string
   /** The outcome of the last delivery ("Script copied to the clipboard."). */
   readonly notice?: string
 }
@@ -51,10 +55,18 @@ export interface ScriptDrawerProps {
  * A live, read-only preview of what the document would run, docked under it (U1 D2): its bar stays when it is closed,
  * so the script is one click or key away, and it never runs anything. Long scripts show their first lines.
  */
-export default function ScriptDrawer({ id, open, size, autoSize, content, onToggle, onResize, onDeliver, notice }: ScriptDrawerProps) {
+export default function ScriptDrawer({ id, open, size, autoSize, content, onToggle, onResize, onDeliver, canDeliver, disabledReason, notice }: ScriptDrawerProps) {
   const text = content.state === 'ready' ? content.text : ''
   const preview = useMemo(() => scriptPreview(text), [text])
   const ready = content.state === 'ready' && preview.lines > 0
+  const deliverable = canDeliver !== undefined
+    ? canDeliver && content.state !== 'loading' && !(open && content.state === 'ready' && preview.lines === 0)
+    : ready
+  const reason = deliverable ? undefined
+    : disabledReason ?? (content.state === 'loading' ? 'Scripting…'
+      : content.state === 'idle' ? content.message
+      : content.state === 'failed' ? content.error.message
+      : content.state === 'ready' && preview.lines === 0 ? 'The script is empty.' : undefined)
   const note = ready ? scriptPreviewNote(preview) : undefined
   const bodyId = `${id}-script`, headId = `${id}-script-head`
   const drag = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -105,7 +117,7 @@ export default function ScriptDrawer({ id, open, size, autoSize, content, onTogg
       {ready && <span className="document-script-lines">{scriptLinesLabel(preview)}</span>}
       <span className="document-script-notice" role="status">{notice}</span>
       <div className="document-script-actions" role="group" aria-label="Script">
-        {scriptDrawerActions.map(action => <button key={action.destination} type="button" className="icon-button" aria-label={action.label} title={action.label} disabled={!ready}
+        {scriptDrawerActions.map(action => <button key={action.destination} type="button" className="icon-button" aria-label={action.label} title={reason ? `${action.label} — ${reason}` : action.label} disabled={!deliverable}
           data-destination={action.destination} onClick={() => onDeliver(action.destination)}><Icon name={action.icon} /></button>)}
       </div>
     </div>
