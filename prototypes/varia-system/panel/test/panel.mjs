@@ -979,6 +979,35 @@ await runCases({
     await savedAs({ ...values, Greeting: { mode: 'code', text: 'a + b' } })
   }),
 
+  'a late report of the browser about the caret does not move it back': () => using('labels', {}, async ({ page, hands: { reach, press, type } }) => {
+    await reach('textbox', 'Template')
+    await type('(abc) good')
+    const drawn = place => until(`the caret drawn at ${place}`, () => page.evaluate(place => getSelection().anchorNode?.data === '(abc) good' && getSelection().anchorOffset === place, place))
+    await drawn(10)
+    // What a busy computer does by itself at times: keys come before the next frame, and the report of the browser about the
+    // last one comes behind them. The clock is put forward because the editor looks away for 100 ms after it drew.
+    await page.evaluate(() => {
+      const { requestAnimationFrame: frame } = window, { now } = Date, held = []
+      window.requestAnimationFrame = call => held.push(call)
+      Date.now = () => now() + 1000
+      window.letGo = () => { window.requestAnimationFrame = frame; Date.now = now; held.forEach(call => frame(call)) }
+    })
+    await press(...Array(6).fill('ArrowLeft'))
+    same(await page.evaluate(() => getSelection().anchorOffset), 10)
+    await page.evaluate(() => { document.dispatchEvent(new Event('selectionchange')) })
+    await type('d')
+    await page.evaluate(() => window.letGo())
+    await savedAs({ Template: fixed('(abcd) good') })
+
+    // A screen reader or a braille display moves the caret in the same way, and is still heard.
+    await press('End')
+    await until('the caret drawn at the end', () => page.evaluate(() => getSelection().anchorOffset === 11))
+    await page.evaluate(() => { const { now } = Date; Date.now = () => now() + 2000; getSelection().collapse(getSelection().anchorNode, 5) })
+    await until('the caret where it was put', () => page.evaluate(() => document.activeElement.editContext.selectionStart === 5))
+    await type('e')
+    await savedAs({ Template: fixed('(abcde) good') })
+  }),
+
   'every control has a role and a name': () => using('labels', {}, async ({ page, hands: { reach, press, find } }) => {
     await names(page, 'in the new panel')
     await reach('combobox', 'Printer')

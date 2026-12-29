@@ -17,8 +17,8 @@
       "systems": ["windows", "linux", "mac"],
       "commands": [
         { "name": "build", "run": ["node", "build.mjs"] },
-        { "name": "repeat", "run": ["node", "test/repeat.mjs", "25"], "systems": ["mac"] },
-        { "name": "record", "run": ["node", "test/record.mjs", "60"], "systems": ["mac"] },
+        { "name": "repeat", "run": ["node", "test/repeat.mjs", "60"], "systems": ["mac"] },
+        { "name": "record", "run": ["node", "test/record.mjs", "40"], "systems": ["mac"] },
         { "name": "count-studio", "run": ["node", "tasks/count.mjs", "studio"], "systems": ["windows"], "writesCases": true }
       ]
     }
