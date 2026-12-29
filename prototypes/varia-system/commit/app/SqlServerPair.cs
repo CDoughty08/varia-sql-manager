@@ -211,8 +211,8 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
     }
 
     /// <summary>The server that had taken over becomes the copy again. Anew: with a new copy of the database. GoesOn: in its group, where it takes back
-    /// what the main server does not have.</summary>
-    public async Task CopyAgainAsync(Side anew, Side goesOn)
+    /// what the main server does not have. False if SQL Server did not let it back into that group. Then this target has a new copy too.</summary>
+    public async Task<bool> CopyAgainAsync(Side anew, Side goesOn)
     {
         await Copy.StartAsync();
         // It comes back as a main server too, so its group has to be offline first.
@@ -222,30 +222,47 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             await Master(Copy).ScalarAsync($"ALTER AVAILABILITY GROUP [{goesOn.Database}] OFFLINE");
             return false;
         });
-        for (int i = 1; !await StepDownAsync(goesOn); i++)
+        bool back = false;
+        for (int i = 1; i <= 4 && !back; i++) back = await StepDownAsync(goesOn, i);
+        if (back)
         {
-            if (i == 6) throw new TimeoutException($"The server does not become a copy in {goesOn.Database} again.");
-            Console.WriteLine($"  {Copy.Name}: it did not become a copy in {goesOn.Database} again, try {i}");
+            await UntilAsync($"{goesOn.Database} follows", async () => { await Master(Copy).ScalarAsync($"ALTER DATABASE [{goesOn.Database}] SET HADR RESUME"); return true; });
+            await UntilAsync($"{goesOn.Database} is complete", () => CompleteAsync(goesOn));
         }
-        await UntilAsync($"{goesOn.Database} follows", async () => { await Master(Copy).ScalarAsync($"ALTER DATABASE [{goesOn.Database}] SET HADR RESUME"); return true; });
-        await UntilAsync($"{goesOn.Database} is complete", () => CompleteAsync(goesOn));
-
-        await UntilAsync("the group is gone", async () => { await Master(Copy).ScalarAsync($"IF EXISTS (SELECT * FROM sys.availability_groups WHERE name = '{anew.Database}') DROP AVAILABILITY GROUP [{anew.Database}]"); return true; });
-        await UntilAsync("the database is gone", async () => { await Master(Copy).ScalarAsync($"IF DB_ID('{anew.Database}') IS NOT NULL DROP DATABASE [{anew.Database}]"); return true; });
-        await UntilAsync($"{anew.Database} is ready", async () => { await new SqlServerTarget(Direct(Main, anew)).CountAsync(""); return true; });
-        await LinkAsync([anew]);
+        Side[] renewed = back ? [anew] : [anew, goesOn];
+        foreach (var side in renewed)
+        {
+            foreach (var box in new[] { Copy, Main })
+                await UntilAsync("the group is gone", async () => { await Master(box).ScalarAsync($"IF EXISTS (SELECT * FROM sys.availability_groups WHERE name = '{side.Database}') DROP AVAILABILITY GROUP [{side.Database}]"); return true; });
+            await UntilAsync("the database is gone", async () => { await Master(Copy).ScalarAsync($"IF DB_ID('{side.Database}') IS NOT NULL DROP DATABASE [{side.Database}]"); return true; });
+            await UntilAsync($"{side.Database} is ready", async () =>
+            {
+                await Master(Main).ScalarAsync($"IF (SELECT state FROM sys.databases WHERE name = '{side.Database}') = 1 RESTORE DATABASE [{side.Database}] WITH RECOVERY");
+                await new SqlServerTarget(Direct(Main, side)).CountAsync("");
+                return true;
+            });
+        }
+        await LinkAsync(renewed);
         // If the new copy needed another start of its server, the other target has to follow again too.
         await UntilAsync($"{goesOn.Database} is still complete", () => CompleteAsync(goesOn));
+        return back;
     }
 
     /// <summary>The offline server becomes a copy only after new starts of the main server. Until there were enough of them, the command is refused with error 41104.
     /// Mostly one is enough.</summary>
-    private async Task<bool> StepDownAsync(Side side)
+    private async Task<bool> StepDownAsync(Side side, int attempt)
     {
         await Main.KillAsync();
         await Main.StartAsync();
         try
         {
+            // Without a main server the group has nothing to follow.
+            await UntilAsync($"the main server has {side.Database} again", async () =>
+            {
+                if (await HasRoleAsync(Main, side, "PRIMARY")) return true;
+                await Master(Main).ScalarAsync($"ALTER AVAILABILITY GROUP [{side.Database}] FORCE_FAILOVER_ALLOW_DATA_LOSS");
+                return false;
+            }, 40);
             await UntilAsync($"the server is a copy in {side.Database} again", async () =>
             {
                 if (await HasRoleAsync(Copy, side, "SECONDARY")) return true;
@@ -254,7 +271,7 @@ sealed class SqlServerPair(Box a, Box b) : Pair(a, b)
             }, 20);
             return true;
         }
-        catch (TimeoutException) { return false; }
+        catch (TimeoutException error) { Console.WriteLine($"  {Copy.Name}: it did not become a copy in {side.Database} again, try {attempt}: {error.Message}"); return false; }
     }
 
     private async Task<bool> CompleteAsync(Side side) =>

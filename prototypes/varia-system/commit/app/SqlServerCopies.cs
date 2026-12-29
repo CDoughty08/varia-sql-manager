@@ -132,6 +132,7 @@ static class SqlServerCopies
         pair.BothComplete();
         var (anew, goesOn) = (pair.Sides[0], pair.Sides[1]);
         var ends = new List<(Side Side, bool BackedUp, bool There, bool Gone, string[] Changed, bool SameDate, bool SameStart, string[] Later)>();
+        int refused = 0;
         for (int i = 0; i <= rounds; i++)
         {
             await pair.LinkAsync();
@@ -149,7 +150,8 @@ static class SqlServerCopies
             await pair.OldMainTakesOverAsync(anew, goesOn);
             // It is used, so its log goes on.
             foreach (var side in pair.Sides) await LoadAsync(new SqlServerTarget(side.Sees));
-            await pair.CopyAgainAsync(anew, goesOn);
+            bool inGroup = await pair.CopyAgainAsync(anew, goesOn);
+            if (!inGroup) refused++;
             await Task.WhenAll(pair.Sides.Select(pair.BeforeTheKillAsync));
             await pair.Main.KillAsync();
             await pair.TakeOverAsync();
@@ -164,17 +166,19 @@ static class SqlServerCopies
                     // The next backups of the log, as every few minutes elsewhere.
                     for (int j = 0; j < 20 && later.Contains(Log); j++) { await LoadAsync(sees); await BackUpLogAsync(side); later = await sees.WhatChangedAsync(old); }
                 }
-                ends.Add((side, i == rounds, there, gone, changed, sameDate, sameStart, later));
+                // Without its old group there was nothing to try.
+                if (side == anew || inGroup) ends.Add((side, i == rounds, there, gone, changed, sameDate, sameStart, later));
             }
             await pair.OldMainComesBackAsync();
         }
         foreach (var (side, name) in new[] { (anew, "it became a copy anew"), (goesOn, "it became a copy in its old group") })
         {
             var some = ends.Where(one => one.Side == side && !one.BackedUp).ToList();
-            int gone = some.Count(one => one.There && one.Gone), same = some.Count(one => one.Changed.Length == 0), dates = some.Count(one => one.SameDate);
+            int tried = some.Count, gone = some.Count(one => one.There && one.Gone), same = some.Count(one => one.Changed.Length == 0), dates = some.Count(one => one.SameDate);
+            bool enough = side == anew ? tried == rounds : tried >= 3;
             // Now and then the old main server comes back with a new guid. Then its copy has that too, and it reveals the load.
-            proof.Case($"a limit: a server took over, {name}, and takes over again: a confirmed load is gone, and the server and its marks of a restore can be the same", gone == rounds && same > 0 && some.All(one => one.Changed is [] or [Fork]), $"{gone} of {rounds} are gone, {same} with the same name, {Fork} and {Log}");
-            proof.Case($"the date of the database {(side == anew ? "reveals that" : "does not reveal it if")} {name}", dates == (side == anew ? 0 : rounds), $"create_date is the same {dates} of {rounds} times, and the start of the server {some.Count(one => one.SameStart)} times");
+            proof.Case($"a limit: a server took over, {name}, and takes over again: a confirmed load is gone, and the server and its marks of a restore can be the same", enough && gone == tried && same > 0 && some.All(one => one.Changed is [] or [Fork]), $"{gone} of {tried} are gone, {same} with the same name, {Fork} and {Log}{(side == anew || refused == 0 ? "" : $". SQL Server did not let the server back into its group {refused} times, and these are not counted")}");
+            proof.Case($"the date of the database {(side == anew ? "reveals that" : "does not reveal it if")} {name}", enough && dates == (side == anew ? 0 : tried), $"create_date is the same {dates} of {tried} times, and the start of the server {some.Count(one => one.SameStart)} times");
         }
         var backed = ends.Where(one => one.BackedUp).ToList();
         proof.Case("a lower last_log_backup_lsn reveals such a load only until the log has been backed up again", backed.All(one => one is { There: true, Gone: true } && one.Changed.Contains(Log) && !one.Later.Contains(Log)) && backed.Any(one => one.Later.Length == 0), string.Join("; ", backed.Select(one => $"first {Tell(one.Changed)}, later {Tell(one.Later)}")));
