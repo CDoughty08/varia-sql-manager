@@ -23,7 +23,7 @@ import StepList from '../kit/StepList'
 import Switch from '../kit/Switch'
 import { OptionField, SelectOwner } from '../properties/DatabaseProperties'
 import ServerState, { useDisconnected } from '../properties/Disconnected'
-import { filegroupsFor, fileTypesFor, newDatabaseKey, newDatabaseMessages, newDatabaseShownProblems, rowFileName, type NewDatabaseService, type NewDatabaseState, type NewFileRow, type NewGroupRow } from './NewDatabaseService'
+import { filegroupsFor, fileTypesFor, newDatabaseKey, newDatabaseMessages, newDatabaseShownProblems, newDatabaseStateProblems, rowFileName, type NewDatabaseService, type NewDatabaseState, type NewFileRow, type NewGroupRow } from './NewDatabaseService'
 
 const fieldId = (documentId: string, key: string) => `new-database-${documentId}-${key}`
 /** SSMS's header fields above the other options; Collation and Containment type are CREATE DATABASE's own. */
@@ -347,11 +347,13 @@ export default function NewDatabase({ documentId }: { documentId: string }) {
   if (!state) return <div className="new-database" />
   const editable = newDatabase.canEdit(state.id), forbidden = !!state.model && !state.model.canCreate
   const { shown: problems, waiting } = state.model ? newDatabaseShownProblems(state) : { shown: [], waiting: [] }
+  const allProblems = state.model ? newDatabaseStateProblems(state) : []
+  const blockingProblem = allProblems.find(problem => problem.file === undefined && problem.filegroup === undefined)
   const marked = new Set(problems.map(newDatabaseProblemSection))
   const args = { tabId: state.id }
   const verbs: Verb[] = state.phase === 'creating'
     ? [{ command: 'newDatabase.stop', args, emphasis: 'danger' }]
-    : [{ command: 'newDatabase.ok', args, label: 'OK', emphasis: 'primary', reason: disconnected ? newDatabaseMessages.disconnected : forbidden ? newDatabaseMessages.cannotCreate : undefined }, { command: 'newDatabase.cancel', args, label: 'Cancel' }]
+    : [{ command: 'newDatabase.ok', args, label: 'OK', emphasis: 'primary', reason: disconnected ? newDatabaseMessages.disconnected : forbidden ? newDatabaseMessages.cannotCreate : blockingProblem?.message }, { command: 'newDatabase.cancel', args, label: 'Cancel' }]
   const context = `New Database on ${state.server}`
   const progress = state.phase === 'loading' ? 'Reading the server…' : state.phase === 'creating' ? 'Creating the database…' : undefined
   const content = (page: PageId) => {

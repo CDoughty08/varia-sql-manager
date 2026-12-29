@@ -1124,7 +1124,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 - **Details** (Enter, or the header's Details) reads the selected job with `bigquery.jobs.get`: its facts (times, bytes
   processed, bytes billed with their cost, slot time, cache hit, rows affected, default dataset, destination, maximum bytes billed, whether it ran
   in a session, labels), its error with its position, its whole SQL with GoogleSQL highlighting (up to 1,000,000
-  characters), and a script's statements. Dates and durations read as they do in the grid. Another user's job without `bigquery.jobs.get` is refused once, remembered for
+  characters), and a script's statements, each with its state, type, SQL and job ID. Dates and durations read as they do in the grid. Another user's job without `bigquery.jobs.get` is refused once, remembered for
   the connection, and shown as hidden from then on.
 - **Actions** (the grid's context menu, the details pane, and Cancel Job in the header), each greyed with its reason where
   it does not apply. A menu opened on a row other than the active one (a right-click inside a multi-row selection, which
@@ -1144,7 +1144,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
     or CREATE OR REPLACE TABLE, a script, or a statement BigQuery did not name) and when another user ran it (it runs as you); the cost prompts name the job too
     ("Re-run this job?"). Re-run and Cancel Job are not in the palette, where their words would outrank Execute and
     Cancel Executing Query.
-  - **Cancel Job…** on a running or pending job asks first ("Cancel job …, started 12 minutes ago?", or who started another user's), beside its button, then calls
+  - **Cancel Job…** on a running or pending job asks first ("Cancel job …, started 12 minutes ago?", or who started another user's), beside the button pressed (Cancel Job in the header, or the details pane's More job actions, where Re-run asks too), then calls
     `bigquery.jobs.cancel`; a notification says what came of it. Canceling another user's job needs `bigquery.jobs.update`; a refusal grays it for the
     connection, with the reason.
   - **Copy Job ID** copies `project:LOCATION.job_id`, and **Copy Console Link** the job's address in the BigQuery console

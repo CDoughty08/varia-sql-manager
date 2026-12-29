@@ -16,13 +16,14 @@ export const bigQueryLocations = ['US', 'EU', 'us-central1', 'us-east1', 'us-eas
 const maxProjectPages = 10
 const projectsLoading = 'Loading projects…'
 const noProjects = 'This account sees no projects. You can type a project id.'
+const projectsLoaded = (count: number) => `${count} ${count === 1 ? 'project' : 'projects'} loaded.`
 const firstProjects = (count: number) => `The first ${count} projects are listed. You can type another id.`
 const datasetsLoading = 'Loading datasets…'
 const noDatasets = 'This account sees no datasets here. You can type a name.'
 const datasetsListed = (count: number) => `${count} ${count === 1 ? 'dataset' : 'datasets'} available.`
 const datasetPlace = (location: string) => `This dataset is in ${location}.`
 /** The room each field's line keeps; only a failure's words need more. */
-const projectNotes: readonly RoomFor[] = [projectsLoading, noProjects, firstProjects(maxProjectPages * 1000), [projectError('-')!, 'icon']]
+const projectNotes: readonly RoomFor[] = [projectsLoading, noProjects, projectsLoaded(maxProjectPages * 1000), firstProjects(maxProjectPages * 1000), [projectError('-')!, 'icon']]
 const datasetNotes: readonly RoomFor[] = [datasetsLoading, noDatasets, `${datasetsListed(1000)} ${datasetPlace([...bigQueryLocations].sort((a, b) => b.length - a.length)[0])}`]
 
 /** A usual account of each kind, for the room its line keeps. */
@@ -93,7 +94,7 @@ export function useBigQueryLists(options: BigQueryConnectionOptions, alive: { re
         setProjects(listed)
         pageToken = result.value.nextPageToken
       } while (pageToken && ++pages < maxProjectPages)
-      if (alive.current && request === projectsRequest.current && listed.length) setProjectsNote(pageToken ? { text: firstProjects(listed.length) } : noLoadNote)
+      if (alive.current && request === projectsRequest.current && listed.length) setProjectsNote({ text: pageToken ? firstProjects(listed.length) : projectsLoaded(listed.length) })
       else if (alive.current && request === projectsRequest.current && !pageToken) setProjectsNote({ text: noProjects })
     } catch (reason) {
       if (alive.current && request === projectsRequest.current) setProjectsNote({ text: 'Could not load projects: ' + (reason instanceof Error ? reason.message : 'the request failed.') + ' You can type a project id.', failed: true })
@@ -291,7 +292,6 @@ export function BigQueryAdvanced({ options, savedCostPrompt, savedCostThreshold,
   }
   return <div className="connect-advanced-panel">
     <div className="connect-advanced-toolbar">
-      <span className="field-note">Changes apply live to this connection.</span>
       <button className="ui-button" data-control-variant="secondary" data-control-size="dense" type="button" disabled={locked || !modified} onClick={resetAll}>Reset</button>
     </div>
     <fieldset className="property-section"><legend>Cost</legend><div className="property-grid">

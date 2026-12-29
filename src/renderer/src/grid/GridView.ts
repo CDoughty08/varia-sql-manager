@@ -199,6 +199,8 @@ export interface GridViewOptions {
   readonly whitespace?: WhitespaceMode
   /** A bar behind each row number shows the row's bytes (queryResults.grid.rowSize); off by default. */
   readonly rowSize?: boolean
+  /** Rows whose tracked key has not been placed yet on initial mount: withhold their selection highlight until placed or changed. */
+  readonly unplaced?: readonly number[]
   /** Per-cell storage caps active for this result's query run (used in truncation tooltips). */
   readonly cellCaps?: CellCapLimits
   onSelection(selection: GridSelection | undefined): void
@@ -372,6 +374,8 @@ export class GridView {
   private overviewShown = false
   /** Rows a live revision lists as departed: muted, whatever their tone column says. */
   private muted: ReadonlySet<number> = new Set()
+  /** Rows whose tracked key has not been placed in this revision yet: keep selection state without drawing a highlight on another row. */
+  private unplaced: ReadonlySet<number> = new Set()
   /** Highlighted rows (setHighlights); only those of the handle shown are drawn. */
   private highlights: RowHighlights | undefined
   private highlightSets: readonly RowHighlights[] = []
@@ -488,6 +492,7 @@ export class GridView {
 
   constructor(o: GridViewOptions) {
     this.o = o
+    if (o.unplaced?.length) this.unplaced = new Set(o.unplaced)
     this.visible = o.visible ?? true
     GridView.alive.set(o.entry, (GridView.alive.get(o.entry) ?? 0) + 1)
     this.root = o.root
@@ -646,6 +651,12 @@ export class GridView {
   selectAll(): void {
     if (this.o.pickedRows && this.drawnRows() <= 0) return
     this.select(selectAll(this.o.entry, this.selection()?.active))
+  }
+  /** Selects a drawn row and scrolls it into view. */
+  selectRow(row: number): void {
+    if (this.disposed || this.rotated || row < 0 || row >= this.drawnRows() || this.drawnColumns() <= 0) return
+    this.select(cellSelection(this.o.entry, row, 0))
+    this.reveal(row, 0)
   }
   /** Selects a whole column of the result (a column profile card) and scrolls it into view, keeping the active row and
    *  leaving the focus where it is. Transposed, the column is a drawn row. */
@@ -1049,13 +1060,22 @@ export class GridView {
     this.schedule()
   }
 
+  /** Marks rows whose tracked key is not yet placed in this revision so the highlight of a selection held there is withheld until placed. */
+  setUnplaced(rows: readonly number[]): void {
+    if (this.disposed) return
+    const next = new Set(rows)
+    if (next.size === this.unplaced.size && [...next].every(row => this.unplaced.has(row))) return
+    this.unplaced = next
+    this.schedule()
+  }
+
   /**
    * Shows another result with the same columns in place of this one (a live table's next revision or segment): widths and
    * scroll stay, the first row shown, the active cell and each block move through `mapRow` (swap.ts), and `muted` rows
    * (departed) are muted until the next swap; `top` puts the view at that offset instead (a restarted live log). Reads of
    * the old result stop; the old result is not closed (its owner does).
    */
-  swap(handle: GridSource, descriptor: ResultDescriptor, mapRow: RowMap, o: { readonly muted?: readonly number[]; readonly top?: number } = {}): void {
+  swap(handle: GridSource, descriptor: ResultDescriptor, mapRow: RowMap, o: { readonly muted?: readonly number[]; readonly top?: number; readonly unplaced?: readonly number[] } = {}): void {
     if (this.disposed) return
     if (toneColumnOf(descriptor) !== this.tone || visibleColumnCount(descriptor) !== this.columns || descriptor.columns.length !== this.descriptor.columns.length) throw new Error('A swapped result must have the grid\'s columns.')
     const state = this.o.state
@@ -1078,6 +1098,7 @@ export class GridView {
     if (this.sizes) { this.sizes.dispose(); this.sizes = this.sizesFor(handle) }
     this.stopHandle = handle.subscribe(() => this.schedule())
     this.muted = new Set(o.muted ?? [])
+    this.unplaced = new Set(o.unplaced ?? [])
     this.highlights = this.highlightSets.find(set => set.handle === handle)
     const selection = this.sourceSelection()
     if (selection) {
@@ -1146,6 +1167,7 @@ export class GridView {
    *  other was chosen in its place. */
   clearSelection(): void {
     const { state } = this.o
+    this.unplaced = new Set()
     if (state.cleared && !state.selection) return
     state.cleared = true
     state.selection = state.drawnSelection = undefined
@@ -1290,18 +1312,20 @@ export class GridView {
   /** Takes a selection as drawn; the state and the owner get it in the result's rows and columns. */
   private select(selection: GridSelection): void {
     this.o.state.cleared = undefined
+    const hadUnplaced = this.unplaced.size > 0
+    if (hadUnplaced) this.unplaced = new Set()
     if (!this.rotated) {
       if (this.columnView.isDefault) {
-        if (selection === this.o.state.selection) return
+        if (selection === this.o.state.selection && !hadUnplaced) return
         this.o.state.drawnSelection = undefined
         this.o.state.selection = selection
       } else {
-        if (selection === this.o.state.drawnSelection) return
+        if (selection === this.o.state.drawnSelection && !hadUnplaced) return
         this.o.state.drawnSelection = selection
         this.o.state.selection = mapSelectionToDescriptor(selection, this.columnView)
       }
     } else {
-      if (selection === this.selection()) return
+      if (selection === this.selection() && !hadUnplaced) return
       this.o.state.drawnSelection = undefined
       this.turnedTo = selection
       this.o.state.selection = this.turnedFrom = rotateSelection(selection)
@@ -2685,8 +2709,13 @@ export class GridView {
   private paint(range: VisibleRange, headerRange: VisibleRange, rows: number, columns: number, rebased: boolean, columnsMoved: boolean, scrollMoved: boolean): void {
     const selection = this.selection()
     const window: CellRange = { top: range.firstRow, bottom: range.lastRow, left: this.pinnedCount > 0 ? 0 : range.firstColumn, right: Math.max(range.lastColumn, this.pinnedCount - 1) }
-    const ranges = selection ? windowRanges(selection, rows, columns, window) : []
+    // A block is drawn whole or not at all: with one end at another row's place, the rows between are not the chosen ones either.
+    const hideUnplaced = !this.rotated && this.unplaced.size > 0
+    const held = (cell: { readonly row: number }) => !this.unplaced.has(Math.min(cell.row, rows - 1))
+    const drawn = hideUnplaced && selection ? { ...selection, blocks: selection.blocks.filter(block => block.kind === 'columns' || block.kind === 'all' || held(block.anchor) && held(block.focus)) } : selection
+    const ranges = drawn ? windowRanges(drawn, rows, columns, window) : []
     const active = selection && rows > 0 && columns > 0 ? { row: Math.min(selection.active.row, rows - 1), column: Math.min(selection.active.column, columns - 1) } : undefined
+    const drawnActive = hideUnplaced && active && !held(active) ? undefined : active
     const tiles = new Map<number, RowWindow | null>()
     const shape = this.tiles
     const tile = (row: number, column: number): RowWindow | null => {
@@ -2704,21 +2733,21 @@ export class GridView {
       for (let row = range.firstRow; row <= range.lastRow; row++) {
         const slot = this.rowSlots[slotOf(ring, row, count)]
         used.add(slot)
-        const cell = this.paintRow(slot, row, range, ranges, active, tile, rebased, columnsMoved)
+        const cell = this.paintRow(slot, row, range, ranges, drawnActive, tile, rebased, columnsMoved)
         if (cell) activeCell = cell
       }
     }
     for (const slot of this.rowSlots) if (!used.has(slot)) this.hideRow(slot)
     // The active row always has a slot, so aria-activedescendant resolves even when it is scrolled out of view; it sits
     // before or after the rows shown, as its row does.
-    if (active && (active.row < range.firstRow || active.row > range.lastRow)) {
-      const first = active.row < range.firstRow
+    if (drawnActive && (drawnActive.row < range.firstRow || drawnActive.row > range.lastRow)) {
+      const first = drawnActive.row < range.firstRow
       if (first !== this.pinFirst) {
         this.pinFirst = first
         if (first) this.rowsEl.prepend(this.pinSlot.el)
         else this.rowsEl.append(this.pinSlot.el)
       }
-      const cell = this.paintRow(this.pinSlot, active.row, { ...range, firstColumn: active.column, lastColumn: active.column - 1 }, ranges, active, tile, rebased, columnsMoved)
+      const cell = this.paintRow(this.pinSlot, drawnActive.row, { ...range, firstColumn: drawnActive.column, lastColumn: drawnActive.column - 1 }, ranges, drawnActive, tile, rebased, columnsMoved)
       if (cell) activeCell = cell
     } else this.hideRow(this.pinSlot)
     this.paintHeaders(headerRange, ranges, columnsMoved, tile)

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEventHandler, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { nameEnds, serverNameParts } from '../../../shared/server-name.ts'
@@ -743,6 +743,8 @@ export interface SearchPanelProps {
   readonly options?: ReactNode
   /** Compact inline controls beside the pane's search box (Object Explorer's Filter Settings and Group by Schema). */
   readonly inlineTools?: ReactNode
+  /** A press on the search row and the lines under it, also beside their controls (the pane keeps the focus in its tree). */
+  readonly onChromeMouseDown?: MouseEventHandler<HTMLDivElement>
 }
 
 /**
@@ -750,7 +752,7 @@ export interface SearchPanelProps {
  * Word and Use Regular Expression, the filters (names, definitions or both, and the object types), what the index holds, and the hits, which reveal
  * their object in Object Explorer, and whose context menu (search.hit.context) selects, scripts and copies it.
  */
-export default function SearchPanel({ searchId, layout, inputRef, onLeave, options, inlineTools }: SearchPanelProps) {
+export default function SearchPanel({ searchId, layout, inputRef, onLeave, options, inlineTools, onChromeMouseDown }: SearchPanelProps) {
   const workbench = useWorkbench()
   const { objectSearch, explorer, commands, platform, searchDetails } = workbench
   const pane = layout === 'pane'
@@ -1420,7 +1422,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
   }
   return <div ref={root} className={`object-search object-search-${layout}`} data-sized={sized ? '' : undefined} data-hits={pane && showHits ? '' : undefined} style={sized ? { height: `${paneSize! * 100}%` } : heldHeight.current ? { height: heldHeight.current } : undefined}>
-    <div className="object-search-query">
+    <div className="object-search-query" onMouseDown={onChromeMouseDown}>
       <div className="object-search-bar">
         <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
           maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} aria-invalid={invalid || undefined} onChange={text => set({ text })} onKeyDown={onInputKey}>

@@ -818,8 +818,8 @@ try {
   await page.keyboard.press('Control+A')
   await page.keyboard.press('Control+Shift+C')
   await expect.poll(clipboard).toBe([['Name', 'Type', 'Nullable', 'Key', 'Identity', 'Computed', 'Default', 'Definition'],
-    ['Id', 'int', 'False', 'PK', '1, 1', 'NULL', 'NULL', '[Id] int IDENTITY(1,1) NOT NULL'],
-    ['CustomerName', 'nvarchar(50)', 'True', 'NULL', 'NULL', 'NULL', "(N'')", "[CustomerName] nvarchar(50) NULL DEFAULT (N'')"]].map(row => row.join('\t')).join(eol))
+    ['Id', 'int', 'False', 'PK', '1, 1', '', '', '[Id] int IDENTITY(1,1) NOT NULL'],
+    ['CustomerName', 'nvarchar(50)', 'True', '', '', '', "(N'')", "[CustomerName] nvarchar(50) NULL DEFAULT (N'')"]].map(row => row.join('\t')).join(eol))
   // A card's list has no Save Results As (a Peek tab's does).
   await gridCell(peekColumns, 0, 0).click({ button: 'right' })
   expect(await menuItemNames(menu('Query output'), { disabled: true })).toContain('Save Results As…')
@@ -963,7 +963,12 @@ try {
   await expect(dependencyNode(dependencies, 'dbo.Orders, Cycle: already above on this branch')).toBeVisible()
   expect((await stubCalls('explorer.dependencies')).map(call => call.target.name)).toEqual(['Orders', 'vOrders'])
   await dependencies.getByRole('radio', { name: 'Objects on which dbo.Orders depends', exact: true }).check()
-  await expect(dependencyNode(dependencies, 'Crm.dbo.Customers, In another database: not followed')).toBeVisible()
+  const remoteDep = dependencyNode(dependencies, 'Crm.dbo.Customers, In another database: not followed')
+  await expect(remoteDep).toBeVisible()
+  // UI-230: selecting a leaf dependency keeps the dialog height and selected-object fact count unchanged.
+  const depHeightBefore = Math.round((await dependencies.boundingBox()).height)
+  await remoteDep.click()
+  expect(Math.round((await dependencies.boundingBox()).height)).toBe(depHeightBefore)
   expect((await stubCalls('explorer.dependencies')).at(-1)).toMatchObject({ direction: 'uses' })
   await page.keyboard.press('Escape')
   await expect(dependencies).toBeHidden()
@@ -1097,6 +1102,17 @@ try {
   await select('server-a', 'Databases', 'AppData', 'Tables', 'dbo.table1')
   await expect(explorerFreshnessScope(page)).toHaveText('Tables')
   await expect(explorerServerCount(page)).toHaveText('2 connected servers')
+  // UI-182: clicking Object Explorer's title or footer keeps keyboard focus on the tree so ArrowDown moves selection.
+  const selectedBeforeTitleClick = (await active())?.label
+  await page.locator(part.explorerHeader).getByText('Object Explorer', { exact: true }).click()
+  await expect(tree()).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  const selectedAfterTitleDown = (await active())?.label
+  expect(selectedAfterTitleDown).not.toBe(selectedBeforeTitleClick)
+  await explorerFooter(page).click()
+  await expect(tree()).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  expect((await active())?.label).toBe(selectedBeforeTitleClick)
   // The search box searches the server's object index, as Search Objects does, and leaves the tree as it is: no listing is
   // asked for, and the selection (which ORD does not match) stays selected.
   const listings = async () => (await stubCalls()).length
@@ -1615,14 +1631,18 @@ try {
     await page.keyboard.press('Control+A')
     await page.keyboard.press('Control+Shift+C')
     const searchEol = process.platform === 'win32' ? '\r\n' : '\n'
-    await expect.poll(clipboard).toBe([['Name', 'Type', 'Nullable', 'Key', 'Identity', 'Computed', 'Default', 'Definition'], ['Id', 'int', 'False', 'NULL', 'NULL', 'NULL', 'NULL', '[Id] int NOT NULL']].map(row => row.join('\t')).join(searchEol))
+    await expect.poll(clipboard).toBe([['Name', 'Type', 'Nullable', 'Key', 'Identity', 'Computed', 'Default', 'Definition'], ['Id', 'int', 'False', '', '', '', '', '[Id] int NOT NULL']].map(row => row.join('\t')).join(searchEol))
     expect(await stubCalls('explorer.children')).toHaveLength(searchChildren)
     await details.getByRole('radio', { name: 'Definition', exact: true }).click()
-    // The Details pane button hides the pane (and its reads) and shows it again on the selection.
+    // The Details pane button hides the pane (and its reads) and shows it again on the selection, with a visible pressed fill (UI-156).
     const toggleDetails = page.locator(part.objectSearchTab).getByRole('button', { name: 'Details pane', exact: true })
+    const pressedBg = await toggleDetails.evaluate(button => getComputedStyle(button).backgroundColor)
     await toggleDetails.click()
     await expect(details).toHaveCount(0)
     await expect(toggleDetails).toHaveAttribute('aria-pressed', 'false')
+    await page.mouse.move(0, 0)
+    const unpressedBg = await toggleDetails.evaluate(button => getComputedStyle(button).backgroundColor)
+    expect(pressedBg).not.toBe(unpressedBg)
     await toggleDetails.click()
     await expect(details).toHaveAccessibleName('Details: dbo.table2')
     // A procedure's text comes with its properties, the matched line in view.

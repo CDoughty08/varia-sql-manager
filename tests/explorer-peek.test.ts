@@ -972,16 +972,24 @@ describe('Peek kinds beyond modules', () => {
     expect(formatPeekValue({ format: 'kb' }, 8192)).toBe('8.00 MB')
   })
 
-  it('shows a list as a local table in its columns, its values worded as the properties are and NULL as NULL', () => {
+  it('shows a list as a local table in its columns, its values worded as the properties are and absent metadata as empty text (UI-275)', () => {
     const files = peekListTable(peekLists.files, [['Sales', 'ROWS', 8192, 'By 64 MB, unlimited', 'C:\\data\\Sales.mdf'], ['Log', 'LOG', null, null, null]])
     expect(files.columns.map(column => column.name)).toEqual(peekLists.files.columns.map(column => column.label))
-    expect(files.rows).toEqual([['Sales', 'Rows', '8.00 MB', 'By 64 MB, unlimited', 'C:\\data\\Sales.mdf'], ['Log', 'Log', null, null, null]])
-    const columns = peekListTable(peekLists.columns, [['Id', 'int', false, 'PK', '1, 1', null, null, '[Id] int IDENTITY(1,1) NOT NULL']])
+    expect(files.rows).toEqual([['Sales', 'Rows', '8.00 MB', 'By 64 MB, unlimited', 'C:\\data\\Sales.mdf'], ['Log', 'Log', '', '', '']])
+    const columns = peekListTable(peekLists.columns, [
+      ['Id', 'int', false, 'PK', '1, 1', null, null, '[Id] int IDENTITY(1,1) NOT NULL'],
+      ['Note', 'nvarchar(50)', true, null, null, null, '(NULL)', '[Note] nvarchar(50) NULL DEFAULT (NULL)']
+    ])
     expect(columns.columns.map(column => column.name)).toEqual(['Name', 'Type', 'Nullable', 'Key', 'Identity', 'Computed', 'Default', 'Definition'])
-    expect(columns.rows).toEqual([['Id', 'int', 'False', 'PK', '1, 1', null, null, '[Id] int IDENTITY(1,1) NOT NULL']])
+    expect(columns.rows).toEqual([
+      ['Id', 'int', 'False', 'PK', '1, 1', '', '', '[Id] int IDENTITY(1,1) NOT NULL'],
+      ['Note', 'nvarchar(50)', 'True', '', '', '', '(NULL)', '[Note] nvarchar(50) NULL DEFAULT (NULL)']
+    ])
+    const parameters = peekListTable(peekLists.parameters, [['@id', 'int', 'IN', null, '@id int']])
+    expect(parameters.rows).toEqual([['@id', 'int', 'IN', '', '@id int']])
     const keyColumns = peekListTable(peekLists.keyColumns, [['CustomerId', 'Id', null, 'int'], ['OrderId', null, true, 'bigint']])
     expect(keyColumns.columns.map(column => column.name)).toEqual(['Column', 'Referenced column', 'Descending', 'Type'])
-    expect(keyColumns.rows).toEqual([['CustomerId', 'Id', null, 'int'], ['OrderId', null, 'True', 'bigint']])
+    expect(keyColumns.rows).toEqual([['CustomerId', 'Id', '', 'int'], ['OrderId', '', 'True', 'bigint']])
     const tableObjects = peekListTable(peekLists.tableObjects, [['Primary key', 'PK_Orders', 'Clustered ([Id])', 'Active'], ['Foreign key', 'FK_Orders_Cust', '([CustomerId]) → [dbo].[Customers] ([Id])', 'Trusted']])
     expect(tableObjects.columns.map(column => column.name)).toEqual(['Kind', 'Name', 'Summary', 'Status'])
     expect(tableObjects.rows).toEqual([['Primary key', 'PK_Orders', 'Clustered ([Id])', 'Active'], ['Foreign key', 'FK_Orders_Cust', '([CustomerId]) → [dbo].[Customers] ([Id])', 'Trusted']])

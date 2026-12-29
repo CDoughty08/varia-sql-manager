@@ -2625,7 +2625,8 @@ and the "n new rows" button.
 - **Snapshot revisions.** After each applied tick, before acknowledging, the grid prepares the new revision's rows
   (`GridView.prepare`, ≤ 250 ms) then swaps. It tracks the selected rows plus neighbours and the first row shown (≤ 64)
   with `track` (sent only when the list changes), `linger` counting the selected keys, and maps rows to where the backend says their keys went; an unanswered
-  selected key stays pinned until a revision places it. A view at the very top stays at the top. Departed rows are muted for
+  selected key stays pinned until a revision places it, and its highlight is withheld unless the grid reads that key at the same
+  index. A view at the very top stays at the top. Departed rows are muted for
   their one revision. A disposed grid sends an empty list.
 - **Picked rows** (`pickedRows`, a grid whose rows its owner's commands act on: the job monitors and Activity Monitor's
   session panes). No first cell is selected on its own, and a menu asked for on the corner picks none. In the job monitors
