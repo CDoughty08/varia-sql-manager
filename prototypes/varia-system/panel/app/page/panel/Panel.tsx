@@ -52,7 +52,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   const [ending, setEnding] = useState<'ok' | 'apply'>(), [settling, setSettling] = useState(0), [did, setDid] = useState<{ readonly failed?: string }>(), [leaving, setLeaving] = useState(false)
   const now = useRef({ changed, ending, leaving }), okButton = useRef<HTMLButtonElement>(null), keepButton = useRef<HTMLButtonElement>(null), back = useRef<{ readonly at: HTMLElement; readonly field: string | undefined }>(undefined)
   now.current = { changed, ending, leaving }
-  // A question about an earlier value may still be on its way, for example to a server that does not answer. Nobody waits for that one.
+  // A question about an earlier value may still be on its way, and take long. Nobody waits for that one.
   const belongs = step.settings.flatMap(setting => { const asked = describedFor(setting, step, values); return [`button ${setting.id}`, ...asked === undefined ? [] : [answerKey(setting, asked)]] })
   const waits = settling > 0 || belongs.some(key => asking[key]?.busy), held = ending === 'ok' || leaving
   const stopEnding = (failed?: string) => { setEnding(undefined); if (failed) { setDid({ failed }); if (!document.activeElement?.closest('.dialog-footer')) okButton.current?.focus() } }

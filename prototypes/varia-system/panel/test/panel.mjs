@@ -477,31 +477,31 @@ await runCases({
   'OK does not wait for an answer about an earlier table, and its error calls nothing off': async () => {
     for (const late of [true, false]) {
       await using('write', { connections: { warehouse: 'nothing' } }, async ({ app, page, endedBy, hands: { find, reach, type, retype } }) => {
-        // Both questions for columns stay open until the test answers them.
+        // Questions for columns stay open until the test answers them. There can be one more, about a name that is only half typed.
         await app.evaluate(() => {
           const { extension } = globalThis, ask = extension.ask.bind(extension)
-          globalThis.open = []
-          extension.ask = question => question.method === 'FindColumns' ? new Promise(done => globalThis.open.push(done)) : ask(question)
+          globalThis.open = {}
+          extension.ask = question => question.method === 'FindColumns' ? new Promise(done => { globalThis.open[question.draft.settings.Table.value] = done }) : ask(question)
         })
-        const asked = count => until(`question ${count}`, () => app.evaluate((_, count) => globalThis.open.length === count, count)), waits = 'Waiting for the extension. Then it is applied.'
+        const asked = table => until(`the question about ${table}`, () => app.evaluate((_, table) => table in globalThis.open, table)), waits = 'Waiting for the extension. Then it is applied.'
         await reach('combobox', 'Connection')
         await type('warehouse')
         await reach('combobox', 'Table')
         await type('dbo.Old')
         await reach('button', 'Table: Fixed')
-        await asked(1)
+        await asked('dbo.Old')
         await reach('combobox', 'Table', 'Shift+Tab')
         await retype('dbo.Orders')
         await find('button', 'OK').click()
-        await asked(2)
+        await asked('dbo.Orders')
         await until('the word that it waits', async () => await state(page) === waits)
         if (late) {
-          await app.evaluate(() => globalThis.open[0]({ ok: false, why: 'failed', message: 'There is no such table.' }))
+          await app.evaluate(() => globalThis.open['dbo.Old']({ ok: false, why: 'failed', message: 'There is no such table.' }))
           // Another question to the page, so what the answer does is drawn.
           await page.evaluate(() => new Promise(done => setTimeout(done, 100)))
           same([await state(page), page.isClosed()], [waits, false])
         }
-        await endedBy(app.evaluate((_, items) => globalThis.open[1]({ ok: true, result: { items } }), orders))
+        await endedBy(app.evaluate((_, items) => globalThis.open['dbo.Orders']({ ok: true, result: { items } }), orders))
       })
       same([saved().Table, savedStep(folder).described.Map.items.length], [fixed('dbo.Orders'), orders.length])
     }
