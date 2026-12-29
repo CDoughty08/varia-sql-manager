@@ -148,6 +148,8 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
   private revealDue = false
   /** Set while the keyboard comes to a tab: given back by a menu or dialog, or new there by a key, a press, a script or a screen reader. */
   private arrival?: 'new' | 'returned'
+  /** What had the keyboard when the user went to another window: it is still the active element, and gets `focusin` again on the way back. */
+  private leftWindowWith?: EventTarget
   private readonly pointer: ReturnType<typeof afterPointer>
   private gesture?: { pinned: boolean; x: number; y: number; last: number; total: number; control?: number }
   private readonly disposables: { dispose(): void }[] = []
@@ -194,6 +196,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     this.list.addEventListener('pointerleave', this.pointerLeft)
     this.list.addEventListener('scroll', this.resetScroll)
     this.list.addEventListener('focusin', this.focusArrived)
+    this.list.addEventListener('focusout', this.focusLeft)
     this.disposables.push(
       group.api.onDidActivePanelChange(() => this.refresh()),
       { dispose: this.adapter.store.subscribe(() => this.schedule()) },
@@ -245,8 +248,14 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     if (event.button === 0 ? target.closest('.tab-close') : event.button === 1 && target.closest('.dv-tab')) this.heldCellWidth ??= this.lastCellWidth
   }
 
+  private focusLeft = (event: FocusEvent): void => {
+    this.leftWindowWith = event.target && event.target === this.list.ownerDocument.activeElement ? event.target : undefined
+  }
+
   private focusArrived = (event: FocusEvent): void => {
-    if (isElement(event.target) && event.target.closest('.dv-tab')) this.arrival = focusGivenBack(event) ? 'returned' : 'new'
+    const back = event.target === this.leftWindowWith && !event.relatedTarget
+    this.leftWindowWith = undefined
+    if (isElement(event.target) && event.target.closest('.dv-tab')) this.arrival = back || focusGivenBack(event) ? 'returned' : 'new'
     this.refresh()
     this.arrival = undefined
   }
@@ -584,6 +593,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     this.pointer.dispose()
     this.list.removeEventListener('scroll', this.resetScroll)
     this.list.removeEventListener('focusin', this.focusArrived)
+    this.list.removeEventListener('focusout', this.focusLeft)
   }
 }
 
