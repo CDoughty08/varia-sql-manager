@@ -281,16 +281,7 @@ export class SsisRemoteAndPluginsController {
       ...(active.input.targetId ? { targetId: active.input.targetId } : {}),
       updates: [...updates]
     })))
-    if (res.apply.ok && res.apply.changed) {
-      const cur = this.host.getSnapshot()
-      const pkgId = active.input.packageId
-      this.host.patch({
-        packageReloadSeqByPackage: {
-          ...cur.packageReloadSeqByPackage,
-          [pkgId]: (cur.packageReloadSeqByPackage[pkgId] ?? 0) + 1
-        }
-      })
-    }
+    if (res.apply.ok && res.apply.changed) this.host.raisePackageReload([active.input.packageId])
     if (keptOutsideVersion(res.outsideChange)) {
       // After Reload the dialog still shows the values of the version that is gone.
       if (res.outsideChange?.answer === 'reload') this.closeRemoteExtensionEditor()
@@ -376,16 +367,7 @@ export class SsisRemoteAndPluginsController {
         clientDpiScale: typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1
       })))
       if (!this.host.isDisposed()) {
-        const cur = this.host.getSnapshot()
-        if (res.changed) {
-          const pkgId = origin.input.packageId
-          this.host.patch({
-            packageReloadSeqByPackage: {
-              ...cur.packageReloadSeqByPackage,
-              [pkgId]: (cur.packageReloadSeqByPackage[pkgId] ?? 0) + 1
-            }
-          })
-        }
+        if (res.changed) this.host.raisePackageReload([origin.input.packageId])
         const live = this.host.getSnapshot().remoteWinFormsSession
         if (live && live.sessionId === sessionId) {
           this.host.patch({

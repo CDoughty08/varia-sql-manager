@@ -13,10 +13,12 @@ import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { SsisScriptEditorHost, maxScriptSessions } from '../src/main/ssis-studio/script-lang-ipc'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { packageLinks } from './fixtures/package-links'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { createSsisSessionStores } from '../src/renderer/src/ssis-studio/ssis-document-types'
 import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import { ControlFlowHistory, addExecutableFromToolbox } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
-import { DataFlowHistory, addDataFlowComponentFromToolbox } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { DataFlowHistory, addDataFlowComponentFromToolbox, buildDataFlowScene } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import {
   ScriptSessionStore,
   scriptFileKey,
@@ -307,6 +309,8 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         saveDataFlow,
         registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
         markDocumentClean: id => studio.markDocumentClean(id),
+        isLinking: id => studio.packageLinks.isLocked(id),
+        afterLink: (id, write) => studio.packageLinks.after(id, write),
         detachActiveDataViewers,
         scrubDataViewers
       })
@@ -429,6 +433,295 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(store.has('pkg-1')).toBe(false)
       expect(detachActiveDataViewers).toHaveBeenCalledWith('pkg-1')
       expect(scrubDataViewers).toHaveBeenCalledWith('pkg-1')
+    })
+
+    it('writes no layout while a shared script is linked, and all of it once the link has ended', async () => {
+      const links = packageLinks(), locked: boolean[] = [], taskRef = 'Package\\Load'
+      const savePackageLayout = vi.fn(async (_input: import('../src/shared/ssis-studio/graph').SsisSavePackageLayoutInput): Promise<SsisSavePackageLayoutResult> => { locked.push(links.isLocked('pkg')); return { saved: true } })
+      const layout = { schemaVersion: 1, packageName: 'Load', seededFromDesignTime: false, controlFlow: { nodes: {}, annotations: [] }, dataFlows: {}, eventHandlers: {} }
+      const saveDataFlow = vi.fn(async (input: import('../src/shared/ssis-studio/dataflow').SsisSaveDataFlowInput) => ({
+        saved: true, layoutSaved: true, componentCount: 2, dataFlow: {
+          packageId: 'pkg', packageName: 'Load', protectionLevel: 'DontSaveSensitive', taskId: 'load', taskName: 'Load', taskRefId: taskRef, paths: [], hasCycles: false, cycleComponentIds: [], taskLayout: input.taskLayout!, layout,
+          tracesByLineageId: {}, diagnostics: [],
+          components: history.current.components.map((comp, index) => index === 0 ? comp : { ...comp, columns: ['A', 'B', 'C', 'D'].map(name => ({
+            lineageId: name, name, formattedType: 'i4', componentId: comp.id, componentName: comp.name, originComponentId: comp.id, originComponentName: comp.name, isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+          })) })
+        }
+      }) as unknown as import('../src/shared/ssis-studio/dataflow').SsisSaveDataFlowResult)
+      const store = new PackageDesignerSessionStore({
+        savePackageGraph: vi.fn(), savePackageLayout, saveDataFlow, registerDirtyDocument: () => ({ dispose() {} }), markDocumentClean() {},
+        isLinking: id => links.isLocked(id), afterLink: (id, write) => links.after(id, write)
+      })
+      cleanups.push(() => { store.dispose() })
+      const session = store.ensure('pkg', 'Load.dtsx')
+      session.loaded = true
+      session.authoritativeLayout = layout
+      const below = addDataFlowComponentFromToolbox({ components: [], paths: [], layout: { nodes: {}, annotations: [] } }, 'Sort', { x: 400, y: 200 }, taskRef)
+      const history = new DataFlowHistory(below.state)
+      const grows = addDataFlowComponentFromToolbox(below.state, 'Sort', { x: 400, y: 100 }, taskRef)
+      history.pushLogical(grows.state)
+      session.dataFlows.set('load', {
+        history, taskMeta: { taskId: 'load', taskName: 'Load', taskRefId: taskRef }, tracesByLineageId: {}, diagnostics: [], selectedComponents: new Set(), selectedPaths: new Set(), activeLineageId: null, propagationPlan: null,
+        propagationPrevCols: [], unsavedNewTask: false
+      })
+      const settled = () => history.current.layout.nodes[grows.created.refId]
+      const first = settled()
+
+      // The save is a step of the link itself, so waiting for the link in it would never end.
+      await links.run('pkg', async () => {
+        expect(await store.saveDataFlowTask('pkg', 'load')).toBe(true)
+        expect(settled()).not.toEqual(first)
+        store.scheduleControlFlowLayoutSave('pkg', { ...layout, controlFlow: { nodes: { 'Package\\Load': { x: 5, y: 5, width: 228, height: 64 } }, annotations: [] } }, { delayMs: 0 })
+        await new Promise(resolve => setTimeout(resolve, 5))
+        expect(savePackageLayout).not.toHaveBeenCalled()
+      })
+      await links.whenFree('pkg')
+      await vi.waitFor(() => expect(savePackageLayout).toHaveBeenCalledTimes(2))
+      expect(locked).toEqual([false, false])
+      const last = savePackageLayout.mock.lastCall![0].layout
+      expect(last.dataFlows[taskRef]!.nodes[grows.created.refId]).toEqual(settled())
+      expect(last.controlFlow.nodes['Package\\Load']).toMatchObject({ x: 5, y: 5 })
+      expect(session.dfLayoutUnwritten).toBe(false)
+
+      // A move of the user waits in the same way.
+      const dragged = { ...history.current.layout, nodes: { ...history.current.layout.nodes, [grows.created.refId]: { x: 900, y: 40, width: 246, height: 56 } } }
+      await links.run('pkg', async () => {
+        store.scheduleDataFlowLayoutSave('pkg', taskRef, dragged, { taskId: 'load', delayMs: 0 })
+        await vi.waitFor(() => expect(session.dfPendingLayoutTimer).toBeNull())
+        await new Promise(resolve => setTimeout(resolve))
+        expect(savePackageLayout).toHaveBeenCalledTimes(2)
+      })
+      await vi.waitFor(() => expect(savePackageLayout).toHaveBeenCalledTimes(3))
+      expect(locked).toEqual([false, false, false])
+      expect(savePackageLayout.mock.lastCall![0].layout.dataFlows[taskRef]).toEqual(dragged)
+
+      // Nobody waits for the write that comes after the link, so it says itself that it failed.
+      savePackageLayout.mockRejectedValueOnce(new Error('disk full'))
+      const notified = vi.fn()
+      store.subscribe('pkg', notified)
+      await links.run('pkg', async () => { expect(await store.saveSettledDataFlowLayout('pkg', 'load', taskRef, dragged)).toBe('') })
+      expect(session.dfSaveError).toBe('')
+      await vi.waitFor(() => expect(session.dfSaveError).toBe('disk full'))
+      expect(notified).toHaveBeenCalled()
+      expect(session.dfLayoutUnwritten).toBe(true)
+    })
+
+    it('waits for the studio\'s own link lock in the stores that the app makes', async () => {
+      const studio = createStudio(), written: boolean[] = [], layout = { nodes: { 'Package\\Load\\Sort': { x: 5, y: 5, width: 246, height: 56 } }, annotations: [] }
+      const savePackageLayout = vi.spyOn(studio, 'savePackageLayout').mockImplementation(async () => { written.push(studio.packageLinks.isLocked('pkg')); return { saved: true } })
+      const { packages } = createSsisSessionStores({ ssisStudio: studio, monaco: {} as never }, () => true)
+      cleanups.push(() => { packages.dispose(); studio.dispose() })
+      packages.ensure('pkg', 'Load.dtsx')
+      await studio.packageLinks.run('pkg', async () => {
+        // As a step of the link does: the answer comes at once, and the write waits.
+        expect(await packages.saveSettledDataFlowLayout('pkg', 'load', 'Package\\Load', layout)).toBe('')
+        await new Promise(resolve => setTimeout(resolve))
+        expect(savePackageLayout).not.toHaveBeenCalled()
+      })
+      await vi.waitFor(() => expect(savePackageLayout).toHaveBeenCalledTimes(1))
+      expect(written).toEqual([false])
+      expect(savePackageLayout.mock.lastCall![0].layout.dataFlows['Package\\Load']).toEqual(layout)
+    })
+
+    it('UI-018: keeps neighbour positions stable and persists adjusted layout when canonical save grows a component (Save Data Flow and package Save)', async () => {
+      const studio = createStudio()
+      const taskRef = 'Package\\LoadSales'
+      const savePackageLayout = vi.fn(async (_input: import('../src/shared/ssis-studio/graph').SsisSavePackageLayoutInput): Promise<SsisSavePackageLayoutResult> => ({ saved: true }))
+      let canonicalComponents: readonly import('../src/shared/ssis-studio/dataflow').SsisDataFlowComponentDto[] = []
+      const task2Ref = 'Package\\LoadSummary'
+      let task2Components: readonly import('../src/shared/ssis-studio/dataflow').SsisDataFlowComponentDto[] = []
+      const saveDataFlow = vi.fn(async (input: import('../src/shared/ssis-studio/dataflow').SsisSaveDataFlowInput): Promise<import('../src/shared/ssis-studio/dataflow').SsisSaveDataFlowResult> => {
+        const isTask2 = input.taskId === 'df-load-summary'
+        const resolvedRef = isTask2 ? task2Ref : taskRef
+        const resolvedComps = isTask2 ? task2Components : canonicalComponents
+        return {
+          saved: true,
+          layoutSaved: true,
+          componentCount: resolvedComps.length,
+          dataFlow: {
+            packageId: input.packageId,
+            packageName: 'LoadSales',
+            protectionLevel: 'DontSaveSensitive',
+            taskId: input.taskId,
+            taskName: isTask2 ? 'LoadSummary' : 'LoadSales',
+            taskRefId: resolvedRef,
+            components: resolvedComps,
+            paths: [],
+            hasCycles: false,
+            cycleComponentIds: [],
+            taskLayout: input.taskLayout ?? { nodes: {}, annotations: [] },
+            layout: {
+              schemaVersion: 1,
+              packageName: 'LoadSales',
+              seededFromDesignTime: false,
+              controlFlow: { nodes: {}, annotations: [] },
+              dataFlows: { [resolvedRef]: input.taskLayout ?? { nodes: {}, annotations: [] } },
+              eventHandlers: {}
+            },
+            tracesByLineageId: {},
+            diagnostics: []
+          }
+        }
+      })
+
+      const store = new PackageDesignerSessionStore({
+        savePackageGraph: vi.fn(async () => ({ saved: true, layoutSaved: true, executableCount: 1 })),
+        savePackageLayout,
+        saveDataFlow,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id),
+        isLinking: id => studio.packageLinks.isLocked(id),
+        afterLink: (id, write) => studio.packageLinks.after(id, write),
+        detachActiveDataViewers: vi.fn(),
+        scrubDataViewers: vi.fn()
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      const session = store.ensure('pkg-sales', 'LoadSales.dtsx', 'proj-1')
+      session.loaded = true
+      session.authoritativeLayout = {
+        schemaVersion: 1,
+        packageName: 'LoadSales',
+        seededFromDesignTime: false,
+        controlFlow: { nodes: {}, annotations: [] },
+        dataFlows: {},
+        eventHandlers: {}
+      }
+
+      // Place Dst FactSales at (400, 200) and Script Source (56 px tall, no error output yet) at (400, 100) right above it.
+      const base = addDataFlowComponentFromToolbox({ components: [], paths: [], layout: { nodes: {}, annotations: [] } }, 'OleDbDestination', { x: 400, y: 200 }, taskRef)
+      const dfHist = new DataFlowHistory(base.state)
+      const added = addDataFlowComponentFromToolbox(dfHist.current, 'ScriptComponent', { x: 400, y: 100 }, taskRef, {
+        scriptRole: 'Source',
+        nameOverride: 'Script Source'
+      })
+      dfHist.pushLogical(added.state)
+
+      // Backend save adds ErrorCode & ErrorColumn to Script Source (+30 px height), which would otherwise push Dst FactSales down.
+      canonicalComponents = dfHist.current.components.map(c => c.id === added.created.id
+        ? {
+            ...c,
+            columns: [
+              {
+                lineageId: `${c.refId}.Outputs[Err].Columns[ErrorCode]`, name: 'ErrorCode', dataType: 'i4', formattedType: 'i4',
+                componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name,
+                isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
+              },
+              {
+                lineageId: `${c.refId}.Outputs[Err].Columns[ErrorColumn]`, name: 'ErrorColumn', dataType: 'i4', formattedType: 'i4',
+                componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name,
+                isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
+              }
+            ]
+          }
+        : c)
+
+      session.dataFlows.set('df-load-sales', {
+        history: dfHist,
+        taskMeta: { taskId: 'df-load-sales', taskName: 'LoadSales', taskRefId: taskRef },
+        tracesByLineageId: {},
+        diagnostics: [],
+        selectedComponents: new Set([added.created.id]),
+        selectedPaths: new Set(),
+        activeLineageId: null,
+        propagationPlan: null,
+        propagationPrevCols: [],
+        camera: { x: 0, y: 0, scale: 0.58 },
+        unsavedNewTask: false
+      })
+      // Add a second dirty Data Flow task (active) to verify saving Task 1 persists its settled layout
+      // immediately and is not cancelled when Task 2 saves or when the package tab closes immediately afterward.
+      const task2Hist = new DataFlowHistory({ components: [], paths: [], layout: { nodes: {}, annotations: [] } })
+      const task2Added = addDataFlowComponentFromToolbox(task2Hist.current, 'Sort', { x: 80, y: 80 }, task2Ref)
+      task2Hist.pushLogical(task2Added.state)
+      task2Components = task2Hist.current.components
+      session.activeDataFlowId = 'df-load-summary'
+      session.dataFlows.set('df-load-summary', {
+        history: task2Hist,
+        taskMeta: { taskId: 'df-load-summary', taskName: 'LoadSummary', taskRefId: task2Ref },
+        tracesByLineageId: {},
+        diagnostics: [],
+        selectedComponents: new Set([task2Added.created.id]),
+        selectedPaths: new Set(),
+        activeLineageId: null,
+        propagationPlan: null,
+        propagationPrevCols: [],
+        camera: { x: 0, y: 0, scale: 1 },
+        unsavedNewTask: false
+      })
+      store.syncDataFlowDirty('pkg-sales')
+
+      // Flush via package Save path (flushAllDirtyDataFlows -> saveDataFlowTask -> replaceCanonicalModelInPlace)
+      const ok = await store.flushAllDirtyDataFlows('pkg-sales')
+      expect(ok).toBe(true)
+      expect(dfHist.isLogicalDirty).toBe(false)
+
+      const afterScene = buildDataFlowScene(dfHist.current.components, dfHist.current.paths, dfHist.current.layout)
+      const dstAfter = afterScene.componentById.get(base.created.id)!
+      const srcAfter = afterScene.componentById.get(added.created.id)!
+      expect([dstAfter.x, dstAfter.y]).toEqual([400, 200])
+      expect(srcAfter.height).toBe(86)
+      expect(srcAfter.y).toBe(200 - 44 - 86)
+
+      // Settled layout was persisted BEFORE flushAllDirtyDataFlows resolved (no timer flush needed) and survives immediate close!
+      expect(savePackageLayout).toHaveBeenCalledTimes(1)
+      const persistedTaskLayout = savePackageLayout.mock.calls[0]?.[0]?.layout.dataFlows[taskRef]
+      // The place only: the height its columns give it is not kept.
+      expect(persistedTaskLayout?.nodes[added.created.refId]).toMatchObject({ x: srcAfter.x, y: srcAfter.y, height: 56 })
+
+      // A layout that could not be written is reported, and written by the next save, here that of the other Data Flow.
+      const growAgain = (name: string, x: number) => {
+        const below = addDataFlowComponentFromToolbox(dfHist.current, 'Sort', { x, y: 200 }, taskRef)
+        const more = addDataFlowComponentFromToolbox(below.state, 'ScriptComponent', { x, y: 100 }, taskRef, { scriptRole: 'Source', nameOverride: name })
+        dfHist.pushLogical(more.state)
+        const columns = canonicalComponents.find(c => c.id === added.created.id)!.columns
+        canonicalComponents = dfHist.current.components.map(c => c.id === more.created.id
+          ? { ...c, columns: columns.map(col => ({ ...col, lineageId: `${c.refId}.${col.name}`, componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name })) }
+          : c)
+        return more.created.refId
+      }
+      const editTask2 = (x: number) => {
+        task2Hist.pushLogical(addDataFlowComponentFromToolbox(task2Hist.current, 'Sort', { x, y: 80 }, task2Ref).state)
+        task2Components = task2Hist.current.components
+      }
+      const second = growAgain('Script Source 2', 1_000)
+      savePackageLayout.mockRejectedValueOnce(new Error('disk full'))
+      expect(await store.saveDataFlowTask('pkg-sales', 'df-load-sales')).toBe(true)
+      expect(session.dfSaveError).toBe('disk full')
+      // The save after it fails for a reason of its own, and the one after that says nothing any more.
+      editTask2(480)
+      saveDataFlow.mockRejectedValueOnce(new Error('locked'))
+      expect(await store.saveDataFlowTask('pkg-sales', 'df-load-summary')).toBe(false)
+      expect(session.dfSaveError).toContain('locked')
+      expect(await store.saveDataFlowTask('pkg-sales', 'df-load-summary')).toBe(true)
+      expect(session.dfSaveError).toBe('')
+      expect(savePackageLayout).toHaveBeenCalledTimes(3)
+      const retried = savePackageLayout.mock.lastCall![0].layout.dataFlows
+      expect(retried[taskRef]).toEqual(dfHist.current.layout)
+      expect(retried[taskRef]!.nodes[second]!.height).toBe(56)
+      expect(retried[task2Ref]).toEqual(task2Hist.current.layout)
+      editTask2(880)
+      expect(await store.saveDataFlowTask('pkg-sales', 'df-load-summary')).toBe(true)
+      expect(savePackageLayout).toHaveBeenCalledTimes(3)
+
+      // A drag while the layout is written is still to be saved after it.
+      growAgain('Script Source 3', 1_600)
+      session.activeDataFlowId = 'df-load-sales'
+      let written = () => {}
+      savePackageLayout.mockImplementationOnce(() => new Promise(resolve => { written = () => resolve({ saved: true }) }))
+      const saving = store.saveDataFlowTask('pkg-sales', 'df-load-sales')
+      await vi.waitFor(() => expect(savePackageLayout).toHaveBeenCalledTimes(4))
+      const dragged = { ...dfHist.current.layout, nodes: { ...dfHist.current.layout.nodes, [second]: { x: 2_000, y: 80, width: 246, height: 86 } } }
+      dfHist.pushLayout({ ...dfHist.current, layout: dragged })
+      store.scheduleDataFlowLayoutSave('pkg-sales', taskRef, dragged, { taskId: 'df-load-sales' })
+      written()
+      expect(await saving).toBe(true)
+      expect(dfHist.isLayoutDirty).toBe(true)
+      await store.flushPendingDataFlowLayout('pkg-sales')
+      expect(savePackageLayout.mock.lastCall![0].layout.dataFlows[taskRef]).toEqual(dragged)
+
+      store.disposePackage('pkg-sales')
+      expect(savePackageLayout).toHaveBeenCalledTimes(5)
     })
   })
 

@@ -4,7 +4,7 @@ import { FrameKind, FrameParser, HEADER_BYTES, ProtocolError, encodeFrame, type 
 import { queryHintLimits } from '../../shared/query-hints/facts'
 import { describeLimits } from '../../shared/query-hints/describe'
 import { decodeControl, encodeControl, encodeSensitiveControl } from '../../shared/ipc/wire/msgpack'
-import { PROTOCOL_VERSION, cancelReasons, errorCodes, errorReasons, limits as wire, type CancelReason, type ErrorCode } from '../../shared/ipc/wire/protocol'
+import { PROTOCOL_VERSION, cancelReasons, errorCodes, errorReasons, limits as wire, refusedFields, type CancelReason, type ErrorCode } from '../../shared/ipc/wire/protocol'
 import { backendMethods, methodPolicies } from '../../shared/ipc/methods'
 import type { BackendMethod } from '../../shared/contracts'
 import { BackendError, failureMessage, sentences } from './errors'
@@ -89,10 +89,11 @@ const helloSchema = z.object({
 })
 export type BackendHello = z.infer<typeof helloSchema>
 // A failed connection's details (docs/ipc.md): SQL Server's error number, state and class, the server that answered, and
-// the reason "certificate"; or BACKEND_ERROR's exception types.
+// the reason "certificate"; or BACKEND_ERROR's exception types; or the row and field an SSIS Studio save was refused for.
 export const errorDetailsSchema = z.object({
   number: z.number().int().min(-2_147_483_648).max(2_147_483_647).optional(), state: z.number().int().min(0).max(255).optional(), class: z.number().int().min(0).max(255).optional(),
-  server: z.string().max(wire.errorDetails.server).optional(), reason: z.enum(errorReasons).optional(), exception: z.string().max(wire.errorDetails.exception).optional()
+  server: z.string().max(wire.errorDetails.server).optional(), reason: z.enum(errorReasons).optional(), exception: z.string().max(wire.errorDetails.exception).optional(),
+  row: z.number().int().min(1).max(wire.errorDetails.rows).optional(), field: z.enum(refusedFields).optional()
 }).strict()
 const errorSchema = z.object({ code: z.string().max(64), message: z.string().max(wire.messages.errorCharacters), details: errorDetailsSchema.optional() }).strict()
 const goAwaySchema = z.object({ code: z.string().max(64), message: z.string().max(wire.messages.errorCharacters), versions: z.tuple([z.number().int(), z.number().int()]).optional() }).strict()

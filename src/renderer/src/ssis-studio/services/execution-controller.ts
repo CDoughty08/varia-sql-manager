@@ -1,5 +1,4 @@
 import {
-  dataViewerIsLive,
   ssisDataViewerLimits,
   type SsisDataViewerAttachSpec,
   type SsisDataViewerControlInput,
@@ -46,6 +45,8 @@ export class SsisExecutionController {
   private longRunsService: Pick<LongRunService, 'begin'> | undefined
   private readonly activeLocalLongRuns = new Map<string, Disposable>()
   readonly portabilityGenByPackage = new Map<string, number>()
+  /** How often each package's viewers were closed, so that a start can tell whether they were while it had no run id yet. */
+  private readonly viewerClosings = new Map<string, number>()
 
   constructor(
     private readonly host: SsisServiceHost,
@@ -161,15 +162,28 @@ export class SsisExecutionController {
     if (toStop.length === 0) return
     const stopCalls: Promise<unknown>[] = []
     for (const [pkgId, exec] of toStop) {
-      this.reducer.tombstonedRunPackages.add(`${exec.runId}\0${pkgId}`)
+      this.reducer.rememberRunPackageTombstone(exec.runId, pkgId)
       this.detachActiveDataViewers(pkgId)
       this.scrubDataViewers(pkgId)
       this.releaseLocalLongRun(exec.runId)
       if (this.host.api.ssisStudio?.stopExecution) {
-        stopCalls.push(this.host.api.ssisStudio.stopExecution({ runId: exec.runId }).catch(() => {}))
+        stopCalls.push(this.host.api.ssisStudio.stopExecution({ runId: exec.runId }).then(result => {
+          // Main no longer finds a run that has ended by itself.
+          if (result.ok && (result.value.stopped || !result.value.found)) this.settleStoppedRun(pkgId, exec.runId)
+        }))
       }
     }
     if (stopCalls.length > 0) await Promise.allSettled(stopCalls)
+  }
+
+  /**
+   * Ends a stopped run whose own completion has not come, as its package can stay open: Varia only turned SSIS Studio off, or
+   * closing the solution failed. A stop that failed is no proof that the run ended, so that run goes on until it completes.
+   */
+  private settleStoppedRun(packageId: string, runId: string): void {
+    if (this.host.isDisposed()) return
+    const settled = this.reducer.cancelStoppedRun(this.host.getSnapshot(), packageId, runId)
+    if (settled) this.host.patch({ executionsByPackage: settled.executionsByPackage, perfByPackage: settled.perfByPackage })
   }
 
   async startLocalExecution(input: SsisStartExecutionInput, packageName: string): Promise<SsisStartExecutionResult> {
@@ -191,6 +205,7 @@ export class SsisExecutionController {
       delete nextLive[input.packageId]
       this.host.patch({ liveViewersByPackage: nextLive })
     }
+    const closings = this.viewerClosings.get(input.packageId)
     const result = unwrap(await ssis.startExecution(effectiveInput))
     if (this.host.isDisposed()) return result
     if (result.supported) {
@@ -226,6 +241,11 @@ export class SsisExecutionController {
           },
           perfByPackage: { ...curSnap.perfByPackage, [input.packageId]: livePerfSnapshot }
         })
+      }
+      // Closed while the run was starting: neither side knew yet which run to close them for.
+      if (this.viewerClosings.get(input.packageId) !== closings) {
+        this.detachActiveDataViewers(input.packageId)
+        this.scrubDataViewers(input.packageId)
       }
     }
     return result
@@ -284,16 +304,20 @@ export class SsisExecutionController {
     return unwrap(await ssis.controlDataViewer(input))
   }
 
+  /**
+   * Detaches every viewer of the package's active run. One without rows yet, or whose path has finished a pass of a loop, can
+   * already be paused in the runner, and would hold the run at its next buffer with nothing left to resume it.
+   */
   detachActiveDataViewers(packageId: string): void {
     const snap = this.host.getSnapshot()
     const exec = snap.executionsByPackage[packageId]
     if (exec?.status !== 'starting' && exec?.status !== 'paused' && exec?.status !== 'running') return
-    const pkgViewers = snap.liveViewersByPackage[packageId]
-    if (!pkgViewers) return
-    for (const viewer of Object.values(pkgViewers)) {
-      if (viewer.runId && dataViewerIsLive(viewer.state)) {
-        void this.controlDataViewer({ runId: viewer.runId, viewerId: viewer.viewerId, action: 'detach' }).catch(() => {})
-      }
+    if (!exec.runId || this.dataViewersClosed(packageId)) return
+    const live = snap.liveViewersByPackage[packageId] ?? {}
+    for (const viewerId of new Set([...(snap.attachedViewersByPackage[packageId] ?? []).map(spec => spec.viewerId), ...Object.keys(live)])) {
+      const state = live[viewerId]?.state
+      if (state === 'detached' || state === 'released') continue
+      void this.controlDataViewer({ runId: exec.runId, viewerId, action: 'detach' }).catch(() => {})
     }
   }
 
@@ -307,6 +331,7 @@ export class SsisExecutionController {
       if (existing?.runId) this.reducer.rememberViewerTombstone(existing.runId, viewerId)
       if (activeRunId) this.reducer.rememberViewerTombstone(activeRunId, viewerId)
     } else {
+      this.viewerClosings.set(packageId, (this.viewerClosings.get(packageId) ?? 0) + 1)
       if (pkgMap) {
         for (const viewer of Object.values(pkgMap)) {
           if (viewer.runId) this.reducer.rememberViewerTombstone(viewer.runId, viewer.viewerId)
@@ -328,6 +353,12 @@ export class SsisExecutionController {
     if (this.host.api.ssisStudio?.scrubDataViewers) {
       void this.host.api.ssisStudio.scrubDataViewers({ packageId, ...(viewerId ? { viewerId } : {}) }).catch(() => {})
     }
+  }
+
+  /** Whether the Data Viewers of the package's latest run were closed: they show no more rows until the next run. */
+  dataViewersClosed(packageId: string): boolean {
+    const runId = this.host.getSnapshot().executionsByPackage[packageId]?.runId
+    return !!runId && this.reducer.closedViewerRuns.has(`${runId}\0${packageId}`)
   }
 
   async exportDataViewer(input: SsisDataViewerExportInput): Promise<SsisDataViewerExportResult | null> {

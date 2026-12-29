@@ -171,6 +171,19 @@ public static class ScriptComponentCodec
         return project;
     }
 
+    /// <summary>A project for a component without a readable one, with the variables the component has: they can be chosen before there is a script.</summary>
+    internal static ScriptComponentProject CreateProject(DtsxPipelineComponent component, string language)
+    {
+        var project = new ScriptComponentProject
+        {
+            VstaProjectName = GenerateVstaProjectName(SsisScriptKind.ScriptComponent),
+            Language = language,
+        };
+        project.ReadOnlyVariables.AddRange(SsisScriptManifestSerializer.ParseVariableCsv(FindProperty(component, ReadOnlyVariablesPropertyName)?.Value));
+        project.ReadWriteVariables.AddRange(SsisScriptManifestSerializer.ParseVariableCsv(FindProperty(component, ReadWriteVariablesPropertyName)?.Value));
+        return project;
+    }
+
     public static void Write(DtsxPipelineComponent component, ScriptComponentProject project, bool includeBinaries = true)
     {
         ArgumentNullException.ThrowIfNull(component);

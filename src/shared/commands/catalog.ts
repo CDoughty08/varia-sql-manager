@@ -2645,6 +2645,20 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     keybindings: [{ key: 'shift+right', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
+  'ssisCanvas.selectNext': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Select Next Task or Component', category: 'Integration Services',
+    keywords: ['ssis', 'canvas', 'select', 'next', 'task', 'component'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'alt+down', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
+  },
+  'ssisCanvas.selectPrevious': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Select Previous Task or Component', category: 'Integration Services',
+    keywords: ['ssis', 'canvas', 'select', 'previous', 'task', 'component'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'alt+up', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
+  },
   'ssisCanvas.rename': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Rename SSIS Executable', category: 'Integration Services', palette: false,
