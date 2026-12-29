@@ -26,6 +26,7 @@ export interface AttachDebuggerBannerProps {
   readonly targetKind?: SsisExecutionTargetKind
   readonly message?: string
   readonly busy?: boolean
+  readonly visible?: boolean
   readonly onResume: (runId: string) => void
   readonly onStop: (runId: string) => void
   readonly onCopyPid?: (pid: number, kind: 'host' | 'proxy') => Promise<void> | void
@@ -39,6 +40,7 @@ export default function AttachDebuggerBanner({
   targetKind,
   message,
   busy = false,
+  visible = true,
   onResume,
   onStop,
   onCopyPid
@@ -83,6 +85,7 @@ export default function AttachDebuggerBanner({
     align="end"
     dismissOnOutsideClick={false}
     dismissOnModal={false}
+    visible={visible}
     triggerClassName="ui-button ssis-run-btn ssis-run-status-chip ssis-attach-chip"
     triggerTitle={message ?? 'Waiting for debugger — attach and click Resume'}
     triggerAriaLabel={`Paused at Start, Host PID ${ssisHostPid}. Toggle debugger attach details.`}

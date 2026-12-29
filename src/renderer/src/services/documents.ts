@@ -119,6 +119,8 @@ export interface CustomDocumentProvider {
   canFollowTarget?(id: string, targetId: string): boolean
   /** Main proved these target identities equivalent; migrate only this provider's existing binding. */
   coalesceTarget?(id: string, fromTargetId: string, toTargetId: string): boolean
+  /** Explicitly rebinds a disconnected restored document to a live SQL Server connection and its durable target. */
+  rebindKeptTarget?(id: string, connectionId: string, targetId: string): boolean
   /** Hot exit and AutoRecover (SQL Server Agent documents and Table Designer drafts): its unsaved state as bounded JSON with no secret in it, or undefined
    *  when there is nothing it can keep (the tab is then asked about on close, as before hot exit). */
   keep?(id: string): string | undefined
@@ -516,6 +518,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   follows(id: string, server: string): boolean { return this.provider(id)?.follows(id, server) ?? false }
   canFollowTarget(id: string, targetId: string): boolean { return this.provider(id)?.canFollowTarget?.(id, targetId) ?? false }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.provider(id)?.coalesceTarget?.(id, fromTargetId, toTargetId) ?? false }
+  rebindCustomTarget(id: string, connectionId: string, targetId: string): boolean { return this.provider(id)?.rebindKeptTarget?.(id, connectionId, targetId) ?? false }
   /** Whether File › Save All saves the document: every text document, and the custom ones whose provider says so. */
   inSaveAll(id: string): boolean { return this.provider(id)?.inSaveAll ?? true }
   /** Whether File › Save means anything for the document: every text document does, a custom one unless its provider says not. */

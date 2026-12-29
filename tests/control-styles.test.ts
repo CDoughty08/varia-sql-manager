@@ -441,6 +441,32 @@ describe('shared control styles', () => {
     expect([value('.ssis-crumbs', 'overflow'), value('.ssis-crumbs', 'overflow-clip-margin')]).toEqual(['clip', '4px'])
   })
 
+  it('draws the ring on a focused SSIS canvas, whose menu mark does not replace it', () => {
+    const ring = '.ssis-canvas-surface:focus-visible', order = base.map(({ selector }) => selector)
+    expect([value(ring, 'outline'), value(ring, 'outline-offset')]).toEqual(['2px solid var(--varia-focusBorder)', '-6px'])
+    expect(order.indexOf(ring)).toBeGreaterThan(order.indexOf('.ssis-canvas-surface[data-menu-target]'))
+  })
+
+  it('gives a mapped variable that Apply refused one color, that of an error', () => {
+    expect(value('.ssis-ed-table .ssis-ed-var-field[data-problem] > .ui-field:not(:focus-visible, [aria-invalid="true"])', '--ui-field-border')).toBe('var(--varia-warningForeground)')
+    expect(value('.ssis-ed-var-field > [aria-invalid="true"] ~ [data-icon]', 'color')).toBe('var(--varia-errorForeground)')
+  })
+
+  it('cuts off a long preview error at its cell, so that it neither covers the delete button nor widens the grid', () => {
+    const pill = '.ssis-studio-grid .ssis-pill.error'
+    expect([value(pill, 'max-width'), value(pill, 'box-sizing')]).toEqual(['100%', 'border-box'])
+    expect(['min-width', 'overflow', 'text-overflow'].map(property => value(`${pill} > span`, property))).toEqual(['0', 'hidden', 'ellipsis'])
+    expect(value(`${pill} > [data-icon]`, 'flex')).toBe('none')
+  })
+
+  it('keeps room for the mark of a mapped variable whether it is marked or not, so that no column moves', () => {
+    const room = allRules.filter(({ selector, declarations }) => selector.includes('.ssis-ed-var-field') && declarations.some(({ property }) => property.startsWith('padding')))
+    expect(room.map(({ selector }) => selector)).toEqual(['.ssis-ed-table .ssis-ed-var-field > .ui-field'])
+    expect(value('.ssis-ed-table .ssis-ed-var-field > .ui-field', 'padding-right')).toBe('26px')
+    // What is left has to take "Choose a variable" and the arrow of the list beside it. A table that gets too wide scrolls.
+    expect(Number.parseInt(value('.ssis-ed-var-field', 'min-width')!)).toBeGreaterThanOrEqual(172)
+  })
+
   it('draws no ring around a whole SSIS document or pane that holds the focus for want of a control', () => {
     const ring = (selector: string) => base.filter(rule => selectorAlternatives(rule.selector).includes(selector)).flatMap(({ declarations }) => declarations).filter(({ property }) => property === 'outline').map(({ value: set }) => set)
     for (const selector of ['.ssis-doc-panel', '.ssis-variables-dock', '.ssis-column-lineage-pane'].map(name => name + ':focus-visible')) expect(ring(selector), selector).toEqual(['none'])

@@ -24,6 +24,8 @@ export interface EventHandlersViewProps {
   readonly selectedTargetId: string
   readonly selectedEventName: string
   readonly eventHandlerLayouts: Readonly<Record<string, SsisCanvasLayoutDto>>
+  /** See ControlFlowCanvasView. */
+  readonly fileReads?: number
   readonly selectedNodes: ReadonlySet<string>
   readonly selectedConstraints: ReadonlySet<string>
   readonly interactionMode: 'select' | 'pan'
@@ -50,7 +52,7 @@ export interface EventHandlersViewProps {
   readonly onCameraLiveChanged?: (camera: CanvasCamera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
   readonly renamingNodeId?: string | null
-  readonly onCommitRename?: (nodeId: string, nextName: string) => void
+  readonly onCommitRename?: (nodeId: string, nextName: string) => boolean | void
   readonly onCancelRename?: () => void
   readonly topHud?: ReactNode
 }
@@ -66,6 +68,7 @@ export default function EventHandlersView({
   selectedTargetId,
   selectedEventName,
   eventHandlerLayouts,
+  fileReads,
   selectedNodes,
   selectedConstraints,
   interactionMode,
@@ -208,6 +211,7 @@ export default function EventHandlersView({
         executables={activeHandler?.executables ?? []}
         precedenceConstraints={activeHandler?.precedenceConstraints ?? []}
         layout={handlerLayout}
+        fileReads={fileReads}
         selectedNodes={selectedNodes}
         selectedConstraints={selectedConstraints}
         interactionMode={interactionMode}

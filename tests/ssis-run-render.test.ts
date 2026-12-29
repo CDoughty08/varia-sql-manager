@@ -53,7 +53,7 @@ function setup(options: Parameters<typeof workbenchFixture>[0] = {}) {
 }
 
 it('shows the fixed owner in Operations and lets Focus run activate it', async () => {
-  const { operations, documents, host, mount } = setup()
+  const { operations, documents, connections, host, mount } = setup()
   const id = operations.openExecution('source', 11)
   await operations.openSelectedTab(id)
   const fixed = documents.active!.id
@@ -61,10 +61,14 @@ it('shows the fixed owner in Operations and lets Focus run activate it', async (
   documents.activate(id)
   await mount([id])
   expect(host.textContent).toContain('This execution is open in its own tab.')
-  const focus = [...host.querySelectorAll('button')].find(button => button.textContent === 'Focus run')
-  expect(focus).toBeDefined()
-  await act(async () => focus!.click())
+  const focus = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Focus run')
+  expect(focus()).toBeDefined()
+  expect(focus()!.disabled).toBe(false)
+  await act(async () => focus()!.click())
   expect(documents.active?.id).toBe(fixed)
+  await act(async () => { documents.activate(id); connections.remove('source') })
+  expect(host.textContent).toContain('This execution is open in its own tab.')
+  expect(focus()!.disabled).toBe(true)
 })
 
 const failingProbe = { status: 'live' as const, probes: { 'ssis.operations.list': { state: 'failing' as const, intervalMs: 2000, effectiveIntervalMs: 2000, lastSampleAt: 1, series: [], error: { probe: 'ssis.operations.list' as const, code: 'TIMEOUT', message: 'The catalog did not answer in time.', retryInMs: 1000, terminal: false } } } }
@@ -1066,13 +1070,11 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   await settle()
   expect(operations.place(id)).toMatchObject({ kind: 'execution', executionId: 103 })
   expect(api.executionSsis).toHaveBeenCalledTimes(reads)
-  // With the run in a tab of its own the list stays: only that press's own click is not the preview's.
-  const resize = monitorWidth(1400)
+  // With the run in a tab of its own the list stays: in a wide group its placeholder stays beside it, and only that press's own click is not the preview's.
   await act(async () => operations.step(id, -1))
   await act(async () => operations.preview(id, 103))
   await settle()
   await act(async () => { operations.openRunTab('source', 103) })
-  await resize(1000)
   row = rowIn('.ssis-monitor-list')
   const close = () => button(host, 'Close preview')
   await act(async () => { press(row, 1); press(close(), 2) })
@@ -1082,14 +1084,11 @@ it('keeps the preview\'s place in All Executions, and opens the run a double-cli
   const released = (detail = 0) => close().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail }))
   await act(async () => { released(1) })
   expect(operations.get(id)!.preview).toBeUndefined()
-  await resize(1400)
   await act(async () => operations.preview(id, 103))
-  await resize(1000)
   await act(async () => { row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })); close().dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 2 })) })
   await act(async () => { released() })
   expect(operations.get(id)!.preview).toBeUndefined()
   // A list that stopped has none to offer, and other lists have no preview to keep a place for.
-  await resize(1400)
   expect(monitor().dataset.preview).toBe('true')
   const handle = live.handles.findLast(({ source }) => source === 'ssis.operations') as FakeLiveHandle
   await act(async () => handle.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'No access.', ticks: 0, elapsedMs: 1 } } as never))
@@ -1438,6 +1437,511 @@ it('shows a stop on its way once: in the list\'s header, or in a narrow tab in t
   expect(shown).toHaveLength(1)
   await act(async () => shown[0]!.click())
   expect(button(document, 'Cancel stopping operation 105')).toBeDefined()
+})
+
+it('keeps the list visible in a narrow group when the previewed run is open in its own tab, keeps Focus run wide, and still keeps the list when that tab closes', async () => {
+  const { operations, documents, connections, connect, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const resize = monitorWidth(1400)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  const monitor = () => host.querySelector<HTMLElement>('.ssis-monitor')!
+  const list = () => host.querySelector<HTMLElement>('.ssis-monitor-list')!
+  const detail = () => host.querySelector<HTMLElement>('.ssis-monitor-detail')
+  const picker = () => host.querySelector<HTMLButtonElement>('.ssis-preview-picker')
+  // The stylesheet hides the list in compact mode only while data-preview="true" and data-picker="false".
+  expect(stylesheetRules().some(rule =>
+    rule.selector.includes('.ssis-monitor[data-compact="true"][data-preview="true"][data-picker="false"] .ssis-monitor-list')
+    && rule.declarations.some(({ property, value }) => property === 'display' && value === 'none')
+  )).toBe(true)
+
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  await act(async () => operations.focusPreview(id, true))
+  const fixed = await act(async () => operations.openRunTab('source', 103))
+  await act(async () => documents.activate(id))
+  await settle()
+
+  // Wide group (>= 1040 px) keeps the Focus run placeholder beside the list.
+  expect([monitor().dataset.compact, monitor().dataset.preview]).toEqual(['false', 'true'])
+  expect(list().hasAttribute('inert')).toBe(false)
+  expect(picker()).toBeNull()
+  expect(detail()!.textContent).toContain('This execution is open in its own tab.')
+  expect(button(detail()!, 'Focus run')).toBeDefined()
+
+  // Narrowing a wide group while focus is on Focus run drops the placeholder, keeps the list visible and moves focus back to it after DOM commit.
+  const focused: unknown[] = [], atFocus: unknown[] = []
+  const focus = operations.focus.bind(operations)
+  operations.focus = (...args) => {
+    focused.push(args)
+    atFocus.push([monitor().dataset.compact, monitor().dataset.preview, list().hasAttribute('inert'), picker()])
+    focus(...args)
+  }
+  await act(async () => { button(detail()!, 'Focus run').focus() })
+  for (const width of [820, 580]) {
+    await resize(width)
+    expect([monitor().dataset.compact, monitor().dataset.preview]).toEqual(['true', 'false'])
+    expect(list().hasAttribute('inert')).toBe(false)
+    expect(picker()).toBeNull()
+    expect(detail()).toBeNull()
+    expect(host.textContent).not.toContain('This execution is open in its own tab.')
+    expect(operations.actionPlace(id)?.kind).toBe('list')
+  }
+  expect(focused).toEqual([[id, { preventScroll: true }]])
+  expect(atFocus).toEqual([['true', 'false', false, null]])
+
+  // Previewing another run that has no tab of its own still uses compact preview + picker toggle.
+  await act(async () => operations.preview(id, 102))
+  await settle()
+  expect([monitor().dataset.compact, monitor().dataset.preview, monitor().dataset.picker]).toEqual(['true', 'true', 'false'])
+  expect(list().hasAttribute('inert')).toBe(true)
+  expect(picker()!.textContent).toBe('Choose another execution')
+  expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 102')
+  expect(operations.actionPlace(id)).toMatchObject({ kind: 'execution', executionId: 102 })
+  // Widening while PreviewPicker has focus restores focus only after compact/inert/picker updates have committed.
+  focused.length = atFocus.length = 0
+  await act(async () => { picker()!.focus() })
+  await resize(1400)
+  expect(focused).toEqual([[id, { preventScroll: true }]])
+  expect(atFocus).toEqual([['false', 'true', false, null]])
+  await resize(580)
+  await act(async () => picker()!.click())
+  expect([monitor().dataset.picker, list().hasAttribute('inert'), picker()!.textContent]).toEqual(['true', false, 'Return to execution #102'])
+
+  // Choosing the already-owned run again in a narrow group while focus is inside the unowned preview keeps the list visible and returns focus after DOM commit.
+  await act(async () => picker()!.click())
+  expect(monitor().dataset.picker).toBe('false')
+  focused.length = atFocus.length = 0
+  await act(async () => { button(detail()!, 'Refresh').focus() })
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  expect([monitor().dataset.compact, monitor().dataset.preview]).toEqual(['true', 'false'])
+  expect(list().hasAttribute('inert')).toBe(false)
+  expect(picker()).toBeNull()
+  expect(detail()).toBeNull()
+  expect(focused).toEqual([[id, { preventScroll: true }]])
+  expect(atFocus).toEqual([['true', 'false', false, null]])
+
+  // Losing or removing the connection while narrow with an open standalone tab keeps shadowing run 103 so the list stays visible.
+  await act(async () => connections.replace('source', { ...connectionInfo('source'), lost: true } as never, connectionOptions))
+  await settle()
+  expect(operations.shadowed(id)).toBe(true)
+  expect([monitor().dataset.compact, monitor().dataset.preview, list().hasAttribute('inert'), detail()]).toEqual(['true', 'false', false, null])
+  const readsBeforeReconnect = api.executionSsis.mock.calls.length
+  await act(async () => connections.replace('source', connectionInfo('source', 2), connectionOptions))
+  await settle()
+  expect(operations.shadowed(id)).toBe(true)
+  expect([monitor().dataset.preview, list().hasAttribute('inert'), detail()]).toEqual(['false', false, null])
+  // Only the standalone tab re-reads run 103; the shadowed Operations preview must not issue a redundant read.
+  expect(api.executionSsis.mock.calls.length - readsBeforeReconnect).toBe(1)
+
+  // Closing the standalone tab while still narrow keeps the list and the focus in it, and the picker offers run 103.
+  const listStays = () => {
+    expect([monitor().dataset.compact, monitor().dataset.preview, monitor().dataset.picker, list().hasAttribute('inert')]).toEqual(['true', 'true', 'true', false])
+    expect(picker()!.textContent).toBe('Return to execution #103')
+    expect(operations.actionPlace(id)?.kind).toBe('list')
+  }
+  const inList = list().querySelector<HTMLElement>('button:not(:disabled)')!
+  await act(async () => inList.focus())
+  expect(document.activeElement).toBe(inList)
+  await act(async () => { await documents.close(fixed) })
+  await settle()
+  listStays()
+  expect(document.activeElement).toBe(inList)
+  await act(async () => picker()!.click())
+  expect([monitor().dataset.picker, list().hasAttribute('inert'), picker()!.textContent]).toEqual(['false', true, 'Choose another execution'])
+  expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 103')
+  expect(detail()!.textContent).not.toContain('This execution is open in its own tab.')
+
+  // Opening a standalone tab while PreviewPicker has focus must not steal focus back to Operations when PreviewPicker unmounts.
+  focused.length = 0
+  picker()!.focus()
+  expect(document.activeElement).toBe(picker())
+  const fromPicker = await act(async () => operations.openRunTab('source', 103))
+  await settle()
+  expect(documents.active?.id).toBe(fromPicker)
+  expect(picker()).toBeNull()
+  expect(focused).toEqual([])
+  await act(async () => { await documents.close(fromPicker) })
+  await act(async () => documents.activate(id))
+  await settle()
+  listStays()
+
+  // The list chosen through the picker stays too, while the run has its own tab and after it.
+  const fromPicked = await act(async () => operations.openRunTab('source', 103))
+  await act(async () => documents.activate(id))
+  await settle()
+  expect([monitor().dataset.preview, list().hasAttribute('inert'), detail()]).toEqual(['false', false, null])
+  await act(async () => { await documents.close(fromPicked) })
+  await settle()
+  listStays()
+  expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 103')
+
+  // Reopening the standalone tab and closing it as the group widens back restores the wide side-by-side preview.
+  const reopened = await act(async () => operations.openRunTab('source', 103))
+  await act(async () => documents.activate(id))
+  await settle()
+  expect([monitor().dataset.preview, list().hasAttribute('inert'), detail()]).toEqual(['false', false, null])
+  await act(async () => { await documents.close(reopened) })
+  await resize(1400)
+  await settle()
+  expect([monitor().dataset.compact, monitor().dataset.preview]).toEqual(['false', 'true'])
+  expect(list().hasAttribute('inert')).toBe(false)
+  expect(picker()).toBeNull()
+  expect(detail()!.querySelector('.document-title')!.textContent).toBe('Execution 103')
+  expect(detail()!.textContent).not.toContain('This execution is open in its own tab.')
+
+  // Closing the standalone tab in a wide group while Focus run has the focus: the run's page takes its place, and the focus goes to the list.
+  const wide = await act(async () => operations.openRunTab('source', 103))
+  await act(async () => documents.activate(id))
+  await settle()
+  await act(async () => { button(detail()!, 'Focus run').focus() })
+  focused.length = 0
+  await act(async () => { await documents.close(wide) })
+  await settle()
+  expect(detail()!.textContent).not.toContain('This execution is open in its own tab.')
+  expect(focused).toEqual([[id, { preventScroll: true }]])
+
+  // Explicit disconnect (connections.remove) also keeps the narrow list visible while the standalone tab stays open, without cross-server shadowing.
+  await resize(700)
+  await act(async () => { connect(connectionInfo('other')) })
+  const otherRun = await act(async () => operations.openRunTab('other', 103))
+  const kept = await act(async () => operations.openRunTab('source', 103))
+  await act(async () => documents.activate(id))
+  await settle()
+  await act(async () => { connections.remove('source'); connections.remove('other') })
+  await settle()
+  expect(operations.shadowed(id)).toBe(true)
+  expect([monitor().dataset.preview, list().hasAttribute('inert'), detail()]).toEqual(['false', false, null])
+  await act(async () => { await documents.close(kept) })
+  await settle()
+  expect(operations.shadowed(id)).toBe(false)
+  await act(async () => { await documents.close(otherRun) })
+})
+
+it('keeps the part of a wide group worked in, with its focus, when the group turns narrow after the run\'s own tab closed', async () => {
+  const { operations, documents, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const resize = monitorWidth(1400)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  const monitor = () => host.querySelector<HTMLElement>('.ssis-monitor')!
+  /** Open beside makes the group narrow, and closing that tab makes it wide again. */
+  const besideAndBack = async () => {
+    const fixed = await act(async () => operations.openRunTab('source', 103))
+    await act(async () => documents.activate(id))
+    await resize(580)
+    await act(async () => { await documents.close(fixed) })
+    await resize(1400)
+    await settle()
+    expect([monitor().dataset.compact, monitor().dataset.preview]).toEqual(['false', 'true'])
+  }
+  await besideAndBack()
+  const refresh = button(host.querySelector('.ssis-monitor-detail')!, 'Refresh')
+  await act(async () => refresh.focus())
+  await resize(580)
+  expect([monitor().dataset.compact, monitor().dataset.preview, monitor().dataset.picker]).toEqual(['true', 'true', 'false'])
+  expect(document.activeElement).toBe(refresh)
+  expect(operations.actionPlace(id)).toMatchObject({ kind: 'execution', executionId: 103 })
+  // The list worked in stays instead, with its focus.
+  await resize(1400)
+  await besideAndBack()
+  const inList = host.querySelector<HTMLElement>('.ssis-monitor-list button:not(:disabled)')!
+  await act(async () => inList.focus())
+  await resize(580)
+  expect([monitor().dataset.picker, host.querySelector('.ssis-monitor-list')!.hasAttribute('inert')]).toEqual(['true', false])
+  expect(document.activeElement).toBe(inList)
+  expect(operations.actionPlace(id)?.kind).toBe('list')
+})
+
+it('keeps the list when Open beside, chosen in it for another run than the one previewed, makes the group narrow', async () => {
+  const { operations, documents, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const resize = monitorWidth(1400)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  await act(async () => operations.preview(id, 105))
+  await settle()
+  // A right-click chooses the row of 103 and leaves the preview of 105.
+  const table = { mode: 'snapshot', descriptor: { rowsAvailable: 2, truncated: true }, handle: { getWindow: async () => ({ count: 1, text: ['103', 'Create and start execution', 'Succeeded', 'Finance', 'Loads', 'Daily.dtsx', ''] }) } }
+  const grid = new SnapshotStore<LiveGridSnapshot>({ newRows: 0, following: true, lost: false, table, activeKey: '103', selection: { active: { row: 1 } } } as unknown as LiveGridSnapshot)
+  await act(async () => operations.attachGrid(id, grid as unknown as LiveGrid))
+  await act(async () => operations.choosePreview(id, 'context'))
+  await settle()
+  expect([operations.actionPlace(id)?.kind, operations.get(id)!.selected?.id, operations.get(id)!.preview?.executionId]).toEqual(['list', 103, 105])
+  await act(async () => { await operations.openSelectedTab(id, true) })
+  expect(operations.get(documents.active!.id)?.fixedExecutionId).toBe(103)
+  await resize(580)
+  await settle()
+  const monitor = host.querySelector<HTMLElement>('.ssis-monitor')!, list = host.querySelector('.ssis-monitor-list')!
+  expect([monitor.dataset.compact, monitor.dataset.picker, list.hasAttribute('inert')]).toEqual(['true', 'true', false])
+  expect(operations.actionPlace(id)?.kind).toBe('list')
+  expect(button(list, 'Return to execution #105')).toBeDefined()
+  await act(async () => button(list, 'Return to execution #105').click())
+  expect([monitor.dataset.picker, list.hasAttribute('inert')]).toEqual(['false', true])
+})
+
+it('moves no row of a narrow list as the way back to the preview comes and goes, and keeps the list while the tab is not drawn', async () => {
+  const { operations, documents, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  monitorWidth(580)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  const monitor = () => host.querySelector<HTMLElement>('.ssis-monitor')!, picker = () => host.querySelector<HTMLButtonElement>('.ssis-preview-picker')
+  /** What the list shows beside its Filters button, once it is sure that the list shows with nothing above it but its own parts. */
+  const wayBack = () => {
+    const list = host.querySelector('.ssis-monitor-list')!, page = list.querySelector('.ssis-operations')!
+    expect([list.hasAttribute('inert'), monitor().children.length, monitor().firstElementChild!.className]).toEqual([false, 1, 'ssis-monitor-body'])
+    expect([...page.children].map(part => part.className)).toEqual(['ssis-tiles', 'ssis-filter-fold', 'ssis-operations-grid'])
+    expect([null, page.children[1]]).toContain(picker()?.parentElement ?? null)
+    return picker()?.textContent
+  }
+  expect(wayBack()).toBeUndefined()
+  await act(async () => operations.preview(id, 102))
+  await settle()
+  expect(monitor().firstElementChild).toBe(picker())
+  // Each way leads the focus on, though its button goes with what it stood by.
+  const focused = vi.spyOn(operations, 'focus')
+  await act(async () => { picker()!.focus(); picker()!.click() })
+  expect(wayBack()).toBe('Return to execution #102')
+  // The row may be too narrow for either text: the tooltips have them whole.
+  expect([host.querySelector<HTMLElement>('.ssis-filter-window')!.title, picker()!.title]).toEqual(['Last 24 hours', 'Return to execution #102'])
+  await act(async () => { picker()!.focus(); picker()!.click() })
+  expect(picker()!.textContent).toBe('Choose another execution')
+  expect(focused.mock.calls).toEqual([[id, { preventScroll: true }], [id, { preventScroll: true }]])
+  await act(async () => picker()!.click())
+  // A run with its own tab is chosen, and that tab closes: the button in the filter row goes and comes.
+  const fixed = await act(async () => operations.openRunTab('source', 103))
+  await act(async () => documents.activate(id))
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  expect(wayBack()).toBeUndefined()
+  // Another tab of the group covers Operations, which is then not drawn, while the run's own closes.
+  await mount([])
+  await act(async () => { await documents.close(fixed) })
+  await mount([id])
+  await settle()
+  expect(wayBack()).toBe('Return to execution #103')
+  // Another run starts over from its preview.
+  await act(async () => operations.preview(id, 102))
+  await settle()
+  expect(picker()!.textContent).toBe('Choose another execution')
+  // The way back stays, with its focus, while the list has stopped, without its filters, and when the list comes back.
+  await act(async () => picker()!.click())
+  const back = picker()!
+  back.focus()
+  focused.mockClear()
+  const handle = operations.handle(id) as unknown as FakeLiveHandle
+  await act(async () => handle.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'No access.', ticks: 0, elapsedMs: 1 } } as never))
+  expect([picker()!.textContent, picker() === back, document.activeElement === back, host.querySelector('.ssis-filter-window')]).toEqual(['Return to execution #102', true, true, null])
+  await act(async () => handle.set({ status: 'live', ended: undefined } as never))
+  expect([wayBack(), picker() === back, document.activeElement === back]).toEqual(['Return to execution #102', true, true])
+  expect(focused).not.toHaveBeenCalled()
+  await act(async () => picker()!.click())
+  expect(monitor().dataset.picker).toBe('false')
+})
+
+it('brings the previewed run back over a narrow list for a click or Space on its row, not for a drag across its cells or a key along it', async () => {
+  const { operations, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  monitorWidth(580)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  await act(async () => operations.preview(id, 102))
+  await settle()
+  const table = { mode: 'snapshot', descriptor: { rowsAvailable: 2, truncated: true }, handle: { getWindow: async () => ({ count: 1, text: ['102', 'Create and start execution', 'Succeeded', 'Finance', 'Loads', 'Daily.dtsx', ''] }) } }
+  const grid = new SnapshotStore<LiveGridSnapshot>({ newRows: 0, following: true, lost: false, table, activeKey: '102', selection: { active: { row: 0 } } } as unknown as LiveGridSnapshot)
+  await act(async () => operations.attachGrid(id, grid as unknown as LiveGrid))
+  const root = document.createElement('div')
+  root.setAttribute('role', 'grid')
+  root.append(document.createElement('div'))
+  host.querySelector('.ssis-operations-grid')!.append(root)
+  registerGridTarget(root, () => ({ row: 0 }))
+  Object.assign(document, { elementsFromPoint: () => [root.firstElementChild] })
+  cleanups.push(() => { delete (document as { elementsFromPoint?: unknown }).elementsFromPoint })
+  const pointer = (type: string, clientX: number, init: PointerEventInit = {}) => root.firstElementChild!.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY: 50, ...init }))
+  const press = (xs: readonly number[], init?: PointerEventInit) => () => {
+    pointer('pointerdown', xs[0]!, init)
+    for (const x of xs.slice(1)) pointer('pointermove', x, init)
+    // The press is held longer than a click's preview takes to come.
+    vi.advanceTimersByTime(200)
+    pointer('click', xs.at(-1)!, init)
+  }
+  const key = (name: string, init: KeyboardEventInit = {}) => () => { root.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init })) }
+  vi.useFakeTimers()
+  try {
+    for (const [name, gesture, returns] of [
+      ['End', key('End'), false], ['Home', key('Home'), false], ['PageDown', key('PageDown'), false], ['ArrowDown', key('ArrowDown'), false], ['Shift+Space', key(' ', { shiftKey: true }), false],
+      ['drag', press([50, 120]), false], ['drag there and back', press([50, 120, 50]), false], ['Shift+click', press([50], { shiftKey: true }), false],
+      ['Space', key(' '), true], ['click', press([50]), true], ['click by an unsteady hand', press([50, 52]), true]
+    ] as const) {
+      await act(async () => operations.showList(id, true))
+      await act(async () => { gesture(); await vi.advanceTimersByTimeAsync(400) })
+      expect([name, host.querySelector<HTMLElement>('.ssis-monitor')!.dataset.picker]).toEqual([name, String(!returns)])
+      expect(operations.get(id)!.preview?.executionId).toBe(102)
+    }
+  } finally { vi.useRealTimers() }
+})
+
+it('re-reads and renders the preview cleanly after a sequential target reconnect and closing the standalone run tab', async () => {
+  const { operations, documents, connections, live, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const resize = monitorWidth(1400)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId, executionId === 105 ? 2 : 7)) as never)
+  const targetId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const conn1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  const conn2 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const accept = (handleId: string, generation: number) => {
+    const attempt = connections.beginConnect(connectionOptions, generation, targetId)!
+    expect(connections.accept(
+      connectionInfo(handleId, generation),
+      connectionOptions,
+      targetId,
+      { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } },
+      attempt
+    ).status).toBe('accepted')
+  }
+  await act(async () => { accept(conn1, 1) })
+  const ops = operations.open(conn1, 'executions')
+  await mount([ops])
+  await act(async () => operations.preview(ops, 103))
+  await settle()
+  const fixed = await act(async () => operations.openRunTab(conn1, 103))
+  await act(async () => documents.activate(ops))
+  await resize(700)
+  await settle()
+
+  // Detach both documents on disconnect, then reattach sequentially (Operations first, standalone tab second), as TargetService.attachTarget does.
+  await act(async () => {
+    connections.remove(conn1)
+    documents.update(ops, { connectionId: undefined })
+    documents.update(fixed, { connectionId: undefined })
+  })
+  await settle()
+  await act(async () => { accept(conn2, 2) })
+  await act(async () => { documents.update(ops, { connectionId: conn2 }) })
+  await act(async () => { documents.update(fixed, { connectionId: conn2 }) })
+  await settle()
+  expect(operations.shadowed(ops)).toBe(true)
+
+  // Closing the standalone tab must re-read and render execution 103 (not stall on a model-less aborted stub).
+  await act(async () => { await documents.close(fixed) })
+  await resize(1400)
+  await settle()
+  const detail = host.querySelector<HTMLElement>('.ssis-monitor-detail')!
+  expect(detail.querySelector('.document-title')!.textContent).toBe('Execution 103')
+  expect(detail.querySelector('.ssis-run')).not.toBeNull()
+  expect(detail.textContent).toContain('Daily.dtsx')
+
+  // For a running execution whose Operations preview briefly reattaches before its standalone tab, becoming shadowed clears failedStreamKey and confirm so live updates resume after the tab closes.
+  const conn3 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  await act(async () => operations.preview(ops, 105))
+  await settle()
+  const runningFixed = await act(async () => operations.openRunTab(conn2, 105))
+  await act(async () => documents.activate(ops))
+  await settle()
+  await act(async () => {
+    connections.remove(conn2)
+    documents.update(ops, { connectionId: undefined })
+    documents.update(runningFixed, { connectionId: undefined })
+  })
+  await settle()
+  await act(async () => { accept(conn3, 3) })
+  await act(async () => { documents.update(ops, { connectionId: conn3 }) })
+  await settle()
+  const execHandle = live.handles.filter(handle => handle.source === 'ssis.execution').at(-1) as FakeLiveHandle
+  expect(execHandle).toBeDefined()
+  await act(async () => { execHandle.set({ status: 'ended', ended: { ended: 'disconnected' } } as never) })
+  await settle()
+  await act(async () => { operations.focusPreview(ops, true); await operations.requestStop(ops) })
+  expect(operations.get(ops)!.failedStreamKey).toBe(operations.get(ops)!.preview!.key)
+  expect(operations.get(ops)!.confirm).toMatchObject({ id: 105 })
+  await act(async () => { documents.update(runningFixed, { connectionId: conn3 }) })
+  await settle()
+  expect(operations.shadowed(ops)).toBe(true)
+  expect(operations.get(ops)!.failedStreamKey).toBeUndefined()
+  expect(operations.get(ops)!.liveExecution).toBeUndefined()
+  expect(operations.get(ops)!.confirm).toBeUndefined()
+  await act(async () => { await documents.close(runningFixed) })
+  await settle()
+  expect(operations.executionHandle(ops)).toBeDefined()
+
+  // Opening a standalone tab directly from a preview whose live stream ended also shadows it, which clears failedStreamKey, so closing the tab resumes live updates.
+  const resumedHandle = live.handles.filter(handle => handle.source === 'ssis.execution').at(-1) as FakeLiveHandle
+  await act(async () => { resumedHandle.set({ status: 'ended', ended: { ended: 'disconnected' } } as never) })
+  await settle()
+  expect(operations.get(ops)!.failedStreamKey).toBe(operations.get(ops)!.preview!.key)
+  const directFixed = await act(async () => operations.openRunTab(conn3, 105))
+  expect(operations.get(ops)!.failedStreamKey).toBeUndefined()
+  await act(async () => { await documents.close(directFixed) })
+  await settle()
+  expect(operations.executionHandle(ops)).toBeDefined()
+
+  // A list-scoped Stop confirmation survives following() pass 2 clearing liveExecution/failedStreamKey on a newly shadowed preview.
+  const conn4 = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+  const listFixed = await act(async () => operations.openRunTab(conn3, 105))
+  await act(async () => documents.activate(ops))
+  await settle()
+  await act(async () => {
+    connections.remove(conn3)
+    documents.update(ops, { connectionId: undefined })
+    documents.update(listFixed, { connectionId: undefined })
+  })
+  await settle()
+  await act(async () => { accept(conn4, 4) })
+  await act(async () => { documents.update(ops, { connectionId: conn4 }) })
+  await settle()
+  const listColumns = liveProbes['ssis.operations.list'].tables![0]!.columns.map(column => column.id)
+  const listRow = listColumns.map(column => ({ operationId: '205', type: 'Create and start execution', status: 'Running', folder: 'Finance', project: 'Loads', package: 'Other.dtsx' } as Record<string, string>)[column] ?? '')
+  const fakeGrid = new class extends SnapshotStore<LiveGridSnapshot> { show(next: unknown) { this.publish(next as LiveGridSnapshot) } }({ newRows: 0, following: true, lost: false })
+  operations.attachGrid(ops, fakeGrid as unknown as LiveGrid)
+  await act(async () => fakeGrid.show({ activeKey: '205', selection: { active: { row: 0 } }, table: { mode: 'snapshot', handle: { getWindow: async () => ({ count: 1, text: listRow }) } } }))
+  operations.choosePreview(ops, 'context')
+  await act(() => vi.waitFor(() => expect(operations.get(ops)!.selected).toMatchObject({ id: 205, status: 2 })))
+  await act(async () => { operations.focusPreview(ops, false); await operations.requestStop(ops) })
+  const listConfirm = operations.get(ops)!.confirm
+  expect(listConfirm).toMatchObject({ id: 205, placeKey: operations.place(ops)!.key })
+  const stream4 = live.handles.filter(handle => handle.source === 'ssis.execution').at(-1) as FakeLiveHandle
+  await act(async () => { stream4.set({ status: 'ended', ended: { ended: 'disconnected' } } as never) })
+  await settle()
+  expect(operations.get(ops)!.failedStreamKey).toBe(operations.get(ops)!.preview!.key)
+  await act(async () => { documents.update(listFixed, { connectionId: conn4 }) })
+  await settle()
+  expect(operations.shadowed(ops)).toBe(true)
+  expect(operations.get(ops)!.failedStreamKey).toBeUndefined()
+  expect(operations.get(ops)!.confirm).toBe(listConfirm)
+
+  // A Stop confirmation on the preview goes as it becomes shadowed, also before its stream has sent anything.
+  const conn5 = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+  await act(async () => {
+    connections.remove(conn4)
+    documents.update(ops, { connectionId: undefined })
+    documents.update(listFixed, { connectionId: undefined })
+  })
+  await settle()
+  await act(async () => { accept(conn5, 5) })
+  await act(async () => { documents.update(ops, { connectionId: conn5 }) })
+  await settle()
+  await act(async () => { operations.focusPreview(ops, true); await operations.requestStop(ops) })
+  expect(operations.get(ops)!.confirm).toMatchObject({ id: 105, placeKey: operations.get(ops)!.preview!.key })
+  expect([operations.get(ops)!.liveExecution, operations.get(ops)!.failedStreamKey]).toEqual([undefined, undefined])
+  await act(async () => { documents.update(listFixed, { connectionId: conn5 }) })
+  await settle()
+  expect(operations.shadowed(ops)).toBe(true)
+  expect(operations.get(ops)!.confirm).toBeUndefined()
 })
 
 it('says as of when its counts are once the server is disconnected, and turns the filters off where they are', async () => {

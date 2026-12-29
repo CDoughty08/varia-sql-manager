@@ -23,7 +23,7 @@ import {
 
 export interface WorkspaceApplyCleanupHooks {
   readonly tombstonedViewers: Set<string>
-  readonly tombstonedRunPackages: Set<string>
+  readonly rememberRunPackageTombstone: (runId: string, packageId: string) => void
   readonly lintGenByPackage: Map<string, number>
   readonly validateGenByPackage: Map<string, number>
   readonly portabilityGenByPackage: Map<string, number>
@@ -114,7 +114,7 @@ export function reconcileWorkspaceApply(
       if (!workspaceCleared && validPackageIds.has(pkgId)) {
         pruned[pkgId] = exec
       } else {
-        hooks.tombstonedRunPackages.add(`${exec.runId}\0${pkgId}`)
+        hooks.rememberRunPackageTombstone(exec.runId, pkgId)
         hooks.releaseLocalLongRun(exec.runId)
         executionsChanged = true
       }

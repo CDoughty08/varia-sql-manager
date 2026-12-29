@@ -85,6 +85,9 @@ function studioOver(options: { detect?: boolean; autoReload?: boolean; native?: 
         const { changed, outsideChange } = native()
         return { ok: true, value: { supported: true, targetId: 'remote:etl', apply: { ok: true, changed, message: 'Applied.', diagnostics: [] }, outsideChange } }
       },
+      validatePackage: vi.fn(async ({ packageId }: { packageId: string }) => ({ ok: true, value: { supported: true, packageId, diagnostics: [{ code: 'V1', severity: 'error', message: 'No column.' }], truncated: false, status: 'failure', mode: 'full', elapsedMs: 1, ranAt: 1 } })),
+      reapplyBlueprint: async () => ({ ok: true, value: { applied: true } }),
+      saveProjectProperties: async () => ({ ok: true, value: { properties: {}, cascadedPackages: 5, cascadedConnections: 0, cascadedProjectParams: false } }),
       getPackageVariables, confirmFileOverwrite, confirmPackageReload, checkPackageFiles
     }
   }
@@ -266,6 +269,45 @@ describe('saving over a change another program made', () => {
 })
 
 describe('checking open packages when the window gets focus', () => {
+  it('neither reads the package again nor saves in it while a shared script is linked there, but does so after that', async () => {
+    const h = studioOver()
+    h.open()
+    let link!: () => void, closeNative!: (value: unknown) => void
+    const turn = () => new Promise(resolve => { setImmediate(resolve) })
+    ;(h.api.ssisStudio as Record<string, unknown>).openWinFormsEditor = () => new Promise(resolve => { closeNative = resolve })
+    const native = h.studio.openWinFormsEditor({ packageId: 'pkg', targetId: '{T}', targetKind: 'task' } as never)
+    await turn()
+    const run = h.studio.packageLinks.run('pkg', () => new Promise<void>(resolve => { link = resolve }))
+    h.change(outside)
+    await h.documents.checkExternalChanges()
+    expect(h.checkPackageFiles).not.toHaveBeenCalled()
+    closeNative({ ok: true, value: { supported: true, changed: false, cancelled: false, dialogResult: 'OK', outsideChange: { answer: 'reload', fileSha256: outside } } })
+    await native
+    const saved = h.studio.savePackageProperties({ packageId: 'closed', properties: h.properties } as never), waiting = h.studio.savePackageVariables({ packageId: 'pkg', variables: [] } as never)
+    await saved
+    await turn()
+    expect(h.studio.getSnapshot().packageReloadSeqByPackage).toEqual({})
+    expect(h.saves.map(({ method }) => method)).toEqual(['properties'])
+    link()
+    await Promise.all([run, waiting])
+    expect(h.saves.map(({ method }) => method)).toEqual(['properties', 'variables'])
+    await vi.waitFor(() => expect(h.studio.getSnapshot().packageReloadSeqByPackage.pkg).toBe(1))
+  })
+
+  it('opens a native editor only once no shared script is linked in the package, nor the next one', async () => {
+    const h = studioOver(), ends: (() => void)[] = []
+    const during: boolean[] = [], opens = h.api.ssisStudio as Record<string, unknown>
+    opens.openWinFormsEditor = async () => { during.push(h.studio.packageLinks.isLocked('pkg')); return { ok: true, value: { supported: true, changed: false, cancelled: true } } }
+    const runs = [0, 1].map(() => h.studio.packageLinks.run('pkg', () => new Promise<void>(resolve => { ends.push(resolve) })))
+    await vi.waitFor(() => expect(ends).toHaveLength(1))
+    const native = h.studio.openWinFormsEditor({ packageId: 'pkg', targetId: '{T}', targetKind: 'task' } as never)
+    ends[0]!()
+    await vi.waitFor(() => expect(ends).toHaveLength(2))
+    ends[1]!()
+    await Promise.all([...runs, native])
+    expect(during).toEqual([false])
+  })
+
   it('asks about a changed package once per change, and Yes reloads it', async () => {
     const h = studioOver()
     h.open()
@@ -293,6 +335,33 @@ describe('checking open packages when the window gets focus', () => {
     await h.documents.checkExternalChanges()
     expect(h.dirty()).toEqual([])
     expect(h.studio.getSnapshot().packageReloadSeqByPackage).toEqual({ pkg: 1 })
+  })
+
+  // Its results outlive the designer tab, so they have to go although no tab reads the package again.
+  it.each<[string, (h: ReturnType<typeof studioOver>) => Promise<unknown>]>([
+    ['it was reloaded for Package Variables', async h => {
+      await h.documents.variables.load('proj', 'closed', 'closed.dtsx')
+      h.change(outside)
+      h.answerReload('yes')
+      await h.documents.checkExternalChanges()
+    }],
+    ['a blueprint was applied to it again', h => h.studio.reapplyBlueprint({ packageId: 'closed', instanceId: 'b' } as never)],
+    ['a custom extension editor changed it', async h => {
+      await h.studio.openRemoteExtensionEditor({ packageId: 'closed', targetKind: 'task' } as never)
+      await h.studio.applyRemoteExtensionUpdates([])
+    }],
+    ['the protection level of its project was applied to it', h => h.studio.saveProjectProperties({ projectId: 'proj', cascadeProtectionLevel: true } as never)]
+  ])('forgets what Validate found in a package without an open designer once %s', async (_name, change) => {
+    const h = studioOver({ native: 'overwrite' })
+    await h.studio.validatePackage('closed')
+    expect(h.studio.getSnapshot().diagnosticsByPackage.closed).toMatchObject({ validationStatus: 'failure', validationDiagnostics: [{ code: 'V1' }] })
+    await change(h)
+    expect(h.studio.getSnapshot().packageReloadSeqByPackage.closed).toBe(1)
+    expect(h.studio.getSnapshot().diagnosticsByPackage.closed).toMatchObject({ validationStatus: 'idle', validationDiagnostics: [] })
+    // What it finds from then on is of the new version.
+    await h.studio.validatePackage('closed')
+    h.open('closed')
+    expect(h.studio.getSnapshot().diagnosticsByPackage.closed).toMatchObject({ validationStatus: 'failure' })
   })
 
   it('reloads clean packages silently with Reload modified files on, and lets Yes to All answer for the rest', async () => {
@@ -335,6 +404,22 @@ describe('checking open packages when the window gets focus', () => {
     const open = Array.from({ length: 257 }, (_, index) => ({ packageId: `p${index}`, name: `p${index}`, known: [opened] }))
     await h.studio.checkExternalChanges(open, { autoReload: false, deleted: vi.fn(), again: vi.fn() })
     expect(h.checkPackageFiles.mock.calls.map(([input]) => input.packages.length)).toEqual([256, 1])
+  })
+
+  it('tells another program\'s change of a package from Varia\'s own later saves', async () => {
+    const h = studioOver()
+    h.open()
+    h.editGraph()
+    expect(await h.documents.packages.saveLogicalPackage('pkg')).toBe(true)
+    expect(h.disk()).not.toBe(opened)
+    expect(await h.studio.packageChangedOutside('pkg', opened)).toBe(false)
+    h.change(outside)
+    expect(await h.studio.packageChangedOutside('pkg', opened)).toBe(true)
+    // Without an answer the file may hold anything.
+    h.change(opened)
+    h.checkPackageFiles.mockResolvedValueOnce({ ok: false, error: 'The backend is restarting.' } as never)
+    expect(await h.studio.packageChangedOutside('pkg', opened)).toBe(true)
+    expect(await h.studio.packageChangedOutside('pkg', undefined)).toBe(true)
   })
 
   it('asks again about an edit made in another window while the question was open', async () => {

@@ -323,12 +323,7 @@ public static partial class ExternalizedScriptStore
         {
             if (!ScriptComponentCodec.TryRead(comp!, out scProject))
             {
-                var freshName = ScriptComponentCodec.GenerateVstaProjectName(SsisScriptKind.ScriptComponent);
-                scProject = new ScriptComponentProject
-                {
-                    VstaProjectName = freshName,
-                    Language = "CSharp",
-                };
+                scProject = ScriptComponentCodec.CreateProject(comp!, "CSharp");
                 if (parsedRole.HasValue && comp!.Inputs.Count == 0 && comp.Outputs.Count == 0)
                 {
                     SeedDefaultComponentEndpoints(comp, parsedRole.Value);
@@ -351,13 +346,7 @@ public static partial class ExternalizedScriptStore
             var task = exec!;
             if (!ScriptTaskProjectCodec.TryRead(task, out stProject))
             {
-                var freshName = ScriptComponentCodec.GenerateVstaProjectName(SsisScriptKind.ScriptTask);
-                stProject = new ScriptTaskProject
-                {
-                    ProjectName = freshName,
-                    Language = "CSharp",
-                    EntryPoint = "Main",
-                };
+                stProject = ScriptTaskProjectCodec.CreateProject(task, "CSharp", "Main");
                 ScriptTaskProjectCodec.Write(task, stProject, includeBinaries: false);
                 packageModified = true;
             }
@@ -592,11 +581,7 @@ public static partial class ExternalizedScriptStore
         {
             if (!ScriptComponentCodec.TryRead(comp!, out scProject))
             {
-                scProject = new ScriptComponentProject
-                {
-                    VstaProjectName = ScriptComponentCodec.GenerateVstaProjectName(SsisScriptKind.ScriptComponent),
-                    Language = "CSharp",
-                };
+                scProject = ScriptComponentCodec.CreateProject(comp!, "CSharp");
             }
             if (language is not null) scProject.Language = language;
             if (readOnlyVariables is not null)
@@ -625,12 +610,7 @@ public static partial class ExternalizedScriptStore
             var task = exec!;
             if (!ScriptTaskProjectCodec.TryRead(task, out var stProject))
             {
-                stProject = new ScriptTaskProject
-                {
-                    ProjectName = ScriptComponentCodec.GenerateVstaProjectName(SsisScriptKind.ScriptTask),
-                    Language = "CSharp",
-                    EntryPoint = "Main",
-                };
+                stProject = ScriptTaskProjectCodec.CreateProject(task, "CSharp", "Main");
             }
             if (language is not null) stProject.Language = language;
             if (entryPoint is not null) stProject.EntryPoint = entryPoint;
@@ -843,11 +823,7 @@ public static partial class ExternalizedScriptStore
         {
             if (!ScriptComponentCodec.TryRead(comp!, out var scProject))
             {
-                scProject = new ScriptComponentProject
-                {
-                    VstaProjectName = ScriptComponentCodec.GenerateVstaProjectName(SsisScriptKind.ScriptComponent),
-                    Language = manifest.Language,
-                };
+                scProject = ScriptComponentCodec.CreateProject(comp!, manifest.Language);
                 ScriptComponentCodec.Write(comp!, scProject, includeBinaries: false);
                 packageModified = true;
             }
@@ -860,12 +836,7 @@ public static partial class ExternalizedScriptStore
             var task = exec!;
             if (!ScriptTaskProjectCodec.TryRead(task, out var stProject))
             {
-                stProject = new ScriptTaskProject
-                {
-                    ProjectName = ScriptComponentCodec.GenerateVstaProjectName(SsisScriptKind.ScriptTask),
-                    Language = manifest.Language,
-                    EntryPoint = manifest.EntryPoint,
-                };
+                stProject = ScriptTaskProjectCodec.CreateProject(task, manifest.Language, manifest.EntryPoint);
                 ScriptTaskProjectCodec.Write(task, stProject, includeBinaries: false);
                 packageModified = true;
             }
@@ -952,11 +923,7 @@ public static partial class ExternalizedScriptStore
         {
             if (!ScriptComponentCodec.TryRead(comp!, out var scProject))
             {
-                scProject = new ScriptComponentProject
-                {
-                    VstaProjectName = ScriptComponentCodec.GenerateVstaProjectName(SsisScriptKind.ScriptComponent),
-                    Language = "CSharp",
-                };
+                scProject = ScriptComponentCodec.CreateProject(comp!, "CSharp");
                 ScriptComponentCodec.Write(comp!, scProject, includeBinaries: false);
                 packageModified = true;
             }
@@ -970,12 +937,7 @@ public static partial class ExternalizedScriptStore
             var task = exec!;
             if (!ScriptTaskProjectCodec.TryRead(task, out var stProject))
             {
-                stProject = new ScriptTaskProject
-                {
-                    ProjectName = ScriptComponentCodec.GenerateVstaProjectName(SsisScriptKind.ScriptTask),
-                    Language = "CSharp",
-                    EntryPoint = "Main",
-                };
+                stProject = ScriptTaskProjectCodec.CreateProject(task, "CSharp", "Main");
                 ScriptTaskProjectCodec.Write(task, stProject, includeBinaries: false);
                 packageModified = true;
             }
@@ -2408,7 +2370,7 @@ public static partial class ExternalizedScriptStore
         return null;
     }
 
-    private static string? TryReadTaskProjectName(DtsxExecutable exec) =>
+    internal static string? TryReadTaskProjectName(DtsxExecutable exec) =>
         exec.RawObjectData?.Elements()
             .FirstOrDefault(e => e.Name.LocalName == "ScriptProject")
             ?.Attribute("Name")?.Value;

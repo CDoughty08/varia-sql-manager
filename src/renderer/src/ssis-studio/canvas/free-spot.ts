@@ -27,9 +27,10 @@ export function cardsTooClose(a: Rect, b: Rect, spacing: CardSpacing): { readonl
 
 /**
  * The shortest move that takes the dropped cards, as one group, clear of `placed`; zero when they already are. Down and
- * right win a tie. `inner` is the top left corner of the container they are in: they are not moved out past it.
+ * right win a tie. `inner` is the top left corner of the container they are in: they are not moved out past it. A card that
+ * makes room (`asNear`) may stay as near to the others as it is, where a dropped one keeps the full gap to all.
  */
-export function nearestFreeOffset(dropped: readonly Rect[], placed: readonly Rect[], spacing: CardSpacing, inner?: Offset): Offset {
+export function nearestFreeOffset(dropped: readonly Rect[], placed: readonly Rect[], spacing: CardSpacing, inner?: Offset, asNear = false): Offset {
   const stay: Offset = { x: 0, y: 0 }
   const blocked = dropped.some(card => placed.some(other => {
     const close = cardsTooClose(card, other, spacing)
@@ -41,7 +42,7 @@ export function nearestFreeOffset(dropped: readonly Rect[], placed: readonly Rec
   const minX = inner ? Math.min(0, inner.x - group.x) : -Infinity, minY = inner ? Math.min(0, inner.y - group.y) : -Infinity
   // A card further away than the move cannot be in its way, so look nearby first.
   for (let reach = NEARBY; ; reach *= 2) {
-    const zones = zonesWithin(reach, cards, placed, spacing)
+    const zones = zonesWithin(reach, cards, placed, spacing, asNear)
     const { x, y } = shortestMove(zones, minX, minY)
     if (Math.hypot(x, y) <= reach || zones.length === cards.length * placed.length) return { x, y }
   }
@@ -51,10 +52,13 @@ export function nearestFreeOffset(dropped: readonly Rect[], placed: readonly Rec
 interface Zone { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number }
 
 /** The zones that a move of at most `reach` can run into. */
-function zonesWithin(reach: number, cards: readonly Rect[], placed: readonly Rect[], { gapX, gapY }: CardSpacing): Zone[] {
+function zonesWithin(reach: number, cards: readonly Rect[], placed: readonly Rect[], spacing: CardSpacing, asNear: boolean): Zone[] {
+  const gap = (distance: number, min: number, full: number) => asNear && distance >= min ? Math.min(distance, full) : full
   const zones: Zone[] = []
   for (const card of cards) {
     for (const other of placed) {
+      const gapX = gap(Math.max(card.x - other.x - other.width, other.x - card.x - card.width), spacing.minX, spacing.gapX)
+      const gapY = gap(Math.max(card.y - other.y - other.height, other.y - card.y - card.height), spacing.minY, spacing.gapY)
       const left = Math.floor(other.x - gapX - card.x - card.width), right = Math.ceil(other.x + other.width + gapX - card.x)
       const top = Math.floor(other.y - gapY - card.y - card.height), bottom = Math.ceil(other.y + other.height + gapY - card.y)
       if (left < reach && right > -reach && top < reach && bottom > -reach) zones.push({ left, right, top, bottom })
@@ -103,8 +107,8 @@ export function makeRoomFor(grown: ReadonlySet<string>, cards: ReadonlyMap<strin
     waiting.delete(id)
     let move: Offset = { x: 0, y: 0 }
     if (met.size > 0) {
-      const push = nearestFreeOffset([card], settled, spacing, inner)
-      const around = nearestFreeOffset([card], [...settled, ...[...waiting].filter(([other]) => !met.has(other)).map(([, other]) => other)], spacing, inner)
+      const push = nearestFreeOffset([card], settled, spacing, inner, true)
+      const around = nearestFreeOffset([card], [...settled, ...[...waiting].filter(([other]) => !met.has(other)).map(([, other]) => other)], spacing, inner, true)
       move = Math.hypot(around.x, around.y) <= Math.hypot(push.x, push.y) + DETOUR ? around : push
       moves.set(id, move)
     }

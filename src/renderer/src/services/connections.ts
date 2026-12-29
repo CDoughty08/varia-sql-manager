@@ -354,8 +354,14 @@ export class ConnectionService extends SnapshotStore<readonly LiveConnection[]> 
 
 /** A target's settings with its labels, as the connection's options. */
 export function optionsWith(options: ConnectionTargetOptions, presentation: Partial<Pick<ConnectionDetails, 'displayName' | 'color' | 'environment' | 'readOnly'>>): SavedOptions {
-  const { readOnly, ...rest } = presentation
-  return { ...options, ...rest, ...readOnly ? { readOnly: true } : {} }
+  const { displayName, color, environment, readOnly } = presentation
+  return {
+    ...options,
+    ...displayName !== undefined ? { displayName } : {},
+    ...color !== undefined ? { color } : {},
+    ...environment !== undefined ? { environment } : {},
+    ...readOnly ? { readOnly: true } : {}
+  }
 }
 export function detailsOf(options: SavedOptions, autoReconnect: ConnectionDetails['autoReconnect'] = 'inherit'): ConnectionDetails {
   return connectionDetailsSchema.parse({

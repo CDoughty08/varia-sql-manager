@@ -24,7 +24,10 @@ export interface SsisCanvasCommandHandler {
   zoomIn(): void
   zoomOut(): void
   resetZoom?(): void
-  nudgeSelection?(dx: number, dy: number): void
+  /** Moves the selected items, or selects the first one while nothing is selected. `repeat` is a key still held, which does not move what its press selected. */
+  nudgeSelection?(dx: number, dy: number, repeat?: boolean): void
+  /** Selects the task or component after (1) or before (-1) the selected one and brings it into view. */
+  selectBeside?(step: 1 | -1): void
   runPackage?(): void
   stopExecution?(): void
   autoLayout(): void
@@ -228,6 +231,8 @@ export interface SsisDataFlowSlotProps {
   readonly packageGraph: SsisPackageGraphDto
   readonly dataFlowTasks: readonly SsisExecutableDto[]
   readonly activeTaskId: string | null
+  /** The Data Flow that Properties was following when the page of a failed read took this view's place; read when the view is mounted. */
+  readonly followedTaskId?: string | null
   readonly onSelectTask: (taskId: string) => void
   readonly active?: boolean
   readonly packageDirty?: boolean
