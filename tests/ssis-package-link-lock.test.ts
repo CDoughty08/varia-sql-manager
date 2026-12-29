@@ -83,7 +83,21 @@ describe('the lock on a package while a shared script is linked in it', () => {
     first.end()
     await Promise.all(runs)
     expect(order).toEqual(['saving pkg', 'first', 'saving pkg', 'second'])
+    await links.whenFree()
     expect(await links.whenFree()).toBe(false)
+  })
+
+  it.each(['waited for the link', 'comes right after it'])('makes a change that was held back before what %s', async when => {
+    const { links, order } = lock(), link = held(), run = links.run('pkg', () => link.ended)
+    const next = () => [links.after('pkg', async () => { order.push('save') }), links.whenFree(id => id === 'pkg').then(() => { order.push('close') }), links.run('pkg', async () => { order.push('next link') })]
+    const waiting = when === 'waited for the link' ? next() : []
+    const change = links.whenEditable('pkg').then(() => { order.push('change') })
+    link.end()
+    await run
+    order.push('rest of the editor')
+    await Promise.all([change, ...waiting, ...when === 'waited for the link' ? [] : next()])
+    expect(order.slice(0, 3)).toEqual(['saving pkg', 'rest of the editor', 'change'])
+    expect(order.slice(3)).toEqual(expect.arrayContaining(['save', 'close', 'next link']))
   })
 })
 

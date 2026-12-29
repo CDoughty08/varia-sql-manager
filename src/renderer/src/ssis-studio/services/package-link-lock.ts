@@ -1,8 +1,9 @@
 import { SnapshotStore } from '../../core/store'
 
 export const packageLinkedMessage = 'That was not done, because a shared script was still being linked in this package.'
+export const typedValueWaitsMessage = 'The value stays in its field and is applied once the shared script is linked in this package.'
 
-/** Lets everything that the end of a link set off run first, such as the rest of the changes of the editor that linked. */
+/** Lets what the end of a link set off run first. */
 const nextTask = (): Promise<void> => new Promise(resolve => { setTimeout(resolve) })
 
 /**
@@ -12,6 +13,8 @@ const nextTask = (): Promise<void> => new Promise(resolve => { setTimeout(resolv
  */
 export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
   private readonly links = new Map<string, Promise<void>>()
+  /** The packages whose link has just ended, until the rest of its editor's changes and then what `whenEditable` held back are made. */
+  private readonly ending = new Map<string, Promise<void>>()
   /** The work on package files that has not ended, by package; one without a package may write any. */
   private readonly work = new Map<Promise<unknown>, string | undefined>()
 
@@ -29,10 +32,10 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
    */
   async run<T>(packageId: string, link: () => Promise<T>): Promise<T> {
     for (;;) {
-      if (this.links.has(packageId)) await this.whenFree(packageId)
+      if (this.runs(packageId)) await this.whenFree(packageId)
       const work = [...this.work].filter(([, target]) => target === undefined || target === packageId).map(([run]) => run)
       if (work.length > 0) await Promise.allSettled(work)
-      else if (!this.links.has(packageId)) break
+      else if (!this.runs(packageId)) break
     }
     let free = (): void => {}
     this.links.set(packageId, new Promise(resolve => { free = resolve }))
@@ -41,15 +44,16 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
       return await this.saving(packageId, link)
     } finally {
       this.links.delete(packageId)
+      this.ending.set(packageId, nextTask().then(nextTask).then(() => { this.ending.delete(packageId) }))
       this.publish(new Set(this.links.keys()))
       free()
     }
   }
 
   /** Whether an edit cannot be made now, which the user is then told. */
-  refuse(packageId: string): boolean {
+  refuse(packageId: string, notice = packageLinkedMessage): boolean {
     if (!this.links.has(packageId)) return false
-    this.say(packageLinkedMessage)
+    this.say(notice)
     return true
   }
 
@@ -57,12 +61,17 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
   async whenFree(of: string | ((packageId: string) => boolean) = () => true): Promise<boolean> {
     let waited = false
     for (;;) {
-      const link = typeof of === 'string' ? this.links.get(of) : [...this.links].find(([packageId]) => of(packageId))?.[1]
+      const link = typeof of === 'string' ? this.links.get(of) ?? this.ending.get(of) : [...this.links, ...this.ending].find(([packageId]) => of(packageId))?.[1]
       if (!link) return waited
       waited = true
       await link
-      await nextTask()
     }
+  }
+
+  /** Waits until a change that was refused can be made. It is made before a save or a close that waits as well goes on. */
+  async whenEditable(packageId: string): Promise<void> {
+    await this.links.get(packageId)
+    await nextTask()
   }
 
   /** Runs work on the package file that a link has to wait for. The saves of a link are such work too. */
@@ -75,8 +84,13 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
 
   /** Runs work on the package file, or on any, once no link is under way there. No link begins before it ends, so it must not wait for one. */
   async after<T>(packageId: string | undefined, work: () => Promise<T>): Promise<T> {
-    if (packageId === undefined ? this.links.size > 0 : this.links.has(packageId)) await this.whenFree(packageId)
+    if (this.runs(packageId)) await this.whenFree(packageId)
     return this.track(packageId, work)
+  }
+
+  /** Whether a link runs, or has only just ended, in the package or in any. */
+  private runs(packageId: string | undefined): boolean {
+    return packageId === undefined ? this.links.size + this.ending.size > 0 : this.links.has(packageId) || this.ending.has(packageId)
   }
 
   dispose(): void { this.clearListeners() }

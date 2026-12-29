@@ -849,7 +849,8 @@ export default function PackageDesignerTab({
     setLoading(true)
     setLoadError('')
     setLoadErrorCode('')
-    void withoutLink(() => ssisStudio.loadPackageGraph(packageId)).then(loaded => {
+    void withoutLink(async () => {
+      const loaded = await ssisStudio.loadPackageGraph(packageId)
       if (cancelled) return
       const initial: PackageDesignerModel = {
         executables: loaded.executables,

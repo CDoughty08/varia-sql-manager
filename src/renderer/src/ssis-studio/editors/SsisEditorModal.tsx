@@ -15,6 +15,7 @@ import type {
   SsisSharedScriptIndexEntry
 } from '../../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../../core/focus'
+import { windows } from '../../core/windows'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import DialogFooter from '../../kit/DialogFooter'
@@ -302,8 +303,12 @@ export default function SsisEditorModal({
 
   /** Set while this editor links a script itself, which is then the rest of its own Apply. */
   const linkingRef = useRef(false)
+  /** Whether this editor was kept waiting for a link, during which the user may have gone on in another window or program. */
+  const waitedRef = useRef(false)
+  const raisesOpenerRef = useRef(true)
   const linkItself = <T,>(link: ((sharedSourcePath: string, isOpen: () => boolean) => Promise<T>) | undefined) => link && (async (sharedSourcePath: string, isOpen: () => boolean): Promise<T> => {
     linkingRef.current = true
+    waitedRef.current = true
     try { return await link(sharedSourcePath, isOpen) }
     finally { linkingRef.current = false }
   })
@@ -345,11 +350,20 @@ export default function SsisEditorModal({
     bumpDirty()
   }
 
+  /** Closes the editor. After a wait, what the user went on to meanwhile keeps the focus, and no window comes in front of it. */
+  const closeEditor = () => {
+    const page = windows.activeDocument(), active = page?.activeElement
+    const here = !!page && page === dialogEl?.ownerDocument
+    const elsewhere = !!active && active !== page?.body && active !== returnFocus && !dialogEl?.contains(active)
+    raisesOpenerRef.current = !waitedRef.current || (here && !elsewhere && page.hasFocus())
+    const returns = raisesOpenerRef.current || (!elsewhere && (here || returnFocus?.ownerDocument === page))
+    onClose()
+    if (returns) returnFocusTo(returnFocus, undefined, { raise: raisesOpenerRef.current })
+  }
   const forceClose = () => {
     clearDirtyState()
     setPendingAction(null)
-    onClose()
-    returnFocusTo(returnFocus)
+    closeEditor()
   }
   const forceCloseRef = useRef(forceClose)
   forceCloseRef.current = forceClose
@@ -394,12 +408,10 @@ export default function SsisEditorModal({
     if (action === 'toggleView') {
       toggleView()
     } else if (action === 'openWinForms') {
-      onClose()
-      returnFocusTo(returnFocus)
+      closeEditor()
       onOpenWinForms?.()
     } else if (action === 'close' || action === 'gone' || action === 'notLoaded' || action === 'linking') {
-      onClose()
-      returnFocusTo(returnFocus)
+      closeEditor()
     }
   }
 
@@ -454,6 +466,7 @@ export default function SsisEditorModal({
     commitFocusedField()
     if (showInvalidField()) return false
     if (!linkingRef.current && ssisStudio?.packageLinks?.isLocked(packageId)) {
+      waitedRef.current = true
       await ssisStudio.packageLinks.whenFree(packageId)
       if (!mountedRef.current) return true
     }
@@ -574,6 +587,7 @@ export default function SsisEditorModal({
     onBackdropMouseDown={requestClose}
     onClose={requestClose}
     raise={raiseSeq + opening || undefined}
+    returnsFocus={() => raisesOpenerRef.current}
   >
     <SsisEditorExpressionContext.Provider value={openExpression}>
     <SsisEditorApplyContext.Provider value={registerApply}>

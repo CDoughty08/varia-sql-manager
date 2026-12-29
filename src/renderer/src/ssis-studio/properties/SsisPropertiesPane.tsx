@@ -35,6 +35,7 @@ import {
   type SsisPropertyDraft,
   type SsisPropertyObjectOption
 } from './properties-store'
+import { typedValueWaitsMessage } from '../services/package-link-lock'
 import { useSavePane } from '../use-save-pane'
 import SsisProjectPasswordModal from './SsisProjectPasswordModal'
 import SsisPropertiesObjectPicker from './SsisPropertiesObjectPicker'
@@ -410,7 +411,11 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   const checkValue = useCallback((descriptorId: string, nextValue: string | undefined) => openingProblem ?? (target && liveSource?.valueProblem?.(target, descriptorId, nextValue)) ?? null, [target, liveSource, openingProblem])
 
   const targetPackageId = target && 'packageId' in target ? target.packageId : undefined
-  const refuseEdit = useCallback(() => liveSource !== undefined && targetPackageId !== undefined && ssisStudio.packageLinks.refuse(targetPackageId), [liveSource, targetPackageId, ssisStudio])
+  const refuseEdit = useCallback((typed = false) => liveSource !== undefined && targetPackageId !== undefined
+    && ssisStudio.packageLinks.refuse(targetPackageId, typed ? typedValueWaitsMessage : undefined) && ssisStudio.packageLinks.whenEditable(targetPackageId), [liveSource, targetPackageId, ssisStudio])
+  const handleTypedLost = useCallback((descriptor: SsisPropertyDescriptor) => {
+    notifications.notify({ key: 'ssis:props-typed-lost', severity: 'warning', message: `The value typed in ${descriptor.label} was not applied. Its field was left or got another value while a shared script was being linked.` })
+  }, [notifications])
 
   const handleEditExpression = useCallback(async (descriptor: SsisPropertyDescriptor): Promise<string | null> => {
     if (!target || (!descriptor.supportsExpression && !descriptor.expressionEditor)) return null
@@ -434,7 +439,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       ...(isDirectValueExpression && descriptor.expressionAssigns ? { allowAssignment: true } : {})
     })
     if (!res.accepted) return null
-    if (packageId && ssisStudio.packageLinks.isLocked(packageId)) await ssisStudio.packageLinks.whenFree(packageId)
+    if (packageId && ssisStudio.packageLinks.isLocked(packageId)) await ssisStudio.packageLinks.whenEditable(packageId)
     const trimmed = res.expression.trim()
     const nextExpr = trimmed ? res.expression : undefined
     if (isDirectValueExpression) {
@@ -665,6 +670,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         onChange={handleChange}
         checkValue={checkValue}
         refuseEdit={refuseEdit}
+        onTypedLost={handleTypedLost}
         onEditExpression={handleEditExpression}
         {...(supportsCustom && !isLockedProject && openFailure === undefined ? {
           onAddCustom: handleAddCustom,

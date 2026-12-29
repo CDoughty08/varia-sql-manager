@@ -57,6 +57,9 @@ export class SsisDirtyAndPanelsController {
         this.host.dirtyMap.delete(id)
         this.host.syncDirtyList()
       }
+      // What is unsaved next can include a value from Properties that the link of this editor held back.
+      const editorOf = ssisEditorPackageId(entry.doc)
+      if (saved && editorOf) await this.host.packageLinks.whenFree(editorOf)
       return saved
     },
     documentRevision: id => this.host.dirtyMap.get(id)?.doc.revision,

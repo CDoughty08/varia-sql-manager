@@ -279,7 +279,7 @@ export default function DataFlowView({
   const linking = useServiceSelector(packageLinks, links => links.has(packageGraph.packageId))
   /** Whether the package cannot be changed now, because a shared script is being linked in it. The user is then told. */
   const refuseEdit = useCallback(() => packageLinks.refuse(packageGraph.packageId), [packageLinks, packageGraph.packageId])
-  /** Runs what reads or writes the package file and then changes the canvas, with no link in between. */
+  /** Runs what reads or writes the package file and then changes the canvas, with no link in between. The change belongs in `work`: a link that waits begins right after it. */
   const withoutLink = useCallback(<T,>(work: () => Promise<T>): Promise<T> => packageLinks.after(packageGraph.packageId, work), [packageLinks, packageGraph.packageId])
 
   const liveConnections = useServiceSnapshot(connections).filter(isLiveConnection)
@@ -1025,14 +1025,14 @@ export default function DataFlowView({
     setSaveError('')
     setRefreshNotice(null)
     const flushPrevious = flushPendingSidecar()
-    void flushPrevious.then(() => {
-      if (cancelled) return null
-      return withoutLink(() => ssisStudio.loadDataFlow({
+    void withoutLink(async () => {
+      await flushPrevious
+      if (cancelled) return
+      const loaded = await ssisStudio.loadDataFlow({
         packageId: packageGraph.packageId,
         taskId: resolvedTaskId
-      }))
-    }).then(loaded => {
-      if (cancelled || !loaded) return
+      })
+      if (cancelled) return
       applyLoadedGraph(loaded)
       leaveGoneTarget(resolvedTaskId, loaded)
       setLoading(false)
@@ -1113,10 +1113,11 @@ export default function DataFlowView({
     if (!resolvedTaskId) return
     let cancelled = false
     const targetTaskId = resolvedTaskId
-    void withoutLink(() => ssisStudio.loadDataFlow({
-      packageId: packageGraph.packageId,
-      taskId: targetTaskId
-    })).then(loaded => {
+    void withoutLink(async () => {
+      const loaded = await ssisStudio.loadDataFlow({
+        packageId: packageGraph.packageId,
+        taskId: targetTaskId
+      })
       if (cancelled || !mountedRef.current || loadGenerationRef.current !== reloadGen) return
       setLoadError('')
       setLoadErrorCode('')
@@ -1824,7 +1825,8 @@ export default function DataFlowView({
     const taskId = editorTaskIdRef.current
     if (!componentEditorOpen || !taskId || taskId === resolvedTaskId || taskSessionsRef.current.has(taskId) || !dataFlowTasks.some(task => task.id === taskId)) return
     let cancelled = false
-    void withoutLink(() => ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId })).then(loaded => {
+    void withoutLink(async () => {
+      const loaded = await ssisStudio.loadDataFlow({ packageId: packageGraph.packageId, taskId })
       if (cancelled || taskSessionsRef.current.has(taskId)) return
       openLoadedGraph(loaded)
       leaveGoneTarget(taskId, loaded)
