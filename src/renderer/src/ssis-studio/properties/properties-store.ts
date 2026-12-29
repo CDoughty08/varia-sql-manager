@@ -94,6 +94,8 @@ export interface SsisProjectPasswordPromptState {
 
 export interface SsisPropertiesSnapshot {
   readonly target: SsisPropertyTarget | null
+  /** Changes when another object is shown, not when the one shown gets another id: what is being typed stays with it. */
+  readonly targetSeq: number
   readonly pinned: boolean
   /** Bumps when a command asks the shell to reveal (and focus) the Properties pane. */
   readonly revealSeq: number
@@ -214,6 +216,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
   constructor(private readonly host?: SsisPropertiesStoreHost) {
     super({
       target: null,
+      targetSeq: 0,
       pinned: false,
       revealSeq: 0,
       revealFocus: false,
@@ -226,6 +229,19 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
 
   get target(): SsisPropertyTarget | null { return this.getSnapshot().target }
   get pinned(): boolean { return this.getSnapshot().pinned }
+
+  protected override publish(next: SsisPropertiesSnapshot): void {
+    const { target, targetSeq } = this.getSnapshot()
+    super.publish(samePropertyTarget(target, next.target) ? next : { ...next, targetSeq: targetSeq + 1 })
+  }
+
+  /** The component shown, pinned or not, stays shown under the id that a save gave it. */
+  followComponentIds(packageId: string, taskId: string, rekey: (id: string) => string): void {
+    const snap = this.getSnapshot(), { target } = snap
+    if (this.disposed || target?.kind !== 'dfComponent' || target.packageId !== packageId || target.taskId !== taskId) return
+    const componentId = rekey(target.componentId)
+    if (componentId !== target.componentId) super.publish({ ...snap, target: { ...target, componentId } })
+  }
 
   /** Publishes a selection-driven target; ignored while pinned. Passing null keeps the current target. */
   select(target: SsisPropertyTarget | null, origin: SsisPropertySelectOrigin = 'selection'): void {
@@ -277,6 +293,12 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
   dismissPasswordPrompt(): void {
     const snap = this.getSnapshot()
     if (snap.passwordPrompt) this.publish({ ...snap, passwordPrompt: null })
+  }
+
+  /** Shows `replacement` when the target matches `predicate`, even while it is pinned: what was pinned is gone. */
+  replaceTargetIf(predicate: (target: SsisPropertyTarget) => boolean, replacement: SsisPropertyTarget): void {
+    const snap = this.getSnapshot()
+    if (!this.disposed && snap.target && predicate(snap.target)) this.publish({ ...snap, target: replacement, pinned: false })
   }
 
   /** Clears the target when it belongs to `packageId` (package closed) or matches `predicate`. */

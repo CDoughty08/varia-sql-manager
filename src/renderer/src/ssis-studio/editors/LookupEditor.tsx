@@ -25,6 +25,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
 import { useRegisterSsisEditorApply } from './editor-apply-context'
 
@@ -32,6 +33,7 @@ export interface LookupEditorProps {
   readonly component: SsisDataFlowComponentDto
   readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
   readonly connections: readonly SsisConnectionManagerView[]
+  readonly nameProblem?: SsisNameProblem
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
@@ -43,6 +45,7 @@ export default function LookupEditor({
   component,
   upstreamColumns,
   connections,
+  nameProblem,
   onApply,
   onCancel,
   onDirtyChange
@@ -166,9 +169,14 @@ export default function LookupEditor({
     setConfig(prev => ({ ...prev, outputs: prev.outputs.filter(o => o.id !== id) }))
   }
 
+  const nameCheck = useObjectNameCheck(config.name, nameProblem, () => setTab('general'))
   const buildUpdated = () => applyLookupConfig(component, config)
-  const handleSave = () => { onApply(buildUpdated()) }
-  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
+  const handleSave = (): boolean => {
+    if (nameCheck.refuse()) return false
+    onApply(buildUpdated())
+    return true
+  }
+  useRegisterSsisEditorApply(handleSave, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-tabs" role="tablist" aria-label="Lookup Transform sections">
@@ -190,17 +198,7 @@ export default function LookupEditor({
     <div className="ssis-ed-body">
       {tab === 'general' && <div className="ssis-ed-stack">
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Component Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Lookup Component Name"
-              maxLength={260}
-              value={config.name}
-              onChange={event => setConfig(prev => ({ ...prev, name: event.target.value }))}
-            />
-          </label>
+          <ObjectNameField label="Component Name" ariaLabel="Lookup Component Name" value={config.name} check={nameCheck} onChange={name => setConfig(prev => ({ ...prev, name }))} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Description</span>
             <input

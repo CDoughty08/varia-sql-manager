@@ -3,17 +3,21 @@ import type { SsisDataFlowColumnDetailDto, SsisDataFlowComponentDto } from '../s
 import {
   applyDerivedColumnConfig,
   applyForLoopConfig,
+  applyScriptComponentConfig,
+  extractScriptComponentConfig,
   parseDerivedColumnConfig,
   parseExecuteSqlConfig,
   parseForEachLoopConfig,
+  parseScriptTaskConfigResult,
   serializeExecuteSqlConfig,
   serializeForEachLoopConfig,
+  serializeScriptTaskConfig,
   type ExecuteSqlConfig
 } from '../src/shared/ssis-studio/editor-codecs'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import { applyExecutablePropertyChange } from '../src/shared/ssis-studio/properties'
-import { DataFlowHistory, renameDataFlowComponent, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
-import { mergeComponentEdit, mergeConstraintEdit, mergeExecutableEdit } from '../src/renderer/src/ssis-studio/editors/editor-merge'
+import { DataFlowHistory, renameDataFlowComponent, type DataFlowComponentIdentity, type DataFlowModelState } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { mergeComponentEdit, mergeConstraintEdit, mergeExecutableEdit, takeLinkedComponentProject, takeLinkedTaskProject } from '../src/renderer/src/ssis-studio/editors/editor-merge'
 
 const task = (more: Partial<SsisExecutableDto> = {}): SsisExecutableDto => ({
   id: '{1}', refId: 'Package\\Load', dtsId: '{1}', objectName: 'Load', creationName: 'Microsoft.ExecuteSQLTask', kind: 'ExecuteSql', isContainer: false, disabled: false, delayValidation: false,
@@ -123,6 +127,21 @@ describe('what an editor changed, over an item that changed meanwhile', () => {
       .toEqual([['A', 'r8'], ['B', 'i4']].map(([name, type]) => [`Package\\DFT\\Totals.Outputs[O].Columns[${name}]`, 'Totals', type]))
   })
 
+  it.each([
+    ['no project name', []],
+    ['an empty project name', [{ name: 'VSTAProjectName', value: '' }]]
+  ])('keeps the project name a link wrote into a script component with %s while its variables were edited', (_, project) => {
+    const base: SsisDataFlowComponentDto = { ...derived, name: 'Script', kind: 'ScriptComponent', properties: [{ name: 'UserComponentTypeName', value: 'Microsoft.ScriptComponentHost' }, ...project, { name: 'ScriptLanguage', value: 'CSharp' }] }
+    const config = extractScriptComponentConfig(base), opened = applyScriptComponentConfig(base, config)
+    const updated = applyScriptComponentConfig(base, { ...config, readOnlyVariables: ['User::A'] })
+    const live = { ...base, properties: [...base.properties!.filter(property => property.name !== 'VSTAProjectName'), { name: 'VSTAProjectName', value: 'SC_linked' }, { name: 'ReadWriteVariables', value: 'User::B' }] }
+    const properties = mergeComponentEdit(live, { base, opened, updated }).properties!
+    expect(Object.fromEntries(properties.map(property => [property.name, property.value]))).toEqual({
+      UserComponentTypeName: 'Microsoft.ScriptComponentHost', ScriptLanguage: 'CSharp', VSTAProjectName: 'SC_linked', ReadOnlyVariables: 'User::A', ReadWriteVariables: 'User::B'
+    })
+    expect(properties).toHaveLength(5)
+  })
+
   it('takes a column\'s type and its sizes from one side', () => {
     const config = parseDerivedColumnConfig(derived), opened = applyDerivedColumnConfig(derived, config)
     const updated = applyDerivedColumnConfig(derived, { ...config, entries: [{ ...config.entries[0]!, dataType: 'i4' }, config.entries[1]!] })
@@ -134,37 +153,127 @@ describe('what an editor changed, over an item that changed meanwhile', () => {
   })
 })
 
-describe('the id of a component across saves', () => {
+describe('the script project that a link wrote', () => {
+  const config = (readOnlyVariables: readonly string[], projectName = '', entryPoint = 'Main') => serializeScriptTaskConfig({ ...parseScriptTaskConfigResult('').config, projectName, entryPoint, readOnlyVariables })
+  const script = (objectDataXml?: string, more: Partial<SsisExecutableDto> = {}) => task({ kind: 'ScriptTask', ...more, ...(objectDataXml === undefined ? {} : { objectDataXml }) })
+  const component = (values: Readonly<Record<string, string>>, name = 'Script'): SsisDataFlowComponentDto => ({
+    id: 'S', refId: `T\\${name}`, name, componentClassId: 'Microsoft.ManagedComponentHost', kind: 'ScriptComponent', role: 'Transform', displayLabel: 'Script', inputs: [], outputs: [], columns: [],
+    properties: Object.entries(values).map(([key, value]) => ({ name: key, value }))
+  })
+  const values = (item: SsisDataFlowComponentDto) => Object.fromEntries(item.properties!.map(property => [property.name, property.value]))
+
+  it('is all that is taken over, without anything else that differs in the file', () => {
+    const taken = (live: SsisExecutableDto) => takeLinkedTaskProject(live, script(config(['User::Saved'], 'ST_1', 'Run'), { objectName: 'Saved', description: 'Saved' }))
+    const read = (item: SsisExecutableDto) => { const { projectName, entryPoint, readOnlyVariables } = parseScriptTaskConfigResult(item.objectDataXml).config; return { name: item.objectName, description: item.description, projectName, entryPoint, readOnlyVariables } }
+    const project = { projectName: 'ST_1', entryPoint: 'Run' }
+    expect(read(taken(script()))).toEqual({ name: 'Load', description: undefined, ...project, readOnlyVariables: [] })
+    expect(read(taken(script(config(['User::Later']), { objectName: 'Later' })))).toEqual({ name: 'Later', description: undefined, ...project, readOnlyVariables: ['User::Later'] })
+
+    const linked = component({ VSTAProjectName: 'SC_1', ScriptLanguage: 'CSharp', ReadOnlyVariables: 'User::Saved', Other: 'Saved' }, 'Saved')
+    const early = takeLinkedComponentProject(component({ Other: '1' }), linked)
+    expect(early.name).toBe('Script')
+    expect(values(early)).toEqual({ Other: '1', VSTAProjectName: 'SC_1', ScriptLanguage: 'CSharp', ReadOnlyVariables: '' })
+    expect(values(takeLinkedComponentProject(component({ Other: '2', ReadOnlyVariables: 'User::Later' }), linked))).toMatchObject({ Other: '2', VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Later' })
+  })
+
+  it('keeps the variables the item had before the link, together with the editor\'s own changes', () => {
+    const unnamed = script(config(['User::Rows'])), opened = { ...unnamed }
+    const live = takeLinkedTaskProject(unnamed, script(config(['User::Rows'], 'ST_1', 'Run')))
+    for (const updated of [opened, { ...opened, description: 'Typed' }]) {
+      const merged = mergeExecutableEdit(live, { base: unnamed, opened, updated })
+      expect(merged.description).toBe(updated.description)
+      expect(parseScriptTaskConfigResult(merged.objectDataXml).config).toMatchObject({ projectName: 'ST_1', entryPoint: 'Run', readOnlyVariables: ['User::Rows'] })
+    }
+
+    const comp = component({ VSTAProjectName: '', ReadOnlyVariables: 'User::Rows', ReadWriteVariables: 'User::Total' })
+    const taken = takeLinkedComponentProject(comp, component({ VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Rows', ReadWriteVariables: 'User::Total' }))
+    for (const updated of [comp, { ...comp, description: 'Typed' }]) {
+      const merged = mergeComponentEdit(taken, { base: comp, opened: comp, updated })
+      expect(merged.description).toBe(updated.description)
+      expect(values(merged)).toEqual({ VSTAProjectName: 'SC_1', ReadOnlyVariables: 'User::Rows', ReadWriteVariables: 'User::Total' })
+    }
+  })
+
+  it('is nothing for an item that had one already, or when the file has none', () => {
+    const had = script(config([], 'ST_0')), live = script()
+    expect(takeLinkedTaskProject(had, script(config([], 'ST_1')))).toBe(had)
+    expect(takeLinkedTaskProject(live, script(config(['User::Saved'])))).toBe(live)
+    const comp = component({}), named = component({ VSTAProjectName: 'SC_0' })
+    expect(takeLinkedComponentProject(named, component({ VSTAProjectName: 'SC_1' }))).toBe(named)
+    expect(takeLinkedComponentProject(comp, component({ ScriptLanguage: 'CSharp' }))).toBe(comp)
+  })
+})
+
+describe('a component across saves', () => {
   const component = (id: string, name = id): SsisDataFlowComponentDto => ({
     id, refId: `T\\${name}`, name, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort', inputs: [], outputs: [], columns: []
   })
   const model = (...components: SsisDataFlowComponentDto[]): DataFlowModelState => ({ components, paths: [], layout: { nodes: {}, annotations: [] } })
+  /** Like the backend, which knows a component by its RefId. */
+  const save = (history: DataFlowHistory) => {
+    const sent = history.current.components, components = sent.map(comp => ({ ...comp, id: comp.refId }))
+    history.markLogicalSaved()
+    history.adoptSavedIds(sent, components)
+    history.replaceCanonicalModelInPlace({ components })
+  }
+  const found = (history: DataFlowHistory, identity: DataFlowComponentIdentity) => {
+    const comp = history.componentOf(identity)
+    return comp && [comp.id, comp.name]
+  }
 
-  it('follows a renamed one through a save, its undo and a new name of the task', () => {
-    const history = new DataFlowHistory(model(component('T\\A', 'A')))
-    const opened = history.ids
+  it('is followed through a new name, a save, its undo and a new name of the task', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A'))), opened = history.identityOf('T\\A')
     history.pushLogical(model(component('T\\A', 'B')))
-    history.replaceCanonicalModelInPlace({ components: [component('T\\B', 'B')] })
-    const saved = history.ids
-    expect(history.currentId('T\\A', opened)).toBe('T\\B')
-    expect(history.currentId('T\\B', saved)).toBe('T\\B')
+    save(history)
+    expect(found(history, opened)).toEqual(['T\\B', 'B'])
+    expect(history.identityOf('T\\B')).toBe(opened)
     history.undo()
-    expect(history.currentId('T\\A', opened)).toBe('T\\A')
-    expect(history.currentId('T\\B', saved)).toBe('T\\A')
+    // The package has it under the new name now, so what Undo brings back is still that one.
+    expect(found(history, opened)).toEqual(['T\\B', 'A'])
     history.redo()
     history.rekeyTaskRefIdInPlace('T', 'U')
-    expect(history.currentId('U\\A', opened)).toBe('U\\B')
+    expect(found(history, opened)).toEqual(['U\\B', 'B'])
+    expect(history.packageId(opened)).toBe('U\\B')
   })
 
-  it('does not take a new component under the old name for it', () => {
-    const history = new DataFlowHistory(model(component('T\\A', 'A')))
-    const opened = history.ids
+  it('is not taken for a new one under its old name', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A'))), opened = history.identityOf('T\\A')
     history.pushLogical(model(component('T\\A', 'B')))
-    history.replaceCanonicalModelInPlace({ components: [component('T\\B', 'B')] })
+    save(history)
     history.pushLogical(model(component('T\\B', 'B'), component('T\\A', 'A')))
-    expect(history.currentId('T\\A', opened)).toBe('T\\B')
-    const later = history.ids
+    expect(found(history, opened)).toEqual(['T\\B', 'B'])
+    const added = history.identityOf('T\\A')
     history.undo(); history.undo()
-    expect(history.currentId('T\\A', later)).toBeUndefined()
+    expect(history.componentOf(added)).toBeUndefined()
+  })
+
+  it.each([['and another one got its name', true], ['', false]])('is not found once it was deleted %s, also not in a new one with its id, until Undo brings it back', (_, renamed) => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A'), component('T\\B', 'B'))), opened = history.identityOf('T\\B'), other = history.identityOf('T\\A')
+    history.pushLogical(model(component('T\\A', 'A')))
+    if (renamed) history.pushLogical(model(component('T\\A', 'B')))
+    save(history)
+    expect(history.componentOf(opened)).toBeUndefined()
+    const free = renamed ? 'A' : 'B'
+    history.pushLogical(model(...history.current.components, component(`T\\${free}`, free)))
+    expect(history.current.components).toHaveLength(2)
+    expect(history.componentOf(opened)).toBeUndefined()
+    expect(history.componentOf(other)).toBe(history.current.components[0])
+    // Nor when the package is read again with the new one in it.
+    save(history)
+    expect(history.packageId(opened)).toBeUndefined()
+    expect(history.packageId(other)).toBe(history.current.components[0]!.id)
+    while (history.canUndo) history.undo()
+    expect(history.componentOf(opened)?.name).toBe('B')
+    expect(history.componentOf(other)?.name).toBe('A')
+  })
+
+  it('alone gets what is changed in every snapshot, not an earlier one with its id', () => {
+    const history = new DataFlowHistory(model(component('T\\A', 'A')))
+    history.pushLogical(model())
+    history.pushLogical(model(component('T\\A', 'A')))
+    history.updateComponentInPlace(history.identityOf('T\\A'), comp => ({ ...comp, description: 'Linked' }))
+    expect(history.current.components[0]!.description).toBe('Linked')
+    history.undo(); history.undo()
+    expect(history.current.components[0]!.description).toBeUndefined()
   })
 })

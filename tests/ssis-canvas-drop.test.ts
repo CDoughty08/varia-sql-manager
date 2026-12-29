@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Rect } from '../src/renderer/src/plans/geometry'
 import { classifyExecutableKind, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisNodeGeometryDto } from '../src/shared/ssis-studio/graph'
 import {
-  addExecutableFromToolbox, addExtensionTaskFromToolbox, addLibraryScriptTaskToScope, buildControlFlowScene, mergeBlueprintIntoControlFlowScope, moveNodesLayoutOnly, nudgeNodesLayoutOnly,
+  addExecutableFromToolbox, addExtensionTaskFromToolbox, addLibraryScriptTaskToScope, addPrecedenceConstraint, buildControlFlowScene, deleteGraphSelection, mergeBlueprintIntoControlFlowScope, moveNodesLayoutOnly, nudgeNodesLayoutOnly,
   reparentExecutables, settleDroppedNodes, toggleContainerCollapsedLayoutOnly, type GraphScopeState
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import {
@@ -481,6 +481,35 @@ describe('dropping on the Control Flow canvas', () => {
   })
 })
 
+describe('connecting and deleting without a saved layout', () => {
+  const inBox = ['A', 'B', 'C'].map(name => exec(name, undefined, 'Package\\Box'))
+  const flow = scope([exec('First'), exec('Box', inBox), exec('Last')], {})
+
+  it.each([['in a container', 'A', 'B'], ['at the top', 'First', 'Last']])('only draws the line of a constraint %s, and only takes it away', (_name, from, to) => {
+    const wired = addPrecedenceConstraint(flow, from, to)
+    expect(places(wired.state)).toEqual(places(flow))
+    const box = (state: GraphScopeState) => { const { width, height } = drawn(state).nodeById.get('Box')!; return [width, height] }
+    expect(box(wired.state)).toEqual(box(flow))
+    const lineOnly = { ...wired.state, layout: flow.layout }
+    // Without a saved place, the constraint lays the tasks out differently.
+    expect(places(lineOnly)).not.toEqual(places(flow))
+    expect(places(deleteGraphSelection(lineOnly, new Set(), new Set([wired.created!.id])))).toEqual(places(lineOnly))
+    expect(places(deleteGraphSelection(lineOnly, new Set([from]), new Set()))).toEqual(places(lineOnly, [from]))
+  })
+
+  it.each([['a task', ['First'], ['Box', 'A', 'B', 'C', 'Last']], ['a container', ['Box'], ['First', 'Last']]])('saves no place for %s that is deleted', (_name, deleted, left) => {
+    const wired = { ...addPrecedenceConstraint(flow, 'First', 'Box').state, layout: flow.layout }
+    const { layout } = deleteGraphSelection(wired, new Set(deleted), new Set())
+    const saved = left.map(id => drawn(flow).nodeById.get(id)!.executable.refId)
+    expect(Object.keys(layout.nodes).sort()).toEqual(saved.sort())
+  })
+
+  it('leaves the package as it is when the tasks are connected already', () => {
+    const wired = addPrecedenceConstraint(flow, 'A', 'B').state
+    expect(addPrecedenceConstraint(wired, 'A', 'B').state).toBe(wired)
+  })
+})
+
 describe('dropping on the Data Flow canvas', () => {
   const task = 'Package\\DFT'
   const empty = { components: [], paths: [], layout: { nodes: {}, annotations: [] }, tracesByLineageId: {}, diagnostics: [] } satisfies DataFlowModelState
@@ -510,6 +539,18 @@ describe('dropping on the Data Flow canvas', () => {
     expect(at(dragged)[1]).toEqual([460, 80])
     const auto = { ...flow, layout: empty.layout }
     expect(at(addDataFlowComponentFromToolbox(auto, 'Sort', { x: 64, y: 400 }, task).state)).toEqual(at(auto))
+  })
+
+  it('only draws the line of a path without a saved layout, and only takes it away', () => {
+    const sorts = [1, 2].reduce(state => addDataFlowComponentFromToolbox(state, 'Sort', { x: 0, y: 400 }, task).state, flow)
+    const auto = { ...sorts, layout: empty.layout }, all = (state: DataFlowModelState) => scene(state).components.map(({ id, x, y }) => [id, x, y])
+    const [, , from, to] = auto.components.map(component => component.id) as [string, string, string, string]
+    const wired = addDataFlowPath(auto, from, false, to, task)
+    expect(all(wired.state)).toEqual(all(auto))
+    const lineOnly = { ...wired.state, layout: empty.layout }
+    expect(all(lineOnly)).not.toEqual(all(auto))
+    expect(all(deleteDataFlowSelection(lineOnly, new Set(), new Set([wired.created!.id])))).toEqual(all(lineOnly))
+    expect(all(deleteDataFlowSelection(lineOnly, new Set([from]), new Set()))).toEqual(all(lineOnly).filter(([id]) => id !== from))
   })
 
   it('never moves the components a dragged one leaves behind, whatever the arrangement', () => {
@@ -918,14 +959,26 @@ describe('dropping on the Data Flow canvas', () => {
       lineageId: `${task}\\C.${name}`, name, formattedType: 'i4', componentId: `${task}\\C`, componentName: 'C', originComponentId: `${task}\\C`, originComponentName: 'C',
       isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
     })
-    const opened = hist.ids
+    const opened = ['A', 'B'].map(id => hist.identityOf(`${task}\\${id}`))
     hist.replaceCanonicalModelInPlace({ components: [at('B', 'B'), { ...at('C', 'C'), columns: [column('ColA'), column('ColB')] }] })
     const [b, c] = scene(hist.current).components
     expect([b!.x, b!.y]).toEqual([200, 200])
     expect(c!.height).toBeGreaterThan(56)
     expect(c!.y + c!.height).toBeLessThan(200)
-    expect(hist.currentId(`${task}\\A`, opened)).toBe(`${task}\\B`)
-    expect(hist.currentId(`${task}\\B`, opened)).toBe(`${task}\\C`)
+    expect(opened.map(identity => hist.componentOf(identity))).toEqual([b!.component, c!.component])
+  })
+
+  it('gives a component that a path holds in place no height of its columns, which would stay when they go', () => {
+    const kinds = ['OleDbSource', 'DerivedColumn', 'DerivedColumn', 'DerivedColumn', 'DerivedColumn'] as const
+    const added = kinds.reduce<DataFlowModelState>((state, kind) => addDataFlowComponentFromToolbox(state, kind, { x: 0, y: 400 }, task).state, { components: [], paths: [], layout: { nodes: {}, annotations: [] } })
+    // Without saved places the paths decide where they are drawn.
+    const drawn: DataFlowModelState = { ...added, layout: { nodes: {}, annotations: [] } }, ids = drawn.components.map(comp => comp.id)
+    const connected = addDataFlowPath(drawn, ids[1]!, false, ids[2]!, task)
+    const nodes = Object.values(connected.state.layout.nodes)
+    expect(nodes.length).toBeGreaterThan(0)
+    expect(nodes.map(node => node.height)).toEqual(nodes.map(() => 56))
+    const places = (state: DataFlowModelState) => scene(state).components.map(({ id, x, y }) => [id, x, y])
+    expect(places(deleteDataFlowSelection(connected.state, new Set(), new Set([connected.created!.id])))).toEqual(places(connected.state))
   })
 
   const columnOf = (comp: SsisDataFlowComponentDto, name: string): SsisDataFlowColumnDto => ({

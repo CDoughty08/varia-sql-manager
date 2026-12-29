@@ -13,6 +13,7 @@ import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import { SsisScriptEditorHost, maxScriptSessions } from '../src/main/ssis-studio/script-lang-ipc'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { packageLinks } from './fixtures/package-links'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import { ControlFlowHistory, addExecutableFromToolbox } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
@@ -429,6 +430,55 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(store.has('pkg-1')).toBe(false)
       expect(detachActiveDataViewers).toHaveBeenCalledWith('pkg-1')
       expect(scrubDataViewers).toHaveBeenCalledWith('pkg-1')
+    })
+
+    it('writes no layout while a shared script is linked, and all of it once the link has ended', async () => {
+      const links = packageLinks(), locked: boolean[] = [], taskRef = 'Package\\Load'
+      const savePackageLayout = vi.fn(async (_input: import('../src/shared/ssis-studio/graph').SsisSavePackageLayoutInput): Promise<SsisSavePackageLayoutResult> => { locked.push(links.isLocked('pkg')); return { saved: true } })
+      const layout = { schemaVersion: 1, packageName: 'Load', seededFromDesignTime: false, controlFlow: { nodes: {}, annotations: [] }, dataFlows: {}, eventHandlers: {} }
+      const saveDataFlow = vi.fn(async (input: import('../src/shared/ssis-studio/dataflow').SsisSaveDataFlowInput) => ({
+        saved: true, layoutSaved: true, componentCount: 2, dataFlow: {
+          packageId: 'pkg', packageName: 'Load', protectionLevel: 'DontSaveSensitive', taskId: 'load', taskName: 'Load', taskRefId: taskRef, paths: [], hasCycles: false, cycleComponentIds: [], taskLayout: input.taskLayout!, layout,
+          tracesByLineageId: {}, diagnostics: [],
+          components: history.current.components.map((comp, index) => index === 0 ? comp : { ...comp, columns: ['A', 'B', 'C', 'D'].map(name => ({
+            lineageId: name, name, formattedType: 'i4', componentId: comp.id, componentName: comp.name, originComponentId: comp.id, originComponentName: comp.name, isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+          })) })
+        }
+      }) as unknown as import('../src/shared/ssis-studio/dataflow').SsisSaveDataFlowResult)
+      const store = new PackageDesignerSessionStore({
+        savePackageGraph: vi.fn(), savePackageLayout, saveDataFlow, registerDirtyDocument: () => ({ dispose() {} }), markDocumentClean() {},
+        isLinking: id => links.isLocked(id), afterLink: (id, write) => links.after(id, write)
+      })
+      cleanups.push(() => { store.dispose() })
+      const session = store.ensure('pkg', 'Load.dtsx')
+      session.loaded = true
+      session.authoritativeLayout = layout
+      const below = addDataFlowComponentFromToolbox({ components: [], paths: [], layout: { nodes: {}, annotations: [] } }, 'Sort', { x: 400, y: 200 }, taskRef)
+      const history = new DataFlowHistory(below.state)
+      const grows = addDataFlowComponentFromToolbox(below.state, 'Sort', { x: 400, y: 100 }, taskRef)
+      history.pushLogical(grows.state)
+      session.dataFlows.set('load', {
+        history, taskMeta: { taskId: 'load', taskName: 'Load', taskRefId: taskRef }, tracesByLineageId: {}, diagnostics: [], selectedComponents: new Set(), selectedPaths: new Set(), activeLineageId: null, propagationPlan: null,
+        propagationPrevCols: [], unsavedNewTask: false
+      })
+      const settled = () => history.current.layout.nodes[grows.created.refId]
+      const first = settled()
+
+      // The save is a step of the link itself, so waiting for the link in it would never end.
+      await links.run('pkg', async () => {
+        expect(await store.saveDataFlowTask('pkg', 'load')).toBe(true)
+        expect(settled()).not.toEqual(first)
+        store.scheduleControlFlowLayoutSave('pkg', { ...layout, controlFlow: { nodes: { 'Package\\Load': { x: 5, y: 5, width: 228, height: 64 } }, annotations: [] } }, { delayMs: 0 })
+        await new Promise(resolve => setTimeout(resolve, 5))
+        expect(savePackageLayout).not.toHaveBeenCalled()
+      })
+      await links.whenFree('pkg')
+      await vi.waitFor(() => expect(savePackageLayout).toHaveBeenCalledTimes(2))
+      expect(locked).toEqual([false, false])
+      const last = savePackageLayout.mock.lastCall![0].layout
+      expect(last.dataFlows[taskRef]!.nodes[grows.created.refId]).toEqual(settled())
+      expect(last.controlFlow.nodes['Package\\Load']).toMatchObject({ x: 5, y: 5 })
+      expect(session.dfLayoutUnwritten).toBe(false)
     })
 
     it('UI-018: keeps neighbour positions stable and persists adjusted layout when canonical save grows a component (Save Data Flow and package Save)', async () => {

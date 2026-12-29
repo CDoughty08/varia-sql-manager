@@ -924,26 +924,40 @@ export function settleDroppedComponents(before: DataFlowModelState, after: DataF
   if (dropped.length === 0) return after
   const others = now.components.filter(comp => !droppedIds.has(comp.id)).map(comp => was.componentById.get(comp.id) ?? comp)
   const offset = nearestFreeOffset(dropped.map(card => card.rect), others, CARD_SPACING)
-  let changed = offset.x !== 0 || offset.y !== 0
-  if (changed) for (const { comp, rect } of dropped) save(comp, rect.x + offset.x, rect.y + offset.y)
-  // An automatic layout makes room for a new component, and separating compact cards starts from their saved positions.
-  // Either would still move a component, so one that would move is saved where it stood. That can change what separates the
-  // others, so look again until all of them stay.
-  const held = new Set<string>()
-  for (let round = 0; round < 12; round++) {
+  if (offset.x === 0 && offset.y === 0) return holdComponentsInPlace(after, others)
+  for (const { comp, rect } of dropped) save(comp, rect.x + offset.x, rect.y + offset.y)
+  return holdComponentsInPlace({ ...after, layout: { ...after.layout, nodes } }, others)
+}
+
+/**
+ * Keeps components where they stood. An automatic layout follows the paths and makes room for a new component, and separating
+ * compact cards starts from their saved positions, so a change can move components it is not about. One that would move is
+ * saved where it stood.
+ */
+function holdComponentsInPlace(after: DataFlowModelState, others: readonly PlacedDataFlowComponent[]): DataFlowModelState {
+  const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
+  const lowerNodes = lowerCaseNodes(after.layout.nodes), held = new Set<string>()
+  // Holding one can change what separates the others, so look again until all of them stay.
+  for (;;) {
     const next = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })
     const strayed = others.filter(stood => {
       const comp = next.componentById.get(stood.id)
       return comp && !held.has(stood.id) && (comp.x !== stood.x || comp.y !== stood.y)
     })
     if (strayed.length === 0) break
-    changed = true
     for (const stood of strayed) {
       held.add(stood.id)
-      save(stood, stood.x, stood.y)
+      // Not the height its columns give it now: the scene adds that, and a saved one would stay when the columns go.
+      const height = findDataFlowGeometry(stood, after.layout.nodes, lowerNodes)?.height ?? DF_CARD_HEADER_HEIGHT
+      nodes[stood.refId || stood.id] = { x: Math.round(stood.x), y: Math.round(stood.y), width: stood.width, height }
     }
   }
-  return changed ? { ...after, layout: { ...after.layout, nodes } } : after
+  return held.size > 0 ? { ...after, layout: { ...after.layout, nodes } } : after
+}
+
+/** Drawing or deleting a path leaves every component where it was drawn. */
+function keepComponentsWhereDrawn(before: DataFlowModelState, after: DataFlowModelState): DataFlowModelState {
+  return holdComponentsInPlace(after, buildDataFlowScene(before.components, before.paths, before.layout).components)
 }
 
 /** A connected card that grew may move this far; past it, the cards in its way make room, as they do in its row or column. */
@@ -992,21 +1006,7 @@ export function settleGrownComponents(before: DataFlowModelState, after: DataFlo
     }
   }
 
-  // Only a card that the scene would draw elsewhere needs its place saved. That can change what separates the others, or what
-  // an automatic layout does, so look again until all of them are where they should be.
-  const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
-  const lowerNodes = lowerCaseNodes(after.layout.nodes), held = new Set<string>()
-  for (let scene = now; ; scene = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })) {
-    const strayed = scene.components.filter(comp => !held.has(comp.id) && moved(comp, places.get(comp.id)))
-    if (strayed.length === 0) break
-    for (const comp of strayed) {
-      held.add(comp.id)
-      // Not the height its columns give it now: the scene adds that, and a saved one would stay when the columns go.
-      const height = findDataFlowGeometry(comp, after.layout.nodes, lowerNodes)?.height ?? DF_CARD_HEADER_HEIGHT
-      nodes[comp.refId || comp.id] = { ...places.get(comp.id)!, height }
-    }
-  }
-  return held.size > 0 ? { ...after, layout: { ...after.layout, nodes } } : after
+  return holdComponentsInPlace(after, now.components.map(comp => ({ ...comp, ...places.get(comp.id)! })))
 }
 
 export function autoLayoutDataFlowOnly(
@@ -1596,11 +1596,11 @@ export function addDataFlowPath(
     isErrorOutput: outEp.isErrorOut,
     carriedLineageIds: []
   }
-  const next = passOnColumns(state, {
+  const next = passOnColumns(state, keepComponentsWhereDrawn(state, {
     ...state,
     components: nextComponents,
     paths: [...state.paths, created]
-  })
+  }))
   return { created: next.paths.at(-1)!, state: next }
 }
 
@@ -1649,13 +1649,13 @@ export function deleteDataFlowSelection(
   const nextDiagnostics = state.diagnostics
     ? state.diagnostics.filter(d => !d.componentId || !componentIds.has(d.componentId))
     : undefined
-  return passOnColumns(state, {
+  return passOnColumns(state, keepComponentsWhereDrawn(state, {
     components: nextComponents,
     paths: nextPaths,
     layout: { ...state.layout, nodes: nextNodes },
     ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {}),
     ...(nextDiagnostics !== undefined ? { diagnostics: nextDiagnostics } : {})
-  })
+  }))
 }
 
 function cascadeComponentRefId(value: string, oldRefId: string, newRefId: string): string {
@@ -2081,6 +2081,62 @@ export function rekeyDataFlowModelForTaskRename(
   }
 }
 
+type ComponentIdMove = readonly [from: string, to: string]
+/** The id that a component has after a save, for the one it had before. */
+export type ComponentIdRekey = (id: string) => string
+
+/** The same set when none of its components got another id. */
+export const rekeyedIds = (ids: ReadonlySet<string>, rekey: ComponentIdRekey): ReadonlySet<string> =>
+  [...ids].some(id => rekey(id) !== id) ? new Set([...ids].map(rekey)) : ids
+
+/**
+ * The new id of every component that gets one, by its id in lower case. The id is how a save finds the component in the package,
+ * so no two may share one: a component that has an id another one gets takes the id that becomes free for it.
+ */
+function componentIdMoves(ids: Iterable<ComponentIdMove>): ReadonlyMap<string, string> {
+  const next = new Map<string, string>(), before = new Map<string, string>()
+  for (const [from, to] of ids) {
+    if (!from || !to || from === to) continue
+    next.set(from.toLowerCase(), to)
+    before.set(to.toLowerCase(), from)
+  }
+  for (const taken of [...before.keys()].filter(id => !next.has(id))) {
+    let free = taken
+    for (let from = before.get(free); from !== undefined; from = before.get(free.toLowerCase())) free = from
+    next.set(taken, free)
+  }
+  return next
+}
+
+/** Gives components other ids and leaves their RefIds. */
+export function rekeyDataFlowComponentIds(state: DataFlowModelState, ids: Iterable<ComponentIdMove>): DataFlowModelState {
+  const next = componentIdMoves(ids)
+  if (next.size === 0) return state
+  const rekey = (id: string): string => next.get(id.toLowerCase()) ?? id
+  const rekeyDiagnostic = (d: SsisDataFlowDiagnosticDto): SsisDataFlowDiagnosticDto => d.componentId ? { ...d, componentId: rekey(d.componentId) } : d
+  return {
+    ...state,
+    components: state.components.map(comp => ({
+      ...comp,
+      id: rekey(comp.id),
+      columns: comp.columns.map(col => ({ ...col, componentId: rekey(col.componentId), originComponentId: rekey(col.originComponentId) }))
+    })),
+    paths: state.paths.map(path => ({ ...path, sourceComponentId: rekey(path.sourceComponentId), targetComponentId: rekey(path.targetComponentId) })),
+    ...(state.tracesByLineageId ? {
+      tracesByLineageId: Object.fromEntries(Object.entries(state.tracesByLineageId).map(([lineageId, trace]) => [lineageId, {
+        ...trace,
+        originComponentId: rekey(trace.originComponentId),
+        upstreamComponentIds: trace.upstreamComponentIds.map(rekey),
+        downstreamComponentIds: trace.downstreamComponentIds.map(rekey),
+        highlightedComponentIds: trace.highlightedComponentIds.map(rekey),
+        hops: trace.hops.map(hop => ({ ...hop, componentId: rekey(hop.componentId) })),
+        diagnostics: trace.diagnostics.map(rekeyDiagnostic)
+      }]))
+    } : {}),
+    ...(state.diagnostics ? { diagnostics: state.diagnostics.map(rekeyDiagnostic) } : {})
+  }
+}
+
 /** A Data Flow read from the saved package, under the name and RefId its task has in the open one: a rename or a move that is not saved gives it others. */
 export function dataFlowOfOpenTask(graph: SsisDataFlowGraphDto, task: Pick<SsisExecutableDto, 'objectName' | 'refId'> | undefined): SsisDataFlowGraphDto {
   if (!task?.refId || !graph.taskRefId || task.refId === graph.taskRefId) return graph
@@ -2107,7 +2163,7 @@ export function dataFlowOfOpenTask(graph: SsisDataFlowGraphDto, task: Pick<SsisE
  */
 export function applyPropagationSnapshotToModel(
   state: DataFlowModelState,
-  propagated: Pick<SsisDataFlowGraphDto, 'components' | 'paths' | 'tracesByLineageId' | 'diagnostics'>,
+  snapshot: Pick<SsisDataFlowGraphDto, 'components' | 'paths' | 'tracesByLineageId' | 'diagnostics'>,
   addedLayoutNodes?: Readonly<Record<string, SsisNodeGeometryDto>>
 ): DataFlowModelState {
   const nextLayout: SsisCanvasLayoutDto = addedLayoutNodes && Object.keys(addedLayoutNodes).length > 0
@@ -2119,16 +2175,18 @@ export function applyPropagationSnapshotToModel(
         }
       }
     : state.layout
-  const next: DataFlowModelState = {
-    components: propagated.components,
-    paths: propagated.paths,
+  // The snapshot calls a component by the RefId it has here. The package still has a renamed one under the RefId it was saved with, its id.
+  const idByRefId = new Map(state.components.map(comp => [comp.refId, comp.id]))
+  const next = rekeyDataFlowComponentIds({
+    components: snapshot.components,
+    paths: snapshot.paths,
     layout: nextLayout,
-    tracesByLineageId: propagated.tracesByLineageId,
-    diagnostics: propagated.diagnostics
-  }
+    tracesByLineageId: snapshot.tracesByLineageId,
+    diagnostics: snapshot.diagnostics
+  }, snapshot.components.map(comp => [comp.id, idByRefId.get(comp.refId) ?? comp.id] as const))
   if (nextLayout === state.layout) return next
   const existing = new Set(state.components.map(comp => comp.id))
-  return settleDroppedComponents(state, next, new Set(propagated.components.filter(comp => !existing.has(comp.id)).map(comp => comp.id)))
+  return settleDroppedComponents(state, next, new Set(next.components.filter(comp => !existing.has(comp.id)).map(comp => comp.id)))
 }
 
 /** Collects upstream columns flowing into `targetComponentId` via incoming Data Flow paths. */
@@ -2196,24 +2254,21 @@ export function toPathEdits(paths: readonly SsisDataFlowPathDto[]): readonly Ssi
   }))
 }
 
-/**
- * Undo/Redo stack separating logical `.dtsx` revisions from `.varia.json` layout-only revisions
- * (Clean Git: dragging cards never dirties `.dtsx`!).
- */
-/** A save that gave components other ids: a renamed one is known by its new RefId from then on. */
-export interface SavedComponentIds {
-  readonly before?: SavedComponentIds
-  renamed: ReadonlyMap<string, string>
-}
+/** One component through every snapshot of a history. Its id is not enough: a new component can get the id that a deleted or renamed one had. */
+export interface DataFlowComponentIdentity { readonly id: string }
+
+type ComponentIdentities = ReadonlyMap<string, { id: string }>
 
 interface HistoryEntry {
   readonly model: DataFlowModelState
   readonly logicalVersion: number
   readonly layoutVersion: number
-  /** The last save its ids come from. */
-  readonly ids?: SavedComponentIds
 }
 
+/**
+ * Undo/Redo stack separating logical `.dtsx` revisions from `.varia.json` layout-only revisions
+ * (Clean Git: dragging cards never dirties `.dtsx`!).
+ */
 export class DataFlowHistory {
   private entries: HistoryEntry[]
   private index = 0
@@ -2221,10 +2276,44 @@ export class DataFlowHistory {
   private savedLayoutVersion = 0
   private nextLogical = 0
   private nextLayout = 0
-  private readonly saves: SavedComponentIds[] = []
+  /** Every identity handed out, whose ids follow the saves and the names of the task. */
+  private readonly identities = new Set<{ id: string }>()
+  /** Which component each id means, for the components of a snapshot. */
+  private readonly identitiesOf = new WeakMap<readonly SsisDataFlowComponentDto[], ComponentIdentities>()
+  /** The components that the package has, as far as this history read or saved it. */
+  private inPackage: ReadonlySet<DataFlowComponentIdentity>
 
   constructor(initial: DataFlowModelState, private readonly maxEntries = 100) {
     this.entries = [{ model: initial, logicalVersion: 0, layoutVersion: 0 }]
+    this.inPackage = new Set(this.identify(initial.components, new Map()).values())
+  }
+
+  /** Those with an id in `from` are the components it means, and the others are new. */
+  private identify(components: readonly SsisDataFlowComponentDto[], from: ComponentIdentities): ComponentIdentities {
+    let found = this.identitiesOf.get(components)
+    if (!found) {
+      found = new Map(components.map(comp => [comp.id, from.get(comp.id) ?? this.newIdentity(comp.id)]))
+      this.identitiesOf.set(components, found)
+    }
+    return found
+  }
+
+  private newIdentity(id: string): { id: string } {
+    const identity = { id }
+    this.identities.add(identity)
+    return identity
+  }
+
+  private identitiesIn(model: DataFlowModelState): ComponentIdentities { return this.identify(model.components, new Map()) }
+
+  /** Gives the components of every snapshot, and those that are in none any more, their new ids. */
+  private rekeyEntries(rekeyId: (id: string) => string, rekeyModel: (model: DataFlowModelState) => DataFlowModelState): void {
+    this.entries = this.entries.map(entry => {
+      const model = rekeyModel(entry.model)
+      this.identify(model.components, new Map([...this.identitiesIn(entry.model)].map(([id, identity]) => [rekeyId(id), identity])))
+      return { ...entry, model }
+    })
+    for (const identity of this.identities) identity.id = rekeyId(identity.id)
   }
 
   get current(): DataFlowModelState { return this.entries[this.index]!.model }
@@ -2237,36 +2326,42 @@ export class DataFlowHistory {
 
   pushLogical(model: DataFlowModelState): void {
     const before = new Map(this.current.components.map(comp => [comp.id, comp]))
+    this.identify(model.components, this.identitiesIn(this.current))
     const gained = new Map(model.components.filter(comp => {
       const earlier = before.get(comp.id)
       return earlier && earlier.properties !== comp.properties && withDefaultsSetLater(earlier, comp) !== earlier
     }).map(comp => [comp.id, comp]))
     this.entries = this.entries.slice(0, this.index + 1)
     if (gained.size > 0) {
-      this.entries = this.entries.map(entry => ({
-        ...entry,
-        model: { ...entry.model, components: entry.model.components.map(comp => gained.has(comp.id) ? withDefaultsSetLater(comp, gained.get(comp.id)!) : comp) }
-      }))
+      this.updateSnapshots(comp => gained.has(comp.id) ? withDefaultsSetLater(comp, gained.get(comp.id)!) : comp)
     }
     const cur = this.entries[this.index]!
     this.entries.push({
       model,
       logicalVersion: ++this.nextLogical,
-      layoutVersion: model.layout !== cur.model.layout ? ++this.nextLayout : cur.layoutVersion,
-      ids: cur.ids
+      layoutVersion: model.layout !== cur.model.layout ? ++this.nextLayout : cur.layoutVersion
     })
     if (this.entries.length > this.maxEntries) this.entries.shift()
     this.index = this.entries.length - 1
   }
 
+  private updateSnapshots(update: (component: SsisDataFlowComponentDto, identity: DataFlowComponentIdentity) => SsisDataFlowComponentDto): void {
+    this.entries = this.entries.map(entry => {
+      const identities = this.identitiesIn(entry.model)
+      const components = entry.model.components.map(comp => update(comp, identities.get(comp.id)!))
+      this.identify(components, identities)
+      return { ...entry, model: { ...entry.model, components } }
+    })
+  }
+
   pushLayout(model: DataFlowModelState): void {
     const cur = this.entries[this.index]!
+    this.identify(model.components, this.identitiesIn(cur.model))
     this.entries = this.entries.slice(0, this.index + 1)
     this.entries.push({
       model,
       logicalVersion: cur.logicalVersion,
-      layoutVersion: ++this.nextLayout,
-      ids: cur.ids
+      layoutVersion: ++this.nextLayout
     })
     if (this.entries.length > this.maxEntries) this.entries.shift()
     this.index = this.entries.length - 1
@@ -2282,59 +2377,66 @@ export class DataFlowHistory {
 
   /** H-14: Syncs backend-canonicalized components/paths/traces/diagnostics in-place after save without altering revisions. */
   replaceCanonicalModelInPlace(patch: Partial<DataFlowModelState>): void {
+    if (patch.components) {
+      this.followIds(this.current.components, patch.components)
+      this.identify(patch.components, this.identitiesIn(this.current))
+    }
     const cur = this.entries[this.index]!
     const patched: DataFlowModelState = { ...cur.model, ...patch }
     const model = patch.layout === undefined && (patch.components !== undefined || patch.paths !== undefined)
       ? settleGrownComponents(cur.model, patched)
       : patched
-    const renamed = new Map<string, string>()
-    for (const comp of patch.components ? cur.model.components : []) {
-      const saved = findSavedComponent(patch.components!, comp)
-      if (saved && saved.id !== comp.id) renamed.set(comp.id, saved.id)
-    }
-    const ids: SavedComponentIds | undefined = renamed.size > 0 ? { before: cur.ids, renamed } : cur.ids
-    if (ids && ids !== cur.ids) this.saves.push(ids)
     this.entries[this.index] = {
       ...cur,
-      model,
-      ids
+      model
     }
   }
 
-  /** What the current ids come from, to keep with an id that `currentId` is asked about later. */
-  get ids(): SavedComponentIds | undefined { return this.entries[this.index]!.ids }
+  /** Changes the component in every snapshot, for what the package has now and Undo does not take back. */
+  updateComponentInPlace(target: DataFlowComponentIdentity, update: (component: SsisDataFlowComponentDto) => SsisDataFlowComponentDto): void {
+    this.updateSnapshots((comp, identity) => identity === target ? update(comp) : comp)
+  }
 
-  /** The id now of the component that had `id` when `ids` was current, across saves and the undo of what they saved. */
-  currentId(id: string, ids: SavedComponentIds | undefined): string | undefined {
-    const chain = (from: SavedComponentIds | undefined) => {
-      const saves: SavedComponentIds[] = []
-      for (let save = from; save; save = save.before) saves.push(save)
-      return saves
-    }
-    const then = chain(ids), now = chain(this.ids)
-    let found: string | undefined = id
-    const follow = (renames: Iterable<readonly [string, string]>) => {
-      const map = new Map(renames)
-      // An id that only appears on the other side belongs to another component there.
-      found = found === undefined ? undefined : map.get(found) ?? ([...map.values()].includes(found) ? undefined : found)
-    }
-    for (const save of then) if (!now.includes(save)) follow([...save.renamed].map(([before, after]) => [after, before] as const))
-    for (const save of now.reverse()) if (!then.includes(save)) follow(save.renamed)
-    return found
+  /** After a save of `sent`, which the package now has as `saved`. Returns the new ids if there are any, for what else names components by id. */
+  adoptSavedIds(sent: readonly SsisDataFlowComponentDto[], saved: readonly SsisDataFlowComponentDto[]): ComponentIdRekey | undefined {
+    this.inPackage = new Set(this.identify(sent, this.identitiesIn(this.current)).values())
+    return this.followIds(sent, saved)
+  }
+
+  /**
+   * A rename leaves the id of a component, and the save makes the new RefId its id. Every snapshot follows, or the save after an
+   * undo would not find the component in the package and would write a new one, without what the designer does not have.
+   */
+  private followIds(sent: readonly SsisDataFlowComponentDto[], saved: readonly SsisDataFlowComponentDto[]): ComponentIdRekey | undefined {
+    const moves = sent.map((comp): ComponentIdMove => [comp.id, findSavedComponent(saved, comp)?.id ?? comp.id]).filter(([from, to]) => from !== to)
+    if (moves.length === 0) return undefined
+    const next = componentIdMoves(moves), rekey: ComponentIdRekey = id => next.get(id.toLowerCase()) ?? id
+    this.rekeyEntries(rekey, model => rekeyDataFlowComponentIds(model, moves))
+    return rekey
+  }
+
+  /** The component that has `id` now, to find it again with `componentOf`. One that is not there is a component that nothing has yet. */
+  identityOf(id: string): DataFlowComponentIdentity { return this.identitiesIn(this.current).get(id) ?? this.newIdentity(id) }
+
+  /** The component as it is now, or undefined while it is deleted, also when a new one has its id. */
+  componentOf(identity: DataFlowComponentIdentity): SsisDataFlowComponentDto | undefined {
+    const identities = this.identitiesIn(this.current)
+    return this.current.components.find(comp => identities.get(comp.id) === identity)
+  }
+
+  /** The id to find the component under when the package is read again, or undefined when the package has another component under it. */
+  packageId(identity: DataFlowComponentIdentity): string | undefined {
+    return this.inPackage.has(identity) || ![...this.inPackage].some(other => other.id === identity.id) ? identity.id : undefined
   }
 
   /** H-10 / H-11: Rekeys every snapshot in this task's undo history when the owning task or container is renamed/reparented. */
   rekeyTaskRefIdInPlace(oldTaskRefId: string, newTaskRefId: string): void {
     if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return
-    this.entries = this.entries.map(entry => ({
-      ...entry,
-      model: rekeyDataFlowModelForTaskRename(entry.model, oldTaskRefId, newTaskRefId)
-    }))
-    const cascade = (id: string) => remapTaskRefId(id, oldTaskRefId, newTaskRefId)
-    for (const save of this.saves) save.renamed = new Map([...save.renamed].map(([before, after]) => [cascade(before), cascade(after)]))
+    this.rekeyEntries(id => remapTaskRefId(id, oldTaskRefId, newTaskRefId), model => rekeyDataFlowModelForTaskRename(model, oldTaskRefId, newTaskRefId))
   }
 
   reset(model: DataFlowModelState): void {
+    this.identify(model.components, this.identitiesIn(this.current))
     this.nextLogical = 0
     this.nextLayout = 0
     this.savedLogicalVersion = 0
