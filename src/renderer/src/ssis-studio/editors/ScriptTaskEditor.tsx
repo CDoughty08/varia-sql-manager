@@ -156,6 +156,8 @@ export default function ScriptTaskEditor({
 
   // Its RefId changes with a name that is not saved yet, and the script is looked up in the saved package.
   const targetId = executable.dtsId || executable.refId || executable.id
+  // Linking saves the package first, a new name included, and gives a task without a DTSID its first.
+  const linkedIdRef = useRef<string>(undefined)
 
   const taskSharedScripts = useMemo(
     () => sharedScripts.filter(s => s.kind === 'scriptTask'),
@@ -170,7 +172,7 @@ export default function ScriptTaskEditor({
       const res = await api({
         ...(projectId ? { projectId } : {}),
         packageId,
-        targetId
+        targetId: linkedIdRef.current ?? targetId
       })
       if (!aliveRef.current) return
       if (res.ok) {
@@ -234,7 +236,11 @@ export default function ScriptTaskEditor({
     chosen: sourceMode === 'shared' ? selectedSharedPath : null,
     linkedPath: isLinked ? inspected?.sourcePath : undefined,
     isVisualBasic,
-    onLink: onLinkSharedScript,
+    onLink: onLinkSharedScript && (async sharedSourcePath => {
+      const linked = await onLinkSharedScript(sharedSourcePath)
+      linkedIdRef.current = linked.dtsId || linked.refId || linked.id
+      return linked
+    }),
     onPendingChange: onLinkPendingChange
   })
 
@@ -633,7 +639,7 @@ export default function ScriptTaskEditor({
           <button
             type="button"
             className="ui-button primary"
-            disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+            disabled={isVisualBasic || linkingBusy || actionBusy || !onApplyAndEditScript}
             title={isVisualBasic
               ? 'Inline Roslyn editing requires C# (Visual Basic scripts are read-only in Monaco)'
               : 'Save task settings and open C# code in Monaco + Roslyn'}
@@ -1075,14 +1081,14 @@ export default function ScriptTaskEditor({
         <span>Open Native WinForms…</span>
       </button>}
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={() => { void handleApplyOnly() }}>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={linkingBusy || actionBusy} onClick={() => { void handleApplyOnly() }}>
         <Icon name="check" />
         <span>Apply</span>
       </button>
       <button
         type="button"
         className="ui-button primary"
-        disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+        disabled={isVisualBasic || linkingBusy || actionBusy || !onApplyAndEditScript}
         title={isVisualBasic
           ? 'Inline Roslyn editing requires C#'
           : 'Apply changes, ensure externalized C# project, and open Script Editor'}

@@ -737,7 +737,7 @@ export default function ScriptComponentEditor({
           <button
             type="button"
             className="ui-button primary"
-            disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+            disabled={isVisualBasic || linkingBusy || actionBusy || !onApplyAndEditScript}
             title={isVisualBasic
               ? 'Inline Roslyn editing requires C#'
               : 'Apply changes and open Script Component code in Monaco + Roslyn'}
@@ -1269,14 +1269,14 @@ export default function ScriptComponentEditor({
         <span>Promote to Shared…</span>
       </button>}
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={() => { void handleApplyOnly() }}>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={linkingBusy || actionBusy} onClick={() => { void handleApplyOnly() }}>
         <Icon name="check" />
         <span>Apply</span>
       </button>
       <button
         type="button"
         className="ui-button primary"
-        disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+        disabled={isVisualBasic || linkingBusy || actionBusy || !onApplyAndEditScript}
         title={isVisualBasic
           ? 'Inline Roslyn editing requires C#'
           : 'Apply changes, ensure externalized C# project, and open Script Editor'}

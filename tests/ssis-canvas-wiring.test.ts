@@ -542,7 +542,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       const openScript = vi.fn(async () => {})
       const unsaved = new Set<string>()
       const registerDirtyDocument = ({ id }: { id: string }) => { unsaved.add(id); return { dispose: () => { unsaved.delete(id) } } }
-      vi.stubGlobal('varia', { ssisStudio: { inspectScriptTarget: async ({ targetId }: { targetId: string }) => ![savedId(), refId()].includes(targetId) ? { ok: false, error: 'No such script.' } : (await answer, { ok: true, value: {
+      vi.stubGlobal('varia', { ssisStudio: { inspectScriptTarget: async ({ targetId }: { targetId: string }) => ![savedId(), refId(), disk.dtsId].includes(targetId) ? { ok: false, error: 'No such script.' } : (await answer, { ok: true, value: {
         kind, targetId: 'a', displayName: 'a', vstaProjectName: '', language: 'CSharp', entryPoint: 'Main', sourcePath: disk.linked, externalized: !!disk.linked, hasBinary: false, isLinked: !!disk.linked, tier: 'tierA',
         readOnlyVariables: [], readWriteVariables: [], packages: [], sharedLibraries: [], initialized: true
       } }) } })
@@ -728,6 +728,9 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       })
       expect(guard.asked).toHaveLength(1)
       expect(ended).not.toHaveBeenCalled()
+      // Nothing that would be ignored meanwhile can be clicked.
+      const applying = [...editor()!.querySelectorAll('button')].filter(button => /^(Apply|Apply & Edit Script…|Edit Script…|Opening…)$/.test(button.textContent!))
+      expect(applying.map(button => button.disabled)).toEqual([true, true, true])
       await act(async () => { link(); expect(await Promise.all([save, close])).toEqual([true, true]) })
       expect(editor()).toBeNull()
       expect(linkSharedScript).toHaveBeenCalledTimes(1)
@@ -955,6 +958,23 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(editor()!.textContent).not.toContain('Unsaved')
       await footer('Apply')
       expect(editor()).toBeNull()
+      expect(linkSharedScript).toHaveBeenCalledTimes(1)
+      expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
+    })
+
+    it('is known to be linked by its own button also under a new name from Properties, without a DTSID before', async () => {
+      const { properties, editor, choose, footer, press, applied, linkSharedScript } = await openEditor(false, undefined, '', { dtsId: '' })
+      act(() => {
+        if (controlFlow) properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: 'Package\\Child', executableName: 'Child' }, 'exec:objectName', 'Renamed')
+        else properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 'a', componentName: 'a' }, 'dfComp:name', 'Renamed')
+      })
+      await choose('shared-scripts/Clean')
+      await press(controlFlow ? 'Link Shared Script' : 'Link')
+      await vi.waitFor(() => expect(editor()!.textContent).toContain('Linked to shared-scripts/Clean.'))
+      await vi.waitFor(() => expect(editor()!.textContent).not.toContain('Not linked yet.'))
+      expect(editor()!.textContent).not.toContain('Unsaved')
+      await footer('Apply')
+      await vi.waitFor(() => expect(editor()).toBeNull())
       expect(linkSharedScript).toHaveBeenCalledTimes(1)
       expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
     })
@@ -2436,6 +2456,33 @@ describe('an open editor with changes', () => {
     await vi.waitFor(() => expect(editors()).toEqual([]))
     await edit(host, 's')
     expect(editors()[0]!.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!.value).toBe('Typed since')
+  })
+
+  it.each(['out of view', 'when it is shown', 'by a reload'] as const)('leaves a pinned component in Properties when its Data Flow is read again %s under a task name that is not saved', async how => {
+    const guard = asking(), ref = `${flowRef} all`, renamed = { ...loadTask, objectName: 'Load all', refId: ref }, other = task('B', 'B', 'DataFlow')
+    const onDisk = { ...flow, components: flow.components.map(item => ({ ...item, id: item.refId })) }
+    const loadDataFlow = vi.fn(async ({ taskId }: { readonly taskId: string }) => taskId === flowId ? onDisk : flowOf(taskId))
+    const { host, properties, changeView, changeStudio } = await mountDesigner('Data Flow', nightly, 2, { bind: guard.bind, studio: { ...guard.studio, loadDataFlow }, view: { dataFlowTasks: [loadTask, other] } })
+    const show = async (id: string, first: string) => {
+      changeView({ activeTaskId: id })
+      await vi.waitFor(async () => { await act(async () => {}); expect(engines.at(-1)!.items[0]!.id).toBe(first) })
+    }
+    changeView({ dataFlowTasks: [renamed, other] })
+    if (how === 'out of view') await edit(host, `${ref}\\a`)
+    const target = { kind: 'dfComponent', packageId, taskId: flowId, componentId: `${ref}\\b`, componentName: 'b' } as const
+    act(() => { properties.open(target); properties.setPinned(true) })
+    loadDataFlow.mockClear()
+    if (how === 'by a reload') await act(async () => { changeStudio({ packageReloadSeqByPackage: { [packageId]: 1 } }) })
+    else {
+      await show('B', 'B-a')
+      changeView({ dataFlowTasks: [other] })
+      changeView({ dataFlowTasks: [renamed, other] })
+      if (how === 'when it is shown') await show(flowId, `${ref}\\a`)
+    }
+    await act(async () => {})
+    expect(loadDataFlow.mock.calls.filter(([input]) => input.taskId === flowId)).toHaveLength(1)
+    expect(properties.target).toEqual(target)
+    expect(properties.pinned).toBe(true)
   })
 
   it('of a component is applied once its deleted Data Flow Task is back, also with another one on screen', async () => {

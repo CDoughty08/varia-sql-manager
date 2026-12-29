@@ -902,13 +902,14 @@ export default function DataFlowView({
   }, [dataFlowTasks, syncDirtyRegistrations])
 
   /** Shows the package in Properties, even while it is pinned, once its component or path is not in the Data Flow just read. */
-  const leaveGoneTarget = useCallback((taskId: string, loaded: SsisDataFlowGraphDto) => {
+  const leaveGoneTarget = useCallback((taskId: string, saved: SsisDataFlowGraphDto) => {
+    const loaded = ofOpenTask(saved)
     ssisDocuments.properties.replaceTargetIf(
       target => (target.kind === 'dfComponent' || target.kind === 'dfPath') && target.packageId === packageGraph.packageId && target.taskId === taskId
         && !(target.kind === 'dfComponent' ? loaded.components.some(item => item.id === target.componentId) : loaded.paths.some(item => item.id === target.pathId)),
       { kind: 'package', packageId: packageGraph.packageId, ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}), packageName: loaded.packageName }
     )
-  }, [packageGraph.packageId, packageGraph.projectId, ssisDocuments])
+  }, [ofOpenTask, packageGraph.packageId, packageGraph.projectId, ssisDocuments])
 
   // Load Data Flow graph & column lineage ONLY (NEVER auto-runs metadata refresh!)
   useEffect(() => {
