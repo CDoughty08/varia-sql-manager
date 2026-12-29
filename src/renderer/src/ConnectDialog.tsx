@@ -485,6 +485,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const redirectStopToConnect = useRef(false)
   const focusPasswordAfter = useRef(false)
   const passwordReturnButton = useRef<'connect' | 'save'>('connect')
+  const databasesButton = useRef<HTMLButtonElement>(null)
   // The entry whose remembered password main would use for this form: Password left empty sends that entry's id.
   const match = rememberedProfile(library.profiles, savedIds, options, selectedId)
   const rememberable = canRememberPassword(options.authentication) && !!storage?.available
@@ -535,23 +536,23 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     return { profileIds, labels }
   }, [connections, liveConnections, connectionTargets])
 
-  /** Main forgot every remembered password for these credentials, which SQL Server rejected. */
-  function passwordRejected() {
+  /** Main forgot every remembered password for these credentials, which SQL Server rejected. `moveFocus`: to the Password field, once it is enabled. */
+  function passwordRejected(moveFocus = true) {
     rejections.current++
     const binding = credentialBinding(currentOptions.current)
     setSavedIds(current => new Set([...current].filter(id => { const profile = library.profiles.find(item => item.id === id); return !!profile && credentialBinding(profile.options) !== binding })))
     setPersistedRejectedIds(current => new Set([...current].filter(id => { const profile = library.profiles.find(item => item.id === id); return !!profile && credentialBinding(profile.options) !== binding })))
     setRejectedBindings(current => { if (!current.has(binding)) return current; const next = new Set(current); next.delete(binding); return next })
     setRemember(false); warn(forgottenNotice)
-    if (!changePasswordPrompt) focusPasswordAfter.current = true
+    if (moveFocus && !changePasswordPrompt) focusPasswordAfter.current = true
   }
   /** Main quarantined this remembered credential without erasing ciphertext (SQL 18456). */
-  function credentialQuarantined(target: ConnectionOptions = currentOptions.current) {
+  function credentialQuarantined(target: ConnectionOptions = currentOptions.current, moveFocus = true) {
     rejections.current++
     const binding = credentialBinding(target)
     setRejectedBindings(current => new Set([...current, binding]))
     warn(rejectedNotice)
-    if (!changePasswordPrompt) focusPasswordAfter.current = true
+    if (moveFocus && !changePasswordPrompt) focusPasswordAfter.current = true
   }
   function stopChangePassword() {
     const id = changePasswordRequest.current
@@ -635,7 +636,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (activeEl && activeEl !== formElement && formElement.contains(activeEl)) return
     const selector = changePasswordPrompt
       ? (formElement.querySelector('#connect-current-password') ? '#connect-current-password' : '#connect-new-password')
-      : isBigQuery ? '#connect-bq-project' : '#connect-server'
+      : isBigQuery ? '#connect-bq-project'
+        // Opened because the saved password was refused: the form asks for it.
+        : (initialFailure?.credentialRejected || initialFailure?.passwordForgotten) && formElement.querySelector('#connect-password') ? '#connect-password' : '#connect-server'
     formElement.querySelector<HTMLInputElement>(selector)?.focus()
   }, [formElement, isBigQuery, changePasswordPrompt, loaded])
   useEffect(() => () => returnFocusBeside(returnFocus, '[data-connect-dialog]', () => documents.focusActive()), [returnFocus, documents])
@@ -931,7 +934,16 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     try {
       const result = await window.varia.discoverDatabases(options, { ...match ? { profileId: match.id } : {}, requestId })
       if (!alive.current || request !== dbRequest.current) return
-      if (!result.ok) { failed(result.error, result.details); if (result.passwordForgotten) passwordRejected(); else if (result.credentialRejected) credentialQuarantined(); return }
+      if (!result.ok) {
+        failed(result.error, result.details)
+        // Focusing Database Name loads the list too, with the form unlocked: the focus must not leave a field being typed in.
+        // The button is disabled while it loads, so a press of it leaves the focus on it, or parked on the dialog or the page.
+        const doc = dialog.current?.ownerDocument, active = doc?.activeElement ?? null
+        const idle = !active || active === doc?.body || active === dialog.current || active === databasesButton.current
+        if (result.passwordForgotten) passwordRejected(idle)
+        else if (result.credentialRejected) credentialQuarantined(undefined, idle)
+        return
+      }
       const values = result.value
       setDatabases(values); dbLoadedKey.current = key
       setDbNote({ text: values.length ? values.length === 1 ? '1 database available.' : `${values.length} databases available.` : noDatabases })
@@ -1014,7 +1026,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         if (testRequest.current !== requestId || stopped.current.has(requestId)) { setNotice(kind === 'save' ? saveCancelledNotice : testCancelledNotice); return undefined }
         // The remembered password this check would use was just rejected and forgotten: signing in again without it
         // would only add a failed login (lockout policies). The notice asks for the password.
-        if (rejections.current !== rejected && !labelled.password) return undefined
+        if (rejections.current !== rejected && !labelled.password) { focusPasswordAfter.current = true; return undefined }
       }
       // The entry remembered for these settings, not the form's as rendered: a certificate retry changes them in the same
       // click, and a stale id would sign in with no password.
@@ -2192,7 +2204,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const footerAdvancedError = isBigQuery && properties === 'advanced' ? '' : activeAdvancedError
   // On Connection Properties, the rejected-password sentence stands under the Password field; keep it in the footer only on other tabs.
   const passwordFieldShowsRejected = !isBigQuery && properties === 'properties' && passwordShown && (!storageNote || !!match) && !options.password && savedPasswordRejected
-  const footerNotice = notice === rejectedNotice && passwordFieldShowsRejected ? '' : notice
+  // The library's own warnings may be joined to it: they stay.
+  const footerNotice = passwordFieldShowsRejected ? notice.replace(rejectedNotice, '').trim() : notice
   /** What an out-of-range Advanced value says on the buttons it disables. */
   const advancedBlocked = activeAdvancedError ? { 'aria-describedby': advancedErrorId } : {}
 
@@ -2434,7 +2447,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       </section>}
                     </>}
                     {authNote && <div className="property-row"><span /><p className="field-note" id="connect-auth-note">{authNote}</p></div>}
-                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (!databasesNeedBrowser && dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label={databasesSigningIn ? 'Stop loading databases' : 'Load databases'} title={databasesSigningIn ? 'Stop loading databases' : activeAdvancedError || (databasesNeedBrowser ? 'Load databases from this server (signs in with your web browser)' : 'Load databases from this server')} {...advancedBlocked} disabled={locked || !databasesSigningIn && (dbBusy || !authReady || !!sqlAdvancedError)} onClick={event => { if (!databasesSigningIn) void loadDatabases(); else if (event.detail < 2) stopDatabases() /* not the second press of the double-click that started it */ }}><Icon name={databasesSigningIn ? 'debug-stop' : dbBusy ? 'loading' : 'refresh'} spin={dbBusy && !databasesSigningIn} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
+                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (!databasesNeedBrowser && dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button ref={databasesButton} className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label={databasesSigningIn ? 'Stop loading databases' : 'Load databases'} title={databasesSigningIn ? 'Stop loading databases' : activeAdvancedError || (databasesNeedBrowser ? 'Load databases from this server (signs in with your web browser)' : 'Load databases from this server')} {...advancedBlocked} disabled={locked || !databasesSigningIn && (dbBusy || !authReady || !!sqlAdvancedError)} onClick={event => { if (!databasesSigningIn) void loadDatabases(); else if (event.detail < 2) stopDatabases() /* not the second press of the double-click that started it */ }}><Icon name={databasesSigningIn ? 'debug-stop' : dbBusy ? 'loading' : 'refresh'} spin={dbBusy && !databasesSigningIn} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
                     {/* The list loads as the field takes focus: its line is always there, and only a failure's words need more. */}
                     <div className="property-row connect-note-row"><span /><NoteSpace notes={[databasesNeedBrowser ? databasesSignIn : databasesLoading, noDatabases]}><div><LoadStatus note={dbBusy ? { text: databasesSigningIn ? databasesSignIn : databasesLoading } : dbNote} />{!dbBusy && dbDetails && <FailureDetails details={dbDetails} />}</div></NoteSpace></div>
                     <fieldset className="property-section connect-security-group">

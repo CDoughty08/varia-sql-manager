@@ -1124,6 +1124,55 @@ describe('Save and Test Connection', () => {
     expect(notice(view2)).toEqual(['The saved password was rejected. Enter the password to try again.', 'warning', true])
   })
 
+  it('leaves the focus in Database Name when the list it loads finds the saved password refused, and moves it for a press of Load databases or a check that waited for it', async () => {
+    const saved = sqlProfile(), refused = { ok: false, error: 'Login failed.', code: 'SQL_ERROR', credentialRejected: true } as const
+    const open = async () => { const view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] }); await view.choose('Sql profile'); return view }
+    const hold = () => { const held = deferred<Awaited<ReturnType<VariaApi['discoverDatabases']>>>(); (window.varia as unknown as { discoverDatabases: VariaApi['discoverDatabases'] }).discoverDatabases = vi.fn(() => held.promise); return held }
+    let view = await open(), held = hold()
+    await act(async () => view.host.querySelector<HTMLInputElement>('#connect-database')!.focus())
+    await pick(view, '#connect-database', 'my')
+    await act(async () => held.resolve(refused))
+    expect(view.host.querySelector('#connect-password-rejected')).not.toBeNull()
+    expect(document.activeElement?.id).toBe('connect-database')
+    // Another change of the form does not move it later either.
+    await pick(view, '#connect-database', 'mydb')
+    expect(document.activeElement?.id).toBe('connect-database')
+
+    view = await open(); held = hold()
+    await act(async () => { view.button('Load databases').focus(); view.button('Load databases').click() })
+    await act(async () => held.resolve(refused))
+    expect(document.activeElement?.id).toBe('connect-password')
+
+    // Test Connection waits for the list still loading, and does not sign in with the refused password again.
+    view = await open(); held = hold()
+    await act(async () => view.host.querySelector<HTMLInputElement>('#connect-database')!.focus())
+    await act(async () => view.button('Test Connection').click())
+    await act(async () => held.resolve(refused))
+    expect(window.varia.discoverDatabases).toHaveBeenCalledTimes(1)
+    expect(document.activeElement?.id).toBe('connect-password')
+  })
+
+  it("opens on Password after a refused reconnect, and keeps the library's warning without the sentence the field shows", async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id], rejectedPasswords: [saved.id] })
+    const load = window.varia.loadConnectionLibrary
+    ;(window.varia as unknown as { loadConnectionLibrary: VariaApi['loadConnectionLibrary'] }).loadConnectionLibrary = async () => {
+      const result = await load()
+      return result.ok ? { ok: true, value: { ...result.value, warning: 'Some connections could not be read.' } } : result
+    }
+    for (const failure of [{ credentialRejected: true }, { passwordForgotten: true }] as const) {
+      await view.reopen(undefined, { initial: saved.options, initialFailure: { ok: false, error: 'Login failed.', code: 'SQL_ERROR', ...failure } })
+      expect(document.activeElement?.id).toBe('connect-password')
+    }
+    await view.reopen(undefined, { initial: saved.options, initialFailure: { ok: false, error: 'Login failed.', code: 'SQL_ERROR', credentialRejected: true } })
+    expect(view.host.querySelector('#connect-password-rejected')).not.toBeNull()
+    expect(notice(view)).toEqual(['Some connections could not be read.', 'warning', true])
+    await act(async () => view.button('Advanced').click())
+    expect(notice(view)[0]).toBe('The saved password was rejected. Enter the password to try again. Some connections could not be read.')
+    // Any other failure keeps the usual start.
+    await view.reopen(undefined, { initial: saved.options, initialFailure: { ok: false, error: 'No such host.', code: 'SQL_ERROR' } })
+    expect(document.activeElement?.id).toBe('connect-server')
+  })
+
   it('shows the rejected-credential notice immediately when opening a profile with a persisted rejected saved password', async () => {
     const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id], rejectedPasswords: [saved.id] })
     await view.choose('Sql profile')
