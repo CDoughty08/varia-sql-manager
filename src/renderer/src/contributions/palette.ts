@@ -1,5 +1,6 @@
 import { commandAllowsWorkspace, commandDescriptor, commandIds, isCommandId, type CommandId } from '../../../shared/commands/catalog'
 import { searchHitLabel, type ObjectSearchHit } from '../../../shared/explorer/search.ts'
+import { distinguishingFolder, pathFolderKeywords } from '../../../shared/files/recent'
 import type { IconId } from '../../../shared/icons'
 import { commandTitle } from '../../../shared/settings/catalog'
 import type { SsisSearchCategory, SsisSolutionSearchMatch } from '../../../shared/ssis-studio/search'
@@ -114,11 +115,28 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
   const queryItems = (): QuickPickItem[] => {
     const { documents: open } = documents.getSnapshot(), live = connections.getSnapshot()
     const ordered = [...recentDocuments.flatMap(id => open.filter(document => document.id === id)), ...open.filter(document => !recentDocuments.includes(document.id))]
+    const byName = new Map<string, typeof ordered>()
+    for (const document of ordered) {
+      const key = document.name.toLowerCase()
+      const group = byName.get(key)
+      if (group) group.push(document)
+      else byName.set(key, [document])
+    }
     return ordered.map(document => {
       const connection = live.find(value => value.id === document.connectionId)
       const presentation = queryConnectionPresentation(document, connection, workbench.targets?.getSnapshot().find(target => target.id === document.targetId))
       const server = presentation.disconnected ? presentation.label : presentation.displayName || presentation.server || 'Disconnected'
-      return { id: document.id, label: document.name, icon: 'go-to-file', description: [...document.dirty ? ['unsaved'] : [], server, document.database].join(' · '), tooltip: document.file?.path }
+      const peers = byName.get(document.name.toLowerCase()) ?? []
+      const folder = peers.length > 1 && document.file?.path
+        ? distinguishingFolder(document.file.path, peers.map(peer => peer.file?.path ?? '').filter(Boolean))
+        : undefined
+      const keywords = document.file?.path ? pathFolderKeywords(document.file.path) : []
+      return {
+        id: document.id, label: document.name, icon: 'go-to-file',
+        description: [...folder ? [folder] : [], ...document.dirty ? ['unsaved'] : [], server, document.database].join(' · '),
+        tooltip: document.file?.path,
+        ...keywords.length ? { keywords } : {}
+      }
     })
   }
   const queryPicker = (): Picker => {

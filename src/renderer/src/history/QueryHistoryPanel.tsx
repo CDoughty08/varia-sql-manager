@@ -10,6 +10,7 @@ import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import ScrollStrip from '../kit/ScrollStrip'
 import EmptyState from '../kit/EmptyState'
+import { formatClock, formatDateClock } from '../kit/format'
 import ResizableSplit from '../kit/ResizableSplit'
 import StateChipPopover from '../kit/StateChipPopover'
 import SearchField from '../kit/SearchField'
@@ -28,15 +29,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`
-}
-
-function formatTime(epochMs: number): string {
-  const date = new Date(epochMs)
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
-}
-
-function formatDateTime(epochMs: number): string {
-  return new Date(epochMs).toLocaleString()
 }
 
 function persistenceTooltip(reason?: string): string {
@@ -261,7 +253,7 @@ const HistoryRow = memo(function HistoryRow({
       </div>
       <div className="qh-item-foot">
         <span className="qh-item-time">
-          {formatTime(entry.executedAt)}
+          {formatClock(entry.executedAt)}
           {entry.redacted && <span className="status-pill" data-tone="info" title="Credential-bearing DDL literals were redacted before storage">Redacted</span>}
         </span>
         <div className="qh-item-actions">
@@ -442,6 +434,12 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
     setSearchInput('')
     queryHistory.resetFilters()
+    searchInputRef.current?.focus({ preventScroll: true })
+  }
+
+  const resumeRecordingFromEmpty = () => {
+    searchInputRef.current?.focus({ preventScroll: true })
+    void queryHistory.toggleRecording()
   }
 
   const toggleStatus = (status: QueryHistoryStatus | undefined) => {
@@ -489,12 +487,21 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
           <Icon name={statusInfo?.pinnedBudgetFull ? 'pinned' : 'pin'} />
           <span>{statusInfo?.pinnedBudgetFull ? 'Pinned limit reached' : `${(statusInfo?.pinnedCount ?? 0).toLocaleString()} pinned`}</span>
         </span>
+        {!state.recordingEnabled && (
+          <span
+            className="status-pill"
+            data-tone="neutral"
+            title="Query history recording is paused. Choose Resume Recording to capture future executions."
+          >
+            <Icon name="debug-pause" />
+            <span>Paused</span>
+          </span>
+        )}
       </div>
       <div className="qh-header-actions">
         <button
           type="button"
           className="document-verb"
-          aria-pressed={!state.recordingEnabled}
           onClick={() => void queryHistory.toggleRecording()}
           title={state.recordingEnabled ? 'Pause recording new query executions' : 'Resume recording query executions'}
         >
@@ -640,7 +647,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
         defaultWidth={380}
         minWidth={280}
         maxWidth={620}
-        minOtherWidth={320}
+        minOtherWidth={460}
         rail={
           <div className="qh-list-pane" ref={listPaneRef} role="listbox" aria-label="Query history entries">
             {state.error ? (
@@ -659,7 +666,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
                 actions={hasFilters
                   ? [{ label: 'Reset filters', primary: true, run: resetFilters }]
                   : !state.recordingEnabled
-                    ? [{ label: 'Resume Recording', primary: true, run: () => void queryHistory.toggleRecording() }]
+                    ? [{ label: 'Resume Recording', primary: true, run: resumeRecordingFromEmpty }]
                     : []}
               />
             ) : (
@@ -753,7 +760,7 @@ export default function QueryHistoryPanel({ documentId }: { readonly documentId:
               <ScrollStrip className="qh-detail-meta" label="Query History details" role="group">
                 <span className="qh-detail-target"><strong title={selectedEntry.server}>{selectedEntry.server}</strong>{selectedEntry.database && <> · <span title={selectedEntry.database}>{selectedEntry.database}</span></>}</span>
                 <span>{selectedEntry.dialect === 'bigquery' ? 'BigQuery (GoogleSQL)' : 'SQL Server (T-SQL)'}</span>
-                <span>{formatDateTime(selectedEntry.executedAt)}</span>
+                <span>{formatDateClock(selectedEntry.executedAt)}</span>
                 <span>{formatDuration(selectedEntry.durationMs)}</span>
                 <span>
                   {selectedEntry.rowCount !== undefined

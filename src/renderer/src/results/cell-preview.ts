@@ -124,6 +124,18 @@ export function unformattedReason(raw: { readonly text: string; readonly truncat
   return `Not valid ${language === 'json' ? 'JSON' : 'XML'}, so it cannot be formatted`
 }
 
+/** Whether a shown preview value is too long without an early line break for Monaco to wrap smoothly. */
+export function isUnwrappablePreviewText(text: string): boolean {
+  return text.length > g.documentBracketChars && !text.slice(0, g.documentFirstChunk).includes('\n')
+}
+
+/** Tooltip explaining why Word Wrap is disabled for a large single-line value. */
+export function wordWrapUnavailableReason(canFormat: boolean): string {
+  return canFormat
+    ? 'This value is too long to wrap. Choose Pretty to break it into lines.'
+    : 'This value is too long to wrap.'
+}
+
 /** Sanitizes NUL bytes for clipboard writes (Windows CF_UNICODETEXT truncates at the first NUL), leaving every line break and tab verbatim. */
 export function clipboardRawText(text: string): string {
   return text.includes('\0') ? text.replace(/\0/g, ' ') : text

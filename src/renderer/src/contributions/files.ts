@@ -1,6 +1,6 @@
 import type { CommandId } from '../../../shared/commands/catalog'
 import type { ApiResult, RecentFile, VariaApi } from '../../../shared/contracts'
-import { shortenPath } from '../../../shared/files/recent'
+import { parentDirectory, pathFolderKeywords, shortenPath } from '../../../shared/files/recent'
 import { browserTimers, type Timers } from '../core/timers'
 import { focusOpened } from '../core/focus-opened'
 import { focusHeld } from '../core/modal'
@@ -127,7 +127,18 @@ export function filesContribution({ files, commands, documents, context, explore
     const list = recentFiles?.getSnapshot() ?? []
     const item = await quickInput?.pick({
       ariaLabel: 'Open Recent File', title: 'Open Recent File', placeholder: 'Type to filter recently opened files', noun: 'files', sort: 'none', matchOnDescription: true,
-      items: list.map(file => ({ id: file.id, label: file.name, description: shortenPath(file.path, 120), tooltip: file.path, icon: 'history' as const }))
+      items: list.map(file => {
+        const dir = parentDirectory(file.path)
+        const keywords = pathFolderKeywords(file.path)
+        return {
+          id: file.id,
+          label: file.name,
+          description: dir ? shortenPath(dir, 70) : '',
+          tooltip: file.path,
+          icon: 'history' as const,
+          ...keywords.length ? { keywords } : {}
+        }
+      })
     })
     if (item && await files.openRecent(item.id)) focusFile()
   }

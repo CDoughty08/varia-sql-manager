@@ -1,3 +1,4 @@
+import type { editor as MonacoEditor } from 'monaco-editor'
 import type { ResultColumn } from '../../../shared/contracts'
 import { onUnexpectedError } from '../core/errors'
 import { gridLimits as g } from '../grid/constants'
@@ -34,6 +35,16 @@ interface State {
   readonly pinned?: PinnedSnapshot
   readonly notice?: 'released' | 'refused'
 }
+export interface PreviewViewState {
+  readonly viewState: MonacoEditor.ICodeEditorViewState | null
+  readonly scrollTop: number
+  readonly scrollLeft: number
+}
+interface SavedView {
+  readonly queryId: string
+  readonly key: string
+  readonly state: PreviewViewState
+}
 interface Session {
   readonly queryId: string
   state: State
@@ -52,6 +63,7 @@ const held = (base: ResultHandle, revision: number) => {
 export class CellPreviews {
   readonly pool = new PreviewPool()
   private readonly sessions = new Map<string, Session>()
+  private readonly views = new Map<string, SavedView>()
   private readonly listeners = new Map<string, Set<() => void>>()
   private readonly visible = new Map<string, Map<symbol, string>>()
   private sequence = 0
@@ -194,7 +206,22 @@ export class CellPreviews {
     this.notify(tabId)
   }
 
+  /** Keeps the preview editor's scroll and view state across hide/show and tab switches without retaining cell text. */
+  saveViewState(tabId: string, queryId: string, key: string, state: PreviewViewState): void {
+    this.views.set(tabId, { queryId, key, state })
+  }
+
+  getViewState(tabId: string, queryId: string, key: string): PreviewViewState | undefined {
+    const saved = this.views.get(tabId)
+    return saved && saved.queryId === queryId && saved.key === key ? saved.state : undefined
+  }
+
+  clearViewState(tabId: string): void {
+    this.views.delete(tabId)
+  }
+
   clear(tabId: string): void {
+    this.views.delete(tabId)
     const session = this.sessions.get(tabId)
     if (!session) return
     this.drop(session)
@@ -203,6 +230,7 @@ export class CellPreviews {
   }
 
   reset(): void {
+    this.views.clear()
     for (const tabId of [...this.sessions.keys()]) this.clear(tabId)
   }
 

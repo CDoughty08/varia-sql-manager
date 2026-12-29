@@ -18,8 +18,20 @@ export const crossEngineGuardDebounceMs = 150
 export const crossEngineStackBreakpointPx = 680
 /** The least a target chip shrinks to (`min-width` in styles.css), wider for one that says it is disconnected. */
 const chipMin = 104, offlineChipMin = 184
-/** Room for "+99" and the picker button after the chips, and the gap between two of them. */
-const moreRoom = 36, addRoom = 104, chipGap = 4
+/** Comfortable width for a chip showing both server and database before shortening "+ Add / Change" to an icon button. */
+const comfyChip = 168, comfyOfflineChip = 228
+/** Minimum readable width (px) for a truncated database suffix inside a target chip before omitting it. */
+export const targetChipMinDbWidth = 40
+/** Room for "+99", the picker button (full or compact icon) after the chips, and the gap between two of them. */
+const moreRoom = 36, addRoom = 104, compactAddRoom = 26, chipGap = 4
+
+/** Whether the target chip row is tight enough to shorten "+ Add / Change" to a compact icon button. */
+export function isTargetRowTight(offline: readonly boolean[], width: number): boolean {
+  if (width <= 0 || offline.length === 0) return false
+  let needed = addRoom
+  for (const lost of offline) needed += (lost ? comfyOfflineChip : comfyChip) + chipGap
+  return width < needed
+}
 
 /** How many of a pane's target chips fit on its one row of `width` px; the rest fold into "+N". All of them before a width is known. */
 export function visibleTargetChips(offline: readonly boolean[], width: number): number {
@@ -33,8 +45,9 @@ export function visibleTargetChips(offline: readonly boolean[], width: number): 
     }
     return count
   }
-  const all = fits(width - addRoom)
-  return all === offline.length ? all : fits(width - addRoom - moreRoom - chipGap)
+  const pickerRoom = isTargetRowTight(offline, width) ? compactAddRoom : addRoom
+  const all = fits(width - pickerRoom)
+  return all === offline.length ? all : fits(width - pickerRoom - moreRoom - chipGap)
 }
 
 export interface CrossEngineViolation extends ReadOnlyViolation {
@@ -628,13 +641,23 @@ function TargetChips({ items, emptyLabel, locked, starting, accent, onRemove, on
     const observer = observeResize(element, measure)
     return () => observer.dispose()
   }, [])
-  const count = visibleTargetChips(items.map(item => !item.live), width)
+  const offline = items.map(item => !item.live)
+  const compactAdd = isTargetRowTight(offline, width)
+  const count = visibleTargetChips(offline, width)
   // A narrower pane may fold the chip that has the focus, and a wider one takes "+N" away.
+  // Also omit the database suffix inside any chip where it would be truncated below a readable width, giving that room to the server name.
   useLayoutEffect(() => {
-    const active = row.current!.ownerDocument.activeElement
-    if (held.current && (!active || active === row.current!.ownerDocument.body)) picker.current?.focus({ preventScroll: true })
+    const element = row.current!
+    const chips = element.querySelectorAll<HTMLElement>('.cross-engine-chip')
+    for (const chip of chips) delete chip.dataset.hideDb
+    for (const chip of chips) {
+      const db = chip.querySelector<HTMLElement>('.cross-engine-chip-db')
+      if (db && db.scrollWidth > db.clientWidth && db.clientWidth < targetChipMinDbWidth) chip.dataset.hideDb = ''
+    }
+    const active = element.ownerDocument.activeElement
+    if (held.current && (!active || active === element.ownerDocument.body)) picker.current?.focus({ preventScroll: true })
     held.current = false
-  }, [width])
+  }, [width, items, count])
   const target = (item: ResolvedTargetVisual) => item.target.database || (item.target.provider === 'bigquery' ? 'no default dataset' : 'master')
   const folded = items.slice(count).map(item => `${item.name} · ${target(item)}${item.live ? '' : ' (disconnected)'}`)
   return <div className="cross-engine-chips" data-run-starting={starting ? '' : undefined} ref={row}>
@@ -651,9 +674,11 @@ function TargetChips({ items, emptyLabel, locked, starting, accent, onRemove, on
     })}
     {folded.length > 0 && <button type="button" className="cross-engine-add-btn cross-engine-more-btn" disabled={locked} title={folded.join('\n')}
       aria-label={`${folded.length} more: ${folded.join(', ')}`} onClick={event => onPick(event.currentTarget.ownerDocument)}>{`+${folded.length}`}</button>}
-    <button ref={picker} type="button" className={items.length ? 'cross-engine-add-btn' : 'cross-engine-add-btn is-empty'} disabled={locked}
+    <button ref={picker} type="button" className={items.length ? (compactAdd ? 'cross-engine-add-btn is-compact' : 'cross-engine-add-btn') : 'cross-engine-add-btn is-empty'} disabled={locked}
+      aria-label={compactAdd ? 'Add or change targets' : undefined}
+      title={compactAdd ? 'Add or change targets' : undefined}
       onClick={event => onPick(event.currentTarget.ownerDocument)}>
-      {items.length ? '+ Add / Change' : emptyLabel}
+      {!items.length ? emptyLabel : compactAdd ? <Icon name="add" /> : '+ Add / Change'}
     </button>
   </div>
 }
