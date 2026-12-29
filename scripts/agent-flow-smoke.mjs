@@ -179,9 +179,9 @@ try {
   await expect(summarySash).toBeHidden()
   await expect.poll(async () => (await tree.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(260)
 
-  // Return above 900 px job page width so Vitals is docked, verify unstacking, reset summary width,
-  // and verify docked Vitals toggles graph width before restoring the initial window size.
-  const unstackedW = Math.max(origW, 960 + exactDelta)
+  // Return above 1120 px flow width so Flow stays unstacked (> 760 px) even with Vitals (272 px) docked,
+  // verify unstacking, reset summary width, and verify docked Vitals toggles graph width before restoring origW.
+  const unstackedW = Math.min(1560, Math.max(origW, 1120 + exactDelta))
   await resizeContent(app, page, unstackedW, origH)
   await expect(summarySash).toBeVisible()
   await summarySash.dblclick()
