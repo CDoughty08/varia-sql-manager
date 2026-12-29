@@ -28,6 +28,7 @@ import type {
   SsisSolutionCSharpLibraryView
 } from '../../../shared/ssis-studio/script-lang'
 import { useWorkbench } from '../core/WorkbenchContext'
+import { isNode } from '../core/focus'
 import { observeResize } from '../core/windows'
 import ModalPortal from '../kit/ModalPortal'
 import ReservedLabel from '../kit/ReservedLabel'
@@ -494,7 +495,7 @@ export default function ScriptEditorTab({
     const doc = bindingsBtnRef.current?.ownerDocument ?? inspectorSlotRef.current?.ownerDocument ?? document
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target
-      if (!(target instanceof Node)) return
+      if (!isNode(target)) return
       if (inspectorSlotRef.current?.contains(target) || bindingsBtnRef.current?.contains(target)) return
       setInspectorOverlayOpen(false)
     }
@@ -1654,7 +1655,7 @@ export default function ScriptEditorTab({
       const doc = bindingsBtnRef.current?.ownerDocument ?? inspectorSlotRef.current?.ownerDocument ?? document
       const active = doc.activeElement
       const shouldReturnFocus = active === bindingsBtnRef.current
-        || (active instanceof Node && Boolean(inspectorSlotRef.current?.contains(active)))
+        || (isNode(active) && Boolean(inspectorSlotRef.current?.contains(active)))
       setInspectorOverlayOpen(false)
       if (shouldReturnFocus) bindingsBtnRef.current?.focus()
     }}
