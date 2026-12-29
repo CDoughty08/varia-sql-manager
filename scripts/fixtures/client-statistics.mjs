@@ -41,12 +41,15 @@ export async function checkClientStatistics(page, expect, run, live, app) {
     expect(Number(copied.row('Bytes received')[0].replaceAll(',', ''))).toBeGreaterThan(0)
   } else expect(copied.row('Bytes sent')).toContain('Unavailable')
   if (!live) {
-    // UI-192: Definition stretches to fill the grid's width, and the outer pane does not scroll at default height.
+    // UI-192: Definition leaves no empty space to the right of the grid (stretching via fillColumn on wide displays;
+    // extending past the viewport on narrow displays like 1024×768 CI where base column widths exceed the pane),
+    // cut text uses ellipsis, and the outer pane does not scroll at default height.
     await expect.poll(async () => {
       const defBox = await header('Definition').boundingBox()
       const gridBox = await table.boundingBox()
-      return defBox && gridBox ? Math.abs(defBox.x + defBox.width - (gridBox.x + gridBox.width)) : Infinity
+      return defBox && gridBox ? (gridBox.x + gridBox.width) - (defBox.x + defBox.width) : Infinity
     }).toBeLessThan(24)
+    await expect(gridCell(table, 0, 5)).toHaveCSS('text-overflow', 'ellipsis')
     const outerScrolls = await outputPane(page).getByRole('tabpanel').evaluate(panel => {
       const stats = panel.firstElementChild
       return stats ? stats.scrollHeight > stats.clientHeight + 1 : false
