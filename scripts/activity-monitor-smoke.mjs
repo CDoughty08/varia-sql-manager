@@ -891,7 +891,7 @@ try {
   await expect(noSessions).toBeVisible()
   await paneSplitter.press('Home')
   const clearEmpty = noSessions.locator('..').getByRole('button', { name: 'Clear filters', exact: true })
-  for (const part of [noSessions, clearEmpty]) await expect.poll(() => part.evaluate(element => {
+  for (const shown of [noSessions, clearEmpty]) await expect.poll(() => shown.evaluate(element => {
     const own = element.getBoundingClientRect(), rows = element.parentElement.parentElement.getBoundingClientRect()
     return own.top >= rows.top && own.bottom <= rows.bottom
   }), 'the empty Sessions list fits the smallest pane').toBe(true)

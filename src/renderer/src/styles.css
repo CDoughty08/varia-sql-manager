@@ -201,9 +201,9 @@ select.ui-field:not(:focus-visible) { outline: 1px solid var(--ui-field-border);
 .ui-button[data-control-variant="secondary"] { border-color: var(--varia-button-border); }
 .ui-button[data-control-variant="secondary"]:hover:not(:disabled) { border-color: var(--varia-descriptionForeground); }
 .ui-button.danger, .ui-button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); border-color: currentColor; font-weight: 600; }
-button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-panelTitle-activeBorder); transition: none; }
+button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-panelTitle-activeBorder); transition: none; }
 @media (forced-colors: active) {
-  button.ui-button[aria-pressed="true"]:disabled, button.ui-button[aria-pressed="true"][aria-disabled="true"] { opacity: 1; color: GrayText; background: transparent; border-color: GrayText; transition: none; }
+  button.ui-button[aria-pressed="true"]:disabled, button.ui-button[aria-pressed="true"][aria-disabled="true"], button.ui-button[aria-pressed="true"][aria-disabled="true"]:hover { opacity: 1; color: GrayText; background: transparent; border-color: GrayText; transition: none; }
 }
 .ui-field:focus-visible, .ui-button:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 /* A ring inside a primary button would be drawn in the button's own fill. */
