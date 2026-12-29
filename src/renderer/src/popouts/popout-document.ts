@@ -16,6 +16,13 @@ const styleSelector = 'style:not([data-monaco-style]), link[rel="stylesheet"]'
 
 /** Maximum wait before revealing a popout if a cloned `<link rel="stylesheet">` or the icon font never finishes loading. */
 export const popoutStylesFallbackMs = 150
+/**
+ * Holds a popout's elements to its height until the cloned `<link>`s have loaded. A windowed list without its style sheet is
+ * as tall as all its rows, so a focus or a frame that laid it out by then made it draw every one of them, which froze
+ * every window (the page has one thread for all of them). styles.css sets `--popout-styled`, so the hold ends in the style
+ * pass that applies it: a frame before the link's `load` would otherwise clamp a restored scroll position.
+ */
+export const unstyledBounds = '@container not style(--popout-styled: 1) { * { max-height: 100vh !important; } }'
 const iconFont = '16px codicon'
 const iconFontFamily = 'codicon'
 
@@ -73,8 +80,10 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
   const pendingLinks = new Set<HTMLLinkElement>()
   let revealTimer: ReturnType<typeof setTimeout> | undefined
   let holdingReveal = false
+  let revealed = false
   let waitingForFonts = false
   let disposed = false
+  let bounds: HTMLStyleElement | undefined
   const linkListeners = new Map<HTMLLinkElement, () => void>()
   const applyHoldStyles = () => {
     // Use opacity: 0 rather than visibility: hidden so controls inside OS dialogs remain focusable on initial mount,
@@ -89,22 +98,17 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
     revealTimer = setTimeout(reveal, popoutStylesFallbackMs)
   }
   const reveal = () => {
+    revealed = true
     holdingReveal = false
     if (revealTimer !== undefined) { clearTimeout(revealTimer); revealTimer = undefined }
-    for (const [link, listener] of linkListeners) {
-      link.removeEventListener('load', listener)
-      link.removeEventListener('error', listener)
-    }
-    linkListeners.clear()
-    pendingLinks.clear()
     if (!child.closed) {
       if (doc.documentElement.style.opacity === '0') doc.documentElement.style.opacity = ''
       if (doc.documentElement.style.overflow === 'hidden') doc.documentElement.style.overflow = ''
     }
   }
   const finishStyles = () => {
-    if (disposed || child.closed) { reveal(); return }
-    if (needsIconFont(doc)) {
+    // A sheet that settles after the fallback has shown the window must not hide it again for the font.
+    if (!revealed && !disposed && !child.closed && needsIconFont(doc)) {
       if (waitingForFonts) return
       waitingForFonts = true
       beginHold()
@@ -121,12 +125,20 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
       link.removeEventListener('error', listener)
       linkListeners.delete(link)
     }
-    if (pendingLinks.size === 0) finishStyles()
+    if (pendingLinks.size > 0) return
+    bounds?.remove()
+    bounds = undefined
+    finishStyles()
   }
   // Sheets in the main document's order; a dev-server sheet replaced by hot reload is replaced here too.
   const syncStyles = (initial = false) => {
     const sources = [...main.head.querySelectorAll(styleSelector)]
-    for (const [source, clone] of clones) if (!source.isConnected) { clone.remove(); clones.delete(source) }
+    for (const [source, clone] of clones) if (!source.isConnected) {
+      clone.remove()
+      clones.delete(source)
+      // One taken out while it loads never says that it has.
+      if (pendingLinks.has(clone as HTMLLinkElement)) onLinkSettled(clone as HTMLLinkElement)
+    }
     const addedLinks: HTMLLinkElement[] = []
     const wanted = sources.map(source => {
       let clone = clones.get(source)
@@ -159,7 +171,13 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
         for (const link of [...pendingLinks]) {
           if (link.sheet) onLinkSettled(link)
         }
-        if (pendingLinks.size > 0 && !disposed) beginHold()
+        if (pendingLinks.size > 0 && !disposed) {
+          // It outlasts the reveal's fallback: a sheet slower than that still leaves the content unstyled.
+          bounds = doc.createElement('style')
+          bounds.textContent = unstyledBounds
+          head.append(bounds)
+          beginHold()
+        }
       } else if (needsIconFont(doc) && !disposed) {
         finishStyles()
       }
@@ -185,6 +203,7 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
     setTitle: value => { if (!child.closed) doc.title = value },
     dispose: () => {
       disposed = true
+      for (const link of [...pendingLinks]) onLinkSettled(link)
       reveal()
       styles.disconnect()
       attributes.disconnect()

@@ -668,6 +668,11 @@ describe('real .NET sidecar over protocol v2', () => {
     await expect(call(connection, 'query.cancel', { queryId: crypto.randomUUID(), extra: 1 } as never)).rejects.toMatchObject({ code: 'INVALID_PARAMS' })
     await expect(call(connection, 'system.health', {})).resolves.toMatchObject({ protocolVersion: 2 })
   })
+  it('names the row and field of a refused SSIS Studio save in the error details', async () => {
+    const parameters = ['1', 'not a number'].map((value, index) => ({ name: `P${index}`, dataType: 9, sensitive: false, required: false, value, clearSecret: false, description: '' }))
+    await expect(call(sharedBackend(), 'ssisStudio.saveProjectParams', { solutionSessionId: 's', rootPath: 'none', projectPath: 'a.dtproj', projectKey: 'k', parameters }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS', details: { row: 2, field: 'value' } })
+  })
   it('answers PING with PONG', async () => {
     const connection = new BackendConnection({ command: 'dotnet', args: [dll], cwd: process.cwd(), packaged: false }, 1, { limits: { pingMs: 50 } })
     connections.push(connection)

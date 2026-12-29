@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { popoutStylesFallbackMs, preparePopoutDocument } from '../src/renderer/src/popouts/popout-document'
+import { popoutStylesFallbackMs, preparePopoutDocument, unstyledBounds } from '../src/renderer/src/popouts/popout-document'
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -79,6 +80,68 @@ describe('preparePopoutDocument (H23 FOUC guard & head MutationObserver filterin
     expect(child.document.documentElement.style.overflow).toBe('')
   })
 
+  it('holds its elements to the window\'s height until every cloned stylesheet has loaded, also past the fallback reveal', () => {
+    vi.useFakeTimers()
+    const main = document.implementation.createHTMLDocument('Main')
+    for (let count = 0; count < 2; count++) {
+      const link = main.createElement('link')
+      link.setAttribute('rel', 'stylesheet')
+      main.head.append(link)
+    }
+    const child = makeChildWindow()
+    const prepared = preparePopoutDocument(child, main, 'Object Explorer')
+    cleanups.push(() => prepared.dispose())
+    const bounded = () => [...child.document.head.querySelectorAll('style')].some(style => style.textContent === unstyledBounds)
+    const [first, second] = child.document.head.querySelectorAll('link')
+
+    expect(bounded()).toBe(true)
+    first.dispatchEvent(new Event('load'))
+    expect(bounded()).toBe(true)
+    vi.advanceTimersByTime(popoutStylesFallbackMs)
+    expect(child.document.documentElement.style.opacity).toBe('')
+    expect(bounded()).toBe(true)
+    second.dispatchEvent(new Event('load'))
+    expect(bounded()).toBe(false)
+  })
+
+  it('takes the hold away with the frame, and holds nothing where the stylesheet is there already', () => {
+    const main = document.implementation.createHTMLDocument('Main')
+    const link = main.createElement('link')
+    link.setAttribute('rel', 'stylesheet')
+    main.head.append(link)
+    const child = makeChildWindow()
+    const prepared = preparePopoutDocument(child, main, 'Object Explorer')
+    expect(child.document.head.querySelector('style')?.textContent).toBe(unstyledBounds)
+    prepared.dispose()
+    expect(child.document.head.querySelector('style')).toBeNull()
+
+    const loaded = makeChildWindow(), importNode = loaded.document.importNode.bind(loaded.document)
+    loaded.document.importNode = ((node: Node, deep?: boolean) => Object.defineProperty(importNode(node, deep), 'sheet', { value: {} })) as Document['importNode']
+    const ready = preparePopoutDocument(loaded, main, 'Object Explorer')
+    cleanups.push(() => ready.dispose())
+    expect(loaded.document.head.querySelector('style')).toBeNull()
+    expect(loaded.document.documentElement.style.opacity).toBe('')
+  })
+
+  it('has the page\'s own style sheet end the hold', () => {
+    expect(unstyledBounds).toContain('not style(--popout-styled: 1)')
+    expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/^:root \{ --popout-styled: 1; \}$/m)
+  })
+
+  it('frees its elements when a stylesheet still loading leaves the main window', async () => {
+    const main = document.implementation.createHTMLDocument('Main')
+    const link = main.createElement('link')
+    link.setAttribute('rel', 'stylesheet')
+    main.head.append(link)
+    const child = makeChildWindow()
+    const prepared = preparePopoutDocument(child, main, 'Object Explorer')
+    cleanups.push(() => prepared.dispose())
+    expect(child.document.head.querySelector('style')?.textContent).toBe(unstyledBounds)
+    link.remove()
+    await vi.waitFor(() => expect(child.document.head.querySelector('style, link')).toBeNull())
+    expect(child.document.documentElement.style.opacity).toBe('')
+  })
+
   it('does not hide visibility when main.head has only inline style elements', () => {
     const main = document.implementation.createHTMLDocument('Main')
     const style = main.createElement('style')
@@ -91,7 +154,7 @@ describe('preparePopoutDocument (H23 FOUC guard & head MutationObserver filterin
 
     expect(child.document.documentElement.style.opacity).toBe('')
     expect(child.document.documentElement.style.visibility).toBe('')
-    expect(child.document.head.querySelector('style')?.textContent).toBe('.popout-body { color: red; }')
+    expect([...child.document.head.querySelectorAll('style')].map(style => style.textContent)).toEqual(['.popout-body { color: red; }'])
   })
 
   it('ignores main document title mutations and only runs syncStyles on actual style/link changes', async () => {

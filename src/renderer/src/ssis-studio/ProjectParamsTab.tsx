@@ -10,18 +10,26 @@ import Icon from '../Icon'
 import ReservedLabel from '../kit/ReservedLabel'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import SearchField from '../kit/SearchField'
+import { ssisProjectParamType } from '../../../shared/ssis-studio/data-types'
+import {
+  normalizeSsisBoolOption,
+  validateProjectParamRows,
+  validateSsisDesignValue
+} from '../../../shared/ssis-studio/variable-validation'
+import GridNameField from './GridNameField'
 import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
-import { useRefusedNameFocus } from './use-refused-name'
 import {
-  paramNameProblems,
   ProjectParamsSessionStore,
   type EditableParamRow
 } from './params/ProjectParamsSessionStore'
+import { useRefusedField } from './refused-field'
 
 export interface ProjectParamsTabProps {
   readonly projectId: string
   readonly projectName: string
+  /** Whether the pane is the one in front, so that a field in it can take the focus. */
+  readonly visible?: boolean
   readonly loadParams: (projectId: string) => Promise<SsisProjectParamsSnapshot>
   readonly saveParams: (input: {
     readonly projectId: string
@@ -59,6 +67,7 @@ function protectionBadge(level: SsisProtectionLevel): { readonly label: string; 
 export default function ProjectParamsTab({
   projectId,
   projectName,
+  visible = true,
   loadParams,
   saveParams,
   setSecret,
@@ -72,6 +81,7 @@ export default function ProjectParamsTab({
   onOpenProjectProperties
 }: ProjectParamsTabProps) {
   const workbench = useOptionalWorkbench()
+  const sectionRef = useRef<HTMLElement | null>(null)
   const loadParamsRef = useRef(loadParams)
   loadParamsRef.current = loadParams
   const saveParamsRef = useRef(saveParams)
@@ -125,6 +135,10 @@ export default function ProjectParamsTab({
   // Secret input draft stays strictly ephemeral in React local state and never enters the durable store.
   const [editingSecretKey, setEditingSecretKey] = useState<string | null>(null)
   const [secretDraft, setSecretDraft] = useState('')
+  const editSecretDraft = (draft: string) => {
+    setSecretDraft(draft)
+    activeStore.secretDraftChanged(projectId)
+  }
   const [secretBusy, setSecretBusy] = useState(false)
 
   useEffect(() => () => {
@@ -163,7 +177,6 @@ export default function ProjectParamsTab({
     await refresh(true)
   }, [activeStore, onConfirmDirtyReload, projectId, refresh])
 
-  const sectionRef = useRef<HTMLElement | null>(null)
   const handleSave = useCallback(
     (): Promise<boolean> => activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) }),
     [activeStore, projectId]
@@ -184,8 +197,11 @@ export default function ProjectParamsTab({
     error,
     notice,
     filter,
-    envPreset
+    envPreset,
+    showRefusal
   } = session
+  const validation = useMemo(() => validateProjectParamRows(rows), [rows])
+
   // Nothing could be read: the grid itself says why. Retry there reads the file, so a failed save is never shown that way.
   const readFailed = error !== '' && !loaded && rows.length === 0
   const readFailure = useGridReadFailure(sectionRef, { id: projectId, failure: readFailed ? error : '', reading: loading && rows.length === 0, retry: () => { void refresh(true) } })
@@ -278,8 +294,8 @@ export default function ProjectParamsTab({
     })
   }, [filter, rows])
 
-  const nameProblems = useMemo(() => paramNameProblems(rows), [rows])
-  useRefusedNameFocus(sectionRef, session)
+  useRefusedField(sectionRef, visible, showRefusal, validation, () => activeStore.refusalShown(projectId))
+
   const sensitiveCount = rows.filter(r => r.sensitive).length
   const requiredCount = rows.filter(r => r.required).length
   const protBadge = protectionBadge(protectionLevel)
@@ -395,28 +411,34 @@ export default function ProjectParamsTab({
           </tr> : filteredRows.map(row => {
             const envOverride = resolveEnvOverride(row)
             const isEditingSecret = editingSecretKey === row.localKey
+            const rowValidation = validation.byKey.get(row.localKey)
+            const nameError = rowValidation?.nameError ?? null
+            const typeError = rowValidation?.typeError ?? null
+            const valueError = rowValidation?.valueError ?? null
+            const hasTypeOption = ssisProjectParamTypes.some(t => t.code === row.dataType)
+            const fallbackTypeInfo = hasTypeOption ? null : ssisProjectParamType(row.dataType)
+            const boolSelectValue = row.dataType === 3 ? normalizeSsisBoolOption(row.value) : null
+            const secretValueError = isEditingSecret && secretDraft.length > 0
+              ? validateSsisDesignValue(secretDraft, 'projectParam', row.dataType)
+              : null
             return <tr key={row.localKey} data-row-key={row.localKey} data-param-name={row.name}>
               <td className="ssis-cell-mono">
                 <div className="ssis-param-name-cell">
                   <span className="ssis-ns-prefix">$Project::</span>
-                  <input
-                    type="text"
-                    className="ui-field ssis-grid-input"
-                    aria-label={`Parameter name ${row.name}`}
-                    aria-invalid={nameProblems.has(row.localKey) || undefined}
-                    title={nameProblems.get(row.localKey)}
-                    value={row.name}
-                    onChange={event => updateRow(row.localKey, { name: event.target.value })}
-                  />
+                  <GridNameField label={`Parameter name ${row.name}`} value={row.name} problem={nameError} onChange={name => updateRow(row.localKey, { name })} />
                 </div>
               </td>
               <td>
                 <select
                   className="ui-field ssis-grid-select"
+                  data-row-field="type"
                   aria-label={`Data type for ${row.name}`}
+                  aria-invalid={typeError ? true : undefined}
+                  title={typeError ?? undefined}
                   value={row.dataType}
                   onChange={event => updateRow(row.localKey, { dataType: Number(event.target.value) })}
                 >
+                  {fallbackTypeInfo && <option value={row.dataType}>{`${fallbackTypeInfo.name} (${fallbackTypeInfo.ssisType})`}</option>}
                   {ssisProjectParamTypes.map(t => <option key={t.code} value={t.code}>{t.name}</option>)}
                 </select>
               </td>
@@ -427,14 +449,19 @@ export default function ProjectParamsTab({
                       type="password"
                       className="ui-field ssis-grid-input ssis-val-input"
                       aria-label={`New secret value for ${row.name}`}
+                      aria-invalid={secretValueError ? true : undefined}
+                      title={secretValueError ?? undefined}
                       placeholder="Write-only secret…"
                       autoComplete="new-password"
                       value={secretDraft}
                       disabled={secretBusy}
-                      onChange={event => setSecretDraft(event.target.value)}
+                      onChange={event => editSecretDraft(event.target.value)}
                       onKeyDown={event => {
-                        if (event.key === 'Enter') { event.preventDefault(); void commitSecretDraft(row) }
-                        if (event.key === 'Escape') { setEditingSecretKey(null); setSecretDraft('') }
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          if (!secretBusy && secretDraft.length > 0) void commitSecretDraft(row)
+                        }
+                        if (event.key === 'Escape') { setEditingSecretKey(null); editSecretDraft('') }
                       }}
                     />
                     <button
@@ -450,7 +477,7 @@ export default function ProjectParamsTab({
                       className="ui-button ssis-mini-btn"
                       data-control-variant="secondary"
                       disabled={secretBusy}
-                      onClick={() => { setEditingSecretKey(null); setSecretDraft('') }}
+                      onClick={() => { setEditingSecretKey(null); editSecretDraft('') }}
                     >
                       Cancel
                     </button>
@@ -481,16 +508,23 @@ export default function ProjectParamsTab({
                   </>}
                 </div> : row.dataType === 3 ? <select
                   className="ui-field ssis-grid-select"
+                  data-row-field="value"
                   aria-label={`Value for ${row.name}`}
-                  value={row.value?.toLowerCase() === 'true' ? 'True' : 'False'}
+                  aria-invalid={valueError ? true : undefined}
+                  title={valueError ?? undefined}
+                  value={boolSelectValue ?? (row.value ?? '')}
                   onChange={event => updateRow(row.localKey, { value: event.target.value, hasValue: true })}
                 >
+                  {boolSelectValue === null && <option value={row.value ?? ''} disabled>{`${row.value ?? ''} (invalid)`}</option>}
                   <option value="False">False</option>
                   <option value="True">True</option>
                 </select> : <input
                   type="text"
                   className="ui-field ssis-grid-input ssis-val-input"
+                  data-row-field="value"
                   aria-label={`Value for ${row.name}`}
+                  aria-invalid={valueError ? true : undefined}
+                  title={valueError ?? undefined}
                   value={row.value ?? ''}
                   onChange={event => updateRow(row.localKey, { value: event.target.value, hasValue: event.target.value.length > 0 })}
                 />}

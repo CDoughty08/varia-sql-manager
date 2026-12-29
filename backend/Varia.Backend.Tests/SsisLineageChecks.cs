@@ -18,6 +18,7 @@ internal static class SsisLineageChecks
         CheckUpstreamDownstreamRenamesAndErrorBranches(check);
         CheckUnionAllAggregateSortAndScriptLineage(check);
         CheckCycleDetectionAndBrokenDiagnostics(check);
+        CheckSharedColumnFlow(check);
         CheckPipelineEditorPreservesUnknownXml(check);
         await CheckLoadSaveAndCleanGitIsolationAsync(check, json);
         await CheckMetadataRefreshTrustProvidersFlatFileAndEncryptionAsync(check, json);
@@ -313,6 +314,63 @@ internal static class SsisLineageChecks
         check(graph.Diagnostics.Any(d => d.Code == "DANGLING_PROPERTY_LINEAGE_ID" && d.LineageId == "501" && d.Message.Contains("88888", StringComparison.Ordinal)), "DANGLING_PROPERTY_LINEAGE_ID diagnostic emitted for #{88888}");
         check(graph.Diagnostics.Any(d => d.Code == "BROKEN_PATH_ENDPOINT" && d.PathId == "p3"), "BROKEN_PATH_ENDPOINT diagnostic emitted for dangling path");
         check(graph.Diagnostics.Any(d => d.Code == "MISSING_EXTERNAL_COLUMN" && d.LineageId == "501"), "MISSING_EXTERNAL_COLUMN diagnostic emitted for missing externalMetadataColumnId");
+    }
+
+    /// <summary>tests/fixtures/ssis/column-flow.json: the columns on each card and those each path carries. The canvas's copy of
+    /// these rules (src/renderer/src/ssis-studio/canvas/column-flow.ts) reads the same flows in tests/ssis-column-flow.test.ts.</summary>
+    private static void CheckSharedColumnFlow(Action<bool, string> check)
+    {
+        var path = Path.Combine(GoldenText.Repository(), "tests", "fixtures", "ssis", "column-flow.json");
+        var flows = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!["flows"]!.AsArray();
+        static string RefId(string component, string kind, string name) => $@"Package\Load\{component}.{kind}[{name}]";
+        static DtsxPipelineColumn ColumnOf(System.Text.Json.Nodes.JsonNode column) => new()
+        {
+            Name = (string)column["name"]!,
+            LineageId = (string)column["lineageId"]!,
+            DataType = (string?)column["dataType"],
+            Length = (int?)column["length"],
+            Precision = (int?)column["precision"],
+            Scale = (int?)column["scale"],
+            UsageType = (string?)column["usageType"],
+        };
+        foreach (var flow in flows)
+        {
+            var pipeline = new DtsxDataFlowPipeline();
+            foreach (var item in flow!["components"]!.AsArray())
+            {
+                var name = (string)item!["name"]!;
+                var component = new DtsxPipelineComponent { Id = $@"Package\Load\{name}", RefId = $@"Package\Load\{name}", Name = name, ComponentClassId = (string)item["classId"]! };
+                foreach (var input in item["inputs"]!.AsArray())
+                {
+                    var refId = RefId(name, "Inputs", (string)input!["name"]!);
+                    component.Inputs.Add(new DtsxComponentInput { Id = refId, RefId = refId, Name = (string)input["name"]!, InputColumns = [.. input["columns"]!.AsArray().Select(column => ColumnOf(column!))] });
+                }
+                foreach (var output in item["outputs"]!.AsArray())
+                {
+                    var refId = RefId(name, "Outputs", (string)output!["name"]!);
+                    component.Outputs.Add(new DtsxComponentOutput
+                    {
+                        Id = refId,
+                        RefId = refId,
+                        Name = (string)output["name"]!,
+                        IsErrorOut = (bool?)output["error"] ?? false,
+                        SynchronousInputId = output["through"] is { } through ? RefId(name, "Inputs", (string)through!) : null,
+                        OutputColumns = [.. output["columns"]!.AsArray().Select(column => ColumnOf(column!))],
+                    });
+                }
+                pipeline.Components.Add(component);
+            }
+            foreach (var (item, index) in flow["paths"]!.AsArray().Select((item, index) => (item!.AsArray(), index)))
+                pipeline.Paths.Add(new DtsxPipelinePath { Id = $"p{index}", Name = $"p{index}", StartId = RefId((string)item[0]!, "Outputs", (string)item[1]!), EndId = RefId((string)item[2]!, "Inputs", (string)item[3]!) });
+
+            var graph = DataFlowLineageEngine.Analyze(pipeline);
+            var cards = pipeline.Components.ToDictionary(component => component.Name, component => graph.ComponentColumns[component.RefId].Select(column =>
+                $"{column.LineageId} | {column.Name} | {column.FormattedType} | {column.OriginComponentName} | {(column.IsErrorColumn ? "error" : "data")}{(column.OriginalName is null ? "" : " | " + column.OriginalName)}").ToArray());
+            var actual = JsonSerializer.Serialize(new { cards, carried = graph.Paths.Select(item => item.CarriedLineageIds) });
+            var expected = JsonSerializer.Serialize(new { cards = flow["cards"], carried = flow["carried"] });
+            check(actual == expected, $"UI-018: DataFlowLineageEngine lists the shared columns for {(string)flow["name"]!}, as column-flow.ts does: {(actual == expected ? "same" : actual)}");
+        }
+        check(flows.Count >= 2, "UI-018: tests/fixtures/ssis/column-flow.json has its flows");
     }
 
     private static void CheckPipelineEditorPreservesUnknownXml(Action<bool, string> check)
@@ -740,6 +798,122 @@ internal static class SsisLineageChecks
             && emptyLidOutput.OutputColumns[1].Name == "BrandNewCol"
             && !string.IsNullOrWhiteSpace(emptyLidOutput.OutputColumns[1].LineageId),
             "ApplyOutputColumnUpdates does not collide on empty LineageId");
+
+        // 2b. UI-018 (M2): Newly created components with explicit OutputDetails keep exact declared outputs
+        //     (no spurious error output on ScriptComponent Source, no duplicate error output on 3rd-party extensions),
+        //     while existing components still preserve omitted error outputs.
+        var explicitOutTask = new DtsxExecutable
+        {
+            CreationName = "Microsoft.Pipeline",
+            ExecutableType = "Microsoft.Pipeline",
+            ObjectName = "DFT ExplicitOutputs",
+            RefId = "Package\\DFT ExplicitOutputs",
+            DtsId = "{EXPLICIT-OUT-1}",
+            DataFlow = new DtsxDataFlowPipeline()
+        };
+        DataFlowPipelineEditor.MergePipelineEdits(
+            explicitOutTask,
+            [
+                new DataFlowComponentEdit(
+                    Id: "Package\\DFT ExplicitOutputs\\API Reader",
+                    RefId: "Package\\DFT ExplicitOutputs\\API Reader",
+                    Name: "API Reader",
+                    ComponentClassId: "Microsoft.ManagedComponentHost",
+                    Description: null,
+                    Properties: [new DataFlowPropertyEdit("UserComponentTypeName", "Microsoft.ScriptComponentHost", "System.String")],
+                    InputDetails: [],
+                    OutputDetails: [new DataFlowOutputDetailEdit(
+                        Id: "Package\\DFT ExplicitOutputs\\API Reader.Outputs[Output 0]",
+                        Name: "Output 0",
+                        IsErrorOut: false,
+                        RefId: "Package\\DFT ExplicitOutputs\\API Reader.Outputs[Output 0]",
+                        OutputColumns: [],
+                        ExternalMetadataColumns: [])]),
+                new DataFlowComponentEdit(
+                    Id: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    RefId: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    Name: "Azure Source",
+                    ComponentClassId: "Microsoft.ManagedComponentHost",
+                    Description: null,
+                    Properties: [new DataFlowPropertyEdit("UserComponentTypeName", "Acme.AzureSource, Acme", "System.String")],
+                    InputDetails: [],
+                    OutputDetails: [
+                        new DataFlowOutputDetailEdit(
+                            Id: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Output]",
+                            Name: "Azure Source Output",
+                            IsErrorOut: false,
+                            RefId: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Output]",
+                            OutputColumns: [],
+                            ExternalMetadataColumns: []),
+                        new DataFlowOutputDetailEdit(
+                            Id: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Error Output]",
+                            Name: "Azure Source Error Output",
+                            IsErrorOut: true,
+                            RefId: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Error Output]",
+                            OutputColumns: [
+                                new DataFlowColumnDetailEdit("ErrorCode", DataType: "i4"),
+                                new DataFlowColumnDetailEdit("ErrorColumn", DataType: "i4"),
+                            ],
+                            ExternalMetadataColumns: []),
+                    ]),
+            ],
+            []);
+        var apiReader = explicitOutTask.DataFlow.Components.Single(c => c.Name == "API Reader");
+        var azureSrc = explicitOutTask.DataFlow.Components.Single(c => c.Name == "Azure Source");
+        check(apiReader.Outputs.Count == 1 && !apiReader.Outputs[0].IsErrorOut,
+            "UI-018: new ScriptComponent Source with explicit OutputDetails does not get a spurious error output");
+        check(azureSrc.Outputs.Count(o => o.IsErrorOut) == 1 && azureSrc.Outputs.Single(o => o.IsErrorOut).Name == "Azure Source Error Output",
+            "UI-018: new 3rd-party extension with explicit error output does not get a duplicate error output");
+
+        // Re-editing an existing component omitting error outputs still preserves its existing error output
+        DataFlowPipelineEditor.MergePipelineEdits(
+            explicitOutTask,
+            [
+                new DataFlowComponentEdit(
+                    Id: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    RefId: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    Name: "Azure Source",
+                    ComponentClassId: "Microsoft.ManagedComponentHost",
+                    Description: null,
+                    OutputDetails: [
+                        new DataFlowOutputDetailEdit(
+                            Id: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Output]",
+                            Name: "Azure Source Output",
+                            IsErrorOut: false,
+                            RefId: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Azure Source Output]",
+                            OutputColumns: [],
+                            ExternalMetadataColumns: []),
+                    ]),
+            ],
+            []);
+        var azureSrcAfterEdit = explicitOutTask.DataFlow.Components.Single(c => c.Name == "Azure Source");
+        check(azureSrcAfterEdit.Outputs.Count(o => o.IsErrorOut) == 1,
+            "UI-018: editing an existing component while omitting error outputs still preserves its existing error output");
+
+        // So does an edit that brings another error output.
+        DataFlowPipelineEditor.MergePipelineEdits(
+            explicitOutTask,
+            [
+                new DataFlowComponentEdit(
+                    Id: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    RefId: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    Name: "Azure Source",
+                    ComponentClassId: "Microsoft.ManagedComponentHost",
+                    Description: null,
+                    OutputDetails: [
+                        new DataFlowOutputDetailEdit(
+                            Id: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Rejected Rows]",
+                            Name: "Rejected Rows",
+                            IsErrorOut: true,
+                            RefId: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Rejected Rows]",
+                            OutputColumns: [],
+                            ExternalMetadataColumns: []),
+                    ]),
+            ],
+            []);
+        check(explicitOutTask.DataFlow.Components.Single(c => c.Name == "Azure Source").Outputs.Where(o => o.IsErrorOut).Select(o => o.Name)
+                .SequenceEqual(["Rejected Rows", "Azure Source Error Output"]),
+            "UI-018: an existing component keeps its error output when an edit brings another one");
 
         // 3. High #3 + High #4 + Medium #9: Sidecar key parity without RefId, colliding names priority,
         //    and structured liveConnectionDescriber (no __TABLE__| hijacking + empty table / >128 length validation).

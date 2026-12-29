@@ -53,10 +53,10 @@ export function editorContribution({ commands, documents, editorOptions, editorG
     return args?.tabId ?? docs.getSnapshot().activeId
   }
   // The query editor stays drawn as its queries change, and keeps the keyboard. An SSIS document is hidden with whatever has it in there, so
-  // the next one takes it; a panel beside the documents keeps it.
+  // the next one takes it, also from a menu or popover of its own in the page's body; a panel beside the documents keeps it.
   const documentHasKeyboard = () => {
     const at = windows.activeElement()
-    return !at || at === at.ownerDocument.body || !!at.closest('[data-ssis-doc-panel]')
+    return !at || at === at.ownerDocument.body || !!at.closest('[data-ssis-doc-panel], [data-ssis-doc-owner]')
   }
   const step = (args: CommandArgs | undefined, delta: 1 | -1) => {
     const { ssis, docs, groups } = activeContext(args)

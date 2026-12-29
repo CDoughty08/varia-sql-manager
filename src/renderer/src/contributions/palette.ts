@@ -118,7 +118,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       const connection = live.find(value => value.id === document.connectionId)
       const presentation = queryConnectionPresentation(document, connection, workbench.targets?.getSnapshot().find(target => target.id === document.targetId))
       const server = presentation.disconnected ? presentation.label : presentation.displayName || presentation.server || 'Disconnected'
-      return { id: document.id, label: document.name, icon: 'go-to-file', description: [...document.dirty ? ['unsaved'] : [], server, document.database].join(' · '), tooltip: document.file?.path }
+      return { id: document.id, label: document.name, icon: 'go-to-file', description: [document.dirty ? 'unsaved' : '', server, document.database].filter(Boolean).join(' · '), tooltip: document.file?.path }
     })
   }
   const queryPicker = (): Picker => {

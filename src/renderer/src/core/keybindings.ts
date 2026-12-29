@@ -255,7 +255,8 @@ export class KeybindingService implements Disposable {
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat && !rule.allowRepeat) return
-      this.run(rule.command, context, workspace, this.options.keyArgs?.(rule.command))
+      const baseArgs = this.options.keyArgs?.(rule.command)
+      this.run(rule.command, context, workspace, event.repeat ? { ...baseArgs, repeat: true } : baseArgs)
     } catch (error) { onUnexpectedError(error) }
   }
   private run(command: CommandId, context: ContextKeys, workspace: WorkspaceId, baseArgs: CommandArgs | undefined): void {

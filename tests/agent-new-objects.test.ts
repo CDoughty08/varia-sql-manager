@@ -283,10 +283,18 @@ describe('an Agent document\'s header', () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     fixture.api.push(readyBackend())
-    const id = fixture.documents.reopenKept('agentJob', { name: 'Job Properties - Nightly', state: first.documents.keepCustom(kept)!, targetId: '00000000-0000-4000-8000-000000000001' }).id
+    const targetId = '00000000-0000-4000-8000-000000000001'
+    fixture.connectionTargets.add({ id: targetId, options: { server: 'server-a', database: 'master', authentication: 'sql', username: 'sa', trustServerCertificate: true, encrypt: 'mandatory' }, details: { autoReconnect: 'inherit' }, inExplorer: true, resumeWanted: false })
+    const id = fixture.documents.reopenKept('agentJob', { name: 'Job Properties - Nightly', state: first.documents.keepCustom(kept)!, targetId }).id
     const host = await mount(fixture, JobDocument, id)
     expect(headerButton(host, 'Disconnected')).toBeUndefined()
-    expect(await reconnectOf(host, 'Kept from last session', 'Unsaved changes from last session')).toBeDefined()
+    // Another document in use does not change which server it reconnects.
+    fixture.documents.newQuery()
+    const button = await reconnectOf(host, 'Kept from last session', 'Unsaved changes from last session')
+    expect(button?.disabled).toBe(false)
+    const execute = vi.spyOn(fixture.commands, 'execute').mockResolvedValue(undefined as never)
+    await act(async () => { button!.click(); await settled() })
+    expect(execute).toHaveBeenCalledWith('connection.reconnect', expect.objectContaining({ keepFocus: true, target: expect.objectContaining({ node: expect.objectContaining({ connectionId: fixture.connections.get(targetId)!.id }) }) }), 'toolbar')
   })
   it('never opens a new object on another server than its document\'s', async () => {
     const fixture = workbench(), id = fixture.operatorsDocuments.open('c1', { kind: 'agent' })

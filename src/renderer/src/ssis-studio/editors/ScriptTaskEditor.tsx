@@ -1,7 +1,8 @@
 // Calm Pro native Control Flow Script Task Editor (Wave 2).
 // Fixed-height 4-tab editor: Script & Source, Variables (dual searchable pickers),
 // References (NuGet + Verify + Shared C# Libraries), and Expressions (<DTS:PropertyExpression>).
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   parseScriptTaskConfigResult,
   serializeScriptTaskConfig,
@@ -21,9 +22,12 @@ import Icon from '../../Icon'
 import SearchField from '../../kit/SearchField'
 import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
+import { useChosenSharedScript } from './chosen-shared-script'
+import { useScriptEditorRuns, type ScriptEditorOutcome } from './script-editor-runs'
 import ScriptReferencesEditor from './ScriptReferencesEditor'
 import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { SsisEditorItemVersionContext, useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
+import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 
 export interface ScriptTaskEditorProps {
   readonly executable: SsisExecutableDto
@@ -33,13 +37,19 @@ export interface ScriptTaskEditorProps {
   readonly availableVariables?: readonly SsisScriptVariableOption[]
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly initialTier?: SsisScriptTier
-  readonly onApply: (updated: SsisExecutableDto) => void
-  readonly onApplyAndEditScript?: (updated: SsisExecutableDto, opts: SsisEditScriptRequest) => Promise<void> | void
-  readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
+  readonly nameProblem?: SsisNameProblem
+  /** False when the item could not take the changes. */
+  readonly onApply: (updated: SsisExecutableDto) => boolean | void
+  /** Asked before anything is written; false when something else has to be finished first. */
+  readonly mayApply?: () => boolean
+  readonly onApplyAndEditScript?: (updated: SsisExecutableDto, opts: SsisEditScriptRequest) => Promise<ScriptEditorOutcome>
+  /** Links the script in the package and returns the task as it is afterwards. */
+  readonly onLinkSharedScript?: (sharedSourcePath: string, isOpen: () => boolean) => Promise<SsisExecutableDto>
   readonly onPromoteScript?: () => void
   readonly onExtractProtectedScript?: () => Promise<boolean>
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
+  readonly onLinkPendingChange?: (pending: boolean) => void
   readonly onOpenWinForms?: () => void
   readonly winFormsDisabledReason?: string
 }
@@ -86,25 +96,29 @@ export default function ScriptTaskEditor({
   availableVariables = [],
   sharedScripts = [],
   initialTier = 'tierA',
+  nameProblem,
   onApply,
+  mayApply = () => true,
   onApplyAndEditScript,
   onLinkSharedScript,
   onPromoteScript,
   onExtractProtectedScript,
   onCancel,
   onDirtyChange,
+  onLinkPendingChange,
   onOpenWinForms,
   winFormsDisabledReason
 }: ScriptTaskEditorProps) {
   const [tab, setTab] = useState<ScriptTaskTab>('script')
   const openExpression = useExpressionOpener()
-  const [objectName, setObjectName] = useState(executable.objectName)
-  const [description, setDescription] = useState(executable.description ?? '')
-  const [disabled, setDisabled] = useState(executable.disabled)
-  const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
-  const [parseResult] = useState(() => parseScriptTaskConfigResult(executable.objectDataXml))
-  const [config, setConfig] = useState<ScriptTaskConfig>(() => parseResult.config)
-  const [propertyExpressions, setPropertyExpressions] = useState<readonly SsisPropertyExpressionDto[]>(executable.propertyExpressions)
+  const [objectName, setObjectName] = useItemState(() => executable.objectName)
+  const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('script'))
+  const [description, setDescription] = useItemState(() => executable.description ?? '')
+  const [disabled, setDisabled] = useItemState(() => executable.disabled)
+  const [delayValidation, setDelayValidation] = useItemState(() => executable.delayValidation)
+  const [parseResult] = useItemState(() => parseScriptTaskConfigResult(executable.objectDataXml))
+  const [config, setConfig] = useItemState<ScriptTaskConfig>(() => parseResult.config)
+  const [propertyExpressions, setPropertyExpressions] = useItemState<readonly SsisPropertyExpressionDto[]>(() => executable.propertyExpressions)
   const [newExprProp, setNewExprProp] = useState<string>('Disable')
 
   // Live backend inspection state
@@ -119,7 +133,11 @@ export default function ScriptTaskEditor({
   const [linkingBusy, setLinkingBusy] = useState(false)
   const [extractBusy, setExtractBusy] = useState(false)
   const [extractedNow, setExtractedNow] = useState(false)
-  const [actionBusy, setActionBusy] = useState(false)
+  const [action, setAction] = useState<'apply' | 'edit' | null>(null)
+  const actionBusy = action !== null
+  const runs = useScriptEditorRuns()
+  /** Whether what runs may go on to link and apply: the editor is open, and a close has not let its changes go. */
+  const goesOn = () => aliveRef.current && !runs.left()
   const [actionError, setActionError] = useState('')
   const [actionNotice, setActionNotice] = useState('')
 
@@ -129,16 +147,43 @@ export default function ScriptTaskEditor({
   const [roCustomInput, setRoCustomInput] = useState('')
   const [rwCustomInput, setRwCustomInput] = useState('')
 
+  // The answer about the saved script can arrive after the user has chosen another one.
+  const chosenModeRef = useRef(false)
+  const chosenPathRef = useRef(false)
+  const sharedCardRef = useRef<HTMLButtonElement>(null)
+  const sharedHintId = useId()
+
   const configDirtyRef = useRef(false)
   const refsDirtyRef = useRef(false)
   const aliveRef = useRef(true)
 
-  const targetId = executable.refId || executable.dtsId || executable.id
+  // Its RefId changes with a name that is not saved yet, and the script is looked up in the saved package.
+  const targetId = executable.dtsId || executable.refId || executable.id
+  // Linking saves the package first, a new name included, and gives a task without a DTSID its first.
+  const linkedIdRef = useRef<string>(undefined)
+  // A link that was already being written when a close let the changes go. What is unsaved must stay as it was answered for, so it shows only if the editor stays.
+  const linkedLeavingRef = useRef(false)
 
   const taskSharedScripts = useMemo(
     () => sharedScripts.filter(s => s.kind === 'scriptTask'),
     [sharedScripts]
   )
+
+  const protectedRef = useRef(false)
+  protectedRef.current = Boolean(executable.hasProtectedObjectData)
+  // What the task itself does not tell, or not readably.
+  const fillFromInspection = useCallback((data: SsisScriptInspectTargetView) => {
+    const isProtected = protectedRef.current
+    if (!data.initialized || (!isProtected && configDirtyRef.current)) return
+    setConfig(prev => ({
+      ...prev,
+      projectName: prev.projectName || data.vstaProjectName,
+      language: isProtected ? (data.language || prev.language) : prev.language,
+      entryPoint: isProtected ? (data.entryPoint || prev.entryPoint) : prev.entryPoint,
+      readOnlyVariables: isProtected && prev.readOnlyVariables.length === 0 ? data.readOnlyVariables : prev.readOnlyVariables,
+      readWriteVariables: isProtected && prev.readWriteVariables.length === 0 ? data.readWriteVariables : prev.readWriteVariables
+    }))
+  }, [setConfig])
 
   const refreshInspection = useCallback(async () => {
     const api = window.varia?.ssisStudio?.inspectScriptTarget
@@ -148,7 +193,7 @@ export default function ScriptTaskEditor({
       const res = await api({
         ...(projectId ? { projectId } : {}),
         packageId,
-        targetId
+        targetId: linkedIdRef.current ?? targetId
       })
       if (!aliveRef.current) return
       if (res.ok) {
@@ -163,37 +208,32 @@ export default function ScriptTaskEditor({
             setSharedLibraries(data.sharedLibraries)
           }
         }
-        setSourceMode(data.isLinked ? 'shared' : 'local')
-        if (data.isLinked && data.sourcePath) {
+        if (data.isLinked || !chosenModeRef.current) setSourceMode(data.isLinked ? 'shared' : 'local')
+        if (data.isLinked && data.sourcePath && !chosenPathRef.current) {
           setSelectedSharedPath(data.sourcePath)
         }
-        if ((executable.hasProtectedObjectData || !configDirtyRef.current) && data.initialized) {
-          setConfig(prev => ({
-            ...prev,
-            projectName: prev.projectName || data.vstaProjectName,
-            language: executable.hasProtectedObjectData ? (data.language || prev.language) : prev.language,
-            entryPoint: executable.hasProtectedObjectData ? (data.entryPoint || prev.entryPoint) : prev.entryPoint,
-            readOnlyVariables: executable.hasProtectedObjectData && prev.readOnlyVariables.length === 0
-              ? data.readOnlyVariables
-              : prev.readOnlyVariables,
-            readWriteVariables: executable.hasProtectedObjectData && prev.readWriteVariables.length === 0
-              ? data.readWriteVariables
-              : prev.readWriteVariables
-          }))
-        }
+        fillFromInspection(data)
       }
     } catch {
       // Unsaved brand-new tasks may not exist on disk yet; local DTO state stays authoritative.
     } finally {
       if (aliveRef.current) setInspectLoading(false)
     }
-  }, [projectId, packageId, targetId, executable.hasProtectedObjectData])
+  }, [projectId, packageId, targetId, fillFromInspection])
 
   useEffect(() => {
     aliveRef.current = true
     void refreshInspection()
     return () => { aliveRef.current = false }
-  }, [refreshInspection])
+  }, [refreshInspection, executable.hasProtectedObjectData])
+
+  // The settings were read again from the task, which has changed elsewhere.
+  const itemVersion = useContext(SsisEditorItemVersionContext)
+  useLayoutEffect(() => {
+    // It has the id that a link's save gave it, and any later one.
+    linkedIdRef.current = undefined
+    if (inspected) fillFromInspection(inspected)
+  }, [itemVersion])
 
   useEffect(() => {
     if (!selectedSharedPath && taskSharedScripts.length > 0) {
@@ -207,6 +247,22 @@ export default function ScriptTaskEditor({
   const isLinked = Boolean(inspected?.isLinked)
   const isExternalized = Boolean(inspected?.externalized)
   const tierLock = isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined
+
+  const chosenScript = useChosenSharedScript({
+    chosen: sourceMode === 'shared' ? selectedSharedPath : null,
+    linkedPath: isLinked ? inspected?.sourcePath : undefined,
+    isVisualBasic,
+    onLink: onLinkSharedScript && (async sharedSourcePath => {
+      const linked = await onLinkSharedScript(sharedSourcePath, goesOn)
+      linkedIdRef.current = linked.dtsId || linked.refId || linked.id
+      linkedLeavingRef.current = runs.left()
+      return linked
+    }),
+    onPendingChange: onLinkPendingChange
+  })
+
+  const chosenScriptRef = useRef(chosenScript)
+  chosenScriptRef.current = chosenScript
 
   const linkedEntry = useMemo(
     () => taskSharedScripts.find(s => s.sourcePath.toLowerCase() === (inspected?.sourcePath || selectedSharedPath).toLowerCase()),
@@ -371,63 +427,108 @@ export default function ScriptTaskEditor({
     refsDirtyRef.current = false
   }
 
-  const handleApplyOnly = async (): Promise<boolean> => {
-    if (actionBusy) return false
-    setActionBusy(true)
-    setActionError('')
-    try {
-      await persistExternalizedRefsIfNeeded()
-      if (!aliveRef.current) return false
-      onApply(latestRef.current.build())
-      return true
-    } catch (err) {
-      if (aliveRef.current) {
-        setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
-      }
-      return false
-    } finally {
-      if (aliveRef.current) setActionBusy(false)
-    }
+  const refuseChoice = (): boolean => {
+    if (!chosenScript.refuse()) return false
+    flushSync(() => setTab('script'))
+    sharedCardRef.current?.focus()
+    return true
   }
-  useRegisterSsisEditorApply(handleApplyOnly, buildUpdatedExecutable)
+  const refuseRef = useRef((): boolean => false)
+  refuseRef.current = () => nameCheck.refuse() || refuseChoice()
+
+  /** Saves the references and links the chosen script. False when what was typed meanwhile keeps the editor from applying. */
+  const prepareApply = async (): Promise<boolean> => {
+    await persistExternalizedRefsIfNeeded()
+    if (!goesOn() || refuseRef.current() || !mayApply()) return false
+    if (chosenScriptRef.current.pending) await chosenScriptRef.current.link()
+    return goesOn()
+  }
+
+  /** What an earlier attempt failed on may be settled by now, also when this one is refused for something else. */
+  const startAttempt = () => setActionError('')
+
+  const handleApplyOnly = async (): Promise<boolean> => {
+    if (runs.busy()) return false
+    startAttempt()
+    if (!mayApply() || refuseRef.current()) return false
+    return await runs.run(async () => {
+      const linksFirst = chosenScript.pending
+      setAction('apply')
+      try {
+        if (!await prepareApply()) return 'failed'
+        const applied = onApply(latestRef.current.build()) !== false
+        if (!applied && linksFirst) void refreshInspection()
+        return applied ? 'applied' : 'failed'
+      } catch (err) {
+        if (goesOn()) {
+          setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
+        }
+        return 'failed'
+      } finally {
+        if (aliveRef.current) setAction(null)
+      }
+    }) === 'applied'
+  }
+  const applyRef = useRef(handleApplyOnly)
+  applyRef.current = handleApplyOnly
+  useRegisterSsisEditorApply(() => runs.settle(() => applyRef.current()), buildUpdatedExecutable, startAttempt, {
+    leave: runs.leave,
+    stay: () => {
+      if (!linkedLeavingRef.current) return
+      linkedLeavingRef.current = false
+      void refreshInspection()
+    }
+  })
 
   const handleApplyAndEdit = async () => {
-    if (actionBusy || isVisualBasic || !onApplyAndEditScript) return
-    setActionBusy(true)
-    setActionError('')
-    try {
-      await persistExternalizedRefsIfNeeded()
-      if (!aliveRef.current) return
-      const latest = latestRef.current
-      await onApplyAndEditScript(latest.build(), {
-        tier: latest.tier,
-        initialPackages: latest.packages,
-        initialSharedLibraries: latest.sharedLibraries
-      })
-    } catch (err) {
-      if (!aliveRef.current) return
-      setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
-    } finally {
-      if (aliveRef.current) setActionBusy(false)
-    }
+    if (runs.busy() || isVisualBasic || !onApplyAndEditScript) return
+    startAttempt()
+    if (!mayApply() || refuseRef.current()) return
+    await runs.run(async () => {
+      const linksFirst = chosenScript.pending
+      let outcome: ScriptEditorOutcome = 'failed'
+      setAction('edit')
+      try {
+        if (await prepareApply()) {
+          const latest = latestRef.current
+          // A shared script has its own tier and references.
+          outcome = await onApplyAndEditScript(latest.build(), linksFirst ? {} : {
+            tier: latest.tier,
+            initialPackages: latest.packages,
+            initialSharedLibraries: latest.sharedLibraries
+          })
+        }
+      } catch (err) {
+        if (goesOn()) setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
+      }
+      // The editor can stay open after the script was linked.
+      if (goesOn() && linksFirst && outcome !== 'applied') await refreshInspection()
+      // Drawn at once, as a save that waited goes on with it.
+      if (aliveRef.current) flushSync(() => setAction(null))
+      return outcome
+    })
   }
 
   const handleLinkShared = async () => {
-    if (!onLinkSharedScript || !selectedSharedPath || linkingBusy) return
-    setLinkingBusy(true)
-    setActionError('')
-    setActionNotice('')
-    try {
-      await onLinkSharedScript(selectedSharedPath)
-      if (!aliveRef.current) return
-      setActionNotice(`Linked to ${selectedSharedPath}.`)
-      await refreshInspection()
-    } catch (err) {
-      if (!aliveRef.current) return
-      setActionError(err instanceof Error ? err.message : 'Could not link shared script.')
-    } finally {
-      if (aliveRef.current) setLinkingBusy(false)
-    }
+    if (!onLinkSharedScript || !selectedSharedPath || runs.busy()) return
+    await runs.run(async () => {
+      setLinkingBusy(true)
+      setActionError('')
+      setActionNotice('')
+      try {
+        await chosenScript.link()
+        if (!goesOn()) return 'failed'
+        setActionNotice(`Linked to ${selectedSharedPath}.`)
+        await refreshInspection()
+        return 'open'
+      } catch (err) {
+        if (!goesOn()) return 'failed'
+        setActionError(err instanceof Error ? err.message : 'Could not link shared script.')
+        return 'failed'
+      } finally {
+        if (aliveRef.current) flushSync(() => setLinkingBusy(false))
+      }
+    })
   }
 
   const handleExtractProtected = async () => {
@@ -455,7 +556,7 @@ export default function ScriptTaskEditor({
   const totalRefCount = packages.length + sharedLibraries.length
   const displayFolder = inspected?.sourcePath || `scripts/<Package>/${objectName.trim() || executable.objectName}/`
 
-  return <div className="ssis-ed-shell">
+  return <div className="ssis-ed-shell" {...chosenScript.editorProps}>
     <div className="ssis-ed-tabs" role="tablist" aria-label="Script Task sections">
       <button
         type="button"
@@ -565,13 +666,13 @@ export default function ScriptTaskEditor({
           <button
             type="button"
             className="ui-button primary"
-            disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+            disabled={isVisualBasic || linkingBusy || actionBusy || !onApplyAndEditScript}
             title={isVisualBasic
               ? 'Inline Roslyn editing requires C# (Visual Basic scripts are read-only in Monaco)'
               : 'Save task settings and open C# code in Monaco + Roslyn'}
             onClick={() => { void handleApplyAndEdit() }}
           >
-            <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
+            <Icon name={action === 'edit' ? 'loading' : 'ssis-script'} />
             <span>Edit Script…</span>
           </button>
         </div>
@@ -588,22 +689,23 @@ export default function ScriptTaskEditor({
                 ? 'This task is linked to a shared script. Use Detach to Local Copy from the Shared Script Binding Inspector to convert back to a local script.'
                 : undefined}
               className={`ssis-script-ed-mode-card${sourceMode === 'local' ? ' is-active' : ''}`}
-              onClick={() => { if (!isLinked) setSourceMode('local') }}
+              onClick={() => { if (!isLinked) { chosenModeRef.current = true; setSourceMode('local') } }}
             >
               <div className="ssis-script-ed-mode-card-head">
                 <span>Package-Local Script</span>
-                {!isLinked && <span className="ssis-pill ok">Active</span>}
+                {!isLinked && <span className="ssis-pill ok">Current</span>}
               </div>
               <div className="ssis-script-ed-mode-card-desc">
                 Owned by this task. Edit independently in Monaco or promote to a shared script anytime.
               </div>
             </button>
             <button
+              ref={sharedCardRef}
               type="button"
               role="radio"
               aria-checked={sourceMode === 'shared'}
               className={`ssis-script-ed-mode-card${sourceMode === 'shared' ? ' is-active' : ''}`}
-              onClick={() => setSourceMode('shared')}
+              onClick={() => { chosenModeRef.current = true; setSourceMode('shared') }}
             >
               <div className="ssis-script-ed-mode-card-head">
                 <span>Link Shared Script</span>
@@ -625,14 +727,15 @@ export default function ScriptTaskEditor({
             <select
               className="ui-field ssis-ed-mono"
               aria-label="Shared Script to link"
+              aria-describedby={sharedHintId}
               data-ssis-non-dirty="true"
-              disabled={linkingBusy || taskSharedScripts.length === 0}
+              disabled={linkingBusy || actionBusy || (taskSharedScripts.length === 0 && !selectedSharedPath)}
               value={selectedSharedPath}
-              onChange={event => setSelectedSharedPath(event.target.value)}
+              onChange={event => { chosenPathRef.current = true; setSelectedSharedPath(event.target.value) }}
             >
-              {taskSharedScripts.length === 0 ? (
-                <option value="">No shared Script Tasks found in shared-scripts/</option>
-              ) : taskSharedScripts.map(entry => (
+              {taskSharedScripts.length === 0 && !selectedSharedPath && <option value="">No shared Script Tasks found in shared-scripts/</option>}
+              {selectedSharedPath && !taskSharedScripts.some(entry => entry.sourcePath === selectedSharedPath) && <option value={selectedSharedPath}>{selectedSharedPath}</option>}
+              {taskSharedScripts.map(entry => (
                 <option key={entry.sourcePath} value={entry.sourcePath}>
                   {entry.sourcePath} · {entry.tier === 'tierB' ? 'Tier B' : 'Tier A'} ({entry.usageSummary})
                 </option>
@@ -642,27 +745,20 @@ export default function ScriptTaskEditor({
               type="button"
               className="ui-button"
               data-control-variant="secondary"
-              disabled={!onLinkSharedScript || !selectedSharedPath || linkingBusy || isVisualBasic}
+              disabled={!onLinkSharedScript || !selectedSharedPath || linkingBusy || actionBusy || isVisualBasic}
               onClick={() => { void handleLinkShared() }}
             >
               <Icon name={linkingBusy ? 'loading' : 'link'} />
               <span>{linkingBusy ? 'Linking…' : 'Link Shared Script'}</span>
             </button>
           </div>
+          <span key={String(chosenScript.refused)} id={sharedHintId} className={`ssis-field-hint${chosenScript.refused ? ' is-error' : ''}`} role={chosenScript.refused ? 'alert' : undefined}>
+            {chosenScript.hint || 'This task runs the linked script.'}
+          </span>
         </div>}
 
         <div className="ssis-ed-grid-2">
-          <label className="ssis-ed-field">
-            <span className="ssis-ed-label">Task Name</span>
-            <input
-              type="text"
-              className="ui-field"
-              aria-label="Script Task Name"
-              maxLength={260}
-              value={objectName}
-              onChange={event => setObjectName(event.target.value)}
-            />
-          </label>
+          <ObjectNameField label="Task Name" ariaLabel="Script Task Name" value={objectName} check={nameCheck} onChange={setObjectName} />
           <label className="ssis-ed-field">
             <span className="ssis-ed-label-row">
               <span className="ssis-ed-label">Entry Point</span>
@@ -1012,23 +1108,23 @@ export default function ScriptTaskEditor({
         <span>Open Native WinForms…</span>
       </button>}
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={() => { void handleApplyOnly() }}>
-        <Icon name="check" />
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={linkingBusy || actionBusy} onClick={() => { void handleApplyOnly() }}>
+        <Icon name={action === 'apply' ? 'loading' : 'check'} />
         <span>Apply</span>
       </button>
       <button
         type="button"
         className="ui-button primary"
-        disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+        disabled={isVisualBasic || linkingBusy || actionBusy || !onApplyAndEditScript}
         title={isVisualBasic
           ? 'Inline Roslyn editing requires C#'
           : 'Apply changes, ensure externalized C# project, and open Script Editor'}
         onClick={() => { void handleApplyAndEdit() }}
       >
-        <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
-        <span>{actionBusy ? 'Opening…' : 'Apply & Edit Script…'}</span>
+        <Icon name={action === 'edit' ? 'loading' : 'ssis-script'} />
+        <span>{action === 'edit' ? 'Opening…' : 'Apply & Edit Script…'}</span>
       </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={onCancel}>
+      <button type="button" className="ui-button" data-control-variant="secondary" data-while-linking onClick={onCancel}>
         Cancel
       </button>
     </div>

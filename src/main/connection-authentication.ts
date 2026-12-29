@@ -8,6 +8,8 @@ import type { ConnectionOptions, ProviderConnectionOptions } from '../shared/con
 import { advancedDefaults } from '../shared/connections'
 
 type Pin = Pick<PersistedConnectionTarget, 'id' | 'options' | 'expectedPrincipal' | 'credential'>
+/** What an AutoRecover copy holds of its target, as main read it from disk. */
+export type RecoveredTarget = Pick<PersistedConnectionTarget, 'options' | 'expectedPrincipal'>
 const equal = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
 const settings = (options: ProviderConnectionOptions | ConnectionTargetOptions) => {
   // A BigQuery pin never matches SQL Server options: each provider's settings name the provider first, and BigQuery's
@@ -24,6 +26,8 @@ const different = () => new Error('The remembered target identity changed. Choos
 /** Security evidence only. The renderer registry remains the sole owner of lifecycle, intent and Explorer membership. */
 export class ConnectionAuthenticationGuard {
   private readonly pins = new Map<string, Pin>()
+  /** Targets main read from the AutoRecover copies it handed out: evidence for writing those targets again, never for signing in. */
+  private readonly recovered = new Map<string, RecoveredTarget>()
   private version = 0
 
   get revision(): number { return this.version }
@@ -41,11 +45,28 @@ export class ConnectionAuthenticationGuard {
   resolve(id: string): Readonly<Pin> | undefined { return this.pins.get(id) }
 
   /** The reuse owner calls this only after pruning a target with no documents, live transport or pending attempt. */
-  forget(id: string): void { if (this.pins.delete(id)) this.version++ }
+  forget(id: string): void {
+    const recovered = this.recovered.delete(id)
+    if (this.pins.delete(id) || recovered) this.version++
+  }
+
+  /** Main handed out an AutoRecover copy on this target. It connected in an earlier run only, so it is no pin: the page's
+   *  copy of it gets its account back when main writes the session or another AutoRecover copy. The oldest goes first. */
+  recover(id: string, target: RecoveredTarget): void {
+    const next = Object.freeze({ options: target.options, ...target.expectedPrincipal ? { expectedPrincipal: target.expectedPrincipal } : {} })
+    if (equal(this.recovered.get(id), next)) return
+    this.recovered.delete(id)
+    if (this.recovered.size >= connectionTargetLimits.targets) this.recovered.delete(this.recovered.keys().next().value!)
+    this.recovered.set(id, next)
+    this.version++
+  }
+
+  /** What main itself knows of a target when it writes a kept document's copy: its pin, else the copy it was recovered from. */
+  evidence(id: string): RecoveredTarget | undefined { return this.pins.get(id) ?? this.recovered.get(id) }
 
   /** Main's restored workspace and current request owners define which previous-page pins are still reachable. */
   retain(targetIds: ReadonlySet<string>): void {
-    for (const id of this.pins.keys()) if (!targetIds.has(id)) this.forget(id)
+    for (const id of this.pins.keys()) if (!targetIds.has(id) && this.pins.delete(id)) this.version++
   }
 
   prepare(options: ProviderConnectionOptions, context: ConnectContext = {}): ConnectContext {
@@ -96,12 +117,16 @@ export class ConnectionAuthenticationGuard {
     if (!equal(pin, next)) { this.pins.set(id, next); this.version++ }
   }
 
-  /** Renderer writes can change presentation and intent, never the destination or authenticated identity of a pin. */
+  /** Renderer writes can change presentation and intent, never the destination or authenticated identity of a pin. A recovered
+   *  target keeps its account the same way, so its draft still attaches after a restart, but it never reconnects by itself:
+   *  nothing in this run has signed in to it. */
   project(workspace: ConnectionWorkspace): ConnectionWorkspace {
     const parsed = connectionWorkspaceSchema.parse(workspace)
     return connectionWorkspaceSchema.parse({ ...parsed, targets: parsed.targets.map(target => {
       const pin = this.pins.get(target.id)
       const { expectedPrincipal: _principal, credential: _credential, ...other } = target
+      const recovered = pin ? undefined : this.recovered.get(target.id)
+      if (recovered) return { ...other, options: recovered.options, resumeWanted: false, ...(recovered.expectedPrincipal ? { expectedPrincipal: recovered.expectedPrincipal } : {}) }
       return pin ? { ...other, options: pin.options, ...(pin.expectedPrincipal ? { expectedPrincipal: pin.expectedPrincipal } : {}), ...(pin.credential ? { credential: pin.credential } : {}) } : other
     }) })
   }

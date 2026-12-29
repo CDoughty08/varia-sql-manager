@@ -70,7 +70,7 @@ describe('zoom to fit and the zoom buttons', () => {
 
 describe('zoom to fit in a low canvas', () => {
   // Two components side by side with a run's row count above them, in the strip an open output and Data Viewer leave.
-  const content = { x: 40, y: 20, width: 560, height: 104 }, bounds = { x: 0, y: -4, width: 640, height: 220 }
+  const content = { x: 48, y: 28, width: 544, height: 88 }, bounds = { x: 0, y: -4, width: 640, height: 220 }
   const width = 760, height = 126, bar = 44
 
   it('keeps the content under the selection bar while it shows, and out of the zoom buttons', () => {
@@ -78,7 +78,7 @@ describe('zoom to fit in a low canvas', () => {
     expect(shown.y).toBeGreaterThanOrEqual(bar - 1)
     expect(shown.y + shown.height).toBeLessThanOrEqual(height + 1)
     expect(meets(shown, { x: 0, y: height - nav.height, ...nav })).toBe(false)
-    expect(camera.scale).toBeGreaterThan(0.75)
+    expect(camera.scale).toBeGreaterThanOrEqual(0.75)
     // Nothing is selected: all of the height is the diagram's.
     expect(computeFitCamera(bounds, width, height, { top: CANVAS_TOP_INSET, nav }, content).scale).toBe(1)
   })
@@ -92,7 +92,34 @@ describe('zoom to fit in a low canvas', () => {
     const tall = { x: 0, y: 0, width: 260, height: 300 }
     const camera = computeFitCamera(tall, width, height, { top: CANVAS_TOP_INSET, bar }), shown = onScreen(tall, camera)
     expect(camera.scale).toBe(MIN_READABLE_SCALE)
-    expect(shown.y).toBe(bar)
+    expect(shown.y).toBe(bar + 8)
+  })
+
+  it('goes above the zoom buttons where it would have to be too small to lie beside them', () => {
+    const row = { x: 0, y: 0, width: 864, height: 88 }, size = { width: 414, height }
+    const fitted = (over: object) => computeFitCamera(row, size.width, size.height, { top: CANVAS_TOP_INSET, ...over }, row)
+    expect(meets(onScreen(row, fitted({ nav })), { x: 0, y: height - nav.height, ...nav })).toBe(false)
+    expect(fitted({ nav }).scale).toBe(fitted({}).scale)
+    // Under the selection bar there is no room above them either, and nothing is cut off for it.
+    expect(fitted({ nav, bar })).toEqual(fitted({ bar }))
+  })
+
+  it('keeps the borders of the content clear of the focus ring at any zoom', () => {
+    const ring = readFileSync('src/renderer/src/styles.css', 'utf8').match(/\.ssis-canvas-surface:focus-visible \{ outline: \d+px [^;]+; outline-offset: -(\d+)px; \}/)
+    const reach = Number(ring?.[1])
+    expect(reach).toBeGreaterThan(0)
+    // Three components in a row in a narrow canvas, tall content, and a canvas that is only just not low.
+    for (const [item, size] of [
+      [{ x: 40, y: 40, width: 864, height: 88 }, { width: 414, height: 174 }],
+      [{ x: 40, y: 40, width: 300, height: 400 }, { width: 414, height: 174 }],
+      [{ x: 40, y: 40, width: 864, height: 200 }, { width: 414, height: 208 }],
+      [{ x: 40, y: 40, width: 600, height: 420 }, { width: 414, height: 208 }]
+    ] as const) for (const over of [{}, { nav }, { nav, bar }]) {
+      const around = { x: item.x - 40, y: item.y - 40, width: item.width + 80, height: item.height + 80 }
+      const shown = onScreen(item, computeFitCamera(around, size.width, size.height, { top: CANVAS_TOP_INSET, ...over }, item)), name = JSON.stringify({ item, size, over })
+      if (shown.height > size.height - ('bar' in over ? bar : 0) - 16) continue
+      expect(Math.min(shown.x, shown.y, size.width - shown.x - shown.width, size.height - shown.y - shown.height), name).toBeGreaterThan(reach)
+    }
   })
 
   it('brings an item out from behind the bar', () => {
@@ -152,6 +179,15 @@ describe('bringing added items into view', () => {
     expect(computeKeepInViewCamera(edge, camera, { width: 520, height: 600 }, { width: 520, height: 500 }, low)?.scale ?? 1).toBe(1)
     // The empty corner of the rectangle around the items is under the minimap, and none of them is.
     expect(computeKeepInViewCamera([card(20, 60), card(20, 500), card(640, 60)], camera, before, { width: 899, height: 600 }, { ...overlays, nav: undefined })?.scale ?? 1).toBe(1)
+  })
+
+  it('zooms out in a low canvas no further than zoom to fit', () => {
+    const items = [card(40, 20), card(40, 116)], column = unionRect(items)!, low = { top: CANVAS_TOP_INSET }
+    for (const height of [110, 130, 150]) {
+      const next = computeKeepInViewCamera(items, camera, { width: 600, height: 400 }, { width: 600, height }, low)!
+      expect(next.scale, String(height)).toBeCloseTo(computeFitCamera(column, 600, height, low, column).scale, 5)
+      expect(onScreen(column, next).height, String(height)).toBeCloseTo(height - 16, 5)
+    }
   })
 
   it('keeps both ends of a path readable in a low canvas that already cut one of them off', () => {
@@ -305,7 +341,7 @@ describe('the save state of a designer', () => {
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     const reserved = () => [...host.querySelectorAll('[data-reserve]')].map(item => item.getAttribute('data-reserve')).sort()
-    const all = ['Data Flow Clean', 'Saving layout…', 'Unsaved Data Flow']
+    const all = ['Data Flow Clean', 'Linking script…', 'Saving layout…', 'Unsaved Data Flow']
     act(() => root.render(render({})))
     expect(host.textContent).toBe('Data Flow Clean')
     expect(reserved()).toEqual(all)
@@ -320,6 +356,13 @@ describe('the save state of a designer', () => {
     act(() => root.render(render({ dirty: true, layoutSaving: true })))
     expect(host.textContent).toBe('Unsaved Data Flow')
     expect(reserved()).toEqual(all)
+    act(() => root.render(render({ dirty: true, linking: true })))
+    act(() => { vi.advanceTimersByTime(900) })
+    expect(host.textContent).toBe('Unsaved Data Flow')
+    act(() => { vi.advanceTimersByTime(200) })
+    expect(host.textContent).toBe('Linking script…')
+    act(() => root.render(render({ dirty: true })))
+    expect(host.textContent).toBe('Unsaved Data Flow')
     expect([...host.querySelectorAll('[data-reserve]')].every(item => item.getAttribute('aria-hidden') === 'true')).toBe(true)
     act(() => root.unmount())
   })
@@ -588,7 +631,7 @@ describe('designer layout rules', () => {
         expect(hud.slice(0, hud.indexOf('>')), file).toContain('data-overflow-toolbar=""')
         expect(hud, file).toContain('<ToolbarOverflow')
       }
-      const kinds = [...view.matchAll(/<strong className="ssis-sel-title" title=(.*)>.*<\/strong>\n\s*<span className="ssis-sel-kind"( \{\.\.\.overflowText\})?>/g)]
+      const kinds = [...view.matchAll(/<strong className="ssis-sel-title"(?: aria-live="polite")? title=(.*)>.*<\/strong>\n\s*<span className="ssis-sel-kind"( \{\.\.\.overflowText\})?>/g)]
       expect(kinds.length, file).toBe(view.split('"ssis-sel-kind"').length - 1)
       // A kind with room for less than a word goes, and the tooltip of the name still has it.
       for (const [, title, goes] of kinds) {

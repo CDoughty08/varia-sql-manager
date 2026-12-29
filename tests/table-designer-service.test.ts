@@ -890,6 +890,78 @@ describe('table designer', () => {
     designers.setCurrent(id, 5, 'name')
     expect(publishes).toBe(1)
   })
+  it('recovers a Table Designer draft after a crash when the server was added since last clean quit, refusing silent cross-login rebind and supporting explicit rebind', async () => {
+    const oldTargetId = '00000000-0000-4000-8000-000000000201'
+    const newTargetId = '00000000-0000-4000-8000-000000000202'
+    const diffTargetId = '00000000-0000-4000-8000-000000000203'
+    const handle1 = '00000000-0000-4000-8000-000000000211'
+    const handle2 = '00000000-0000-4000-8000-000000000212'
+    const handle3 = '00000000-0000-4000-8000-000000000213'
+
+    const f1 = workbenchFixture()
+    cleanups.push(() => f1.dispose())
+    f1.api.describeObject.mockImplementation(async params => ({ ok: true, value: params.dialog === 'tableDesigner' ? { tableDesigner: { ...model, database: params.target.name ?? '' }, elapsedMs: 1 } : { elapsedMs: 1 } }))
+    const attempt1 = f1.connections.beginConnect(connectionOptions, 1, oldTargetId)!
+    expect(f1.connections.accept({ ...connectionInfo(handle1, 1), server: connectionOptions.server, login: 'sa' }, connectionOptions, oldTargetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } }, attempt1).status).toBe('accepted')
+    const openId = f1.designers.open(tables(handle1))
+    await settled()
+    f1.designers.setCell(openId, 0, 'name', 'CustomerId')
+    f1.designers.setCell(openId, 0, 'type', 'int')
+    await f1.recovery.flush()
+    const written = f1.api.writeRecovery.mock.calls.map(([record]) => record).find(record => record.kind === 'tableDesigner')!
+    expect(written.targetId).toBe(oldTargetId)
+    expect(written.target).toMatchObject({
+      options: { server: connectionOptions.server, authentication: 'sql', username: connectionOptions.username },
+      expectedPrincipal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' }
+    })
+
+    // 1. Exact target match on a fresh workspace without oldTargetId -> automatically attaches & refreshes metadata.
+    const f2 = workbenchFixture()
+    cleanups.push(() => f2.dispose())
+    f2.api.describeObject.mockImplementation(async params => ({ ok: true, value: params.dialog === 'tableDesigner' ? { tableDesigner: { ...model, schemas: ['dbo', 'sales', 'reporting'], database: params.target.name ?? '' }, elapsedMs: 1 } : { elapsedMs: 1 } }))
+    f2.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'tableDesigner', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    f2.api.texts.set(written.id, { text: written.text, kind: 'tableDesigner', eol: 'lf', targetId: written.targetId, target: written.target })
+    await f2.recovery.recover([written.id])
+    const doc2 = f2.documents.getSnapshot().documents.find(doc => doc.kind === 'tableDesigner')!
+    expect(f2.designers.canSubmit(doc2.id)).toBe(false)
+    expect(f2.designers.get(doc2.id)?.restored).toBe(true)
+
+    const attempt2 = f2.connections.beginConnect(connectionOptions, 1, newTargetId)!
+    expect(f2.connections.accept({ ...connectionInfo(handle2, 1), server: connectionOptions.server, login: 'sa' }, connectionOptions, newTargetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } }, attempt2).status).toBe('accepted')
+    f2.targets.rememberConnection(handle2, newTargetId)
+    f2.targets.attachTarget(newTargetId, handle2, true)
+    await settled()
+    expect(f2.designers.live(doc2.id)).toBe(true)
+    expect(f2.designers.canSubmit(doc2.id)).toBe(true)
+    expect(f2.designers.get(doc2.id)?.restored).toBeUndefined()
+    expect(f2.designers.get(doc2.id)?.notice).toBeUndefined()
+    expect(f2.designers.get(doc2.id)?.model?.schemas).toEqual(['dbo', 'sales', 'reporting'])
+    expect(f2.designers.get(doc2.id)?.rows[0]?.name).toBe('CustomerId')
+
+    // 2. Different login on the same server -> must NOT silently rebind; explicit rebind attaches and refreshes.
+    const f3 = workbenchFixture()
+    cleanups.push(() => f3.dispose())
+    f3.api.describeObject.mockImplementation(async params => ({ ok: true, value: params.dialog === 'tableDesigner' ? { tableDesigner: { ...model, database: params.target.name ?? '' }, elapsedMs: 1 } : { elapsedMs: 1 } }))
+    f3.api.recoveryState.offered = [{ id: written.id, name: written.name, kind: 'tableDesigner', savedAt: '2026-11-22T10:00:00.000Z', characters: written.text.length, server: written.server }]
+    f3.api.texts.set(written.id, { text: written.text, kind: 'tableDesigner', eol: 'lf', targetId: written.targetId, target: written.target })
+    await f3.recovery.recover([written.id])
+    const doc3 = f3.documents.getSnapshot().documents.find(doc => doc.kind === 'tableDesigner')!
+    const diffOptions = { ...connectionOptions, username: 'appuser' }
+    const attempt3 = f3.connections.beginConnect(diffOptions, 1, diffTargetId)!
+    expect(f3.connections.accept({ ...connectionInfo(handle3, 1), server: diffOptions.server, login: 'appuser' }, diffOptions, diffTargetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'appuser' } }, attempt3).status).toBe('accepted')
+    f3.targets.rememberConnection(handle3, diffTargetId)
+    f3.targets.attachTarget(diffTargetId, handle3, true)
+    await settled()
+    expect(f3.designers.live(doc3.id)).toBe(false)
+    expect(f3.designers.get(doc3.id)?.restored).toBe(true)
+
+    expect(f3.targets.rebindKeptDocument(doc3.id, handle3)).toBe(true)
+    await settled()
+    expect(f3.designers.live(doc3.id)).toBe(true)
+    expect(f3.designers.canSubmit(doc3.id)).toBe(true)
+    expect(f3.designers.get(doc3.id)?.restored).toBeUndefined()
+    expect(f3.designers.get(doc3.id)?.rows[0]?.name).toBe('CustomerId')
+  })
   it('clears row selection in setCurrent (also on the already-current cell) so Delete Column and Set Primary Key act on the current row (UI-005)', async () => {
     const { designers, commands, id, state, api } = designer()
     await settled()
