@@ -10,8 +10,8 @@ import type { ResolvedCommandItem, ResolvedMenuItem } from './resolve'
  * key the menu leaves to the workbench, whose command runs next.
  */
 export type CloseReason = 'escape' | 'shortcut' | 'activate' | 'outside' | 'blur' | 'resize' | 'scroll' | 'tab' | 'replace' | 'command' | 'dispose' | 'focus'
-/** One open menu. `active` is -1 (pointer-opened, or the pointer left) or the index of a non-separator item. */
-export interface MenuLevel { readonly id: string; readonly label: string; readonly items: readonly ResolvedMenuItem[]; readonly active: number; readonly anchor: Anchor }
+/** One open menu. `active` is -1 (pointer-opened, or the pointer left) or the index of a non-separator item. `switched` marks a menubar menu that replaced another open one so it appears without a fade. */
+export interface MenuLevel { readonly id: string; readonly label: string; readonly items: readonly ResolvedMenuItem[]; readonly active: number; readonly anchor: Anchor; readonly switched?: boolean }
 export interface MenuView {
   /** The open menus, outermost first; each after the first is the submenu of the item active in the one before it. */
   readonly levels: readonly MenuLevel[]
@@ -121,13 +121,14 @@ export class MenuController extends SnapshotStore<MenuView> {
     if (!this.visibleMenubarIds().includes(id)) return
     let items: readonly ResolvedMenuItem[]
     try { items = this.options.menubar(id) } catch (error) { onUnexpectedError(error); return }
+    const switched = this.view.source === 'menubar' && this.view.levels.length > 0
     if (this.view.source === 'context') this.close('replace')
     this.cancelPointerTimers()
     this.cancelTypeAhead()
     this.rects = []
     const indexes = itemIndexes(items), active = options.focus === 'first' ? indexes[0] ?? -1 : options.focus === 'last' ? indexes.at(-1) ?? -1 : -1
     const label = applicationMenus.find(menu => menu.id === id)!.label
-    this.publish({ levels: [this.level(items, { kind: 'below', rect: this.options.menubarRect(id) ?? zeroRect }, label, active)], source: 'menubar', mnemonics: options.keyboard, menubar: { focused: id, open: id } })
+    this.publish({ levels: [this.level(items, { kind: 'below', rect: this.options.menubarRect(id) ?? zeroRect }, label, active, switched)], source: 'menubar', mnemonics: options.keyboard, menubar: { focused: id, open: id } })
     this.resting = options.keyboard && active >= 0 ? {} : undefined
     if (options.pressed) this.startPress(options.pressed)
   }
@@ -248,8 +249,8 @@ export class MenuController extends SnapshotStore<MenuView> {
     this.clearListeners()
   }
 
-  private level(items: readonly ResolvedMenuItem[], anchor: Anchor, label: string, active: number): MenuLevel {
-    return Object.freeze({ id: `menu-${++this.seq}`, label, items, active, anchor })
+  private level(items: readonly ResolvedMenuItem[], anchor: Anchor, label: string, active: number, switched = false): MenuLevel {
+    return Object.freeze({ id: `menu-${++this.seq}`, label, items, active, anchor, ...(switched ? { switched: true } : {}) })
   }
   private update(levels: readonly MenuLevel[]): void {
     this.rects.length = Math.min(this.rects.length, levels.length)

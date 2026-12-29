@@ -240,8 +240,9 @@ function Results({ state, service, several, context, checks }: TableProps) {
   const skipped = new Map((several.skipped ?? []).map(item => [item.key, item.reason]))
   const disabled = severalDisabled(several.table).length
   const rows = several.table.rows
-  const sending = rows.filter(row => !severalLocked(row) && !checks.get(row.key)?.blocking.length).length
-  const left = rows.filter(row => !severalLocked(row) && checks.get(row.key)?.blocking.length).length
+  const pending = rows.filter(row => !severalLocked(row))
+  const left = pending.filter(row => checks.get(row.key)?.blocking.length).length
+  const sending = pending.length - left
   const created = (row: SeveralRow) => row.result?.state === 'created' ? row.result : undefined
   return <div className="agent-several-results">
     {/* One line through review, creation and results, so the table keeps its place as they follow each other. */}
@@ -271,10 +272,10 @@ function Results({ state, service, several, context, checks }: TableProps) {
         <button type="button" data-agent-job-focus onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
       </>}
       {several.phase === 'done' && <>
-        <button type="button" className="primary" disabled={several.enabling} onClick={() => service.closeSeveral(state.id)}>{createSeveralText.close}</button>
-        <button type="button" data-agent-job-focus disabled={several.enabling} onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>
+        <button type="button" className="primary" data-agent-job-focus={!pending.length || undefined} disabled={several.enabling} onClick={() => service.closeSeveral(state.id)}>{createSeveralText.close}</button>
+        {pending.length > 0 && <button type="button" data-agent-job-focus disabled={several.enabling} onClick={() => service.severalToTable(state.id)}>{createSeveralText.backToTable}</button>}
         {disabled > 0 && <button type="button" disabled={several.enabling || !service.live(state.id)} onClick={() => void service.enableSeveralCreated(state.id)}>{createSeveralText.enable(disabled)}</button>}
-        <span className="field-note">{createSeveralText.backHint}</span>
+        {pending.length > 0 && <span className="field-note">{createSeveralText.backHint}</span>}
       </>}
     </p>
   </div>
@@ -305,8 +306,8 @@ export default function CreateSeveral({ state, service }: Props) {
       if (folder && project && packageName) void service.loadSsisPackage(state.id, folder, project, packageName)
     }
   }, [packages, service, state.id])
-  // Review, creation and results each take the place of what was chosen before them, its button included. The one that leads back has the focus, so
-  // a second Enter creates nothing; while jobs are being created there is none, and it waits. Back in the table it is on Review and create again;
+  // Review, creation and results each take the place of what was chosen before them, its button included. Back (or Close after all rows succeed)
+  // takes focus so a second Enter creates nothing. Focus waits during creation. Back in the table it is on Review and create again;
   // what goes while the table stays leaves it on the selected row, never on the button that leaves the table.
   const root = useRef<HTMLDivElement>(null), drawn = useRef(several?.phase)
   const heldFocus = useHeldFocus(root, () => {

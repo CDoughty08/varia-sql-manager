@@ -622,7 +622,7 @@ const emptyView = (): TabViewState => ({ stackScrollTop: 0, grids: new Map(), co
 /** Result sets a run keeps (the backend keeps the same number) and the Messages entries it shows: the backend's, the errors
  *  it keeps past its cap, and its notes. */
 export const resultLimits = { sets: 1000, messages: wire.messages.count + wire.messages.lateErrors + 8 } as const
-const unavailable = 'These results are no longer available because the SQL backend restarted.'
+const unavailable = 'These results are no longer available because the SQL backend stopped.'
 const closedResults = 'These results were closed. Execute the query again to see them.'
 const stillLoading = 'Save the results after this result set finishes loading.'
 const stillSorting = 'Save the results after they are sorted.'

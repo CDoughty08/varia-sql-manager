@@ -138,7 +138,8 @@ export const keptAgentText = {
   restoredNamed: (noun: string, server: string, count: number) => count === 1
     ? `Your unsaved changes were kept from the last session, without the address of their server. A connection called ${server} is open: check that it is the same server, then use it to read the ${noun} again and save them, or connect to another.`
     : `Your unsaved changes were kept from the last session, without the address of their server. Several connections called ${server} are open: choose the one to the same server to read the ${noun} again and save them, or connect to another.`,
-  reread: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now.`,
+  newDraft: (noun: string) => `Your unsaved ${noun} was restored.`,
+  reread: (noun: string) => `Your unsaved changes were restored, and the ${noun} ${noun.endsWith('s') ? 'were' : 'was'} read again.`,
   conflicts: (noun: string) => `Your unsaved changes were restored on the ${noun} as read now. ${noun.endsWith('s') ? 'They were' : 'It was'} also changed on the server since, and where you both changed a value yours is kept: check it before saving.`,
   jobChanged: 'Your unsaved changes were kept from the last session, and the job was changed on the server since. Compare them, then reload keeping your changes or discard them.',
   notReread: (noun: string) => notRereadOf[noun] ?? `Your unsaved changes are still on the ${noun} as it was last session. Connect again to read it now before saving.`,
@@ -146,7 +147,7 @@ export const keptAgentText = {
   rereadFailed: (noun: string) => `The ${noun} could not be read again since last session:`,
   /** After whichever read found them gone, so it speaks only of the loss: the others may be restored, or saved already. */
   schedulesGone: (count: number) => `Your unsaved changes to ${count === 1 ? 'one schedule were dropped, because it was' : `${count} schedules were dropped, because they were`} deleted on the server since last session.`,
-  schedulesOthers: 'Your other unsaved changes were restored on the schedules as read now.',
+  schedulesOthers: 'Your other unsaved changes were restored, and the schedules were read again.',
   notReopened: (name: string) => `${name} could not be reopened: this window cannot open SQL Server Agent documents.`,
   unreadable: (name: string) => `${name} could not be reopened: what was kept of it is not a document this version can read.`
 } as const

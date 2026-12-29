@@ -64,7 +64,11 @@ export function bindServerDrop(root: HTMLElement, service: ServerDropService, bi
     if (!at) return undefined
     const shift = bindings.addHeld?.(event) ?? false
     const verdict: DropVerdict = at.place === 'strip' ? service.stripVerdict() : service.verdict(at.tabId, undefined, at.dialect, shift)
-    return { place: at.place, tabId: at.tabId, ...at.dialect ? { dialect: at.dialect } : {}, verdict, insert: at.place === 'editor' && bindings.insertHeld(event), shift, rect: rectOf(at.element), windowId, ownerDocument: root.ownerDocument, element: at.element }
+    const box = rectOf(at.element)
+    const rect = at.place === 'strip'
+      ? { left: Math.max(box.left, Math.min(event.clientX, box.left + box.width)), top: box.top, width: 0, height: box.height }
+      : box
+    return { place: at.place, tabId: at.tabId, ...at.dialect ? { dialect: at.dialect } : {}, verdict, insert: at.place === 'editor' && bindings.insertHeld(event), shift, rect, windowId, ownerDocument: root.ownerDocument, element: at.element }
   }
   const clearOwnHover = () => {
     const active = service.getSnapshot().hover
@@ -151,8 +155,10 @@ function DropCard({ hover, drag, mode }: { hover: DropHover; drag: ServerDrag; m
     plan.overLimit.length ? `${listNames(plan.overLimit.map(nameOf))} would pass the limit of 32 servers.` : ''
   ].filter(Boolean).join(' ') : ''
   // Shift swaps what a drop on a single-server query does: keep its server and add (a plain drop moves or replaces).
+  // Offer it only when the drop with the opposite Shift state would actually be accepted.
   const add = gestures.modifiers('explorer.dropServersAdd') ? gestures.phrase('explorer.dropServersAdd') : undefined
-  const shiftHint = add && !isMulti && hover.place !== 'strip' && from && document?.connectionId && (document.provider ?? 'sqlserver') === dragProvider && (several || document.connectionId !== drag.connectionId)
+  const canToggleShift = hover.place !== 'strip' && (typeof serverDrop.verdict === 'function' ? serverDrop.verdict(hover.tabId, drag, hover.dialect, !hover.shift).accept : hover.verdict.accept)
+  const shiftHint = add && !isMulti && canToggleShift && from && document?.connectionId && (document.provider ?? 'sqlserver') === dragProvider && (several || document.connectionId !== drag.connectionId)
     ? hover.shift ? `Release the key to ${several ? `replace ${fromName} with these` : `move the query to ${toName}`}.` : `${add[0]!.toUpperCase()}${add.slice(1)} to keep ${fromName} and add ${several ? 'these' : toName} instead.`
     : undefined
   let title: string, body: React.ReactNode = null
@@ -309,8 +315,12 @@ export default function ServerDropLayer({ root, windowId }: { root: HTMLElement 
   if (!root || !root.ownerDocument.body) return null
   const show = drag && ownHover && !ownHover.insert ? ownHover : undefined
   const isMultiInsert = !!(ownHover?.insert && ownHover.tabId && documents.get(ownHover.tabId)?.multiMode)
+  const viewportWidth = root.ownerDocument.documentElement.clientWidth
+  const cardLeft = show && show.place === 'strip' && viewportWidth > 0
+    ? Math.max(4, Math.min(show.rect.left, Math.max(4, viewportWidth - 348)))
+    : Math.max(4, show ? show.rect.left : 4)
   return createPortal(<>
-    {show && show.place !== 'editor' && <div className="server-drop-anchor" style={{ left: Math.max(4, show.rect.left), top: show.rect.top + show.rect.height + 6 }}><DropCard hover={show} drag={drag!} mode="card" /></div>}
+    {show && show.place !== 'editor' && <div className="server-drop-anchor" style={{ left: cardLeft, top: show.rect.top + show.rect.height + 6 }}><DropCard hover={show} drag={drag!} mode="card" /></div>}
     {show && show.place === 'editor' && <div className="server-drop-overlay" data-refused={!show.verdict.accept || undefined} data-cross-dialect={show.dialect || undefined} style={{ left: show.rect.left, top: show.rect.top, width: show.rect.width, height: show.rect.height }}>
       <DropCard hover={show} drag={drag!} mode="plate" />
     </div>}

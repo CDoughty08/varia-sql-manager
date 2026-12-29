@@ -41,8 +41,9 @@ function MenuItemView({ item, level, depth, index, expanded, controller }: {
   if (item.kind === 'separator') return <div className="menu-separator" role="separator" />
   const command = item.kind === 'command' ? item : undefined, icon = gutterIcon(item)
   const keys = command?.keybinding
+  const reason = !item.enabled && command?.reason ? command.reason : undefined
   return <div className="menu-item" role={command ? itemRole(command) : 'menuitem'} id={`${level.id}-${index}`} data-item-id={item.key} tabIndex={-1}
-    aria-disabled={!item.enabled ? true : undefined} aria-checked={command?.checked}
+    aria-disabled={!item.enabled ? true : undefined} aria-description={reason} title={reason} aria-checked={command?.checked}
     aria-haspopup={item.kind === 'submenu' ? 'menu' : undefined} aria-expanded={item.kind === 'submenu' ? !!expanded : undefined} aria-controls={expanded}
     aria-keyshortcuts={keys && keys.parts.length === 1 ? keys.aria : undefined} data-active={level.active === index ? '' : undefined}
     onPointerEnter={event => controller.pointerEnterItem(depth, index, point(event))}
@@ -95,7 +96,7 @@ function MenuLevelView({ view, depth, controller }: { view: MenuView; depth: num
   }, [placement, innermost, level.active, report])
   const labelledBy = depth === 0 && view.source === 'menubar' && view.menubar.open ? 'menubar-' + view.menubar.open : undefined
   return <div ref={ref} className="menu" role="menu" id={level.id} aria-label={labelledBy ? undefined : level.label} aria-labelledby={labelledBy} aria-orientation="vertical"
-    tabIndex={-1} data-level={depth} style={placement ? { left: placement.x, top: placement.y, maxHeight: placement.maxHeight } : { left: 0, top: 0, visibility: 'hidden' }}
+    tabIndex={-1} data-level={depth} data-switched={level.switched ? '' : undefined} style={placement ? { left: placement.x, top: placement.y, maxHeight: placement.maxHeight } : { left: 0, top: 0, visibility: 'hidden' }}
     onPointerLeave={() => controller.pointerLeaveLevel(depth)} onScroll={report}>
     {level.items.map((item, index) => <MenuItemView key={item.key} item={item} level={level} depth={depth} index={index} controller={controller}
       expanded={child && level.active === index ? child.id : undefined} />)}

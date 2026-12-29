@@ -133,7 +133,8 @@ keep their place.
   moves the fields. Create stays unavailable with what is missing in its tooltip. The tab's dot, the question on closing
   and hot exit count it as unsaved only once it differs from how it opened (or a password is typed); a copy is unsaved
   from the start. A value that is wrong rather than missing is said at once, and a password's confirmation that differs
-  once **Confirm password** was left, also when the password changes afterwards.
+  once **Confirm password** was left, also when the password changes afterwards. If validation blocks the Script
+  preview, the drawer points to marked fields or explains what is missing before any fields are marked.
 - **Section marks.** A section with an error has a red mark after its tab's name, one with only warnings an amber
   triangle. A new object shows none until something is typed, a required field is left empty or Save is tried, unless it
   opened as a copy; until then `Problems` in Vitals says what a new job or schedule still needs, under the other
@@ -383,6 +384,8 @@ maintenance and remembers which to enable again (`src/shared/agent/suspend-snaps
   (`argsState.appliedSeq`), compares live state, keeps unlisted jobs in the snapshot when the list is truncated or the
   login's role cannot see every job, confirms on Production, and enables only jobs that were enabled before and are
   still disabled. Each of the popover's views puts its main button first and Cancel or Back last, as dialogs do.
+- The result strip in Job Activity Monitor confirms a successful Suspend or Restore. If you leave the monitor or
+  close the strip before the snapshot finishes saving, a notification confirms the result instead.
 
 ### Job categories
 
@@ -428,8 +431,8 @@ opens **Current run** in Job Activity Monitor.
 
 Agent Overview on the Agent node's menu, or the palette's SQL Server Agent: Agent Overview, opens one document per
 connection (`agent.overview`, docs/live.md; rules in `src/shared/agent/overview.ts`, drawn by `AgentOverview.tsx`). The
-header has Agent's state and startup type, Properties and Check again, above the service account, the server's version
-and when it last checked. KPI tiles count Total jobs, Failed (24 h), Running now and Alerts (7 d) and open Job Activity
+header shows Agent's state and startup type, the live refresh interval, Properties and Check again. The line below
+shows the service account, server version and time of the last check. KPI tiles count Total jobs, Failed (24 h), Running now and Alerts (7 d) and open Job Activity
 Monitor or Operators and Notifications.
 
 The checks are grouped as **Needs attention**, **Notes**, **Passing** and **Not checked**. Each has a severity, chips
@@ -716,11 +719,11 @@ copy as the template (`src/shared/agent/create-several.ts`).
 - **Review and create** lists what each row sends and the rows it skips. Create sends each row as its own New Job save,
   one after another. Created rows lock with Open; a failed row says msdb's error and was rolled back; a lost connection
   marks the row on its way unknown and sends no more; while the server is gone the header says **Disconnected** and the
-  rows stay where they are. **Back to the table** keeps the rows not created. **Enable the created jobs** reads the job
-  list once for their ids, then enables each with its own result.
+  rows stay where they are. If any jobs remain, **Back to the table** lets you fix and retry those rows.
+  **Enable the created jobs** reads the job list once for their ids, then enables each with its own result.
 - The focus: **Create several…** and a row's **Back to the table** put it in the selected row's Name, **Open full
   editor** in the editor, **Reset** on the next difference's Reset (after the last one, in Name), and the review and the
-  results on **Back to the table**.
+  results on **Back to the table**. When every job was created, the results focus **Close** instead.
 
 #### Schedules section
 

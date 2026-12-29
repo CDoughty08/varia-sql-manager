@@ -18,6 +18,7 @@ import { AgentBulkResults } from '../src/renderer/src/agent/AgentBulkResults'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { keepToastsClear } from '../src/renderer/src/kit/toast-clearance'
 import type { LiveGrid, LiveGridSnapshot } from '../src/renderer/src/live/LiveGrid'
 import { stampOf } from '../src/renderer/src/agent/AgentJobStatusService'
 import { activeFilters, bulkLine, jobActivityArgs, jobActivityText, listProblems, selectionRows } from '../src/renderer/src/agent/JobActivityService'
@@ -817,6 +818,66 @@ describe('Job Activity Monitor\'s Start Agent, F5 and row menu (AG-10)', () => {
 })
 
 describe('JobActivityMonitor UI (AP-3)', () => {
+  it.each([true, false])('reports Suspend and Restore once, keeping notices clear of the result strip (monitor visible: %s)', async visible => {
+    const fixture = monitor()
+    const { jobActivity, panes, api, notifications } = fixture
+    panes.set({ ...panes.getSnapshot(), editor: true })
+    const id = jobActivity.open('c1'), grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(JobActivityMonitor, { documentId: id }) })) })
+    jobActivity.attachGrid(id, grid as unknown as LiveGrid)
+    await act(async () => { grid.select([row(nightly, 'Nightly')]); await jobActivity.askSuspend(id) })
+    const click = async (text: string) => act(async () => {
+      Array.from(document.querySelectorAll('button')).find(button => button.textContent === text)!.click()
+      await settled()
+    })
+    const toast = vi.spyOn(notifications, 'notify')
+    const focus = vi.spyOn(jobActivity, 'focus')
+    let complete!: () => void
+    const delayed = new Promise<void>(resolve => { complete = resolve })
+    api.executeObjectAction.mockImplementation(async () => {
+      await delayed
+      // A workspace switch can cover the monitor while the job request is in flight.
+      panes.set({ ...panes.getSnapshot(), editor: visible }, undefined, true)
+      return { ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }
+    })
+    await click('Suspend 1 job')
+    // The dialog has closed. A slow reply must not take focus back from a person filtering the list.
+    const filter = host.querySelector<HTMLInputElement>('input[placeholder="Filter jobs"]')!
+    if (visible) filter.focus()
+    await act(async () => { complete(); await settled() })
+    if (visible) expect(document.activeElement).toBe(filter)
+    expect(host.querySelector('[aria-label="Disable Jobs results"]')?.textContent).toContain('NightlyDone')
+    expect(focus).toHaveBeenCalledTimes(visible ? 1 : 0)
+    expect(toast.mock.calls.map(([notice]) => notice.message)).toEqual(visible ? [] : [expect.stringContaining('Suspended 1 job')])
+
+    // Other notices, including snapshot errors, still need to leave Close reachable.
+    const stack = document.createElement('section')
+    const up = () => parseFloat(stack.style.getPropertyValue('--toast-up')) || 0
+    Object.defineProperties(stack, {
+      offsetLeft: { value: 900 }, offsetTop: { get: () => 730 - up() },
+      offsetWidth: { value: 300 }, offsetHeight: { value: 70 }
+    })
+    const strip = host.querySelector<HTMLElement>('.agent-bulk')!
+    strip.getBoundingClientRect = () => new DOMRect(0, 700, 1200, 100)
+    const clear = keepToastsClear(stack)
+    cleanups.unshift(clear)
+    window.dispatchEvent(new Event('resize'))
+    expect(up()).toBe(visible ? 108 : 0)
+    await act(async () => panes.set({ ...panes.getSnapshot(), editor: true }))
+    expect(up()).toBe(108)
+    vi.spyOn(jobActivity, 'readAllLiveJobs').mockResolvedValue({
+      jobs: [{ id: nightly, name: 'Nightly', enabled: false }], truncated: false, filtered: false, fullVisibility: true, tableVersion: '2'
+    })
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label*="Suspended (1)"]')!.click())
+    await click('Restore Jobs…')
+    toast.mockClear()
+    await click('Restore 1 job')
+    expect(host.querySelector('[aria-label="Enable Jobs results"]')?.textContent).toContain('NightlyDone')
+    expect(toast.mock.calls.map(([notice]) => notice.message)).toEqual(visible ? [] : [expect.stringContaining('Restored 1 job')])
+  })
+
   it.each([
     ['refused', { status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'denied', ticks: 0, elapsedMs: 1 } }, 'No access to SQL Server Agent'],
     ['failed', { status: 'live', probes: { 'agent.jobs.list': { state: 'failing', intervalMs: 5000, effectiveIntervalMs: 5000, error: { probe: 'agent.jobs.list', code: 'SQL_ERROR', message: 'Deadlock victim.', terminal: false } } } }, 'Deadlock victim.'],
@@ -1099,7 +1160,11 @@ describe('JobActivityMonitor UI (AP-3)', () => {
 
     // Each verb has its command's icon, as in the context menus.
     const icon = (id: Parameters<typeof commandDescriptor>[0]) => commandDescriptor(id).icon
+    expect(icon('agent.suspendJobs')).toBe('debug-pause')
+    expect(icon('agent.disableJobs')).toBe('circle-slash')
+    expect(Object.fromEntries(wide.icons)['Suspend Jobs…']).toBe(icon('agent.suspendJobs'))
     expect(Object.fromEntries(narrow.icons)).toMatchObject({
+      'Suspend Jobs…': icon('agent.suspendJobs'),
       Start: icon('agent.startJobs'), Stop: icon('agent.stopJobs'), Enable: icon('agent.enableJobs'), Disable: icon('agent.disableJobs'), 'Change Owner…': icon('agent.changeJobOwner'),
       'Attach Schedule…': icon('agent.attachJobSchedule'), 'Change Category…': icon('agent.changeJobCategory')
     })
@@ -1128,6 +1193,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     }
     const wide = await shown(1300)
     expect(wide.verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'View run', 'More actions'])
+    expect(Object.fromEntries([...wide.bar.querySelectorAll('button')].map(iconOf))['Suspend Jobs…']).toBe(commandDescriptor('agent.suspendJobs').icon)
     expect(wide.bar.lastElementChild!.textContent).toMatch(/^Select jobs/)
     expect((await shown(1130)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'More actions'])
     expect((await shown(1000)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'More actions'])
