@@ -15,8 +15,9 @@ import {
   type DerivedColumnEntry,
   type SsisErrorDisposition
 } from '../../../../shared/ssis-studio/editor-codecs'
-import { openExpressionEditor, type SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
+import type { SsisExpressionVariableRef } from '../../../../shared/ssis-studio/expression-hook'
 import Icon from '../../Icon'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface DerivedColumnEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -39,6 +40,7 @@ export default function DerivedColumnEditor({
   onCancel,
   onDirtyChange
 }: DerivedColumnEditorProps) {
+  const openExpression = useExpressionOpener()
   const [config, setConfig] = useState<DerivedColumnConfig>(() => {
     const parsed = parseDerivedColumnConfig(component)
     return {
@@ -188,7 +190,7 @@ export default function DerivedColumnEditor({
   }
 
   const handleOpenFx = async (row: DerivedColumnEntry) => {
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: component.refId,
@@ -202,9 +204,9 @@ export default function DerivedColumnEditor({
     }
   }
 
-  const handleSave = () => {
-    onApply(applyDerivedColumnConfig(component, config))
-  }
+  const buildUpdated = () => applyDerivedColumnConfig(component, config)
+  const handleSave = () => { onApply(buildUpdated()) }
+  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
 
   return <div className="ssis-ed-shell">
     <div className="ssis-ed-body">
