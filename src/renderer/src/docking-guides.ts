@@ -429,8 +429,8 @@ export class DockingGuides implements PositionResolver {
       this.clearActiveCell()
       nextActive?.classList.add('active')
       this.activeCell = nextActive
-      // Dockview's own highlight is half of the target, not where a panel that keeps its size lands: only the preview shows.
-      if (this.sizes && nextActive) this.root.setAttribute('data-dock-landing', '')
+      // Any active compass cell draws Varia's own preview, so hide Dockview's drop highlight to avoid double-layered shading.
+      if (nextActive) this.root.setAttribute('data-dock-landing', '')
     }
     if (hit) {
       const { position, edge } = hit.cell, landing = this.sizes?.landing([...this.sourceIds], position, edge ? undefined : this.target)

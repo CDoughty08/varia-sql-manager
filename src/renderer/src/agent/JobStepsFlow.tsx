@@ -116,19 +116,6 @@ function laidOutWidth(element: HTMLElement | null): number | undefined {
 /** Whether the side panel goes under the graph at this width, as the container queries in styles.css have it: the editor needs more room. */
 const isStacked = (width: number | undefined, editing: boolean) => width !== undefined && width <= (editing ? 1040 : 760)
 
-const forcedQuery = '(forced-colors: active)'
-/** Forced colours replace the canvas's colours, so Flow then offers List instead (as the plan viewer offers its outline). */
-export function useForcedColors(): boolean {
-  const [forced, setForced] = useState(() => typeof matchMedia === 'function' && matchMedia(forcedQuery).matches)
-  useEffect(() => {
-    if (typeof matchMedia !== 'function') return
-    const query = matchMedia(forcedQuery), changed = () => setForced(query.matches)
-    query.addEventListener('change', changed)
-    return () => query.removeEventListener('change', changed)
-  }, [])
-  return forced
-}
-
 function Check({ check, editable, service, id }: { readonly check: FlowCheck; readonly editable: boolean; readonly service: JobDocumentService; readonly id: string }) {
   return <div className="agent-flow-check" role="listitem">
     <Icon name={check.kind === 'loop' || check.kind === 'closedLoop' ? 'sync' : 'warning'} />

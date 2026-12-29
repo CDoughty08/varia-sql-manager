@@ -77,6 +77,11 @@ async function hover(target, scope, contents, outside = false, screenshot) {
   await target.keyboard.press(`${mod}+I`)
   const widget = editorHover(target, contents)
   await widgetGeometry(target, widget, scope, outside)
+  if (outside) {
+    const headers = widget.getByRole('columnheader')
+    await expect(headers).toHaveText(['Column', 'Type', 'Nullable'])
+    expect(await headers.evaluateAll(cells => cells.map(cell => getComputedStyle(cell).textAlign))).toEqual(['start', 'start', 'start'])
+  }
   if (screenshot) await target.screenshot({ path: resolve('artifacts', screenshot) })
   await target.keyboard.press('Escape')
 }
@@ -484,8 +489,22 @@ try {
   await expect(outputPane(page)).toHaveCount(0)
   const bottomB = editorGroupForDocument(page, tabB), windowHeight = await page.evaluate(() => innerHeight)
   await expect.poll(async () => { const box = await editorSurface(bottomB).boundingBox(); return box.y + box.height }).toBeGreaterThan(windowHeight - 40)
-  await setText(page, bottomB, '\n'.repeat(100) + 'CustomerMaster')
+  await setText(page, bottomB, '-- first' + '\n'.repeat(100) + 'CustomerMaster')
   await hover(page, bottomB, 'language-server-b/master', false, 'language-hover-bottom-edge.png')
+  await page.keyboard.press(editorDocumentKeys.bottom)
+  const firstLine = editorLines(bottomB).filter({ hasText: 'first' })
+  const returnToTop = async () => {
+    await page.keyboard.press(editorDocumentKeys.top)
+    await expect(firstLine).toBeVisible()
+    await expect.poll(async () => (await firstLine.boundingBox()).y - (await editorSurface(bottomB).boundingBox()).y).toBe(16)
+  }
+  await returnToTop()
+  // Scroll away without moving the caret. Returning to the top must restore the same padding.
+  const surface = await editorSurface(bottomB).boundingBox()
+  await page.mouse.move(surface.x + 80, surface.y + 80)
+  await page.mouse.wheel(0, 600)
+  await expect(firstLine).toHaveCount(0)
+  await returnToTop()
   await setText(page, bottomB, '\n'.repeat(100) + 'Cus')
   await page.keyboard.press('Control+Space')
   await expect(suggestionOption(page, 'CustomerMaster')).toBeVisible()

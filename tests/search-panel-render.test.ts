@@ -578,7 +578,7 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     expect(host.querySelector('button[aria-label="Clear search"]')).toBeNull()
   })
 
-  it('renders Ignore object declaration toggle in tab mode and checkbox in pane options, disabling it in Names scope', async () => {
+  it('renders Ignore Object Declaration toggle in tab mode and checkbox in pane options, disabling it in Names scope', async () => {
     const host = document.createElement('div')
     document.body.append(host)
     const indexStatus = { state: 'ready' as const, objects: 10, modules: 2, databases: 1, indexed: 1, definitions: true, cut: 0, skipped: [] }
@@ -614,7 +614,7 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     await act(async () => {
       root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout: 'tab' }) }))
     })
-    const tabToggle = host.querySelector<HTMLButtonElement>('button[aria-label="Ignore object declaration"]')
+    const tabToggle = host.querySelector<HTMLButtonElement>('button[aria-label="Ignore Object Declaration"]')
     expect(tabToggle).not.toBeNull()
     expect(tabToggle?.getAttribute('aria-pressed')).toBe('true')
     expect(tabToggle?.disabled).toBe(false)
@@ -638,7 +638,7 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     const optionsBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Search options"]')
     expect(optionsBtn?.getAttribute('aria-label')).toBe('Search options')
     const checkbox = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
-      .find(el => el.parentElement?.textContent?.includes('Ignore object declaration'))
+      .find(el => el.parentElement?.textContent?.includes('Ignore Object Declaration'))
     expect(checkbox).toBeDefined()
     expect(checkbox?.checked).toBe(true)
     expect(checkbox?.disabled).toBe(false)

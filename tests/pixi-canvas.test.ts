@@ -23,8 +23,21 @@ vi.mock('pixi.js', () => {
     destroy() {}
   }
   class Graphics extends Container {
-    context = this
+    context: { save(): unknown; scale(): unknown; translate(): unknown; setTransform(): unknown; path(): unknown; stroke(): unknown; restore(): unknown }
     visible = true
+    constructor() {
+      super()
+      const ctx = {
+        save() { return ctx },
+        scale() { return ctx },
+        translate() { return ctx },
+        setTransform() { return ctx },
+        path() { return ctx },
+        stroke: (...args: unknown[]) => { this.stroke(...(args as [])); return ctx },
+        restore() { return ctx }
+      }
+      this.context = ctx
+    }
     clear() { return this }
     rect() { return this }
     roundRect() { return this }
@@ -34,12 +47,9 @@ vi.mock('pixi.js', () => {
     stroke() { return this }
     moveTo() { return this }
     lineTo() { return this }
+    quadraticCurveTo() { return this }
     bezierCurveTo() { return this }
     closePath() { return this }
-    save() { return this }
-    setTransform() { return this }
-    path() { return this }
-    restore() { return this }
   }
   class Sprite extends Container {
     texture: unknown
@@ -122,7 +132,8 @@ vi.mock('pixi.js', () => {
           renderer.resolution = resolution
           canvas.width = Math.round(width * resolution)
           canvas.height = Math.round(height * resolution)
-        }
+        },
+        render() {}
       }
       return renderer
     })(this.canvas)
@@ -167,6 +178,9 @@ import { buildControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/Co
 import { ssisSystemColors } from '../src/renderer/src/ssis-studio/canvas/canvas-colors'
 import { buildDataFlowScene } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import { SsisCanvasEngine, type SsisCanvasColors, type SsisCanvasOptions } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
+import { DeadlockCanvas, deadlockSystemColors } from '../src/renderer/src/deadlocks/DeadlockCanvas'
+import { layoutDeadlockGraph } from '../src/renderer/src/deadlocks/layout'
+import type { DeadlockGraph } from '../src/shared/deadlocks/schema'
 import type { SsisDataFlowComponentDto, SsisDataFlowPathDto } from '../src/shared/ssis-studio/dataflow'
 import { ssisExecutableKinds } from '../src/shared/ssis-studio/graph'
 
@@ -757,5 +771,79 @@ describe('PixiCanvasHost lifecycle (PR 8G)', () => {
       (await contrastDrawing({ colors, scene: buildControlFlowScene([contrastTask('Load'), contrastTask('Next')], [{ ...contrastConstraint(value), logicalAnd }], { nodes: {}, annotations: [] }, 'Package', undefined, !!colors.faded) }, 0.2)).labels.get('eb:c')?.text
     expect([await badge('Failure', true), await badge('Completion', true), await badge('Success', false)]).toEqual(['Failure', 'Completion', undefined])
     expect(await badge('Failure', false, { ...contrast, faded: undefined })).toBeUndefined()
+  })
+
+  it('DeadlockCanvas draws every arrow and badge at full strength in forced colors, keeping line width to mark the selected process', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1200 })
+    Object.defineProperty(root, 'clientHeight', { value: 700 })
+    const graph: DeadlockGraph = {
+      victimIds: ['p1'],
+      processes: [
+        { id: 'p1', spid: 51, isVictim: true, frames: [], inputBuffer: '' },
+        { id: 'p2', spid: 52, isVictim: false, frames: [], inputBuffer: '' }
+      ],
+      resources: [
+        { id: 'r1', kind: 'keylock', rawKind: 'keylock', displayName: 'dbo.Orders' },
+        { id: 'r2', kind: 'keylock', rawKind: 'keylock', displayName: 'dbo.Lines' }
+      ],
+      edges: [
+        { id: 'e1', kind: 'owner', processId: 'p1', resourceId: 'r1', mode: 'X' },
+        { id: 'e2', kind: 'waiter', processId: 'p2', resourceId: 'r1', mode: 'U' },
+        { id: 'e3', kind: 'owner', processId: 'p2', resourceId: 'r2', mode: 'X' },
+        { id: 'e4', kind: 'waiter', processId: 'p1', resourceId: 'r2', mode: 'U' }
+      ],
+      notices: []
+    }
+    const layout = layoutDeadlockGraph(graph)
+    const systemColors = deadlockSystemColors({ text: 'rgb(255, 255, 255)', canvas: 'rgb(0, 0, 0)', gray: 'rgb(63, 242, 63)', highlight: 'rgb(26, 235, 255)' })
+    const canvas = new DeadlockCanvas({
+      root, graph, layout, colors: systemColors, forcedColors: false, selectedId: 'p1',
+      select() {}, cameraChanged() {}, failed() { throw new Error('DeadlockCanvas failed unexpectedly') }
+    })
+    const stroke = vi.spyOn(Graphics.prototype, 'stroke')
+    const fill = vi.spyOn(Graphics.prototype, 'fill')
+    try {
+      await Promise.resolve()
+      const internals = canvas as unknown as {
+        draw(): void
+        edgesGfx: Graphics
+        badgesGfx: Graphics
+        pool: { active: Map<string, { alpha: number }> }
+      }
+      const edgeDraws = () => {
+        stroke.mockClear()
+        fill.mockClear()
+        internals.draw()
+        const edgeStrokes = stroke.mock.calls.filter((_, i) => stroke.mock.contexts[i] === internals.edgesGfx).map(([s]) => s as { width: number; alpha?: number })
+        const edgeFills = fill.mock.calls.filter((_, i) => fill.mock.contexts[i] === internals.edgesGfx).map(([s]) => s as { alpha?: number })
+        const edgeBadgeFills = fill.mock.calls.filter((_, i) => fill.mock.contexts[i] === internals.badgesGfx).slice(0, 4).map(([s]) => s as { alpha?: number })
+        const edgeBadgeStrokes = stroke.mock.calls.filter((_, i) => stroke.mock.contexts[i] === internals.badgesGfx).slice(0, 4).map(([s]) => s as { alpha?: number })
+        const badgeLabels = [...internals.pool.active].filter(([key]) => key.startsWith('edge:')).map(([, sprite]) => sprite.alpha)
+        return { edgeStrokes, edgeFills, edgeBadgeFills, edgeBadgeStrokes, badgeLabels }
+      }
+      // Without forcedColors, edges not touching selected p1 fade to 0.32 and their badges/labels to 0.35/0.55.
+      const normal = edgeDraws()
+      expect(normal.edgeStrokes.map(({ alpha }) => alpha).sort()).toEqual([0.32, 0.32, 0.95, 0.95])
+      expect(normal.edgeBadgeFills.map(({ alpha }) => alpha).sort()).toEqual([0.55, 0.55, 0.98, 0.98])
+      expect(normal.edgeBadgeStrokes.map(({ alpha }) => alpha).sort()).toEqual([0.35, 0.35, 0.85, 0.85])
+      expect(normal.badgeLabels.sort()).toEqual([0.55, 0.55, 1, 1])
+
+      // With forcedColors, every edge, arrowhead, badge fill/outline and badge label draws at alpha 1, while line width still marks p1's edges.
+      canvas.setColors(systemColors, true)
+      const forced = edgeDraws()
+      expect(forced.edgeStrokes.map(({ alpha }) => alpha)).toEqual([1, 1, 1, 1])
+      expect(forced.edgeStrokes.map(({ width }) => width).sort()).toEqual([1.5, 1.5, 2, 2.4])
+      expect(forced.edgeFills.map(({ alpha }) => alpha)).toEqual([1, 1, 1, 1])
+      expect(forced.edgeBadgeFills.map(({ alpha }) => alpha)).toEqual([1, 1, 1, 1])
+      expect(forced.edgeBadgeStrokes.map(({ alpha }) => alpha)).toEqual([1, 1, 1, 1])
+      expect(forced.badgeLabels).toEqual([1, 1, 1, 1])
+    } finally {
+      stroke.mockRestore()
+      fill.mockRestore()
+      canvas.dispose()
+      raf.mockRestore()
+    }
   })
 })

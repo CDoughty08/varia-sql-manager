@@ -12,7 +12,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   Monitor, Table Designer, Properties, XML/JSON values) leaves the tab strip anchored at the top with no vertical jump.
   Connected bars paint a `1 px` top hairline, soft leading wash and tinted connection-pill border from the connection's
   color (neutral when unset), and show the connection's friendly alias in the collapsed server box with full host
-  details in the dropdown options and tooltip.
+  details in the dropdown options and tooltip. The disabled database list keeps its choices while the server
+  disconnects. Once the server shows **Disconnected**, the list drops the other databases.
 - **Execute, Cancel and Plan menu.** While idle, the primary button reads **Execute**, with **All** beside it as plain text.
   With text selected it reads **Run Selection**, and a filled label gives the lines (`Line N` / `Lines N–M`); a click inside
   the selection clears it and places the caret. The label is also filled for a previewed statement and for **Both dialects**.
@@ -135,7 +136,11 @@ Last Query, or results while focus is in the results pane):
   so.
 - **Shelves.** Pinned text tabs sit on a dedicated shelf above the unpinned ones, distinguished by layout and accent pin
   buttons, not labels. Document tabs use the refined 2-line height (`40 px` Compact / `44 px` Comfortable) with a
-  `196 px` default cell width target, omit the session chip when a query has no live SPID (a query's name stays on the first line all the same), and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
+  `196 px` cell width target. Tabs that all fit in one row share the strip's width, up to `252 px` each; otherwise whole tabs
+  fill it, stacked rows included, so in some narrow strips the tab that no longer fits makes the others wider. After a close
+  with the pointer on the strip, widths and scroll position stay until it leaves or the strip is resized, so the Close of the
+  next tab to the right comes under the pointer. After the last tab of a scrolled row, the one before it takes its place.
+  They omit the session chip when a query has no live SPID (a query's name stays on the first line all the same), and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
   over a shelf adds rows, up removes them; **Increase/Decrease Tab Stack Height** in a tab's menu change its shelf, in
   the palette the active document's. A brief hint reports the row count, when all tabs fit, or the one-row minimum. A
   one-row shelf scrolls horizontally; a taller one uses its last slot for **… N more**, listing tabs outside the shown
@@ -166,7 +171,9 @@ Last Query, or results while focus is in the results pane):
 - **Close All But This** and **Close to the Right** act on the tab's own editor group and leave pinned tabs open. **Close
   All** closes the tabs of every group and window.
 - **Closing several unsaved documents** in SQL Workbench (Close All, Close All But This, Close to the Right) asks once: **Save Changes**
-  lists them with their files, all checked. Save Selected saves the checked ones and closes the rest without saving,
+  lists them with their files, all checked. Here and in AutoRecover, long paths shorten the folder first so you can
+  tell files apart by name. Hover over the path to read it in full.
+  Save Selected saves the checked ones and closes the rest without saving,
   Don't Save Any closes them all, and Cancel closes nothing. Canceling a file dialog on the way stops there. A single
   unsaved document has its own prompt, as when it is closed alone, also before anything closes (`UnsavedReviewService`,
   `FileService.closeMany`).
@@ -241,14 +248,15 @@ Last Query, or results while focus is in the results pane):
   (preserving tab order, `tabRows` and `activeGroup`, stripping the floating box root `size`, splicing branch children
   when split orientation matches the grid root, unwrapping single-branch roots and populating finite positive node
   sizes), and omit `floating` on save.
-- [Workspace layouts](#workspace-layouts) arrange Object Explorer and the entire Query Editor panel. Editor
+- [Window layouts](#window-layouts) arrange Object Explorer and the entire Query Editor panel. Editor
   groups and query windows are part of the session.
 - Custom documents are not kept by hot exit, so their places in the groups are not either.
 
-## Workspace layouts
+## Window layouts
 
-**Save Window Layout** (Window menu) opens the dialog in Layout name, and **Load Window Layout** in Saved layouts; Enter there saves
-or loads. Saving under a name already in use replaces that layout, and the dialog says so.
+In the View or Window menu, **Save Window Layout** opens the **Window layouts** dialog with focus in **Layout name**.
+**Load Window Layout** opens it in **Saved layouts**. Press Enter to save or load. Saving under a name already in use
+replaces that layout, and the dialog says so.
 
 **Reset Window Layout** returns Object Explorer to the left of Query Editor. Loading a named layout restores
 those panels and any Explorer window. Both actions leave query groups, OS query windows and output preferences

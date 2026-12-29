@@ -571,7 +571,7 @@ describe('results service', () => {
     service.finish('t1', 'q1', { summary: summaryOf([descriptor(1)]) })
     service.setSelection('t1', keyAt(service, 't1', 0), selectAll(keyAt(service, 't1', 0)))
     client.lose()
-    expect(await service.copy('t1', keyAt(service, 't1', 0), false)).toBe('These results are no longer available because the SQL backend restarted.')
+    expect(await service.copy('t1', keyAt(service, 't1', 0), false)).toBe('These results are no longer available because the SQL backend stopped.')
     expect(api.copyResults).not.toHaveBeenCalled()
   })
   it('refuses to copy overlapping non-aligned Ctrl-selected blocks without calling the backend', async () => {
@@ -923,7 +923,7 @@ describe('results service', () => {
     expect(await service.saveAs('t1', keyAt(service, 't1', 0), 'q')).toBe('Save the results after this result set finishes loading.')
     service.finish('t1', 'q2', { summary: summaryOf([descriptor(3)]) })
     client.lose()
-    expect(await service.saveAs('t1', keyAt(service, 't1', 0), 'q')).toBe('These results are no longer available because the SQL backend restarted.')
+    expect(await service.saveAs('t1', keyAt(service, 't1', 0), 'q')).toBe('These results are no longer available because the SQL backend stopped.')
     expect(await service.saveAs('t1', noEntry, 'q')).toBeUndefined()
     expect(api.saveResults).not.toHaveBeenCalled()
   })
@@ -1087,7 +1087,7 @@ describe('results service', () => {
     handle.getCell.mockRejectedValueOnce(new Error('The results worker stopped. Try again.'))
     expect(await service.openValue('t1', keyAt(service, 't1', 0), 0, 0)).toEqual({ opened: false, message: 'Could not open the value: The results worker stopped. Try again.' })
     client.lose()
-    expect(await service.openValue('t1', keyAt(service, 't1', 0), 0, 0)).toEqual({ opened: false, message: 'These results are no longer available because the SQL backend restarted.' })
+    expect(await service.openValue('t1', keyAt(service, 't1', 0), 0, 0)).toEqual({ opened: false, message: 'These results are no longer available because the SQL backend stopped.' })
     expect(await service.openValue('t9', noEntry, 0, 0)).toEqual({ opened: false })
   })
   it('opens a value once while it is opening, and names its tab without bidirectional controls', async () => {

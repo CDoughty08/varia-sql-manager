@@ -286,9 +286,10 @@ bidirectional-text characters are removed from names, and the window chrome only
   and buttons `ui-button`. They share focus, disabled treatment and the control height token. Use
   `data-control-size="dense"` for fields and actions in dense rows, and `data-control-variant="secondary"` for an
   outlined button. Use `primary` for the main action and `icon-button` with a named icon-only action. The containing
-  layout supplies widths, label placement and space for long text. Check boxes and radio buttons take the accent from
-  `body`, text links are `link-button`, and a list whose rows stay in view is `kit/ListBox.tsx`: Chromium draws the
-  selection of a native `select` with several rows in its own blue.
+  layout supplies widths, label placement and space for long text. Empty check boxes and radio buttons use the input
+  fill and border. Checked and mixed controls take the accent from `body`. Disabled controls and those in high contrast
+  keep their native appearance. Text links are `link-button`. Use `kit/ListBox.tsx` for lists whose rows stay in view.
+  Chromium draws the selection of a native `select` with several rows in its own blue.
 - Dialog headings, bodies and footers start `--varia-space-4` from the edge. Give a dialog's width in a
   `.connection-modal.<name>-dialog` rule; `.<name>-dialog` alone loses to the shared width. In every group of actions, a
   document header's too, the button that acts comes first and the one that backs out (**Cancel**, **Close**, **Back** or **Keep Editing**) last; give
@@ -308,7 +309,12 @@ bidirectional-text characters are removed from names, and the window chrome only
   inside a focused list or grid has a 1 px outline. A selected or pressed
   state drawn with a fill, border or shadow also needs a rule under forced colors, which repaint them: add its selector to
   the list at the end of `styles.css`, which gives it `Highlight` with `HighlightText`, or an outline where what is inside
-  has states or colors of its own. A color key keeps its color with `forced-color-adjust: none`. A splitter between panes
+  has states or colors of its own. Such a rule need not think of disabled controls: the `held` layer at the end of
+  `styles.css` draws a disabled button, field or option in `GrayText` on `Canvas`, with a thick edge while it is also
+  selected or pressed. Its `:not()` list leaves out the buttons that hold data (a run's bar in the SSIS history, an Agent
+  operator's notifications) or a color to pick (the swatches of a connection and a tab): add a new one of these there and
+  give its disabled state a rule of its own. Controls that a quick query or plan turns off for a moment (`data-run-starting`,
+  `data-previous`) keep their fill and edge for `--varia-motion-delay`; a new mark of that kind belongs in the layer too. A color key keeps its color with `forced-color-adjust: none`. A splitter between panes
   shows a 1 px line there, unless it lies on its pane's border, and `Highlight` while hovered, focused or dragged: add a
   new one to the splitter rule in `styles.css`.
   `tests/control-styles.test.ts` checks the ring and the splitters and finds states without such a rule. A chosen color

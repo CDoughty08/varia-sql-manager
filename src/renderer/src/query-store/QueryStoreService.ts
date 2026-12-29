@@ -41,13 +41,17 @@ import type { GridViewState } from '../results/ResultsService'
 
 /** Puts the focus in a dashboard: on its queries, or on its View while it has none to show. In a plan comparison: on its first plan. */
 export function focusQueryStorePage(id: string): void { queryStoreFocus(findInWindows(`[data-query-store="${CSS.escape(id)}"], [data-plan-comparison="${CSS.escape(id)}"]`))?.focus() }
-/** What takes it. A narrow page's controls start with an arrow that scrolls them: a button only when there is no list. */
+/** What takes it. A button only when it has neither a list nor a View. */
 export const queryStoreFocus = (root: ParentNode | null | undefined): HTMLElement | null | undefined =>
   root?.querySelector<HTMLElement>('[role="grid"]') ?? root?.querySelector<HTMLElement>('select') ?? root?.querySelector<HTMLElement>('button:not(:disabled)')
 
 export interface QueryStoreScriptState {
   readonly open: boolean
   readonly size: number
+  /** Fits the drawer to its script lines (up to a cap) until the user drags or resizes it. */
+  readonly autoSize?: boolean
+  /** The plan's height from before the drawer opened, kept while it is open, with the size of the page it was measured in. */
+  readonly keptPlan?: { readonly height: number; readonly pageWidth: number; readonly pageHeight: number }
   readonly action?: QueryStoreAction
   readonly queryId?: number
   readonly planId?: number
@@ -184,7 +188,7 @@ function defaultScriptState(previous?: QueryStoreScriptState, awaitingPlanRefres
   const message = awaitingPlanRefresh
     ? 'Plan changed. A successful refresh is required to preview its T-SQL.'
     : 'Select a query and plan to preview its T-SQL here, or use Script to reopen this drawer.'
-  return { open: previous?.open ?? false, size: previous?.size ?? 0.28, content: { state: 'idle', message } }
+  return { open: previous?.open ?? false, size: previous?.size ?? 0.28, autoSize: previous?.autoSize ?? true, ...previous?.keptPlan ? { keptPlan: previous.keptPlan } : {}, content: { state: 'idle', message } }
 }
 
 /** Builds a QueryStorePlanActionRequest routed strictly through ActionService (actions.script / actions.execute). */
@@ -1194,7 +1198,13 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     const doc = this.docs.get(documentId)
     if (!doc) return
     const clamped = Math.max(0.15, Math.min(0.6, size))
-    this.updateDoc(documentId, { script: { ...doc.script, size: clamped } })
+    this.updateDoc(documentId, { script: { ...doc.script, size: clamped, autoSize: false, keptPlan: undefined } })
+  }
+
+  /** Holds the plan at a height while the drawer is open, or lets it go. Kept here because a tab switch unmounts the page. */
+  keepPlanHeight(documentId: string, keptPlan: QueryStoreScriptState['keptPlan']): void {
+    const doc = this.docs.get(documentId)
+    if (doc && doc.script.keptPlan !== keptPlan) this.updateDoc(documentId, { script: { ...doc.script, keptPlan } })
   }
 
   async previewActionScript(documentId: string, action: QueryStoreAction, queryId: number, planId: number): Promise<void> {

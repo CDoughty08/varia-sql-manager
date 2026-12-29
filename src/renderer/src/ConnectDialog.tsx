@@ -16,9 +16,10 @@ import type { ProviderId } from '../../shared/providers'
 import type { BigQueryAuthenticationMode } from '../../shared/auth'
 import { BigQueryAdvanced, BigQueryConnectFields, accountText, bigQueryAdvancedCount, bigQueryAdvancedDraftFrom, bigQueryAdvancedSummary, bigQueryAdvancedValidationError, typedProjectProblem, useBigQueryLists, type BigQueryAdvancedDraft } from './BigQueryConnectFields'
 import { bigQueryCredentialReady, bigQueryDefaults, bigQueryFormOptions, bigQueryReady, bigQueryRowDetail, bigQueryRowText, lastServerType, savedCostPrompt, savedCostThreshold, serverTypeLabels, switchServerType, undoServerType, withAuthentication, withoutCostPreferences, shownCostThreshold, type ServerTypeState, bigQueryFormShape } from './bigquery-connect-form'
-import { connectionPickerColor, connectionPresets } from '../../shared/theme/connection-colors'
+import { connectionPresets } from '../../shared/theme/connection-colors'
 import { dialogWindowKinds } from '../../shared/popouts'
 import Icon from './Icon'
+import CustomConnectionColor from './kit/CustomConnectionColor'
 import DialogFooter from './kit/DialogFooter'
 import InlineError, { type ErrorAction } from './kit/InlineError'
 import { SplitSash } from './kit/ResizableSplit'
@@ -62,6 +63,8 @@ const historyNotSaved = 'Connected, but the changed name, color or environment c
 const connectingLabel = 'Connecting…'
 const testConnectionLabel = 'Test Connection'
 const cancelLabel = 'Cancel'
+const changePasswordLabel = 'Change Password & Connect'
+const changingPasswordLabel = 'Changing password…'
 const shape = (from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']) => JSON.stringify([entryKey(from) ?? null, labels(from, autoReconnect)])
 function unwrap<T>(result: ApiResult<T>): T { if (!result.ok) throw new Error(result.error); return result.value }
 function message(error: unknown) { return error instanceof Error ? error.message : 'The operation failed.' }
@@ -1539,6 +1542,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const requestId = crypto.randomUUID()
     changePasswordRequest.current = requestId
     setChangingPassword(true)
+    setError(''); setFailure(undefined)
     setChangePasswordNote(undefined); setChangePasswordError(''); setChangePasswordDetails(undefined)
     const nextPassword = newPasswordInput
     const requestOptions: ConnectionOptions = { ...changePasswordPrompt.options, password: effectiveCurrent }
@@ -2198,7 +2202,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const formStyle = { '--connect-rail-width': `${effectiveRailWidth}px` } as React.CSSProperties
 
   // The name's form keeps a line for this, so a refused name moves no folder.
-  const folderNameNote = <div className="connect-folder-note"><NoteSpace notes={folderNameNotes}><p className="field-note" id="connect-folder-name-error" role="alert" data-tone="warning">{folderNameError && <><Icon name="warning" />{folderNameError}</>}</p></NoteSpace></div>
+  const folderNameNote = <div className="connect-folder-note"><NoteSpace notes={folderNameNotes}><p className="field-note" id="connect-folder-name-error" role="alert" data-tone="error">{folderNameError && <><Icon name="error" />{folderNameError}</>}</p></NoteSpace></div>
   const folderNameInvalid = folderNameError ? { 'aria-invalid': true, 'aria-describedby': 'connect-folder-name-error' } as const : {}
   // BigQuery's Advanced tab says it under the field itself.
   const footerAdvancedError = isBigQuery && properties === 'advanced' ? '' : activeAdvancedError
@@ -2214,13 +2218,15 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       <DialogHeading id="connect-title" title="Connect" closeLabel="Close connection dialog" disabled={locked} onClose={requestClose} />
       <div className="connect-panes">
         <div ref={sourcesPane} className="connect-sources-pane" onKeyDown={sourcesKey}>
-          <div className="connect-sources-top">
-            <div className="connection-tabs" role="tablist" aria-label="Connection sources">{(['history', 'browse'] as const).map(value => <button type="button" className="page-tab" role="tab" key={value} aria-selected={tab === value} aria-controls="connection-sources" disabled={locked} onClick={() => setTab(value)}><TabLabel text={value === 'history' ? 'History' : 'Browse'} /></button>)}</div>
-            <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked} title="Clear form for a new connection" onClick={reset}>Reset</button>
+          <div className="connect-sources-header">
+            <div className="connect-sources-top">
+              <div className="connection-tabs" role="tablist" aria-label="Connection sources">{(['history', 'browse'] as const).map(value => <button type="button" className="page-tab" role="tab" key={value} aria-selected={tab === value} aria-controls="connection-sources" disabled={locked} onClick={() => setTab(value)}><TabLabel text={value === 'history' ? 'History' : 'Browse'} /></button>)}</div>
+              <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" disabled={locked} title="Clear form for a new connection" onClick={reset}>Reset</button>
+            </div>
+            <SearchField className="connection-filter" inputRef={filterInput} label="Filter connections" placeholder="Filter connections" maxLength={256} value={filter} onChange={setFilter}
+              // While a connection opens or is tested, Escape stops that instead (`trap`).
+              onKeyDown={event => { if (event.key === 'Enter' || (event.key === 'Escape' && locked)) event.preventDefault() }} />
           </div>
-          <SearchField className="connection-filter" inputRef={filterInput} label="Filter connections" placeholder="Filter connections" maxLength={256} value={filter} onChange={setFilter}
-            // While a connection opens or is tested, Escape stops that instead (`trap`).
-            onKeyDown={event => { if (event.key === 'Enter' || (event.key === 'Escape' && locked)) event.preventDefault() }} />
           <div id="connection-sources" className="connection-sources" role="tabpanel" aria-label={tab === 'history' ? 'History' : 'Browse'}
             // The empty space under the last list drops as the ungrouped lists do. Anything else no list took (a gap between the
             // lists, the folder bar) drops nothing, so no line or outline may stay from the list the drag left.
@@ -2434,15 +2440,16 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                             </div>
                           </div>
                           {/* Kept while it is empty: what it says never moves the buttons below. */}
-                          <div className="property-row connect-note-row"><span /><NoteSpace notes={changeNotes}>{shownPasswordNote && <p className="field-note" id="connect-change-password-note" {...shownPasswordNote.field ? { role: 'alert', 'data-tone': 'warning' } : { role: 'status' }}>{shownPasswordNote.field && <Icon name="warning" />}{shownPasswordNote.text}</p>}</NoteSpace></div>
+                          <div className="property-row connect-note-row"><span /><NoteSpace notes={changeNotes}>{shownPasswordNote && <p className="field-note" id="connect-change-password-note" {...shownPasswordNote.field ? { role: 'alert', 'data-tone': 'error' } : { role: 'status' }}>{shownPasswordNote.field && <Icon name="error" />}{shownPasswordNote.text}</p>}</NoteSpace></div>
                         </div>
                         {changePasswordError && <div className="connect-change-password-error">
-                          <InlineError message={changePasswordError} details={changePasswordDetails} context={`Changing password on ${changePasswordPrompt.options.server}`} />
-                          {changePasswordDetails && <FailureDetails details={changePasswordDetails} />}
+                          <InlineError message={changePasswordError} details={changePasswordDetails} context={`Changing password on ${changePasswordPrompt.options.server}`}>
+                            {changePasswordDetails && <FailureDetails details={changePasswordDetails} />}
+                          </InlineError>
                         </div>}
                         <div className="connect-change-password-actions">
-                          <button type="submit" className="ui-button primary" data-control-size="dense" disabled={changingPassword || !changePasswordReady}>{changingPassword ? 'Changing password…' : 'Change Password & Connect'}</button>
-                          <button ref={changePasswordStopButton} type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" onClick={() => changingPassword ? stopChangePassword() : closeChangePassword(true)}>{changingPassword ? 'Stop' : 'Cancel'}</button>
+                          <button type="submit" className="ui-button primary" data-control-size="dense" data-reserve-label={changePasswordLabel} data-reserve-busy-label={changingPasswordLabel} disabled={changingPassword || !changePasswordReady}><span>{changingPassword ? changingPasswordLabel : changePasswordLabel}</span></button>
+                          <button ref={changePasswordStopButton} type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" data-reserve-label={cancelLabel} onClick={() => changingPassword ? stopChangePassword() : closeChangePassword(true)}><span>{changingPassword ? 'Stop' : cancelLabel}</span></button>
                         </div>
                       </section>}
                     </>}
@@ -2471,7 +2478,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                           const selectedSwatch = (labelled.color ?? '').toLowerCase() === color.toLowerCase()
                           return <button key={name} type="button" className="connect-swatch-btn" aria-label={`${name} connection color`} aria-pressed={selectedSwatch} title={name} disabled={locked} style={{ backgroundColor: color ? theme.accent(color) ?? 'var(--varia-connection-default)' : 'var(--varia-connection-default)' }} onClick={() => labelEdit({ color: color || undefined })}>{selectedSwatch && <Icon name="check" />}</button>
                         })}
-                        <input id="connect-color-custom" className="ui-field connect-color-picker" type="color" aria-label="Custom connection color" title="Custom connection color" disabled={locked} value={connectionPickerColor(labelled.color, active)} onChange={event => labelEdit({ color: event.target.value })} />
+                        <CustomConnectionColor id="connect-color-custom" label="Custom connection color" stored={labelled.color} active={active} disabled={locked} onChange={color => labelEdit({ color })} />
                       </div>
                     </div>
                     <div className="property-row"><label htmlFor="connect-environment">Environment</label><EnvironmentField id="connect-environment" controlClassName="ui-field" value={labelled.environment} disabled={locked} onChange={environment => labelEdit({ environment })} /></div>
@@ -2505,18 +2512,19 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       </div>
       <div className="connect-actions">
         {(busy || testing || tested || footerNotice || serverType.previous || (busyNotice && !confirmClose && !sourcePrompt) || error || folderError || footerAdvancedError) && <div className="connect-outcome">
-          {busy && <p className="field-note" role="status">{!isBigQuery && options.authentication === 'entraMfa' ? mfaWaiting : connectingLabel}</p>}
-          {testing && <p className="field-note" role="status">{testing.kind === 'save' ? `Checking the password with ${testing.server}…` : `Testing the connection to ${testing.server}…`}{!isBigQuery && options.authentication === 'entraMfa' ? ' Complete the sign-in in your web browser.' : ''}</p>}
+          {busy && <p className="field-note connect-wait" role="status"><Icon name="loading" spin />{!isBigQuery && options.authentication === 'entraMfa' ? mfaWaiting : connectingLabel}</p>}
+          {testing && <p className="field-note connect-wait" role="status"><Icon name="loading" spin />{testing.kind === 'save' ? `Checking the password with ${testing.server}…` : `Testing the connection to ${testing.server}…`}{!isBigQuery && options.authentication === 'entraMfa' ? ' Complete the sign-in in your web browser.' : ''}</p>}
           {tested && <div className="connect-tested" role="status"><p className="field-note" data-tone="success"><Icon name="pass" />{tested.text}</p>{tested.warning && <p className="field-note" data-tone="warning"><Icon name="warning" />{tested.warning}</p>}</div>}
           {footerNotice && <p className="field-note" role="status" {...said.warning ? { 'data-tone': 'warning' } : {}}>{said.warning && <Icon name="warning" />}{footerNotice}{lastRemoved && <> <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void undoRemove()}>Undo</button></>}</p>}
           {serverType.previous && <p className="field-note" role="status">Server type changed to {serverTypeLabels[serverType.type]}; the {serverTypeLabels[serverType.previous]} fields are kept. <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={undoServerTypeChange}>Undo</button></p>}
           {busyNotice && !confirmClose && !sourcePrompt && <p className="field-note" role="status">{busyNotice}</p>}
           {!error && folderError && <p className="field-note" role="alert" data-tone="warning"><Icon name="warning" />{folderError}</p>}
-          {footerAdvancedError && <p className="field-note" id={advancedErrorId} role="alert" data-tone="warning"><Icon name="warning" />{footerAdvancedError}</p>}
+          {footerAdvancedError && <p className="field-note" id={advancedErrorId} role="alert" data-tone="error"><Icon name="error" />{footerAdvancedError}</p>}
           {error && <div ref={failureBox} className="connect-failure">
             <InlineError message={error} code={shownFailure?.code} details={shownFailure?.details} context={shownFailure ? `${shownFailure.checking === 'save' ? 'Checking the password with' : shownFailure.checking ? 'Testing the connection to' : 'Connecting to'} ${shownFailure.server}` : undefined} actions={fixActions}
-              note={fix === 'strict' ? strictCertificate : fix === 'pinned' ? pinnedCertificate : undefined} />
-            {shownFailure?.details && <FailureDetails details={shownFailure.details} />}
+              note={fix === 'strict' ? strictCertificate : fix === 'pinned' ? pinnedCertificate : undefined}>
+              {shownFailure?.details && <FailureDetails details={shownFailure.details} />}
+            </InlineError>
           </div>}
         </div>}
         <DialogFooter wrap>

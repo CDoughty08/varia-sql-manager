@@ -4,7 +4,7 @@ import Icon from '../Icon'
 import { useFocusLost } from './focus-lost'
 
 const emptyNotifications = {
-  getSnapshot: () => ({ visible: [], queued: 0, tucked: false }),
+  getSnapshot: () => ({ visible: [], queued: 0, queuedErrors: 0, tucked: false }),
   subscribe: () => () => {}
 }
 
@@ -25,7 +25,7 @@ export default function NotificationBell({ onFocusLost }: { /** Takes the focus 
   const total = snapshot.visible.length + snapshot.queued
   const bell = useFocusLost<HTMLButtonElement>(onFocusLost, !total)
   if (!workbench?.notifications) return null
-  const tone = highestSeverity(snapshot.visible.map(toast => toast.severity))
+  const tone = snapshot.highestSeverity ?? highestSeverity(snapshot.visible.map(toast => toast.severity))
   const noun = total === 1 ? 'notification' : 'notifications'
   const label = !total ? 'No notifications' : snapshot.tucked ? `Show ${total} ${noun}` : `Hide ${total} ${noun}`
   return <button

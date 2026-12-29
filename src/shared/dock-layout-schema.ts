@@ -153,7 +153,7 @@ export function createWorkspaceLayoutSchema<TPaneId extends string, TPopoutPaneI
 ) {
   const { paneIds, popoutPaneIds, paneTitles } = options
   const fileBytes = options.maxFileBytes ?? maxLayoutFileBytes
-  const errorPrefix = options.errorPrefix ?? 'Invalid or unsupported workspace layout'
+  const errorPrefix = options.errorPrefix ?? 'Invalid or unsupported window layout'
   const minPopout = options.minPopoutSize ?? { width: minimumCssLength(popoutLimits.minWidth, maxPageZoom), height: minimumCssLength(popoutLimits.minHeight, maxPageZoom) }
   const paneEnum = z.enum(paneIds)
   const popoutEnum = z.enum(popoutPaneIds)

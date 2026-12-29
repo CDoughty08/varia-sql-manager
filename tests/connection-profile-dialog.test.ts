@@ -540,6 +540,7 @@ describe('saving connection details', () => {
     const answer = deferred<Awaited<ReturnType<VariaApi['connect']>>>()
     view.api.connect.mockImplementationOnce(() => answer.promise)
     await act(async () => view.button('Connect').click())
+    expect(view.host.querySelector('.connect-outcome [role="status"] [data-icon="loading"].codicon-modifier-spin')).not.toBeNull()
     await act(async () => view.button('Stop').click())
     await act(async () => answer.resolve({ ok: true, value: { id: id(100), server: 'server-1', database: '', generation: 1, serverVersion: '17', authentication: { principal: { provider: 'sqlserver', authentication: 'windows', id: 'sid:fixture' } } } }))
     expect(view.saveConnectionProfile).not.toHaveBeenCalled()
@@ -818,6 +819,7 @@ describe('Save and Test Connection', () => {
     const held = deferred<Awaited<ReturnType<VariaApi['discoverDatabases']>>>()
     vi.mocked(window.varia.discoverDatabases).mockReturnValueOnce(held.promise)
     await press('Test Connection')
+    expect(view.host.querySelector('.connect-outcome [role="status"] [data-icon="loading"].codicon-modifier-spin')).not.toBeNull()
     await press('Stop')
     await act(async () => held.resolve({ ok: false, error: 'Canceled.', code: 'CANCELLED' }))
     expect(text(view)).toContain('Test canceled.')
@@ -876,12 +878,14 @@ describe('Save and Test Connection', () => {
     view.api.connect.mockResolvedValueOnce({ ok: false, error: 'Password must be changed.', code: 'SQL_ERROR', details: { number: 18488, state: 1, class: 14, server: saved.options.server } })
     await act(async () => view.button('Connect').click())
     expect(shown).toContain(view.host.querySelector('.connect-change-password'))
+    expect(view.host.querySelector('.connect-failure .inline-error-body .connect-error-details')).not.toBeNull()
     await pick(view, '#connect-new-password', 'New#Strong1')
     await pick(view, '#connect-confirm-password', 'New#Strong1')
     shown.length = 0
     view.api.changePassword.mockResolvedValueOnce({ ok: false, error: 'Password validation failed.', code: 'SQL_ERROR', details: { number: 18466, state: 1, class: 14, server: saved.options.server } })
     await act(async () => view.button('Change Password & Connect').click())
     expect(shown).toContain(view.button('Change Password & Connect').parentElement)
+    expect(view.host.querySelector('.connect-change-password-error .inline-error-body .connect-error-details')).not.toBeNull()
     await act(async () => view.host.querySelector<HTMLButtonElement>('.connect-change-password-actions button:last-child')!.click())
     await act(async () => view.button('Advanced').click())
     shown.length = 0
@@ -993,7 +997,7 @@ describe('Save and Test Connection', () => {
     expect(notice(view)).toEqual(['History was unreadable and was set aside.', 'warning', true])
   })
 
-  it('draws every other warning with its color and icon', async () => {
+  it('distinguishes an invalid value from warnings by color and icon', async () => {
     const look = (note: Element | null | undefined) => [note?.getAttribute('data-tone'), !!note?.querySelector('[data-icon="warning"]')]
     const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id], rejectedPasswords: [saved.id] })
     const varia = (window as unknown as { varia: VariaApi }).varia
@@ -1003,7 +1007,8 @@ describe('Save and Test Connection', () => {
     // An Advanced value out of range.
     await act(async () => view.button('Advanced').click())
     await pick(view, '#advanced-packetSize', '100')
-    expect(look(view.host.querySelector('#connect-advanced-error'))).toEqual(['warning', true])
+    const invalid = view.host.querySelector('#connect-advanced-error')!
+    expect([invalid.getAttribute('data-tone'), !!invalid.querySelector('[data-icon="error"]')]).toEqual(['error', true])
     // Browse: a search that failed, and one that found some with a warning.
     for (const [answer, says] of [[{ ok: false, error: 'No network.' }, 'No network.'], [{ ok: true, value: { servers: [], warning: 'The search was cut short.' } }, 'The search was cut short.']] as const) {
       varia.discoverServers = vi.fn(async () => answer) as unknown as VariaApi['discoverServers']
@@ -1227,6 +1232,7 @@ describe('Save and Test Connection', () => {
     await enter('new')
     expect([notes(), invalid(), document.activeElement?.id]).toEqual([['The new passwords do not match.'], [['connect-confirm-password', 'connect-change-password-note']], 'connect-confirm-password'])
     expect(noteRow()?.contains(panel.querySelector('[role="alert"]'))).toBe(true)
+    expect(panel.querySelector('#connect-change-password-note[data-tone="error"] [data-icon="error"]')).not.toBeNull()
     expect(panel.querySelector('.inline-error')).toBeNull()
     expect(view.button('Change Password & Connect').disabled).toBe(true)
     // Escape dismisses only the inline Change Password panel without closing ConnectDialog.
@@ -1332,6 +1338,10 @@ describe('Save and Test Connection', () => {
     const stopButtons = [...view.host.querySelectorAll('button')].filter(button => button.textContent === 'Stop')
     expect(stopButtons).toHaveLength(1)
     expect(stopButtons[0].closest('.connect-change-password')).toBeTruthy()
+    expect(view.host.querySelector('.connect-failure')).toBeNull()
+    expect(stopButtons[0].dataset.reserveLabel).toBe('Cancel')
+    const changing = view.button('Changing password…')
+    expect([changing.dataset.reserveLabel, changing.dataset.reserveBusyLabel]).toEqual(['Change Password & Connect', 'Changing password…'])
     // Saved password rejected during changePassword: panel reveals Current Password instead of deadlocking on saved mode.
     await act(async () => {
       settleChange({ ok: false, error: "Login failed for user 'reader'.", code: 'SQL_ERROR', details: { number: 18456, state: 1, class: 14, server: saved.options.server }, credentialRejected: true })
@@ -1339,6 +1349,7 @@ describe('Save and Test Connection', () => {
     const currentInput = view.host.querySelector<HTMLInputElement>('#connect-current-password')
     expect(currentInput).toBeTruthy()
     expect(document.activeElement).toBe(currentInput)
+    expect(view.host.querySelector('.connect-change-password-error')?.textContent).toContain("Login failed for user 'reader'.")
     expect(view.host.querySelector('.connect-change-password')?.textContent).not.toContain('Using the saved password as the current password.')
     // Entering current password + updated Database Name merges Database Name and succeeds.
     const eye = () => view.button('Show current password').disabled
@@ -2184,6 +2195,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     // One message, above the footer whose buttons it disables, that the field and the buttons point at.
     const alerts = [...view.host.querySelectorAll('[role="alert"]')].filter(alert => alert.textContent)
     expect(alerts.map(alert => [alert.id, !!alert.closest('.connect-outcome'), alert.textContent])).toEqual([['connect-advanced-error', true, 'Packet size must be between 512 and 32767.']])
+    expect(view.host.querySelector('#connect-advanced-error[data-tone="error"] [data-icon="error"]')).not.toBeNull()
     for (const described of [view.host.querySelector('#advanced-packetSize')!, view.button('Connect'), view.button('Save'), view.button('Test Connection'), view.button('Add favorite'), view.button('Register server')]) expect(described.getAttribute('aria-describedby')).toBe('connect-advanced-error')
     for (const blocked of ['Connect', 'Save', 'Test Connection', 'Add favorite', 'Register server']) expect(view.button(blocked).title).toBe('Packet size must be between 512 and 32767.')
     // Another action's error stands beside it: Connect is still off because of the field.
@@ -2212,6 +2224,34 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     await pick(view, '#advanced-connectTimeout', '20')
     expect(view.button('Connect').disabled).toBe(false)
     expect(view.button('Modified (2)').textContent).toBe('Modified (2)')
+  })
+
+  it('marks the selected custom connection color and leaves exactly one check as focus and colors change', async () => {
+    const view = await mount()
+    await view.choose('Off profile')
+    const picker = view.host.querySelector<HTMLInputElement>('#connect-color-custom')!
+    const check = () => {
+      const checks = view.host.querySelectorAll('.connect-swatches [data-icon="check"]')
+      expect(checks).toHaveLength(1)
+      return checks[0].parentElement
+    }
+    const red = view.button('Red connection color')
+    expect(check()).toBe(view.button('Default connection color'))
+    await act(async () => { red.click(); picker.focus() })
+    expect(document.activeElement).toBe(picker)
+    expect(check()).toBe(red)
+    expect(picker.getAttribute('aria-label')).toBe('Custom connection color')
+    await pick(view, '#connect-color-custom', '#101010')
+    await act(async () => { red.focus() })
+    expect(document.activeElement).toBe(red)
+    expect(check()).toBe(picker.parentElement)
+    expect(picker.getAttribute('aria-label')).toBe('Custom connection color, selected')
+    expect(view.host.querySelector('.connect-swatch-btn[aria-pressed="true"]')).toBeNull()
+    await act(async () => view.button('Save').click())
+    expect(view.saveConnectionProfile).toHaveBeenLastCalledWith(expect.objectContaining({ options: expect.objectContaining({ color: '#101010' }) }))
+    await act(async () => view.button('Default connection color').click())
+    expect(check()).toBe(view.button('Default connection color'))
+    expect(picker.getAttribute('aria-label')).toBe('Custom connection color')
   })
 
   it('uses connectionPickerColor, accurate saved-password wording, and live target subscription for the live dot', async () => {

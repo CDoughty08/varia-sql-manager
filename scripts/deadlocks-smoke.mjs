@@ -6,7 +6,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import {
-  activeDocument, backendReady, connectDialogWindow, deadlockEvents, deadlockInspector, deadlockNodes, deadlockToolbar,
+  activeDocument, backendReady, caretStatus, connectDialogWindow, deadlockEvents, deadlockInspector, deadlockNodes, deadlockToolbar, inputModeStatus,
   quickInputBox, quickInputRows, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -80,6 +80,15 @@ try {
   // Switch inspector tab to Lock Matrix by ARIA role.
   await inspector.getByRole('tab', { name: /Lock Matrix/ }).click()
   await expect(inspector.getByRole('table', { name: 'Deadlock lock matrix', exact: true })).toBeVisible()
+  const fileViews = page.getByRole('group', { name: 'Deadlock graph document views' })
+  await expect(caretStatus(page)).toHaveCount(0)
+  await expect(inputModeStatus(page)).toHaveCount(0)
+  await fileViews.getByRole('radio', { name: 'XML source', exact: true }).click()
+  await expect(caretStatus(page)).toBeVisible()
+  await expect(inputModeStatus(page)).toBeVisible()
+  await fileViews.getByRole('radio', { name: 'Graph', exact: true }).click()
+  await expect(caretStatus(page)).toHaveCount(0)
+  await expect(inputModeStatus(page)).toHaveCount(0)
   console.log('Deadlocks checks: opened fixture .xdl and verified graph toolbar, nodes, inspector, and Lock Matrix by ARIA role.')
 
   // 2. Verify File: Open Deadlock Graph… passes deadlock title and .xdl first filter to Electron's open dialog.

@@ -16,7 +16,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { ExplorerMenuNode } from '../menus/targets'
-import { deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
+import { clipboardNotice, deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
 import { scriptFileName, scriptObjectLabel } from '../scripting/ScriptingService'
 import type { LiveConnection } from '../services/connections'
 import { isLiveConnection } from '../services/connection-availability'
@@ -59,6 +59,11 @@ export interface OpenObjectDialog {
   readonly problemField?: string
   /** What said that whether an OK completed is unknown (a lost server or backend, a Stop not confirmed): what it did may be there, so it stays said, whatever `error` says since, until another OK runs a step. */
   readonly unknownOutcome?: ActionError
+  /** A lost run invalidates the session list until the next successful describe, even through an OK retry. */
+  readonly sessionsStale?: true
+  /** Copy paths is independent of the result of a Detach, even when the clipboard is unavailable. */
+  readonly copyError?: ActionError
+  readonly copyNotice?: string
   /** Why the last Reconnect did not work, beside `error`, which keeps what the lost connection means for the dialog. */
   readonly reconnectError?: string
   /** What the lost server's own connection is doing while the dialog waits for it: connecting, however that began, or no longer listed. */
@@ -89,6 +94,17 @@ export interface OpenObjectDialog {
   /** How the last of a page's own runs apart from OK went (`runInline`: SQL Server Agent Properties' Delete old history now). */
   readonly inline?: InlineRun
 }
+
+/** The lost reply can arrive before the disconnect. A later, unrelated refusal keeps the old warning beside its own error. */
+export function unknownRun({ phase, error, unknownOutcome }: Pick<OpenObjectDialog, 'phase' | 'error' | 'unknownOutcome'>): boolean {
+  return !!unknownOutcome && (phase === 'disconnected' || ((phase === 'failed' || phase === 'stopped') && error === unknownOutcome))
+}
+
+/** A lost connection or unconfirmed run invalidates the old count until Check Again reads it afresh. */
+export function staleSessions(open: Pick<OpenObjectDialog, 'phase' | 'sessionsStale'>): boolean {
+  return open.phase === 'disconnected' || !!open.sessionsStale
+}
+
 /** A page's own run apart from OK, once it answered: its informational messages, or why it failed. */
 export type InlineRun = { readonly state: 'done'; readonly messages: readonly string[] } | { readonly state: 'failed'; readonly error: ActionError }
 /** One database's roles, guest state and schemas, as User Mapping reads them when its row is selected. */
@@ -248,7 +264,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   /** Why OK cannot run now with the dialog's draft (its definition's `blocked`: Attach's missing data file, Take Offline's
    *  sessions), beside OK, which it disables; none once the dialog cannot run anything. */
   blockedReason(open: OpenObjectDialog | undefined = this.current): string | undefined {
-    return open?.model && open.draft && open.phase !== 'succeeded' && open.phase !== 'loadFailed' && open.phase !== 'disconnected' ? definitionOf(open.dialog).blocked?.(open.model, open.draft) : undefined
+    return open?.model && open.draft && open.phase !== 'succeeded' && open.phase !== 'loadFailed' && open.phase !== 'disconnected' ? definitionOf(open.dialog).blocked?.(open.model, open.draft, staleSessions(open)) : undefined
   }
   /** Check Again: reads the object again, keeping the draft, as SSMS counts connections when its dialog opens. */
   reload(): void {
@@ -532,7 +548,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const earlier = value?.steps.some(step => step.status !== 'skipped') ? undefined : open.unknownOutcome
     // Stop: the backend answers once SQL Server has ended the statement, saying what completed before it.
     if (value?.error?.code === 'CANCELLED') { this.update(open, { phase: 'stopped', error: withNote(value.error), unknownOutcome: earlier, steps: value.steps, ...spent?.patch }); if (partial) this.reloadAfterPartial(open); return }
-    if (!result.ok && result.code === 'CANCELLED') { const unconfirmed = error('CANCELLED', dialogMessages.stopped); this.update(open, { phase: 'stopped', error: unconfirmed, unknownOutcome: unconfirmed }); return }
+    if (!result.ok && result.code === 'CANCELLED') { const unconfirmed = error('CANCELLED', dialogMessages.stopped); this.update(open, { phase: 'stopped', error: unconfirmed, unknownOutcome: unconfirmed, sessionsStale: true }); return }
     const lost = !result.ok && (result.code === 'BACKEND_LOST' || result.code === 'CONNECTION_LOST')
     const failure = value?.error ?? (lost ? error('CONNECTION_LOST', unknownOutcomeMessage) : error('SQL_ERROR', result.ok ? 'The action failed.' : result.error))
     // SQL Server's connection alone may go while the backend stays and answers. Only a failed step then means that something ran: the
@@ -544,7 +560,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const said = withNote(failure)
     const passwordProblem = failure.code === 'PASSWORD_POLICY' && definition.secrets && !spent
       ? { page: 'general' as PageId, problemField: 'new-login-password' } : {}
-    this.update(open, { phase: 'failed', error: said, unknownOutcome: unknown ? said : earlier, ...(value ? { steps: value.steps } : {}), ...spent?.patch, ...passwordProblem, model })
+    this.update(open, { phase: 'failed', error: said, unknownOutcome: unknown ? said : earlier, sessionsStale: unknown || open.sessionsStale, ...(value ? { steps: value.steps } : {}), ...spent?.patch, ...passwordProblem, model })
     if (partial) { this.reloadAfterPartial(open); return }
     // SSMS counts other connections when OK is pressed: when nothing ran and the fresh model needs the question this OK
     // did not ask, it is asked at once rather than on the next OK.
@@ -616,9 +632,17 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     const files = open?.dialog === 'detachDatabase' ? (open.model as DatabaseStateModel | undefined)?.files ?? [] : []
     if (!open || files.length === 0) return
     const result = await this.call(() => this.options.api.writeClipboardText(filePathsText(files)))
-    if (this.disposed || this.current?.id !== open.id) return
-    if (result.ok) this.update(open, { notice: files.length === 1 ? 'Copied 1 path.' : `Copied ${files.length.toLocaleString('en-US')} paths.` })
-    else this.update(open, { error: error('SQL_ERROR', result.error) })
+    if (this.disposed || this.current?.id !== open.id || this.current.phase !== open.phase) return
+    if (!result.ok) {
+      this.update(open, { copyError: error('SQL_ERROR', result.error), copyNotice: undefined })
+      return
+    }
+    // A successful copy replaces a script on the clipboard, never the server’s Detach result.
+    const replacedScript = this.current.phase === 'ready' && this.current.notice === clipboardNotice
+    this.update(open, {
+      copyError: undefined, copyNotice: files.length === 1 ? 'Copied 1 path.' : `Copied ${files.length.toLocaleString('en-US')} paths.`,
+      ...replacedScript ? { notice: undefined } : {}
+    })
   }
 
   /** Stop: cancels the running action in SQL Server; the dialog reports Stopped, with what completed, when its answer comes. */
@@ -675,7 +699,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     // Check Again keeps what the user chose; a hand-off's patch goes over the first draft.
     const patch = this.patch?.dialog === open.id ? this.patch.value : undefined
     this.patch = undefined
-    this.update(open, { phase: 'ready', model, draft: kept ?? { ...definition.initialDraft(model, open.target), ...patch } as DialogDraft,
+    this.update(open, { phase: 'ready', model, sessionsStale: undefined, draft: kept ?? { ...definition.initialDraft(model, open.target), ...patch } as DialogDraft,
       ...resumed && kept ? { notice: this.passwordLost ? dialogMessages.resumedSecrets : dialogMessages.resumed } : {} })
     if (resumed && kept) {
       const selected = (kept as Partial<NewLoginDraft>).mappingDatabase
@@ -754,7 +778,8 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   private update(open: OpenObjectDialog, patch: Partial<OpenObjectDialog>): void {
     const current = this.current
     if (this.disposed || current?.id !== open.id) return
-    const next = { ...current, ...'error' in patch ? { problemField: undefined } : {}, ...patch } as OpenObjectDialog & Record<string, unknown>
+    const clearCopy = patch.phase && patch.phase !== current.phase ? { copyError: undefined, copyNotice: undefined } : {}
+    const next = { ...current, ...clearCopy, ...'error' in patch ? { problemField: undefined } : {}, ...patch } as OpenObjectDialog & Record<string, unknown>
     for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key]
     this.publish({ open: next })
   }
@@ -861,7 +886,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     this.cancelExtra()
     // An action that is running may or may not have finished: that is said beside what the disconnect means for the dialog.
     this.update(open, {
-      phase: 'disconnected', notice: undefined, ...open.phase === 'executing' ? { unknownOutcome: error('CONNECTION_LOST', unknownOutcomeMessage) } : {}, ...this.resumes(open) ? { reconnection: this.reconnection(open) } : {}, error: error('CONNECTION_LOST', this.resumes(open) ? dialogMessages.resumable(secrets) : dialogMessages.disconnected),
+      phase: 'disconnected', sessionsStale: true, notice: undefined, ...open.phase === 'executing' ? { unknownOutcome: error('CONNECTION_LOST', unknownOutcomeMessage) } : {}, ...this.resumes(open) ? { reconnection: this.reconnection(open) } : {}, error: error('CONNECTION_LOST', this.resumes(open) ? dialogMessages.resumable(secrets) : dialogMessages.disconnected),
       // The fields empty with the slot, so none shows a password OK would not send.
       ...open.secretState ? { secretState: emptySecrets, secretEpoch: (open.secretEpoch ?? 0) + 1 } : {}
     })

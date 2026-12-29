@@ -196,7 +196,7 @@ function SelectBackupDevices({ state, draft, service, browse }: Pick<SectionProp
   return <SubDialog title={restoreDevicePickerTitles[state.mode]} okDisabled={devices.length === 0} onCancel={() => service.openDialog(state.id, undefined)}
     onOk={() => { service.openDialog(state.id, undefined); service.updateDraft(state.id, { source: 'device', devices }) }} initialFocus={listId} className="restore-devices">
     <div className="property-row"><label htmlFor={typeId}>Backup media type:</label><select id={typeId} value="file" onChange={() => {}}><option value="file">File</option></select></div>
-    <span id={`${listId}-label`}>Backup media:</span>
+    <span className="server-files-label" id={`${listId}-label`}>Backup media:</span>
     <div className="restore-media">
       <ListBox id={listId} labelledBy={`${listId}-label`} rows={8} items={devices.map(device => ({ value: device, label: device, path: true }))} selected={chosen ? [chosen] : []} onChange={([device]) => setChosen(device ?? '')} />
       <div className="restore-media-buttons">

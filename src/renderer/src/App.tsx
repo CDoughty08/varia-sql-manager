@@ -292,15 +292,16 @@ function SsisFooterSegments() {
     {ssisWorkspaces.length > 1 && <span className="ssis-status-segment ssis-status-solution-count" data-ssis-solution-count={ssisWorkspaces.length}>
       {ssisWorkspaces.length} solutions
     </span>}
-    <ScriptingStatus /><IndexStatus /><AgentStartReviews /><AgentJobStatus />
+    <ScriptingStatus /><UpdateStatus /><IndexStatus /><AgentStartReviews /><AgentJobStatus />
     <span className="ssis-status-segment ssis-status-product">SSIS Studio</span>
-    <UpdateStatus />
   </>
 }
 
 function SqlFooterSegments({ active, queryStatusBar, queryStatus }: { readonly active: QueryTab; readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
   return <>
-    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus />{active.id ? <EditorStatus tab={active} /> : <span className="editor-status" />}<DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentStartReviews /><AgentJobStatus />
+    {!queryStatusBar && queryStatus}<ScriptingStatus /><UpdateStatus /><IndexStatus />
+    {active.id ? <EditorStatus tab={active} /> : <span className="editor-status" />}
+    <DiscardStatus /><MemoryIndicator /><AgentStartReviews /><AgentJobStatus />
   </>
 }
 
@@ -352,9 +353,8 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
   return <footer className="status-bar" aria-label="Status bar"
     data-state={activeWorkspace === 'ssis' ? (severity ?? 'ready') : sqlDataState}
     {...connectionEdge(effectiveAccent)}>
-    {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
+    {activeWorkspace === 'sql' ? statusEnvironmentTag : null}
     <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} idle={!activeConnected} tooltip={backendTooltip} onFocusLost={onNoticeFocusLost} />
-    {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
     {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments active={active} queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
     <ThemeNotice />
     <NotificationBell onFocusLost={onNoticeFocusLost} />
@@ -364,9 +364,9 @@ function AppStatusBar({ activeWorkspace, versions, onNoticeFocusLost }: { readon
 export default function App() {
   const workbench = useWorkbench()
   const { documents, queries, targets } = workbench
-  const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
-  const activeKind = useServiceSelector(documents, snapshot => documentKind(snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab))
-  const activeConnectionId = useServiceSelector(documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId && !tab.multiMode)?.connectionId)
+  const mainShownId = useMainWindowDocument()
+  const activeKind = useServiceSelector(documents, snapshot => documentKind(snapshot.documents.find(tab => tab.id === mainShownId) ?? emptyTab))
+  const activeConnectionId = useServiceSelector(documents, snapshot => snapshot.documents.find(tab => tab.id === mainShownId && !tab.multiMode)?.connectionId)
   const readyGeneration = useServiceSelector(workbench.backend, snapshot => snapshot.state.status === 'ready' ? snapshot.state.generation : 0)
   const [health, setHealth] = useState<BackendHealth>()
   const statusTop = useServiceSelector(workbench.settings, snapshot => snapshot.values['textEditor.statusBar.location'] === 'top')
@@ -789,7 +789,7 @@ export default function App() {
     setExplorerError('This connection has no verified target. Reconnect it before changing its state.')
   }
 
-  const activeQueryId = isQuery ? activeId || undefined : undefined
+  const activeQueryId = isQuery ? mainShownId || undefined : undefined
   const explorerSlot = useMemo(
     () => <aside className="explorer"><ExplorerPane error={explorerError} activeConnectionId={liveConnectionId || undefined} activeQueryId={activeQueryId} /></aside>,
     [explorerError, liveConnectionId, activeQueryId]

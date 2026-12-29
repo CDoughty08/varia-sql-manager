@@ -1,5 +1,6 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { resizeOutputBy } from './fixtures/results-pane.mjs'
+import { focusRingSides } from './fixtures/focus-ring.mjs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -115,7 +116,7 @@ async function drag(locator, dx, dy) {
   await page.mouse.move(x + 1, y)
   await page.mouse.move(x + dx, y + dy, { steps: 5 }); await page.mouse.up()
 }
-async function manage() { await menu('layout.load'); await expect(page.getByRole('dialog', { name: 'Workspace layouts' })).toBeVisible() }
+async function manage() { await menu('layout.load'); await expect(page.getByRole('dialog', { name: 'Window layouts' })).toBeVisible() }
 async function done() { await page.getByRole('button', { name: 'Done', exact: true }).click() }
 async function menu(id) { await application.evaluate(({ Menu }, id) => Menu.getApplicationMenu().getMenuItemById(id).click(), id) }
 async function windowPane(id) { await menu('window.' + id) }
@@ -128,7 +129,7 @@ try {
   await expect(report()).toBeVisible()
   await expect(report().getByRole('button', { name: 'Results guide', exact: true })).toBeVisible()
   await report().getByRole('button', { name: 'Details', exact: true }).click()
-  const details = page.getByRole('dialog', { name: 'Workspace layout upgrade', exact: true })
+  const details = page.getByRole('dialog', { name: 'Window layout upgrade', exact: true })
   await expect(details.getByRole('listitem')).toHaveText(['Unreadable layout'])
   await details.getByRole('button', { name: 'Results guide', exact: true }).click()
   await expect(helpPage(page, 'Work with query results')).toBeVisible()
@@ -206,7 +207,7 @@ try {
   const resizedWidth = (await pane('explorer').boundingBox()).width
 
   await manage()
-  const layoutDialog = page.getByRole('dialog', { name: 'Workspace layouts' })
+  const layoutDialog = page.getByRole('dialog', { name: 'Window layouts' })
   await expectDialogSpacing(layoutDialog)
   const layoutBox = await layoutDialog.boundingBox()
   await page.getByLabel('Layout name', { exact: true }).fill('Analysis')
@@ -243,6 +244,14 @@ try {
   await menu('window.togglePanelTabs')
   await expect(paneTab(page, 'explorer')).toBeVisible()
   await expect.poll(() => application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('window.togglePanelTabs').checked)).toBe(true)
+  // Either tab's focus ring closes on every side: one of them is at the divider between the two panels.
+  for (const name of ['Object Explorer', 'Query Editor']) {
+    const tab = page.getByRole('tab', { name, exact: true })
+    await page.keyboard.press('Shift')
+    await tab.focus()
+    await expect.poll(() => focusRingSides(page, tab), { message: `the ring of the ${name} tab` }).toEqual({ left: 1, right: 1, top: 1, bottom: 1 })
+  }
+  await editorTextbox(page).focus()
   const explorerWidth = async () => (await pane('explorer').boundingBox())?.width
   // A tab let go on its own header, or the editor's outside the window, which it cannot leave, moves nothing and resizes nothing.
   const paneWidths = async () => [await explorerWidth(), (await pane('editor').boundingBox()).width]
@@ -407,7 +416,7 @@ try {
   await expect(outputPane(page)).toHaveCount(0)
   await manage()
   expect(await page.getByLabel('Saved layouts', { exact: true }).locator('option').allTextContents()).toEqual(['Choose a layout', 'Legacy', 'Analysis', 'Split analysis'])
-  await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
+  await page.getByRole('button', { name: 'Reset window layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Default layout restored.')
   await done()
   await expect(page.locator('.dv-floating-titlebar')).toHaveCount(0)
@@ -443,7 +452,7 @@ try {
   }
   await closeBoth()
   await manage()
-  await page.getByRole('button', { name: 'Reset default layout', exact: true }).click()
+  await page.getByRole('button', { name: 'Reset window layout', exact: true }).click()
   await expect(page.getByRole('dialog').getByRole('status')).toContainText('Default layout restored.')
   await done()
   await expect(editorTextbox(page)).toBeFocused()

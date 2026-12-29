@@ -158,10 +158,11 @@ export class ThemeService extends SnapshotStore<ThemeState> implements Disposabl
     return this.accents.get(stored)
   }
 
-  async reload(): Promise<void> {
+  async reload(): Promise<ThemeState> {
     const result = await this.api.reloadThemes()
     if (!result.ok) throw new Error(result.error)
     this.receive(result.value)
+    return this.state
   }
   async openFolder(): Promise<void> {
     const result = await this.api.openThemesFolder()

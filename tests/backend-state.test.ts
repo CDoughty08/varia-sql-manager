@@ -79,7 +79,7 @@ describe('BackendStateService', () => {
     expect(recovered()).toBeUndefined()
     connections.remove('server-b')
     expect(recovered()).toBe(true)
-    expect(noticeText(service.getSnapshot().notice!)).toMatch(/nothing was re-run\. These connections no longer need reconnecting\.$/)
+    expect(noticeText(service.getSnapshot().notice!)).toMatch(/Nothing was re-run\. These connections no longer need reconnecting\.$/)
     // The next loss is news of its own: those counted before are all settled, their cause and details with them.
     service.receive(restarting(2, 'manual', 1))
     expect(service.getSnapshot().notice).toEqual({ unexpected: false, connections: 1, queries: 0 })
@@ -200,9 +200,12 @@ describe('BackendStateService', () => {
       .toEqual(['var(--varia-banner-warningBackground)', 'var(--varia-statusBar-errorBackground)', 'var(--varia-warningForeground)', 'var(--varia-errorForeground)'])
   })
   it('words the banner for unexpected and manual restarts', () => {
-    expect(noticeText({ unexpected: true, connections: 2, queries: 1 })).toBe('The SQL backend stopped unexpectedly and was restarted. 2 connections were lost and 1 running query was stopped; nothing was re-run.')
-    expect(noticeText({ unexpected: true, connections: 1, queries: 0 })).toBe('The SQL backend stopped unexpectedly and was restarted. 1 connection was lost and 0 running queries were stopped; nothing was re-run.')
+    expect(noticeText({ unexpected: true, connections: 1, queries: 0 })).toBe('The SQL backend stopped unexpectedly and was restarted. 1 connection was lost. Nothing was re-run.')
+    expect(noticeText({ unexpected: true, connections: 0, queries: 2 })).toBe('The SQL backend stopped unexpectedly and was restarted. 2 running queries were stopped. Nothing was re-run.')
+    expect(noticeText({ unexpected: true, connections: 0, queries: 0 })).toBe('The SQL backend stopped unexpectedly and was restarted. Nothing was re-run.')
+    expect(noticeText({ unexpected: true, connections: 2, queries: 1 })).toBe('The SQL backend stopped unexpectedly and was restarted. 2 connections were lost and 1 running query was stopped. Nothing was re-run.')
     expect(noticeText({ unexpected: false, connections: 3, queries: 0 })).toBe('The SQL backend was restarted. 3 connections were closed.')
+    expect(noticeText({ unexpected: false, connections: 0, queries: 1 })).toBe('The SQL backend was restarted. 1 running query was stopped.')
     // docs/ipc.md quotes the banner as shown: its quoted sentence, counts filled in, is the banner's.
     const row = readFileSync(join(__dirname, '..', 'docs', 'ipc.md'), 'utf8').split('\n').find(line => line.startsWith('| Banner: unexpected restart |'))
     const quoted = row?.match(/"([^"]+)"/)?.[1]

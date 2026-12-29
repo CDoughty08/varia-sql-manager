@@ -56,7 +56,7 @@ export const gridLimits = {
   resultTabsHeight: 28, viewTabsHeight: 28, resultTabsDrawn: 64,
   /** The Messages strip's line (.messages-strip-toggle), and the least it takes open: the line, the log's padding and three
    *  lines of messages (.messages .msg, 12 px at 1.7), so an open strip always shows some. */
-  messagesStripLine: 26, messagesStripOpen: 26 + 10 + 62 + 1,
+  messagesStripLine: 28, messagesStripOpen: 28 + 10 + 62 + 1,
   /** The space between a header's name and its SQL type (.rg-ct's margin). */
   typeGap: 6,
   /** The space between a header's name and a comparison's key or change mark (.rg-cn's ::before and ::after margins). */
@@ -74,6 +74,8 @@ export const gridLimits = {
   overlayScrollBar: 64,
   ariaRowCountMs: 1000, liveRegionMs: 300,
   measureInitialRows: 128, measureFitRows: 4096, measureCap: 512,
+  /** The longest a new grid keeps its headers and cells hidden for its first rows, and again for their measurement. */
+  measureRevealMs: 100,
   copyStripDelayMs: 300,
   /** An operation over a whole result (a sort or filter, a profile, a pivot, a comparison) shows its progress once it has
    *  run this long, so a quick one never flashes it; once shown, it stays at least `operationMinShownMs`, so it never blinks;

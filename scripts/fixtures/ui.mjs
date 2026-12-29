@@ -38,6 +38,7 @@ export const part = {
   titleBarBrand: '.title-bar-brand',
   /** The Tier 2 floating popovers for SQL backend notices and theme notices. */
   backendBanner: '.backend-banner',
+  backendStatus: '.backend-status',
   themeNotice: '.theme-notice',
   workbench: '.workbench',
   /** A workbench panel's content (Object Explorer, the Query editor), `data-pane` its id, and the Dockview
@@ -321,6 +322,8 @@ export const part = {
   chartSwatch: '.live-chart-swatch',
   chartTableWrap: '.live-chart-table-wrap',
   chartTableCaption: '.live-chart-table-caption',
+  // Restore Database's stopped or unknown outcome (src/renderer/src/restore/RestoreDatabase.tsx).
+  restoreWarningIcon: '.restore-run-warning > [data-icon]',
   // Restore Database's Backup Timeline (src/renderer/src/restore/BackupTimeline.tsx): a backup's mark on the track (full,
   // differential or log, by kind) and the legend's samples, which draw the same shapes.
   restoreTimelineFull: '.restore-timeline-track .restore-timeline-full',
@@ -331,6 +334,7 @@ export const part = {
   // The Schedules Timeline (src/renderer/src/agent/TimelineView.ts): a run's bar in a lane (hidden from assistive technology, as
   // the live region announces the active run), to click one where it is drawn.
   agentTimelineBar: '.agent-timeline-bar:not([hidden])',
+  agentTimelineTooltip: '.agent-timeline-tooltip',
   // Job › Steps balanced 3-column step card flow row (src/renderer/src/agent/JobSteps.tsx).
   stepFlow: '.agent-step-flow',
   stepFlowType: '.agent-step-type',
@@ -1586,7 +1590,7 @@ export const openRenameSchemaMenu = (page, schema) => explorerTree(page).locator
 /** One choice of the Connect dialog's Server type: 'SQL Server' or 'BigQuery'. */
 export const serverTypeChoice = (dialog, name) => dialog.getByRole('radiogroup', { name: 'Server type', exact: true }).getByRole('radio', { name, exact: true })
 /** The Connect dialog's Error details expander under a failed connect, or under the database note (Load databases). */
-export const connectErrorDetails = dialog => dialog.locator(`${part.connectFailure} > details`)
+export const connectErrorDetails = dialog => dialog.locator(`${part.connectFailure} details`)
 export const databaseErrorDetails = dialog => dialog.locator('[role="status"] + details')
 /** The Connect dialog's failure box, and its sentence and note (the note is read with the sentence and lines up with it). */
 export const connectFailure = dialog => dialog.locator(part.connectFailure)

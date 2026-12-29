@@ -95,7 +95,7 @@ export const glyphUse: Readonly<Record<GlyphSizeName, readonly string[]>> = {
   sm: [
     '.tab-close .codicon', '.tab-pin .codicon', '.tab-disconnected .codicon', '.tab-select .tab-readonly', '.query-shelf-overflow .tab-readonly', '.tab-select .tab-running', '.query-shelf-overflow .tab-running', '.tab-strip-count > .codicon', '.connect-header-actions .codicon', '.query-status-state .codicon', '.output-status .codicon', '.plan-operator-warning.codicon', '.query-bar-action .codicon', '.memory-indicator .codicon', '.discard-status-button .codicon', '.memory-nerd-toggle > .codicon', '.memory-group-aside > .codicon', '.update-status .codicon', '.oe-active > .codicon',
     '.editor-status .codicon', '.intellisense-popover .codicon', '.index-status .codicon', '.status-pill > .codicon', '.status-pill > .icon', '.status-scripting .codicon', '.chip > .codicon', '.chip > .icon', '.live-pill > .codicon', '.stale-badge > .codicon', '.activity-pane-problem > .codicon', '.shortcuts-source > .codicon', '.agent-job-status .codicon, .agent-stopped-status .codicon', '.agent-job-status .icon',
-    '.tile-caption > .codicon', '.inspector-tab-nav > .codicon, .inspector-tab-more > .codicon', '.inspector-tab-mark > .codicon', '.fact-grid-copy > .codicon', '.ssis-crumb-separator > .codicon', '.agent-job-steps-fill .agent-step-flow .codicon', '.oe-multi-bar-clear .codicon', '.oe-server-check .codicon', '.workspace-switch-btn > .icon, .workspace-switch-btn > .codicon', '.ssis-start-card-foot > .codicon', '.ssis-pill > .codicon', '.notification-bell .codicon', '.state-chip-trigger .codicon', '.toast-clear-all .codicon', '.connect-swatch-btn > .codicon'
+    '.tile-caption > .codicon', '.inspector-tab-nav > .codicon, .inspector-tab-more > .codicon', '.inspector-tab-mark > .codicon', '.fact-grid-copy > .codicon', '.ssis-crumb-separator > .codicon', '.agent-job-steps-fill .agent-step-flow .codicon', '.oe-multi-bar-clear .codicon', '.oe-server-check .codicon', '.workspace-switch-btn > .icon, .workspace-switch-btn > .codicon', '.ssis-start-card-foot > .codicon', '.ssis-pill > .codicon', '.notification-bell .codicon', '.state-chip-trigger .codicon', '.toast-clear-all .codicon, .toast-more .codicon', '.connect-swatch-btn > .codicon'
   ],
   md: ['.icon'],
   lg: ['.about-brand > .icon', '.ssis-start-hero-icon > .icon']
@@ -165,6 +165,13 @@ export const defaultDensity: Density = 'compact'
 export function windowControls(density: Density = defaultDensity): { readonly overlayHeight: number; readonly trafficLights: { readonly x: number; readonly y: number } } {
   const { header } = densities[density]
   return { overlayHeight: header - 1, trafficLights: { x: 12, y: (header - 16) / 2 } }
+}
+
+/** The native window-controls overlay height in screen DIPs for a page at `zoomFactor`, so `env(titlebar-area-height)`
+ *  stays at one header row of CSS pixels at every zoom level. */
+export function scaledOverlayHeight(zoomFactor: number, density: Density = defaultDensity): number {
+  const scale = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1
+  return Math.max(1, Math.round(windowControls(density).overlayHeight * scale))
 }
 
 const px = (value: number) => `${value}px`
