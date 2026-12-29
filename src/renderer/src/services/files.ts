@@ -4,7 +4,7 @@ import { parseCrossEngineSql } from '../../../shared/multi-query'
 import type { ProviderId } from '../../../shared/providers'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
-import { documentInfo, isQueryDocument, type QueryDocument } from '../documents'
+import { documentInfo, type QueryDocument } from '../documents'
 import { DocumentService } from './documents'
 import type { QueryService } from './queries'
 import type { UnsavedDocument } from './unsaved-review'
@@ -147,7 +147,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
               mode: 'cross', targets: [], name: file.name, sql: file.content, crossView: 'split', unsaved: false, file: registeredFile(file), eol: file.eol
             })
           } else {
-            const provider = target && isQueryDocument(target) && !target.multiMode ? target.provider : undefined
+            const provider = this.documents.inheritedProvider(target)
             this.documents.create(file.name, file.content, this.documents.inheritedDatabase(target, target?.connectionId, provider), target?.connectionId, false, registeredFile(file), file.eol, provider)
           }
           opened = true

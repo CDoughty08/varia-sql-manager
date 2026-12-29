@@ -793,11 +793,18 @@ describe('cross-window transfer safety (detachDocument)', () => {
     const fromDetached = documents.newQuery()
     expect(fromDetached).toMatchObject({ connectionId: undefined, database: 'master' })
     expect(fromDetached.provider).toBeUndefined()
-    // A page of a disconnected server keeps its target: a SQL Server page's database is kept, a BigQuery page's dataset is no database.
-    for (const [target, database] of [['sqlApp', 'Orders'], ['bq', 'master']] as const) {
-      const page = documents.openCustom('objectSearch', 'Detached', undefined, 'Orders')
+    // A page of a disconnected server keeps its target, and so its engine and its database or dataset.
+    for (const [target, name, database, provider] of [['sqlApp', 'Orders', 'Orders', undefined], ['bq', 'sales', 'sales', 'bigquery'], ['bq', '', '', 'bigquery']] as const) {
+      const page = documents.openCustom('objectSearch', 'Detached', undefined, name)
       documents.update(page.id, { targetId: target })
-      expect(documents.newQuery(), target).toMatchObject({ connectionId: undefined, database })
+      const created = documents.newQuery()
+      expect(created, target).toMatchObject({ connectionId: undefined, database })
+      expect(created.provider, target).toBe(provider)
+      // A T-SQL shortcut names SQL Server itself, and never takes a dataset for a database.
+      documents.activate(page.id)
+      const shortcut = documents.newQuery('EXEC sp_who;', undefined, undefined, undefined, false, 'sqlserver')
+      expect(shortcut, target).toMatchObject({ connectionId: undefined, database: provider ? 'master' : 'Orders' })
+      expect(shortcut.provider, target).toBeUndefined()
     }
 
     // A connected single-server BigQuery query tab with explicit <no default dataset> ('') keeps '' on Ctrl+N.

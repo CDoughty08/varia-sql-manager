@@ -20,7 +20,8 @@ export const procedureQueries = { 'query.newSpHelp': 'EXEC sp_help;', 'query.new
  * File commands act on the tab a toolbar button or query tab menu names (`tabId`), otherwise on the active query. New
  * Query with Object Explorer focused opens on the selected node's server and database, as in SSMS. With no tab
  * open, or on one that belongs to no server (Getting Started, an XML value), it uses the selected node wherever the focus
- * is, or else the only live connection. From a page whose server is disconnected it never moves to another server.
+ * is, or else the only live connection. From a page whose server is disconnected it never moves to another server, and
+ * keeps that server's engine.
  */
 export function filesContribution({ files, commands, documents, context, explorer, connections, recentFiles, quickInput, recovery, editorGroups, ssisStudio, ssisDocuments, ssisEditorGroups }: Pick<Workbench, 'files' | 'commands' | 'documents'> & {
   readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget'>; readonly connections: Pick<Workbench['connections'], 'get' | 'live'>
@@ -115,7 +116,7 @@ export function filesContribution({ files, commands, documents, context, explore
       const fallback = hasTargetSource(source) ? undefined : fallbackTarget()
       const connectionId = fallback ? fallback.connectionId : source?.connectionId ?? null
       if (refused(sqlServer, connectionId ?? undefined)) return
-      const provider = shortcutProvider ?? (!fallback && source && isQueryDocument(source) && !source.multiMode ? source.provider : undefined)
+      const provider = shortcutProvider ?? (fallback ? undefined : documents.inheritedProvider(source))
       const database = fallback ? targetDatabase(fallback) : documents.inheritedDatabase(source, connectionId ?? undefined, provider)
       const create = () => files.newFile(connectionId, database, sql, provider)
       const created = editorGroups.withTargetGroup ? editorGroups.withTargetGroup(args.editorGroup, create) : create()
@@ -124,7 +125,7 @@ export function filesContribution({ files, commands, documents, context, explore
     }
     const target = !hasTargetSource(documents.active) ? fallbackTarget() : context.get().activePanel === 'explorer' ? explorer.queryTarget() : undefined
     if (refused(sqlServer, target ? target.connectionId : documents.active?.connectionId)) return
-    const created = target ? files.newFile(target.connectionId, targetDatabase(target), sql, shortcutProvider) : files.newFile(undefined, undefined, sql, shortcutProvider)
+    const created = target ? files.newFile(target.connectionId, targetDatabase(target), sql) : files.newFile(undefined, undefined, sql, shortcutProvider)
     if (!created) return
     focusOpened(documents)
   }

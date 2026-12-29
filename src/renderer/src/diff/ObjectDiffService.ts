@@ -637,15 +637,17 @@ export class ObjectDiffService extends SnapshotStore<ObjectDiffSnapshot> impleme
     })
   }
 
+  /** The server and database a tab takes from its left side. A disconnected side keeps its database, but no dead connection. */
   private documentContextFor(target: DiffObjectTarget): { readonly connectionId: string | undefined; readonly targetId: string | undefined; readonly database: string } {
-    const connection = this.resolveLiveConnection(target)
-    const connectionId = connection?.id
-    const targetId = connection?.targetId ?? target.targetId
-    const database = !connection ? ''
-      : target.provider === 'bigquery'
-        ? (target.ref.project === connection.server && target.ref.dataset && !target.ref.dataset.startsWith('_') ? target.ref.dataset : '')
-        : ((target.ref.kind === 'database' ? target.ref.name : target.ref.database) ?? '')
-    return { connectionId, targetId, database }
+    const live = this.resolveLiveConnection(target)
+    const { ref } = target
+    let database: string
+    if (target.provider === 'bigquery') {
+      // Only a dataset of the billing project can be a default dataset, and never an anonymous one.
+      const connection = live ?? this.o.connections.get(target.connectionId) ?? (target.targetId ? this.o.connections.get(target.targetId) : undefined)
+      database = connection && ref.project === connection.server && ref.dataset && !ref.dataset.startsWith('_') ? ref.dataset : ''
+    } else database = (ref.kind === 'database' ? ref.name : ref.database) ?? ''
+    return { connectionId: live?.id, targetId: live?.targetId ?? target.targetId, database }
   }
 
   /** Opens an Object Diff tab for `left` and `right` and begins loading their DDL (respecting BigQuery billing guards). */

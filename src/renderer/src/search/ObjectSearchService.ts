@@ -1070,7 +1070,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     this.putDocument({ id, connectionId, ...query })
     if (this.o.documents.get(id)) {
       this.targetBindings.bind(id, connectionId)
-      this.o.documents.update?.(id, { connectionId, targetId: this.o.targetIdOf?.(connectionId), database: '' })
+      this.o.documents.update?.(id, { connectionId, targetId: this.o.targetIdOf?.(connectionId) })
     }
     this.ensureIndex(connectionId)
     void this.search(id)
@@ -1085,7 +1085,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     const { database: _database, project: _project, dataset: _dataset, ...query } = this.query(document)
     this.putDocument({ id, connectionId: document.connectionId, ...query, allServers: true })
     this.targetBindings.forget(id)
-    if (this.o.documents.get(id)) this.o.documents.update?.(id, { connectionId: undefined, targetId: undefined, database: '' })
+    if (this.o.documents.get(id)) this.o.documents.update?.(id, { connectionId: undefined, targetId: undefined })
     for (const connectionId of this.liveIds()) this.ensureIndex(connectionId)
     void this.search(id)
   }

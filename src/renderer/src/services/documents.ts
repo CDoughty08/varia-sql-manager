@@ -755,28 +755,29 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (database) return database
     return (this.options.provider?.(connectionId) ?? provider) === 'bigquery' ? '' : 'master'
   }
-  /** Database (or BigQuery dataset) a new query or opened file inherits from `source` on `connectionId`.
-   *  A single-server BigQuery query tab's `''` is an explicit `<no default dataset>` choice and is preserved;
-   *  a custom tab of no known server, or a tab of another engine, carries no usable database context, so it falls back to `defaultDatabase`. */
+  /** The engine `source`'s database belongs to, which a new query or opened file takes from it: its server's, connected or
+   *  not (a page of a disconnected server keeps its target), else a single-server query's own. Undefined when it names none. */
+  inheritedProvider(source: QueryDocument | undefined): ProviderId | undefined {
+    if (!source) return undefined
+    const server = source.connectionId ?? source.targetId
+    return (server ? this.options.provider?.(server) : undefined) ?? (isQueryDocument(source) && !source.multiMode ? source.provider : undefined)
+  }
+  /** Database (or BigQuery dataset) a new query or opened file inherits from `source` on `connectionId`; `provider` overrides
+   *  the source's engine. A single-server BigQuery query tab's `''` is an explicit `<no default dataset>` choice and is kept;
+   *  a page of no known server, or a tab of another engine, has no usable database, so it falls back to `defaultDatabase`. */
   inheritedDatabase(source: QueryDocument | undefined, connectionId: string | undefined, provider?: ProviderId): string {
-    const effectiveProvider = (connectionId ? this.options.provider?.(connectionId) : undefined)
-      ?? provider
-      ?? (source && isQueryDocument(source) && !source.multiMode ? source.provider : undefined)
-    if (!source) return this.defaultDatabase(connectionId, effectiveProvider)
-    // A page of a disconnected server has no connection, but its target still tells the engine its database belongs to.
-    const sourceServer = source.connectionId ?? source.targetId
-    const known = (sourceServer ? this.options.provider?.(sourceServer) : undefined) ?? source.provider
-    if (!known && !connectionId && !isQueryDocument(source)) return this.defaultDatabase(connectionId, effectiveProvider)
-    const sourceProvider = known ?? 'sqlserver'
-    if (sourceProvider !== (effectiveProvider ?? 'sqlserver')) return this.defaultDatabase(connectionId, effectiveProvider)
-    if (isQueryDocument(source) && !source.multiMode && effectiveProvider === 'bigquery') return source.database
-    return source.database || this.defaultDatabase(connectionId, effectiveProvider)
+    const known = this.inheritedProvider(source)
+    const effective = (connectionId ? this.options.provider?.(connectionId) : undefined) ?? provider ?? known
+    const fallback = this.defaultDatabase(connectionId, effective)
+    if (!source || !known && !connectionId && !isQueryDocument(source)) return fallback
+    if ((known ?? 'sqlserver') !== (effective ?? 'sqlserver')) return fallback
+    if (isQueryDocument(source) && !source.multiMode && effective === 'bigquery') return source.database
+    return source.database || fallback
   }
   newQuery(sql = '', name?: string, connectionId?: string | null, database?: string, unsaved = false, provider?: ProviderId): QueryDocument {
     const conn = connectionId === undefined ? this.active?.connectionId : (connectionId ?? undefined)
     const inheritActive = connectionId === undefined || (conn !== undefined && conn === this.active?.connectionId)
-    const activeProvider = inheritActive && isQueryDocument(this.active) && !this.active?.multiMode ? this.active?.provider : undefined
-    const resolvedProvider = (conn ? this.options.provider?.(conn) : undefined) ?? provider ?? activeProvider
+    const resolvedProvider = (conn ? this.options.provider?.(conn) : undefined) ?? provider ?? (inheritActive ? this.inheritedProvider(this.active) : undefined)
     const db = database ?? (inheritActive ? this.inheritedDatabase(this.active, conn, resolvedProvider) : this.defaultDatabase(conn, resolvedProvider))
     return this.create(name ?? `SQLQuery${++this.queryCounter}.sql`, sql, db, conn, unsaved, undefined, undefined, resolvedProvider)
   }
