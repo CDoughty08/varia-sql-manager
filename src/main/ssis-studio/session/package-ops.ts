@@ -276,6 +276,7 @@ export class SsisPackageOps {
       ...(input.scopeId ? { scopeId: input.scopeId } : {}),
       ...(input.parentScopeIds ? { parentScopeIds: input.parentScopeIds } : {}),
       ...(input.overrides ? { overrides: input.overrides } : {}),
+      ...(input.removedVariables ? { removedVariables: input.removedVariables } : {}),
       ...(input.allowAssignment ? { allowAssignment: true } : {})
     }, input.requestId)
   }

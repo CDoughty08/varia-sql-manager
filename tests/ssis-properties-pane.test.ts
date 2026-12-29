@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { packageLinks } from './fixtures/package-links'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
@@ -10,6 +11,7 @@ import {
   ControlFlowHistory,
   type PackageDesignerModel
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { createDataFlowLivePropertySource } from '../src/renderer/src/ssis-studio/canvas/dataflow-properties'
 import {
   createPackageLivePropertySource,
   shouldPublishPackagePropertySelection
@@ -22,6 +24,7 @@ import {
   type SsisLivePropertySource
 } from '../src/renderer/src/ssis-studio/properties/properties-store'
 import SsisPropertiesPane from '../src/renderer/src/ssis-studio/properties/SsisPropertiesPane'
+import SsisPropertyGrid from '../src/renderer/src/ssis-studio/properties/SsisPropertyGrid'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import { SsisConnectionsAndPackagesController } from '../src/renderer/src/ssis-studio/services/connections-and-packages'
 import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
@@ -246,6 +249,20 @@ describe('SSIS Properties Store & Live Package Source', () => {
     expect(source.valueProblem!(execTarget, 'task:MessageSource', 'x'.repeat(ssisGraphLimits.maxObjectDataXmlChars))).toMatch(/^Too long/)
     expect(source.valueProblem!(execTarget, 'task:MessageSource', 'x')).toBeNull()
     expect(source.valueProblem!(multiTarget, 'exec:description', 'x')).toBeNull()
+    const own = history.current.executables[0]!.objectName, sibling = history.current.executables[1]!.objectName
+    const nameProblem = (name: string) => source.valueProblem!(execTarget, 'exec:objectName', name)
+    expect(nameProblem(sibling.toUpperCase())).toBe(`An item named "${sibling.toUpperCase()}" already exists in this scope.`)
+    expect(nameProblem('Bad/name: [x]')).toMatch(/^Name cannot contain/)
+    expect(nameProblem(' ')).toBe('Name cannot be empty.')
+    for (const name of [own, ` ${own} `, own.toUpperCase(), 'Free']) expect(nameProblem(name)).toBeNull()
+    // The tasks of an event handler are a scope of their own.
+    const inHandler = ['Log', 'Mail'].map(name => ({ ...history.current.executables[1]!, id: name, dtsId: name, refId: `${history.current.eventHandlers[0]!.refId}\\${name}`, objectName: name }))
+    history.pushLogical({ ...history.current, eventHandlers: history.current.eventHandlers.map(handler => ({ ...handler, executables: inHandler })) })
+    const handlerProblem = (name: string) => source.valueProblem!({ ...execTarget, executableId: 'Log' }, 'exec:objectName', name)
+    expect(handlerProblem('mail')).toBe('An item named "mail" already exists in this scope.')
+    for (const name of ['Log', own, sibling]) expect(handlerProblem(name)).toBeNull()
+    expect(nameProblem('Mail')).toBeNull()
+    history.undo()
 
     // An expression stands where its item does, by the RefId the backend knows scopes by.
     expect([{ kind: 'executable', packageId: 'pkg-1', executableId: 'exec-1', executableName: '' } as const, pcTarget, ehTarget, pkgTarget].map(item => source.expressionScopeId!(item)))
@@ -280,7 +297,8 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
       isDisposed: () => false,
       detectExternalChanges: () => true,
       getSnapshot: () => snapshot,
-      patch: vi.fn()
+      patch: vi.fn(),
+      packageLinks: packageLinks()
     } as unknown as SsisServiceHost
     return { ctrl: new SsisConnectionsAndPackagesController(host), savePackagePropertiesApi }
   }
@@ -309,7 +327,56 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
   })
 })
 
+function mountPane(store: SsisPropertiesStore) {
+  const snapshot = initialSsisStudioSnapshot()
+  const workbench = {
+    ssisStudio: { packageLinks: packageLinks(), getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
+    panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
+    menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
+  }
+  return mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+}
+
 describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
+  it('says why a component of a Data Flow does not take a name, once, and goes back to the one it has', () => {
+    const component = (id: string) => ({ id, refId: `Package\\Load\\${id}`, name: id, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort', inputs: [], outputs: [], columns: [] }) as const
+    const model = { components: [component('Sort'), component('Other')], paths: [], layout: { nodes: {}, annotations: [] } }
+    const commitLogical = vi.fn()
+    const { source } = createDataFlowLivePropertySource({
+      packageId: 'pkg-1', packageName: 'LoadSales', taskId: 'task-1', getModel: () => model, getAttachedViewerPathIds: () => new Set(), isDirty: () => false, commitLogical, toggleLiveDataViewer: vi.fn(), save: vi.fn(), openComponentEditor: vi.fn()
+    })
+    const store = new SsisPropertiesStore()
+    store.registerLiveSource(source)
+    store.open({ kind: 'dfComponent', packageId: 'pkg-1', taskId: 'task-1', componentId: 'Sort', componentName: 'Sort' })
+    const { host } = mountPane(store)
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!
+    for (const [name, message] of [['Other', 'Name: An item named "Other" already exists in this scope.'], ['', 'Name cannot be empty.']] as const) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, name)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+      expect([field.value, host.querySelector('[role="alert"]')?.textContent]).toEqual(['Sort', message])
+    }
+    expect(commitLogical).not.toHaveBeenCalled()
+  })
+
+  it('says why a name is refused only until the item is renamed elsewhere', () => {
+    const grid = (value: string) => createElement(SsisPropertyGrid, {
+      descriptors: [{ id: 'exec:objectName', xmlKey: 'DTS:ObjectName', label: 'Name', category: 'General', type: 'string', value, description: '' }], targetKey: 't1', onChange: vi.fn(), checkValue: () => 'Taken.'
+    })
+    const { host, rerender } = mount(grid('Old'))
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Other')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect([field.value, host.querySelector('[role="alert"]')?.textContent]).toEqual(['Old', 'Name: Taken.'])
+    rerender(grid('Free'))
+    expect([field.value, host.querySelector('[role="alert"]')]).toEqual(['Free', null])
+  })
+
   it('keeps the keyboard as the focused property goes with the target, and at the row whose Reset goes', () => {
     const store = new SsisPropertiesStore(), listeners = new Set<() => void>()
     let maxConcurrentExecutables = 4, revision = 1
@@ -324,7 +391,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     select(onPackage)
     const snapshot = initialSsisStudioSnapshot()
     const workbench = {
-      ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
+      ssisStudio: { packageLinks: packageLinks(), getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
       panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
       menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
     }
@@ -363,13 +430,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
       isDirty: () => false, objects: () => [], apply, expressionScopeId: () => 'Package\\Set', valueProblem: () => 'Too long.'
     } as unknown as SsisLivePropertySource)
     store.select(target as Parameters<typeof store.select>[0])
-    const snapshot = initialSsisStudioSnapshot()
-    const workbench = {
-      ssisStudio: { getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
-      panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
-      menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
-    }
-    const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
+    const { host } = mountPane(store)
     for (const name of ['Expression', 'Description']) {
       await act(async () => { [...host.querySelectorAll('button')].find(item => item.getAttribute('aria-label')?.endsWith(` for ${name}`))!.click(); await Promise.resolve() })
     }
@@ -438,6 +499,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     const listeners = new Set<() => void>()
     const fakeWorkbench = {
       ssisStudio: {
+        packageLinks: packageLinks(),
         getSnapshot: () => studioSnap,
         subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) },
         activeProjectId: () => 'proj-1',
@@ -575,6 +637,8 @@ describe('PR 2 round-1 review regression guards', () => {
         connectionManagers: []
       } : undefined,
       confirmDirtyDocs,
+      packageLinks: packageLinks(),
+      raisePackageReload: vi.fn(),
       refreshConnections: vi.fn()
     } as unknown as SsisServiceHost
 
@@ -599,6 +663,7 @@ describe('PR 2 round-1 review regression guards', () => {
       cascadeProtectionLevel: true
     })).resolves.toMatchObject({ cascadedPackages: 1 })
     expect(saveProjectPropertiesApi).toHaveBeenCalledTimes(1)
+    expect(host.raisePackageReload).toHaveBeenCalledWith(['pkg-1'])
   })
 
   it('keeps drafts, write-only passwords, dirty registrations, and unmounted close-save durable in SsisPropertiesStore (#2, #7)', async () => {
@@ -747,7 +812,8 @@ describe('PR 2 round-1 review regression guards', () => {
       solutionForProject: () => undefined,
       solutionForPackage: () => undefined,
       detachActiveDataViewers: vi.fn(),
-      scrubDataViewers: vi.fn()
+      scrubDataViewers: vi.fn(),
+      packageLinks: packageLinks()
     } as unknown as SsisServiceHost
 
     const ctrl = new SsisDirtyAndPanelsController(host, vi.fn(), vi.fn())
@@ -803,6 +869,7 @@ describe('PR 2 round-1 review regression guards', () => {
     const snapshot = { ...initialSsisStudioSnapshot(), workspace: emptySsisWorkspace() }
     const reads: ((value: unknown) => void)[] = [], notify = vi.fn(), shownBeforeRead: (string | undefined)[] = []
     const ssisStudio = {
+      packageLinks: packageLinks(),
       getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn(), markDocumentClean: vi.fn(),
       getPackageProperties: () => new Promise(resolve => { shownBeforeRead.push(document.querySelector('.ssis-props-body')?.textContent ?? undefined); reads.push(resolve) })
     }
@@ -884,6 +951,7 @@ describe('PR 2 round-1 review regression guards', () => {
     const refusal = 'LoadSales.dtsx is open in a designer. Change its properties there, or close its tab to save them here.', says = () => [...shown.values()]
     let hasTab!: (packageId: string) => boolean
     const ssisStudio = {
+      packageLinks: packageLinks(),
       getSnapshot: initialSsisStudioSnapshot, subscribe: never, savePackageProperties, registerPackageTabProvider: (provider: typeof hasTab) => { hasTab = provider; return { dispose: () => {} } },
       registerDirtyDocument: (doc: { id: string }, save: () => Promise<boolean>) => { dirty.set(doc.id, save); return { dispose: () => { dirty.delete(doc.id) } } }, markDocumentClean: (id: string) => { dirty.delete(id) }
     }
@@ -1016,6 +1084,7 @@ describe('PR 2 round-1 review regression guards', () => {
 
     const fakeWorkbench = {
       ssisStudio: {
+        packageLinks: packageLinks(),
         getSnapshot: () => studioSnap,
         subscribe: (fn: () => void) => { studioListeners.add(fn); return () => studioListeners.delete(fn) },
         activeProjectId: () => 'proj-1',

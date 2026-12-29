@@ -194,6 +194,63 @@ function makeComponent(overrides: Partial<SsisDataFlowComponentDto> = {}): SsisD
 }
 
 describe('SsisPropertyGrid', () => {
+  describe('a value typed while the package cannot be changed', () => {
+    const start = (label: string, typed: string) => {
+      let locked = true, free!: () => void
+      const freed = new Promise<void>(resolve => { free = resolve })
+      const applyValue = vi.fn(), onTypedLost = vi.fn(), refuseEdit = vi.fn(() => locked && freed)
+      const grid = (more: { readonly descriptors?: readonly SsisPropertyDescriptor[]; readonly targetKey?: string } = {}) =>
+        createElement(SsisPropertyGrid, { targetKey: 'exec:1', descriptors: sampleDescriptors(), onChange: applyValue, refuseEdit, onTypedLost, ...more })
+      const view = mount(grid()), field = () => view.host.querySelector<HTMLInputElement>(`.ssis-props-val input[aria-label="${label}"]`)!
+      act(() => { field().focus(); setFieldValue(field(), typed) })
+      act(() => blurEl(field()))
+      expect(refuseEdit.mock.lastCall).toEqual([true])
+      expect(applyValue).not.toHaveBeenCalled()
+      expect(field().value).toBe(typed)
+      return { ...view, grid, field, applyValue, lost: () => onTypedLost.mock.calls.map(([item]) => (item as SsisPropertyDescriptor).label), end: () => act(async () => { locked = false; free() }) }
+    }
+    const changed = (id: string, change: Partial<SsisPropertyDescriptor>) => sampleDescriptors().map(item => item.id === id ? { ...item, ...change } : item)
+
+    it.each([['Description', 'exec:description', 'Typed'], ['MaximumErrorCount', 'attr:DTS:MaxErrorCount', '7'], ['Password', 'conn:password', 'typed']])('stays in the field of %s and is applied once after that', async (label, id, typed) => {
+      const { applyValue, lost, end } = start(label, typed)
+      await end()
+      expect(applyValue.mock.calls).toEqual([[id, typed]])
+      expect(lost()).toEqual([])
+    })
+
+    it.each(['Description', 'MaximumErrorCount', 'Password'])('is not applied from the field of %s once it is taken back', async label => {
+      const { field, applyValue, lost, end } = start(label, '7')
+      act(() => pressKey(field(), 'Escape'))
+      await end()
+      expect(applyValue).not.toHaveBeenCalled()
+      expect(lost()).toEqual([])
+    })
+
+    it('is reported when the property gets another value, and not when it gets the same one', async () => {
+      const other = start('Description', 'Typed')
+      other.rerender(other.grid({ descriptors: changed('exec:description', { value: 'Other' }) }))
+      expect(other.field().value).toBe('Other')
+      expect(other.lost()).toEqual(['Description'])
+      await other.end()
+      expect(other.applyValue).not.toHaveBeenCalled()
+      const same = start('Description', 'Typed')
+      same.rerender(same.grid({ descriptors: changed('exec:description', { value: 'Typed' }) }))
+      expect(same.lost()).toEqual([])
+    })
+
+    it('is reported when its field goes, or can no longer be typed in', async () => {
+      const gone = start('Description', 'Typed')
+      gone.rerender(gone.grid({ descriptors: sampleDescriptors().filter(item => item.id !== 'exec:description') }))
+      expect(gone.lost()).toEqual(['Description'])
+      const locked = start('Description', 'Typed')
+      locked.rerender(locked.grid({ descriptors: changed('exec:description', { expression: '@[User::Text]' }) }))
+      await locked.end()
+      expect(locked.lost()).toEqual(['Description'])
+      expect(locked.field().value).toBe('Nightly ETL')
+      expect([...gone.applyValue.mock.calls, ...locked.applyValue.mock.calls]).toEqual([])
+    })
+  })
+
   it('switches between Categorized and Alphabetical sort modes and collapses categories', () => {
     const { host } = mount(createElement(SsisPropertyGrid, {
       descriptors: sampleDescriptors(),

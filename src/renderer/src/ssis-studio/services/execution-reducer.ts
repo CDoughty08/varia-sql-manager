@@ -20,7 +20,7 @@ import {
   type LiveNodeMeta,
   type LivePerfRunTracker
 } from './perf-tracker'
-import type { SsisPackageExecutionState, SsisStudioSnapshot } from './types'
+import { isExecutionActive, type SsisPackageExecutionState, type SsisStudioSnapshot } from './types'
 import { activeWorkspacesFromSnapshot, collectMultiWorkspaceValidIds } from './workspace-collection'
 
 export { indexPackageExecutablesMeta, type LiveNodeMeta, type LivePerfRunTracker }
@@ -83,6 +83,19 @@ export class SsisExecutionEventReducer {
 
   rememberRunPackageTombstone(runId: string, packageId: string): void {
     addBounded(this.tombstonedRunPackages, `${runId}\0${packageId}`, 500)
+  }
+
+  /** The snapshot with a stopped run ended as canceled, if the package still shows that run as going. The run stays ignored. */
+  cancelStoppedRun(snap: SsisStudioSnapshot, packageId: string, runId: string): SsisStudioSnapshot | undefined {
+    const exec = snap.executionsByPackage[packageId]
+    if (exec?.runId !== runId || !isExecutionActive(exec)) return undefined
+    this.tombstonedRunPackages.delete(`${runId}\0${packageId}`)
+    const settled = this.reduceExecutionEventBatch(snap, [{
+      type: 'completed', runId, packageId, status: 'cancelled', elapsedMs: Math.max(0, Date.now() - exec.startedAtMs),
+      errorCount: exec.errorCount, warningCount: exec.warningCount, droppedEvents: exec.droppedCount, message: 'Execution canceled.'
+    }])
+    this.rememberRunPackageTombstone(runId, packageId)
+    return settled
   }
 
   isViewerTombstoned(runId: string, viewerId: string, packageId: string): boolean {

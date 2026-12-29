@@ -263,6 +263,12 @@ describe('the property grid editor', () => {
     expect(componentNote(component('DataConversion'))).toMatch(/data types.*Visual Studio/)
     expect(componentNote(component('Aggregate'))).toMatch(/group by/)
     expect(componentNote(component('Sort', { inputDetails: [{ name: 'Sort Input', inputColumns: [{ name: 'Region', properties: [{ name: 'NewSortKeyPosition', dataType: 'System.Int32', value: '1' }] }] }] } as unknown as Partial<SsisDataFlowComponentDto>))).toBeNull()
+    // Their settings and columns are listed, but never the connection.
+    const columns = { outputDetails: [{ id: 'o1', name: 'Out', isErrorOut: false, externalMetadataColumns: [], outputColumns: [{ name: 'Id', properties: [{ name: 'Custom', dataType: 'System.Int32', value: '1' }] }] }] } as unknown as Partial<SsisDataFlowComponentDto>
+    for (const over of [undefined, columns]) {
+      expect(componentNote(component('AdoNetSource', { role: 'Source', ...over }))).toMatch(/connection and the columns.*Visual Studio/)
+      expect(componentNote(component('AdoNetDestination', { role: 'Destination', ...over }))).toMatch(/connection and the column mappings.*Visual Studio/)
+    }
     expect(componentNote(component('DerivedColumn'))).toBeNull()
     const host = mount(createElement(GenericPropertyGrid, { mode: 'executable', packageId: 'p', executable: task('Ftp'), onApply: vi.fn(), onCancel: vi.fn() }))
     expect(host.querySelector('.ssis-ed-unlisted')?.textContent).toMatch(/common properties of this task/)

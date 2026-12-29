@@ -165,10 +165,22 @@ export class SsisExecutionController {
       this.scrubDataViewers(pkgId)
       this.releaseLocalLongRun(exec.runId)
       if (this.host.api.ssisStudio?.stopExecution) {
-        stopCalls.push(this.host.api.ssisStudio.stopExecution({ runId: exec.runId }).catch(() => {}))
+        stopCalls.push(this.host.api.ssisStudio.stopExecution({ runId: exec.runId }).then(result => {
+          if (result.ok && result.value.stopped) this.settleStoppedRun(pkgId, exec.runId)
+        }))
       }
     }
     if (stopCalls.length > 0) await Promise.allSettled(stopCalls)
+  }
+
+  /**
+   * Ends a run whose own completion is ignored, as its package can stay open: Varia only turned SSIS Studio off, or closing the
+   * solution failed. A stop that failed is no proof that the run ended, so that run keeps its status.
+   */
+  private settleStoppedRun(packageId: string, runId: string): void {
+    if (this.host.isDisposed()) return
+    const settled = this.reducer.cancelStoppedRun(this.host.getSnapshot(), packageId, runId)
+    if (settled) this.host.patch({ executionsByPackage: settled.executionsByPackage, perfByPackage: settled.perfByPackage })
   }
 
   async startLocalExecution(input: SsisStartExecutionInput, packageName: string): Promise<SsisStartExecutionResult> {

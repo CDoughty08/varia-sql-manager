@@ -17,6 +17,14 @@ export interface SsisPropertyGridProps {
   readonly onChange: (descriptorId: string, nextValue: string | undefined) => void
   /** Why the host would not take a value, in words for the user; null when it would. Such a value never reaches `onChange`. */
   readonly checkValue?: (descriptorId: string, nextValue: string | undefined) => string | null
+  /**
+   * Whether nothing can be changed for the moment, which the host then tells the user. Resolves once it can. Text that was `typed` stays
+   * in its field until then, and is committed if the field is still there with the value it had; `onTypedLost` gets the property if not.
+   */
+  readonly refuseEdit?: (typed?: boolean) => false | Promise<unknown>
+  readonly onTypedLost?: (descriptor: SsisPropertyDescriptor) => void
+  /** A property that must be set first: shows its row with the message and the focus in its field. Each new object asks again; without one, the value that is there can stay. */
+  readonly asked?: { readonly id: string; readonly text: string }
   /** Opens Varia's Expression Editor for an expression-capable row (the inline `fx` trigger). Resolves to why its result was not taken, if it was not. */
   readonly onEditExpression?: (descriptor: SsisPropertyDescriptor) => void | Promise<string | null>
   /** Adds a custom XML attribute / custom project property; returns an error message, or null on success. */

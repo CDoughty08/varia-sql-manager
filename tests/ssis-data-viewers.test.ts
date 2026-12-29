@@ -1292,7 +1292,7 @@ describe('a run whose Data Viewers or package tab are closed', () => {
   const callbacks = () => ({ isWorkspaceEverOpened: () => false, trackLocalLongRun: vi.fn(), releaseLocalLongRun: vi.fn() })
 
   /** The renderer's service on main's own viewer IPC; `toMain` and `toRenderer` deliver one event to one side, `emit` to both. */
-  async function openStudio() {
+  async function openStudio(stop: (input: { runId: string }) => Promise<unknown> = async ({ runId }) => ({ ok: true, value: { runId, stopped: true, found: true } })) {
     let nextRun = 1, toRenderer: (event: SsisExecutionEvent) => void = () => {}
     const activeRuns: { runId: string; packageId: string }[] = []
     const control = vi.fn(async (input: object) => ({ ok: true, value: { ...input, applied: true, found: true, state: 'detached' } }))
@@ -1314,7 +1314,8 @@ describe('a run whose Data Viewers or package tab are closed', () => {
           activeRuns.splice(0, activeRuns.length, { runId, packageId: 'pkg-1' })
           return { ok: true, value: { supported: true, runId, packageName: 'LongLoop.dtsx', scope: 'package', targetBand: '16.0' } }
         },
-        stopExecution: async ({ runId }: { runId: string }) => ({ ok: true, value: { runId, stopped: true, found: true } }),
+        stopExecution: stop,
+        closeSolution: async () => ({ ok: false, error: 'The solution is still in use.' }), unloadProject: async () => ({ ok: false, error: 'The project is still in use.' }),
         controlDataViewer: control,
         scrubDataViewers: (input: unknown) => handlers.get('varia:ssis-studio-viewer-scrub')!({}, input),
         onWorkspaceChanged: () => () => {}, onRecentChanged: () => () => {},
@@ -1374,11 +1375,48 @@ describe('a run whose Data Viewers or package tab are closed', () => {
     emit(second.started, first.meta('dv-late'), second.meta('dv-1'), second.batch('dv-1'))
     expect([viewers(), studio.dataViewersClosed('pkg-1')]).toEqual([['dv-1'], false])
 
-    // A closed solution ends the run for the window: nothing of it counts any more.
-    await studio.deactivate()
-    emit(second.log('Too late'), second.batch('dv-1'), second.canceled)
-    expect([execution()?.logs, execution()?.status, viewers()]).toEqual([[], 'running', []])
     longRuns.dispose()
+    studio.dispose()
+  })
+
+  const closings: [string, (studio: SsisStudioService) => Promise<unknown>][] = [
+    ['turning SSIS Studio off', studio => studio.deactivate()],
+    ['a solution close that fails', studio => studio.closeSolution()],
+    ['a project unload that fails', studio => studio.unloadProject('proj-1')]
+  ]
+  it.each(closings)('ends as Canceled when %s stops it, and takes nothing more', async (_, close) => {
+    const { studio, emit, run, execution, viewers } = await openStudio(), first = of('run-1')
+    await run()
+    emit(first.started, first.task, first.meta('dv-1'))
+    await close(studio)
+    const ended = execution()
+    expect(ended).toMatchObject({ runId: 'run-1', status: 'cancelled', nodeStatuses: { 'loop-1': 'cancelled' } })
+    expect(studio.getSnapshot().perfByPackage['pkg-1']?.status).toBe('cancelled')
+    emit(first.log('Too late'), first.task, first.batch('dv-1'), { ...first.canceled, status: 'failed' } as SsisExecutionEvent)
+    expect([execution(), viewers()]).toEqual([ended, []])
+    studio.dispose()
+  })
+
+  it('ends as Canceled also when it was stopped before it reported its start', async () => {
+    const { studio, run, execution } = await openStudio()
+    await run()
+    expect(execution()?.status).toBe('starting')
+    await studio.deactivate()
+    expect(execution()?.status).toBe('cancelled')
+    studio.dispose()
+  })
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['is refused', async () => ({ ok: false, error: 'The host did not answer.' })],
+    ['breaks off', async () => { throw new Error('The window lost its host.') }],
+    ['finds no such run', async () => ({ ok: true, value: { runId: 'run-1', stopped: false, found: false } })]
+  ])('is not called canceled when its stop %s, and is still ignored', async (_, stop) => {
+    const { studio, emit, run, execution, viewers } = await openStudio(stop), first = of('run-1')
+    await run()
+    emit(first.started, first.task)
+    await studio.deactivate()
+    emit(first.log('Too late'), first.batch('dv-1'))
+    expect([execution()?.status, execution()?.nodeStatuses['loop-1'], execution()?.logs, viewers()]).toEqual(['running', 'running', [], []])
     studio.dispose()
   })
 

@@ -1179,13 +1179,24 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Saves never replace outside changes unasked.** Every load of a package or `.conmgr` returns the file's SHA-256, the
     editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
     file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
-    behind Varia's own writes through. In the renderer every such save goes through `saveUnlessChanged`; a new editor of a
-    package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on `onDidReloadPackage`. An
-    Overwrite answer covers only the versions editors held when it was given, so every load reports its version to
-    `PackageChangeGuard.give`. The native Windows editors, whose package main holds, save only through `savePackageXml`
-    (`src/main/ssis-studio/package-xml-save.ts`), which asks the same question; the renderer opens them through
-    `nativeEditor`, so their answers count for the package's other editors too. The check on focus leaves out a package
-    whose save (or native editor) is still running and comes back to it when that ends.
+    behind Varia's own writes through. An editor takes over a newer version only together with the content read from it: a
+    canvas that keeps its own model over a shared-script link keeps its version too (`packageChangedOutside` tells it
+    whether another program changed the file). In the renderer every such save goes through `saveUnlessChanged`; a new
+    editor of a package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on
+    `onDidReloadPackage`. An Overwrite answer covers only the versions editors held when it was given, so every load
+    reports its version to `PackageChangeGuard.give`. The native Windows editors, whose package main holds, save only
+    through `savePackageXml` (`src/main/ssis-studio/package-xml-save.ts`), which asks the same question; the renderer
+    opens them through `nativeEditor`, so their answers count for the package's other editors too. The check on focus
+    leaves out a package whose save (or native editor) is still running and comes back to it when that ends.
+  - **A shared-script link locks its package.** `PackageLinkLock` (`ssisStudio.packageLinks`) is the one owner of that state,
+    from the link's first save until the canvas has the result. A new way to change a package asks `refuse` first, and work
+    that reads or writes its file runs through `after`, or through `track` when the link itself needs it. Work given to
+    `after` never asks about unsaved editors, as their save may start a link that waits for it. A close that asks about
+    several documents calls `leaveDocument` after each Don't Save, which stops what that editor is linking or applying.
+    It then waits for the links in the packages it is about, and closing Varia for all of them (`whenLinked`), in both
+    cases also for a link that still waits for its turn (`whenNoneLeft`). Anything else that waits with `whenFree` asks
+    `runs` or `isLocked` again before it goes on, as the next link may have begun. A refused
+    change that is made after the link waits with `whenEditable`, so that a waiting save or close comes after it.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
     `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the
@@ -1305,7 +1316,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     and scrubbed on close, run start, solution close, and `resetRendererState`. A scrub of a package's viewers closes them for the
     whole run in main and in the renderer (`closedViewerRuns`, the one place that says so there), and `detachActiveDataViewers`
     first detaches each of them in the runner, so that none stays paused unseen; it never hides the run's status, log, Timeline
-    or completion. Only a run whose solution closed is ignored entirely (`tombstonedRunPackages`).
+    or completion. Only a run whose package is gone, or that `stopActiveExecutions` stopped, is ignored entirely
+    (`tombstonedRunPackages`). A stop that succeeded ends that run's entry as canceled, since the package can stay open (SSIS
+    Studio turned off, or a close that failed); a failed stop leaves the entry as it was.
     A viewer that a failure or Stop cuts short ends with a `released` status and its final counts, never `detached`, which is only the
     user's Detach; main compares those counts with the rows it delivered, and does so once more for every viewer as a run ends.
   - **Solution Search, Multi-Server Env Matrix & Offline Linter / On-Demand Validate.** `SsisSolutionSearchEngine` maintains

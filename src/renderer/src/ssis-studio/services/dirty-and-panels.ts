@@ -28,7 +28,8 @@ import type {
 } from '../../../../shared/ssis-studio/scripts'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../../services/files'
-import { isPackageDesignerDirtyDoc, isPackageDirtyDoc, ssisEditorPackageId, ssisEditorsWithChanges, type SsisEditorKind } from './changed-files'
+import { isPackageDesignerDirtyDoc, isPackageDirtyDoc, saveOneByOne, ssisEditorPackageId, ssisEditorsWithChanges, waitForLink, type SsisEditorKind } from './changed-files'
+import { confirmDirtyBySelector, type LinkedIn } from './dirty-questions'
 import { unwrap, type RegisterDirtyDocumentOptions, type SsisOpenPackageRef, type SsisServiceHost } from './types'
 
 /**
@@ -39,6 +40,7 @@ export class SsisDirtyAndPanelsController {
   private openingScriptKey: string | null = null
   private panelCloseHandler: ((panelId: string) => Promise<boolean> | boolean) | null = null
   private activePropertiesTargetProvider: (() => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null) | null = null
+  private shownVariablesPackage: (() => string | undefined) | null = null
   private hasPackageTab: ((packageId: string) => boolean) | null = null
   /** What opens once the question about a package's unsaved properties is answered: the latest request for it. */
   private readonly openingPackages = new Map<string, () => void>()
@@ -47,6 +49,7 @@ export class SsisDirtyAndPanelsController {
   readonly dirtyCloseGuard: SsisDirtyCloseGuard = {
     dirtyDocuments: () => this.host.getSnapshot().dirtyDocuments,
     saveDocument: async id => {
+      await waitForLink(this.host, id)
       const entry = this.host.dirtyMap.get(id)
       if (!entry) return true
       const saved = await entry.onSave()
@@ -54,6 +57,9 @@ export class SsisDirtyAndPanelsController {
         this.host.dirtyMap.delete(id)
         this.host.syncDirtyList()
       }
+      // What is unsaved next can include a value from Properties that the link of this editor held back.
+      const editorOf = ssisEditorPackageId(entry.doc)
+      if (saved && editorOf) while (this.host.packageLinks.runs(editorOf)) await this.host.packageLinks.whenFree(editorOf)
       return saved
     },
     documentRevision: id => this.host.dirtyMap.get(id)?.doc.revision,
@@ -63,7 +69,9 @@ export class SsisDirtyAndPanelsController {
       // A package has no window of its own to bring forward: the editor asked about last stands in for it.
       if (id !== undefined) [id, ...[...answered].reverse()].map(other => dirtyMap.get(other)?.onCancel).find(raise => raise)?.()
     },
-    prepareClose: id => { this.host.dirtyMap.get(id)?.onPrepare?.() }
+    prepareClose: id => { this.host.dirtyMap.get(id)?.onPrepare?.() },
+    leaveDocument: async id => { await this.host.dirtyMap.get(id)?.onLeave?.() },
+    whenLinked: () => this.host.packageLinks.whenNoneLeft()
   }
 
   constructor(
@@ -86,6 +94,18 @@ export class SsisDirtyAndPanelsController {
   ): Disposable {
     this.activePropertiesTargetProvider = provider
     return { dispose: () => { if (this.activePropertiesTargetProvider === provider) this.activePropertiesTargetProvider = null } }
+  }
+
+  /** The package whose variables the Variables pane shows, which need not be the one whose tab is in front. */
+  registerVariablesPackageProvider(provider: () => string | undefined): Disposable {
+    this.shownVariablesPackage = provider
+    return { dispose: () => { if (this.shownVariablesPackage === provider) this.shownVariablesPackage = null } }
+  }
+
+  /** The unsaved edits in the Variables pane. Another package can have some too, out of view. */
+  private shownVariablesDocs(): readonly SsisDirtyDocument[] {
+    const packageId = this.shownVariablesPackage?.()
+    return packageId === undefined ? [] : this.host.getSnapshot().dirtyDocuments.filter(doc => doc.id === `ssis-vars:${packageId}`)
   }
 
   /** The document tabs, which also hold packages restored at startup that `openPackages` does not have. */
@@ -156,63 +176,8 @@ export class SsisDirtyAndPanelsController {
     return true
   }
 
-  private async confirmDirtyBySelector(
-    selectDocs: () => readonly SsisDirtyDocument[],
-    options?: { readonly commitDiscard?: boolean }
-  ): Promise<boolean> {
-    const commitDiscard = options?.commitDiscard ?? true
-    const discardedRevisions = new Map<string, number>()
-    let canceledId: string | undefined, settled = false
-    try {
-      settled = await this.askDirtyBySelector(selectDocs, discardedRevisions, id => { canceledId = id })
-    } finally {
-      if (!settled && !this.host.isDisposed()) this.dirtyCloseGuard.cancelClose?.(canceledId, [...discardedRevisions.keys()])
-    }
-    if (settled && commitDiscard) for (const id of discardedRevisions.keys()) this.discardDirtyDocument(id)
-    return settled
-  }
-
-  private async askDirtyBySelector(
-    selectDocs: () => readonly SsisDirtyDocument[],
-    discardedRevisions: Map<string, number>,
-    canceled: (id: string) => void
-  ): Promise<boolean> {
-    const skippedIds = new Set<string>()
-    for (;;) {
-      const nextDoc = selectDocs().find(doc => !discardedRevisions.has(doc.id) && !skippedIds.has(doc.id))
-      if (!nextDoc) break
-      this.dirtyCloseGuard.prepareClose?.(nextDoc.id)
-      const liveEntry = this.host.dirtyMap.get(nextDoc.id)
-      const doc = liveEntry?.doc ?? nextDoc
-      const decision = unwrap(await this.host.api.confirmClose(doc.name))
-      if (this.host.isDisposed()) return false
-      if (decision === 'cancel') {
-        canceled(doc.id)
-        return false
-      }
-      if (decision === 'save') {
-        const saved = await this.dirtyCloseGuard.saveDocument(doc.id)
-        if (!saved || this.host.isDisposed()) return false
-        if (this.host.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
-          throw new Error(`${doc.name} changed while saving. Review the latest changes before closing.`)
-        }
-        if (!liveEntry) skippedIds.add(doc.id)
-      } else {
-        const current = this.host.dirtyMap.get(doc.id)
-        if (current && current.doc.revision !== doc.revision) {
-          throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing.`)
-        }
-        if (current) discardedRevisions.set(doc.id, doc.revision)
-        else skippedIds.add(doc.id)
-      }
-    }
-    for (const [id, approvedRev] of discardedRevisions) {
-      const current = this.host.dirtyMap.get(id)
-      if (current && current.doc.revision !== approvedRev) {
-        throw new Error(`${current.doc.name} changed while confirming close. Review the latest changes before closing.`)
-      }
-    }
-    return true
+  private confirmDirtyBySelector(selectDocs: () => readonly SsisDirtyDocument[], linkedIn: LinkedIn, options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
+    return confirmDirtyBySelector(this.host, this.dirtyCloseGuard, id => this.discardDirtyDocument(id), selectDocs, linkedIn, options)
   }
 
   async confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
@@ -227,13 +192,16 @@ export class SsisDirtyAndPanelsController {
       )
       if (matched.length > 0) return matched
       return docs.filter(doc => this.host.dirtyMap.has(doc.id))
-    }, options)
+    }, packageId => docs.some(doc => isPackageDirtyDoc(doc, packageId)), options)
   }
 
   async confirmDirty(
     scope?: string | ReadonlySet<string>,
     options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }
   ): Promise<boolean> {
+    const projectIds = typeof scope === 'string' ? [scope] : [...scope ?? []], packageIds = options?.packageIds
+    const inScope = (packageId: string): boolean => packageIds?.has(packageId)
+      || projectIds.some(id => this.host.projectById(id)?.packages.some(pkg => pkg.id === packageId))
     return this.confirmDirtyBySelector(() => {
       const all = this.host.getSnapshot().dirtyDocuments
       if (!scope && !options?.packageIds) return all
@@ -242,7 +210,7 @@ export class SsisDirtyAndPanelsController {
         if (scope instanceof Set && doc.projectId && scope.has(doc.projectId)) return true
         return [...options?.packageIds ?? []].some(pkgId => isPackageDirtyDoc(doc, pkgId))
       })
-    }, options)
+    }, scope || packageIds ? inScope : undefined, options)
   }
 
   private async confirmDirtyScript(sessionId: string): Promise<boolean> {
@@ -276,14 +244,7 @@ export class SsisDirtyAndPanelsController {
         const projectId = panelId.slice('ssis-params-'.length)
         return snap.dirtyDocuments.filter(doc => doc.id === `ssis-params:${projectId}`).map(doc => doc.id)
       }
-      if (panelId === 'ssis-variables-dock') {
-        const varDocs = snap.dirtyDocuments.filter(doc => doc.id.startsWith('ssis-vars:'))
-        if (snap.activePackageId) {
-          const matched = varDocs.filter(doc => doc.id === `ssis-vars:${snap.activePackageId}`)
-          if (matched.length > 0) return matched.map(doc => doc.id)
-        }
-        return varDocs.map(doc => doc.id)
-      }
+      if (panelId === 'ssis-variables-dock') return this.shownVariablesDocs().map(doc => doc.id)
       if (panelId === 'ssis-properties-dock') {
         const target = this.activePropertiesTargetProvider?.()
         if (target?.livePackageId) {
@@ -319,25 +280,13 @@ export class SsisDirtyAndPanelsController {
   }
 
   canSaveActive(): boolean { return this.activeDirtyIds().length > 0 }
-  saveActive(): Promise<boolean> { return this.saveEach(() => this.activeDirtyIds()) }
-
-  /** Saves the documents one by one, as they change. A package whose open editor could not apply its changes is not written without them. */
-  private async saveEach(dirtyIds: () => readonly string[]): Promise<boolean> {
-    const attempted = new Set<string>(), heldBack = new Set<string>()
-    let allSaved = true
-    for (;;) {
-      const nextId = dirtyIds().find(id => !attempted.has(id) && ![...heldBack].some(packageId => isPackageDesignerDirtyDoc(id, packageId)))
-      if (!nextId) break
-      attempted.add(nextId)
-      const editorOf = ssisEditorPackageId(this.host.dirtyMap.get(nextId)?.doc ?? nextId)
-      if (await this.dirtyCloseGuard.saveDocument(nextId)) continue
-      allSaved = false
-      if (editorOf) heldBack.add(editorOf)
-    }
-    return attempted.size > 0 && allSaved
+  saveActive(): Promise<boolean> {
+    // Once it has saved, the Variables pane can move on to another package, which is not what was to be saved.
+    const shown = this.host.getSnapshot().activePanelId === 'ssis-variables-dock' ? this.activeDirtyIds() : undefined
+    return saveOneByOne(this.dirtyCloseGuard, this.host.dirtyMap, () => shown ?? this.activeDirtyIds())
   }
   hasDirtyDocuments(): boolean { return this.host.getSnapshot().dirtyDocuments.length > 0 }
-  saveAllDirty(): Promise<boolean> { return this.saveEach(() => this.host.getSnapshot().dirtyDocuments.map(doc => doc.id)) }
+  saveAllDirty(): Promise<boolean> { return saveOneByOne(this.dirtyCloseGuard, this.host.dirtyMap, () => this.host.getSnapshot().dirtyDocuments.map(doc => doc.id)) }
   canCloseActive(): boolean {
     const snap = this.host.getSnapshot()
     const panelId = snap.activePanelId
@@ -363,7 +312,7 @@ export class SsisDirtyAndPanelsController {
       if (panelId.startsWith('ssis-params-') || panelId.startsWith('ssis-env-matrix-') || panelId === 'ssis-variables-dock') {
         if (this.panelCloseHandler) return await this.panelCloseHandler(panelId)
         if (panelId.startsWith('ssis-params-')) return this.confirmDirtyDocument(`ssis-params:${panelId.slice('ssis-params-'.length)}`)
-        if (panelId === 'ssis-variables-dock') return this.confirmDirtyDocs(snap.dirtyDocuments.filter(doc => doc.id.startsWith('ssis-vars:')))
+        if (panelId === 'ssis-variables-dock') return this.confirmDirtyDocs(this.shownVariablesDocs())
         return true
       }
       return false
@@ -435,7 +384,8 @@ export class SsisDirtyAndPanelsController {
   async confirmPackageEditorsDirty(packageId: string, kinds?: readonly SsisEditorKind[]): Promise<boolean> {
     try {
       const ok = await this.confirmDirtyBySelector(
-        () => ssisEditorsWithChanges(this.host.getSnapshot().dirtyDocuments, packageId, kinds)
+        () => ssisEditorsWithChanges(this.host.getSnapshot().dirtyDocuments, packageId, kinds),
+        packageId
       )
       return ok && !this.host.isDisposed()
     } catch (error) {
@@ -447,7 +397,8 @@ export class SsisDirtyAndPanelsController {
   async confirmPackageDirty(packageId: string): Promise<boolean> {
     try {
       const ok = await this.confirmDirtyBySelector(
-        () => this.host.getSnapshot().dirtyDocuments.filter(doc => isPackageDesignerDirtyDoc(doc.id, packageId))
+        () => this.host.getSnapshot().dirtyDocuments.filter(doc => isPackageDesignerDirtyDoc(doc.id, packageId)),
+        packageId
       )
       return ok && !this.host.isDisposed()
     } catch (error) {
