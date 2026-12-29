@@ -2,7 +2,6 @@
 import { useMemo, useRef, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
 import {
   addCustomExecutableAttribute,
@@ -18,6 +17,7 @@ import {
 import Icon from '../../Icon'
 import { unlistedSettingsNote } from './editor-router'
 import SsisPropertyGrid from '../properties/SsisPropertyGrid'
+import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface GenericExecutablePropertyGridProps {
   readonly mode: 'executable'
@@ -60,6 +60,7 @@ function GenericExecutableGrid({
   onOpenWinForms,
   winFormsDisabledReason
 }: GenericExecutablePropertyGridProps) {
+  const openExpression = useExpressionOpener()
   const [draft, setDraft] = useState<SsisExecutableDto>(executable)
   const descriptors = useMemo(() => buildExecutablePropertyDescriptors(draft, connections), [draft, connections])
 
@@ -81,7 +82,7 @@ function GenericExecutableGrid({
     if (!exprName) return null
     // The value itself is the expression, not a property expression that overrides it.
     const isValue = Boolean(descriptor.expressionEditor && !descriptor.supportsExpression)
-    const res = await openExpressionEditor({
+    const res = await openExpression({
       projectId: projectId ?? packageId,
       packageId,
       scopeId: executable.refId,
@@ -123,6 +124,7 @@ function GenericExecutableGrid({
     })
   }
 
+  useRegisterSsisEditorApply(() => { onApply(draft); return true }, () => draft)
   const note = unlistedSettingsNote({ executable, descriptors, nativeEditor: Boolean(onOpenWinForms) })
   return <div className="ssis-ed-shell">
     {note && <p className="ssis-ed-hint ssis-ed-unlisted">{note}</p>}
@@ -178,16 +180,18 @@ function GenericDataFlowGrid({
     })
   }
 
-  const handleSave = () => {
+  const buildUpdated = (): SsisDataFlowComponentDto => {
     const props = draft.properties ?? []
     const sqlProp = props.find(p => p.name.toLowerCase() === 'sqlcommand')
     const rowsetProp = props.find(p => p.name.toLowerCase() === 'openrowset')
-    onApply({
+    return {
       ...draft,
       sqlCommand: sqlProp ? (sqlProp.value?.trim() || undefined) : draft.sqlCommand,
       openRowset: rowsetProp ? (rowsetProp.value?.trim() || undefined) : draft.openRowset
-    })
+    }
   }
+  const handleSave = () => { onApply(buildUpdated()) }
+  useRegisterSsisEditorApply(() => { handleSave(); return true }, buildUpdated)
 
   const note = unlistedSettingsNote({ component, descriptors })
   return <div className="ssis-ed-shell">

@@ -1913,6 +1913,22 @@ describe('Round 3 Editor Surfaces regressions', () => {
     expect(document.activeElement).toBe(pane.querySelector('.cross-engine-add-btn:not(.cross-engine-more-btn)'))
   })
 
+  it('takes no change to the targets from the start of a run, but grays them only once the run is seen running', async () => {
+    vi.useFakeTimers()
+    const { connections, documents, queries, mount } = uiFixture()
+    addSqlConnection(connections, 'sql-1', 'SQL One', { database: 'SalesDB' })
+    const tab = documents.openMultiQuery({ mode: 'cross', sql: 'SELECT 1;', bigQuerySql: 'SELECT 1;', targets: [{ connectionId: 'sql-1', provider: 'sqlserver', database: 'SalesDB', enabled: true }] })
+    const running = vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { queryId: 'run-1', connectionId: 'sql-1', startedAt: Date.now() } } } as never)
+    const { host } = await mount(createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: createRef<HTMLDivElement>() }))
+    const chips = host.querySelector<HTMLElement>('.cross-engine-pane[data-cross-dialect="sqlserver"] .cross-engine-chips')!
+    expect([...chips.querySelectorAll('button')].map(button => button.disabled)).toEqual([true, true])
+    expect(chips.dataset.runStarting).toBe('')
+    await act(async () => { vi.advanceTimersByTime(300) })
+    expect(chips.dataset.runStarting).toBeUndefined()
+    expect(chips.querySelector('button')!.disabled).toBe(true)
+    running.mockRestore()
+  })
+
   it('keeps the caret\'s line in view when a strip takes the editor\'s last lines, and scrolls for nothing else', () => {
     const line = 18
     const editorAt = (caret: number, room: () => number, scrollWidth = 300) => {

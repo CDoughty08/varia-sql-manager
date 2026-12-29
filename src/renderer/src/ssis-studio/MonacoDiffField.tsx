@@ -6,10 +6,11 @@ import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { ssisDiffLanguages, type SsisDiffLanguage } from '../../../shared/ssis-studio/diff'
 import { typeScale } from '../../../shared/theme/metrics'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
-import { markWhenItFits, ownDiffEditor } from '../diff/own-diff-editor'
+import { markWhenItFits, ownDiffEditor, updateDiffLayout } from '../diff/own-diff-editor'
 import { editorFontFamily } from '../fonts'
 import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
+import ReservedLabel from '../kit/ReservedLabel'
 
 const LANGUAGE_LABELS: Readonly<Record<SsisDiffLanguage, string>> = {
   googlesql: 'GoogleSQL (BigQuery)',
@@ -41,6 +42,9 @@ export interface MonacoDiffFieldProps {
   readonly detectedLanguage: SsisDiffLanguage
   readonly languageOverride?: SsisDiffLanguage
   readonly onLanguageOverrideChange?: (language: SsisDiffLanguage | undefined) => void
+  /** The layout the person chose, for a view that shows one comparison after another. Undefined lets the room decide. */
+  readonly sideBySideChoice?: boolean
+  readonly onSideBySideChoice?: (sideBySide: boolean) => void
   readonly title?: string
   readonly beforeLabel?: string
   readonly afterLabel?: string
@@ -57,6 +61,8 @@ export default function MonacoDiffField({
   detectedLanguage,
   languageOverride,
   onLanguageOverrideChange,
+  sideBySideChoice,
+  onSideBySideChoice,
   title,
   beforeLabel,
   afterLabel,
@@ -72,7 +78,8 @@ export default function MonacoDiffField({
 
   const [localOverride, setLocalOverride] = useState<SsisDiffLanguage | undefined>(undefined)
   // Until the person chooses a layout the room decides, and the switch says which one that is.
-  const [chosen, setChosen] = useState<boolean>()
+  const [localChoice, setLocalChoice] = useState<boolean>()
+  const chosen = onSideBySideChoice ? sideBySideChoice : localChoice
   const [roomy, setRoomy] = useState(true)
   const sideBySide = chosen ?? roomy
 
@@ -174,12 +181,11 @@ export default function MonacoDiffField({
 
     const unsubscribeOptions = editorOptionsService?.subscribe
       ? editorOptionsService.subscribe(() => {
-          diffEditor.updateOptions({
+          updateDiffLayout(diffEditor, sideBySideRef.current, {
             ...editorOptionsService.monacoOptions(),
             fontFamily: editorFontFamily,
             readOnly: true,
             originalEditable: false,
-            renderSideBySide: sideBySideRef.current,
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
             wordWrap: 'on',
@@ -213,7 +219,7 @@ export default function MonacoDiffField({
   }, [monacoApi, activeLanguage])
 
   useEffect(() => {
-    diffEditorRef.current?.updateOptions({ renderSideBySide: sideBySide })
+    if (diffEditorRef.current) updateDiffLayout(diffEditorRef.current, sideBySide)
   }, [sideBySide])
 
   const minHeight = Math.max(180, height)
@@ -250,10 +256,10 @@ export default function MonacoDiffField({
           className={`ui-button ssis-diff-mode-toggle${sideBySide ? ' is-active' : ''}`}
           data-control-variant="secondary"
           title={sideBySide ? 'Switch to inline diff' : 'Switch to side-by-side diff'}
-          onClick={() => setChosen(!sideBySide)}
+          onClick={() => (onSideBySideChoice ?? setLocalChoice)(!sideBySide)}
         >
           <Icon name="split-horizontal" />
-          <span>{sideBySide ? 'Side-by-Side' : 'Inline'}</span>
+          <ReservedLabel text={sideBySide ? 'Side-by-Side' : 'Inline'} options={['Side-by-Side', 'Inline']} />
         </button>
         {onClose && <button
           type="button"

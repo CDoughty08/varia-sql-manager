@@ -13,7 +13,7 @@ internal enum TrackedFilterKind { None, QueryId, SearchText }
 /// (Major >= 14), Azure SQL Database (EngineEdition 5), and Azure SQL Managed Instance (EngineEdition 8).</summary>
 internal static partial class QueryStoreSql
 {
-    public const string Prologue = "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
+    public const string Prologue = OwnSql.Marker + "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SET LOCK_TIMEOUT 1000; SET DEADLOCK_PRIORITY LOW;\n";
 
     /// <summary>The server's time, which every window is measured from: this machine's clock may be minutes off it.</summary>
     public const string ServerTimeSql = Prologue + "SELECT SYSDATETIMEOFFSET() AS server_time;";

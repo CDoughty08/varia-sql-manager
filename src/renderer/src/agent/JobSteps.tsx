@@ -363,12 +363,13 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
   const id = `agent-step-${state.id}`
   const update = (patch: Partial<AgentStepDraft>) => service.updateStep(state.id, step.key, patch)
   // An SSIS step shows fields or text as it was when opened (or its type was chosen), not as each keystroke leaves it, so typing never swaps
-  // the editor away; Show as fields switches once the text parses.
+  // the editor away; Show as fields switches once the text parses, and Choose a package… clears one that does not. Undo's text comes back as text.
   const ssisAsText = () => step.subsystem === 'SSIS' && !!step.command.trim() && !parseSsisCommand(step.command)
   const [ssisText, setSsisText] = useState(ssisAsText)
   const focusNext = useFocusNext()
   const [decided, setDecided] = useState(`${step.key} ${step.subsystem}`)
   if (decided !== `${step.key} ${step.subsystem}`) { setDecided(`${step.key} ${step.subsystem}`); setSsisText(ssisAsText()) }
+  else if (!ssisText && ssisAsText()) setSsisText(true)
   const types = model.subsystems?.length ? model.subsystems : [...mainTypes]
   const more = types.filter(type => !(mainTypes as readonly string[]).includes(type))
   const flowNote = problemText(problems, step.key, 'flow')
@@ -459,7 +460,12 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
       <div className="agent-step-command-head">
         <span id={`${id}-command-label`}>Command</span>
         {step.subsystem === 'SSIS' && <span className="field-note"><Icon name="info" />{stepText.unmodelled}</span>}
-        {step.subsystem === 'SSIS' && (!step.command.trim() || parseSsisCommand(step.command)) && <button type="button" onClick={event => { const doc = event.currentTarget.ownerDocument; focusNext(() => doc.getElementById(`${id}-package`)); setSsisText(false) }}>Show as fields</button>}
+        {step.subsystem === 'SSIS' && <button type="button" disabled={ssisAsText() && !editable} onClick={event => {
+          const doc = event.currentTarget.ownerDocument
+          if (ssisAsText()) service.clearStepText(state.id, step.key)
+          focusNext(() => doc.getElementById(`${id}-package`))
+          setSsisText(false)
+        }}>{ssisAsText() ? stepText.choosePackage : stepText.asFields}</button>}
         <span className="agent-step-inline">
           {step.subsystem === 'TSQL' && <button type="button" onClick={() => void service.parseStep(state.id, step.key)} disabled={parse?.running}><Icon name="parse" />Parse</button>}
           {step.subsystem === 'TSQL' && <button type="button" onClick={() => service.openStepInQuery(state.id, step.key)}><Icon name="link-external" />Open in query window</button>}

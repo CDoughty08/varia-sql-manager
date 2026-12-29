@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { DiffMatch } from '../../../shared/contracts'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import { useWorkbench } from '../core/WorkbenchContext'
-import { windows } from '../core/windows'
+import { watchCovered, windows } from '../core/windows'
 import { sqlTypeLabel } from '../grid/measure'
 import { focusOutput } from '../contributions/output-focus'
 import { trapFocus } from '../trap-focus'
@@ -95,9 +95,10 @@ export default function MatchMenu({ tabId, entryKey, state, anchor, focusBack, o
     const press = (event: PointerEvent) => { const target = event.target as Element; if (!card.current?.contains(target) && !target.closest?.('.rg-compare-match')) onClose() }
     const blur = () => onClose()
     const adoption = windows.onDidAdopt(() => { if (home.current?.ownerDocument.body !== host) onClose() })
+    const covered = watchCovered(element, () => onClose())
     doc.addEventListener('pointerdown', press, true)
     view?.addEventListener('blur', blur)
-    return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur); adoption.dispose() }
+    return () => { doc.removeEventListener('pointerdown', press, true); view?.removeEventListener('blur', blur); adoption.dispose(); covered.dispose() }
   }, [host, onClose])
   // Unmounted while still open (its pane hidden, its grid unmounted), it closes, so it never shows again unasked later.
   // A remount in the same task (StrictMode, a popout's adoption) keeps it.

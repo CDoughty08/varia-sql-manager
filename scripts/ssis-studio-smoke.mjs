@@ -22,10 +22,13 @@ import {
   menubar,
   menuItemNames,
   openMenus,
+  queryPlanButton,
+  queryPlanMenu,
   paneGroup,
   popoutTab,
   popoutTabs,
   searchBox,
+  ssisDiffFit,
   ssisDocumentTab,
   ssisDocumentTabs,
   ssisEditorGroups,
@@ -609,7 +612,11 @@ try {
   }
   // The first switch by keyboard puts the focus in SSIS Studio, and what the title bar holds stays where it was.
   const sqlPlaces = await places()
+  // A menu drawn in the page's body goes with its workspace: a switch by key presses nothing outside it.
+  await queryPlanButton(page).click()
+  await expect(queryPlanMenu(page)).toBeVisible()
   await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(queryPlanMenu(page)).toHaveCount(0)
   await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
   await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('New SSIS Project')
   expect(await places()).toEqual(sqlPlaces)
@@ -854,7 +861,7 @@ try {
   await expect(paramsGrid).toBeVisible()
   await expect(paramsGrid.getByLabel('Parameter name BatchName')).toHaveValue('BatchName')
   await expect(paramsGrid.getByLabel('Parameter name ApiToken')).toHaveValue('ApiToken')
-  await expect(paramsGrid.getByText('Masked (has value)', { exact: true })).toBeVisible()
+  await expect(paramsGrid.getByText('Has value, not saved to file', { exact: true })).toBeVisible()
   expect(await paramsGrid.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
   // Verify Design Value input expands well past legacy 122px cap on wide 1600x1000 viewport and secret editor buttons stay contained inside their cell.
   const batchValBox = await paramsGrid.getByLabel('Value for BatchName').boundingBox()
@@ -1498,6 +1505,14 @@ try {
   await cpTargetBtn.click()
   const targetMenu = page.getByRole('menu', { name: 'Execution targets' })
   await expect(targetMenu).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(sqlTab).toHaveAttribute('aria-selected', 'true')
+  await expect(targetMenu).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+Shift+W')
+  await expect(ssisTab).toHaveAttribute('aria-selected', 'true')
+  await expect(targetMenu).toHaveCount(0)
+  await cpTargetBtn.click()
+  await expect(targetMenu).toBeVisible()
   await targetMenu.getByRole('menuitemradio', { name: /Local \(\.NET Cross-Platform\)/ }).click()
   await expect(cpTargetBtn).toHaveAttribute('aria-label', /Local \(\.NET Cross-Platform\)/)
 
@@ -1714,7 +1729,6 @@ try {
   await diffView.getByRole('button', { name: 'Compare Offline', exact: true }).click()
   await expect(diffView.getByLabel('Diff overlay legend')).toBeVisible({ timeout: 15_000 })
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
-  await expect(diffView.getByTestId('ssis-semantic-diff-close')).toBeVisible()
   // A narrow pane has less room than the canvas's legend and zoom controls want: the legend gives way, and neither is cut off.
   const cutOff = await diffView.getByTestId('ssis-diff-canvas').evaluate(pane => {
     pane.style.maxWidth = '300px'
@@ -1724,6 +1738,11 @@ try {
     return { width: right - left, count: items.length, cut: items.filter(({ box }) => box.left < left || box.right > right).map(({ name }) => name) }
   })
   expect(cutOff).toEqual({ width: 300, count: 7, cut: [] })
+  // At the smallest usual window both side panes leave the comparison about this much: every control fits and the code can be read.
+  await diffView.evaluate(view => { view.style.maxWidth = '414px' })
+  await expect(diffView.getByRole('combobox', { name: 'Filter semantic changes' })).toBeVisible()
+  expect(await ssisDiffFit(diffView)).toEqual({ cut: [], countsOnOneLine: true })
+  await diffView.evaluate(view => { view.style.maxWidth = '' })
 
   // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through & durable diff restore.
   await overviewTab.click()
@@ -1744,12 +1763,12 @@ try {
   await expect(editorSurface(page).first()).toBeVisible()
   await expect.poll(async () => diffView.evaluate(el => getComputedStyle(el).visibility)).toBe('hidden')
 
-  // Switch back to SSIS Studio and close Semantic Diff via explicit header Close button.
+  // Switch back to SSIS Studio and close the comparison with its tab's Close button, the only one it has.
   await page.keyboard.press('ControlOrMeta+Shift+w')
   await expect(diffView).toBeVisible()
-  await diffView.getByTestId('ssis-semantic-diff-close').click()
+  await diffTab.getByRole('button', { name: /^Close/ }).click()
   await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0, { timeout: 10_000 })
-  console.log('SSIS Studio smoke [10/12]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch & Close button (#13) verified.')
+  console.log('SSIS Studio smoke [10/12]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch and closing with its tab verified.')
 
   // 10b. Unified WorkbenchEditorArea TabShelves: pin, split side-by-side, join, close all down to 0 tabs -> clean StartPage watermark (zero stuck last tab).
   await overviewTab.click()
@@ -2207,6 +2226,8 @@ try {
   await expect(restoredLoadSalesTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
   await expect(page.getByRole('contentinfo', { name: 'Status bar' })).toContainText('Finance Prod', { timeout: 10_000 })
   await expect(restoredLoadSalesTab.getByRole('button', { name: /Unpin LoadSales\.dtsx/ })).toBeVisible({ timeout: 10_000 })
+  // The package shown has the keyboard, on its canvas and not on the panel it loaded in: nothing was clicked.
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')), { timeout: 20_000 }).toMatch(/^SSIS (Control|Data) Flow Canvas$/)
   // Distinct root colors survived Hot Exit v5 restore.
   const restoredAccentA = await restoredLoadSalesTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
   const restoredAccentB = await restoredRefreshOpsTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())

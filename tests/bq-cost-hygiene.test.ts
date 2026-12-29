@@ -30,6 +30,7 @@ import { queryContribution } from '../src/renderer/src/contributions/query'
 import { workbenchFixture } from './fixtures/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import BigQueryCostChip, { costChip } from '../src/renderer/src/BigQueryCostChip'
+import { mayChangeSessionNames } from '../src/shared/googlesql/session-names'
 import ParameterPopover from '../src/renderer/src/bigquery/ParameterPopover'
 import { BigQuerySpendService, formatTodaySpendLabel } from '../src/renderer/src/bigquery/BigQuerySpendService'
 import {
@@ -756,7 +757,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
 
   function wideTableAdvisory(sql: string) {
     const wide210 = Array.from({ length: 210 }, (_, i) => ({ name: `col_${i}`, kind: 'bqColumn' as const, type: 'STRING', nullable: true }))
-    let modelText = sql, execution = 0, state: QueryState = {}
+    let modelText = sql, execution = 0, namesChanged = false, state: QueryState = {}
     let changed!: () => void
     let approve: (() => void) | undefined
     const notify = vi.fn()
@@ -783,7 +784,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
     }
     const editor = { getModel: () => model, pushUndoStop: vi.fn(), executeEdits: applyEdits }
     const deps: BigQueryCostHygieneDeps = {
-      queries: { getSnapshot: () => ({ 'tab-1': state }), executionVersion: () => execution, sessionLocation: () => undefined,
+      queries: { getSnapshot: () => ({ 'tab-1': state }), executionVersion: () => execution, sessionLocation: () => undefined, sessionNamesChanged: () => namesChanged,
         subscribe: fn => { changed = fn; return () => {} } },
       api: {
         languageLookup: async () => ({
@@ -838,7 +839,7 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       setWaiting(tabId?: string) { waiting = tabId },
       replace(text: string) { modelText = text },
       approve() { expect(approve).toBeDefined(); approve!() },
-      execute(next: QueryState) { execution++; state = next; changed() },
+      execute(next: QueryState, changesNames = mayChangeSessionNames(modelText)) { execution++; namesChanged ||= changesNames; state = next; changed() },
       dispose() { service.dispose(); quick.dispose() }
     }
   }
@@ -898,11 +899,235 @@ describe('BigQuery parameter validation, statement mapping, and cost-hygiene edg
       info: { defaultDataset: 'other', tempTableCount: 0, tempTables: [], transaction: 'none' } } })
     fx.approve()
     expect(fx.applyEdits).not.toHaveBeenCalled()
-    expect(fx.service.getSnapshot().has('tab-1')).toBe(false)
+    expect(fx.service.getSnapshot().get('tab-1')?.hints ?? []).toEqual([])
     expect(await fx.service.expandStarHint('tab-1', hint)).toBe(false)
     expect(await fx.service.refreshTab('tab-1')).toEqual([])
     expect(fx.confirmExpandStar).toHaveBeenCalledOnce()
     fx.dispose()
+  })
+
+  it('keeps its hints across runs that leave the session alone, and says so when a run may have changed what a name means', async () => {
+    const fx = wideTableAdvisory('SELECT * FROM analytics.huge_table')
+    const session = { connectionId: 'conn-1', info: { tempTables: [], tempTableCount: 0, transaction: 'none' as const } }
+    const [hint] = await fx.service.refreshTab('tab-1')
+    expect(hint.code).toBe('select-star-wide')
+    const before = fx.service.getSnapshot()
+    // Running, then done in a session of its own: nothing is taken away or checked again, so nothing blinks.
+    fx.execute({ running: { queryId: 'run-1', connectionId: 'conn-1', startedAt: 1 } })
+    expect(fx.service.getSnapshot()).toBe(before)
+    fx.execute({ bigQuerySession: session })
+    expect(fx.service.getSnapshot()).toBe(before)
+    expect(await fx.service.refreshTab('tab-1')).toEqual([hint])
+    // A run that set another default: the short name is not checked, and the state says so instead of going quiet.
+    fx.execute({ bigQuerySession: session }, true)
+    expect(await fx.service.refreshTab('tab-1')).toEqual([])
+    expect(fx.service.getSnapshot().get('tab-1')).toEqual({ hints: [], totalHints: 0, truncated: false, limited: true })
+    // A full name needs no default.
+    fx.replace('SELECT * FROM proj.analytics.huge_table')
+    expect((await fx.service.refreshTab('tab-1')).map(h => h.code)).toEqual(['select-star-wide'])
+    expect(fx.service.getSnapshot().get('tab-1')?.limited).toBeUndefined()
+    // Later runs change nothing more, so what is shown stays through them, with hints and without.
+    for (const text of ['SELECT * FROM proj.analytics.huge_table, orders', 'SELECT * FROM orders']) {
+      fx.replace(text)
+      await fx.service.refreshTab('tab-1')
+      const shown = fx.service.getSnapshot()
+      expect(shown.get('tab-1')?.limited).toBe(true)
+      fx.execute({ bigQuerySession: session, running: { queryId: 'run-2', connectionId: 'conn-1', startedAt: 2 } })
+      expect(fx.service.getSnapshot()).toBe(shown)
+      fx.execute({ bigQuerySession: { ...session } })
+      expect(fx.service.getSnapshot()).toBe(shown)
+    }
+    fx.dispose()
+  })
+
+  it.each([
+    ['SELECT * FROM `p.d.t` t, t.items', false],
+    ['SELECT * FROM p.d.t, t.items, items.parts', false],
+    ['SELECT * FROM `p.d.t` AS T CROSS JOIN t.items AS i LEFT JOIN i.parts', false],
+    ['SELECT * FROM `p.d.t` t, UNNEST(t.items) AS i, i.parts', false],
+    ['SELECT * FROM (SELECT * FROM `p.d.t`) x, x.items', false],
+    ['WITH c AS (SELECT * FROM `p.d.t`) SELECT * FROM c, c.items', false],
+    ['SELECT (SELECT COUNT(*) FROM t.items) FROM `p.d.t` t', false],
+    ['SELECT ARRAY(SELECT AS STRUCT * FROM t.items) FROM `p.d.t` t', false],
+    ['SELECT a FROM `p.d.t` t WHERE EXISTS (SELECT 1 FROM t.items WHERE (SELECT COUNT(*) FROM t.parts) > 1)', false],
+    ['SELECT a IS DISTINCT FROM b FROM `p.d.t` t', false],
+    ['SELECT *, a IS NOT DISTINCT FROM b FROM `p.d.t` t', false],
+    ['SELECT * FROM `p.d.t` t JOIN `p.d.u` u ON t.a IS NOT DISTINCT FROM u.a', false],
+    // Words that follow an array or a table, and the stages of a pipe, name no table.
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET pos', false],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET AS pos, i.parts', false],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) WITH OFFSET', false],
+    ['SELECT * FROM p.d.t t, t.items AS i WITH OFFSET pos', false],
+    ['SELECT * FROM p.d.t t, t.items WITH OFFSET', false],
+    ['SELECT ARRAY(SELECT x FROM UNNEST(t.items) AS x WITH OFFSET off ORDER BY off) FROM p.d.t t', false],
+    ['SELECT * FROM p.d.t t LEFT JOIN UNNEST(t.items) AS i WITH OFFSET AS off ON TRUE', false],
+    ['SELECT * FROM p.d.t AS t PIVOT(SUM(a) FOR b IN (1, 2)) AS x', false],
+    ['SELECT * FROM (SELECT * FROM p.d.t) AS x TABLESAMPLE SYSTEM (10 PERCENT)', false],
+    // The alias after PIVOT or UNPIVOT names its rows.
+    ['SELECT t.y FROM p.d.t t UNPIVOT INCLUDE NULLS (x FOR y IN (q, r)) v, v.items', false],
+    ['SELECT * FROM p.d.t t PIVOT(SUM(a) FOR b IN (1, 2)) AS v, v.items', false],
+    ['SELECT 1 FROM p.d.t t PIVOT(SUM(a) FOR b IN (1, 2)) UNPIVOT(x FOR y IN (q, r)) v JOIN v.items', false],
+    ['SELECT 1 FROM (SELECT a FROM p.d.t) x PIVOT(SUM(a) FOR b IN (1, 2)) v, v.items', false],
+    ['SELECT 1 FROM (p.d.t t JOIN p.d.u u ON t.a = u.a) PIVOT(SUM(a) FOR b IN (1, 2)) v, v.items', false],
+    ['FROM p.d.t |> PIVOT(SUM(a) FOR b IN (1, 2)) AS v |> CROSS JOIN v.items', false],
+    ['SELECT 1 FROM p.d.t t PIVOT(SUM(a) FOR b IN (1, 2)) v JOIN u ON TRUE', true],
+    // LEFT(...) and RIGHT(...) in a join's condition start no join.
+    ["SELECT * FROM p.d.t t JOIN p.d.u u ON LEFT(t.a, 1) = 'x' AND t.b = u.b", false],
+    ['SELECT * FROM p.d.t t JOIN p.d.u u ON t.b = u.b AND RIGHT(t.a, 4) = u.code AND u.z = 1', false],
+    ["SELECT * FROM p.d.t t JOIN p.d.u u ON LEFT(t.a, 1) = 'x' AND t.b = u.b LEFT JOIN u ON TRUE", true],
+    ['SELECT * FROM (p.d.t t JOIN p.d.u u ON t.a = u.a), t.items', false],
+    ['FROM p.d.t |> AGGREGATE COUNT(*) GROUP BY a', false],
+    ['FROM p.d.t |> EXTEND a + 1 AS b, c AS d |> WHERE b > 1 |> ORDER BY b', false],
+    ['FROM p.d.t |> DROP a, b |> RENAME c AS e, f AS g |> SET e = 1', false],
+    ['FROM p.d.t |> DISTINCT |> LIMIT 5', false],
+    ['FROM p.d.t |> AS x |> CROSS JOIN x.items AS i WITH OFFSET pos |> EXTEND pos AS n', false],
+    ['FROM p.d.t t |> JOIN p.d.u u ON t.a = u.a |> AGGREGATE COUNT(*) AS n GROUP BY b', false],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET AS pos JOIN u ON TRUE', true],
+    ['SELECT * FROM (p.d.t t JOIN u ON t.a = u.a)', true],
+    ['SELECT * FROM p.d.t FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP(), t.items', false],
+    ['SELECT * FROM p.d.t AS o FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP(), o.items', false],
+    ['FROM p.d.t FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP() |> EXTEND a AS b, c', false],
+    ['SELECT * FROM ((p.d.t t JOIN p.d.u u USING (a)) JOIN t.items ON TRUE)', false],
+    ['SELECT a FROM ((t JOIN u USING (a)) JOIN p.d.u USING (b))', true],
+    ['SELECT a FROM ((SELECT a FROM t))', true],
+    ['FROM p.d.t |> WHERE a > 1 |> EXTEND a AS b, c |> LEFT JOIN u USING (a)', true],
+    ['FROM t |> AGGREGATE COUNT(*)', true],
+    // A temporary table named as one, and views that never get hints.
+    ['SELECT q FROM _SESSION.tmp', false],
+    ['SELECT q FROM `_session.tmp` JOIN _SESSION.other USING (q)', false],
+    ['SELECT q FROM INFORMATION_SCHEMA.SCHEMATA', false],
+    ['SELECT * FROM information_schema.`TABLES`', false],
+    ['SELECT q FROM _SESSION.tmp JOIN d.u USING (q)', true],
+    ['SELECT q FROM INFORMATION_SCHEMA', true],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET offset', false],
+    ['SELECT * FROM p.d.t t, UNNEST(t.items) AS i WITH OFFSET offset JOIN u ON TRUE', true],
+    // A table after all: another query's name, one declared later, a path quoted as one, and names around a derived table.
+    ['SELECT 1 FROM `p.d.t` t; SELECT * FROM t.items', true],
+    ['SELECT * FROM t.items, `p.d.t` t', true],
+    ['SELECT * FROM `p.d.t` t, `t.items`', true],
+    ['SELECT * FROM `p.d.t` t, (SELECT * FROM t.items)', true],
+    ['SELECT a IS DISTINCT FROM b FROM t', true],
+    ['SELECT * FROM `p.d.t` t JOIN u ON t.a IS DISTINCT FROM u.a', true]
+  ])('says that tables are left out only for a table, not for an array or a comparison: %s', async (sql, limited) => {
+    const seen: string[] = []
+    const result = await analyzeBigQueryCostHygieneResult(sql, {}, async requests => { seen.push(...requests.map(r => r.path.join('.'))); return undefined }, { project: 'p', dataset: 'd' })
+    expect(!!result.limited).toBe(limited)
+    expect(seen.filter(path => !/^p\.d\.[tu]$/.test(path))).toEqual([])
+  })
+
+  it('gives the wide-table hints, with their Expand action, for a join on LEFT(...) or RIGHT(...)', async () => {
+    const lookup = async (requests: readonly LanguageLookupPath[]): Promise<LanguageLookupAnswer[]> => requests.map(r => ({
+      state: 'ready', path: [...r.path], truncated: false,
+      object: { path: [...r.path], name: r.path[2], kind: 'bqTable', detailed: true, columnsCut: false, bytes: 200 * 1024 * 1024 },
+      items: Array.from({ length: 20 }, (_, i) => ({ name: 'c' + i, kind: 'bqColumn' }))
+    }))
+    for (const on of ["LEFT(a.x, 1) = 'x' AND a.y = b.y", 'a.y = b.y AND RIGHT(a.x, 4) = b.code AND b.z = 1', 'a.y = LEFT(b.y, 2)']) {
+      const { hints } = await analyzeBigQueryCostHygieneResult(`SELECT * FROM p.d.a a JOIN p.d.b b ON ${on}`, { project: 'p', dataset: 'd' }, lookup)
+      expect(hints.map(h => [h.code, h.tableName, !!h.starSite]), on).toEqual([['select-star-wide', 'd.a', true], ['select-star-wide', 'd.b', true]])
+    }
+  })
+
+  it('takes a filter through the alias after PIVOT as one on the table', async () => {
+    const lookup = async (requests: readonly LanguageLookupPath[]): Promise<LanguageLookupAnswer[]> => requests.map(r => ({
+      state: 'ready', path: [...r.path], truncated: false,
+      object: { path: [...r.path], name: r.path[2], kind: 'bqTable', detailed: true, columnsCut: false, partitioning: 'DAY on day', requirePartitionFilter: true },
+      items: [{ name: 'day', kind: 'bqColumn' }]
+    }))
+    for (const [where, codes] of [["v.day = '2026-01-01'", []], ['v.n = 1', ['unfiltered-partition']]] as const) {
+      const { hints } = await analyzeBigQueryCostHygieneResult(`SELECT 1 FROM p.d.a a PIVOT(SUM(n) FOR b IN (1, 2)) v WHERE ${where}`, { project: 'p', dataset: 'd' }, lookup)
+      expect(hints.map(h => h.code), where).toEqual(codes)
+    }
+  })
+
+  it('checks the table joined after a null-safe comparison', async () => {
+    const seen: string[] = []
+    await analyzeBigQueryCostHygieneResult('SELECT 1 FROM a JOIN b ON a.x IS DISTINCT FROM b.x JOIN c ON TRUE', { project: 'p', dataset: 'd' },
+      async requests => { seen.push(...requests.map(r => r.path.join('.'))); return undefined })
+    expect(seen).toEqual(['p.d.a', 'p.d.b', 'p.d.c'])
+  })
+
+  it.each([
+    ['SELECT 1 FROM a, UNNEST(a.x) AS i WITH OFFSET AS pos, b JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a, UNNEST(a.x) AS i WITH OFFSET offset JOIN b ON b.x = offset JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a, a.x WITH OFFSET offset, b JOIN c ON b.limit = c.order JOIN d ON TRUE LIMIT 5 OFFSET 2', ['p.d.a', 'p.d.b', 'p.d.c', 'p.d.d']],
+    // Words that are names unless their clause follows.
+    ['SELECT 1 FROM a, UNNEST(a.options) AS options JOIN b ON b.id = options.id JOIN c ON c.id = b.id', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a, UNNEST(a.options) options, b, a.options options JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a pivot JOIN b unpivot ON pivot.x = unpivot.x JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM options, pivot AS p JOIN unpivot ON TRUE', ['p.d.options', 'p.d.pivot', 'p.d.unpivot']],
+    ['SELECT 1 FROM a PIVOT(SUM(x) FOR y IN (1, 2)) pivot JOIN b unpivot UNPIVOT EXCLUDE NULLS (x FOR y IN (q, r)) ON TRUE JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM a FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP() PIVOT(SUM(x) FOR y IN (1, 2)) AS q, q.items JOIN b ON TRUE', ['p.d.a', 'p.d.b']],
+    ['SELECT 1 FROM a JOIN b ON LEFT(a.x, 3) = RIGHT(b.x, 3) LEFT JOIN (SELECT x FROM c) ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['FROM a |> WHERE x > 1 |> JOIN b USING (x) |> EXTEND y, z |> CROSS JOIN c', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (a JOIN b ON a.x = b.x) JOIN c ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM ((a JOIN b USING (x)) JOIN c USING (y))', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (((a JOIN b USING (x))) JOIN c USING (y))', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM ((a)) JOIN (b JOIN (c)) ON TRUE', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM ((SELECT x FROM a) AS i JOIN b USING (x)) JOIN c USING (x)', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (((SELECT x FROM a)) i JOIN ((SELECT x FROM b) UNION ALL (SELECT x FROM c)) USING (x))', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (FROM a |> WHERE x > 1) JOIN ((SELECT x FROM b) LIMIT 5) USING (x) JOIN c USING (x)', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (SELECT * FROM a) PIVOT(SUM(x) FOR y IN (1, 2)) AS q JOIN b USING (z) JOIN c USING (z)', ['p.d.a', 'p.d.b', 'p.d.c']],
+    ['SELECT 1 FROM (SELECT * FROM a) UNPIVOT INCLUDE NULLS (x FOR y IN (q, r)) JOIN b USING (z) JOIN c USING (z)', ['p.d.a', 'p.d.b', 'p.d.c']]
+  ])('goes on to the tables joined after an offset, a pipe stage or what is in parentheses: %s', async (sql, tables) => {
+    const seen: string[] = []
+    await analyzeBigQueryCostHygieneResult(sql, { project: 'p', dataset: 'd' }, async requests => { seen.push(...requests.map(r => r.path.join('.'))); return undefined })
+    expect(seen.toSorted()).toEqual(tables)
+  })
+
+  it('counts the filter around a query in doubled parentheses, and reads thousands of them at once', async () => {
+    const codes = async (sql: string) => (await analyzeBigQueryCostHygiene(sql, { project: 'proj', dataset: 'analytics' }, async requests => requests.map(({ path }): LanguageLookupAnswer => ({
+      state: 'ready', path, object: { name: 'events', kind: 'bqTable', detailed: true, bytes: 200 * MiB, partitioning: 'DAY on event_date', requirePartitionFilter: true } as LanguageLookupObject,
+      items: [{ name: 'event_date', kind: 'bqColumn', type: 'DATE', nullable: true }], truncated: false
+    } as LanguageLookupAnswer)))).map(hint => hint.code)
+    expect(await codes('SELECT id FROM ((SELECT id, event_date FROM events)) AS e')).toEqual(['unfiltered-partition'])
+    for (const filtered of ["SELECT id FROM ((SELECT id, event_date FROM events)) AS e WHERE e.event_date = '2026-01-01'", "SELECT id FROM ((SELECT id, event_date FROM events) UNION ALL (SELECT 1, DATE '2026-01-01')) WHERE event_date = '2026-01-01'",
+      "(SELECT id, event_date FROM events) |> WHERE event_date = '2026-01-01'"]) expect(await codes(filtered), filtered).toEqual([])
+    const deep = 100_000, started = performance.now()
+    await codes('SELECT 1 FROM ' + '('.repeat(deep) + 'events' + ')'.repeat(deep))
+    expect(performance.now() - started).toBeLessThan(5_000)
+  })
+
+  it('reads a filter past a name that looks like the start of a clause, and stops at the clause', async () => {
+    const codes = async (sql: string) => (await analyzeBigQueryCostHygiene(sql, { project: 'proj', dataset: 'analytics' }, async requests => requests.map(({ path }): LanguageLookupAnswer => ({
+      state: 'ready', path, object: { name: 'events', kind: 'bqTable', detailed: true, bytes: 200 * MiB, partitioning: 'DAY on event_date', requirePartitionFilter: true } as LanguageLookupObject,
+      items: [{ name: 'event_date', kind: 'bqColumn', type: 'DATE', nullable: true }], truncated: false
+    } as LanguageLookupAnswer)))).map(hint => hint.code)
+    for (const filter of ['offset < 3', 'e.offset < 3', 'e.order = 1', 'e.limit > e.group', 'values > 3', 'options IS NULL', 'pivot = 1'])
+      expect(await codes(`SELECT id FROM events e, UNNEST(e.items) i WITH OFFSET offset WHERE ${filter} AND e.event_date = '2026-01-01'`), filter).toEqual([])
+    expect(await codes("SELECT id FROM events e JOIN proj.other.u ON u.offset = e.offset AND e.event_date = '2026-01-01' AND u.event_date = e.event_date")).toEqual([])
+    for (const condition of ['u.id = options.id', 'pivot = unpivot', "LEFT(u.id, 3) = 'abc'", "'abc' = RIGHT(e.id, 3)"])
+      expect(await codes(`SELECT id FROM events e JOIN proj.other.u ON ${condition} AND e.event_date = '2026-01-01' AND u.event_date = '2026-01-01'`), condition).toEqual([])
+    expect(await codes('SELECT id FROM events e WHERE id > 1 ORDER BY event_date LIMIT 5 OFFSET 2')).toEqual(['unfiltered-partition'])
+  })
+
+  it('takes only the WHERE of a pipe for a filter, not the stages after it', async () => {
+    const codes = async (sql: string) => (await analyzeBigQueryCostHygiene(sql, { project: 'proj', dataset: 'analytics' }, async requests => requests.map(({ path }): LanguageLookupAnswer => ({
+      state: 'ready', path, object: { name: 'events', kind: 'bqTable', detailed: true, bytes: 200 * MiB, partitioning: 'DAY on event_date', requirePartitionFilter: true } as LanguageLookupObject,
+      items: [{ name: 'event_date', kind: 'bqColumn', type: 'DATE', nullable: true }], truncated: false
+    } as LanguageLookupAnswer)))).map(hint => hint.code)
+    expect(await codes("FROM events |> WHERE event_date = '2026-01-01' |> AGGREGATE COUNT(*)")).toEqual([])
+    expect(await codes('FROM events |> WHERE id > 1 |> AGGREGATE COUNT(*) AS n, MAX(event_date) AS last')).toEqual(['unfiltered-partition'])
+    expect(await codes('FROM events |> WHERE id > 1 |> EXTEND event_date AS day')).toEqual(['unfiltered-partition'])
+  })
+
+  it.each([
+    ['SELECT * FROM t', false],
+    ['SELECT 1; SELECT 2', false],
+    ['SELECT @@dataset_id', false],
+    ["UPDATE t SET dataset_id = 'x' WHERE TRUE", false],
+    ["-- CREATE TEMP TABLE t\nSELECT 'CALL p()', temp FROM t", false],
+    ['CREATE TEMP FUNCTION f(x INT64) AS (x)', false],
+    ["SET @@dataset_id = 'other'", true],
+    ["set (@@dataset_project_id, x) = ('other', 1)", true],
+    ["SET @@ dataset_id = 'other'", true],
+    ['CREATE OR REPLACE TEMP /* it */ TABLE t AS SELECT 1', true],
+    ['CREATE TEMPORARY TABLE t (a INT64)', true],
+    ['CREATE TABLE _SESSION.t (a INT64)', true],
+    ['CREATE TABLE `_SESSION.t` (a INT64)', true],
+    ['SELECT 1; CALL sales.refresh()', true],
+    ["EXECUTE IMMEDIATE 'SELECT 1'", true]
+  ])('knows whether a run can change what a name means in its session: %s', (sql, changes) => {
+    expect(mayChangeSessionNames(sql)).toBe(changes)
   })
 
   it('invalidates cached dry-run estimate bytes when parameter values change', async () => {
@@ -1406,7 +1631,7 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
       totalHints: 1,
       truncated: false
     }]])
-    const costHtml = renderToStaticMarkup(createElement(WorkbenchProvider, {
+    const chip = () => renderToStaticMarkup(createElement(WorkbenchProvider, {
       workbench: {
         bigQueryCost: {
           subscribe: () => () => {},
@@ -1425,11 +1650,19 @@ describe('BigQuery parameters, spend, accessibility, and performance integration
       } as never,
       children: createElement(BigQueryCostChip, { tabId: 'tab-1' })
     }))
+    const costHtml = chip()
     // Estimate stays inside its own role="status" live region, and hints badge is a separate button!
     expect(costHtml).toContain('role="status"')
     expect(costHtml).toContain('aria-label="Estimate:')
     expect(costHtml).toContain('<button')
     expect(costHtml).toContain('aria-label="Cost hygiene: 1 hint"')
+    expect(costHtml).not.toContain('not checked')
+
+    // With nothing it could check, the badge stays and says why.
+    hygieneMap.set('tab-1', { hints: [], totalHints: 0, truncated: false, limited: true } as never)
+    const limited = chip()
+    expect(limited).toContain('aria-label="Cost hygiene: some tables not checked"')
+    expect(limited).toMatch(/title="Tables written without their project are not checked: [^"]*project\.dataset\.table/)
 
     // ParameterPopover accessible name says how many have no value, which is no issue yet.
     const model = { getValue: () => 'SELECT @a, @b', isDisposed: () => false, onDidChangeContent: () => ({ dispose: () => {} }) }

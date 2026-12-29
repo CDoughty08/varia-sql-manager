@@ -260,6 +260,11 @@ export interface SsisNodeExecutionUpdate {
   readonly startedAtMs?: number
   readonly endedAtMs?: number
   readonly hostOrigin?: string
+  /** Set by the .NET engine for what runs inside a child package, whose paths and ids can equal the caller's. */
+  readonly nodeId?: string
+  /** The node this one runs in: its container or package, or for a child package the task that called it. */
+  readonly parentNodeId?: string
+  readonly kind?: string
 }
 
 export interface SsisPathRowCountUpdate {

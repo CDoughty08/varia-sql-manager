@@ -28,7 +28,7 @@ import type { KeptCustomDocument } from '../services/documents'
 import type { QueryDocument } from '../documents'
 import { forgetFields, leaveFields, markedProblems, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
-import { liveConnectionOn } from './kept-documents'
+import { liveConnectionOn, liveTargetConnection } from './kept-documents'
 
 /** The attribute that names each document's frame, and what takes the focus in it. */
 const agentObjectFocus = {
@@ -491,17 +491,19 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
     let shaped = false
     try { shaped = !!value && !!model && draft !== undefined && sameShape(this.initialDraft(model, { preset } as AgentObjectDocumentState<Model, Draft>), draft) } catch { shaped = false }
     if (!value || !model || draft === undefined || !shaped) throw new Error(keptAgentText.unreadable(kept.name))
+    const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
+    const server = live ? (live.displayName || live.server) : value.server
+    const login = live ? live.login : value.login
     const document = this.options.documents.openKeptCustom(this.kind, this.tabName(value.target), kept.database ?? (this.kind === 'agentProxy' ? 'msdb' : 'master'), kept.targetId)
     if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
     this.put({
-      id: document.id, target: value.target, server: value.server, ...value.login ? { login: value.login } : {}, phase: 'ready', model, draft, secrets: emptySecretFacts, secretEpoch: 0,
+      id: document.id, target: value.target, server, ...login ? { login } : {}, phase: 'ready', model, draft, secrets: emptySecretFacts, secretEpoch: 0,
       revision: 1, edits: 0, changes: 0, ...preset ? { preset } : {}, restored: true,
       frame: initialFrameState(this.sectionIds), script: { state: 'idle', message: noScriptNotice }
     })
     this.afterDraft(document.id)
     this.options.documents.setDirty(document.id, true)
-    const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
-    if (live) this.options.documents.update(document.id, { connectionId: live })
+    if (live) this.options.documents.update(document.id, { connectionId: live.id })
     return document
   }
   attachesOnReconnect(id: string): boolean { return !!this.get(id)?.restored }
@@ -527,6 +529,18 @@ export abstract class AgentObjectDocumentService<Model, Draft, Field extends str
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  rebindKeptTarget(id: string, connectionId: string, targetId: string): boolean {
+    const state = this.get(id)
+    if (this.disposed || !state?.restored || this.live(id)) return false
+    const connection = liveTargetConnection(this.options.connections, this.options.targetIdOf, connectionId, targetId)
+    if (!connection) return false
+    this.targetBindings.bindTarget(id, targetId)
+    this.rereadOn.delete(id)
+    const server = connection.displayName || connection.server
+    if (state.server !== server || state.login !== connection.login)
+      this.patch(id, { server, login: connection.login })
+    return true
+  }
   closed(id: string): void {
     this.targetBindings.forget(id)
     this.rereadOn.delete(id)

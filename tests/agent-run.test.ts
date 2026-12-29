@@ -206,6 +206,16 @@ describe('a fixed SQL Server Agent run', () => {
     expect(markup()).toContain('Refresh')
   })
 
+  it('says Disconnected as a chip that opens Reconnect once its server is gone', async () => {
+    const { markup, deliver, connections } = opened()
+    await deliver([run(40, 1)], [step(40, 40, 1, { stepMessage: 'Data loaded' })])
+    const chip = /<button[^>]*state-chip-trigger[^>]*>.*?Disconnected/
+    expect(markup()).not.toMatch(chip)
+    connections.markLostBefore(2)
+    expect(markup()).toMatch(chip)
+    expect(markup()).toContain('Reconnect to read this run')
+  })
+
   it('isolates the same identity on other targets and stops on connection loss', async () => {
     const { id, agentRuns, connect, connections, current } = opened()
     connect(connectionInfo('c2'))

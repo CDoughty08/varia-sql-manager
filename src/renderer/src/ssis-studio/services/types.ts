@@ -159,6 +159,11 @@ export interface SsisPackagePortabilityState {
   readonly error?: string
 }
 
+export interface SsisSkippedProject {
+  readonly id: string
+  readonly name: string
+}
+
 export interface SsisStudioSnapshot {
   /** Active open solution snapshot (or `emptySsisWorkspace` when 0 solutions are open). */
   readonly workspace: SsisWorkspaceSnapshot
@@ -207,7 +212,7 @@ export interface SsisStudioSnapshot {
     | { readonly kind: 'blueprint'; readonly input: SsisBlueprintDeleteInput; readonly name: string }
   ) | null
   readonly folderToggleRequest: { readonly seq: number; readonly key: string } | null
-  readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null
+  readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string; /** Namespace::Name of the variable to show. */ readonly variable?: string } | null
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
   readonly activeTab: 'overview' | 'connections'
   readonly connectionsTabSeq: number
@@ -265,6 +270,8 @@ export interface SsisStudioSnapshot {
   readonly searchLoading: boolean
   readonly searchError: string
   readonly searchResult: SsisSolutionSearchResult | null
+  /** The projects that were unloaded, so not searched, when the search behind `searchResult` started. */
+  readonly searchUnloadedProjects: readonly SsisSkippedProject[]
   readonly searchExecutedQuery: string
   readonly searchExecutedMode: 'search' | 'references'
   readonly searchFocusToken: number
@@ -295,9 +302,21 @@ export type SsisStudioConfirmApi = Pick<VariaApi, 'confirmClose'> & {
   readonly platform?: string
 }
 
+export interface RegisterDirtyDocumentOptions {
+  /** Called when the user cancels a close confirmation for this dirty document (e.g. to focus its editor window). */
+  readonly onCancel?: () => void
+  /** Called when a close stops after Don't Save was answered for this dirty document, which therefore stays open. */
+  readonly onStay?: () => void
+  /** Called before the user is asked about this dirty document, to commit a field still being typed in. */
+  readonly onPrepare?: () => void
+}
+
 export interface DirtyEntry {
   readonly doc: SsisDirtyDocument
   readonly onSave: () => Promise<boolean>
+  readonly onCancel?: () => void
+  readonly onStay?: () => void
+  readonly onPrepare?: () => void
 }
 
 export interface SsisServiceHost {
@@ -457,6 +476,7 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
     searchLoading: false,
     searchError: '',
     searchResult: null,
+    searchUnloadedProjects: [],
     searchExecutedQuery: '',
     searchExecutedMode: 'search',
     searchFocusToken: 0,

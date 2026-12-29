@@ -245,7 +245,8 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
           workspace: {
             ...fixture.ssisStudio.getSnapshot().workspace,
             kind: 'solution',
-            name: 'EnterpriseETL'
+            name: 'EnterpriseETL',
+            projects: [['p1', 'SalesETL', 'loaded'], ['p2', 'Finance', 'unloaded']].map(([id, name, state]) => ({ id, name, state, packages: [], connectionManagers: [], externalScripts: [], variaLayouts: [] })) as never
           }
         })
         fixture.workspace.switchTo('ssis')
@@ -260,6 +261,8 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
         const ssisRows = snap.rows.filter(row => row.item.group === searchGroups.ssis)
         expect(ssisRows.some(r => r.item.label === 'Truncate Staging')).toBe(true)
         expect(ssisRows.some(r => r.item.label === seeAllSsisResults)).toBe(true)
+
+        expect(snap.message?.text).toBe('1 locked and 1 unloaded project skipped')
 
         // Accept the hit -> jumps directly to target
         const hitIdx = snap.rows.findIndex(r => r.item.label === 'Truncate Staging')

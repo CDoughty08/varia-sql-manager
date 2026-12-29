@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import JobSchedules from '../src/renderer/src/agent/JobSchedules'
+import SharedScheduleNotice, { noticeNames } from '../src/renderer/src/agent/SharedScheduleNotice'
 import SchedulesDocument from '../src/renderer/src/agent/SchedulesDocument'
-import { scheduleJobNames, schedulesText } from '../src/renderer/src/agent/SchedulesService'
+import { focusSchedules, scheduleJobNames, schedulesText } from '../src/renderer/src/agent/SchedulesService'
 import type { AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import { keepToastsClear } from '../src/renderer/src/kit/toast-clearance'
 import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -28,6 +30,11 @@ const record = (id: number, name: string, owner: string): AgentScheduleRecord =>
 })
 const model: AgentSchedulesModel = { login: 'sa', sysadmin: false, platform: 'windows', now: '2026-11-22T14:30:00', schedules: [record(3, 'Off', 'dana')], jobs: [], durations: [] }
 const profile = { platform: 'windows', engineEdition: 3, msdbAccess: true, sysadmin: false, userRole: false, readerRole: false, operatorRole: true, purgeHistory: true, serverServices: false, sessions: false, alterAnyCredential: false, clustered: false, databaseMail: false } as const
+
+/** The shared notice: its sentence, the line of names under it, and the unseen wordings that keep its height. */
+const namesOf = (notice: Element | null | undefined) => notice!.querySelector<HTMLElement>('.agent-schedule-shared-names')!
+const noticeText = (notice: Element | null | undefined) => `${notice!.querySelector('p')!.textContent} ${namesOf(notice).textContent}`.trim()
+const keptWords = (notice: Element | null | undefined) => [...notice!.querySelectorAll('[data-kept]')].map(item => item.textContent)
 
 describe('The Schedules grid', () => {
   it("enables the Enabled box on another login's schedule once the operator role is read", async () => {
@@ -187,7 +194,7 @@ describe('The Schedules grid', () => {
     expect(progress()).toBe('')
   })
 
-  it('names the jobs that use each schedule, and warns once a shared schedule is edited, with Save as new schedule', async () => {
+  it('names the jobs that use each schedule, and turns its notice to a warning in place once a shared schedule is edited, with Save as new schedule', async () => {
     const job = (n: number, name: string) => ({ id: `0000000${n}-0000-4000-8000-000000000000`, name, enabled: true, owner: 'sa', version: 1 })
     const sysadmin: AgentSchedulesModel = {
       ...model, sysadmin: true,
@@ -217,12 +224,32 @@ describe('The Schedules grid', () => {
     expect(usedBy()[0].querySelector('.agent-schedule-shared')?.textContent).toBe('Shared')
     expect(usedBy()[0].getAttribute('title')).toBe('ETL – Sales load\nCopy of ETL – Sales load')
 
-    // Selecting a shared schedule shows no banner; changing its name does, naming both jobs, and Save says how many jobs it changes.
+    // Selecting a shared schedule names both jobs; an edit turns that into the warning, and Save says how many jobs it changes.
     await act(async () => { fixture.schedules.select(id, '1') })
     await settle()
     const banner = () => host.querySelector('[role="group"][aria-label="Shared schedule"]')
     const save = () => [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-detail-actions button')].at(-1)!
-    expect(banner()).toBeNull()
+    const line = () => noticeText(banner())
+    const wordings = [schedulesText.sharedQuiet, schedulesText.sharedRuns, schedulesText.sharedRenamed].map(lead => `Shared by 2 jobs. ${lead} ETL – Sales load, Copy of ETL – Sales load.`)
+    // Unseen in the same place, every state's words, for a number of jobs no Attach soon outgrows: the notice is as tall before the edit as after it.
+    const room = [schedulesText.sharedQuiet, schedulesText.sharedRuns, schedulesText.sharedRenamed].map(lead => `Shared by 10 jobs. ${lead}`)
+    const newButton = () => [...banner()!.querySelectorAll('button')].find(button => button.textContent === 'Save as new schedule')!
+    expect(line()).toBe(wordings[0])
+    expect(keptWords(banner())).toEqual(room)
+    expect(namesOf(banner()).title).toBe('ETL – Sales load\nCopy of ETL – Sales load')
+    expect([banner()!.hasAttribute('data-edited'), banner()!.querySelector('[role="alert"]'), newButton().disabled]).toEqual([false, null, true])
+    const rules = (selector: string) => stylesheetRules().filter(rule => !rule.at.length && rule.selector === selector).flatMap(rule => rule.declarations)
+    expect(rules('.agent-schedule-shared-lines > p')).toContainEqual({ property: 'grid-area', value: '1 / 1' })
+    expect(rules('.agent-schedule-shared-lines > [data-kept]')).toContainEqual({ property: 'visibility', value: 'hidden' })
+    // Its hidden alert stays inside it.
+    expect(rules('.agent-schedule-shared-banner')).toContainEqual({ property: 'position', value: 'relative' })
+    // However many jobs there are and whatever their names, they take one line.
+    expect(rules('.agent-schedule-shared-banner .agent-schedule-shared-names')).toEqual(expect.arrayContaining([{ property: 'height', value: 'var(--varia-line-sm)' }, { property: 'white-space', value: 'nowrap' }, { property: 'overflow', value: 'hidden' }]))
+    // Neither the mark of an edited schedule nor a long text asks for width; what is cut is in the tooltip.
+    for (const column of ['name', 'when', 'usedby']) expect(rules(`.agent-schedules-grid .agent-schedules-${column}`), column).toContainEqual({ property: 'max-width', value: '0' })
+    expect(['name', 'when', 'usedby'].map(column => host.querySelectorAll(`table.agent-table .agent-schedules-${column}`).length)).toEqual([4, 4, 4])
+    const when = host.querySelector<HTMLElement>('td.agent-schedules-when')!
+    expect(when.title).toBe(when.textContent)
     expect(save().textContent).toBe('Save')
     // The button keeps room for the words this schedule can show; the name gets the rest, and what is cut of it is in its tooltip.
     expect(save().dataset.reserve).toBe(schedulesText.saveShared(10))
@@ -232,9 +259,21 @@ describe('The Schedules grid', () => {
     // So does its row in the list.
     expect(host.querySelector('.agent-schedules-row[aria-current] > .agent-schedules-row-name')!.closest('td')!.title).toBe(heading.textContent)
     expect(stylesheetRules().filter(rule => rule.selector === '.agent-schedules-row-name').flatMap(rule => rule.declarations)).toContainEqual({ property: 'text-overflow', value: 'ellipsis' })
+    // The dot of an edit lies in room that every row keeps after its name, so it cuts nothing off the name.
+    const row = () => host.querySelector('.agent-schedules-row[aria-current]')!
+    expect(row().querySelector('.dirty-dot')).toBeNull()
+    expect(rules('.agent-schedules-row')).toContainEqual({ property: 'padding-inline-end', value: 'calc(6px + var(--varia-space-1))' })
+    expect(rules('.agent-schedules-row > .dirty-dot')).toEqual([{ property: 'margin-inline-end', value: 'calc(-6px - var(--varia-space-1))' }])
     const draft = fixture.schedules.draft(id)!
     await act(async () => { fixture.schedules.update(id, { ...draft.fields, activeStartTime: 33000 }) })
-    expect(banner()?.textContent).toContain('Shared by 2 jobs. Saving changes when all of them run: ETL – Sales load, Copy of ETL – Sales load.')
+    expect([row().textContent, row().lastElementChild!.className, row().lastElementChild!.getAttribute('aria-label')]).toEqual([heading.textContent, 'dirty-dot', 'Unsaved changes'])
+    expect(line()).toBe(wordings[1])
+    // Typed back to what was read, there is nothing to save and no dot.
+    await act(async () => { fixture.schedules.update(id, draft.fields) })
+    expect([row().querySelector('.dirty-dot'), fixture.schedules.isDirty(id)]).toEqual([null, false])
+    await act(async () => { fixture.schedules.update(id, { ...draft.fields, activeStartTime: 33000 }) })
+    expect(keptWords(banner())).toEqual(room)
+    expect([banner()!.hasAttribute('data-edited'), banner()!.querySelector('[role="alert"]')?.textContent, newButton().disabled]).toEqual([true, 'Shared by 2 jobs. Saving changes when all of them run.', false])
     expect(save().textContent).toBe('Save · changes 2 jobs')
 
     // A schedule one job uses is edited without the warning.
@@ -250,14 +289,32 @@ describe('The Schedules grid', () => {
     // Save as new schedule: the edits move to a new schedule's draft, and the shared one goes back to its settings as read.
     await act(async () => { fixture.schedules.select(id, '1') })
     await settle()
-    const saveAsNew = [...banner()!.querySelectorAll('button')].find(button => button.textContent === 'Save as new schedule')!
-    await act(async () => { saveAsNew.click() })
+    await act(async () => { newButton().click() })
     const state = fixture.schedules.get(id)!
     expect(state.selected).toBe('new')
     expect(state.drafts['1']).toBeUndefined()
     expect(state.drafts.new.fields).toMatchObject({ name: 'Nightly 02:00 (copy)', activeStartTime: 33000 })
     expect(documentToast(fixture.notifications, id)).toContain('Nightly 02:00 keeps its settings')
     expect(banner()).toBeNull()
+
+    // Attaching a second job in the draft puts the notice under the fields, once there is an edit to warn of: nothing above them moves.
+    const under = () => !!banner() && !!(banner()!.compareDocumentPosition(host.querySelector('.agent-schedule-editor')!) & Node.DOCUMENT_POSITION_PRECEDING)
+    await act(async () => { fixture.schedules.discard(id); fixture.schedules.select(id, '2'); fixture.schedules.discard(id) })
+    await settle()
+    await act(async () => { fixture.schedules.toggleJob(id, job(1, '').id, true) })
+    expect(banner()).toBeNull()
+    await act(async () => { fixture.schedules.update(id, { ...fixture.schedules.draft(id)!.fields, name: 'Month start' }) })
+    expect([under(), line()]).toEqual([true, 'Shared by 2 jobs. Renaming it renames it for all of them: GL close extract, ETL – Sales load.'])
+    // One that a detach leaves to one job keeps its notice, and its room, until it is saved.
+    await act(async () => { fixture.schedules.discard(id); fixture.schedules.select(id, '1') })
+    await settle()
+    await act(async () => { fixture.schedules.toggleJob(id, job(1, '').id, false) })
+    expect([under(), line()]).toEqual([false, schedulesText.sharedOver])
+    expect(keptWords(banner())).toEqual(room)
+    // One more job is one more name in the same line, and no longer words.
+    await act(async () => { fixture.schedules.discard(id); fixture.schedules.toggleJob(id, job(3, '').id, true) })
+    expect([under(), line()]).toEqual([false, `Shared by 3 jobs. ${schedulesText.sharedQuiet} ETL – Sales load, Copy of ETL – Sales load, GL close extract.`])
+    expect(keptWords(banner())).toEqual(room)
   })
 
   it('says what Unused counts under the list, so choosing the view moves no row, and keeps a sign of a change that is not read back', async () => {
@@ -293,7 +350,7 @@ describe('The Schedules grid', () => {
     expect(above()).toEqual(before)
 
     // The switch went through and its read did not: the header keeps saying so once the notification is dismissed, and until a read lands.
-    const pill = () => host.querySelector('.document-heading > .status-pill')?.textContent
+    const pill = () => host.querySelector('.document-heading .status-pill:not(.document-progress *)')?.textContent
     expect(pill()).toBe('1 schedule')
     fixture.api.describeObject.mockImplementation(async () => ({ ok: false, code: 'SQL_ERROR', error: 'The read timed out.' }) as never)
     await act(async () => { await fixture.schedules.setEnabled(id, 3, true) })
@@ -483,20 +540,26 @@ describe('The Schedules grid', () => {
     fixture.jobDocuments.selectSchedule(id, 's:1')
     await draw()
     const banner = () => host.querySelector('[role="group"][aria-label="Shared schedule"]')
-    expect(banner()).toBeNull()
-    expect(host.querySelector('[aria-label="Also used by"]')?.textContent).toContain('2 jobs')
+    expect(noticeText(banner())).toBe('Also used by 2 other jobs. A change here applies to them too: Backup, Report.')
+    expect(banner()?.querySelector('[role="alert"]')).toBeNull()
+    const before = keptWords(banner())
+    expect(before).toHaveLength(3)
+    // The notice's names are cut to one line; the card under the fields lists them all.
+    const card = () => [...host.querySelectorAll('[aria-label="Also used by"] li')].map(item => item.textContent)
+    expect(card()).toEqual(['Backup', 'Report'])
     fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
     await draw()
     expect(banner()?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too.')
-    expect(banner()?.querySelector('p')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too: Backup, Report.')
-    expect(host.querySelector('[aria-label="Also used by"]')).toBeNull()
+    expect(noticeText(banner())).toBe('Also used by 2 other jobs. Saving changes when they run too: Backup, Report.')
+    expect(keptWords(banner())).toEqual(before)
+    expect(card()).toEqual(['Backup', 'Report'])
     // The row counts as the banner does (the shared read's two other jobs, though the job read said none).
     expect(host.querySelector('.agent-schedule-item')?.textContent).toContain('shared with 2 jobs')
     // A rename alone says the other jobs take the new name, not that their runs change.
     const timed = fixture.jobDocuments.get(id)!.draft!.schedules[0].fields
     fixture.jobDocuments.updateSchedule(id, 's:1', { ...timed, activeStartTime: 23000, name: 'Nightly 03:00' })
     await draw()
-    expect(banner()?.querySelector('p')?.textContent).toBe('Also used by 2 other jobs. Renaming it renames it for those jobs too: Backup, Report.')
+    expect(noticeText(banner())).toBe('Also used by 2 other jobs. Renaming it renames it for those jobs too: Backup, Report.')
     const copy = [...banner()!.querySelectorAll('button')].find(button => button.textContent === 'Copy for this job only')!
     await act(async () => { copy.click() })
     await draw()
@@ -535,12 +598,13 @@ describe('The Schedules grid', () => {
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
     fixture.jobDocuments.selectSchedule(id, 's:1')
     await draw()
-    // Before any shared read starts, nothing claims one is under way; while it runs, the card says so rather than listing only yours.
+    // Before any shared read starts, nothing claims one is under way; while it runs, the notice says so rather than listing only yours.
     expect(host.textContent).not.toContain('Reading which jobs use it')
     fixture.jobDocuments.ensureShared(id)
     await settle()
     await draw()
-    expect(host.querySelector('[aria-label="Also used by"]')?.textContent).toContain('Reading which jobs use it')
+    const notice = () => host.querySelector('[role="group"][aria-label="Shared schedule"]'), room = keptWords(notice())
+    expect(noticeText(notice())).toBe('Also used by 2 other jobs. A change here applies to them too. Reading which jobs use it…')
     expect(host.textContent).not.toContain('Only your own jobs are listed')
     fixture.jobDocuments.updateSchedule(id, 's:1', { ...fixture.jobDocuments.get(id)!.draft!.schedules[0].fields, activeStartTime: 40000 })
     await draw()
@@ -551,7 +615,26 @@ describe('The Schedules grid', () => {
     expect(host.textContent).not.toContain('Reading which jobs use it')
     const banner = host.querySelector('[role="group"][aria-label="Shared schedule"]')
     expect(banner?.querySelector('[role="alert"]')?.textContent).toBe('Also used by 2 other jobs. Saving changes when they run too.')
+    // What the read says lands in the line already there, and the words that give the notice its height stay.
+    expect(noticeText(banner)).toBe('Also used by 2 other jobs. Saving changes when they run too: 2 jobs Varia could not list.')
+    expect(keptWords(banner)).toEqual(room)
     expect(host.querySelector('.agent-schedule-item')?.textContent).toContain('shared with 2 jobs')
+  })
+
+  it('names a bounded number of jobs in the shared notice and marks the disabled ones', () => {
+    const text = (count: number, unnamed?: string) => {
+      const jobs = Array.from({ length: count }, (_, index) => ({ id: String(index), name: `Job ${index + 1}`, enabled: index > 0 }))
+      const host = document.createElement('div'), root = createRoot(host)
+      act(() => root.render(createElement(SharedScheduleNotice, { count, words: () => ({ title: 'T.', quiet: 'Q:', runs: 'R:', renamed: 'N:' }), jobs, ...unnamed ? { unnamed } : {}, children: null })))
+      const words = noticeText(host)
+      act(() => root.unmount())
+      return words
+    }
+    expect(text(0)).toBe('T. Q.')
+    expect(text(0, 'one job you cannot see')).toBe('T. Q: one job you cannot see.')
+    expect(text(1, 'one job you cannot see')).toBe('T. Q: Job 1 (disabled) and one job you cannot see.')
+    expect(text(noticeNames + 3)).toBe(`T. Q: Job 1 (disabled), ${Array.from({ length: noticeNames - 1 }, (_, index) => `Job ${index + 2}`).join(', ')}, and 3 more.`)
+    expect(text(noticeNames + 3, 'one job you cannot see')).toMatch(/Job 8, 3 more, and one job you cannot see\.$/)
   })
 
   it('words the Schedules banner for unseen and unread jobs, joins one name with "and", and opens a named job', async () => {
@@ -575,7 +658,7 @@ describe('The Schedules grid', () => {
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
     const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
     await settle()
-    const text = () => host.querySelector('[role="group"][aria-label="Shared schedule"] p')?.textContent
+    const text = () => noticeText(host.querySelector('[role="group"][aria-label="Shared schedule"]'))
     // The read failed: both jobs are counted as ones Varia could not list.
     await act(async () => { fixture.schedules.select(id, '1') })
     await settle()
@@ -659,5 +742,201 @@ describe('The Schedules grid', () => {
 
     const normalUnselectedDisabled = resolveRowStyles(unselectedDisabled, { forcedColors: false })
     expect(normalUnselectedDisabled.get('color')).toBe('var(--varia-descriptionForeground)')
+  })
+
+  it('docks Delete inline confirmation at the bottom of the detail pane, focuses Cancel, restores focus on Cancel/Escape, and styles confirming Delete with danger tokens', async () => {
+    const places: (() => void)[] = [], drawn = () => { act(() => { places.splice(0).forEach(place => place()) }) }
+    let currentModel: AgentSchedulesModel = {
+      ...model, sysadmin: true, links: [],
+      schedules: [{ ...record(1, 'Quarter end', 'sa'), enabled: true, jobCount: 1 }, { ...record(2, 'Nightly', 'sa'), enabled: true, jobCount: 0 }]
+    }
+    const fixture = workbenchFixture({ placeFocus: place => { places.push(place) } })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentSchedules: currentModel, elapsedMs: 1 } as ActionDescribeResult }))
+    fixture.api.agentProfile.mockResolvedValue({ ok: true, value: { elapsedMs: 1, profile } } as never)
+    fixture.api.executeObjectAction.mockImplementation(async params => {
+      if (params.action === 'agentSchedule' && params.agentSchedule.op === 'delete') {
+        const goneId = params.agentSchedule.schedule?.id
+        currentModel = { ...currentModel, schedules: currentModel.schedules.filter(item => item.id !== goneId) }
+      }
+      return { ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }
+    })
+    const id = fixture.schedules.open('c1')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SchedulesDocument, { documentId: id }) })) })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    const settle = async () => { await act(async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }) }
+    await settle()
+
+    // Select Quarter end and click Delete in the toolbar.
+    const rowButton = [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-row')].find(btn => btn.textContent?.includes('Quarter end'))!
+    await act(async () => { rowButton.click() })
+    await settle()
+    const toolbarDelete = [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-tools button')].find(btn => btn.textContent?.includes('Delete'))!
+    expect(toolbarDelete.disabled).toBe(false)
+
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+    cleanups.push(() => scrollSpy.mockRestore())
+    // The notice of an earlier save or delete is still up in the corner where the question opens.
+    const toasts = document.body.appendChild(document.createElement('section'))
+    const toastUp = () => parseFloat(toasts.style.getPropertyValue('--toast-up')) || 0
+    for (const [name, at] of Object.entries<() => number>({ offsetLeft: () => 1048, offsetTop: () => 820 - toastUp(), offsetWidth: () => 380, offsetHeight: () => 44 })) Object.defineProperty(toasts, name, { get: at })
+    const boxSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) { return this.classList.contains('agent-schedules-confirm') ? new DOMRect(968, 805, 472, 71) : new DOMRect() })
+    const clear = keepToastsClear(toasts)
+    cleanups.push(() => { clear(); boxSpy.mockRestore(); toasts.remove() })
+
+    await act(async () => { toolbarDelete.click() })
+    expect(toolbarDelete.disabled).toBe(true)
+    expect(toastUp(), 'the notice rises above the question').toBe(864 - 797)
+
+    const detail = host.querySelector<HTMLElement>('.agent-schedules-detail')!
+    const detailBody = detail.querySelector<HTMLElement>('.agent-schedules-detail-body')!
+    const confirm = detail.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Delete schedule"]')!
+    expect(confirm).not.toBeNull()
+    // Docked outside the scrolling detail body, directly after it in the detail pane.
+    expect(confirm.parentElement).toBe(detail)
+    expect(detailBody.contains(confirm)).toBe(false)
+    expect(confirm.previousElementSibling).toBe(detailBody)
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' })
+
+    // Accessible description names the schedule and in-use warning.
+    const describedBy = confirm.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    const desc = host.querySelector(`#${CSS.escape(describedBy!)}`)
+    expect(desc?.textContent).toContain(schedulesText.deleteConfirm('Quarter end'))
+    expect(desc?.textContent).toContain(schedulesText.inUse(1))
+
+    // Cancel takes focus by default, and Delete carries the danger class.
+    const confirmDeleteBtn = [...confirm.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Delete')!
+    const confirmCancelBtn = [...confirm.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Cancel')!
+    expect(document.activeElement).toBe(confirmCancelBtn)
+    expect(confirmDeleteBtn.classList.contains('danger')).toBe(true)
+    expect(confirmDeleteBtn.disabled).toBe(false)
+
+    // CSS cascade gives .agent-schedules-confirm docked footer styles and its Delete button danger color/weight (resting and hover).
+    const rules = stylesheetRules()
+    const resolveElement = (el: HTMLElement, { hover = false } = {}) => {
+      const winners = new Map<string, { value: string; rank: [number, number, number]; order: number }>()
+      rules.forEach((rule, order) => {
+        if (rule.at.length) return
+        for (const part of selectorParts(rule.selector)) {
+          if (part.includes('::')) continue
+          const hasHover = /:hover\b/.test(part)
+          if (hasHover && !hover) continue
+          const candidate = hasHover ? part.replace(/:hover\b/g, '') : part
+          let matched = false
+          try { matched = el.matches(candidate) } catch { matched = false }
+          if (!matched) continue
+          const rank = specificity(part)
+          for (const { property, value } of rule.declarations) {
+            const current = winners.get(property)
+            if (!current || compare(rank, current.rank) > 0 || (compare(rank, current.rank) === 0 && order >= current.order)) winners.set(property, { value, rank, order })
+          }
+        }
+      })
+      return new Map([...winners].map(([name, { value }]) => [name, value]))
+    }
+    const confirmStyles = resolveElement(confirm)
+    expect(confirmStyles.get('flex')).toBe('none')
+    // In a narrow document the toolbar wraps: focus returning to a Delete cut off at the side would scroll the page sideways.
+    expect(resolveElement(toolbarDelete.closest<HTMLElement>('[role="toolbar"]')!).get('flex-wrap')).toBe('wrap')
+    expect(confirmStyles.get('border-top')).toBe('1px solid var(--varia-panel-border)')
+    expect(confirmStyles.get('background')).toBe('var(--varia-editor-background)')
+    const dangerRest = resolveElement(confirmDeleteBtn)
+    expect(dangerRest.get('color')).toBe('var(--varia-errorForeground)')
+    expect(dangerRest.get('border-color')).toBe('currentColor')
+    expect(dangerRest.get('font-weight')).toBe('600')
+    const dangerHover = resolveElement(confirmDeleteBtn, { hover: true })
+    expect(dangerHover.get('color')).toBe('var(--varia-errorForeground)')
+    expect(dangerHover.get('font-weight')).toBe('600')
+    expect(rules.filter(rule => rule.selector === '.agent-schedules-split[data-stacked="true"] .agent-schedules-confirm').flatMap(rule => rule.declarations))
+      .toEqual(expect.arrayContaining([{ property: 'position', value: 'sticky' }, { property: 'bottom', value: '0' }]))
+
+    // Clicking Cancel closes the prompt and returns focus to the toolbar Delete button.
+    await act(async () => { confirmCancelBtn.click() })
+    expect(detail.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(toastUp(), 'and comes back down with it').toBe(0)
+    expect(toolbarDelete.disabled).toBe(false)
+    expect(document.activeElement).toBe(toolbarDelete)
+
+    // Reopening focuses Cancel; modified Escape is ignored while plain Escape closes the prompt and returns focus to toolbar Delete.
+    await act(async () => { toolbarDelete.click() })
+    const confirmAgain = detail.querySelector<HTMLElement>('[role="alertdialog"][aria-label="Delete schedule"]')!
+    const deleteAgain = [...confirmAgain.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Delete')!
+    const cancelAgain = [...confirmAgain.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent === 'Cancel')!
+    expect(document.activeElement).toBe(cancelAgain)
+    await act(async () => { deleteAgain.focus() })
+    expect(document.activeElement).toBe(deleteAgain)
+    const ctrlEsc = new KeyboardEvent('keydown', { key: 'Escape', ctrlKey: true, bubbles: true, cancelable: true })
+    await act(async () => { deleteAgain.dispatchEvent(ctrlEsc) })
+    expect(ctrlEsc.defaultPrevented).toBe(false)
+    expect(detail.querySelector('[role="alertdialog"]')).not.toBeNull()
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => { deleteAgain.dispatchEvent(esc) })
+    expect(esc.defaultPrevented).toBe(true)
+    expect(detail.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.activeElement).toBe(toolbarDelete)
+
+    // Calling askDelete while already open (e.g. from the Command Palette), a queued default focusSchedules(id) frame,
+    // or tab reactivation (schedules.focus(id)) all focus Cancel rather than stealing focus to the filter box.
+    await act(async () => { toolbarDelete.click() })
+    const nameInput = detail.querySelector<HTMLInputElement>('[data-schedule-name]')!
+    await act(async () => { nameInput.focus() })
+    expect(document.activeElement).toBe(nameInput)
+    await act(async () => { fixture.schedules.askDelete(id) })
+    drawn()
+    const cancelNow = detail.querySelector<HTMLButtonElement>('[data-schedule-delete-cancel]')!
+    expect(document.activeElement).toBe(cancelNow)
+    await act(async () => { focusSchedules(id) })
+    expect(document.activeElement).toBe(cancelNow)
+    await act(async () => { fixture.schedules.focus(id) })
+    drawn()
+    expect(document.activeElement).toBe(cancelNow)
+
+    // An IN_USE refusal closes the prompt, keeps the schedule selected, and restores focus to its selected row (never body).
+    fixture.api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'IN_USE', message: 'In use.', retryable: false } } })
+    const refuseDelete = [...detail.querySelectorAll<HTMLButtonElement>('.agent-schedules-confirm button')].find(btn => btn.textContent === 'Delete')!
+    await act(async () => { refuseDelete.click() })
+    await settle()
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('.agent-schedules-row[aria-current]'))
+
+    // While a modal dialog holds focus, opening confirmDelete does not steal focus from the modal.
+    const modal = document.createElement('div')
+    modal.setAttribute('aria-modal', 'true')
+    const modalButton = document.createElement('button')
+    modal.append(modalButton)
+    document.body.append(modal)
+    cleanups.push(() => modal.remove())
+    modalButton.focus()
+    await act(async () => { fixture.schedules.askDelete(id) })
+    expect(detail.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(document.activeElement).toBe(modalButton)
+    modal.remove()
+    await act(async () => { fixture.schedules.cancelDelete(id) })
+
+    // Confirming Delete removes the schedule and leaves focus inside the document, never dropped to body.
+    await act(async () => { toolbarDelete.click() })
+    const confirmingDelete = [...detail.querySelectorAll<HTMLButtonElement>('.agent-schedules-confirm button')].find(btn => btn.textContent === 'Delete')!
+    await act(async () => { confirmingDelete.click() })
+    await settle()
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('input[type="search"]'))
+
+    // Losing the connection while the delete prompt is open dismisses it, disables toolbar Delete, and keeps focus on the selected row.
+    const nightlyRow = [...host.querySelectorAll<HTMLButtonElement>('.agent-schedules-row')].find(btn => btn.textContent?.includes('Nightly'))!
+    await act(async () => { nightlyRow.click() })
+    await settle()
+    await act(async () => { toolbarDelete.click() })
+    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull()
+    expect(document.activeElement).toBe(host.querySelector('[data-schedule-delete-cancel]'))
+    await act(async () => { fixture.connections.markLostBefore(2) })
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(toolbarDelete.disabled).toBe(true)
+    expect(document.activeElement).toBe(host.querySelector('.agent-schedules-row[aria-current]'))
   })
 })

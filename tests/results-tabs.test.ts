@@ -79,7 +79,11 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   }
   const reveal = (key: string) => act(() => { search = { t1: { reveal: (search.t1?.reveal ?? 0) + 1, revealEntry: key, marks: new Map() } }; for (const listener of [...listeners]) listener() })
   const commands = { execute: vi.fn(async () => true) }
-  const workbench = { results, resultsSearch, commands, gestures: gesturesFor('win32'), pivot: new PivotService(results) } as unknown as Workbench
+  let notices = 0
+  const heard = new Set<() => void>()
+  const compare = { subscribe: (listener: () => void) => { heard.add(listener); return () => heard.delete(listener) }, noticeCount: (entry: { key: string }) => entry.key === diff ? notices : 0 }
+  const notice = (count: number) => act(() => { notices = count; for (const listener of [...heard]) listener() })
+  const workbench = { results, resultsSearch, commands, compare, gestures: gesturesFor('win32'), pivot: new PivotService(results) } as unknown as Workbench
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -94,7 +98,7 @@ function fixture(queryNames: readonly (string | undefined)[] = []) {
   const chosen = (tabs: HTMLElement[]) => tabs.find(tab => tab.getAttribute('aria-selected') === 'true')?.textContent
   const grids = () => all('[data-grid]').map(element => element.dataset.grid)
   const closer = (name: string) => host.querySelector<HTMLButtonElement>(`[aria-label="Close ${name}"]`)!
-  return { results, client, one, two, three, pivot, diff, draw, reveal, resultTabs, viewTabs, names, chosen, grids, closer, all, markRevealed: () => { revealed = search.t1?.reveal ?? 0 } }
+  return { results, client, one, two, three, pivot, diff, draw, reveal, notice, resultTabs, viewTabs, names, chosen, grids, closer, all, markRevealed: () => { revealed = search.t1?.reveal ?? 0 } }
 }
 
 describe('results as tabs', () => {
@@ -115,6 +119,33 @@ describe('results as tabs', () => {
     expect(revealLeft(250, 300, 100, 80)).toBe(100)
     expect(revealLeft(250, 300, 300, 80)).toBe(250)
     expect(revealLeft(0, 50, 100, 80)).toBe(100)
+  })
+
+  it('ask the strip for the room of a selected comparison\'s tab with its Close button, and for none while another tab is selected', () => {
+    const { results, three, diff, draw, all } = fixture()
+    draw()
+    const strip = all('.rt-strip')[0], row = strip.parentElement!
+    all('.rt-tab').forEach((tab, place) => {
+      Object.defineProperty(tab, 'offsetLeft', { configurable: true, get: () => place * 100 })
+      Object.defineProperty(tab, 'offsetWidth', { configurable: true, get: () => 100 + place })
+    })
+    act(() => { results.focusEntry('t1', diff) })
+    draw()
+    // The last tab: 103 px and the fade over the tabs before it.
+    expect(row.style.getPropertyValue('--rt-selected-room')).toBe('119px')
+    // A long name a narrow strip cuts still asks for its whole width (223 px and the fade), so the room does not shrink with it.
+    const tab = all('.rt-tab[data-selected]')[0], name = tab.querySelector('.rt-name')!
+    act(() => { results.focusEntry('t1', three) })
+    draw()
+    Object.defineProperty(tab, 'offsetWidth', { configurable: true, get: () => 206 })
+    Object.defineProperty(name, 'clientWidth', { configurable: true, get: () => 141 })
+    Object.defineProperty(name, 'scrollWidth', { configurable: true, get: () => 158 })
+    act(() => { results.focusEntry('t1', diff) })
+    draw()
+    expect(row.style.getPropertyValue('--rt-selected-room')).toBe('239px')
+    act(() => { results.focusEntry('t1', three) })
+    draw()
+    expect(row.style.getPropertyValue('--rt-selected-room')).toBe('')
   })
 
   it('keep the selected tab in view when more tabs are drawn than the strip fits', () => {
@@ -196,9 +227,10 @@ describe('results as tabs', () => {
     // A comparison shows its toolbar over the same rows.
     const compared = { ...tab.sets[0], descriptor: { ...tab.sets[0].descriptor, kind: 'diff' as const } }
     expect(tabsLeast({ ...tab, sets: [compared, ...tab.sets.slice(1)], settled })).toBe(empty + g.comparisonBarHeight)
-    // Result 3 has a Pivot, and diff is a comparison: both render .rt-views and need both tab rows.
+    // Result 3 has a Pivot, so it renders .rt-views and needs both tab rows; a comparison has its toolbar instead.
     expect(tabsNeed({ ...tab, focused: three })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)
-    expect(tabsNeed({ ...tab, focused: diff })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)
+    expect(tabsNeed({ ...tab, focused: diff })).toBe(g.resultTabsHeight + g.comparisonBarHeight + floor)
+    expect(tabsNeed({ ...tab, focused: diff, comparisonNotices: new Map([[diff, 2]]) })).toBe(g.resultTabsHeight + g.comparisonBarHeight + floor + 2 * g.comparisonNoticeHeight)
     expect(tabsNeed({ ...tab, sets: [], focused: undefined })).toBe(0)
     expect(one).toBeDefined()
   })
@@ -243,11 +275,13 @@ describe('results as tabs', () => {
     draw()
     expect(chosen(viewTabs())).toBe('Pivot')
     expect(grids()).toEqual([pivot])
-    // A comparison has no view tabs: a label says what it is in .rt-views, and aria-labelledby points to the result tab.
+    // A comparison has no view tabs and no row for them: its facts are beside the result tabs, and its toolbar has Save.
     act(() => { resultTabs()[3].click() })
     draw()
     expect(viewTabs()).toHaveLength(0)
-    expect(all('.rt-view-label')[0].textContent).toBe('Comparison')
+    expect(all('.rt-views')).toHaveLength(0)
+    expect(all('.rt-results .rt-inline-right .rt-facts')).toHaveLength(1)
+    expect(all('.rt-save')).toHaveLength(0)
     expect(document.getElementById(all('[role="tabpanel"]')[0].getAttribute('aria-labelledby')!)?.textContent).toBe('Result 1 → Result 2')
     expect(grids()).toEqual([diff])
     expect(all('[data-grid]')[0].dataset.view).toBe('comparison')
@@ -531,7 +565,7 @@ describe('results as tabs', () => {
     const results = new ResultsService({ client, api, events, frame: callback => callback() }), none = {}
     results.begin('t1', 'q1')
     void results.finish('t1', 'q1', { summary: summaryOf(Array.from({ length: 200 }, (_, index) => descriptor(index + 1, { index, ...rows }))) })
-    const workbench = { results, resultsSearch: { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }, commands: { execute: vi.fn() }, pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, resultsSearch: { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }, commands: { execute: vi.fn() }, compare: { subscribe: () => () => {}, noticeCount: () => 0 }, pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -598,6 +632,22 @@ describe('the Tabs layout in a short pane', () => {
     // Smart 2-Bar mode (solo Table, one tab row): skips 'one' and stays unfolded until a single row no longer fits.
     expect(tabsFold(g.resultTabsHeight + need, 10, false)).toBeUndefined()
     expect(tabsFold(g.resultTabsHeight + need - 1, 10, false)).toBe('none')
+  })
+
+  it('fold for a comparison\'s notices too, which leave its grid no row beside the tabs', () => {
+    const height = g.resultTabsHeight + g.headerHeight + 2 * g.rowHeight + scrollbarSize() + g.selectionSummaryHeight + g.stackBorder
+    const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get(this: HTMLElement) { return this.classList.contains('rt-root') ? height : 0 } })
+    try {
+      const { results, diff, draw, notice, all } = fixture()
+      results.focusEntry('t1', diff)
+      draw()
+      expect(all('.rt-root')[0].getAttribute('data-fold')).toBeNull()
+      notice(1)
+      expect(all('.rt-root')[0].getAttribute('data-fold')).toBe('none')
+      notice(0)
+      expect(all('.rt-root')[0].getAttribute('data-fold')).toBeNull()
+    } finally { if (clientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeight) }
   })
 
   it('fold when first drawn, and in the shortest pane give the grid the focus from the picker, picked or closed', () => {
@@ -738,7 +788,7 @@ describe('moving through the results as tabs', () => {
     const results = new ResultsService({ client, api, events, frame: callback => callback() }), none = {}
     results.begin('t1', 'q1')
     void results.finish('t1', 'q1', { summary: summaryOf(Array.from({ length: 1000 }, (_, index) => descriptor(index + 1, { index, ...rows }))) })
-    const workbench = { results, resultsSearch: { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }, commands: { execute: vi.fn() }, gestures: gesturesFor('win32'), pivot: new PivotService(results) } as unknown as Workbench
+    const workbench = { results, resultsSearch: { subscribe: () => () => {}, getSnapshot: () => none, pendingReveal: () => false }, commands: { execute: vi.fn() }, compare: { subscribe: () => () => {}, noticeCount: () => 0 }, gestures: gesturesFor('win32'), pivot: new PivotService(results) } as unknown as Workbench
     container = document.createElement('div')
     document.body.append(container)
     root = createRoot(container)
@@ -959,6 +1009,25 @@ describe('moving through the results as tabs', () => {
     act(() => { results.focusEntry('t1', results.getSnapshot().t1.comparisons[0].key) })
     draw()
     expect(document.activeElement?.textContent).toBe('Result 1 → Result 2')
+  })
+
+  it('show a comparison\'s filters beside the result tabs, so a kind chip pressed in its toolbar does not move that toolbar', () => {
+    const { results, diff, draw, resultTabs, chosen, all } = fixture()
+    results.focusEntry('t1', diff)
+    draw()
+    const sorts = results.getSnapshot().t1.sorts as Map<string, NonNullable<ReturnType<ReturnType<typeof results.getSnapshot>['t1']['sorts']['get']>>>
+    sorts.set(diff, { keys: [], filters: [{ filter: { op: 'keepRows', rows: [0] }, label: 'Added rows' }], applied: [], sorting: false, approximate: false, stale: false })
+    draw()
+    expect(all('.rt-views')).toHaveLength(0)
+    expect(all('.rt-results .rs-filter-text').map(element => element.textContent)).toEqual(['Added rows'])
+    // Removing the last one gives the focus to the comparison's tab.
+    vi.spyOn(results, 'removeFilter').mockImplementation(() => { sorts.delete(diff); return true })
+    const remove = all<HTMLButtonElement>('.rs-filter-remove')[0]
+    remove.focus()
+    act(() => { remove.click() })
+    draw()
+    expect(chosen(resultTabs())).toBe('Result 1 → Result 2')
+    expect(document.activeElement).toBe(resultTabs()[3])
   })
 
   it('expand .rt-views when a solo Table has active filter chips and collapse back cleanly with focus rescue', () => {

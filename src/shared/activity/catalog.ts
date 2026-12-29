@@ -665,6 +665,10 @@ export const sessionToggles = {
   showSystem: { title: 'System sessions', label: 'System', note: 'Show system sessions (background tasks such as the checkpoint and the lock monitor).', setting: 'activityMonitor.showSystemSessions', default: false },
   showVaria: { title: 'Varia\'s own', label: 'Varia\'s own', note: 'Show Varia\'s own sessions (this monitor\'s and Varia\'s other connections).', setting: 'activityMonitor.showVariaSessions', default: false }
 } as const
+/** Recent Expensive Queries' toggle: the queries whose text starts with the comment Varia's background reads carry (backend OwnSql.cs). */
+export const queryToggles = {
+  showVaria: { title: 'Varia\'s own', label: 'Varia\'s own', note: 'Show the queries Varia runs itself to monitor and browse the server.', default: false }
+} as const
 /** Resource Waits' toggle (both of its tables): leaves out benign rows, the Idle category and its wait types. */
 export const waitToggles = {
   hideBenign: { title: 'Hide benign waits', tables: ['waitCategories', 'waitTypes'], default: true }

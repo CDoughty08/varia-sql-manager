@@ -20,6 +20,8 @@ import type { SsisPerfSnapshot } from '../src/shared/ssis-studio/perf'
 import { ssisHostMethodPolicies, ssisHostSensitiveMethods } from '../src/shared/ssis-host/methods'
 import RunBar, { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
 import ProblemsPanel from '../src/renderer/src/ssis-studio/ProblemsPanel'
+import { problemTargets } from '../src/renderer/src/ssis-studio/problem-targets'
+import type { SsisExecutableDto } from '../src/shared/ssis-studio/graph'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -102,6 +104,7 @@ describe('PR 7G — SsisHostValidateClient & SsisDiagnosticsService contracts', 
         expect(standalone.errorCount).toBe(1)
         expect(standalone.warningCount).toBe(1)
         expect(standalone.diagnostics[0]?.nodeId).toBe('{22222222-2222-2222-2222-222222222221}')
+        expect(standalone.diagnostics[1]).toMatchObject({ surface: 'dataFlow', parentTaskId: '{22222222-2222-2222-2222-222222222222}' })
       }
 
       // Project validation stages in-memory .ispac via stageSnapshot({ kind: 'project' }) and validates.
@@ -501,6 +504,7 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
       lintConfigLoaded: true,
       onRefreshLint,
       onValidatePackage: onValidate,
+      canJumpToDiagnostic: item => item.code !== 'SSIS012',
       onJumpToDiagnostic: onJump,
       onClear: () => {},
       onClose: () => {}
@@ -515,6 +519,9 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     expect(rows[0]?.textContent).toContain('0xC001000E')
     expect(rows[1]?.textContent).toContain('SSIS001')
     expect(rows[2]?.textContent).toContain('SSIS012')
+
+    // Only a row with somewhere to go is a button and has the arrow.
+    expect(rows.map(row => [row.tagName, !!row.querySelector('.ssis-problem-jump')])).toEqual([['BUTTON', true], ['BUTTON', true], ['DIV', false]])
 
     // Click first row triggers jump-to-node callback with full diagnostic.
     act(() => { (rows[0] as HTMLButtonElement).click() })
@@ -550,6 +557,7 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
       validateDisabledReason: 'Restricted Mode: trust workspace first.',
       onRefreshLint: () => {},
       onValidatePackage: () => {},
+      canJumpToDiagnostic: () => true,
       onJumpToDiagnostic: () => {}
     }))
 
@@ -558,5 +566,51 @@ describe('PR 7G — RunBar Validate Package & ProblemsPanel UI', () => {
     expect(relintBtn.disabled).toBe(false)
     expect(validateBtn.disabled).toBe(true)
     expect(validateBtn.title).toContain('Restricted Mode')
+  })
+})
+
+describe('Where a problem leads', () => {
+  const task = (id: string, name: string, more: Partial<SsisExecutableDto> = {}) => ({ id, dtsId: `{${id}}`, refId: `Package\\${name}`, objectName: name, kind: 'ExecuteSql', hasDataFlow: false, executables: [], eventHandlers: [], ...more }) as unknown as SsisExecutableDto
+  const handler = (eventName: string, executables: readonly SsisExecutableDto[]) => ({ id: eventName, refId: `Package.EventHandlers[${eventName}]`, dtsId: '', eventName, disabled: false, executables, precedenceConstraints: [] })
+  const nested = task('deep', 'Deep flow', { hasDataFlow: true, refId: 'Package\\Deep' })
+  const lead = problemTargets({
+    model: {
+      executables: [
+        task('seq', 'Sequence', { executables: [task('sql', 'Prepare Staging')], eventHandlers: [handler('OnTaskFailed', [task('mail', 'Send Mail', { eventHandlers: [handler('OnError', [nested])] })])] }),
+        task('flow', 'Load Orders', { hasDataFlow: true })
+      ],
+      eventHandlers: [handler('OnError', [task('log', 'Log Error')])]
+    },
+    packageName: 'LoadSales',
+    packageRefId: 'Package',
+    packageDtsId: '{PKG}',
+    connections: [{ id: 'conn-1', dtsId: '{CONN}', name: 'WarehouseSql' }]
+  })
+  const at = (more: Partial<SsisDiagnosticItem>) => lead({ code: 'X', severity: 'warning', source: 'validate', message: '', ...more })
+
+  it('finds the variable, the connection, the package and the tasks a problem is about', () => {
+    expect(at({ surface: 'variables', nodeId: '{V1}', objectName: 'User::BatchDate' })).toEqual({ kind: 'variable', name: 'User::BatchDate' })
+    expect(at({ surface: 'package', nodeId: '{PKG}', objectName: 'LoadSales' })).toEqual({ kind: 'package' })
+    expect(at({ surface: 'connections', nodeId: '{CONN}', objectName: 'WarehouseSql' })).toEqual({ kind: 'connections' })
+    expect(at({ surface: 'controlFlow', nodeId: '{sql}' })).toEqual({ kind: 'task', taskId: 'sql' })
+    expect(at({ surface: 'eventHandlers', nodeId: '{log}' })).toEqual({ kind: 'handlerTask', taskId: 'log', ownerId: '__package__', eventName: 'OnError' })
+    expect(at({ surface: 'controlFlow', nodeId: '{mail}' })).toEqual({ kind: 'handlerTask', taskId: 'mail', ownerId: 'seq', eventName: 'OnTaskFailed' })
+    expect(at({ surface: 'dataFlow', nodeId: 'src', objectName: 'Orders', parentTaskId: '{flow}' })).toEqual({ kind: 'dataFlow', taskId: 'flow', componentId: 'src' })
+    expect(at({ surface: 'dataFlow', nodeId: '{flow}', objectName: 'Load Orders' })).toEqual({ kind: 'dataFlow', taskId: 'flow' })
+    expect(at({ surface: 'dataFlow', nodeId: 'src', parentTaskId: '{deep}' })).toEqual({ kind: 'dataFlow', taskId: 'deep', componentId: 'src' })
+  })
+
+  it('finds them without a surface too, as the Windows runtime sends its messages', () => {
+    expect(at({ nodeId: '{CONN}', refId: 'Package.ConnectionManagers[WarehouseSql]' })).toEqual({ kind: 'connections' })
+    expect(at({ objectName: 'WarehouseSql' })).toEqual({ kind: 'connections' })
+    expect(at({ refId: 'Package.Variables[User::RowThreshold]' })).toEqual({ kind: 'variable', name: 'User::RowThreshold' })
+    expect(at({ nodeId: '{PKG}', refId: 'Package' })).toEqual({ kind: 'package' })
+    expect(at({ nodeId: '{flow}', refId: 'Package\\Load Orders', subComponent: 'Orders [2]' })).toEqual({ kind: 'task', taskId: 'flow' })
+    expect(at({ refId: 'Package\\Load Orders\\Orders', nodeId: 'src' })).toEqual({ kind: 'dataFlow', taskId: 'flow', componentId: 'src' })
+  })
+
+  it('leads nowhere when the package no longer has the item', () => {
+    expect(at({ surface: 'controlFlow', nodeId: '{gone}', objectName: 'Gone' })).toBeUndefined()
+    expect(at({})).toBeUndefined()
   })
 })

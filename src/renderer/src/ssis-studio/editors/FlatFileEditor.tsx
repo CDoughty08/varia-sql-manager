@@ -16,6 +16,7 @@ import {
   type FlatFileSourceConfig
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
+import { useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface FlatFileEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -35,6 +36,8 @@ export default function FlatFileEditor(props: FlatFileEditorProps) {
 
 function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatFileEditorProps) {
   const [config, setConfig] = useState<FlatFileSourceConfig>(() => parseFlatFileSourceConfig(component))
+  const buildUpdated = () => applyFlatFileSourceConfig(component, config)
+  useRegisterSsisEditorApply(() => { onApply(buildUpdated()); return true }, buildUpdated)
   const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
   const pickerConns = ffConns.length > 0 ? ffConns : connections
 
@@ -139,7 +142,7 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => onApply(applyFlatFileSourceConfig(component, config))}>
+      <button type="button" className="ui-button primary" onClick={() => onApply(buildUpdated())}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
@@ -150,6 +153,8 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
 
 function FlatFileDestinationForm({ component, upstreamColumns, connections, onApply, onCancel, onDirtyChange }: FlatFileEditorProps) {
   const [config, setConfig] = useState<FlatFileDestinationConfig>(() => parseFlatFileDestinationConfig(component))
+  const buildUpdated = () => applyFlatFileDestinationConfig(component, config)
+  useRegisterSsisEditorApply(() => { onApply(buildUpdated()); return true }, buildUpdated)
   const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
   const pickerConns = ffConns.length > 0 ? ffConns : connections
 
@@ -331,7 +336,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
 
     <div className="ssis-ed-footer">
       <div className="ssis-ed-spacer" />
-      <button type="button" className="ui-button primary" onClick={() => onApply(applyFlatFileDestinationConfig(component, config))}>
+      <button type="button" className="ui-button primary" onClick={() => onApply(buildUpdated())}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>

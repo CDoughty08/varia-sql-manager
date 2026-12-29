@@ -8,6 +8,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import TableDesigner from '../src/renderer/src/designer/TableDesigner'
 import { TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
+import { commandDescriptor } from '../src/shared/commands/catalog'
 import { designerStrings, tablePropertySpecs } from '../src/shared/designer/catalog'
 import { keptDesignerText } from '../src/shared/designer/kept'
 import type { TableDesignerModel } from '../src/shared/designer/schema'
@@ -97,6 +98,16 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     expect(state().rows.map(r => r.name)).toEqual(['Id', 'Title'])
   })
 
+  it('keeps its toolbar as the design allows while a query in another group is the active document', async () => {
+    const { fixture, id, state } = await mountDesigner(['Id', 'Name'])
+    const button = (command: 'insertColumn' | 'setPrimaryKey') => host.querySelector<HTMLButtonElement>(`.table-designer-toolbar button[aria-label="${commandDescriptor(`tableDesigner.${command}`).title}"]`)!
+    const query = fixture.documents.create('Test.sql', 'SELECT 1', 'master')
+    await act(async () => { await settled() })
+    expect([fixture.documents.getSnapshot().activeId, button('insertColumn').disabled, button('setPrimaryKey').disabled]).toEqual([query.id, false, false])
+    await act(async () => { button('insertColumn').click(); await settled() })
+    expect([fixture.designers.get(id), state().rows.map(row => row.name)]).toEqual([state(), ['', 'Id', 'Name']])
+  })
+
   it('says a stopped save in a warning and a failed one in an error, as notifications that go with the next edit', async () => {
     const { fixture, id, state } = await mountDesigner(['Id'])
     type Reply = Awaited<ReturnType<typeof fixture.api.executeObjectAction>>
@@ -147,7 +158,8 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(TableDesigner, { documentId: kept[0] }) })) })
     const chip = () => [...host.querySelectorAll<HTMLButtonElement>('.table-designer-toolbar button')].find(item => item.textContent === designerStrings.restoredChip)
     await act(async () => { chip()!.click() })
-    expect(document.querySelector('.state-chip-popover')?.textContent).toBe(keptDesignerText.restored(fixture.designers.get(kept[0])!.server))
+    expect(document.querySelector('.state-chip-popover .table-designer-chip-detail')?.textContent).toBe(keptDesignerText.restored(fixture.designers.get(kept[0])!.server))
+    expect([...document.querySelectorAll('.state-chip-popover button')].map(button => button.textContent?.trim())).toEqual(['Connect'])
     await act(async () => {
       const attempt = fixture.connections.beginConnect(connectionOptions, 1, targetId)!
       fixture.connections.accept(connectionInfo(handle, 1), connectionOptions, targetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } }, attempt)
@@ -239,5 +251,150 @@ describe('Table Designer UI fixes (H6b, M21, M22, M25, P12)', () => {
     expect(contextPublishes).toBe(0)
     expect(designSpy).not.toHaveBeenCalled()
     unsub()
+  })
+
+  it('ends row selection when clicking a cell, clicking the already-current cell, or moving with arrow keys so Delete Column and Set Primary Key act on the current row (UI-005)', async () => {
+    const { fixture, id, state } = await mountDesigner(['OrderId', 'CustomerName', 'Notes'])
+    const grid = host.querySelector<HTMLElement>('[role="grid"]')!
+    const rowHeader = (index: number) => host.querySelectorAll<HTMLElement>('[role="rowheader"]')[index]!
+    const rowElement = (index: number) => host.querySelectorAll<HTMLElement>('.designer-row')[index]!
+
+    // Click row 0's grey row header, then click row 2's Name cell: selection ends and Delete Column removes Notes.
+    await act(async () => { rowHeader(0).dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    expect(state().selected).toEqual([state().rows[0].key])
+    expect(rowElement(0).getAttribute('data-selected')).toBe('true')
+    const notesCell = document.getElementById(`${id}-cell-2-name`)!
+    await act(async () => { notesCell.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    expect(state().selected).toEqual([])
+    expect(state().current).toEqual({ row: 2, column: 'name' })
+    expect(rowElement(0).getAttribute('data-selected')).toBeNull()
+    await act(async () => { fixture.designers.deleteColumns(id) })
+    expect(state().rows.map(r => r.name)).toEqual(['OrderId', 'CustomerName'])
+
+    // Re-add Notes, select row 0, then move down with ArrowDown twice: selection clears and Set Primary Key / Delete Column act on Notes.
+    await act(async () => { fixture.designers.setCell(id, 2, 'name', 'Notes') })
+    await act(async () => { rowHeader(0).dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    expect(state().selected).toEqual([state().rows[0].key])
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })) })
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })) })
+    expect(state().selected).toEqual([])
+    expect(state().current).toEqual({ row: 2, column: 'name' })
+    await act(async () => { fixture.designers.setPrimaryKey(id) })
+    expect(state().primaryKey).toEqual([state().rows[2].key])
+
+    // Clicking the cell that is already current still clears the earlier row selection.
+    await act(async () => { rowHeader(0).dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    expect(state().current).toEqual({ row: 0, column: 'name' })
+    expect(state().selected).toEqual([state().rows[0].key])
+    await act(async () => { document.getElementById(`${id}-cell-0-name`)!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    expect(state().selected).toEqual([])
+    expect(rowElement(0).getAttribute('data-selected')).toBeNull()
+
+    // Clicking an Allow Nulls cell also ends any prior row selection, and disabled checkboxes pass pointer events through to the cell.
+    await act(async () => { rowHeader(0).dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    expect(state().selected).toEqual([state().rows[0].key])
+    await act(async () => { document.getElementById(`${id}-cell-1-nulls`)!.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    expect(state().selected).toEqual([])
+    expect(state().current).toEqual({ row: 1, column: 'nulls' })
+    // Pressing Space on Allow Nulls while rows are selected also ends the row selection and toggles the current row.
+    await act(async () => { rowHeader(0).dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    await act(async () => { rowHeader(1).dispatchEvent(new PointerEvent('pointerdown', { button: 0, shiftKey: true, bubbles: true })) })
+    expect(state().selected).toHaveLength(2)
+    expect(state().rows[1].allowNulls).toBe(true)
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })) })
+    expect(state().selected).toEqual([])
+    expect(state().rows[1].allowNulls).toBe(false)
+    const rules = stylesheetRules()
+    expect(rules.filter(rule => rule.selector === '.designer-nulls input:disabled' && rule.at.length === 0).flatMap(rule => rule.declarations))
+      .toContainEqual({ property: 'pointer-events', value: 'none' })
+  })
+
+  it('preserves multi-row selection on right-click inside a selected row and ends it on right-click of an unselected cell (UI-005)', async () => {
+    const { fixture, id, state } = await mountDesigner(['OrderId', 'CustomerName', 'Notes'])
+    const rowHeader = (index: number) => host.querySelectorAll<HTMLElement>('[role="rowheader"]')[index]!
+    const [orderId, customerName, notes] = state().rows
+
+    // Select rows 0 and 1 via row headers.
+    await act(async () => { rowHeader(0).dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    await act(async () => { rowHeader(1).dispatchEvent(new PointerEvent('pointerdown', { button: 0, shiftKey: true, bubbles: true })) })
+    expect(state().selected).toEqual([orderId.key, customerName.key])
+
+    // Right-clicking cells on selected rows (name, type, nulls) preserves both selected rows and makes the pressed cell current.
+    for (const [row, column] of [[0, 'name'], [1, 'nulls'], [0, 'type']] as const) {
+      await act(async () => { document.getElementById(`${id}-cell-${row}-${column}`)!.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })) })
+      expect(state().selected).toEqual([orderId.key, customerName.key])
+      expect(state().anchor).toBe(orderId.key)
+      expect(state().current).toEqual({ row, column })
+    }
+    // Middle-click on an unselected cell does nothing.
+    await act(async () => { document.getElementById(`${id}-cell-2-name`)!.dispatchEvent(new PointerEvent('pointerdown', { button: 1, bubbles: true })) })
+    expect(state().selected).toEqual([orderId.key, customerName.key])
+
+    // Right-clicking a cell on unselected row 2 clears the prior selection and moves current to row 2.
+    await act(async () => { document.getElementById(`${id}-cell-2-name`)!.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })) })
+    expect(state().selected).toEqual([])
+    expect(state().current).toEqual({ row: 2, column: 'name' })
+    await act(async () => { fixture.designers.deleteColumns(id) })
+    expect(state().rows.map(r => r.key)).toEqual([orderId.key, customerName.key])
+    expect(state().rows.some(r => r.key === notes.key)).toBe(false)
+  })
+
+  it('inserts a column above the row right-clicked inside a multi-row selection (UI-005)', async () => {
+    const { fixture, id, state } = await mountDesigner(['OrderId', 'CustomerName', 'Notes'])
+    const rowHeader = (index: number) => host.querySelectorAll<HTMLElement>('[role="rowheader"]')[index]!
+    await act(async () => { rowHeader(0).dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true })) })
+    await act(async () => { rowHeader(2).dispatchEvent(new PointerEvent('pointerdown', { button: 0, shiftKey: true, bubbles: true })) })
+    expect(state().current.row).toBe(2)
+    await act(async () => { document.getElementById(`${id}-cell-1-name`)!.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })) })
+    expect(state().selected).toHaveLength(3)
+    await act(async () => { fixture.designers.insertColumn(id) })
+    expect(state().rows.map(row => row.name)).toEqual(['OrderId', '', 'CustomerName', 'Notes'])
+  })
+
+  it('commits and moves only the cell on Tab and Enter inside an edit (UI-005)', async () => {
+    const { fixture, id, state } = await mountDesigner(['OrderId', 'CustomerName', 'Notes'])
+    const grid = host.querySelector<HTMLElement>('[role="grid"]')!
+
+    // Double-clicking starts editing; Tab commits and moves to Data Type.
+    await act(async () => { document.getElementById(`${id}-cell-0-name`)!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    const editor1 = host.querySelector<HTMLInputElement>('input.designer-editor')!
+    await act(async () => { setInputValue(editor1, 'OrderKey') })
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })) })
+    expect(state().rows[0].name).toBe('OrderKey')
+    expect(state().current).toEqual({ row: 0, column: 'type' })
+    expect(state().selected).toEqual([])
+
+    // Shift+Tab while editing (0, 'name') commits and stays at (0, 'name') instead of wrapping forward to Allow Nulls.
+    await act(async () => { document.getElementById(`${id}-cell-0-name`)!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    const editorAtStart = host.querySelector<HTMLInputElement>('input.designer-editor')!
+    await act(async () => { setInputValue(editorAtStart, 'OrderId') })
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })) })
+    expect(state().rows[0].name).toBe('OrderId')
+    expect(state().current).toEqual({ row: 0, column: 'name' })
+    expect(state().selected).toEqual([])
+
+    // Enter inside an edit commits and stays on the edited cell without selecting a row.
+    await act(async () => { fixture.designers.setCurrent(id, 0, 'type') })
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true })) })
+    const editor2 = host.querySelector<HTMLInputElement>('input.designer-editor')!
+    await act(async () => { setInputValue(editor2, 'int') })
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(state().rows[0].typeText).toBe('int')
+    expect(state().current).toEqual({ row: 0, column: 'type' })
+    expect(state().selected).toEqual([])
+
+    // Starting an edit from a selected row ends row selection, and Tab/Shift+Tab inside an edit only move the cell.
+    await act(async () => { fixture.designers.setCurrent(id, 1, 'name'); fixture.designers.select(id, 1) })
+    expect(state().selected).toEqual([state().rows[1].key])
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true })) })
+    expect(state().selected).toEqual([])
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })) })
+    expect(state().current).toEqual({ row: 1, column: 'type' })
+    expect(state().selected).toEqual([])
+
+    await act(async () => { document.getElementById(`${id}-cell-1-name`)!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    await act(async () => { grid.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })) })
+    expect(state().current).toEqual({ row: 0, column: 'nulls' })
+    expect(state().selected).toEqual([])
   })
 })

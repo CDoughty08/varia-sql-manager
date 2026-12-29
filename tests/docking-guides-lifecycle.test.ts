@@ -469,7 +469,7 @@ describe('cross-window docking guides', () => {
     expect(f.host.tearOff).not.toHaveBeenCalled()
   })
 
-  it('awaits in-flight windowRects on a fast flick drag and tears off on empty desktop with zoom-adjusted CSS coords', async () => {
+  it('awaits in-flight windowRects on a fast flick drag and tears off on empty desktop with screen-DIP coords', async () => {
     let resolveRects!: (value: WindowRectsSnapshot | undefined) => void
     const rectsPromise = new Promise<WindowRectsSnapshot | undefined>(resolve => { resolveRects = resolve })
     const f = crossFixture(() => rectsPromise)
@@ -480,7 +480,7 @@ describe('cross-window docking guides', () => {
     expect(f.host.tearOff).not.toHaveBeenCalled()
     resolveRects(snapOf([winRect('main', 100, 100, 800, 600, 1.25)]))
     await flushMicrotasks()
-    expect(f.host.tearOff).toHaveBeenCalledWith(['q1'], 'q1', { x: Math.round((100 - 200 * 1.25) / 1.25), y: Math.round((100 + 100 * 1.25) / 1.25) })
+    expect(f.host.tearOff).toHaveBeenCalledWith(['q1'], 'q1', { x: Math.round(100 - 200 * 1.25), y: Math.round(100 + 100 * 1.25) })
   })
 
   it('invalidates an in-flight flick drop when Escape is pressed or a new drag starts before windowRects resolves', async () => {

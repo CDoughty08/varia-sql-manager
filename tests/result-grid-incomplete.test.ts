@@ -12,6 +12,7 @@ import ResultGrid from '../src/renderer/src/grid/ResultGrid'
 import { outputTarget } from '../src/renderer/src/menus/targets'
 import DataViewerGrid from '../src/renderer/src/ssis-studio/DataViewerGrid'
 import type { ResultSetEntry } from '../src/renderer/src/results/ResultsService'
+import { cancelledSentence } from '../src/renderer/src/results/status'
 import { deferred } from './fixtures/documents'
 import { descriptor, summaryOf } from './fixtures/results'
 import { connectionInfo, connectionOptions, queryOutput, workbenchFixture } from './fixtures/workbench'
@@ -26,7 +27,7 @@ afterEach(() => {
 })
 
 describe('an incomplete result\'s grid', () => {
-  it('says it is incomplete unless its host notes why', async () => {
+  const mount = async (value: Partial<QueryResult>) => {
     const f = workbenchFixture()
     mounted.add(f.dispose)
     f.connections.add(connectionInfo('server-a'), connectionOptions)
@@ -37,17 +38,67 @@ describe('an incomplete result\'s grid', () => {
     const queryId = f.queries.getSnapshot()[tab.id].running!.queryId
     const set = descriptor(1, { index: 0, rowsRead: 3, rowsStored: 3, rowsAvailable: 3, state: 'complete', incomplete: true })
     f.resultClient.emit(queryId, { type: 'resultSet.opened', descriptor: set })
-    await act(async () => { run.resolve({ ok: true, value: { ...queryOutput, status: 'failed', resultSets: [set] } }); await executed })
+    await act(async () => { run.resolve({ ok: true, value: { ...queryOutput, ...value, resultSets: [set] } }); await executed })
     const entry = f.results.getSnapshot()[tab.id].sets[0]
-    const strip = async (incompleteNoted: boolean) => {
+    return async (incompleteNoted = false, later?: string) => {
       const container = document.body.appendChild(document.createElement('div'))
       const root = createRoot(container)
       mounted.add(() => act(() => root.unmount()))
       await act(async () => root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(ResultGrid, { tabId: tab.id, entry, count: 1, focused: false, incompleteNoted, onFocus: () => {} }) })))
+      if (later) {
+        await act(async () => { f.results.addMessage(tab.id, later, 'error') })
+        expect(f.results.getSnapshot()[tab.id].messages.at(-1)!.text).toBe(later)
+      }
       return container.textContent ?? ''
     }
-    expect(await strip(false)).toContain('This result is incomplete')
-    expect(await strip(true)).not.toContain('This result is incomplete')
+  }
+  it('says how it stopped unless its host notes why', async () => {
+    const strip = await mount({ status: 'failed' })
+    const text = 'An error stopped this result before its last row. See Messages.'
+    expect(await strip()).toContain(text)
+    expect(await strip(true)).not.toContain(text)
+  })
+  it('says a canceled run\'s rows are those read before the cancel, with nothing to look up in Messages', async () => {
+    const strip = await mount({ status: 'cancelled', messages: [{ text: 'half way', kind: 'print' }, { text: cancelledSentence, kind: 'error' }] })
+    const text = await strip()
+    expect(text).toContain('Canceled. These are the rows read before that.')
+    expect(text).not.toContain('See Messages')
+  })
+  it('keeps saying so when an error is noted after the run ended, which stopped nothing', async () => {
+    const later = 'Could not load the result into memory: Not enough memory.'
+    const canceled = await mount({ status: 'cancelled', messages: [{ text: cancelledSentence, kind: 'error' }] })
+    expect(await canceled(false, later)).toContain('Canceled. These are the rows read before that.')
+    const timedOut = await mount({ status: 'timedOut', messages: [{ text: 'Execution timeout expired.', kind: 'error' }] })
+    expect(await timedOut(false, later)).toContain('The query timed out. These are the rows read before that.')
+  })
+  it('says how each server of a multi-server run stopped, from that server\'s part of it alone', async () => {
+    const f = workbenchFixture()
+    mounted.add(f.dispose)
+    const tab = f.documents.create('SQLQuery1.sql', 'SELECT 1', 'master')
+    const targets = ['east', 'west', 'north'].map(targetKey => ({ targetKey, connectionId: targetKey, provider: 'sqlserver' as const, label: targetKey }))
+    f.results.begin(tab.id, 'q', undefined, { multi: { mode: 'fireAndForget', targets } })
+    const sets = targets.map(({ targetKey }, index) => descriptor(index + 1, { index, targetKey, rowsRead: 3, rowsStored: 3, rowsAvailable: 3, state: 'complete', incomplete: true }))
+    const outcome = (place: number, status: 'cancelled' | 'failed') => ({ ...targets[place], status, batchesCompleted: 0, batchesTotal: 1, rowsAffected: 0, elapsedMs: 1, resultSetIds: [place + 1] })
+    await f.results.finish(tab.id, 'q', { multiSummary: {
+      status: 'cancelled', mode: 'fireAndForget', targets: [outcome(0, 'cancelled'), outcome(1, 'failed'), outcome(2, 'cancelled')], resultSets: sets, discardedResultSets: 0,
+      messages: [
+        { text: 'The query was canceled.', kind: 'error', targetKey: 'east' }, { text: 'Msg 8134\nDivide by zero error encountered.', kind: 'error', targetKey: 'west' },
+        { text: 'Msg 50000\nNo.', kind: 'error', targetKey: 'north' }, { text: 'The query was canceled.', kind: 'error', targetKey: 'north' }
+      ],
+      messagesTruncated: false, elapsedMs: 1, budget: { usedBytes: 1, globalBytes: 1024, queryBytes: 1024, generation: 1, seq: 1 }, completedAt: '2026-12-01T00:00:00.0000000+00:00'
+    } })
+    const lines: (string | undefined)[] = []
+    for (const target of targets) {
+      const entry = f.results.getSnapshot()[tab.id].sets.find(set => set.descriptor.targetKey === target.targetKey)!
+      const container = document.body.appendChild(document.createElement('div')), root = createRoot(container)
+      mounted.add(() => act(() => root.unmount()))
+      await act(async () => root.render(createElement(WorkbenchProvider, { workbench: f as unknown as Workbench, children: createElement(ResultGrid, { tabId: tab.id, entry, count: 3, focused: false, onFocus: () => {} }) })))
+      lines.push(container.querySelector('.rg-strip')?.textContent ?? undefined)
+    }
+    expect(lines).toEqual([
+      expect.stringContaining('Canceled. These are the rows read before that.'), expect.stringContaining('An error stopped this result before its last row.'),
+      expect.stringContaining('An error or the cancel stopped this result before its last row.')
+    ])
   })
 })
 

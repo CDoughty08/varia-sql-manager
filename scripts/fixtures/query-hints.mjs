@@ -2,7 +2,7 @@ import { expect } from './smoke.mjs'
 import { conversionSql, cteInput, cteOutput, fullKeySample, googleStarSample, groupedSample, hintBatch, hintInsert, hintJob, hintParameter, hintPositional, hintRead, hintSamples, hintWrite, implicitSample, keySample, importSample, inferenceSample, inspectionSample, namedSample, nestedSample, scopeSample, scriptJob, starMappingSample, starSample, traceSample, valuesSample, wideStarColumns, wideStarSample } from '../../tests/fixtures/backend/query-hints.mjs'
 import {
   clickToClose, dialogClosed, dialogWindow, editorDocumentKeys, editorHover, editorLines, editorSurface, editorText, editorTextbox, editorWordPoint, openMenus, peekCard,
-  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, planCanvas, queryHintHistory, queryHintPlanHistory, queryHintPlan, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintAt, queryHintLabels, queryHintSeams, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
+  gridCell, hideOutput, liveGrid, messages, movePane, outputPane, pane, planCanvas, queryHintHistory, queryHintPlanHistory, queryHintPlan, queryHintJobDetails, queryHintJobStatements, resultGrid, resultTab, queryHintActions, queryHintAt, queryHintGaps, queryHintLabels, queryHintSeams, queryHintMenuItem, queryHintOptions, queryHintOverflow, queryHintParameter, queryTraceHighlights,
   queryRunCost, queryRunReview,
   quickFixMenu, quickInput, quickInputActive, quickInputBox, quickInputRows, starExpansionNotice, toasts
 } from './ui.mjs'
@@ -113,6 +113,7 @@ export async function checkQueryHintEditor(page, mod) {
   await pasteScript(page, mod, copied)
   await dispose(page)
   await checkPressBeforePaint(page)
+  await checkPressOnHint(page, mod)
   await checkAlignedMultiple(page, mod)
   await checkWrappedHintAlignment(page, mod)
   if (process.platform !== 'linux') {
@@ -152,6 +153,32 @@ async function checkPressBeforePaint(page) {
   expect(column).toBeGreaterThan(5)
   expect(column).toBeLessThan(18)
   expect(await press(anchor(3, 5, 'customer name from the original invoice'), true)).toBe(5)
+}
+
+// A click on a label, or on the space that lines it up, goes to the text the hint belongs to, as one right of a line's end does.
+async function checkPressOnHint(page, mod) {
+  await pasteScript(page, mod, 'SELECT\n    a,\n    customer_name\nFROM dbo.Invoices\nORDER BY 2')
+  await page.keyboard.press('Escape')
+  const caret = async () => { const [{ positionLineNumber: line, positionColumn: column, selectionStartLineNumber: from }] = (await snapshot(page)).selections; return { line, column, from } }
+  const start = async () => {
+    await editorTextbox(page).focus()
+    await page.keyboard.press(editorDocumentKeys.top)
+    await expect.poll(caret).toEqual({ line: 1, column: 1, from: 1 })
+  }
+  expect(await mount(page, [anchor(2, 6, 'tinyint'), anchor(3, 18, 'varchar(64)'), { line: 5, column: 11, label: 'customer_name', kind: 'ordinal', evidence: 'ORDER BY position 2', statementScope: 1 }], { align: 'projection' })).toBe(true)
+  await expect(queryHintLabels(page)).toHaveCount(3)
+  await expect(queryHintGaps(page)).not.toHaveCount(0)
+  for (const [target, at] of [[queryHintGaps(page).first(), { line: 2, column: 7 }], [queryHintLabels(page).first(), { line: 2, column: 7 }], [queryHintLabels(page).last(), { line: 5, column: 11 }]]) {
+    await start()
+    await target.click()
+    await expect.poll(caret).toEqual({ ...at, from: at.line })
+    await expect(editorTextbox(page)).toBeFocused()
+    await start()
+    await target.click({ modifiers: ['Shift'] })
+    await expect.poll(caret).toEqual({ ...at, from: 1 })
+  }
+  await page.mouse.move(0, 0)
+  await dispose(page)
 }
 
 async function checkHintColumnSelection(page, mod, backwards) {

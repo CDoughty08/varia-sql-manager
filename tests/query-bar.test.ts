@@ -197,6 +197,23 @@ describe('query bar', () => {
     expect(selected).toContain('Run<span data-long=""> Selection</span>')
     expect(running).toContain('<span class="query-bar-label" data-long="">Cancel</span><span class="query-elapsed"')
   })
+  it('says Canceling… in the same room once Cancel was pressed, and stays focusable', () => {
+    const { connections, documents, queries, render } = fixture()
+    connections.add(connectionInfo('a'), connectionOptions)
+    const tab = documents.create('a.sql', 'SELECT 1', 'master', 'a')
+    const show = (canceling?: true) => {
+      vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { running: { queryId: 'run-1', connectionId: 'a', startedAt: 1, ...canceling ? { canceling } : {} } } })
+      const html = render(createElement(QueryBar))
+      return html.slice(html.indexOf('<button'), html.indexOf('</button>'))
+    }
+    vi.spyOn(queries, 'isRunning').mockReturnValue(true)
+    const running = show(), canceling = show(true), room = (html: string) => html.slice(html.indexOf('<span class="query-run-room"'))
+    expect(running).not.toContain('aria-disabled')
+    expect(canceling).toContain('aria-label="Canceling…" aria-disabled="true"')
+    expect(canceling).not.toMatch(/ disabled=/)
+    expect(canceling).toContain('<span class="query-bar-label" data-long="">Canceling…</span></span>')
+    expect(room(canceling)).toBe(room(running))
+  })
   it('scopes per-tab QueryBars in split groups with unique IDs, independent connection tinting, morphing Cancel and Plan state', () => {
     const { connections, documents, queries, render } = fixture()
     connections.add({ ...connectionInfo('prod'), color: 'red', displayName: 'Production ERP' }, { ...connectionOptions, color: 'red', displayName: 'Production ERP', environment: 'Production' })

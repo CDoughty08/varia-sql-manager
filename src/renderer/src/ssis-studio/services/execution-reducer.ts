@@ -9,19 +9,16 @@ import {
 } from '../../../../shared/ssis-studio/execution'
 import {
   buildLocalPerfSnapshot,
-  ssisPerfLimits,
   type SsisPerfSnapshot
 } from '../../../../shared/ssis-studio/perf'
 import type { SsisLiveDataViewerState } from '../DataViewerPanel'
+import { reduceNodeStatusUpdates } from './execution-span-reducer'
 import {
   buildFinalFallbackPerfSnapshot,
   buildLiveSnapshotFromTracker,
-  deriveLiveParentPath,
   indexPackageExecutablesMeta,
-  inferLiveKind,
   type LiveNodeMeta,
-  type LivePerfRunTracker,
-  type MutableLiveSpan
+  type LivePerfRunTracker
 } from './perf-tracker'
 import type { SsisPackageExecutionState, SsisStudioSnapshot } from './types'
 import { activeWorkspacesFromSnapshot, collectMultiWorkspaceValidIds } from './workspace-collection'
@@ -128,7 +125,13 @@ export class SsisExecutionEventReducer {
       status,
       spans: [],
       activeByNodeKey: new Map(),
+      lastClosedSpanByNodeKey: new Map(),
+      lastSyntheticSpanByNodeKey: new Map(),
+      lastHostClosedEndByNodeKey: new Map(),
+      maxRendererClosedEndByNodeKey: new Map(),
       iterCountByNodeKey: new Map(),
+      keptSpansByNodeKey: new Map(),
+      hiddenRunsByNodeKey: new Map(),
       totalSpanCount: 0,
       spansTruncated: false
     }
@@ -473,7 +476,6 @@ export class SsisExecutionEventReducer {
     event: Extract<SsisExecutionEvent, { readonly type: 'nodeStatus' }>,
     base: SsisPackageExecutionState
   ): Readonly<Record<string, SsisNodeExecutionStatus>> {
-    const updated: Record<string, SsisNodeExecutionStatus> = { ...base.nodeStatuses }
     const tracker = this.ensureLivePerfTracker(
       event.packageId,
       event.runId,
@@ -481,96 +483,12 @@ export class SsisExecutionEventReducer {
       base.startedAtMs,
       base.status === 'paused' ? 'paused' : 'running'
     )
-    const nowRelMs = Math.max(0, Math.round(Date.now() - tracker.startedAtMs))
-    for (const u of event.updates) {
-      for (const key of [u.executableId, u.refId, u.name]) {
-        if (key) { updated[key] = u.status; updated[key.toLowerCase()] = u.status }
-      }
-      if (u.status === 'pending' || u.status === 'skipped') continue
-      const meta = this.resolveLiveNodeMeta(event.packageId, [u.executableId, u.refId, u.name])
-      const canonicalNodeId = (meta?.nodeId ?? u.executableId ?? u.refId ?? u.name ?? '').trim()
-      if (!canonicalNodeId) continue
-      const nodeKey = canonicalNodeId.toLowerCase()
-      const execName = meta?.executableName ?? (u.name?.trim() || canonicalNodeId)
-      const execPath = meta?.executablePath ?? (u.refId?.trim() || null)
-      const parentNodeId = meta?.parentNodeId ?? deriveLiveParentPath(execPath)
-      const kind = meta?.kind ?? inferLiveKind(execPath, execName)
-
-      if (u.status === 'running') {
-        let stack = tracker.activeByNodeKey.get(nodeKey)
-        const startedAtMs = u.startedAtMs !== undefined ? Math.max(0, Math.round(u.startedAtMs)) : nowRelMs
-        const top = stack && stack.length > 0 ? stack[stack.length - 1] : undefined
-        if (top && top.startedAtMs === startedAtMs) continue
-        const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
-        tracker.iterCountByNodeKey.set(nodeKey, iter)
-        const span: MutableLiveSpan = {
-          spanId: `${canonicalNodeId}#${iter}`,
-          nodeId: canonicalNodeId,
-          parentNodeId,
-          executableId: meta?.executableId ?? (u.executableId?.trim() || null),
-          executableName: execName,
-          executablePath: execPath,
-          kind,
-          status: 'running',
-          startedAtMs,
-          endedAtMs: null,
-          durationMs: null,
-          iterationIndex: iter,
-          rowsProcessed: null,
-          hostOrigin: u.hostOrigin ?? null
-        }
-        if (!stack) { stack = []; tracker.activeByNodeKey.set(nodeKey, stack) }
-        stack.push(span)
-        tracker.totalSpanCount += 1
-        if (tracker.spans.length < ssisPerfLimits.maxSpans) tracker.spans.push(span)
-        else tracker.spansTruncated = true
-      } else {
-        const stack = tracker.activeByNodeKey.get(nodeKey)
-        const popped = stack && stack.length > 0 ? stack.pop() : undefined
-        if (popped) {
-          popped.status = u.status
-          if (u.startedAtMs !== undefined) popped.startedAtMs = Math.max(0, Math.round(u.startedAtMs))
-          const end = u.endedAtMs !== undefined
-            ? Math.max(popped.startedAtMs, Math.round(u.endedAtMs))
-            : u.durationMs !== undefined
-              ? popped.startedAtMs + Math.max(0, Math.round(u.durationMs))
-              : Math.max(popped.startedAtMs, nowRelMs)
-          popped.endedAtMs = end
-          popped.durationMs = u.durationMs !== undefined ? Math.max(0, Math.round(u.durationMs)) : Math.max(0, end - popped.startedAtMs)
-          if (u.hostOrigin) popped.hostOrigin = u.hostOrigin
-        } else {
-          const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
-          tracker.iterCountByNodeKey.set(nodeKey, iter)
-          const dur = u.durationMs !== undefined
-            ? Math.max(0, Math.round(u.durationMs))
-            : (u.startedAtMs !== undefined && u.endedAtMs !== undefined ? Math.max(0, Math.round(u.endedAtMs - u.startedAtMs)) : 0)
-          const end = u.endedAtMs !== undefined ? Math.max(0, Math.round(u.endedAtMs)) : nowRelMs
-          const start = u.startedAtMs !== undefined ? Math.max(0, Math.round(u.startedAtMs)) : Math.max(0, end - dur)
-          tracker.totalSpanCount += 1
-          if (tracker.spans.length < ssisPerfLimits.maxSpans) {
-            tracker.spans.push({
-              spanId: `${canonicalNodeId}#${iter}`,
-              nodeId: canonicalNodeId,
-              parentNodeId,
-              executableId: meta?.executableId ?? (u.executableId?.trim() || null),
-              executableName: execName,
-              executablePath: execPath,
-              kind,
-              status: u.status,
-              startedAtMs: start,
-              endedAtMs: Math.max(start, end),
-              durationMs: dur,
-              iterationIndex: iter,
-              rowsProcessed: null,
-              hostOrigin: u.hostOrigin ?? null
-            })
-          } else {
-            tracker.spansTruncated = true
-          }
-        }
-      }
-    }
-    return updated
+    return reduceNodeStatusUpdates(
+      event.updates,
+      base.nodeStatuses,
+      tracker,
+      keys => this.resolveLiveNodeMeta(event.packageId, keys)
+    )
   }
 
   clearAll(): void {

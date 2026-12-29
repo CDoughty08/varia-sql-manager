@@ -110,8 +110,8 @@ const richViewProps: BigQueryProperties = {
   groups: []
 }
 
-class ConnectionsStore extends SnapshotStore<readonly { readonly id: string; readonly lost?: true }[]> {
-  set(next: readonly { readonly id: string; readonly lost?: true }[]) { this.publish(next) }
+class ConnectionsStore extends SnapshotStore<readonly { readonly id: string; readonly server?: string; readonly lost?: true }[]> {
+  set(next: readonly { readonly id: string; readonly server?: string; readonly lost?: true }[]) { this.publish(next) }
 }
 
 function setupService(options: { withBilledGate?: boolean; withPreview?: boolean; documents?: object; targetIdOf?: (id: string) => string | undefined } = {}) {
@@ -341,6 +341,26 @@ describe('BigQueryPropertiesService', () => {
     // Never runs billed DDL or Preview Rows automatically on open.
     expect(api.scriptObjects).not.toHaveBeenCalled()
     expect(api.execute).not.toHaveBeenCalled()
+  })
+
+  it('omits external-project and anonymous datasets from the Properties tab database while keeping billing-project datasets', () => {
+    const { service, documents, connections } = setupService()
+    connections.set([{ id: 'bq-1', server: 'varia-alpha' }])
+    service.open(node('bqTable', { label: 'orders', ref: { type: 'object', object: { kind: 'bqTable', project: 'varia-alpha', dataset: 'sales', name: 'orders' } } }))
+    expect(documents.openCustom).toHaveBeenLastCalledWith('bigQueryProperties', 'orders', 'bq-1', 'sales')
+
+    service.open(node('bqTable', { label: 'events', ref: { type: 'object', object: { kind: 'bqTable', project: 'bigquery-public-data', dataset: 'samples', name: 'events' } } }))
+    expect(documents.openCustom).toHaveBeenLastCalledWith('bigQueryProperties', 'events', 'bq-1', '')
+
+    service.open(node('bqTable', { label: 'anon_res', ref: { type: 'object', object: { kind: 'bqTable', project: 'varia-alpha', dataset: '_anon123', name: 'anon_res' } } }))
+    expect(documents.openCustom).toHaveBeenLastCalledWith('bigQueryProperties', 'Temporary table · anon_res', 'bq-1', '')
+
+    service.open({ id: 10, connectionId: 'bq-1', lost: false, kind: 'bqDataset', label: 'analytics', ref: { type: 'object', object: { kind: 'bqDataset', project: 'varia-alpha', name: 'analytics' } } } as ExplorerMenuNode)
+    expect(documents.openCustom).toHaveBeenLastCalledWith('bigQueryProperties', 'analytics', 'bq-1', 'analytics')
+
+    service.open({ id: 11, connectionId: 'bq-1', lost: false, kind: 'bqDataset', label: 'samples', ref: { type: 'object', object: { kind: 'bqDataset', project: 'bigquery-public-data', name: 'samples' } } } as ExplorerMenuNode)
+    expect(documents.openCustom).toHaveBeenLastCalledWith('bigQueryProperties', 'samples', 'bq-1', '')
+    service.dispose()
   })
 
   it('keeps only the newest read, shows a failure, and forgets a closed tab', async () => {
@@ -785,10 +805,28 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(ddl?.status).toBe('ready')
       // The read a reconnect makes fails twice, then answers.
       read.mockResolvedValueOnce({ ok: false, error: 'Unavailable' }).mockResolvedValueOnce({ ok: false, error: 'Still unavailable' })
+      const page = () => [...el.querySelector('[role="tablist"]')!.closest('.document-frame')!.children].map(child => child.className), before = page()
+      // A screen reader announces a region that was there before its text.
+      const announced = [...el.querySelectorAll('.document-header [role="status"].visually-hidden')]
+      expect(announced.map(status => status.textContent)).toContain('')
       await act(async () => { await bigQueryProperties.refresh(docId, { keepDdl: true }) })
-      await press('Retry')
+      // The page read before keeps its place: the failure is a chip in the header, with its message and Retry behind it.
+      expect(page()).toEqual(before)
+      expect(el.querySelector('.document-banner')).toBeNull()
+      expect(announced.map(status => status.isConnected && status.textContent)).toContain('Refresh failed. Unavailable')
+      // The kind shares the chip's line, so that it can give way to the chip and the path does not have to.
+      expect([...el.querySelector('.bq-props-state')!.children].map(child => child.className)).toEqual(['document-subtitle', 'bq-props-pills', 'bq-props-failed'])
+      expect(el.querySelectorAll('.document-subtitle')).toHaveLength(1)
+      const retry = async () => {
+        await press('Refresh failed')
+        const popover = document.querySelector('.state-chip-popover[aria-label="Refresh failed"]')!
+        await act(async () => { [...popover.querySelectorAll('button')].find(button => button.textContent === 'Retry')!.click(); await new Promise(resolve => setImmediate(resolve)) })
+        expect(document.querySelector('.state-chip-popover')).toBeNull()
+      }
+      await retry()
       expect(bigQueryProperties.view(docId)).toMatchObject({ error: 'Still unavailable', ddl })
-      await press('Retry')
+      await retry()
+      expect(el.querySelector('.document-kept-chip')).toBeNull()
       expect(bigQueryProperties.view(docId)).toMatchObject({ error: undefined, ddl })
       await press('Refresh')
       expect(bigQueryProperties.view(docId)!.ddl).toBeUndefined()

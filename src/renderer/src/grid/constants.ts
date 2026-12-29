@@ -46,6 +46,8 @@ export const gridLimits = {
   captionHeight: 26, stripHeight: 25,
   /** A comparison's toolbar above its grid (.rg-compare-bar: 24 px controls, 2 px padding each side, 1 px border). */
   comparisonBarHeight: 29,
+  /** One of a comparison's notices under that toolbar (.rg-compare-notice: 24 px, and the 1 px border under it). */
+  comparisonNoticeHeight: 25,
   /** The permanent selection summary footer bar mounted beneath each grid (.rg-selection-bar). */
   selectionSummaryHeight: 24,
   /** Tabs layout: the row of result and comparison tabs (.rt-results) and the row of a result's view tabs (.rt-views), for

@@ -1352,6 +1352,9 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(snap.liveViewersByPackage['pkg-loop']).toBeUndefined()
     expect(snap.executionsByPackage['pkg-loop']?.nodeStatuses['task-1']).toBe('running')
     expect(snap.executionsByPackage['pkg-loop']?.logs.map(e => e.message)).toEqual(['Iteration 5'])
+    // The Timeline reads the same events, so it goes on with the run and ends with it.
+    expect(snap.perfByPackage['pkg-loop']).toMatchObject({ runId: 'run-loop', status: 'running' })
+    expect(snap.perfByPackage['pkg-loop']?.spans.map(span => [span.nodeId, span.status])).toEqual([['task-1', 'running']])
 
     snap = reducer.reduceExecutionEventBatch(snap, [{
       type: 'completed',
@@ -1368,6 +1371,9 @@ describe('PR 7B — Interactive Live Data Viewers', () => {
     expect(snap.executionsByPackage['pkg-loop']?.status).toBe('cancelled')
     expect(snap.executionsByPackage['pkg-loop']?.nodeStatuses['task-1']).toBe('cancelled')
     expect(snap.executionsByPackage['pkg-loop']?.elapsedMs).toBe(1530)
+    expect(snap.perfByPackage['pkg-loop']).toMatchObject({ runId: 'run-loop', status: 'cancelled' })
+    expect(snap.perfByPackage['pkg-loop']?.spans.map(span => span.status)).not.toContain('running')
+    expect(reducer.livePerfRunsByPackage.has('pkg-loop')).toBe(false)
     expect(releaseLocalLongRun).toHaveBeenCalledWith('run-loop')
   })
 

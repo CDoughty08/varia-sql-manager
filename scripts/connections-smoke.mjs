@@ -134,6 +134,8 @@ const ringInside = dialog => dialog.evaluate((form, part) => {
 }, part)
 /** A saved connection's row by its name: the Environment list has a Development option too. */
 const savedNamed = (dialog, name) => dialog.locator(part.connectionChoice + ' strong', { hasText: new RegExp('^' + name + '$') })
+/** Don't Save in the question a saved connection's row asks before its settings replace unsaved edits. */
+const dontSave = () => connectWin.getByRole('dialog', { name: /^Save .+\?$/ }).getByRole('button', { name: "Don't Save", exact: true })
 async function size(width, height) {
   await app.evaluate(({ BrowserWindow }, dimensions) => {
     const target = BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && win.getTitle() === 'Connect') ?? BrowserWindow.getAllWindows()[0]
@@ -389,6 +391,9 @@ try {
   await expect(dialog.getByLabel('Name', { exact: true })).toHaveValue('')
   await expect(dialog.getByRole('button', { name: 'Default connection color', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await savedNamed(dialog, 'Development').click()
+  // The typed server is not saved, so the row asks before its settings replace it.
+  await expect(connectWin.getByRole('dialog', { name: 'Save another-server to History?', exact: true })).toBeVisible()
+  await dontSave().click()
   await expect(dialog.getByRole('button', { name: 'Red connection color', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await dialog.getByRole('tab', { name: 'History', exact: true }).click()
   const authControl = dialog.getByLabel('Authentication', { exact: true })
@@ -607,6 +612,7 @@ try {
   await expect(dialog.getByLabel('Login', { exact: true })).toHaveValue('reader')
   await entraChecks(dialog, windowsIdentity)
   await savedNamed(dialog, 'Development').click()
+  await dontSave().click()
   await expect(dialog.getByLabel('Login', { exact: true })).toHaveValue('reader')
   await dialog.getByRole('tab', { name: 'Browse', exact: true }).click()
   await dialog.getByLabel('Server source', { exact: true }).selectOption('network')
@@ -1124,7 +1130,7 @@ async function rememberPassword() {
   await dialog.screenshot({ path: resolve('artifacts', 'connect-remember-password.png') })
   expect(await page.evaluate(async () => JSON.stringify(await window.varia.loadConnectionLibrary()))).not.toContain(marker)
   expect(await connectWin.evaluate(() => document.body.innerHTML)).not.toContain(marker)
-  // (4) Space selects without connecting. Enter connects the focused saved row, even after editing the form without reselecting it.
+  // (4) Space selects without connecting. Enter connects the focused saved row, after asking about edits it would replace.
   const attemptsBeforeEnter = (await calls()).filter(call => call.method === 'connections.connect').length
   await savedConnections(dialog, 'password-check').focus()
   await savedConnections(dialog, 'password-check').press('Space')
@@ -1132,7 +1138,8 @@ async function rememberPassword() {
   await expect(dialog).toBeVisible()
   await dialog.getByLabel('Server Name', { exact: true }).fill('other-server')
   await dialog.getByLabel('Login', { exact: true }).fill('other-reader')
-  await pressToClose(savedConnections(dialog, 'password-check'), 'Enter')
+  await savedConnections(dialog, 'password-check').press('Enter')
+  await clickToClose(dontSave())
   await dialogClosed(connectWin, 'Connect')
   expect((await calls()).filter(call => call.method === 'connections.connect' && call.params.server === 'password-check').map(call => call.params.password)).toEqual(['<redacted>'])
   // Enter used the saved row, which reuses its live connection: the edited form was not submitted, and nothing new opened.
@@ -1269,12 +1276,16 @@ async function rememberPassword() {
   // (11) Stop through main's own handlers (varia:request registers the dialog's requestId, varia:connections-cancel sends
   // CANCEL): the fake ends a Microsoft Entra sign-in wait only on a CANCEL frame, and logs it.
   const cancels = async () => parseCalls(await read(join(control, 'cancels.jsonl'))).map(line => line.method)
-  const loading = dialog.getByText('Loading databases…', { exact: true })
+  const loading = dialog.getByText('Loading databases… Complete the sign-in in your web browser.', { exact: true })
+  const loadDatabases = dialog.getByRole('button', { name: 'Load databases', exact: true })
   await dialog.getByLabel('Server Name', { exact: true }).fill('entra-wait')
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('entraMfa')
   await dialog.getByLabel('User name', { exact: true }).fill('alice@contoso.com')
-  // Load databases (focusing Database Name) waits for the browser; changing the form stops it.
+  // Load databases waits for the browser, so focusing Database Name does not start it; changing the form stops it.
   await dialog.getByLabel('Database Name', { exact: true }).focus()
+  await expect(loadDatabases).toBeEnabled()
+  await expect(loading).toHaveCount(0)
+  await loadDatabases.click()
   await expect(loading).toBeVisible()
   await dialog.getByLabel('User name', { exact: true }).fill('bob@contoso.com')
   await expect.poll(cancels).toEqual(['connections.databases'])
@@ -1289,7 +1300,7 @@ async function rememberPassword() {
   // Main answers Stop at once and sends the CANCEL frame beside it: the backend logs it a moment after the dialog says so.
   await expect.poll(cancels).toEqual(['connections.databases', 'connections.connect'])
   // Closing the dialog stops Load databases too.
-  await dialog.getByLabel('Database Name', { exact: true }).focus()
+  await loadDatabases.click()
   await expect(loading).toBeVisible()
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   // The connection was never saved: closing asks first, and Don't Save closes.

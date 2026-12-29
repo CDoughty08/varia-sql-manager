@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { SerializedDockview } from 'dockview-react'
-import { popoutLimits } from './popouts'
+import { maxPageZoom, minimumCssLength, popoutLimits } from './popouts'
 
 export const maxLayoutFileBytes = 200_000
 export const maxLayoutStateBytes = 1_000_000
@@ -139,6 +139,8 @@ export interface WorkspaceLayoutSchemaOptions<TPaneId extends string, TPopoutPan
   readonly paneTitles: Readonly<Record<TPaneId, string>>
   readonly maxFileBytes?: number
   readonly errorPrefix?: string
+  /** The least CSS-pixel size a saved popout window may have; by default that of the smallest window at the largest zoom. */
+  readonly minPopoutSize?: { readonly width: number; readonly height: number }
 }
 
 /**
@@ -152,6 +154,7 @@ export function createWorkspaceLayoutSchema<TPaneId extends string, TPopoutPaneI
   const { paneIds, popoutPaneIds, paneTitles } = options
   const fileBytes = options.maxFileBytes ?? maxLayoutFileBytes
   const errorPrefix = options.errorPrefix ?? 'Invalid or unsupported workspace layout'
+  const minPopout = options.minPopoutSize ?? { width: minimumCssLength(popoutLimits.minWidth, maxPageZoom), height: minimumCssLength(popoutLimits.minHeight, maxPageZoom) }
   const paneEnum = z.enum(paneIds)
   const popoutEnum = z.enum(popoutPaneIds)
 
@@ -201,8 +204,8 @@ export function createWorkspaceLayoutSchema<TPaneId extends string, TPopoutPaneI
     bounds: z.object({
       x: coordinate,
       y: coordinate,
-      width: z.number().int().min(popoutLimits.minWidth).max(popoutLimits.maxSize),
-      height: z.number().int().min(popoutLimits.minHeight).max(popoutLimits.maxSize)
+      width: z.number().int().min(minPopout.width).max(popoutLimits.maxSize),
+      height: z.number().int().min(minPopout.height).max(popoutLimits.maxSize)
     }).strict()
   }).strict()
 

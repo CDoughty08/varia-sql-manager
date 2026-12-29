@@ -28,7 +28,8 @@ import { LiveGridPane } from '../live/LiveGridPane'
 import type { LiveSnapshot, LiveTable } from '../live/LiveService'
 import { probePillStatus } from '../live/status'
 import { formatCount, plural } from '../results/status'
-import { NoticeChip } from './DocumentState'
+import { agentDocumentArgs } from './document-args'
+import { DisconnectedChip, disconnectedListText, NoticeChip, useDocumentLive } from './DocumentState'
 import { JobToolbarMenu, type JobMenuItem } from './JobToolbar'
 import { removedRunDetails, removedRunsText, type HistoryStep, type LogViewerState } from './LogViewerService'
 
@@ -199,9 +200,11 @@ function StepBox({ value, clearSeq, disabled, onCommit, onDraft }: {
 }
 
 /** Select logs: searchable list with All jobs (checked, unchecked or mixed), each job the login sees, error logs, and retention caps. */
-function Sources({ documentId, state, railRef, onFocusCapture, onBlurCapture }: {
+function Sources({ documentId, state, jobsAwaited, railRef, onFocusCapture, onBlurCapture }: {
   readonly documentId: string
   readonly state: LogViewerState
+  /** The jobs list has not been read yet. */
+  readonly jobsAwaited: boolean
   readonly railRef: RefObject<HTMLDivElement | null>
   readonly onFocusCapture: () => void
   readonly onBlurCapture: (event: FocusEvent<HTMLDivElement>) => void
@@ -215,12 +218,15 @@ function Sources({ documentId, state, railRef, onFocusCapture, onBlurCapture }: 
   const needle = sourceQuery.trim().toLowerCase()
   const filteredJobs = useMemo(() => needle ? state.jobs.filter(job => job.name.toLowerCase().includes(needle)) : state.jobs, [needle, state.jobs])
   const checkedSet = useMemo(() => state.checked === undefined ? undefined : new Set(state.checked.map(id => id.toLowerCase())), [state.checked])
+  // A job node's job is checked from the start, by its name until the next sample finds its id.
+  const pendingId = service.pendingJobId(documentId)
+  const pendingRow = state.pendingJob !== undefined && !state.jobs.some(job => job.name === state.pendingJob) && state.pendingJob.toLowerCase().includes(needle) ? state.pendingJob : undefined
   const checkedJobCount = useMemo(() => {
     if (!checkedSet) return state.jobs.length
     let count = 0
-    for (const job of state.jobs) if (checkedSet.has(job.id.toLowerCase())) count++
+    for (const job of state.jobs) if (checkedSet.has(job.id.toLowerCase()) || job.id === pendingId) count++
     return count
-  }, [checkedSet, state.jobs])
+  }, [checkedSet, state.jobs, pendingId])
   const maxRows = state.caps?.maxRows, perJob = state.caps?.perJob
   const searchId = `lfv-${documentId}-sources-search`
   const retentionTitle = (maxRows !== undefined || perJob !== undefined)
@@ -256,15 +262,21 @@ function Sources({ documentId, state, railRef, onFocusCapture, onBlurCapture }: 
           <span>All jobs</span>
         </label>
         <ul>
+          {pendingRow !== undefined && <li>
+            <label className="lfv-source">
+              <input type="checkbox" checked onChange={() => service.toggleSourceCategory(documentId, 'jobs')} />
+              <span>{pendingRow}</span>
+            </label>
+          </li>}
           {filteredJobs.map(job => <li key={job.id}>
             <label className="lfv-source" title={job.owner ? `Owner: ${job.owner}` : undefined}>
-              <input type="checkbox" checked={checkedSet === undefined || checkedSet.has(job.id.toLowerCase())} onChange={() => service.toggleJob(documentId, job.id)} />
+              <input type="checkbox" checked={checkedSet === undefined || checkedSet.has(job.id.toLowerCase()) || job.id === pendingId} onChange={() => service.toggleJob(documentId, job.id)} />
               <span>{job.name}</span>
               {job.running && <span className="lfv-running" aria-label="running"><Icon name="loading" /></span>}
             </label>
           </li>)}
         </ul>
-        {needle && filteredJobs.length === 0 && <p className="lfv-note">No jobs match the filter.</p>}
+        {jobsAwaited ? <p className="lfv-note" role="status">Reading the jobs…</p> : needle && filteredJobs.length === 0 && pendingRow === undefined && <p className="lfv-note">No jobs match the filter.</p>}
         <ErrorLogSources documentId={documentId} state={state} query={needle} />
       </>}
       <ServerLogSources documentId={documentId} state={state} query={needle} />
@@ -702,6 +714,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const serverLive = useSyncExternalStore(serverHandle?.subscribe ?? noSubscribe, serverHandle?.getSnapshot ?? noLiveSnapshot, serverHandle?.getSnapshot ?? noLiveSnapshot)
   const agentLogLive = useSyncExternalStore(agentLogHandle?.subscribe ?? noSubscribe, agentLogHandle?.getSnapshot ?? noLiveSnapshot, agentLogHandle?.getSnapshot ?? noLiveSnapshot)
+  const connected = useDocumentLive(service, documentId)
   const [copied, setCopied] = useState(false)
   const [sourcesOpen, setSourcesOpen] = useState(true)
   const [textDrafting, setTextDrafting] = useState(false)
@@ -751,13 +764,20 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const failure = state.hasAgent && !end && probe?.error && !probe.error.tables && probe.error.code !== 'AGENT_DISABLED' && (probe.state === 'failing' || probe.state === 'stale') ? probe.error : undefined
   const unavailable = probe?.state === 'unavailable' ? probe.note ?? 'The Log File Viewer is not available on this server.' : undefined
   const filtersOn = service.activeFilters(documentId)
-  const none = !state.hasAgent || state.checked?.length === 0
+  const choosing = state.hasAgent && state.pendingJob !== undefined
+  const none = !choosing && (!state.hasAgent || state.checked?.length === 0)
   // With no runs to keep in place, the failed read is what the runs' area shows; after that it is a chip in the header.
   const historyError = probe?.error?.tables?.includes(0) ? probe.error : !none && rows === undefined ? failure : undefined
   const failureChip = failure === historyError ? undefined : failure
   const removed = !none && state.removed ? removedRunsText(state.removed, state.caps) : undefined
   // The runs grid shows (not no job, an unavailable source or a failed read): only then can a removed last run be selected.
-  const runsShown = state.hasAgent && !end && !none && !unavailable && !historyError
+  const runsShown = state.hasAgent && !end && !none && !unavailable && !historyError && !choosing
+  // Before the first answer for these jobs nothing says that they have no runs, and nothing is on its way once the view stopped.
+  const stopped = live.status === 'lost' || live.status === 'ended' || !!probe?.error && !probe.error.tables
+  const awaited = !rows && service.runsAwaited(documentId)
+  const awaitedState = stopped
+    ? <EmptyState className="lfv-empty" icon="history" title="History not read" detail={failure?.message ?? banner?.text ?? (live.status === 'lost' ? 'The SQL backend stopped before the job history was read.' : 'The server was disconnected. Reconnect to it to read the job history.')} />
+    : <EmptyState className="lfv-empty" icon="loading" title="Loading job history…" />
   const message = state.message
   const logs = state.hasAgent && state.logs.length > 0
   const serverLogs = state.serverLogs.length > 0
@@ -769,8 +789,8 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const stepsTable = handle?.table(agentHistoryProbe, 1)
   const windowId = `lfv-${documentId}-window`
   const verbs = [
-    { command: 'agent.refreshHistory' as const, args: { tabId: documentId }, label: 'Refresh' },
-    ...state.hasAgent ? [{ command: 'agent.deleteHistory' as const, args: { tabId: documentId }, label: 'Delete History…' }] : []
+    { command: 'agent.refreshHistory' as const, args: agentDocumentArgs(documentId, 'activeDocumentIsLogViewer'), label: 'Refresh' },
+    ...state.hasAgent ? [{ command: 'agent.deleteHistory' as const, args: agentDocumentArgs(documentId, 'activeDocumentIsLogViewer'), label: 'Delete History…' }] : []
   ]
   // Both logs in one menu that always shows, so the header's buttons stay put as the sources change. An item says why it waits.
   const recycleAgentWhy = state.hasAgent ? service.recycleUnavailable(documentId) : 'SQL Server Agent does not run on this server.'
@@ -845,7 +865,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const body = <div className="document-body lfv" ref={bodyRef} {...heldFocus}>
     <ResizableSplit className="lfv-body" side="left" storageKey="agent.lfv.sources" defaultWidth={236} minWidth={188} maxWidth={380} minOtherWidth={460}
       railOpen={sourcesOpen} label="Resize Select logs" railLabel="Select logs" railClassName="lfv-sources" mainClassName="lfv-main"
-      rail={<Sources documentId={documentId} state={state} railRef={railRef} onFocusCapture={handleRailFocus} onBlurCapture={handleRailBlur} />}>
+      rail={<Sources documentId={documentId} state={state} jobsAwaited={!stopped && !end && !unavailable && !handle?.table(agentHistoryProbe, 2)} railRef={railRef} onFocusCapture={handleRailFocus} onBlurCapture={handleRailBlur} />}>
       <div className="activity-pane-tools lfv-tools" role="toolbar" aria-label="History filters">
         <span id={windowId} className="visually-hidden">Window</span>
         <Segmented id={`${windowId}-group`} labelledBy={windowId} manual
@@ -880,9 +900,10 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
           : unavailable ? <EmptyState icon="history" title="The Log File Viewer is not available" detail={unavailable} />
           : none ? <EmptyState icon="history" title="No job checked" detail="Check one or more jobs or error logs in Select logs to see their entries." />
           : historyError ? <InlineError role="status" message={historyError.message} code={historyError.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />
+          : choosing ? awaitedState
           : <>
             <LiveGridPane live={handle!} probe={agentHistoryProbe} label="Runs" fillColumn={runMessageColumn} toneLabel={toneLabel} state={service.gridState(documentId, 0)} onGrid={grid => service.attachRuns(documentId, grid)} />
-            {rows === 0 && <EmptyState className="lfv-empty" icon="history"
+            {awaited ? awaitedState : rows === 0 && <EmptyState className="lfv-empty" icon="history"
               title={filtersOn ? 'No runs match the filters' : 'No runs'}
               detail={filtersOn ? 'Clear the filters to see every run in the history.' : 'The checked jobs have no history in this window.'}
               actions={filtersOn ? [{ label: 'Clear filters', run: () => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }, primary: true }] : []} />}
@@ -892,7 +913,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
         : serverLogs ? <ServerLogPane documentId={documentId} state={state} />
         : logs ? <ErrorLogPane documentId={documentId} state={state} />
         : null}
-      {!none && runs?.descriptor.truncated && <p className="lfv-note" role="note">{state.skipped
+      {!none && !choosing && runs?.descriptor.truncated && <p className="lfv-note" role="note">{state.skipped
         ? `The checked jobs read first filled the ${formatCount(agentLimits.historyRows)}-row limit, so ${formatCount(state.skipped)} checked ${state.skipped === 1 ? 'job was' : 'jobs were'} not read: check fewer jobs or narrow the window.`
         : `Only the newest ${formatCount(agentLimits.historyRows)} history rows were read: narrow the window or check fewer jobs to see older runs.`}</p>}
       {runsShown && !state.run && state.removedRun && <section className="lfv-run lfv-run-removed" aria-label="Selected run">
@@ -937,11 +958,11 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   return <DocumentFrame id={`lfv-${documentId}`} title={logViewerTitle} subtitle={subtitle}
     crumbs={[{ label: state.label }, { label: crumbArea }]}
     state={<>
-      <LivePill {...pill} />
+      {connected ? <LivePill {...pill} /> : <DisconnectedChip text={disconnectedListText} />}
       {/* They come and go while people read, so they are in the header: the filters and lists keep their place. */}
       {banner && <NoticeChip label={banner.label} about="SQL Server Agent" text={banner.text} />}
       {failureChip && <NoticeChip label="History not read" about="Job history" text={failureChip.message} action={{ label: 'Retry', run: () => service.refresh(documentId) }} />}
-      <span className="visually-hidden" role="status">{[banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
+      <span className="visually-hidden" role="status">{[connected ? undefined : disconnectedListText, banner?.text, failureChip?.message].filter(Boolean).join(' ')}</span>
     </>}
     tools={tools} verbs={verbs} attributes={{ 'data-lfv': documentId }} body={body} />
 }

@@ -20,6 +20,8 @@ export interface QuickPickItem {
   /** The label of the item's group, in sentence case. */
   readonly group?: string
   readonly keywords?: readonly string[]
+  /** Not shown for a filter that only matches letters scattered through it, so it does not stand before what the filter names. */
+  readonly skipScattered?: boolean
   readonly disabled?: boolean
   /** Why the row is disabled: shown after its label when it is accepted. */
   readonly disabledHint?: string
@@ -69,7 +71,8 @@ export interface QuickPickOptions<T extends QuickPickItem> {
   readonly items: readonly T[] | ((signal: AbortSignal) => Promise<readonly T[]>)
   /**
    * 'score' (the default) orders matches best first; 'none' keeps the provided order; 'grouped' keeps the groups in the
-   * order they are provided, each under its label, and orders the matches within each group best first.
+   * order they are provided, each under its label, and orders the matches within each group best first, those that cannot
+   * run last.
    */
   readonly sort?: 'score' | 'none' | 'grouped'
   readonly matchOnDescription?: boolean
@@ -419,21 +422,23 @@ export class QuickInputService extends SnapshotStore<QuickInputView> implements 
     } else {
       const narrowing = session.matched && text.startsWith(session.matched.text)
       const candidates = narrowing ? session.matched!.entries : session.entries
-      const scored: { entry: Entry; score: number; ranges: readonly MatchRange[]; descriptionRanges: readonly MatchRange[]; group?: string }[] = []
+      let scored: { entry: Entry; score: number; scattered?: true; ranges: readonly MatchRange[]; descriptionRanges: readonly MatchRange[]; group?: string }[] = []
       for (const entry of candidates) {
         const label = scoreQuery(query, entry.view.label, entry.view.keywords, entry.view.titleStart)
-        if (label) { scored.push({ entry, score: label.score, ranges: label.ranges, descriptionRanges: [], group: entry.view.group }); continue }
+        if (label) { scored.push({ entry, score: label.score, scattered: label.scattered, ranges: label.ranges, descriptionRanges: [], group: entry.view.group }); continue }
         const description = matchOnDescription && entry.view.description ? scoreQuery(query, entry.view.description) : undefined
-        if (description) scored.push({ entry, score: description.score * descriptionWeight, ranges: [], descriptionRanges: description.ranges, group: entry.view.group })
+        if (description) scored.push({ entry, score: description.score * descriptionWeight, scattered: description.scattered, ranges: [], descriptionRanges: description.ranges, group: entry.view.group })
       }
       session.matched = { text, entries: scored.map(match => match.entry) }
+      // After `matched` is kept: a scattered match can turn into a better one as another word is typed.
+      scored = scored.filter(match => !(match.scattered && match.entry.view.skipScattered))
       const ranked = (a: typeof scored[number], b: typeof scored[number]) => compareRanked({ score: a.score, label: a.entry.view.label, disabled: a.entry.view.disabled, recentRank: a.entry.recentRank },
         { score: b.score, label: b.entry.view.label, disabled: b.entry.view.disabled, recentRank: b.entry.recentRank })
       if (sort === 'score') {
         // Ranked rows interleave groups, so their labels would repeat; they are shown only in provided order.
         scored.sort(ranked)
         for (const match of scored) match.group = undefined
-      } else if (sort === 'grouped') scored.sort((a, b) => byGroup(a, b) || ranked(a, b))
+      } else if (sort === 'grouped') scored.sort((a, b) => byGroup(a, b) || Number(!!a.entry.view.disabled) - Number(!!b.entry.view.disabled) || ranked(a, b))
       ordered = scored
     }
     for (const { entry, ranges } of session.answered) ordered.push({ entry, ranges, descriptionRanges: [], group: entry.view.group })
