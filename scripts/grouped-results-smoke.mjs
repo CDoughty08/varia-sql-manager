@@ -798,6 +798,15 @@ try {
   }
   await gridCell(resultGrid(second), 0, 0).click()
   await loaded(second)
+  // The copy icon keeps its name, remains inside the panel and shares the format control's row down to the minimum.
+  const preview = cellPreview(second), copyRaw = preview.getByRole('button', { name: 'Copy Raw', exact: true })
+  for (const width of [350, 220, 280]) {
+    expect(await page.evaluate(px => window.varia.updateSettings({ 'queryResults.grid.cellPreviewWidth': px }), width)).toMatchObject({ ok: true })
+    await expect.poll(async () => Math.round((await preview.boundingBox()).width)).toBe(width)
+    const panel = await preview.boundingBox(), pretty = await preview.getByRole('radio', { name: 'Pretty', exact: true }).boundingBox(), copy = await copyRaw.boundingBox()
+    expect(copy.x + copy.width).toBeLessThanOrEqual(panel.x + panel.width)
+    expect(copy.y + copy.height / 2).toBeCloseTo(pretty.y + pretty.height / 2, 0)
+  }
   await expect(cellPreview(first)).toHaveCount(0)
   await gridCell(resultGrid(first), 0, 0).click()
   await loaded(first)

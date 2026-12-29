@@ -116,6 +116,13 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
   }
   const model = instance.onDidChangeModel(watchClasses)
   watchClasses()
+  // Monaco reveals the first line only as far as its text. Restore the gap on keyboard navigation,
+  // leaving ordinary scrolling and later visual rows of a wrapped first line alone.
+  const revealTop = !readOnly && !use.compact ? instance.onDidChangeCursorPosition?.(event => {
+    if (event.source !== 'keyboard' || event.reason !== workbench.monaco.editor.CursorChangeReason.Explicit ||
+        event.position.lineNumber !== 1 || event.secondaryPositions.length || !instance.getScrollTop()) return
+    if (instance.getTopForPosition(1, event.position.column) === instance.getTopForLineNumber(1)) instance.setScrollTop(0)
+  }) : undefined
   // Closing or tabbing away from the outer Query Editor keeps its inner groups mounted. The body-level host must
   // follow that pane too, since it no longer inherits the editor container's visibility.
   let visible = true
@@ -149,7 +156,7 @@ export function createQueryEditor(workbench: Pick<Workbench, 'monaco' | 'editorO
       ))
     : undefined
   return { instance, contains: target => container.contains(target) || overflow.contains(target), setVisible: value => { visible = value; syncVisibility(); hints?.setVisible(value) },
-    dispose: () => { visibility?.(); hints?.dispose(); functionHelp?.dispose(); findRoom?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); selections?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
+    dispose: () => { visibility?.(); hints?.dispose(); functionHelp?.dispose(); findRoom?.dispose(); pasteFormat?.dispose(); bookmarks?.dispose(); preview?.dispose(); selections?.dispose(); card?.dispose(); definition.dispose(); drop?.dispose(); options.dispose(); revealTop?.dispose(); model.dispose(); classes.disconnect(); instance.dispose(); untrack(); overflow.remove() } }
 }
 
 /** The height of Monaco's Find box without Replace. */
