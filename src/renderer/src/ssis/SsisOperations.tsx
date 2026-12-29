@@ -353,7 +353,7 @@ function ListPage({ documentId, state, compact, back }: { readonly documentId: s
           triggerAriaLabel={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'}
           triggerContent={<><Icon name="filter" />Filters<span className="chip-count">{filtersOn || ''}</span><Icon name="chevron-down" /></>}
           popoverClassName="ssis-filters-popover" popoverAriaLabel="Filters">{filters}</StateChipPopover>
-        <span className="ssis-filter-window">{windowLabel(state.filters.windowHours)}</span></>}
+        <span className="ssis-filter-window" title={windowLabel(state.filters.windowHours)}>{windowLabel(state.filters.windowHours)}</span></>}
         {back}
       </div> : !end && filters}
       {/* Why the view stopped, in place of its tiles, filters and rows. */}
@@ -1318,8 +1318,10 @@ function PreviewPicker({ executionId, picking, disabled, onToggle, onLoseFocus, 
     const own = button.current
     return () => { if (own && windows.activeElement() === own) onLoseFocus() }
   }, [onLoseFocus, button])
-  return <button ref={button} type="button" className="ssis-tool ssis-preview-picker" disabled={disabled} aria-expanded={picking} onClick={onToggle}>
-    {picking ? `Return to execution #${executionId}` : 'Choose another execution'}
+  const label = picking ? `Return to execution #${executionId}` : 'Choose another execution'
+  // The filter row may cut it, so the tooltip has all of it.
+  return <button ref={button} type="button" className="ssis-tool ssis-preview-picker" title={picking ? label : undefined} disabled={disabled} aria-expanded={picking} onClick={onToggle}>
+    {label}
   </button>
 }
 

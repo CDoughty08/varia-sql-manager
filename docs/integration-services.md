@@ -25,7 +25,8 @@ are on, so the rows keep most of the height. Press Enter or choose **Open** for 
 grid and any pause you set. **Open in tab** and **Open beside** keep an execution available while you
 continue working. When a run already has its own tab, a wide group shows **Focus run** in the preview's place, which goes to
 that tab. A narrow group keeps the list, and **Open** on the run goes to its tab. The list then stays when you close that
-tab, also while another tab covers Operations. **Return to execution #N**, beside **Filters**, a click on the run's row, or
+tab, also while another tab covers Operations; once you work in the preview of a wide group, a group made narrow again shows
+the preview. **Return to execution #N**, beside **Filters**, a click on the run's row, or
 Space on it shows the preview; moving along that row with the keys, or dragging across its cells, keeps the list.
 
 A click loads a preview after 90 ms. Keyboard selection waits 350 ms so stepping through the list skips

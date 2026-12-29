@@ -1621,6 +1621,45 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   await act(async () => { await documents.close(otherRun) })
 })
 
+it('keeps the part of a wide group worked in, with its focus, when the group turns narrow after the run\'s own tab closed', async () => {
+  const { operations, documents, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  const resize = monitorWidth(1400)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  const monitor = () => host.querySelector<HTMLElement>('.ssis-monitor')!
+  /** Open beside makes the group narrow, and closing that tab makes it wide again. */
+  const besideAndBack = async () => {
+    const fixed = await act(async () => operations.openRunTab('source', 103))
+    await act(async () => documents.activate(id))
+    await resize(580)
+    await act(async () => { await documents.close(fixed) })
+    await resize(1400)
+    await settle()
+    expect([monitor().dataset.compact, monitor().dataset.preview]).toEqual(['false', 'true'])
+  }
+  await besideAndBack()
+  const refresh = button(host.querySelector('.ssis-monitor-detail')!, 'Refresh')
+  await act(async () => refresh.focus())
+  await resize(580)
+  expect([monitor().dataset.compact, monitor().dataset.preview, monitor().dataset.picker]).toEqual(['true', 'true', 'false'])
+  expect(document.activeElement).toBe(refresh)
+  expect(operations.actionPlace(id)).toMatchObject({ kind: 'execution', executionId: 103 })
+  // The list worked in stays instead, with its focus.
+  await resize(1400)
+  await besideAndBack()
+  const inList = host.querySelector<HTMLElement>('.ssis-monitor-list button:not(:disabled)')!
+  await act(async () => inList.focus())
+  await resize(580)
+  expect([monitor().dataset.picker, host.querySelector('.ssis-monitor-list')!.hasAttribute('inert')]).toEqual(['true', false])
+  expect(document.activeElement).toBe(inList)
+  expect(operations.actionPlace(id)?.kind).toBe('list')
+})
+
 it('moves no row of a narrow list as the way back to the preview comes and goes, and keeps the list while the tab is not drawn', async () => {
   const { operations, documents, api, host, mount } = setup()
   document.body.append(host)
@@ -1646,6 +1685,8 @@ it('moves no row of a narrow list as the way back to the preview comes and goes,
   const focused = vi.spyOn(operations, 'focus')
   await act(async () => { picker()!.focus(); picker()!.click() })
   expect(wayBack()).toBe('Return to execution #102')
+  // The row may be too narrow for either text: the tooltips have them whole.
+  expect([host.querySelector<HTMLElement>('.ssis-filter-window')!.title, picker()!.title]).toEqual(['Last 24 hours', 'Return to execution #102'])
   await act(async () => { picker()!.focus(); picker()!.click() })
   expect(picker()!.textContent).toBe('Choose another execution')
   expect(focused.mock.calls).toEqual([[id, { preventScroll: true }], [id, { preventScroll: true }]])

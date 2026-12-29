@@ -119,7 +119,8 @@ export interface SsisOperationsState {
   readonly preview?: SsisExecutionPlace
   readonly protected?: boolean
   readonly previewFocused?: boolean
-  /** A narrow tab shows the list, not the preview in its place. It lasts while the same run is previewed, also while the tab is not drawn. */
+  /** A narrow tab shows the list, not the preview in its place. It lasts while the same run is previewed, also while the tab is not drawn,
+   *  until the user works in the preview of a wide tab. */
   readonly listShown?: boolean
   readonly missingPreview?: boolean
   readonly failedStreamKey?: string
@@ -904,7 +905,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   focusPreview(id: string, previewFocused: boolean, user = true): void {
     const state = this.get(id)
     if (!state?.preview || !!state.previewFocused === previewFocused || state.confirm) return
-    this.patch(id, { previewFocused, ...user ? { protected: true } : {} })
+    // Working in the preview beside the list takes back an earlier choice of the list: a tab made narrow then keeps the preview, and the focus in it.
+    this.patch(id, { previewFocused, ...user ? { protected: true } : {}, ...user && previewFocused ? { listShown: undefined } : {} })
     this.syncStops()
   }
 
