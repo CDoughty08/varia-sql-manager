@@ -147,7 +147,10 @@ try {
     await operatorTree.focus()
     await page.keyboard.press(`${mod}+c`)
     await expect.poll(clipboardText).toMatch(operatorRow)
-    // Its focus ring is clear of the divider beside Object Explorer.
+    // Its focus ring is clear of the divider beside Object Explorer. The click gave it focus from the mouse, and neither
+    // focus() nor Ctrl+C counts as the keyboard, so a plain key has to come first for the ring to show.
+    await page.keyboard.press('Shift')
+    await expect(operatorTree).toBeFocused()
     await expect.poll(() => focusRingSides(page, operatorTree)).toMatchObject({ left: 2, right: 2 })
     // Edit › Copy reaches the focused outline as a copy event, and copies the operator as Ctrl+C does.
     await application.evaluate(({ clipboard }) => clipboard.writeText('before'))
