@@ -206,7 +206,7 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
   const background = useMenuTarget<HTMLDivElement>(() => ({ kind: 'explorer' }))
   const headerTools = useMemo<Tool[]>(() => [
     // First: the buttons sit at the header's right end, so the others stay where they are when it comes and goes.
-    ...canReconnectAll ? [{ id: 'connection.reconnectAll' as const, icon: 'debug-restart' as const, label: 'Reconnect All', hint: 'Reconnect all disconnected or lost servers with resume intent.' }] : [],
+    ...canReconnectAll ? [{ id: 'connection.reconnectAll' as const, icon: 'debug-restart' as const, label: 'Reconnect All', hint: 'Reconnect the servers whose connection was lost. Servers you disconnected yourself stay disconnected.' }] : [],
     { id: 'connection.connect', icon: 'plug', label: 'Connect Object Explorer' },
     { id: 'explorer.refresh', icon: 'refresh', label: 'Refresh' },
     { id: 'explorer.collapseAll', icon: 'collapse-all', label: 'Collapse All' }

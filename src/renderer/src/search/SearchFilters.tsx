@@ -8,7 +8,7 @@ import Segmented from '../kit/Segmented'
 import { layoutFilters, type FilterLayout } from './filter-layout'
 
 export const searchScopeSegments: readonly { readonly value: SearchScope; readonly label: string }[] = [{ value: 'all', label: 'All' }, { value: 'names', label: 'Names' }, { value: 'definitions', label: 'Definitions' }]
-const allTypes = 'All types'
+export const allTypesLabel = 'All Types'
 
 /** The type filters after toggling one, in the chips' order (a query compares them as they are). */
 export function toggleSearchType(types: readonly SearchType[], id: SearchType): SearchType[] {
@@ -79,7 +79,7 @@ export default function SearchFilters({ id, scope, types, onScope, onTypes, opti
   }, [scope, typeKey, hasOptions, engines])
 
   const chips = [
-    <Chip key="all" label={allTypes} pressed={!types.length} title="Search every kind of object" onToggle={() => { if (types.length) onTypes([]) }} />,
+    <Chip key="all" label={allTypesLabel} pressed={!types.length} title="Search every kind of object" onToggle={() => { if (types.length) onTypes([]) }} />,
     ...shown.map(type => <Chip key={type.id} label={type.label} pressed={types.includes(type.id)} onToggle={() => onTypes(toggleSearchType(types, type.id))} />)
   ]
   const segmented = (key: string) => <Segmented id={`${id}-scope${key}`} labelledBy={scopeLabel} segments={searchScopeSegments} value={scope} onChange={value => onScope(value as SearchScope)} />

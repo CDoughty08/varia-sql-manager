@@ -28,8 +28,8 @@ password in both versions, remove it in each one. Treat both copies as private w
 - Choose **Reconnect** to connect directly with the same account. If sign-in needs your input or the attempt fails,
   Varia opens the Connect dialog with the server details filled in.
 - Choose **Reconnect All** (command palette, Object Explorer toolbar/context menu, File menu, or the post-restart
-  banner) to reconnect every lost or disconnected Explorer server that still has resume intent and saved noninteractive
-  credentials, two at a time. Open pages of those servers (Activity Monitor, Query Store, Properties and the like) come back
+  banner) to restore lost connections and those active when you last closed Varia, two at a time.
+  Open pages of those servers (Activity Monitor, Query Store, Properties and the like) come back
   with them, as after **Reconnect**; comparisons of two objects or two jobs, and SSIS candidate tabs, need opening again. Servers that were explicitly disconnected, stopped, removed, or require interactive
   sign-in are skipped and wait for an explicit **Reconnect**.
 - A server scrolled out of view keeps its full context menu on its pinned shortcut above or below the tree, and in **More

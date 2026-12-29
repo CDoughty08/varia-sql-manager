@@ -391,7 +391,7 @@ export class BigQueryPropertiesService extends SnapshotStore<BigQueryPropertiesS
     this.finishDdl(id, flight, { status: 'ready', text: result.value.text, warnings: result.value.warnings })
   }
 
-  /** Cancels any in-flight on-demand DDL request or open cost prompt and returns the tab to its Load DDL prompt. */
+  /** Cancels any in-flight DDL request or open cost prompt and restores the CREATE statement button. */
   cancelDdl(id: string): void {
     this.stopDdl(id)
     const view = this.view(id)
