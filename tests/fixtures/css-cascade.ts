@@ -81,15 +81,31 @@ function applies(selector: string, path: ReadonlyArray<readonly string[]>): bool
   }
   return steps.length > 0 && from(steps.length - 1, path.length - 1)
 }
-/** The parts of a rule's selector list, each with the plain selectors it stands for and its specificity; worked out once. */
-const partsOf = rules.map(rule => {
-  let parts: { alternatives: { selector: string; classes: string[] }[]; rank: [number, number, number] }[] | undefined
-  return () => parts ??= selectorParts(rule.selector).map(part => {
-    const alternatives = selectorAlternatives(part)
-    // `:is()` counts as its most specific argument, whichever one applies.
-    return { alternatives: alternatives.map(selector => ({ selector, classes: selector.replace(/\([^)]*\)/g, '').match(/\.[\w-]+/g) ?? [] })), rank: alternatives.map(specificity).sort(compare).at(-1)! }
-  })
-})
+interface Candidate { readonly selector: string; readonly needs: readonly string[]; readonly rank: [number, number, number]; readonly order: number; readonly layered: boolean; readonly forcedOnly: boolean }
+/** Every plain selector of the stylesheet that `computed` can apply, by one of the simple selectors it needs: an element is then
+ *  checked only against those that name something of its path. Worked out once. */
+let index: Map<string, Candidate[]> | undefined
+function candidates(): Map<string, Candidate[]> {
+  if (index) return index
+  index = new Map()
+  for (const [order, rule] of rules.entries()) {
+    const layered = rule.at.at(-1)?.startsWith('@layer ') ?? false, at = layered ? rule.at.slice(0, -1) : rule.at
+    if (at.length && at.join(' ') !== forced) continue
+    for (const part of selectorParts(rule.selector)) {
+      const alternatives = selectorAlternatives(part)
+      // `:is()` counts as its most specific argument, whichever one applies.
+      const rank = alternatives.map(specificity).sort(compare).at(-1)!
+      for (const selector of new Set(alternatives)) {
+        const needs = [...new Set(stepsOf(selector).flatMap((step, place) => place % 2 ? [] : tokensOf(step)).filter(token => token !== '*' && !token.startsWith(':not(')))]
+        const key = needs.find(token => token.startsWith('.')) ?? needs.find(token => token.startsWith('[')) ?? needs[0] ?? ''
+        const same = index.get(key) ?? []
+        same.push({ selector, needs, rank, order, layered, forcedOnly: at.length > 0 })
+        index.set(key, same)
+      }
+    }
+  }
+  return index
+}
 /**
  * The cascade for one element: the declarations of every rule in styles.css whose selector is made only of the given simple
  * selectors (so `button:hover:not(:disabled)` applies to a hovered chip, `.dock-empty button` does not) and those of the
@@ -98,19 +114,15 @@ const partsOf = rules.map(rule => {
  */
 export function computed(simple: readonly string[], forcedColors = false, ancestors: ReadonlyArray<readonly string[]> = []): Map<string, string> {
   const winners = new Map<string, { value: string; tier: number; rank: [number, number, number]; order: number }>()
-  const path = [...ancestors, simple], named = new Set(path.flat())
-  rules.forEach((rule, order) => {
-    const layered = rule.at.at(-1)?.startsWith('@layer ') ?? false, at = layered ? rule.at.slice(0, -1) : rule.at
-    if (at.length && !(forcedColors && at.join(' ') === forced)) return
-    for (const { alternatives, rank } of partsOf[order]()) {
-      if (!alternatives.some(({ selector, classes }) => classes.every(name => named.has(name)) && applies(selector, path))) continue
-      for (const { property, value } of rule.declarations) {
-        const name = colorProperty[property] ?? property, current = winners.get(name)
-        const tier = value.endsWith('!important') ? layered ? 2 : 1 : layered ? -1 : 0
-        const ahead = current ? tier - current.tier || compare(rank, current.rank) || order - current.order : 0
-        if (ahead >= 0) winners.set(name, { value, tier, rank, order })
-      }
+  const path = [...ancestors, simple], all = path.flat(), named = new Set(['', ...all, ...all.map(token => token.replace(/^(\[[\w-]+)[~|^$*]?=.*$/, '$1]'))])
+  for (const token of named) for (const { selector, needs, rank, order, layered, forcedOnly } of candidates().get(token) ?? []) {
+    if (forcedOnly && !forcedColors || !needs.every(need => named.has(need)) || !applies(selector, path)) continue
+    for (const { property, value } of rules[order].declarations) {
+      const name = colorProperty[property] ?? property, current = winners.get(name)
+      const tier = value.endsWith('!important') ? layered ? 2 : 1 : layered ? -1 : 0
+      const ahead = current ? tier - current.tier || compare(rank, current.rank) || order - current.order : 0
+      if (ahead >= 0) winners.set(name, { value, tier, rank, order })
     }
-  })
+  }
   return new Map([...winners].map(([name, { value }]) => [name, value]))
 }

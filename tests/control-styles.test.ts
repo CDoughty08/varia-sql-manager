@@ -1108,6 +1108,8 @@ describe('forced colors', () => {
     const filled = allRules.filter(({ at, declarations }) => at.includes('@media (forced-colors: active)') && declarations.some(({ property, value }) => /^background(?:-color)?$/.test(property) && value === 'Highlight'))
       .flatMap(({ selector }) => selectorAlternatives(selector)).filter(selector => !/::(?:before|after)/.test(selector)).map(elements)
       .filter(path => path.length && !kept.some(name => path.at(-1)!.includes(name)) && (!/^[a-z]/i.test(path.at(-1)![0] ?? '') || path.at(-1)![0] === 'button'))
+      // Selectors that differ only in states left out above name the same element.
+      .filter((path, index, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(path)) === index)
 
     it('are gray on the page, whatever fill marks them while they work', () => {
       expect(filled.length).toBeGreaterThan(150)
@@ -1127,6 +1129,25 @@ describe('forced colors', () => {
         expect([...new Set(filled.filter(path => !edge(path, ...state, ':focus-visible').startsWith('Highlight !important')).map(path => path.at(-1)!.join('')))]).toEqual([])
       }
       expect(computed(['.quick-input-row', '.active', '[role="option"]', '[aria-selected="true"]', '[aria-disabled="true"]'], true).get('outline-color')).toBe('Highlight !important')
+    })
+
+    it('keep their look for the moment in which a quick query or plan turns them off', () => {
+      // The marks under which some rule delays the graying of a disabled control in the themes.
+      const marks = new Set(base.filter(({ declarations }) => declarations.some(({ property, value }) => property === 'transition' && value.includes('var(--varia-motion-delay)')))
+        .flatMap(({ selector }) => selectorAlternatives(selector)).flatMap(selector => /^\S*(\[data-[\w-]+\]).*:disabled/.exec(selector)?.[1] ?? []))
+      expect([...marks].sort()).toEqual(['[data-previous]', '[data-run-starting]'])
+      const longhand: Record<string, string> = { background: 'background-color', 'outline-color': 'outline' }
+      const changed = new Set(allRules.filter(({ at }) => at.at(-1) === '@layer held').flatMap(({ declarations }) => declarations.map(({ property }) => longhand[property] ?? property)).filter(property => !property.startsWith('transition')))
+      for (const [part, ...inside] of [[['button', '.ui-button', '[aria-pressed="true"]', ':disabled']], [['.codicon'], ['button', '.results-icon-toggle', '[aria-pressed="true"]', ':disabled']]]) {
+        for (const mark of marks) {
+          const delayed = computed(part, true, [['.query-bar', mark], ...inside]).get('transition')?.split(', ').filter(each => each.includes(' var(--varia-motion-delay)')) ?? []
+          expect([...changed].filter(property => !delayed.some(each => each.startsWith(`${property} `))), mark).toEqual([])
+          // These two do not fade, so they would change at once.
+          for (const property of ['forced-color-adjust', 'outline']) expect(delayed.find(each => each.startsWith(`${property} `)), mark).toContain(' allow-discrete')
+        }
+      }
+      // Without a mark they gray at once.
+      expect(computed(['button', '.ui-button', ':disabled'], true, [['.query-bar']]).get('transition')).toBe('none !important')
     })
 
     it('write what is inside in the same gray, on no fill of its own', () => {
