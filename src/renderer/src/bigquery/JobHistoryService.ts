@@ -591,6 +591,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.pressRow(id, row)
     return { kind: 'jobHistory', tabId: id, row }
   }
+  /** The details pane's More acts on the job the pane shows, like its buttons, whatever the grid has read so far. */
+  detailsMenuTarget(id: string): JobMenuTarget | null { return this.get(id)?.selected ? { kind: 'jobHistory', tabId: id } : null }
   /** What applies to the job a menu was opened on (`gridMenuTarget`'s row), once it is read: the open menu then greys the rest. */
   async readMenuTarget(target: JobMenuTarget): Promise<JobMenuTarget | undefined> {
     const { tabId: id, row } = target, pressed = this.pressed.get(id)
