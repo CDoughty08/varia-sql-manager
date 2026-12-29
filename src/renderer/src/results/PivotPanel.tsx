@@ -95,7 +95,7 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
             <button type="button" className="icon-button" aria-label={`Remove row group ${nameOf(columns[column])}`} title="Remove" onClick={() => set({ rows: draft.rows.filter(item => item !== column) })}><Icon name="close" /></button>
           </li>)}
         </ul>
-        <select aria-label="Add row group" value="" disabled={draft.rows.length >= wire.pivot.maxRowFields}
+        <select className="ui-field" aria-label="Add row group" value="" disabled={draft.rows.length >= wire.pivot.maxRowFields}
           onChange={event => { if (event.target.value !== '') set({ rows: [...draft.rows, Number(event.target.value)] }) }}>
           <option value="">{draft.rows.length >= wire.pivot.maxRowFields ? `At most ${wire.pivot.maxRowFields} row groups` : 'Add a row group…'}</option>
           {usable.filter(column => !draft.rows.includes(column) && column !== draft.column).map(column => <option key={column} value={column}>{nameOf(columns[column])}</option>)}
@@ -103,7 +103,7 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
       </section>
       <section className="pivot-section" aria-labelledby={ids + 'columns'}>
         <h3 id={ids + 'columns'}>Columns</h3>
-        <select aria-label="Column group" value={draft.column ?? ''} onChange={event => set({ column: event.target.value === '' ? undefined : Number(event.target.value) })}>
+        <select className="ui-field" aria-label="Column group" value={draft.column ?? ''} onChange={event => set({ column: event.target.value === '' ? undefined : Number(event.target.value) })}>
           <option value="">(None)</option>
           {usable.filter(column => !draft.rows.includes(column)).map(column => <option key={column} value={column}>{nameOf(columns[column])}</option>)}
         </select>
@@ -114,10 +114,10 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
         <h3 id={ids + 'values'}>Values</h3>
         <ul className="pivot-list">
           {draft.values.map((value, at) => <li key={at} className="pivot-value" title={valueLabel(value, columns)}>
-            <select aria-label={`Value ${at + 1} aggregate`} value={value.aggregate} onChange={event => chooseAggregate(at, event.target.value as PivotAggregate)}>
+            <select className="ui-field" aria-label={`Value ${at + 1} aggregate`} value={value.aggregate} onChange={event => chooseAggregate(at, event.target.value as PivotAggregate)}>
               {pivotAggregates.map(item => <option key={item.aggregate} value={item.aggregate} disabled={(item.aggregate === 'sum' || item.aggregate === 'avg') && !anyNumeric}>{item.label}</option>)}
             </select>
-            <select aria-label={`Value ${at + 1} column`} value={value.column ?? ''} onChange={event => chooseColumn(at, event)}>
+            <select className="ui-field" aria-label={`Value ${at + 1} column`} value={value.column ?? ''} onChange={event => chooseColumn(at, event)}>
               {value.aggregate === 'count' && <option value="">(Rows)</option>}
               {usable.map(column => <option key={column} value={column} disabled={!aggregateFits(value.aggregate, columns[column])}>{nameOf(columns[column])}</option>)}
             </select>
@@ -125,7 +125,7 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
               onClick={() => set({ values: draft.values.filter((_, index) => index !== at) })}><Icon name="close" /></button>
           </li>)}
         </ul>
-        <button type="button" disabled={draft.values.length >= wire.pivot.maxValues} onClick={() => set({ values: [...draft.values, { aggregate: 'count' }] })}><Icon name="add" /> Add value</button>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={draft.values.length >= wire.pivot.maxValues} onClick={() => set({ values: [...draft.values, { aggregate: 'count' }] })}><Icon name="add" /> Add value</button>
       </section>
       {/* Explanations go with the fields, so the foot, which never scrolls, keeps its height as they come and go. */}
       {viewed && <div className="profile-note">The pivot reads the rows as the grid shows them, sorted and filtered.</div>}
@@ -138,8 +138,8 @@ export default function PivotPanel({ tabId, tab }: { tabId: string; tab: TabResu
       {/* Mounted while the builder is, so a note added to it is announced. */}
       <div role="status">{waiting && <div className="profile-note">{waiting}</div>}</div>
       {state.running
-        ? <button type="button" onClick={() => pivot.cancel(tabId)}>Cancel</button>
-        : <button type="button" className="primary" disabled={!can} onClick={() => void pivot.run(tabId)}>Build Pivot</button>}
+        ? <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => pivot.cancel(tabId)}>Cancel</button>
+        : <button type="button" className="ui-button primary" disabled={!can} onClick={() => void pivot.run(tabId)}>Build Pivot</button>}
     </div>
   </aside>
 }

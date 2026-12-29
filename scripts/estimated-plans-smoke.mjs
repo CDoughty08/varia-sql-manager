@@ -351,7 +351,7 @@ try {
       await viewer.getByRole('treeitem').first().click()
       await properties.getByText('Spill details (2)', { exact: true }).click()
       await expect(properties).toContainText('WritesToTempDb')
-      await properties.getByText('Thread runtime (3 retained entries)', { exact: true }).click()
+      await properties.getByText('Thread runtime (3 entries)', { exact: true }).click()
       await expect(properties.getByText('Thread 0 · entry 1', { exact: true })).toBeVisible()
       await viewer.getByRole('combobox', { name: 'Operator ranking' }).selectOption('rows')
       await expect(viewer.getByRole('treeitem').first()).toContainText('5× underestimate')
