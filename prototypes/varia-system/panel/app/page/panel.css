@@ -16,7 +16,9 @@ body { background: var(--varia-editor-background); color: var(--varia-foreground
 .panel-rows { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--varia-space-4) var(--varia-space-6); }
 .panel-rows h2 { margin: var(--varia-space-4) 0 var(--varia-space-1); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; color: var(--varia-descriptionForeground); }
 .panel > .dialog-footer { height: 44px; box-sizing: border-box; padding-inline: var(--varia-space-4); }
-.panel > .dialog-footer > button:not(.primary), .panel-leaving > button:not(.primary) { border-color: var(--varia-button-border); }
+/* OK, or whatever stands in its place. */
+.panel .panel-main { background: var(--varia-button-background); color: var(--varia-button-foreground); font-weight: 600; }
+.panel .panel-main:hover { background: var(--varia-button-hoverBackground); }
 .panel-state { display: flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .panel-state > :last-child, .panel-leaving > span { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: var(--varia-line-xs); }
 .panel-state[data-failed] { color: var(--varia-errorForeground); }

@@ -27,7 +27,7 @@ async function write(saved) {
     await new Promise(done => setTimeout(done, 50))
   }
 }
-/** One after the other, so two of them never write into the same file. A failure is an answer, and the panel stays open with it. */
+/** One after the other, so two of them never write into the same file. If it cannot be written, that is an answer, and the panel stays open with it. */
 const save = saved => saving = saving.then(() => write(saved)).then(() => ({ ok: true }), error => { console.error(`The step was not saved: ${error.message}`); return { ok: false, message: `The step could not be written${error.code ? ` (${error.code})` : ''}. Nothing was applied.` } })
 
 // Which methods the page may ask for, and what each of them has to answer.

@@ -46,7 +46,7 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
   /** The field with typing in it that has not been left yet. Only that makes leaving a field a change. */
   const touched = useRef<string>(undefined)
 
-  // Everything here is a draft. Only OK and Apply write it into the step.
+  // All of this is a draft. Only OK and Apply write it into the step.
   const content = useMemo(() => contentOf(step, values, answers), [step, values, answers]), [applied, setApplied] = useState(content), changed = useMemo(() => differ(step, content, applied), [step, content, applied])
   /** OK or Apply was pressed. It may still wait for an answer of the extension that belongs into the step, such as the columns. */
   const [ending, setEnding] = useState<'ok' | 'apply'>(), [settling, setSettling] = useState(0), [did, setDid] = useState<{ readonly failed?: string }>(), [leaving, setLeaving] = useState(false)
@@ -281,17 +281,17 @@ export default function Panel({ step, saved, context }: { readonly step: Step; r
     {leaving ? <DialogFooter className="is-confirming">
       <div role="alertdialog" aria-labelledby="leaving" className="panel-leaving">
         <span id="leaving" title="There are changes that are not applied.">There are changes that are not applied.</span>
-        <button ref={keepButton} type="button" className="ui-button" onClick={stay}>Keep editing</button>
-        <button type="button" className="ui-button" onClick={() => window.panel.close()}>Discard</button>
-        <button type="button" className="ui-button primary" onClick={() => { setLeaving(false); press('ok') }}>Apply and close</button>
+        <button ref={keepButton} type="button" className="ui-button" data-control-variant="secondary" onClick={stay}>Keep editing</button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => window.panel.close()}>Discard</button>
+        <button type="button" className="ui-button panel-main" onClick={() => { setLeaving(false); press('ok') }}>Apply and close</button>
       </div>
     </DialogFooter> : <DialogFooter>
       {did?.failed ? <span className="panel-state" data-failed="" role="alert" title={did.failed}><Icon name="error" /><span id="state">{did.failed}</span></span> : <span className="panel-state" title={says}><span id="state">{says}</span></span>}
       {/* Not on every key. A screen reader hears the rest from the buttons. */}
       <span className="unseen" role="status">{did?.failed ? '' : ending && waits || did && !changed ? says : ''}</span>
-      <button ref={okButton} type="button" className="ui-button primary" aria-describedby="state" onClick={() => press('ok')}>OK</button>
-      <button type="button" className="ui-button" title="Close, and drop what is not applied" onClick={() => { if (ending) stopEnding(); else window.panel.close() }}>Cancel</button>
-      <button type="button" className="ui-button" aria-describedby="state" aria-disabled={!changed || undefined} onClick={() => { if (changed) press('apply') }}>Apply</button>
+      <button ref={okButton} type="button" className="ui-button panel-main" aria-describedby="state" onClick={() => press('ok')}>OK</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" title="Close, and drop what is not applied" onClick={() => { if (ending) stopEnding(); else window.panel.close() }}>Cancel</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" aria-describedby="state" aria-disabled={!changed || undefined} onClick={() => { if (changed) press('apply') }}>Apply</button>
     </DialogFooter>}
   </main></Moves></FieldHints>
 }
