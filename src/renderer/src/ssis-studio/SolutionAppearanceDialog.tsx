@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { ssisStudioLimits } from '../../../shared/ssis-studio/contracts'
-import { connectionAccent, connectionPickerColor, connectionPresets } from '../../../shared/theme/connection-colors'
+import { connectionAccent, connectionPresets } from '../../../shared/theme/connection-colors'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench, useServiceSnapshot } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { isBackdropPress } from '../kit/backdrop'
+import CustomConnectionColor from '../kit/CustomConnectionColor'
 import DialogFooter from '../kit/DialogFooter'
 import { trapFocus } from '../trap-focus'
 import type { SsisSolutionAppearanceTarget } from './services/types'
@@ -79,11 +80,6 @@ export default function SolutionAppearanceDialog({
     if (!color.trim() || colorInvalid) return undefined
     return workbench?.theme ? workbench.theme.accent(color.trim()) : connectionAccent(color.trim(), activeTheme)
   }, [activeTheme, color, colorInvalid, workbench?.theme])
-
-  const pickerValue = useMemo(
-    () => connectionPickerColor(color.trim() || undefined, activeTheme),
-    [activeTheme, color]
-  )
 
   const presetLabel = useMemo(() => {
     if (!color.trim()) return 'Default'
@@ -196,15 +192,14 @@ export default function SolutionAppearanceDialog({
                   onClick={() => { setColor(stored); setError('') }}
                 >{selected && <Icon name="check" />}</button>
               })}
-              <input
+              <CustomConnectionColor
                 id="ssis-solution-color-custom"
-                className="ui-field connect-color-picker"
-                type="color"
-                aria-label="Custom solution color"
+                label="Custom solution color"
                 title="Custom solution color (WCAG contrast adjusted)"
+                stored={color.trim()}
+                active={activeTheme}
                 disabled={disabled}
-                value={pickerValue}
-                onChange={event => { setColor(event.target.value); setError('') }}
+                onChange={value => { setColor(value); setError('') }}
               />
             </div>
           </div>

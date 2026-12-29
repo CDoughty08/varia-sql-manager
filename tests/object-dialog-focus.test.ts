@@ -257,10 +257,14 @@ describe('ObjectDialog problems and lost servers', () => {
           expect(host.querySelector('.object-dialog-progress')?.textContent).toBe('Unknown')
           expect(host.textContent).toContain(dialogMessages.stopped)
           expect(host.textContent).toContain(copyError.message)
-          await act(async () => { dialogs.openDialog({ ...lost, phase: 'stopped', error: stop, unknownOutcome: stop, notice: 'Copied 1 path.' }) })
+          await act(async () => { dialogs.openDialog({ ...lost, phase: 'stopped', error: stop, unknownOutcome: stop, copyNotice: 'Copied 1 path.' }) })
           expect(host.textContent).not.toContain(copyError.message)
           expect(host.textContent).toContain(dialogMessages.stopped)
           expect(host.querySelector('.object-dialog-message.info[role="status"]')?.textContent).toBe('Copied 1 path.')
+          const notice = 'Stop came after SQL Server had detached the database.'
+          await act(async () => { dialogs.openDialog({ ...lost, phase: 'succeeded', notice, copyNotice: 'Copied 1 path.' }) })
+          expect(host.textContent).toContain(notice)
+          expect(host.textContent).toContain('Copied 1 path.')
         }
         // A retry clears the first warning while it runs, but does not refresh the session list.
         for (const phase of ['executing', 'failed'] as const) {

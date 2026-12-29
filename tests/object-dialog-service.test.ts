@@ -336,6 +336,39 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
     await settle()
     expect(dialogs.blockedReason()).toBeUndefined()
   })
+  it('replaces a script clipboard message only when Copy paths succeeds, then clears it on the next script', async () => {
+    const { dialogs, api, settle } = setup()
+    api.describeObject.mockResolvedValueOnce(state({ files: [{ fileId: 1, name: 'AppData', type: 'rows', path: '/data/AppData.mdf' }] }))
+    dialogs.open('detachDatabase', node(databaseRef))
+    await settle()
+    await dialogs.script('clipboard')
+    api.writeClipboardText.mockResolvedValueOnce({ ok: false, error: 'Clipboard unavailable.' })
+    await dialogs.copyPaths()
+    expect(dialogs.current).toMatchObject({ notice: 'Script copied to the clipboard.', copyError: { message: 'Clipboard unavailable.' } })
+    await dialogs.copyPaths()
+    expect(dialogs.current?.notice).toBeUndefined()
+    expect(dialogs.current?.copyNotice).toBe('Copied 1 path.')
+    await dialogs.script('clipboard')
+    expect(dialogs.current?.copyNotice).toBeUndefined()
+    expect(dialogs.current?.notice).toBe('Script copied to the clipboard.')
+  })
+  it('keeps SQL Server’s Detach notice when Copy paths fails and then succeeds', async () => {
+    const { dialogs, api, settle, execute } = setup()
+    api.describeObject.mockResolvedValueOnce(state({ files: [{ fileId: 1, name: 'AppData', type: 'rows', path: '/data/AppData.mdf' }] }))
+    dialogs.open('detachDatabase', node(databaseRef))
+    await settle()
+    const ok = dialogs.ok()
+    const note = 'Stop came after SQL Server had detached the database.'
+    execute.resolve({ ok: true, value: { steps: [{ status: 'done', title: 'Detach database' }], messages: [note], elapsedMs: 1 } })
+    await ok
+    expect(dialogs.current).toMatchObject({ phase: 'succeeded', notice: note })
+    api.writeClipboardText.mockResolvedValueOnce({ ok: false, error: 'Clipboard unavailable.' })
+    await dialogs.copyPaths()
+    expect(dialogs.current).toMatchObject({ notice: note, copyError: { message: 'Clipboard unavailable.' } })
+    await dialogs.copyPaths()
+    expect(dialogs.current).toMatchObject({ notice: note, copyNotice: 'Copied 1 path.' })
+    expect(dialogs.current?.copyError).toBeUndefined()
+  })
   it('keeps the outcome of an unconfirmed Detach unknown when Copy paths fails', async () => {
     const { dialogs, api, settle, execute } = setup()
     api.describeObject.mockResolvedValueOnce(state({ files: [{ fileId: 1, name: 'AppData', type: 'rows', path: '/data/AppData.mdf' }] }))
@@ -352,7 +385,7 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
     await dialogs.copyPaths()
     expect(dialogs.current?.error).toBe(dialogs.current?.unknownOutcome)
     expect(dialogs.current?.copyError).toBeUndefined()
-    expect(dialogs.current?.notice).toBe('Copied 1 path.')
+    expect(dialogs.current?.copyNotice).toBe('Copied 1 path.')
   })
   it('keeps OK blocked without quoting old session counts until Check Again refreshes them after a lost run', async () => {
     for (const dialog of ['takeOffline', 'detachDatabase'] as const) {

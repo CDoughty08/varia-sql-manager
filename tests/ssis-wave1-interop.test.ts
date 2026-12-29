@@ -352,7 +352,7 @@ describe('M-27: Query menu disabled in SSIS Studio, SSIS File > Save/Save All/Cl
 
   it('omits menu.query in macOS native applicationMenuTemplate when workspace is ssis and rebuilds via NativeMenuBridge', () => {
     const actions: ApplicationMenuActions = {
-      command: () => {}, isChecked: () => false, pageHasKeyFocus: () => true, sendActionToFirstResponder: () => {},
+      command: () => {}, zoom: () => {}, isChecked: () => false, pageHasKeyFocus: () => true, sendActionToFirstResponder: () => {},
       setTheme: () => {}, createTheme: () => {}, openThemesFolder: () => {}, reloadThemes: () => {}, openRecent: () => {}, clearRecent: () => {}
     }
     const theme = { preference: { version: 1 as const, mode: 'dark' as const, darkTheme: 'varia-dark', lightTheme: 'varia-light' }, themes: [] }

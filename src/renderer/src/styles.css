@@ -201,7 +201,10 @@ select.ui-field:not(:focus-visible) { outline: 1px solid var(--ui-field-border);
 .ui-button[data-control-variant="secondary"] { border-color: var(--varia-button-border); }
 .ui-button[data-control-variant="secondary"]:hover:not(:disabled) { border-color: var(--varia-descriptionForeground); }
 .ui-button.danger, .ui-button.danger:hover:not(:disabled) { color: var(--varia-errorForeground); border-color: currentColor; font-weight: 600; }
-button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
+button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-panelTitle-activeBorder); transition: none; }
+@media (forced-colors: active) {
+  button.ui-button[aria-pressed="true"]:disabled, button.ui-button[aria-pressed="true"][aria-disabled="true"], button.ui-button[aria-pressed="true"][aria-disabled="true"]:hover { opacity: 1; color: GrayText; background: transparent; border-color: GrayText; transition: none; }
+}
 .ui-field:focus-visible, .ui-button:focus-visible { outline: var(--varia-space-0) solid var(--varia-focusBorder); outline-offset: calc(-1 * var(--varia-space-0)); }
 /* A ring inside a primary button would be drawn in the button's own fill. */
 .ui-button.primary:focus-visible { outline-offset: var(--varia-space-0); }
@@ -383,6 +386,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 }
 /* Squeezed below that, the title goes before it is a sliver of a letter. */
 @container explorer (width < 120px) { .explorer-header > .pane-title { visibility: hidden; } }
+/* A panel whose tab shows (DockShell marks its host), or that has a window of its own, is named there already; the header keeps its buttons in place. */
+:is(.popout-window, .dock-pane[data-pane-tabbed]) .pane-header > .pane-title { visibility: hidden; }
+:is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-props-header-lines > .pane-title { display: none; }
 .pane-menu { flex-shrink: 0; }
 .explorer-header .pane-menu { color: var(--varia-objectExplorer-actionForeground); }
 .explorer-toolbar .icon-button { color: var(--varia-objectExplorer-actionForeground); }
@@ -707,6 +713,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .monaco-hover.workbench-hover.compact { pointer-events: none; }
 .monaco-hover.workbench-hover.compact { width: max-content; max-width: min(400px, calc(100vw - 16px)); }
 .monaco-hover.workbench-hover.compact .hover-contents { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.monaco-hover th { text-align: start; }
 /* Monaco's ActionWidget (Quick Fix menu) measures item content width assuming content-box sizing. */
 .action-widget { box-sizing: content-box; }
 /* So do Monaco's icon buttons: 16 px and 3 px of padding around it, in the Find box and in a panel's title. */
@@ -2097,8 +2104,10 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
   .run-outcome > strong, .run-summary > .run-fact { position: absolute; width: 1px; height: 1px; overflow: clip; clip-path: inset(50%); }
 }
 @container results-panel (width < 800px) {
-  .output-views .badge { display: none; }
-  .output-toolbar > .output-views button { padding-inline: 4px; }
+  .output-views .badge:not(.error-count) { display: none; }
+  .output-toolbar > .output-views button { position: relative; padding-inline: 4px; }
+  /* Keep the error mark visible without shifting tab labels when it appears. */
+  .output-toolbar > .output-views .badge.error-count { position: absolute; top: 1px; right: 1px; min-width: 0; width: 6px; height: 6px; padding: 0; overflow: hidden; text-indent: 100%; background: var(--varia-errorForeground); color: transparent; pointer-events: none; }
   .output-toolbar > .job-notice { display: none; }
 }
 @container results-panel (width < 600px) {
@@ -2200,7 +2209,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .profile-head > .profile-title { flex: 0 1e5 auto; min-width: calc-size(max-content, min(size, 9ch)); overflow: hidden; text-overflow: ellipsis; }
 .profile-head > .icon-button { flex-shrink: 0; }
 .results-panel-overlay > .profile-panel > .profile-sash { display: none; }
-.cell-preview-subbar { display: flex; flex-wrap: wrap; flex-shrink: 0; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
+.cell-preview-subbar { container: cell-preview-bar / inline-size; display: flex; flex-wrap: wrap; flex-shrink: 0; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 /* One line of a fixed height and a basis of its own: what a cell adds to it (its size, a chip) wraps nothing, so the editor keeps its place. */
 .cell-preview-facts { container: cell-preview-facts / inline-size; display: flex; flex: 1 1 260px; align-items: center; gap: 6px; min-width: 0; height: 20px; }
 .cell-preview-type { flex: 0 1 auto; min-width: 32px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
@@ -2211,6 +2220,24 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .cell-preview-lang { width: 112px; height: var(--varia-control); padding: 0 5px; font-size: var(--varia-size-xs); }
 .cell-preview-copy { display: inline-flex; align-items: center; gap: 4px; height: var(--varia-control); padding: 0 7px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
 .cell-preview-copy:hover:not(:disabled) { background: var(--varia-list-hoverBackground); }
+/* At the default panel width the bar has 363px inside its padding and border. A narrower bar uses the
+   copy icon alone. Keep the label available to screen readers, including the confirmation after copying. */
+@container cell-preview-bar (max-width: 362px) {
+  .cell-preview-actions { margin-left: 0; }
+  .cell-preview-copy { width: var(--varia-control); justify-content: center; padding: 0; }
+  .cell-preview-copy-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@container cell-preview-bar (min-width: 200px) {
+  .cell-preview-actions { min-width: 0; flex-wrap: nowrap; }
+  .cell-preview-actions > button, .cell-preview-actions > .segmented { flex: none; }
+  .cell-preview-lang { min-width: 0; text-overflow: ellipsis; }
+}
+@container cell-preview-bar (max-width: 310px) {
+  .cell-preview-actions { gap: 2px; }
+  .cell-preview-actions .segmented-option { padding-inline: 2px; }
+  .cell-preview-actions > button { width: 22px; padding: 0; }
+  .cell-preview-lang { padding-inline: 2px; }
+}
 .state-chip-trigger.cell-preview-chip { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; }
 .state-chip-trigger.cell-preview-chip[data-tone="warning"], .state-chip-trigger.cell-preview-chip[data-tone="warning"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .state-chip-trigger.cell-preview-chip[data-tone="info"], .state-chip-trigger.cell-preview-chip[data-tone="info"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
@@ -2357,6 +2384,8 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
    whole. An unnamed result's tab is as wide as its words, as before, and so is a comparison's, whose sides are shortened
    in the middle instead: only a strip narrower than the selected one, clear of the fades beside it, cuts its name. */
 .rt-tab[data-named] { max-width: var(--varia-resultTab); }
+.rt-tab[data-selected] { max-width: 100%; }
+.rt-tab[data-named][data-selected] { max-width: min(var(--varia-resultTab), 100%); }
 .rt-tab[data-comparison][data-selected] { max-width: 100%; }
 .rt-tab[data-comparison][data-selected]:not(:only-child) { max-width: calc(100% - var(--varia-space-4)); }
 .rt-tab[data-comparison][data-selected]:not(:first-child, :last-child) { max-width: calc(100% - 2 * var(--varia-space-4)); }
@@ -2439,6 +2468,8 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .output-panel .rg:focus-within > .rg-scroll { will-change: scroll-position; }
 .rg-spacer { position: relative; }
 .rg-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; height: 22px; }
+/* A new grid's headers and cells, or only the cells under headers already shown, wait in place for the first measured widths, so the columns appear once (GridView.holdColumns). */
+.rg[data-measuring="all"] .rg-ch, .rg[data-measuring="all"] .rg-head-pin, .rg[data-measuring] .rg-rows { visibility: hidden; }
 .rg-ch, .rg-corner { position: absolute; top: 0; height: 22px; box-sizing: border-box; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: pre; unicode-bidi: isolate; font: var(--varia-size-sm)/21px var(--varia-font-ui); background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .rg-corner { position: sticky; left: 0; top: 0; z-index: 3; flex: none; width: var(--rg-rhw); }
 .rg-head-pin { position: sticky; left: var(--rg-rhw); top: 0; z-index: 3; flex: none; width: var(--rg-pinw, 0px); height: 22px; box-sizing: border-box; }
@@ -2492,7 +2523,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .column-filter { position: fixed; z-index: 13000; display: flex; flex-direction: column; gap: var(--varia-space-2); box-sizing: border-box; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3); overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .column-filter-head { display: flex; align-items: center; gap: var(--varia-space-2); }
 .column-filter-head h2 { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-md); font-weight: 600; }
-.column-filter select { max-width: 100%; font: inherit; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
+.column-filter select { max-width: 100%; }
 .column-filter-actions, .column-filter-condition { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); }
 .column-filter-gap { flex: 1 1 auto; }
 /* One height while the values load, are listed or do not match; a remembered size gives it the room left instead. */
@@ -2867,7 +2898,8 @@ button.rg-compare-exact[aria-pressed="true"] { background: var(--varia-list-inac
 .rg-compare-chip:hover:not([aria-disabled="true"], [aria-pressed="true"]) { background: var(--varia-toolbar-hoverBackground); }
 button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBorder); background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); font-weight: 600; transition: none; }
 .rg-compare-count { flex-shrink: 0; white-space: nowrap; color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
-.rg-compare-count[data-room]::after { content: attr(data-room) / ''; visibility: hidden; white-space: pre; }
+.rg-compare-count[data-room] { display: inline-grid; }
+.rg-compare-count[data-room]::after { content: attr(data-room) / ''; height: 0; overflow: hidden; visibility: hidden; }
 .rg-compare-gap { flex: 1 1 auto; min-width: 0; }
 /* Previous and Next Difference with "Change 2 of 31": they never fold; the words go with the chips' when the bar is tight. */
 .rg-compare-nav { flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px; }
@@ -2989,6 +3021,8 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 /* The Messages strip under the results: one line (gridLimits.stripLine), opening to the messages. OutputPane caps it at what
    the stack leaves (at most 40 % of the pane), or at the height the user gave it, and never below a few lines; then they scroll. */
 .messages-strip { position: relative; display: flex; flex: 0 0 auto; flex-direction: column; min-height: 0; max-height: 40%; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+/* While a query runs again the line stays, with nothing to open yet: it keeps the focus and takes no press. */
+.messages-strip-toggle[aria-disabled="true"]:hover:not(:disabled) { background: none; color: var(--varia-descriptionForeground); cursor: default; }
 .messages-strip-toggle { display: flex; flex-shrink: 0; align-items: center; gap: 2px; height: 26px; box-sizing: border-box; padding: 0 8px 0 2px; border-radius: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: left; white-space: nowrap; }
 /* Over the strip's top border, as a drawer's divider is over its side, so opening the strip moves nothing for it. */
 .messages-strip > .messages-strip-sash { position: absolute; top: -1px; left: 0; right: 0; }
@@ -3071,7 +3105,7 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .retained-plan-controls { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 8px; font-size: var(--varia-size-xs); }
 .retained-plan-controls label { display: flex; align-items: center; gap: var(--varia-space-2); flex: 1 1 260px; min-width: 0; }
 .retained-plan-controls select { flex: 1; min-width: 0; width: 100%; font-size: inherit; }
-.retained-plan-controls button { padding: 4px 8px; font-size: inherit; }
+.retained-plan-controls button { font-size: inherit; }
 .retained-plan-budget, .retained-plan-notice { flex: 0 0 auto; padding: 4px 8px; font-size: var(--varia-size-xs); }
 .retained-plan-notice { color: var(--varia-warningForeground); }
 .retained-plan-metadata { flex: 0 0 auto; max-height: 40%; overflow: auto; padding: 4px 8px; border-block: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); overflow-wrap: anywhere; }
@@ -3119,6 +3153,9 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .plan-outline-search { flex: none; margin: 0 8px 4px; }
 .plan-warning-filter { display: flex; align-items: center; gap: 4px; padding: 0 8px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-outline-summary { padding: 8px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.plan-outline-list { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.plan-outline-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); padding: var(--varia-space-3); text-align: center; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.plan-outline-empty p { margin: 0; }
 .plan-operator-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .plan-operator-item { position: absolute; left: 0; right: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 8px; cursor: pointer; box-sizing: border-box; }
 .plan-operator-item > span.plan-operator-row { display: flex; align-items: center; gap: 6px; overflow: hidden; }
@@ -3152,7 +3189,7 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .plan-hover-warnings ul { margin: 2px 0 0; padding-left: 16px; }
 .plan-inspector { flex: 0 1 260px; min-width: 140px; overflow: auto; overscroll-behavior: contain; padding: 8px 12px; }
 .plan-inspector h3 { margin: 0 0 8px; font-size: var(--varia-size-sm); }
-.plan-inspector p, .plan-inspector dd, .plan-inspector dt { overflow-wrap: anywhere; }
+.plan-inspector p, .plan-inspector dd, .plan-inspector dt, .plan-inspector strong, .plan-inspector li { overflow-wrap: anywhere; }
 .plan-inspector dl { margin: 8px 0; }
 .plan-inspector dt { margin-top: 8px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-inspector dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
@@ -3669,6 +3706,8 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .connection-choice small { color: var(--varia-dialog-descriptionForeground); font-size: var(--varia-size-xs); margin-top: 2px; }
 .connection-list-row.selected .connection-choice small { color: var(--varia-list-activeSelectionForeground); opacity: .88; }
 .connection-row-actions { display: flex; align-items: center; gap: 2px; padding-inline-end: var(--varia-space-1); flex-shrink: 0; opacity: 0; }
+/* Keep both buttons in the tab order. They take their space from the text only while visible, never covering a name's end. */
+.connection-list-row:not(:hover, :focus-within, .selected) .connection-row-actions { width: 0; padding-inline-end: 0; overflow: clip; }
 .connection-list-row:hover .connection-row-actions { opacity: 1; transition: opacity var(--varia-motion-fast) var(--varia-motion-ease); }
 .connection-list-row:focus-within .connection-row-actions, .connection-list-row.selected .connection-row-actions { opacity: 1; }
 .connect-live-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; margin-inline-end: 6px; background: var(--varia-objectExplorer-connectedIndicator); }
@@ -3724,6 +3763,13 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-failure { display: flex; flex-direction: column; gap: var(--varia-space-1); scroll-margin-bottom: var(--varia-space-3); }
 .connect-failure > .inline-error { padding: var(--varia-space-2) 0; }
 .connect-error-details { font-size: var(--varia-size-xs); line-height: 1.6; color: var(--varia-descriptionForeground); margin-top: 6px; }
+/* The message fills one line of the layout. Keep Copy details and the disclosure together while there is room.
+   The database list has a note of its own above its disclosure. */
+:is(.connect-failure, .connect-change-password-error) .inline-error-body { flex-flow: row wrap; align-items: center; }
+:is(.connect-failure, .connect-change-password-error) .inline-error-message { flex-basis: 100%; min-width: 0; }
+.connect-dialog .inline-error-actions { min-width: 0; }
+.inline-error-body > .connect-error-details { margin-top: 0; min-width: 0; }
+.inline-error-body > .connect-error-details[open] { flex-basis: 100%; }
 .connect-error-details summary { width: max-content; }
 .connect-error-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 6px 0 0; }
 .connect-error-details dl > div { display: contents; }
@@ -3735,7 +3781,10 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-dialog .connection-heading, .connect-dialog .dialog-titlebar { grid-column: 1 / -1; }
 .connect-dialog .connection-heading { padding: var(--varia-space-3) var(--varia-space-4); border-bottom: 1px solid var(--varia-dialog-separatorBackground); }
 .connect-panes { display: contents; }
-.connect-sources-pane { grid-column: 1; grid-row: 2 / 4; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-3) var(--varia-space-3) var(--varia-space-4); background: var(--varia-sideBar-background); }
+.connect-sources-pane { grid-column: 1; grid-row: 2 / 4; display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--varia-space-2) var(--varia-space-1) var(--varia-space-3) var(--varia-space-4); background: var(--varia-sideBar-background); }
+/* Reset and the filter share the list's gutter, including native scrollbars in high contrast. The first tab extends into the left padding. */
+.connect-sources-header { flex: none; overflow: hidden; margin-inline-start: calc(-1 * var(--varia-space-3)); padding-inline-start: var(--varia-space-3); }
+.connect-sources-header, .connect-sources-pane .connection-sources { scrollbar-gutter: stable; }
 .connect-sources-top { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); margin-bottom: var(--varia-space-2); }
 .connect-sources-top > .connection-tabs { margin: 0; }
 .connect-sources-pane .connection-sources { flex: 1; height: auto; min-height: 0; border-bottom: 0; padding-bottom: 0; }
@@ -3774,8 +3823,19 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-note-space > [data-drawn="icon"] { padding-inline-start: calc(16px + var(--varia-space-1)); }
 .connect-note-space > [data-drawn="pill"] { padding: 2px 8px 2px 29px; font-weight: 500; }
 .connect-dialog .property-row > label { font-size: var(--varia-size-sm); }
+/* Keep the suggestion list's native button and its full hit area. The two strokes meet at the select arrow's center. */
+.connect-dialog input.ui-field[list]::-webkit-calendar-picker-indicator {
+  appearance: none; cursor: pointer; width: 20px; min-height: calc(var(--ui-control-height) - var(--varia-space-0)); padding: 0; margin: 0 calc(-1 * var(--varia-space-1)) 0 0;
+  background: currentColor;
+  mask: linear-gradient(transparent, currentColor 25%) center / 100% 6px no-repeat intersect,
+    linear-gradient(45deg, transparent 39%, currentColor 48% 61%, transparent 70%) right 9px center / 5px 6px no-repeat,
+    linear-gradient(-45deg, transparent 39%, currentColor 48% 61%, transparent 70%) right 4px center / 5px 6px no-repeat;
+}
+@media (forced-colors: active) {
+  .connect-dialog input.ui-field[list]::-webkit-calendar-picker-indicator { forced-color-adjust: none; background: CanvasText; }
+}
 .connect-pw-saved { display: inline-flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; padding: 2px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-size: var(--varia-size-xs); font-weight: 500; }
-.connect-change-password { margin-top: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-widget-border); border-inline-start: 3px solid var(--varia-focusBorder); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); display: flex; flex-direction: column; gap: var(--varia-space-2); scroll-margin-block: var(--varia-space-3); }
+.connect-change-password { container: password-panel / inline-size; margin-top: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-widget-border); border-inline-start: 3px solid var(--varia-focusBorder); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); display: flex; flex-direction: column; gap: var(--varia-space-2); scroll-margin-block: var(--varia-space-3); }
 .connect-change-password-header { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
 .connect-change-password-header > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-focusBorder); }
 .connect-change-password-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -3784,9 +3844,26 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-change-password-login { font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-foreground); font-family: var(--varia-font-mono); overflow-wrap: anywhere; }
 .connect-change-password-error { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .connect-change-password-error > .inline-error { padding: var(--varia-space-1) 0; }
-.connect-change-password-actions { scroll-margin-bottom: calc(var(--varia-space-3) + 1px); display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
-.connect-security-group { margin-top: var(--varia-space-3); }
+.connect-change-password-actions { scroll-margin-bottom: calc(var(--varia-space-3) + 1px); display: flex; justify-content: flex-end; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
+@container password-panel (width < 300px) {
+  .connect-dialog .connect-change-password .property-row { grid-template-columns: minmax(0, 1fr); gap: var(--varia-space-1); }
+  .connect-change-password .property-row > span:empty { display: none; }
+  .connect-change-password-actions > button:last-child { flex-shrink: 0; }
+}
+/* The database note already has a grid gap below it. A second gap would push the last SQL authentication row below the fold. */
+.connect-security-group { margin-top: 0; }
 .connect-swatches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+/* The native input owns the whole hit target and its focus ring. Fill the space inside it behind the check. */
+.custom-connection-color { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.custom-connection-color > [data-icon] { position: absolute; pointer-events: none; }
+.custom-connection-color > input:disabled { opacity: 1; border-color: var(--varia-disabledForeground); }
+.custom-connection-color > input::-webkit-color-swatch-wrapper { padding: 0; }
+.custom-connection-color > input::-webkit-color-swatch { border: 0; }
+@media (forced-colors: active) {
+  .custom-connection-color { forced-color-adjust: none; }
+  .custom-connection-color > input { background: Canvas; border-color: CanvasText; }
+  .custom-connection-color > input:disabled { border-color: GrayText; }
+}
 .connect-swatch-btn { display: inline-flex; align-items: center; justify-content: center; position: relative; width: 20px; height: 20px; padding: 0; border: 1px solid var(--varia-button-border); border-radius: 50%; flex: none; cursor: pointer; }
 .connect-swatch-btn:hover:not(:disabled) { transform: scale(1.1); transition: transform var(--varia-motion-fast) var(--varia-motion-ease); }
 /* A check marks the chosen color, so the ring means keyboard focus alone. The surface color reads on every connection color. */
@@ -3809,14 +3886,14 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-dialog .connection-footer { flex-wrap: wrap; align-items: end; justify-content: flex-start; gap: var(--varia-space-2); }
 .connect-dialog .connection-footer > div { display: flex; gap: var(--varia-space-2); min-width: 0; max-width: 100%; }
 .connect-footer-end { margin-inline-start: auto; }
-.connect-dialog .connection-footer button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions, .inline-error-actions) button { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 /* Fit the changing labels in the same space so the actions stay under the pointer during a test or connection. */
-.connect-dialog .connection-footer button[data-reserve-label] { display: grid; place-items: center; }
-.connect-dialog .connection-footer button[data-reserve-label] > span,
-.connect-dialog .connection-footer button[data-reserve-label]::before,
-.connect-dialog .connection-footer button[data-reserve-busy-label]::after { grid-area: 1 / 1; }
-.connect-dialog .connection-footer button[data-reserve-label]::before { content: attr(data-reserve-label); visibility: hidden; }
-.connect-dialog .connection-footer button[data-reserve-busy-label]::after { content: attr(data-reserve-busy-label); visibility: hidden; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-label] { display: grid; place-items: center; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-label] > span,
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-label]::before,
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-busy-label]::after { grid-area: 1 / 1; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-label]::before { content: attr(data-reserve-label); visibility: hidden; }
+.connect-dialog :is(.connection-footer, .connect-change-password-actions) button[data-reserve-busy-label]::after { content: attr(data-reserve-busy-label); visibility: hidden; }
 /* At Connect: busy, notices and the failure just above the footer, which stays put at the dialog's bottom, so Connect
    and Stop never move under the pointer. Bounded against the viewport, a long message scrolls here instead of pushing
    Connect out or shrinking an auto-sized grid track. */
@@ -3824,7 +3901,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-outcome { flex: 0 1 auto; max-height: min(260px, 35vh); min-height: 0; overflow-y: auto; padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); }
 .connect-outcome > .field-note { margin: 0; }
 .connect-tested { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-.connect-tested > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; }
+.connect-wait, .connect-tested > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; overflow-wrap: anywhere; }
 .connect-tested > .field-note[data-tone="success"] [data-icon] { color: var(--varia-successForeground); }
 /* A narrow window stacks the panes (saved servers above the form) in one scroll so neither is starved. */
 .connection-modal.connect-dialog.is-stacked { grid-template-columns: minmax(0, 1fr); }
@@ -3923,7 +4000,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .object-dialog-script { position: relative; display: inline-flex; }
 .object-dialog-script > button { display: inline-flex; align-items: center; gap: 5px; border-color: var(--varia-button-border); }
 .object-dialog-script-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.object-dialog-script-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-width: 0; padding: 6px 4px; }
+.object-dialog-script-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-width: 0; padding: 0 var(--varia-space-1); }
 .object-dialog-script-list { position: absolute; top: calc(100% + 2px); left: 0; z-index: 1; min-width: 240px; margin: 0; padding: 4px 0; list-style: none; background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .object-dialog-script-list > li { padding: 4px 12px; white-space: nowrap; cursor: default; }
 .object-dialog-script-list > li[aria-selected="true"] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); }
@@ -4386,6 +4463,11 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .inline-error-note { display: block; margin-top: var(--varia-space-1); color: var(--varia-descriptionForeground); }
 .inline-error-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); }
 .inline-error-actions button { padding: 2px 8px; border-color: var(--varia-button-border); }
+.inline-error[data-inline] { align-items: center; padding-block: 1px; }
+.inline-error[data-inline] .inline-error-body { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-2); }
+.inline-error[data-inline] .inline-error-message { flex: 1 1 240px; }
+.inline-error[data-inline] .inline-error-actions { flex: none; margin-left: auto; }
+.inline-error[data-inline] .inline-error-body > .activity-note { flex: 1 0 100%; }
 /* An action that cannot run now stays focusable (aria-disabled), drawn as a disabled button is. */
 .inline-error-actions button[aria-disabled="true"], .inline-error-actions button[aria-disabled="true"]:hover { opacity: .4; cursor: default; background: transparent; color: var(--varia-button-secondaryForeground); }
 .inline-error-status { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
@@ -4484,6 +4566,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .tile[data-failed] > .tile-value { color: var(--varia-errorForeground); }
 .tile-unit { margin-left: 2px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: 1; font-weight: 400; }
 .tile-context { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; }
+.tile[data-stale] > .tile-value, .tile[data-stale] > .tile-context { opacity: .6; }
 .tile-chart { min-width: 0; min-height: 0; }
 /* A tile's sparkline (live/LiveChart.tsx, variant sparkline on surface tile.background). */
 .tile-chart > .live-chart { height: 32px; }
@@ -4577,6 +4660,14 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 /* A toggle verb (Split View) that is on: the current section's colours and an accent edge, hovered or not. */
 .document-verb[aria-pressed="true"], .document-verb[aria-pressed="true"]:hover:not(:disabled) { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-list-inactiveSelectionForeground); border-color: var(--varia-panelTitle-activeBorder); transition: none; }
 .document-facts { display: flex; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-4); flex: none; margin: 0; padding: 0 var(--varia-space-4) var(--varia-space-2); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
+/* The end of the fact line takes no height of its own. The facts give way to it whole, the last ones first (they wrap out of
+   the one line drawn), so none is squeezed to its first letters. */
+.document-facts-row { display: flex; align-items: flex-start; flex: none; min-width: 0; }
+.document-frame .document-facts-row > .document-facts { flex: 1 1 0; flex-wrap: wrap; box-sizing: border-box; min-width: 0; height: calc(var(--varia-line-sm) + var(--varia-space-2)); row-gap: var(--varia-space-3); overflow: hidden; }
+.document-facts-row > .inline-error { flex: 0 1 auto; max-width: 75%; margin: -2px var(--varia-space-4) 0 0; padding: 0; border: 0; }
+.document-facts-row > .inline-error .inline-error-body, .document-facts-row > .inline-error .inline-error-actions { flex-wrap: nowrap; }
+.document-facts-row > .inline-error .inline-error-message { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.document-facts-row > .inline-error .inline-error-actions button { padding-block: 1px; }
 .document-facts > div { display: flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
 .document-facts dt { flex: none; color: var(--varia-descriptionForeground); }
 .document-facts dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); font-variant-numeric: tabular-nums; unicode-bidi: isolate; }
@@ -4955,6 +5046,9 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .document-section-body { padding-top: var(--varia-space-2); }
 /* The Script drawer: its bar stays when it is closed; open, it takes its share of the height (an inline flex-basis). */
 .document-script { display: flex; flex-direction: column; flex: none; min-height: 0; background: var(--varia-panel-background); border-top: 1px solid var(--varia-panel-border); }
+/* Sized to its script it never gives way to the document above it, whose own content scrolls. */
+.document-script[data-auto-size] { flex: 0 0 auto; max-height: 35%; }
+.document-script[data-auto-size] .document-script-body, .document-script[data-auto-size] .document-script-text { flex: 0 1 auto; }
 .document-script-splitter { flex: none; height: 4px; margin-top: -1px; cursor: row-resize; touch-action: none; }
 .document-script-splitter:hover, .document-script-splitter:focus-visible { background: var(--varia-sash-hoverBorder); outline: none; }
 .document-script-head { display: flex; align-items: center; gap: var(--varia-space-2); flex: none; height: var(--varia-bar); padding: 0 var(--varia-space-2) 0 var(--varia-space-1); }
@@ -5346,6 +5440,9 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
    which take the rest of the height. The frame is the size container, so the document's width decides the reflow. The
    body is the document's height: the tiles keep theirs, the expanded charts give way down to a floor, and the panes keep
    their own (D-am §3.2: a pane never needs expanding to show data); only a document too short for all three scrolls. */
+/* Always one line, so a message at its end never changes its height. */
+.document-frame[data-activity-monitor] > .document-facts { flex-wrap: nowrap; }
+.document-frame[data-activity-disconnected] .document-facts { opacity: .6; }
 .activity-body { display: flex; flex-direction: column; gap: var(--varia-space-3); height: 100%; padding: var(--varia-space-3) var(--varia-space-4) var(--varia-space-4); }
 .activity-cost-value { min-width: 7ch; }
 .activity-cost { display: inline-flex; align-items: center; gap: var(--varia-space-0); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -5418,7 +5515,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-filter-box { flex: 1 1 160px; width: 160px; min-width: 160px; max-width: 320px; margin-left: auto; }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .activity-pane-grid[data-activity-buffer-pool] { overflow: auto; }
-.activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-2) var(--varia-space-4); }
+.activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-1) var(--varia-space-4); }
 .activity-pane-notice { flex: none; margin: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
 /* Session actions: the Details flyout over the monitor's right side (nonmodal), so the tiles, charts and panes keep their
    size and place, and Kill Process's confirm. */
@@ -5465,6 +5562,9 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .activity-pane-grid[data-stale] .activity-pane-rows { opacity: 0.6; }
 .activity-pane-loading { position: absolute; inset: 0; z-index: 4; padding: var(--varia-space-2); background: var(--varia-resultsGrid-background); }
 .activity-pane-empty { position: absolute; inset: var(--varia-row) 0 auto; z-index: 3; padding: var(--varia-space-4) var(--varia-space-3); text-align: center; pointer-events: none; }
+/* A button beside the message is whole in a pane at its smallest, which has room for the grid's header and one row. */
+div.activity-pane-empty { display: flex; align-items: center; justify-content: center; gap: var(--varia-space-3); inset: min(var(--varia-row), 100% - var(--varia-control)) 0 0; max-height: calc(var(--varia-control) + 2 * var(--varia-space-1)); padding-block: 0; }
+.activity-pane-empty > button { pointer-events: auto; }
 .activity-pane-status { flex: none; margin: 0; padding: 0 var(--varia-space-2); height: var(--varia-status); line-height: var(--varia-status); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-top: 1px solid var(--varia-panel-border); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 /* Two rows of four tiles under 960 px of document (where eight still leave SSMS's names whole; D-am §3.2 says 1,100,
    which at a 1,280 px window pushes the panes out of the document), four rows of two under 560 px. */
@@ -5500,7 +5600,9 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
    title and its state keep their room in the one header row (a 1,280 px window's document included). Query Store's Refresh
    does too, for its filters. */
 @container (max-width: 1040px) {
-  .document-frame[data-activity-monitor] .document-verb, .qs-toolbar .document-verb { position: relative; justify-content: center; width: var(--varia-control); padding: 0; }
+  .document-frame[data-activity-monitor] .document-verb, .qs-toolbar .document-verb { position: relative; display: inline-flex; justify-content: center; width: var(--varia-control); padding: 0; }
+  .document-frame[data-activity-monitor] .document-verb[data-reserve] > .codicon { margin-inline-end: 0; }
+  .document-frame[data-activity-monitor] .document-verb[data-reserve]::after { display: none; }
   .document-frame[data-activity-monitor] .document-verb-label, .qs-toolbar .document-verb-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 /* Narrower still (a 1,024 px window), the controls take a row of their own under the title, always, so the header's height
@@ -5691,7 +5793,7 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 /* The pivot panel (PivotPanel): the column profile's frame, with its draft's fields stacked. */
 .pivot-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 8px; }
 .pivot-field { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: var(--varia-descriptionForeground); }
-.pivot-panel select { min-width: 0; height: 24px; padding: 0 6px; font-size: var(--varia-size-xs); }
+.pivot-panel select { min-width: 0; font-size: var(--varia-size-xs); }
 .pivot-source { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-foreground); }
 .pivot-section { margin-bottom: 10px; }
 .pivot-section > select { width: 100%; }
@@ -5719,7 +5821,8 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 [data-help-document] .document-header { min-height: calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2)); }
 [data-help-document] .document-title { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
 [data-help-guide] .document-section-title { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
-.help-home { max-width: 72em; margin: 0 auto; padding: var(--varia-space-5); }
+[data-help-document] > .document-content { scrollbar-gutter: stable; }
+.help-home { max-width: 72em; padding: var(--varia-space-5) var(--varia-space-4); }
 .help-intro p { margin: var(--varia-space-2) 0; max-width: 72em; }
 .help-intro h2 { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
 .help-muted { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
@@ -5731,6 +5834,7 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .help-search { display: flex; flex-direction: column; gap: var(--varia-space-2); margin-top: var(--varia-space-5); }
 .help-search > .search-field { max-width: 40em; }
 .help-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr)); gap: var(--varia-space-4); }
+.help-home .help-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 18em), 1fr)); }
 .help-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-3); text-align: left; white-space: normal; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
 .help-card strong { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-card span { line-height: var(--varia-line-md); }
@@ -5862,7 +5966,8 @@ button.help-ssis-stage[aria-pressed="true"] { background: var(--varia-chip-activ
 }
 @container help-ssis-card (max-width: 460px) { .help-ssis-designer-mini { grid-template-columns: minmax(0, 1fr); } }
 .help-ssis-mini-code { display: block; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); overflow-wrap: anywhere; }
-.help-ssis-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: var(--varia-space-3); margin: 0; }
+.help-ssis-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); margin: 0; }
+@container help-ssis-card (width < 39em) { .help-ssis-compare-grid { grid-template-columns: minmax(0, 1fr); } }
 .help-ssis-compare-cell { padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .help-ssis-compare-cell dt { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .help-ssis-compare-cell dd { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
@@ -5879,6 +5984,7 @@ button.help-ssis-stage[aria-pressed="true"] { background: var(--varia-chip-activ
 .help-ssis-mini-table { width: 100%; border-collapse: collapse; font-size: var(--varia-size-xs); }
 .help-ssis-mini-table th, .help-ssis-mini-table td { text-align: left; padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 .help-ssis-mini-table th { color: var(--varia-descriptionForeground); font-weight: 600; }
+.help-ssis-mini-table .help-ssis-amount { text-align: right; }
 .help-ssis-gantt { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .help-ssis-gantt-row { display: grid; grid-template-columns: minmax(0, 9.5em) minmax(0, 1fr) auto; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
 .help-ssis-gantt-meta { display: flex; flex-direction: column; min-width: 0; }
@@ -6164,7 +6270,7 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-list-ac
 .agent-operators-side-actions, .agent-operators-tools { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); margin: 0; }
 .agent-operators-jobs { margin-top: var(--varia-space-3); }
 /* Room at its edges for the focus ring of its checkboxes, which a scroller would cut; the boxes stay in line with the text above. */
-.agent-recommended-list { margin: var(--varia-space-2) calc(-1 * var(--varia-space-1)); padding: 0 var(--varia-space-1); list-style: none; max-height: 240px; overflow: auto; }
+.agent-recommended-list { margin: var(--varia-space-2) calc(-1 * var(--varia-space-1)); padding: 0 var(--varia-space-1); list-style: none; max-height: min(320px, 40vh); overflow: auto; }
 .agent-recommended-list > li { padding: var(--varia-space-0) 0; }
 .agent-recommended-by { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1) var(--varia-space-3); min-height: var(--varia-control); }
 .agent-recommended .property-input[type="number"] { width: 80px; }
@@ -6620,6 +6726,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .agent-several-problems li { display: flex; align-items: center; gap: var(--varia-space-1); }
 .agent-several-results { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-several-results tr[data-state="skipped"] { color: var(--varia-descriptionForeground); }
+.agent-several-results tr[data-state="created"] [data-icon="pass"] { color: var(--varia-successForeground); }
 .agent-several-failed { color: var(--varia-errorForeground); }
 @media (forced-colors: active) {
   /* Forced colors drop shadows: every cell keeps the mark's width as a border there. */
@@ -6653,7 +6760,7 @@ button.cap-chips-toggle[aria-pressed="true"] { border-color: var(--varia-chip-ac
 .agent-timeline-bar[data-off] { opacity: 1; background: transparent; border: 1px dashed var(--varia-descriptionForeground); }
 .agent-timeline-bar[data-active] { outline: 2px solid var(--varia-focusBorder); outline-offset: 1px; z-index: 2; }
 .agent-timeline-now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--varia-errorForeground); z-index: 1; }
-.agent-timeline-tooltip { position: absolute; z-index: 4; max-width: 420px; padding: var(--varia-space-1) var(--varia-space-2); pointer-events: none; color: var(--varia-foreground); background: var(--varia-editorWidget-background); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-widget-shadow); font-size: var(--varia-size-xs); }
+.agent-timeline-tooltip { position: absolute; z-index: 4; max-width: 420px; padding: var(--varia-space-1) var(--varia-space-2); pointer-events: none; color: var(--varia-foreground); background: var(--varia-editorWidget-background); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-xs); }
 .agent-timeline-notes { display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .agent-timeline-note { display: flex; align-items: flex-start; font-size: var(--varia-size-sm); gap: var(--varia-space-1); margin: 0; padding: var(--varia-space-1) var(--varia-space-2); color: var(--varia-banner-warningForeground); background: var(--varia-banner-warningBackground); border-radius: var(--varia-radius-sm); }
 .agent-timeline-note .agent-schedules-link { margin-left: var(--varia-space-1); white-space: nowrap; }
@@ -8066,7 +8173,7 @@ button.fleet-server-chip[data-issue], .fleet-server-chip[data-issue]:hover:not(:
 .lfv-body { flex: 1; min-height: 0; gap: 0; }
 .varia-split-rail.lfv-sources { flex: 0 0 auto; overflow: hidden; border: 0; background: var(--varia-sideBar-background); color: var(--varia-foreground); }
 .lfv-sources-inner { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; font-size: var(--varia-size-sm); }
-.lfv-rail-top { flex: none; padding: var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
+.lfv-rail-top { flex: none; padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 .lfv-rail-search { width: 100%; }
 .lfv-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--varia-space-1) 0; }
 .lfv-source-kinds { display: flex; flex-direction: column; gap: 2px; padding: var(--varia-space-1) var(--varia-space-2) var(--varia-space-2); margin-bottom: var(--varia-space-1); border-bottom: 1px solid var(--varia-panel-border); }
@@ -9048,7 +9155,13 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-dock-title-group > [data-icon] { grid-column: 1; }
   .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name { grid-area: 1 / 1 / auto / span 2; width: 0; min-width: 100%; }
   .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > [data-icon], .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > .ssis-dock-title { visibility: hidden; }
+  /* Under a tab the title's room is empty, so the package's name has it also while its tab is in front. */
+  :is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-dock-title-group > .ssis-dock-pkg-name.is-front { display: block; }
+  :is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-dock-title-group:has(> .ssis-dock-pkg-name) > [data-icon] { visibility: hidden; }
 }
+/* The panel's tab names it: its title goes, as in the other panels' headers. */
+:is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-dock-title-group > .ssis-dock-title { visibility: hidden; }
+@container ssis-variables (width >= 960px) { :is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-dock-title-group > .ssis-dock-title { display: none; } }
 /* Project Parameters: Reload and Env Matrix move to More actions first; then the level, the preview list and the filter narrow. */
 .ssis-params-tab > .ssis-studio-toolbar { overflow-x: visible; }
 .ssis-params-tab > .ssis-studio-toolbar > .ui-button, .ssis-protection-pill-btn { flex: none; }
@@ -9942,7 +10055,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-corner-count.is-dot { top: 1px; }
 .ssis-corner-count > .ssis-sub-tab-count { min-width: 14px; padding: 0 3px; line-height: 13px; text-align: center; }
 .ssis-dock-tab:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
-.ssis-dock-tab.is-active { background: var(--varia-editor-background); color: var(--varia-foreground); border-color: var(--varia-panel-border); font-weight: 600; }
+.ssis-dock-tab.is-active { background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground); border-color: transparent; font-weight: 600; transition: none; }
 .ssis-problems-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ssis-problem-config-pill { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 6px; }
 .ssis-problems-banners { flex: none; display: flex; flex-direction: column; gap: 1px; border-bottom: 1px solid var(--varia-panel-border); }
@@ -12505,8 +12618,8 @@ button.ssis-exec-follow-btn.is-following:hover:not(:disabled) {
   transition: none;
 }
 button.ssis-dock-tab.is-active:hover:not(:disabled) {
-  background: var(--varia-editor-background);
-  color: var(--varia-foreground);
+  background: var(--varia-list-inactiveSelectionBackground);
+  color: var(--varia-panelTitle-activeForeground);
   transition: none;
 }
 .ssis-gantt-ruler-row {
@@ -15710,11 +15823,11 @@ button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:dis
 .qs-control { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); flex-shrink: 0; }
 .qs-control select, .qs-compare-picker select { height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .qs-control-label { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.qs-search-form { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
-.qs-search-field { width: 200px; }
-/* Long names give way to the filters. The limit follows the document's width alone (105em is what the longest row, Tracked
-   Queries, needs beside the badge), so choosing a view never moves the View list. */
-.qs-db-badge { display: inline-flex; flex: none; max-width: max(13em, 100cqi - 105em); align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
+.qs-search-form { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: 0 1 auto; min-width: 0; }
+.qs-search-field { width: 200px; max-width: 100%; }
+/* Long names give way to the filters. The limit follows the document's width alone (94ch is what the words of the four filters, the status
+   and Refresh need beside the badge in any font, 370px their boxes), so choosing a view never moves the View list. */
+.qs-db-badge { display: inline-flex; flex: none; max-width: max(13em, 100cqi - 94ch - 370px); align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
 .qs-db-badge > span { min-width: calc-size(max-content, min(size, 5em)); max-width: 20em; overflow: hidden; text-overflow: ellipsis; }
 .qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }
@@ -15739,7 +15852,8 @@ button.ui-button.query-bar-action.query-lock-button[data-blocked]:hover:not(:dis
 @media (forced-colors: none) { .qs-split::-webkit-scrollbar-track { border-inline-start: 1px solid var(--varia-panel-border); } }
 .qs-ranked-pane { display: flex; flex-direction: column; flex: none; box-sizing: border-box; overflow: hidden; }
 .qs-pane-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); min-height: 26px; flex-shrink: 0; padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); font-size: var(--varia-size-xs); }
-.qs-pane-title { font-weight: 600; color: var(--varia-foreground); }
+.qs-pane-head-left { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; flex: 1 1 auto; }
+.qs-pane-title { font-weight: 600; color: var(--varia-foreground); white-space: nowrap; }
 .qs-pane-meta { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
 .qs-grid-wrap { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .qs-detail-pane { display: flex; flex-direction: column; flex: 1 0 auto; min-width: 0; }
@@ -15852,6 +15966,7 @@ button.deadlock-node-chip[data-victim] { border-color: var(--varia-errorForegrou
 .deadlock-matrix tbody tr[data-selected] { background: var(--varia-list-inactiveSelectionBackground); }
 .deadlock-matrix-link { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 0; border: 0; background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); text-align: left; cursor: pointer; }
 .deadlock-matrix-link:hover { text-decoration: underline; }
+.deadlock-matrix td:last-child, .deadlock-matrix td:last-child .deadlock-matrix-link { white-space: normal; overflow-wrap: anywhere; }
 .deadlock-mode-cell { font-family: var(--varia-font-mono); font-weight: 600; }
 .deadlock-parse-error { margin: var(--varia-space-4); }
 .deadlock-popover-text { margin: 0; max-width: 360px; font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); color: var(--varia-foreground); }
@@ -16434,7 +16549,7 @@ button.agent-job-diff-step-btn[aria-pressed="true"] { background: var(--varia-li
    theirs with the system selection colours; the :is(*, :hover…) only lends the rule the weight to outrank their hover rules. */
 @media (forced-colors: active) {
   :is(
-    button.ui-button[aria-pressed="true"],
+    button.ui-button[aria-pressed="true"]:not(:disabled):not([aria-disabled="true"]),
     .ssis-tree-row.is-selected,
     .output-views button.active,
     .ssis-sub-tab.is-active,
@@ -16539,4 +16654,9 @@ button.agent-job-diff-step-btn[aria-pressed="true"] { background: var(--varia-li
   .deadlock-legend-line[data-kind="owner"] { background: CanvasText; }
   .deadlock-legend-line[data-kind="waiter"] { background: repeating-linear-gradient(90deg, CanvasText 0 4px, transparent 4px 7px); }
   .qs-plan-legend-pill.is-selected .live-chart-swatch line { stroke: HighlightText; }
+  /* Narrow output pane error dot: outranks the active-tab :not(...) reset above while keeping >= 800px "!" text intact. */
+  @container results-panel (width < 800px) {
+    .output-toolbar > .output-views .badge.error-count { forced-color-adjust: none; background-color: CanvasText; color: transparent; }
+    .output-panel .output-toolbar > .output-views button.active .badge.error-count { forced-color-adjust: none; background-color: HighlightText !important; color: transparent !important; }
+  }
 }

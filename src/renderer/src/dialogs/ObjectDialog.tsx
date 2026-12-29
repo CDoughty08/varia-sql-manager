@@ -59,7 +59,7 @@ const progressText: Readonly<Record<DialogPhase, string>> = {
 }
 
 /** The Script split button: the main part scripts to a new query window; the arrow lists the three destinations. */
-function ScriptButton({ disabled, onScript }: { disabled: boolean; onScript(destination: ScriptDestination): void }) {
+export function ScriptButton({ disabled, onScript }: { disabled: boolean; onScript(destination: ScriptDestination): void }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const arrow = useRef<HTMLButtonElement>(null)
@@ -81,8 +81,8 @@ function ScriptButton({ disabled, onScript }: { disabled: boolean; onScript(dest
     event.stopPropagation()
   }
   return <div className="object-dialog-script">
-    <button type="button" className="object-dialog-script-main" disabled={disabled} onClick={() => onScript('newQuery')}><Icon name="file-code" />Script</button>
-    <button ref={arrow} type="button" className="object-dialog-script-arrow" aria-label="Script options" aria-haspopup="listbox" aria-expanded={open} disabled={disabled}
+    <button type="button" className="ui-button object-dialog-script-main" disabled={disabled} onClick={() => onScript('newQuery')}><Icon name="file-code" />Script</button>
+    <button ref={arrow} type="button" className="ui-button object-dialog-script-arrow" aria-label="Script options" aria-haspopup="listbox" aria-expanded={open} disabled={disabled}
       aria-activedescendant={open ? `object-dialog-script-${scriptDestinations[active]}` : undefined} onClick={() => { setActive(0); setOpen(value => !value) }} onKeyDown={keyDown}
       onBlur={() => setOpen(false)}><Icon name="chevron-down" /></button>
     {open && <ul className="object-dialog-script-list" role="listbox" aria-label="Script">
@@ -393,8 +393,8 @@ function ObjectDialogFrame({ open, close }: { open: OpenObjectDialog; close(): v
         {lost && open.reconnectError && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.reconnectError}</span></div>}
         {executing && open.refusal && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.refusal}</span></div>}
         {!open.error && readOnly && <div className="object-dialog-message info" role="status"><Icon name="lock" /><span>{readOnly}</span></div>}
-        {/* Copy paths can succeed while Detach still has an error to show. */}
-        {(!open.error || open.dialog === 'detachDatabase') && open.notice && <div className="object-dialog-message info" role="status"><Icon name="info" /><span>{open.notice}</span></div>}
+        {!open.error && open.notice && <div className="object-dialog-message info" role="status"><Icon name="info" /><span>{open.notice}</span></div>}
+        {open.copyNotice && <div className="object-dialog-message info" role="status"><Icon name="info" /><span>{open.copyNotice}</span></div>}
       </div>
       {!paged && <div className="object-dialog-side">{boxes}</div>}
     </div>

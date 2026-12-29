@@ -737,7 +737,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
           { value: 'pretty', label: 'Pretty', disabled: !canFormat, title: canFormat ? 'Pretty-print JSON or XML' : formatPending ? 'Formatting…' : currentLoaded ? unformattedReason(currentLoaded.raw, resolvedLang, pretty) : undefined },
           { value: 'raw', label: 'Raw', title: 'Show exact stored characters' }
         ]} />
-        <select className="cell-preview-lang" aria-label="Syntax language" value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
+        <select className="cell-preview-lang" aria-label="Syntax language" title={languageChoice === 'auto' ? `Auto (${languageLabels[autoLang]})` : languageLabels[languageChoice]} value={languageChoice} onChange={event => target && change({ language: { row: target.row, column: target.column, source: pinned ? 'pinned' : drawnSource, choice: event.target.value as PreviewLanguage } })}>
           <option value="auto">Auto ({languageLabels[autoLang]})</option>
           <option value="json">JSON</option>
           <option value="xml">XML</option>
@@ -750,7 +750,7 @@ function PreviewDrawer({ preview, profileOpen, pivotOpen }: {
           onClick={() => change({ showWhitespace: !showWhitespace })}><Icon name="whitespace" /></button>
         <button type="button" className="cell-preview-copy" disabled={!currentLoaded || currentLoaded.raw.error}
           title="Copy exact raw cell value (preserves line breaks and tabs)" onClick={copyRaw}>
-          <Icon name={copiedNote ? 'check' : 'copy'} /><span>{copiedNote ? 'Copied' : 'Copy Raw'}</span>
+          <Icon name={copiedNote ? 'check' : 'copy'} /><span className="cell-preview-copy-label">{copiedNote ? 'Copied' : 'Copy Raw'}</span>
         </button>
       </div>
     </div>}

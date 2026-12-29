@@ -16,7 +16,7 @@ import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import type { ExplorerMenuNode } from '../menus/targets'
-import { deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
+import { clipboardNotice, deliverScript, type DeliverScriptDeps } from '../scripting/deliver'
 import { scriptFileName, scriptObjectLabel } from '../scripting/ScriptingService'
 import type { LiveConnection } from '../services/connections'
 import { isLiveConnection } from '../services/connection-availability'
@@ -63,6 +63,7 @@ export interface OpenObjectDialog {
   readonly sessionsStale?: true
   /** Copy paths is independent of the result of a Detach, even when the clipboard is unavailable. */
   readonly copyError?: ActionError
+  readonly copyNotice?: string
   /** Why the last Reconnect did not work, beside `error`, which keeps what the lost connection means for the dialog. */
   readonly reconnectError?: string
   /** What the lost server's own connection is doing while the dialog waits for it: connecting, however that began, or no longer listed. */
@@ -632,8 +633,16 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
     if (!open || files.length === 0) return
     const result = await this.call(() => this.options.api.writeClipboardText(filePathsText(files)))
     if (this.disposed || this.current?.id !== open.id || this.current.phase !== open.phase) return
-    if (result.ok) this.update(open, { copyError: undefined, notice: files.length === 1 ? 'Copied 1 path.' : `Copied ${files.length.toLocaleString('en-US')} paths.` })
-    else this.update(open, { copyError: error('SQL_ERROR', result.error), notice: undefined })
+    if (!result.ok) {
+      this.update(open, { copyError: error('SQL_ERROR', result.error), copyNotice: undefined })
+      return
+    }
+    // A successful copy replaces a script on the clipboard, never the server’s Detach result.
+    const replacedScript = this.current.phase === 'ready' && this.current.notice === clipboardNotice
+    this.update(open, {
+      copyError: undefined, copyNotice: files.length === 1 ? 'Copied 1 path.' : `Copied ${files.length.toLocaleString('en-US')} paths.`,
+      ...replacedScript ? { notice: undefined } : {}
+    })
   }
 
   /** Stop: cancels the running action in SQL Server; the dialog reports Stopped, with what completed, when its answer comes. */
@@ -769,7 +778,7 @@ export class ObjectDialogService extends SnapshotStore<ObjectDialogSnapshot> imp
   private update(open: OpenObjectDialog, patch: Partial<OpenObjectDialog>): void {
     const current = this.current
     if (this.disposed || current?.id !== open.id) return
-    const clearCopy = patch.phase && patch.phase !== current.phase ? { copyError: undefined } : {}
+    const clearCopy = patch.phase && patch.phase !== current.phase ? { copyError: undefined, copyNotice: undefined } : {}
     const next = { ...current, ...clearCopy, ...'error' in patch ? { problemField: undefined } : {}, ...patch } as OpenObjectDialog & Record<string, unknown>
     for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key]
     this.publish({ open: next })

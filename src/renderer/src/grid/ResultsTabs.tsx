@@ -20,7 +20,7 @@ export { groupView, selectedEntry, topItems, type TopItem } from './result-picke
 const stripFade = 16
 /** Measures strip geometry in one read pass before writing the selected comparison's room (`--rt-selected-room`), scrollLeft
  *  and the `data-clip-*` edge attributes. */
-function measureStripLayout(strip: HTMLElement | null, count: number, reveal: boolean, overflowButton?: HTMLElement | null): number {
+export function measureStripLayout(strip: HTMLElement | null, count: number, reveal: boolean, overflowButton?: HTMLElement | null): number {
   const row = strip?.parentElement
   if (!strip || !row) return 0
   // Read phase: all geometry reads before any DOM/scroll writes.
@@ -51,8 +51,15 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
   let targetScroll = scrollLeft
   if (reveal) {
     if (selected) {
-      const start = Math.max(0, selected.left - stripFade), end = Math.min(totalWidth, selected.left + selected.width + stripFade)
-      targetScroll = Math.max(0, Math.min(revealLeft(scrollLeft, viewWidth, start, end - start), totalWidth - viewWidth))
+      const startFade = selected.left > 0 ? stripFade : 0
+      const endFade = selected.left + selected.width < totalWidth ? stripFade : 0
+      if (selected.width + startFade + endFade <= viewWidth) {
+        const start = Math.max(0, selected.left - startFade), end = Math.min(totalWidth, selected.left + selected.width + endFade)
+        targetScroll = Math.max(0, Math.min(revealLeft(scrollLeft, viewWidth, start, end - start), totalWidth - viewWidth))
+      } else {
+        // When the selected tab plus its fades does not fit, align directly to its own edge so it stays whole.
+        targetScroll = Math.max(0, Math.min(selected.left, Math.max(0, totalWidth - viewWidth)))
+      }
     }
   }
   let whole = 0
@@ -60,8 +67,12 @@ function measureStripLayout(strip: HTMLElement | null, count: number, reveal: bo
     const left = box.left - targetScroll
     if (left >= -1 && left + box.width <= viewWidth + 1) whole++
   }
-  const clipStart = targetScroll > 0
-  const clipEnd = targetScroll + viewWidth < totalWidth - 1
+  const selectedLeft = selected ? selected.left - targetScroll : Number.NaN
+  const selectedRight = selected ? selectedLeft + selected.width : Number.NaN
+  // A selected tab whole in the strip gets no fade over it (its close button, in a narrow strip); one the edge cuts does.
+  const selectedWhole = selectedLeft >= -1 && selectedRight <= viewWidth + 1
+  const clipStart = targetScroll > 0 && !(selectedWhole && selectedLeft < stripFade)
+  const clipEnd = targetScroll + viewWidth < totalWidth - 1 && !(selectedWhole && selectedRight > viewWidth - stripFade)
   if (reveal && targetScroll !== scrollLeft) strip.scrollLeft = targetScroll
   row.toggleAttribute('data-clip-start', clipStart)
   row.toggleAttribute('data-clip-end', clipEnd)

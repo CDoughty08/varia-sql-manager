@@ -18,6 +18,7 @@ import { paneDrag, paneDragType } from '../src/renderer/src/popouts/drag'
 import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
 import PaneKeyboard from '../src/renderer/src/ssis-studio/properties/PaneKeyboard'
 import { useDataFlowLineagePane, type DataFlowLineagePane } from '../src/renderer/src/ssis-studio/properties/useDataFlowLineagePane'
+import { stylesheetRules } from './fixtures/css-rules'
 import { workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -1135,5 +1136,51 @@ describe('DockShell shared outer dock', () => {
       if (prevScreenX) Object.defineProperty(window, 'screenX', prevScreenX)
       if (prevScreenY) Object.defineProperty(window, 'screenY', prevScreenY)
     }
+  })
+
+  it('leaves a panel\'s name to its tab wherever that shows, and to its header where none does', async () => {
+    const child = childWindow()
+    vi.spyOn(window, 'open').mockReturnValue(child.view)
+    const { handleRef, f, host } = mountSsisDockShell({ allowPopout: true })
+    await flushMicrotasks()
+    const handle = handleRef.current!
+    // The headers as the panels draw them, in the elements the shell really places them in.
+    const header = (pane: string, html: string, title: string) => {
+      const drawn = document.createElement('div')
+      drawn.innerHTML = html
+      host.querySelector(`[data-testid="${pane}"]`)!.append(drawn)
+      return drawn.querySelector<HTMLElement>(title)!
+    }
+    const explorer = header('se', '<div class="pane-header"><span class="pane-title">Solution Explorer</span></div>', '.pane-title')
+    const properties = header('props', '<div class="pane-header"><span class="ssis-props-header-lines"><span class="pane-title">Properties</span></span></div>', '.pane-title')
+    const hiding = stylesheetRules().filter(rule => !rule.at.length && rule.declarations.some(({ property, value }) => property === 'visibility' && value === 'hidden' || property === 'display' && value === 'none'))
+    // Asked of a fresh copy: happy-dom keeps an element's first answer when only an ancestor's attribute changes.
+    const named = (title: HTMLElement) => {
+      title.dataset.asked = ''
+      const copy = (title.ownerDocument.body.cloneNode(true) as HTMLElement).querySelector('[data-asked]')!
+      delete title.dataset.asked
+      return !hiding.some(rule => copy.matches(rule.selector))
+    }
+    const panelTabs = async (on: boolean) => { await act(async () => { await f.settings.update({ 'environment.layout.panelTabs': on }) }); await flushMicrotasks() }
+    const run = async (step: () => void) => { act(step); await drawFrames() }
+    await run(() => { handle.reveal('variables'); handle.reveal('properties') })
+    const variables = header('vars', '<div class="ssis-dock-title-group"><strong class="ssis-dock-title">Package Variables</strong></div>', '.ssis-dock-title')
+
+    expect([explorer, properties, variables].map(named)).toEqual([true, true, true])
+    await panelTabs(true)
+    expect([explorer, properties, variables].map(named)).toEqual([false, false, false])
+    await panelTabs(false)
+    expect([explorer, properties, variables].map(named)).toEqual([true, true, true])
+    // Tabbed with another panel, and alone again.
+    await run(() => handle.tabWith('variables', 'solutionExplorer'))
+    expect([explorer, properties, variables].map(named)).toEqual([false, true, false])
+    // In a window of its own its tab names it there; the panel it leaves has no tab any more.
+    await run(() => handle.moveToWindow('variables'))
+    expect(handle.location('variables')).toBe('window')
+    expect([explorer, variables].map(named)).toEqual([true, false])
+    // Docked beside the others, it says its name itself.
+    await run(() => handle.dockAt('variables', 'bottom'))
+    expect(handle.location('variables')).toBe('grid')
+    expect([explorer, variables].map(named)).toEqual([true, true])
   })
 })

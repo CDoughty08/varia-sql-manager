@@ -4,11 +4,52 @@
 
 ### Changes to everyday use
 
+- **Connect** keeps the list steady as it fills, shows more of each server name and makes room for SQL Server Authentication. A progress icon marks an ongoing sign-in or test. Password actions stay in place, invalid values have an error icon and failure details sit below the message.
+- **Connection colors** mark a custom selection with a check in Connect and in SSIS Studio’s Solution Color & Alias dialog.
 - **Close All But This stays in its editor group:** With the editor split, it closed the tabs of every group and of separate query windows. It now closes only the tabs beside the one you clicked, as Close to the Right does. Close All still closes everything.
 
 ### Fixes
 
+- **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
+- **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
+- **Match count cut off in the plan outline:** It now reads "20 matches", or "20 ranked" when the operators are ranked.
+- **Empty plan outline when a filter matched nothing:** It now says that no operators match and has Clear filters. So does the Sessions list in Activity Monitor.
+- **Long names in Missing indexes needing a scroll bar:** They now wrap.
+- **Repeated and empty rows in a plan's properties:** Each value of a thread is listed once, and an operator without an object has no Object row. An empty section says None when the plan has nothing for it, and says so when the plan did not record it or was too large to keep it.
+- **Query Store's Script drawer hiding the plan:** The drawer now opens as high as its script, and the plan keeps its height and zoom, also when you go to another tab and back.
+- **Query Store's search box out of view:** The search box of Tracked Queries and its Find button are now above the list, and choosing a view no longer moves the View list.
+- **Activity Monitor moving when the first sample arrived:** The tiles now have their full height from the start, and the charts have their time labels.
+- **Pause not changing its name:** While Activity Monitor is paused, the button now reads Resume.
+- **Tiles going blank after Resume:** Tiles that show a rate now keep their last figures, dimmed, until the next one arrives. An old figure never marks a tile as past its threshold.
+- **Activity Monitor moving when its server disconnected:** The server line now stays, with the message and Reconnect at its end, and nothing below it moves.
+- **Different controls for the same choice in Activity Monitor:** The views of Sessions and the rankings of Recent Expensive Queries now look and work like the choices in the other panes.
+- **Buffer Pool page cut off:** Its text is now one short line that fits the pane.
+- **Resource names cut off in the deadlock Lock Matrix:** Long names now wrap.
+- **Uneven bars in the Log File Viewer:** The bar above the logs and the one above the entries now have the same height.
+- **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
+- **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.
+- **Messages opening at the top after a run with errors:** The Messages tab now shows the first error the first time you open it after the run. After that it keeps your place.
+- **The error mark missing in a narrow output pane:** The Messages tab lost its error mark when the output was narrower than 800 pixels. It now shows a red dot.
+- **Re-run of an expired BigQuery result looking like an error:** Its progress was red, and it said that the query was running while Varia was still estimating it or asking about the cost. The strip now says that the query is being estimated until it runs, in the normal colour. The toolbar says Executing while the query runs, without the numbers of the run before.
+- **Keyboard focus lost in the results search:** Choosing Cells, Columns or Both took the focus out of the search box.
+- **No position when searching column names:** The count now says which match you are at, such as "2 of 5".
+- **Columns fading when a search finds nothing:** They now stay as they are.
+- **NULL left out of the counts in a column's filter:** The line under the values now counts NULL as Tick all and Untick all do.
+- **Column names cut off by the sort arrow in live grids:** Narrow columns in Activity Monitor and similar pages now have room for it.
+- **Columns jumping when a grid first opens:** The columns are now at their final widths when the first rows appear, also when Query Store changes its view.
+- **The close button of a result cut off in a narrow pane:** The selected result's tab is now shown whole, and the button beside it counts only the other results.
+- **Empty space beside the Client Statistics table:** The Definition column now fills it.
+- **Keyboard focus lost when a sort or filter finishes:** With the focus on its progress button, F5 did nothing afterwards. The focus now goes to the grid.
+- **The Messages line disappearing on every run:** Under the results, it now stays in place while the query runs again.
+- **Renaming or pinning a tab moved the keyboard out of the query:** Running View: Rename Tab… from the command palette now returns the caret to the editor (or wherever focus was) after Enter or Escape, while F2 and double-clicking a tab still return to the tab. Clicking the pin button on a tab also leaves the caret in the editor.
+- **Title bar controls cut off when zoomed in:** The title bar now grows with the zoom, so the menus, the workspace switcher and the search box are no longer cut off.
+- **Dialog and pop-out windows flashing blank or without icons:** Connect, Options and pop-out windows now appear with their content and icons already drawn.
+- **Object Explorer marking another window's server:** With a query open in its own window, Object Explorer's active-query server mark now follows the query shown in the main window, matching the main status bar.
+- **New queries getting the same name as a recovered query:** Recovering an unsaved `SQLQueryN.sql` tab now advances the new-query counter past it, and recovering `SQLQuery1.sql` beside the untouched start tab no longer leaves two tabs with the same name.
+- **Document tabs shrinking in a wider window:** Tabs that fit in one row now share its width, up to 252 px each, and never get narrower as the window widens. After you close a tab, the others keep their width and the strip does not scroll away while the pointer stays over it, so the next tab's Close button is where you just clicked.
+- **The keyboard on a document tab out of view:** Tab or Shift+Tab back to the document tabs now scrolls the focused tab into view. Closing a tab's menu with Escape leaves the tabs where you scrolled them.
+- **Panels showing their title twice when tabbed or popped out:** Object Explorer, Solution Explorer, Properties and Variables no longer repeat their title in the header when their tab shows it: in a window of their own, with Panel Tabs on, or tabbed with another panel.
 - **Cell Preview scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the value. A large value returns to it once it has loaded, unless you have scrolled in the meantime.
 - **Column Profile scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the list of columns.
 - **Word Wrap doing nothing on very long values in Cell Preview:** Values over 65,536 characters without an early line break cannot wrap. Word Wrap is now off for them, its tooltip says why, and your setting stays for the next cell.
@@ -34,6 +75,7 @@
 - **No environment in server pickers:** Change Connection, Disconnect, Set Connection Environment, Activity Monitor, SQL Server Agent and Search Objects now show each server's environment, and you can filter by it.
 - **Getting Started titles cut off in the navigation:** Long titles now wrap.
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
+- **SQL Server Agent feedback** – Agent Overview shows its refresh interval beside the service state. Job Activity Monitor keeps the Suspend and Restore results clear of notifications. Create several offers a retry only for unfinished jobs, Script explains which fields need attention, and restored drafts say whether the object already exists.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
 - **SSIS Catalog keyboard focus and layout** – After removing a property override or clearing a run comparison, you can continue from the next control. Shorter progress labels and more compact execution counts leave more room for the list in split tabs.
@@ -52,6 +94,14 @@
 - **Wrong names and values saved in Package Variables and Project.params:** Text in a number field, or a name such as `Row]Bad::x`, was saved without a word. Such a field is now marked, its tooltip says what is wrong, and Save is refused until you correct it. For a masked secret that does not fit its data type, the type is marked. Evaluated Preview shows the error instead of the value. Packages and projects that already hold one still open.
 - **Query Store saying there are no queries while it loads:** The page showed 0 queries and asked you to select one before the list had arrived. It now says that it is loading, also when you press Refresh.
 - **View History showing no job checked:** The Log File Viewer opened from a job said "No job checked" until the server had answered. It now shows that job checked and says that its history is loading.
+- **Column headings in query editor tooltips** now line up with the values below them when you hover over a table or a procedure.
+- **Ctrl+Home in the query editor** now restores the space above the first line. Paging up to the top does the same.
+- **Search and Go to Query** no longer call Query History or other tabs with no connection “Disconnected”. A disconnected query still shows its status.
+- **Copy Raw in a narrow Cell Preview** keeps its place beside the other controls and shows just its icon when space is tight.
+- **Getting Started on a wide screen** now starts at the same left edge as its title.
+- **Filtering the guides in Getting Started** keeps the search box in place and the cards the same width, even for a single match.
+- **The sample Data Viewer in the SSIS Studio guide** now lines up amounts on the right and shows only the buttons you can use.
+- **Comparison cards in the SSIS Studio guide** now appear in pairs, or one per row in a narrow window.
 - **Column Lineage saying there are no columns while a Data Flow loads:** The pane, and its Diagnostics tab, now say that they are loading, or that the Data Flow could not be loaded.
 - **Hard to read button labels under the pointer:** Pointing at Run Profile, the main button in the IntelliSense popover or the new rows button of a live grid changed only part of its colors. The label now stays readable in both themes.
 - **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules and profile commands, Clear History, the proxy sign-in, the hint visibility presets, the theme choices, the tab styles, the live previews, the toolbar of Shortcuts and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.

@@ -673,7 +673,8 @@ try {
   const narrowFind = narrowTools.getByRole('textbox', { name: 'Search column names', exact: true })
   await narrowFind.click()
   await narrowFind.fill('unmatched_column')
-  await expect(resultsSearchCount(popout)).toHaveText(/^0 of [\d,]+$/)
+  await expect(resultsSearchCount(popout)).toHaveText('No matches')
+  await expect(resultsSearchCount(popout)).toHaveAttribute('title', /^0 of [\d,]+ columns$/)
   await expect.poll(async () => {
     const fit = await resultsToolbarFit(popout)
     if (fit.fits) return true
@@ -798,6 +799,20 @@ try {
   }
   await gridCell(resultGrid(second), 0, 0).click()
   await loaded(second)
+  // The copy icon keeps its name, remains inside the panel and shares the format control's row down to the minimum.
+  const preview = cellPreview(second), copyRaw = preview.getByRole('button', { name: 'Copy Raw', exact: true })
+  for (const width of [350, 220, 280]) {
+    expect(await page.evaluate(px => window.varia.updateSettings({ 'queryResults.grid.cellPreviewWidth': px }), width)).toMatchObject({ ok: true })
+    await expect.poll(async () => Math.round((await preview.boundingBox()).width)).toBe(width)
+    const panel = await preview.boundingBox(), format = await preview.getByRole('radiogroup', { name: 'Display format' }).boundingBox()
+    const wrap = await preview.getByRole('button', { name: 'Word Wrap' }).boundingBox(), copy = await copyRaw.boundingBox()
+    const border = await preview.evaluate(element => parseFloat(getComputedStyle(element).borderLeftWidth))
+    expect(format.x - panel.x - border).toBeCloseTo(8, 0)
+    expect(copy.width).toBe(wrap.width)
+    expect(await copyRaw.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true)
+    expect(copy.x + copy.width).toBeLessThanOrEqual(panel.x + panel.width)
+    expect(copy.y + copy.height / 2).toBeCloseTo(format.y + format.height / 2, 0)
+  }
   await expect(cellPreview(first)).toHaveCount(0)
   await gridCell(resultGrid(first), 0, 0).click()
   await loaded(first)

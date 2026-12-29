@@ -2430,9 +2430,13 @@ try {
   await detachDialog().getByRole('option', { name: 'Script Action to Clipboard', exact: true }).click()
   await expect.poll(clipboard).toBe(detachScript(true, true))
   expect((await stubCalls('actions.script')).at(-1)).toMatchObject({ action: 'detach', target: { kind: 'database', name: 'AppData' }, dropConnections: true, updateStatistics: true })
-  // The dialog's Copy paths copies one path per line.
+  const scriptCopied = detachDialog().getByRole('status').filter({ hasText: 'Script copied to the clipboard.' })
+  await expect(scriptCopied).toBeVisible()
+  // The dialog's Copy paths replaces the script on the clipboard, one path per line.
   await detachDialog().getByRole('button', { name: 'Copy paths', exact: true }).click()
   await expect.poll(clipboard).toBe(filePaths.join('\n'))
+  await expect(detachDialog().getByRole('status').filter({ hasText: `Copied ${filePaths.length} paths.` })).toBeVisible()
+  await expect(scriptCopied).toBeHidden()
   await detachStatistics().uncheck()
   // Sessions closed again, the page has no scroll bar; one that the end of the run brings must narrow nothing.
   await detachSessions().click()

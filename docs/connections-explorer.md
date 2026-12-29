@@ -160,7 +160,9 @@ automatically, or keeps Connect open with a clear notice if the follow-up sign-i
 
 What the last action did shows above the footer, and goes when it no longer applies: an edit, Reset, choosing another
 connection or changing a folder clears it. Loading databases clears only a canceled attempt's note, so "Saved to History."
-stays.
+stays. A progress icon appears next to the status during sign-in and connection tests. If sign-in fails,
+**Copy details** and, when SQL Server returns diagnostics, **Error details** appear together below the message.
+A password change clears the earlier login failure when it starts.
 
 Opened from the toolbar, File menu or palette, Connect starts a new connection with the default settings (and the server
 type used last); History holds earlier connections. Reconnect, and Execute on a tab that remembers its connection, open
@@ -209,7 +211,7 @@ History but are those of an open connection show that connection's labels.
 
 An Advanced value out of range turns off Connect, Save, Test Connection, Add favorite and, for SQL Server, Register server,
 Load databases and Copy on the Connection String tab. A line above the buttons says which value and what it may be, on every
-tab (on BigQuery's Advanced tab it is under the field itself), and so does the tooltip of each button it turns off. A folder name that cannot be used says why under its field.
+tab (on BigQuery's Advanced tab it is under the field itself), and so does the tooltip of each button it turns off. Invalid values have an error icon beside the explanation. A folder name that cannot be used says why under its field.
 
 **Test Connection**, beside Reset, signs in with the form as it is (a typed or remembered password included) through
 the same path and limits as Load databases, so like Load databases it signs in to the login's default database first

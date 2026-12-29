@@ -121,6 +121,7 @@ import { searchContribution } from '../../src/renderer/src/contributions/search'
 import { documentOwner, mainWindowPage } from '../../src/renderer/src/live/LiveService'
 import { fakeLiveViews } from './live-views'
 import { SsisOperationsService } from '../../src/renderer/src/ssis/SsisOperationsService'
+import { focusWhenDrawn } from '../../src/renderer/src/core/modal'
 import { focusJobActivity, JobActivityService } from '../../src/renderer/src/agent/JobActivityService'
 import { SsisCandidateService } from '../../src/renderer/src/agent/SsisCandidateService'
 import { LaunchCapacity } from '../../src/renderer/src/services/launch-capacity'
@@ -620,7 +621,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const starts = createAgentJobStarts({ launchCapacity, api, status: agentJobs, connections, notifications, workspace }, documents, () => jobActivity)
   const stopTargetMigration = followMergedTargets(targets, starts, () => fleetJobActivity)
   const suspendSnapshots = new SuspendSnapshotService(api)
-  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, focus: id => { if (typeof document !== 'undefined') focusJobActivity(id) }, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
+  const jobActivity = new JobActivityService({ api, documents, panes, live, connections, targetIdOf, explorer, longRuns, suspendSnapshots, starts, focus: id => { if (typeof document !== 'undefined') focusWhenDrawn(placeFocus, () => focusJobActivity(id)) }, categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId) })
   const ssisCandidates = new SsisCandidateService({
     api, documents, panes, groups: editorGroups, connections, targetIdOf,
     notify: toast => { notifications.notify(toast) }

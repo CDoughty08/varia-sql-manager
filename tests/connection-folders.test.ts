@@ -1307,6 +1307,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       const refusal = host.querySelector('#connect-folder-name-error')!
       expect(refusal.textContent).toBe('A folder with this name already exists.')
       expect(refusal.getAttribute('role')).toBe('alert')
+      expect(refusal.getAttribute('data-tone')).toBe('error')
       expect(refusal.closest('.connect-folder-form')).toBe(dupInput.closest('.connect-folder-form'))
       expect(dupInput.getAttribute('aria-describedby')).toBe(refusal.id)
       expect(dupInput.getAttribute('aria-invalid')).toBe('true')
@@ -1325,7 +1326,7 @@ describe('Object Explorer Connection Folder grouping & ExplorerPinnedBand sync',
       await act(async () => { setNativeValue(renameInput, 'production') })
       await act(async () => renameInput.closest('.connect-folder-rename')!.querySelector<HTMLButtonElement>('.primary')!.click())
       const renameRefusal = renameInput.closest('.connect-folder-rename')!.querySelector('[role="alert"]')!
-      expect([renameRefusal.textContent, renameRefusal.getAttribute('data-tone')]).toEqual(['A folder with this name already exists.', 'warning'])
+      expect([renameRefusal.textContent, renameRefusal.getAttribute('data-tone')]).toEqual(['A folder with this name already exists.', 'error'])
       expect([renameInput.getAttribute('aria-describedby'), renameInput.getAttribute('aria-invalid')]).toEqual([renameRefusal.id, 'true'])
       expect(workbench.connectionFolders.getSnapshot().folders.map(f => f.name)).toEqual(['Production', 'Reports'])
       // Deleting the folder that has the name leaves nothing to say about it on an open New folder box.

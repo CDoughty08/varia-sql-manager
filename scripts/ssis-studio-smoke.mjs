@@ -36,6 +36,7 @@ import {
   ssisExplorerHeader,
   ssisPane,
   ssisPaneMenuButton,
+  ssisClosePaneButton,
   ssisPaneTab,
   ssisTreeFit,
   statusBar,
@@ -1101,8 +1102,17 @@ try {
     return !!box && box.width > 100 && box.height > 100
   }, { timeout: 20_000 }).toBe(true)
 
+  // Beside Find in Solution the pane's tab says what it is, so the bar names the package only.
+  await expect(ssisPaneTab(page, 'variables')).toBeVisible()
+  for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: false, name: true }), `Variables toolbar under its tab at ${width} px`).toEqual(overviewVarsBar[index])
+  // Alone again it has no tab, and says so itself.
+  await ssisPaneTab(page, 'search').click()
+  await ssisClosePaneButton(page, 'search').click()
+  await expect(ssisPaneTab(page, 'variables')).toBeHidden()
   for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: true, name: false }), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
   for (const width of [540, 332]) await varsBarAt(width, { title: false, name: false })
+  await nativeLayout('ssisWindow.search')
+  await ssisPaneTab(page, 'variables').click()
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
 
   // Switch to Data Flow sub-tab and verify PixiJS Data Flow canvas + interactive Column Lineage trace.
@@ -1449,6 +1459,15 @@ try {
   await clickToolbarAction(runBar, 'Problems')
   const problemsPanel = page.getByRole('region', { name: /Problems for LoadSales/ })
   await expect(problemsPanel).toBeVisible()
+  // The dock's shown tab has the colours of the query output's shown tab.
+  const problemsTab = page.getByRole('region', { name: 'Problems', exact: true }).getByRole('tab', { name: /^Problems/, selected: true })
+  await expect.poll(() => problemsTab.evaluate(tab => {
+    const probe = document.body.appendChild(document.createElement('i'))
+    probe.style.cssText = 'background: var(--varia-list-inactiveSelectionBackground); color: var(--varia-panelTitle-activeForeground)'
+    const [shown, wanted] = [tab, probe].map(element => { const style = getComputedStyle(element); return [style.backgroundColor, style.color] })
+    probe.remove()
+    return shown.every((value, at) => value === wanted[at])
+  })).toBe(true)
   await expect(problemsPanel.getByRole('list', { name: 'Package diagnostics' })).toContainText(/SSIS00[1-9]|SSIS01[0-2]/, { timeout: 15_000 })
   await clickToolbarAction(runBar, 'Timeline')
   // Beside the Properties dock the run bar folds its secondary buttons; a folded toggle's menu entry shows its new state.
