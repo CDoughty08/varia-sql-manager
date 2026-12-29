@@ -378,7 +378,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
 
     // Selecting step 2 in the graph updates the table selection and message to step 2.
     await act(async () => { fixture.jobDocuments.selectStep(id, 's2'); await settled() })
-    expect(fixture.jobDocuments.history.get(id)?.step).toBe(12)
+    expect(fixture.jobDocuments.get(id)?.runPass).toBe(12)
     expect(host.querySelector('.agent-job-history-message-text')?.textContent).toBe('Step 2 message')
     expect(host.querySelector('.agent-flow-passes tr[aria-selected="true"]')?.textContent).toContain('Transform')
   })
@@ -400,13 +400,12 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
       editing: () => host.querySelector('.agent-step-edit')?.getAttribute('aria-label') ?? undefined
     }
   }
-  const newerRows = [runRow(24), runRow(14)], newerSteps = stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Succeeded'], [3, 'Load', 'Failed']])
+  /** A newer run, which failed at a step no pick below stands on. */
+  const newerRows = [runRow(24), runRow(14)], newerSteps = stepRowsOf(24, [[1, 'Extract', 'Failed'], [2, 'Transform', 'Succeeded'], [3, 'Load', 'Succeeded']])
 
   it('UI-304: never moves the docked editor to another step as Run follows a newer run', async () => {
     const { jobs, id, sendTick, graph, list, editing } = await openFlowRun()
     expect([graph(), list()]).toEqual(['s3', '3 · Load'])
-    // The run moved the graph, not the step an editor would open on.
-    expect(jobs.selectedStep(id)?.key).toBe('s1')
     await act(async () => { jobs.openStepEditor(id, 's2'); await settled() })
     expect(editing()).toBe('Step 2: Transform')
     await sendTick(3, [[0, newerRows], [1, []]])
@@ -425,21 +424,24 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     expect([editing(), graph()]).toEqual(['Step 1: Extract', 's1'])
   })
 
-  // What a run, a sample or a view does, against how the step was picked: only the person moves the selection, and Delete acts on it.
+  // What happens, against how the step came to be selected: only what the person does moves the selection, a default's too, and Delete acts on it.
   type FlowRunMount = Awaited<ReturnType<typeof openFlowRun>>
-  const picks: readonly (readonly [string, (flow: FlowRunMount) => void | Promise<void>])[] = [
-    ['picked in the graph', ({ jobs, id }) => jobs.selectStep(id, 's2')],
-    ['picked in the run\'s list', ({ host }) => [...host.querySelectorAll<HTMLButtonElement>('.agent-flow-passes button')].find(button => button.textContent === '2 · Transform')!.click()],
-    ['picked in List', async ({ jobs, id }) => { jobs.setStepsView(id, 'list'); await settled(); jobs.selectStep(id, 's2'); jobs.setStepsView(id, 'flow') }],
-    ['edited, the editor closed', async ({ jobs, id }) => { jobs.openStepEditor(id, 's2'); await settled(); jobs.closeStepEditor(id) }],
-    ['edited, left by List', async ({ jobs, id }) => { jobs.openStepEditor(id, 's2'); await settled(); jobs.setStepsView(id, 'list'); await settled(); jobs.setStepsView(id, 'flow') }]
+  const picks: readonly (readonly [string, (flow: FlowRunMount) => void | Promise<void>, string | undefined])[] = [
+    ['chosen by default', () => {}, 'Load'],
+    ['picked in the graph', ({ jobs, id }) => jobs.selectStep(id, 's2'), undefined],
+    ['picked in the run\'s list', ({ host }) => [...host.querySelectorAll<HTMLButtonElement>('.agent-flow-passes button')].find(button => button.textContent === '2 · Transform')!.click(), undefined],
+    ['picked in List', async ({ jobs, id }) => { jobs.setStepsView(id, 'list'); await settled(); jobs.selectStep(id, 's2'); jobs.setStepsView(id, 'flow') }, undefined],
+    ['edited, the editor closed', async ({ jobs, id }) => { jobs.openStepEditor(id, 's2'); await settled(); jobs.closeStepEditor(id) }, undefined],
+    ['edited, left by List', async ({ jobs, id }) => { jobs.openStepEditor(id, 's2'); await settled(); jobs.setStepsView(id, 'list'); await settled(); jobs.setStepsView(id, 'flow') }, undefined]
   ]
   const live = (instance: number) => { const row = runRow(instance, 'In progress'); row[8] = 'running'; return row }
   /** The rows of a run still going, whose key is its first row's. */
   const liveSteps = (instance: number, count: number) => stepRowsOf(instance + count, ([[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Succeeded']] as const).slice(0, count))
     .slice(0, count).map(row => { row[11] = `${jobId}:${instance}`; return row })
-  const events: readonly (readonly [string, (flow: FlowRunMount) => Promise<void>])[] = [
-    ['a newer run is followed', async ({ sendTick }) => { await sendTick(3, [[0, newerRows], [1, []]]); await sendTick(4, [[0, newerRows], [1, newerSteps]]) }],
+  const show = ({ jobs, id }: FlowRunMount, section: string) => act(async () => { jobs.setFrame(id, { ...jobs.get(id)!.frame, section }); await settled() })
+  // The last part is the step then selected, where that is the event's to say.
+  const events: readonly (readonly [string, (flow: FlowRunMount) => Promise<void>, { readonly picked?: string; readonly byDefault?: string } | undefined])[] = [
+    ['a newer run is followed', async ({ sendTick }) => { await sendTick(3, [[0, newerRows], [1, []]]); await sendTick(4, [[0, newerRows], [1, newerSteps]]) }, undefined],
     ['a run starts and ends', async ({ sendTick }) => {
       const going = [live(21), runRow(14)]
       await sendTick(3, [[0, going], [1, []]])
@@ -447,58 +449,119 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
       await sendTick(5, [[0, going], [1, liveSteps(21, 2)]])
       await sendTick(6, [[0, newerRows], [1, []]])
       await sendTick(7, [[0, newerRows], [1, newerSteps]])
-    }],
-    ['the run is read again', async ({ sendTick, runRows, stepRows }) => { await sendTick(3, [[0, runRows], [1, stepRows.map(row => [...row])]]) }],
+    }, undefined],
+    ['the run is read again', async ({ sendTick, runRows, stepRows }) => { await sendTick(3, [[0, runRows], [1, stepRows.map(row => [...row])]]) }, undefined],
     ['another run is picked', async ({ jobs, id, sendTick }) => {
       await act(async () => { jobs.history.selectRun(id, { job: jobId, instance: 24 }); await settled() })
       await sendTick(3, [[0, newerRows], [1, newerSteps]])
-    }],
-    ['List shows and Flow comes back', async ({ jobs, id }) => { for (const view of ['list', 'flow'] as const) await act(async () => { jobs.setStepsView(id, view); await settled() }) }],
-    ['Steps shows and Run comes back', async ({ jobs, id }) => { for (const overlay of ['targets', 'last'] as const) await act(async () => { jobs.setFlowOverlay(id, overlay); await settled() }) }],
-    ['a run is followed under History', async ({ jobs, id, sendTick }) => {
-      const show = (section: string) => act(async () => { jobs.setFrame(id, { ...jobs.get(id)!.frame, section }); await settled() })
-      await show('history')
+    }, { byDefault: 'Extract' }],
+    ['List shows and Flow comes back', async ({ jobs, id }) => { for (const view of ['list', 'flow'] as const) await act(async () => { jobs.setStepsView(id, view); await settled() }) }, undefined],
+    ['Steps shows and Run comes back', async ({ jobs, id }) => { for (const overlay of ['targets', 'last'] as const) await act(async () => { jobs.setFlowOverlay(id, overlay); await settled() }) }, undefined],
+    ['a run is followed under History', async flow => {
+      const { jobs, id, sendTick } = flow
+      await show(flow, 'history')
       await sendTick(3, [[0, newerRows], [1, []]])
       await sendTick(4, [[0, newerRows], [1, newerSteps]])
       // History keeps choosing the failed step of a run it follows.
-      expect(jobs.history.get(id)?.step).toBe(23)
-      await show('steps')
-    }],
+      expect(jobs.history.get(id)?.step).toBe(21)
+      await show(flow, 'steps')
+    }, undefined],
     ['the job is read again with its steps renumbered', async ({ jobs, id, fixture }) => {
       const model = sampleJobModel(), first = { ...model.steps[0]!, name: 'Check' }
       const steps = [first, ...model.steps].map((step, at) => ({ ...step, id: at + 1 }))
       fixture.api.describeObject.mockImplementation(async () => ({ ok: true, value: { agentJobDocument: { ...model, steps }, elapsedMs: 1 } as ActionDescribeResult }))
       await act(async () => { jobs.reload(id); await settled() })
       expect(jobs.get(id)?.draft?.steps.steps).toHaveLength(4)
-    }]
+    }, undefined],
+    ['its rename is discarded', async ({ jobs, id }) => {
+      // The draft gives it the saved name of another step.
+      const key = jobs.flowStep(id)!.key
+      await act(async () => {
+        jobs.updateStep(id, 's1', { name: 'Other' }); jobs.updateStep(id, key, { name: 'Extract' }); jobs.selectStep(id, key)
+        jobs.confirmReload(id); await settled()
+      })
+    }, undefined],
+    ['another step is deleted', async ({ jobs, id }) => { await act(async () => { jobs.deleteStepOf(id, 's1'); await settled() }) }, undefined],
+    ['its editor opens and closes', async ({ jobs, id }) => {
+      await act(async () => { jobs.openStepEditor(id, jobs.flowStep(id)!.key); await settled() })
+      await act(async () => { jobs.closeStepEditor(id); await settled() })
+    }, undefined],
+    ['a run goes on under its editor', async ({ jobs, id, sendTick }) => {
+      await act(async () => { jobs.openStepEditor(id, jobs.flowStep(id)!.key); await settled() })
+      await sendTick(3, [[0, newerRows], [1, []]])
+      await sendTick(4, [[0, newerRows], [1, newerSteps]])
+      await act(async () => { jobs.closeStepEditor(id); await settled() })
+    }, undefined],
+    ['History shows a run\'s step in Flow', async flow => {
+      const { jobs, id } = flow
+      await show(flow, 'history')
+      await act(async () => { jobs.history.selectStep(id, 11); jobs.showRunInFlow(id, { job: jobId, instance: 14 }); await settled() })
+    }, { picked: 'Extract', byDefault: 'Extract' }],
+    ['a link names a step', async ({ jobs }) => { await act(async () => { jobs.openJob('c1', 'Nightly', 'steps', 'Extract'); await settled() }) }, { picked: 'Extract', byDefault: 'Extract' }]
   ]
-  describe.each(picks)('UI-304: a step %s', (_pick, pick) => {
-    it.each(events)('stays selected when %s, and Delete deletes it', async (_event, happens) => {
+  describe.each(picks)('UI-304: a step %s', (_pick, pick, byDefault) => {
+    it.each(events)('stays selected when %s, or gives way to the step that names, and Delete deletes it', async (_event, happens, names) => {
       const flow = await openFlowRun(), { jobs, id, fixture, host, list } = flow
       await act(async () => { await pick(flow); await settled() })
-      const names = () => jobs.get(id)!.draft!.steps.steps.map(step => step.name)
-      const shown = () => jobs.get(id)!.draft!.steps.steps.find(step => step.key === flow.graph())?.name
-      expect([shown(), jobs.flowStep(id)?.name, list()]).toEqual(['Transform', 'Transform', '2 · Transform'])
+      const steps = () => jobs.get(id)!.draft!.steps.steps, stepNames = () => steps().map(step => step.name)
+      const shown = () => steps().find(step => step.key === flow.graph())?.name
+      const before = byDefault ?? 'Transform', after = (byDefault ? names?.byDefault : names?.picked) ?? before
+      expect([shown(), jobs.flowStep(id)?.name, list()?.slice(4)]).toEqual([before, before, before])
       await happens(flow)
-      expect([shown(), jobs.flowStep(id)?.name, jobs.selectedStep(id)?.name]).toEqual(['Transform', 'Transform', 'Transform'])
-      expect(list()).toMatch(/^\d · Transform$/)
-      expect(host.querySelector('.agent-job-history-message-text')?.textContent).toBe('Step 2 message')
-      const before = names()
+      expect([shown(), jobs.flowStep(id)?.name, jobs.selectedStep(id)?.name, list()?.slice(4)]).toEqual([after, after, after, after])
+      expect(host.querySelector('.agent-job-history-message-text')?.textContent).toBe(`Step ${['Extract', 'Transform', 'Load'].indexOf(after) + 1} message`)
+      const left = stepNames()
       await act(async () => { await fixture.commands.execute('agentJob.deleteStep', { tabId: id }, 'keybinding'); await settled() })
-      expect(names()).toEqual(before.filter(name => name !== 'Transform'))
+      expect(stepNames()).toEqual(left.filter(name => name !== after))
     })
   })
 
-  it('UI-304: with no step picked, stands on the failed step of the run followed, and moves that step when asked', async () => {
-    const { jobs, id, sendTick, graph, list } = await openFlowRun()
-    const rows = [runRow(24), runRow(14)], short = stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Failed']])
-    await sendTick(3, [[0, rows], [1, []]])
-    // Held while the new run is read.
-    expect(graph()).toBe('s3')
-    await sendTick(4, [[0, rows], [1, short]])
-    expect([graph(), list(), jobs.selectedStep(id)?.key]).toEqual(['s2', '2 · Transform', 's1'])
-    await act(async () => { jobs.moveStepBy(id, 's2', 1); await settled() })
-    expect([graph(), list()]).toEqual(['s2', '3 · Transform'])
+  it('UI-304: chooses the default from the first rows read once, and moves with the step', async () => {
+    const { fixture, id, host } = await mountJob(sampleJobModel()), jobs = fixture.jobDocuments
+    await act(async () => { jobs.setFrame(id, { ...jobs.get(id)!.frame, section: 'steps' }); jobs.setStepsView(id, 'flow'); await settled() })
+    const { sendTick } = await openRun(fixture, id), graph = () => host.querySelector('.agent-flow-tree [aria-selected="true"]')?.getAttribute('data-step-key')
+    // The run is still going and nothing in it failed yet: the default is step 1, and stays when a step fails.
+    const going = [live(21)]
+    await sendTick(1, [[0, going], [1, []]])
+    await sendTick(2, [[0, going], [1, liveSteps(21, 1)]])
+    expect(graph()).toBe('s1')
+    await sendTick(3, [[0, [runRow(24)]], [1, []]])
+    await sendTick(4, [[0, [runRow(24)]], [1, stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Failed']])]])
+    expect(graph()).toBe('s1')
+    await act(async () => { jobs.moveStepBy(id, 's1', 1); await settled() })
+    expect(graph()).toBe('s1')
+  })
+  it('UI-304: gives a job without a run no default that its first run would bring', async () => {
+    const { fixture, id } = await mountJob(sampleJobModel()), jobs = fixture.jobDocuments
+    await act(async () => { jobs.setFrame(id, { ...jobs.get(id)!.frame, section: 'steps' }); jobs.setStepsView(id, 'flow'); await settled() })
+    const { sendTick, runRows, stepRows } = await openRun(fixture, id)
+    await sendTick(1, [[0, []], [1, []]])
+    await sendTick(2, [[0, runRows], [1, []]])
+    await sendTick(3, [[0, runRows], [1, stepRows]])
+    expect(jobs.flowStep(id)?.key).toBe('s1')
+  })
+  it('UI-304: leaves the row chosen in History to History, unless Open in History names one', async () => {
+    const flow = await openFlowRun(), { jobs, id, host } = flow
+    await show(flow, 'history')
+    await act(async () => { jobs.history.selectStep(id, 11); await settled() })
+    await show(flow, 'steps')
+    await act(async () => { jobs.selectStep(id, 's2'); await settled() })
+    await show(flow, 'history')
+    expect(jobs.history.get(id)?.step).toBe(11)
+    await show(flow, 'steps')
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Open in History')!.click(); await settled() })
+    expect(jobs.history.get(id)?.step).toBe(12)
+  })
+  it('UI-304: selects a removed step again once a reload or a link brings it back', async () => {
+    for (const back of ['reload', 'link'] as const) {
+      const { jobs, id, host, graph } = await openFlowRun()
+      await act(async () => { jobs.deleteStepOf(id, 's2'); await settled() })
+      await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.agent-flow-passes button')][1]!.click(); await settled() })
+      expect([graph(), jobs.flowStep(id)]).toEqual([undefined, undefined])
+      await act(async () => { if (back === 'reload') jobs.confirmReload(id); else jobs.openJob('c1', 'Nightly', 'steps', 'Load'); await settled() })
+      expect(jobs.flowStep(id)?.name).toBe(back === 'reload' ? 'Transform' : 'Load')
+      expect(graph()).toBe(jobs.flowStep(id)?.key)
+    }
   })
 
   it('UI-304: stands on no step after a pass of a step the job no longer has was picked, until another is', async () => {
@@ -528,12 +591,10 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
   })
 
   it('UI-304: says that a step did not run rather than showing another step\'s message, also after the next sample', async () => {
-    const { jobs, id, host, sendTick, graph, list } = await openFlowRun()
+    const { host, sendTick, graph, list } = await openFlowRun()
     const rows = [runRow(24), runRow(14)], short = stepRowsOf(24, [[1, 'Extract', 'Succeeded'], [2, 'Transform', 'Failed']])
     await sendTick(3, [[0, rows], [1, []]])
     await sendTick(4, [[0, rows], [1, short]])
-    expect([graph(), list()]).toEqual(['s2', '2 · Transform'])
-    await act(async () => { jobs.selectStep(id, 's3'); await settled() })
     for (const tick of [5, 6]) {
       expect([graph(), list()]).toEqual(['s3', undefined])
       expect(host.querySelector('[aria-label="Step 3 message"]')?.textContent).toContain('This step did not run in this run')

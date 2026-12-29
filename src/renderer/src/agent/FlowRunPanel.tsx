@@ -81,7 +81,7 @@ export function LastRunPanel({ state, model, run, selected: at, service, pick }:
   // Its place holds from the first read on, so picking another run or one with fewer facts moves nothing above it.
   const heading = <>
     <h4 id={`agent-flow-${state.id}-run`}>Run<span className="agent-flow-sec-right">
-      <button type="button" className="link-button" onClick={() => service.openHistory(state.id)}><Icon name="history" />Open in History</button></span></h4>
+      <button type="button" className="link-button" onClick={() => service.openRunInHistory(state.id)}><Icon name="history" />Open in History</button></span></h4>
     <RunPicker state={state} service={service} />
   </>
   const failure = ended && <InlineError message={ended.message} code={ended.code} context={`History of ${model.job?.name ?? 'the job'} on ${state.server}`} actions={ended.code === 'PERMISSION_DENIED' ? [] : [{ label: 'Retry', run: () => history.refresh(state.id) }]} />
@@ -92,9 +92,9 @@ export function LastRunPanel({ state, model, run, selected: at, service, pick }:
   const failed = failedStep(run.rows)
   const by = invokedBy(outcomeRow?.message ?? selected.message)
   const usual = view.usual?.job
-  const chosen = run.rows.find(row => row.instance === view.step)
+  const chosen = run.rows.find(row => row.instance === state.runPass)
   const chosenNo = chosen ? placed(run.passes.find(pass => pass.rows.includes(chosen))?.at ?? -1, chosen.stepId) : 0
-  const text = history.messageText(state.id)
+  const text = history.flowText(state.id), message = view.flow?.message
   return <>
     <section className="agent-flow-sec" aria-labelledby={`agent-flow-${state.id}-run`}>
       {heading}
@@ -113,9 +113,9 @@ export function LastRunPanel({ state, model, run, selected: at, service, pick }:
         <thead><tr><th scope="col">#</th><th scope="col">Step</th><th scope="col">Outcome</th><th scope="col">Duration</th></tr></thead>
         <tbody>{run.passes.map((pass, index) => {
           const last = pass.rows[pass.rows.length - 1]!
-          return <tr key={last.instance} aria-selected={last.instance === view.step}>
+          return <tr key={last.instance} aria-selected={last.instance === state.runPass}>
             <td>{index + 1}</td>
-            <td><button type="button" className="link-button" aria-pressed={last.instance === view.step} onClick={() => pick(last.instance, pass.at)}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
+            <td><button type="button" className="link-button" aria-pressed={last.instance === state.runPass} onClick={() => pick(last.instance, pass.at)}>{`${placed(pass.at, pass.stepId)} · ${pass.name}`}</button></td>
             <td><span className={toneClass[pass.tone]}>{passWords(pass)}</span></td>
             <td className="mono">{pass.seconds !== undefined ? durationText(pass.seconds) : ''}</td>
           </tr>
@@ -126,11 +126,11 @@ export function LastRunPanel({ state, model, run, selected: at, service, pick }:
     {view.failedOnly && <p className="field-note">History lists failed runs only, so the run box does too.</p>}
     {chosen && <section className="agent-flow-sec" aria-label={`Step ${chosenNo} message`}>
       <h4>{`Step ${chosenNo} message`}<span className="agent-flow-sec-right">
-        <button type="button" disabled={text === undefined} onClick={() => void history.copyMessage(state.id)}><Icon name="copy" />Copy</button></span></h4>
-      {view.message?.state === 'reading' && <p className="document-status" role="status"><Icon name="loading" spin />Reading the whole message…</p>}
-      {view.message?.state === 'failed' && <p className="field-note"><Icon name="warning" />{jobHistoryText.messageFailed}</p>}
+        <button type="button" disabled={text === undefined} onClick={() => void history.copyMessage(state.id, 'flow')}><Icon name="copy" />Copy</button></span></h4>
+      {message?.state === 'reading' && <p className="document-status" role="status"><Icon name="loading" spin />Reading the whole message…</p>}
+      {message?.state === 'failed' && <p className="field-note"><Icon name="warning" />{jobHistoryText.messageFailed}</p>}
       <pre className="agent-job-history-message-text">{text}</pre>
-      {view.notice && <p className="document-status" role="status">{view.notice}</p>}
+      {view.flow?.notice && <p className="document-status" role="status">{view.flow.notice}</p>}
     </section>}
     {!chosen && !run.reading && at >= 0 && <section className="agent-flow-sec" aria-label={`Step ${at + 1} message`}>
       <h4>{`Step ${at + 1} message`}</h4>

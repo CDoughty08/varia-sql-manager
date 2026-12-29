@@ -165,10 +165,6 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const run = useFlowRun(state, model, draft.steps, flow, service)
   // The switch shows the overlay chosen, even while its run is not readable yet (no connection): the panel says why nothing is drawn.
   const shown = service.flowOverlayOf(state.id) ?? 'targets'
-  const history = service.history.get(state.id)
-  // The list follows the graph's step, never the other way round: as Run or this view opens, the editor closes, a step is picked or the run's
-  // rows arrive. Before the paint, so the two are never seen apart.
-  useLayoutEffect(() => { service.alignRun(state.id) }, [service, state.id, state.frame.section, state.stepEditor, shown, selectedStep?.key, history?.stepsFor, history?.step])
   const running = !!state.live?.running
   // A job not saved yet has no history to draw.
   const unsaved = !model.job?.jobId

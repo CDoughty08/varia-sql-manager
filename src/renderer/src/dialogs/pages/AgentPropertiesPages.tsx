@@ -4,6 +4,8 @@ import {
   type AgentPropertiesDraft, type AgentPropertiesModel, type AgentPurgeUnit
 } from '../../../../shared/actions/agent-properties.ts'
 import { agentLimits } from '../../../../shared/agent/catalog.ts'
+import { nameEnds } from '../../../../shared/server-name.ts'
+import MiddleEllipsis from '../../kit/MiddleEllipsis'
 import { displayText } from '../../../../shared/explorer/refs.ts'
 import { useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -76,7 +78,7 @@ function RetentionTable({ model, draft }: { readonly model: AgentPropertiesModel
       <colgroup><col /><col className="agent-retention-rate" /><col className="agent-retention-kept" /><col className="agent-retention-kept" /></colgroup>
       <thead><tr><th scope="col">Job</th><th scope="col" className="num">Rows written</th><th scope="col" className="num">Kept now</th><th scope="col" className="num">Kept after OK</th></tr></thead>
       <tbody>{kept.map(row => <tr key={row.job.name}>
-        <td title={displayText(row.job.name)}>{displayText(row.job.name)}</td><td className="num">{rateText(row.job.recent)}</td>
+        <td title={displayText(row.job.name)}><MiddleEllipsis {...nameEnds(displayText(row.job.name))} spoken /></td><td className="num">{rateText(row.job.recent)}</td>
         <td className={row.now.server ? 'num agent-retention-server' : 'num'} data-tone={row.now.server ? 'warning' : undefined}>{row.now.text}</td>
         <td className={row.after?.server ? 'num agent-retention-server' : 'num'} data-tone={row.after?.server ? 'warning' : row.after && row.now.server && !row.after.server ? 'success' : undefined}>{row.after ? row.after.text : '—'}</td>
       </tr>)}</tbody>

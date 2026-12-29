@@ -1168,7 +1168,8 @@ describe("the job document's step command models", () => {
     const id2 = jobDocuments.openJob('c1', 'Nightly load', 'steps', 'Load')
     jobDocuments.openJob('c1', 'Nightly load') // plain reopen clears pending step before load finishes
     await settled()
-    expect(jobDocuments.get(id2)?.step).toBeUndefined()
+    expect(jobDocuments.get(id2)).toMatchObject({ step: 's1' })
+    expect(jobDocuments.get(id2)?.stepPicked).toBeUndefined()
   })
 })
 

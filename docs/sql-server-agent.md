@@ -616,12 +616,15 @@ graph from History's own `agent.history` view, which runs while an overlay shows
   · 3" for an edge taken twice). Each step says how its passes ended and how long they took: ×N with the last two
   passes, and its retries. A pass is a step's rows up to its first row that is not a Retry. Steps never reached fade and
   say Not run.
-- The graph and the list of passes stand on one step. Until a step is picked that is the failed step of the run shown.
-  A step picked in the graph, the list, List or the editor then stays: no run that starts, ends, is followed, picked or
-  read again moves it, nor does switching views or a reload that renumbers the steps. Each run's list chooses that
-  step's last pass; a step without a row in the run chooses none, and the panel says that it did not run. The step's keys,
-  menu and buttons act on the step the graph shows selected. A pass of a step the job no longer has can be picked too,
-  and then no step in the graph is selected.
+- The graph and the list of passes stand on one step, which only the person changes (`step-selection.ts`): by picking a
+  step in the graph, the list, List or the editor, or through a command that names one, such as a link to a step. With
+  nothing picked, opening Run or another run chooses its failed step once. A run that starts, moves on, ends or is
+  followed never moves the selection, nor does switching views or a reload that renumbers the steps. Each run's list
+  chooses the selected step's last pass; a step without a row in the run chooses none, and the panel says that it did
+  not run. The step's keys, menu and buttons act on the step the graph shows selected. A pass of a step the job no
+  longer has can be picked too, and then no step in the graph is selected until the step is back or another is picked.
+- History keeps its own chosen row. **Show in Flow** takes that row's step to the graph, and **Open in History** takes
+  the pass chosen in the panel to History.
 - A run whose rows History cut short draws no last edge and shows — for the steps past them. An edge the draft has
   changed since the run is left off rather than drawn wrong. A pass of a deleted step (even when a later step took its
   id), or of a step past those Varia reads, is counted in the panel.

@@ -63,7 +63,7 @@
 - **Stop, Start and Restart SQL Server Agent asked their question again when they were done:** The dialog now says that the service is stopped or running.
 - **The Script buttons were disabled until you opened the Script bar:** They now work while it is closed, and when there is nothing to script their tooltip says why.
 - **"Saving the job…" was cut to a few letters:** The progress in the header of a properties page now shows its whole text, or only the spinner when there is no room.
-- **Flow's Run showed one step in the graph and another in the list:** Both now show the same step, whichever one you click. When that step did not run, the message says so. The step you picked stays selected, and the one you are editing stays open, when another run is shown.
+- **Flow's Run showed one step in the graph and another in the list:** Both now show the same step, whichever one you click. When that step did not run, the message says so. The selected step no longer changes when a run starts, moves on or ends, and Show in Flow opens on the step you chose in History.
 - **The header of Flow's list of steps scrolled apart from its top edge:** It now stays at the top of the panel, with one line under it.
 - **Flow checks were hard to read in a narrow panel:** Their text has the full width with the fix button below it, and errors, warnings and passed checks have their own icon colors.
 - **The selected step in Job Diff lost its color under the pointer:** It now keeps it.
@@ -71,7 +71,7 @@
 - **A filter that matched nothing left the Schedules Timeline saying that no job runs on a schedule:** It now says that nothing matches the filter.
 - **The step editor was squeezed in a narrow Job Properties:** Vitals is now closed there, and its button opens it over the page. The buttons above the step show only their icons.
 - **Parse moved the fields under the command:** Its progress and "no errors" now show above the command. Errors stay listed under it while you parse again.
-- **The history page of SQL Server Agent Properties moved when you changed the size limit:** The Kept after OK column is now always there, the columns keep their widths, and the warning is below Delete history.
+- **The history page of SQL Server Agent Properties moved when you changed the size limit:** The Kept after OK column is now always there, the columns keep their widths, and the warning is below Delete history. Long job names are shortened in the middle, so names that differ at the end can be told apart.
 - **Read-only SQL Server Agent pages told you how to edit them:** They now say only what you can see and do there.
 - **A running job was yellow in the run history charts:** It now has the accent color with stripes, for SSIS runs too.
 - **Labels stood far from their fields on a wide window:** The label column of properties pages no longer grows beyond 220 pixels.

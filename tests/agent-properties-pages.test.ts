@@ -68,6 +68,10 @@ describe('SQL Server Agent Properties pages', () => {
     expect(purge).not.toBeNull()
     expect(warning).not.toBeNull()
     expect(purge.compareDocumentPosition(warning) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Names that differ only at their end stay apart where they are cut.
+    const named = draw(AgentHistoryPage, model({ history: { total: 9, recent: 9, jobs: ['FULL', 'DIFF'].map(kind => ({ name: `DatabaseBackup - USER_DATABASES - ${kind}`, rows: 1, recent: 1 })), jobsTruncated: false, ages: [] } }))
+    expect([...named.querySelectorAll('.agent-retention-table td:first-child')].map(cell => [cell.getAttribute('title'), cell.querySelector('.middle-ellipsis > :last-child')?.textContent]))
+      .toEqual([['DatabaseBackup - USER_DATABASES - FULL', 'S - FULL'], ['DatabaseBackup - USER_DATABASES - DIFF', 'S - DIFF']])
     // Switching the size limit off keeps the exact same 4 columns and removes the warning below Delete history.
     const unCappedDraft = { ...initialAgentPropertiesDraft(described), limit: false }
     const open = { id: 1, dialog: 'agentProperties', phase: 'ready', target: { kind: 'agent' }, server: 'box', connectionId: 'a', model: described, draft: unCappedDraft } as unknown as OpenObjectDialog
