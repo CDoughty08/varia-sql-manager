@@ -98,6 +98,8 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
     revealTimer = setTimeout(reveal, popoutStylesFallbackMs)
   }
   const reveal = () => {
+    // The font can answer after the fallback or the window's end.
+    if (revealed) return
     revealed = true
     holdingReveal = false
     if (revealTimer !== undefined) { clearTimeout(revealTimer); revealTimer = undefined }

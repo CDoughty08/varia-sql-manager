@@ -254,10 +254,8 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     const columns = Math.max(1, Math.floor(width / tabWidth))
     const gridCellWidth = Math.max(1, Math.floor(width / columns))
     const maxSection = Math.max(pinned.length, unpinned.length)
-    // When every non-empty section fits in one row with spare space, let tabs grow up to maxTabWidth so widening a window never shrinks them.
-    const naturalCellWidth = maxSection > 0 && maxSection < columns
-      ? Math.max(gridCellWidth, Math.min(maxTabWidth, Math.floor(width / maxSection)))
-      : gridCellWidth
+    // While every section fits in one row its tabs share the width, up to maxTabWidth, so a wider strip never makes them narrower.
+    const naturalCellWidth = maxSection > 0 && maxSection <= columns ? Math.max(1, Math.min(maxTabWidth, Math.floor(width / maxSection))) : gridCellWidth
     if (width !== this.lastWidth || maxSection > this.lastMaxSection) {
       this.heldCellWidth = undefined
     } else if (this.pointerInside && maxSection < this.lastMaxSection && this.heldCellWidth === undefined && this.lastCellWidth > 0 && this.lastCellWidth < naturalCellWidth) {

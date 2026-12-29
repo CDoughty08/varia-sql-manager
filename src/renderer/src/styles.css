@@ -380,9 +380,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 }
 /* Squeezed below that, the title goes before it is a sliver of a letter. */
 @container explorer (width < 120px) { .explorer-header > .pane-title { visibility: hidden; } }
-/* When a popout tab or dock panel tab already names the panel, hide the redundant header title while keeping its buttons in place. */
-:is(.popout-window, .dv-groupview[data-pane-tabbed]) .pane-header > .pane-title { visibility: hidden; }
-:is(.popout-window, .dv-groupview[data-pane-tabbed]) .ssis-props-header-lines > .pane-title { display: none; }
+/* A panel whose tab shows (DockShell marks its host), or that has a window of its own, is named there already; the header keeps its buttons in place. */
+:is(.popout-window, .dock-pane[data-pane-tabbed]) .pane-header > .pane-title { visibility: hidden; }
+:is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-props-header-lines > .pane-title { display: none; }
 .pane-menu { flex-shrink: 0; }
 .explorer-header .pane-menu { color: var(--varia-objectExplorer-actionForeground); }
 .explorer-toolbar .icon-button { color: var(--varia-objectExplorer-actionForeground); }
@@ -8964,7 +8964,13 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
   .ssis-dock-title-group > [data-icon] { grid-column: 1; }
   .ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name { grid-area: 1 / 1 / auto / span 2; width: 0; min-width: 100%; }
   .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > [data-icon], .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > .ssis-dock-title { visibility: hidden; }
+  /* Under a tab the title's room is empty, so the package's name has it also while its tab is in front. */
+  :is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-dock-title-group > .ssis-dock-pkg-name.is-front { display: block; }
+  :is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-dock-title-group:has(> .ssis-dock-pkg-name) > [data-icon] { visibility: hidden; }
 }
+/* The panel's tab names it: its title goes, as in the other panels' headers. */
+:is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-dock-title-group > .ssis-dock-title { visibility: hidden; }
+@container ssis-variables (width >= 960px) { :is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-dock-title-group > .ssis-dock-title { display: none; } }
 /* Project Parameters: Reload and Env Matrix move to More actions first; then the level, the preview list and the filter narrow. */
 .ssis-params-tab > .ssis-studio-toolbar { overflow-x: visible; }
 .ssis-params-tab > .ssis-studio-toolbar > .ui-button, .ssis-protection-pill-btn { flex: none; }

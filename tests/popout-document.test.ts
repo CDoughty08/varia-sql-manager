@@ -253,4 +253,67 @@ describe('preparePopoutDocument (H23 FOUC guard & head MutationObserver filterin
     expect(child2.document.documentElement.style.opacity).toBe('')
     expect(child2.document.documentElement.style.overflow).toBe('')
   })
+
+  describe('with a style sheet and the icon font both to wait for', () => {
+    const unloadedFont = () => {
+      const main = document.implementation.createHTMLDocument('Main'), link = main.createElement('link')
+      link.setAttribute('rel', 'stylesheet')
+      main.head.append(link)
+      const child = makeChildWindow()
+      let resolve!: () => void
+      const load = vi.fn(() => new Promise<FontFace[]>(done => { resolve = () => done([]) }))
+      Object.defineProperty(child.document, 'fonts', { configurable: true, value: { [Symbol.iterator]: function* () { yield { family: 'codicon', status: 'unloaded' } }, load } })
+      const prepared = preparePopoutDocument(child, main, 'Options')
+      cleanups.push(() => prepared.dispose())
+      const { style } = child.document.documentElement
+      return {
+        prepared, load, style, fontLoads: () => resolve(),
+        sheetLoads: () => child.document.head.querySelector('link')!.dispatchEvent(new Event('load')),
+        held: () => [style.opacity, style.overflow].join(' ') === '0 hidden',
+        shown: () => style.opacity === '' && style.overflow === '',
+        bounded: () => [...child.document.head.querySelectorAll('style')].some(item => item.textContent === unstyledBounds)
+      }
+    }
+
+    it('does not hide a window again for the font when its sheet loads after the fallback has shown it', () => {
+      vi.useFakeTimers()
+      const { load, sheetLoads, shown, bounded } = unloadedFont()
+      vi.advanceTimersByTime(popoutStylesFallbackMs)
+      expect([shown(), bounded()]).toEqual([true, true])
+      sheetLoads()
+      expect([shown(), bounded()]).toEqual([true, false])
+      expect(load).not.toHaveBeenCalled()
+    })
+
+    it('frees the elements at the sheet and shows the window once the one limit for both has passed', () => {
+      vi.useFakeTimers()
+      const { load, sheetLoads, held, shown, bounded } = unloadedFont()
+      vi.advanceTimersByTime(100)
+      expect([held(), bounded()]).toEqual([true, true])
+      sheetLoads()
+      expect(load).toHaveBeenCalledTimes(1)
+      expect([held(), bounded()]).toEqual([true, false])
+      vi.advanceTimersByTime(popoutStylesFallbackMs - 101)
+      expect(held()).toBe(true)
+      vi.advanceTimersByTime(1)
+      expect(shown()).toBe(true)
+    })
+
+    it('lets go of a window disposed while it waits for the font', async () => {
+      vi.useFakeTimers()
+      const { prepared, style, sheetLoads, fontLoads, held, shown } = unloadedFont()
+      sheetLoads()
+      expect(held()).toBe(true)
+      prepared.dispose()
+      expect(shown()).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+      // The window is another frame's now: the font's answer leaves its styles alone.
+      style.opacity = '0'
+      style.overflow = 'hidden'
+      fontLoads()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(held()).toBe(true)
+    })
+  })
 })

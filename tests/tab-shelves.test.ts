@@ -1308,4 +1308,23 @@ describe('editor group tab shelves', () => {
     expect(mixed.nodes.get('p1')!.style.width).toBe('252px')
     expect(mixed.nodes.get('q1')!.style.width).toBe('252px')
   })
+
+  it('never makes tabs narrower as the strip widens while they fit in one row', () => {
+    for (let count = 1; count <= 6; count++) {
+      const view = fixture(0, count)
+      let last = 0
+      // Another column fits at each multiple of 196, so these are the widths on both sides of every step.
+      for (const width of Array.from({ length: 35 }, (_, step) => step * 49).flatMap(at => [at - 1, at]).filter(at => at >= count * 196)) {
+        view.resize(width, 864)
+        const { cellWidth } = view.shelf(false)
+        if (cellWidth < last || cellWidth > 252 || cellWidth * count > width) throw new Error(`${count} tabs: ${last} px, then ${cellWidth} px at ${width} px`)
+        last = cellWidth
+      }
+      expect(last).toBe(252)
+    }
+    // A strip narrower than one tab holds it whole.
+    const narrow = fixture(0, 1)
+    narrow.resize(150, 864)
+    expect(narrow.shelf(false).cellWidth).toBe(150)
+  })
 })
