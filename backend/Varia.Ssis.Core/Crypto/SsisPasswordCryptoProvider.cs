@@ -1912,7 +1912,7 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
 
     private static bool HasDpapiEncryptedMarker(XElement root) =>
         root.DescendantsAndSelf().Any(el =>
-            el.Attributes().Any(a => a.Name.LocalName.Equals("Encrypted", StringComparison.OrdinalIgnoreCase) && IsSensitiveTrue(a.Value))
+            el.Attributes().Any(a => SsisCiphertext.IsMark(a.Name, a.Value))
             && !IsEncryptedDataElement(el)
             && !HasSsisEncryptionAttributes(el));
 

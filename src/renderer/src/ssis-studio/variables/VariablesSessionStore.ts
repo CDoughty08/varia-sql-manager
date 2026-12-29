@@ -7,6 +7,7 @@ import type {
 } from '../../../../shared/ssis-studio/expressions'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyDocument } from '../../services/files'
+import { formatRefusal, refusalAfterEdit, refusedIssue, refusedRow, ssisVariableKey, ssisVariableLabel, validateVariableRows, type RowValidationIssue, type SsisRowRefusal } from '../../../../shared/ssis-studio/variable-validation'
 import { rowsAfterSave, sentRows } from '../saved-rows'
 import { saveFailureText } from '../services/changed-files'
 
@@ -32,6 +33,7 @@ export interface EditableVariableRow {
   readonly expression: string
   readonly evaluatedPreview: string | null
   readonly evaluationError: string | null
+  readonly refusal?: SsisRowRefusal
   /** What the preview was calculated from: absent for the one the package came with, null when it has to be calculated. */
   readonly previewBasis?: string | null
 }
@@ -65,9 +67,6 @@ export function toEditableVariableRow(v: SsisPackageVariableView, index: number,
   }
 }
 
-/** What tells the variables of a package apart, as they are saved. */
-export const variableKey = (row: SsisVariableName) => `${row.scopeId}\0${row.namespace.trim() || 'User'}\0${row.name.trim()}`.toLowerCase()
-
 /**
  * The previews of the answer are of what was saved. Where the user went on meanwhile (`newer`), a value or expression that was
  * changed keeps the preview made for it. What that was calculated from counts only for the version before, so it is made again.
@@ -79,24 +78,10 @@ const settledVariable = (newer: boolean) => ({ previewBasis: _, ...row }: Editab
   return changed ? { ...row, evaluatedPreview, evaluationError, previewBasis: null } : row
 }
 
-/** Why the names of some rows cannot be saved, by `localKey`: empty, or also the name of another row of the scope; SSIS compares names without case. */
-export function variableNameProblems(rows: readonly EditableVariableRow[]): ReadonlyMap<string, string> {
-  const counts = new Map<string, number>()
-  for (const row of rows) counts.set(variableKey(row), (counts.get(variableKey(row)) ?? 0) + 1)
-  const problems = new Map<string, string>()
-  for (const row of rows) {
-    if (row.name.trim() === '') problems.set(row.localKey, 'Enter a name for the variable.')
-    else if (counts.get(variableKey(row))! > 1) problems.set(row.localKey, `There is more than one variable ${row.namespace}::${row.name.trim()} in the scope ${row.scopeName}. Rename or remove all but one.`)
-  }
-  return problems
-}
-
-/** The row a refused save asks about. Of variables with one name that is the one added last: renaming one the package already uses breaks what refers to it. */
-function refusedVariable(rows: readonly EditableVariableRow[], problems: ReadonlyMap<string, string>): EditableVariableRow | undefined {
-  const first = rows.find(row => problems.has(row.localKey))
-  if (!first || first.name.trim() === '') return first
-  return rows.filter(row => !row.dtsId && variableKey(row) === variableKey(first)).at(-1) ?? first
-}
+/** Whether `now` is still the row that was sent. A preview calculated meanwhile is no edit. */
+const unedited = (sent: EditableVariableRow, now: EditableVariableRow): boolean =>
+  sent.localKey === now.localKey && Object.entries({ ...now, evaluatedPreview: sent.evaluatedPreview, evaluationError: sent.evaluationError, previewBasis: sent.previewBasis })
+    .every(([field, value]) => value === sent[field as keyof EditableVariableRow])
 
 export interface VariablesTarget {
   readonly projectId?: string
@@ -144,10 +129,8 @@ export interface VariablesPackageSession {
   dirty: boolean
   dirtyRevision: number
   error: string
-  /** Counts the saves refused for a name, so that the grid can put the cursor there. */
-  refusals: number
-  /** The `localKey` of the row whose name the last refused save asked for. */
-  refusedRow: string
+  /** The field the last refused save asks for, until the pane has given it the focus; a new object for each refusal. */
+  showRefusal?: RowValidationIssue
   counter: number
   loadSeq: number
   /** The read that gave the rows their keys; a save keeps them, the next read gives others. */
@@ -229,8 +212,6 @@ export class VariablesSessionStore implements Disposable {
       dirty: false,
       dirtyRevision: 0,
       error: '',
-      refusals: 0,
-      refusedRow: '',
       counter: 1,
       loadSeq: 0,
       keysOf: 0,
@@ -276,10 +257,29 @@ export class VariablesSessionStore implements Disposable {
     }
   }
 
+  /** Says why, whoever asked for the save: its button, a key or the question on closing. `issue` is left out once its row has changed. */
+  private refuseSave(session: VariablesPackageSession, message: string, issue?: RowValidationIssue): void {
+    session.error = message
+    session.showRefusal = issue
+    // A filter would hide the field that is asked for, or its row as soon as the field is right.
+    if (issue) {
+      session.filter = ''
+      session.scopeFilter = 'all'
+    }
+    this.notify(session.packageId)
+  }
+
+  /** The pane has given the focus to what the last save refused. */
+  refusalShown(packageId: string): void {
+    const session = this.sessions.get(packageId)
+    if (session) session.showRefusal = undefined
+  }
+
   private markDirty(session: VariablesPackageSession): void {
     session.dirty = true
     // What the last save or read said may no longer hold.
     session.error = ''
+    session.showRefusal = undefined
     session.dirtyRevision += 1
     this.syncDirty(session)
     this.notify(session.packageId)
@@ -408,6 +408,7 @@ export class VariablesSessionStore implements Disposable {
       session.loaded = true
       session.dirty = false
       session.dirtyRevision = 0
+      session.showRefusal = undefined
       this.syncDirty(session)
     } catch (err) {
       if (this.disposed || session.disposed || seq !== session.loadSeq) return
@@ -446,25 +447,19 @@ export class VariablesSessionStore implements Disposable {
     options?: { readonly saveVariables?: VariablesStoreHost['saveVariables'] }
   ): Promise<boolean> {
     const { packageId } = session
-    const nameProblems = variableNameProblems(session.rows), refused = refusedVariable(session.rows, nameProblems)
+    const { issues, refused } = validateVariableRows(session.rows)
     if (refused) {
-      session.error = nameProblems.get(refused.localKey)!
-      session.refusedRow = refused.localKey
-      // A filter would hide the name that is asked for, or its row as soon as the name is right.
-      session.filter = ''
-      session.scopeFilter = 'all'
-      session.refusals += 1
-      this.notify(packageId)
+      this.refuseSave(session, formatRefusal('package variables', refused, issues.length), refused)
       return false
     }
+    const sent = sentRows(session), { keysOf } = session
     session.saving = true
     session.error = ''
     this.notify(packageId)
     try {
-      const sent = sentRows(session), { keysOf } = session
       const items: SsisVariableSaveItem[] = sent.rows.map(r => ({
         ...(r.dtsId ? { dtsId: r.dtsId } : {}),
-        ...(r.stored && variableKey(r.stored) !== variableKey(r) ? { previous: r.stored } : {}),
+        ...(r.stored && ssisVariableKey(r.stored) !== ssisVariableKey(r) ? { previous: r.stored } : {}),
         scopeId: r.scopeId,
         namespace: r.namespace.trim() || 'User',
         name: r.name.trim(),
@@ -487,7 +482,7 @@ export class VariablesSessionStore implements Disposable {
       if (this.disposed || session.disposed) return true
       session.snapshot = saved
       const newer = sent.newer()
-      session.rows = rowsAfterSave(saved.variables.map(toEditableVariableRow), sent.rows, sent.now(), variableKey, settledVariable(newer))
+      session.rows = rowsAfterSave(saved.variables.map(toEditableVariableRow), sent.rows, sent.now(), ssisVariableKey, settledVariable(newer))
       session.keysOf = keysOf
       session.loaded = true
       session.dirty = newer
@@ -497,8 +492,16 @@ export class VariablesSessionStore implements Disposable {
       return true
     } catch (err) {
       if (!this.disposed && !session.disposed) {
-        session.error = saveFailureText(err, 'Could not save package variables.')
-        this.notify(packageId)
+        const refused = refusedRow(sent.rows, 'variable', err)
+        if (refused) {
+          // A row edited while the save ran is no longer the one refused.
+          const now = session.rows.find(row => unedited(refused.row, row)), issue = refusedIssue(refused, ssisVariableLabel(refused.row))
+          session.rows = session.rows.map(row => row === now ? { ...row, refusal: refused.refusal } : row.refusal ? { ...row, refusal: undefined } : row)
+          this.refuseSave(session, formatRefusal('package variables', issue), now ? issue : undefined)
+        } else {
+          session.error = saveFailureText(err, 'Could not save package variables.')
+          this.notify(packageId)
+        }
       }
       return false
     } finally {
@@ -518,7 +521,7 @@ export class VariablesSessionStore implements Disposable {
   private edit(packageId: string, localKey: string, patch: Partial<EditableVariableRow>): void {
     const session = this.sessions.get(packageId)
     if (!session || session.disposed || !session.rows.some(row => row.localKey === localKey)) return
-    session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, ...patch } : row)
+    session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, refusal: refusalAfterEdit(row.refusal, patch), ...patch } : row)
     this.markDirty(session)
   }
 
@@ -528,7 +531,7 @@ export class VariablesSessionStore implements Disposable {
    */
   followRow(packageId: string, localKey: string): { readonly current: () => EditableVariableRow | undefined; readonly dispose: () => void } {
     let last: { readonly row: EditableVariableRow; readonly keysOf: number; readonly sharedId: boolean } | undefined
-    const sameStored = (item: EditableVariableRow, known: EditableVariableRow) => Boolean(item.stored && known.stored && variableKey(item.stored) === variableKey(known.stored))
+    const sameStored = (item: EditableVariableRow, known: EditableVariableRow) => Boolean(item.stored && known.stored && ssisVariableKey(item.stored) === ssisVariableKey(known.stored))
     const find = (rows: readonly EditableVariableRow[], keysOf: number) => {
       // Until the next read the key is certain. After it, another variable can have the key.
       if (!last || last.keysOf === keysOf) return rows.find(item => item.localKey === (last?.row.localKey ?? localKey))
@@ -655,7 +658,10 @@ export class VariablesSessionStore implements Disposable {
   /** Asks the pane, bound to this package, to show one variable. */
   revealVariable(packageId: string, qualifiedName: string): void {
     if (this.bound?.packageId !== packageId) return
-    this.ensure(this.bound.projectId, packageId, this.bound.packageName).reveal = { qualifiedName }
+    const session = this.ensure(this.bound.projectId, packageId, this.bound.packageName)
+    session.reveal = { qualifiedName }
+    // The later request gets the focus.
+    session.showRefusal = undefined
     this.notify(packageId)
   }
 

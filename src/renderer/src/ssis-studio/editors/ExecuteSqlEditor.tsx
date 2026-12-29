@@ -24,7 +24,7 @@ import type { SsisScriptVariableOption } from './SsisEditorModal'
 import VariableNameField, { useMappedVariables, VariableNameList } from './VariableNameField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ExecuteSqlEditorProps {
   readonly executable: SsisExecutableDto
@@ -69,17 +69,17 @@ export default function ExecuteSqlEditor({
   const variableListId = useId()
   const [tab, setTab] = useState<SqlEditorTab>('general')
   const openExpression = useExpressionOpener()
-  const [objectName, setObjectName] = useState(executable.objectName)
+  const [objectName, setObjectName] = useItemState(() => executable.objectName)
   const nameCheck = useObjectNameCheck(objectName, nameProblem, () => setTab('general'))
   const parameterVariables = useMappedVariables(() => setTab('parameters'))
   const resultVariables = useMappedVariables(() => setTab('resultSet'))
-  const [description, setDescription] = useState(executable.description ?? '')
-  const [disabled, setDisabled] = useState(executable.disabled)
-  const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
-  const [parseResult] = useState(() => parseExecuteSqlConfigResult(executable.objectDataXml))
-  const [config, setConfig] = useState<ExecuteSqlConfig>(() => parseResult.config)
-  const [timeOutText, setTimeOutText] = useState(() => String(parseResult.config.timeOut))
-  const [propertyExpressions, setPropertyExpressions] = useState<readonly SsisPropertyExpressionDto[]>(executable.propertyExpressions)
+  const [description, setDescription] = useItemState(() => executable.description ?? '')
+  const [disabled, setDisabled] = useItemState(() => executable.disabled)
+  const [delayValidation, setDelayValidation] = useItemState(() => executable.delayValidation)
+  const [parseResult] = useItemState(() => parseExecuteSqlConfigResult(executable.objectDataXml))
+  const [config, setConfig] = useItemState<ExecuteSqlConfig>(() => parseResult.config)
+  const [timeOutText, setTimeOutText] = useItemState(() => String(parseResult.config.timeOut))
+  const [propertyExpressions, setPropertyExpressions] = useItemState<readonly SsisPropertyExpressionDto[]>(() => executable.propertyExpressions)
   const [workbenchBusy, setWorkbenchBusy] = useState(false)
   const [workbenchError, setWorkbenchError] = useState('')
   const [newExprProp, setNewExprProp] = useState<string>('SqlStatementSource')

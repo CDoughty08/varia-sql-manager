@@ -1538,6 +1538,30 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
     })
 
+    it('leaves its editor following the item once its own button linked it, and not before', async () => {
+      let end!: () => void
+      const { properties, editor, choose, press } = await openEditor(false, undefined, '', { linking: new Promise(resolve => { end = resolve }) })
+      const source = properties.liveSource(controlFlow ? liveSourceKeyForPackage(packageId) : liveSourceKeyForDataFlow(packageId, flowId))!
+      const rename = (from: string, to: string, id = 'a') => act(() => {
+        if (controlFlow) source.apply({ kind: 'executable', packageId, executableId: id, executableName: from }, 'exec:objectName', to)
+        else source.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: id, componentName: from }, 'dfComp:name', to)
+      })
+      const name = () => editor()!.querySelector<HTMLInputElement>(`input[aria-label="Script ${controlFlow ? 'Task' : 'Component'} Name"]`)!.value
+      await choose('shared-scripts/Clean')
+      rename(controlFlow ? 'Child' : 'a', 'Renamed')
+      // The choice is a change of the editor, which then keeps what it shows.
+      expect(name()).toBe(controlFlow ? 'Child' : 'a')
+      await press(controlFlow ? 'Link Shared Script' : 'Link')
+      expect(name()).toBe(controlFlow ? 'Child' : 'a')
+      await act(async () => { end() })
+      await vi.waitFor(() => expect(editor()!.textContent).toContain('Linked to shared-scripts/Clean.'))
+      await vi.waitFor(() => expect(name()).toBe('Renamed'))
+      expect(editor()!.textContent).not.toContain('Unsaved')
+      // The save before the link gave the component another id.
+      rename('Renamed', 'Later', controlFlow ? 'a' : `${flowRef}\\Renamed`)
+      expect(name()).toBe('Later')
+    })
+
     it('is known to be linked by its own button also under a new name from Properties, without a DTSID before', async () => {
       const { properties, editor, choose, footer, press, applied, linkSharedScript } = await openEditor(false, undefined, '', { dtsId: '' })
       act(() => {
@@ -3081,6 +3105,89 @@ describe('an open editor with changes', () => {
     expect(saved.refId).toBe(reader.refId)
     expect(saved.inputDetails![0]!.refId).toBe(reader.inputs[0]!.refId)
     expect(saved.inputDetails![0]!.inputColumns.map(col => col.lineageId)).toEqual(['Id', 'Total'].map(column => id(column).replace('\\a.', '\\Orders.')))
+  })
+
+  // Another source starts under the name that the source takes over, and gets that name back at the end.
+  it.each([0, 1, 2, 3])('of a component reads its source\'s columns after sources swapped names and the task was renamed, with a change made after %i of 3 steps', async edited => {
+    const guard = asking(), saveDataFlow = savedFlow(), { source, script, path, id } = readingFlow(), mine = task(flowId, 'Load', 'DataFlow')
+    const other: SsisDataFlowComponentDto = { ...withComponentRefId({ ...source, id: 'o' }, `${flowRef}\\Orders`), name: 'Orders' }
+    const { host, properties, changeView } = await mountDesigner('Data Flow', nightly, 3, {
+      bind: guard.bind, studio: { ...guard.studio, saveDataFlow, loadDataFlow: async () => ({ ...flow, components: [source, script, other], paths: [path] }) },
+      view: { dataFlowTasks: [{ ...mine, refId: flowRef }] }
+    })
+    const rename = (componentId: string, from: string, to: string) => act(() => {
+      expect(properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId, componentName: from }, 'dfComp:name', to)).not.toBe(false)
+    })
+    await edit(host, 's')
+    const steps = [
+      () => { rename('o', 'Orders', 'Spare'); rename('a', 'a', 'Orders') },
+      () => act(async () => { changeView({ dataFlowTasks: [{ ...mine, refId: 'Package\\Again', objectName: 'Again' }] }) }),
+      () => { rename('a', 'Orders', 'Final'); rename('o', 'Spare', 'Orders') }
+    ]
+    for (const [index, step] of steps.entries()) {
+      if (index === edited) await includeTotal()
+      await step()
+    }
+    if (edited === steps.length) await includeTotal()
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save Data Flow pipeline"]')!.click() })
+    const [savedSource, savedScript, savedOther] = saveDataFlow.mock.lastCall![0].components as unknown as readonly SsisDataFlowComponentDto[]
+    const nowIn = (name: string) => (value: string) => value.replace(`${flowRef}\\a.`, `Package\\Again\\${name}.`)
+    expect(savedScript!.inputDetails![0]!.inputColumns.map(col => col.lineageId)).toEqual(['Id', 'Total'].map(id).map(nowIn('Final')))
+    expect(savedScript!.inputDetails![0]!.refId).toBe('Package\\Again\\s.Inputs[In]')
+    expect(savedSource!.outputDetails![0]!.outputColumns.map(col => col.lineageId)).toEqual(['Id', 'Total'].map(id).map(nowIn('Final')))
+    expect(savedOther!.outputDetails![0]!.outputColumns.map(col => col.lineageId)).toEqual(['Id', 'Total'].map(id).map(nowIn('Orders')))
+    const paths = (saveDataFlow.mock.lastCall![0] as unknown as { readonly paths: readonly { readonly startId: string; readonly endId: string }[] }).paths
+    expect(paths).toMatchObject([{ startId: 'Package\\Again\\Final.Outputs[Out]', endId: 'Package\\Again\\s.Inputs[In]' }])
+  })
+
+  it('of a component follows it while another Data Flow is on screen, and reads the columns under the names of then', async () => {
+    const guard = asking(), saveDataFlow = savedFlow(), { source, script, path, id } = readingFlow(), mine = { ...task(flowId, 'Load', 'DataFlow'), refId: flowRef }, second = task('B', 'B', 'DataFlow')
+    const { host, properties, changeView } = await mountDesigner('Data Flow', nightly, 2, {
+      bind: guard.bind, studio: { ...guard.studio, saveDataFlow, loadDataFlow: async ({ taskId }: { readonly taskId: string }) => taskId === 'B' ? flowOf('B') : { ...flow, components: [source, script], paths: [path] } },
+      view: { dataFlowTasks: [mine, second] }
+    })
+    const show = async (taskId: string, first: string) => {
+      changeView({ activeTaskId: taskId })
+      await vi.waitFor(async () => { await act(async () => {}); expect(engines.at(-1)!.items[0]!.id).toBe(first) })
+    }
+    await edit(host, 's')
+    await show('B', 'B-a')
+    await act(async () => { changeView({ dataFlowTasks: [{ ...mine, refId: 'Package\\Again', objectName: 'Again' }, second] }) })
+    await show(flowId, 'a')
+    act(() => { properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 'a', componentName: 'a' }, 'dfComp:name', 'Orders') })
+    await includeTotal()
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[title^="Save Data Flow pipeline"]')!.click() })
+    const saved = saveDataFlow.mock.lastCall![0].components[1] as unknown as SsisDataFlowComponentDto
+    expect(saved.inputDetails![0]!.inputColumns.map(col => col.lineageId)).toEqual(['Id', 'Total'].map(name => id(name).replace(`${flowRef}\\a.`, 'Package\\Again\\Orders.')))
+  })
+
+  it('of a component without changes shows the columns that a change before it lets arrive, and stays without changes', async () => {
+    const guard = asking(), { source, script, path } = readingFlow()
+    const { host, properties } = await mountDesigner('Data Flow', nightly, 3, { bind: guard.bind, studio: { ...guard.studio, loadDataFlow: async () => {
+      const inRef = `${flowRef}\\m.Inputs[In]`, outRef = `${flowRef}\\m.Outputs[Out]`
+      const passing: SsisDataFlowComponentDto = {
+        ...component('m', 'Multicast'), refId: `${flowRef}\\m`, inputs: [{ id: inRef, refId: inRef, name: 'In', isErrorOut: false, columnCount: 0 }], outputs: [{ id: outRef, refId: outRef, name: 'Out', isErrorOut: false, columnCount: 0, synchronousInputId: inRef }],
+        inputDetails: [{ id: inRef, refId: inRef, name: 'In', externalMetadataColumns: [], inputColumns: [] }], outputDetails: [{ id: outRef, refId: outRef, name: 'Out', isErrorOut: false, synchronousInputId: inRef, externalMetadataColumns: [], outputColumns: [] }]
+      }
+      return { ...flow, components: [source, passing, script], paths: [
+        { ...path, targetComponentId: 'm', endId: inRef, targetInputId: inRef },
+        { ...path, id: 'q', refId: 'q', sourceComponentId: 'm', startId: outRef, sourceOutputId: outRef }
+      ] }
+    } } })
+    const editorIds = () => guard.ids().filter(id => id.startsWith('ssis-editor:'))
+    await edit(host, 's')
+    await act(async () => { [...editors()[0]!.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent!.includes('Input Columns'))!.click() })
+    const total = () => editors()[0]!.querySelector('input[aria-label="Include upstream column Total"]')
+    expect(total()).toBeTruthy()
+    act(() => { canvas(host).deleteSelection!(undefined, 'p') })
+    expect(total()).toBeNull()
+    expect(editorIds()).toEqual([])
+    act(() => { canvas(host).undo() })
+    expect(total()).toBeTruthy()
+    expect(editorIds()).toEqual([])
+    act(() => { properties.liveSource(liveSourceKeyForDataFlow(packageId, flowId))!.apply({ kind: 'dfComponent', packageId, taskId: flowId, componentId: 'a', componentName: 'a' }, 'dfComp:name', 'Orders') })
+    expect(editorIds()).toEqual([])
+    expect(editors()).toHaveLength(1)
   })
 
   it('of a component changes that one where the package gives its components no RefIds', async () => {

@@ -2,7 +2,7 @@
 // Fixed-height 5-tab editor: Script & Role (with safety lock when paths connected or externalized),
 // Input Columns (hidden for Source), Inputs & Outputs (Sync/Async + output column grid),
 // Connections (this.Connections.<Name>), and References (NuGet + Verify + Shared Libraries).
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type {
@@ -43,7 +43,7 @@ import { uniqueName } from './unique-name'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import Segmented from '../../kit/Segmented'
 import TabLabel from '../../kit/TabLabel'
-import { useRegisterSsisEditorApply } from './editor-apply-context'
+import { SsisEditorItemVersionContext, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface ScriptComponentEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -105,11 +105,11 @@ export default function ScriptComponentEditor({
   onLinkPendingChange
 }: ScriptComponentEditorProps) {
   const [tab, setTab] = useState<ScriptCompTab>('script')
-  const [config, setConfig] = useState<ScriptComponentConfig>(() => extractScriptComponentConfig(component))
-  const [roVarsText, setRoVarsText] = useState(() => formatVarCsv(extractScriptComponentConfig(component).readOnlyVariables))
-  const [rwVarsText, setRwVarsText] = useState(() => formatVarCsv(extractScriptComponentConfig(component).readWriteVariables))
+  const [config, setConfig] = useItemState<ScriptComponentConfig>(() => extractScriptComponentConfig(component))
+  const [roVarsText, setRoVarsText] = useItemState(() => formatVarCsv(extractScriptComponentConfig(component).readOnlyVariables))
+  const [rwVarsText, setRwVarsText] = useItemState(() => formatVarCsv(extractScriptComponentConfig(component).readWriteVariables))
   const [selectedOutputIdx, setSelectedOutputIdx] = useState(0)
-  const [facetDrafts, setFacetDrafts] = useState<Readonly<Record<string, string>>>({})
+  const [facetDrafts, setFacetDrafts] = useItemState<Readonly<Record<string, string>>>(() => ({}))
 
   // Live backend inspection state
   const [inspected, setInspected] = useState<SsisScriptInspectTargetView | null>(null)
@@ -186,6 +186,10 @@ export default function ScriptComponentEditor({
     void refreshInspection()
     return () => { aliveRef.current = false }
   }, [refreshInspection])
+
+  // An item taken over again has the id that the link's save gave it, and any later one.
+  const itemVersion = useContext(SsisEditorItemVersionContext)
+  useLayoutEffect(() => { linkedIdRef.current = undefined }, [itemVersion])
 
   const isExternalized = Boolean(inspected?.externalized)
   const tierLock = isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined

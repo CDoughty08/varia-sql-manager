@@ -73,13 +73,14 @@ export function SsisVariablesPane({
   readonly mounted: boolean
   readonly onRequestClose: () => void
 }) {
-  const { ssisStudio, ssisDocuments } = useWorkbench()
+  const { ssisStudio, ssisDocuments, ssisPanes } = useWorkbench()
   const { variables } = ssisDocuments
   const target = useSyncExternalStore(useCallback(listener => variables.subscribeTarget(listener), [variables]), () => variables.boundTarget)
   const activePackageName = useServiceSelector(ssisDocuments, () => {
     const doc = ssisDocuments.active
     return doc?.kind === 'package' && doc.packageId && doc.packageId !== target?.packageId ? doc.name : undefined
   })
+  const visible = useServiceSelector(ssisPanes, panes => panes.variables)
   const packageInFront = usePanePackagePlace('variables', target?.packageId) === 'front'
   const loadVariables = useCallback((projId: string | undefined, pkgId: string) => ssisStudio.getPackageVariables(projId, pkgId), [ssisStudio])
   const saveVariables = useCallback((input: Parameters<typeof ssisStudio.savePackageVariables>[0]) => ssisStudio.savePackageVariables(input), [ssisStudio])
@@ -110,6 +111,7 @@ export function SsisVariablesPane({
     packageName={target.packageName}
     activePackageName={activePackageName}
     packageInFront={packageInFront}
+    visible={visible}
     sessionStore={ssisDocuments.variables}
     loadVariables={loadVariables}
     saveVariables={saveVariables}

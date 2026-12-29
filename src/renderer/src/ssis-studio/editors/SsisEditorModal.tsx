@@ -1,7 +1,7 @@
 // Unified Calm Pro modal host & Inspector Router for all PR 3C-1 Control Flow & Data Flow native editors.
 // Hosted in a resizable/maximizable OS DialogWindow (`ssisEditor`) with automatic in-page fallback (z-index 800,
 // below ExpressionEditorModal 900 and MenuService 30000).
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import { openExpressionEditor, type SsisExpressionEditorControl } from '../../../../shared/ssis-studio/expression-hook'
@@ -29,11 +29,13 @@ import DerivedColumnEditor from './DerivedColumnEditor'
 import {
   SsisEditorApplyContext,
   SsisEditorExpressionContext,
+  SsisEditorItemVersionContext,
   type SsisEditorApplyHandler,
   type SsisEditorApplyRegistrar,
   type SsisEditorLeaving,
   type SsisExpressionOpener
 } from './editor-apply-context'
+import { same } from './editor-merge'
 import {
   resolveConstraintEditorRoute,
   resolveDataFlowEditorRoute,
@@ -56,28 +58,40 @@ import ScriptTaskEditor from './ScriptTaskEditor'
 type ApplyResult = boolean | 'notLoaded' | void
 type ApplyItem<T> = (updated: T, opened: T) => ApplyResult
 
+interface ShownExecutable {
+  readonly executable: SsisExecutableDto
+}
+interface ShownConstraint {
+  readonly constraint: SsisPrecedenceConstraintDto
+  readonly fromLabel?: string
+  readonly toLabel?: string
+}
+interface ShownComponent {
+  readonly component: SsisDataFlowComponentDto
+  readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
+}
+type ShownItem = ShownExecutable | ShownConstraint | ShownComponent
+
 export type SsisEditorModalTarget = {
   /** Counts the times an item was opened in this window. The form belongs to one opening, as `onApply` does. */
   readonly opening?: number
+  /** The item as it is now, or nothing while it is gone or not loaded. An editor without changes follows it. */
+  readonly current?: () => ShownItem | undefined
+  /** The form took over the item from `current()`, so the changes handed to `onApply` are made to that item from now on. */
+  readonly onFollow?: () => void
 } & (
-  | {
+  | ShownExecutable & {
     readonly kind: 'executable'
-    readonly executable: SsisExecutableDto
     readonly forceGeneric?: boolean
     readonly nameProblem?: SsisNameProblem
     readonly onApply: ApplyItem<SsisExecutableDto>
   }
-  | {
+  | ShownConstraint & {
     readonly kind: 'constraint'
-    readonly constraint: SsisPrecedenceConstraintDto
-    readonly fromLabel?: string
-    readonly toLabel?: string
     readonly onApply: ApplyItem<SsisPrecedenceConstraintDto>
   }
-  | {
+  | ShownComponent & {
     readonly kind: 'component'
-    readonly component: SsisDataFlowComponentDto
-    readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
     readonly forceGeneric?: boolean
     readonly nameProblem?: SsisNameProblem
     readonly onApply: ApplyItem<SsisDataFlowComponentDto>
@@ -132,6 +146,8 @@ function withApplied(target: SsisEditorModalTarget, applied: AppliedItem | null)
   return target
 }
 
+const neverChanges = () => () => {}
+
 const firstField = (dialog: HTMLElement): HTMLElement =>
   dialog.querySelector<HTMLElement>('.ssis-ed-body input:not(:disabled), .ssis-ed-body select:not(:disabled), .ssis-ed-body textarea:not(:disabled)')
   ?? dialog.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
@@ -161,18 +177,21 @@ export default function SsisEditorModal({
   const workbench = useOptionalWorkbench()
   const ssisStudio = workbench?.ssisStudio
   const platform = workbench?.platform ?? 'win32'
+  const packageLinks = ssisStudio?.packageLinks
+  const linking = useSyncExternalStore(packageLinks?.subscribe ?? neverChanges, () => packageLinks?.isLocked(packageId) ?? false)
   const [returnFocus] = useState(focusToReturn)
   // What an apply that left the editor open handed over: the other view starts from it, the one that is open already has it.
   const appliedItemRef = useRef<AppliedItem | null>(null)
   const [shownItem, setShownItem] = useState<AppliedItem | null>(null)
-  const target = withApplied(given, shownItem)
-  const targetKey = target.kind === 'executable'
-    ? `exec:${target.executable.id || target.executable.refId}`
-    : target.kind === 'constraint'
-      ? `pc:${target.constraint.id || target.constraint.refId}`
-      : `comp:${target.component.id || target.component.refId}`
-  const opening = target.opening ?? 0
+  // A renamed component gets another id, under which the designer does not know this editor.
+  const givenItem = itemOf(given)
+  const targetKey = `${given.kind === 'executable' ? 'exec' : given.kind === 'constraint' ? 'pc' : 'comp'}:${givenItem.id || givenItem.refId}`
+  const opening = given.opening ?? 0
   const formKey = `${targetKey}:${opening}`
+  // The item as the form last took it over, after a change made to it elsewhere.
+  const [followed, setFollowed] = useState<{ readonly formKey: string; readonly version: number; readonly item: ShownItem } | null>(null)
+  const source = followed?.formKey === formKey ? { ...given, ...followed.item } as SsisEditorModalTarget : given
+  const target = withApplied(source, shownItem)
   const editorDocId = `${ssisEditorDirtyDocPrefix(packageId)}${targetKey}`
 
   const forceGenericFlag = (target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false
@@ -192,6 +211,9 @@ export default function SsisEditorModal({
   const dirty = dirtyRevision > 0
   const shownRef = useRef<{ readonly formKey: string; readonly dirty: boolean } | null>(null)
   shownRef.current = { formKey, dirty }
+  // An expression asked for belongs to the item as it was then, until the form has the answer.
+  const awaitedRef = useRef(0)
+  const [, setAwaitedDone] = useState(0)
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -238,6 +260,7 @@ export default function SsisEditorModal({
   const openExpression = useCallback<SsisExpressionOpener>(async request => {
     let mine: typeof expressionRef.current = null
     const isOpen = () => mine !== null && expressionRef.current === mine
+    awaitedRef.current++
     try {
       return await openExpressionEditor(request, {
         opened: control => { expressionRef.current = mine = { control, changed: false } },
@@ -252,6 +275,11 @@ export default function SsisEditorModal({
         expressionRef.current = null
         setExpressionRevision(0)
       }
+      // The form takes the expression after this returns.
+      setTimeout(() => {
+        awaitedRef.current--
+        setAwaitedDone(n => n + 1)
+      })
     }
   }, [])
 
@@ -338,6 +366,18 @@ export default function SsisEditorModal({
   useEffect(() => {
     if (raiseSeq > 0) returnToFieldRef.current()
   }, [raiseSeq, dialogEl])
+
+  // The Properties pane and the canvas may change the item while its editor is open. One without changes shows them at once,
+  // in the open form, whose tab, focus and filters stay (`useItemState`). One with changes keeps them, and applying lays them
+  // over the item as it is then. Before the next event, so that no edit comes between the look at `dirty` and the new item.
+  // While a shared script is linked in the package the item is not settled; the end of the link draws this again.
+  useLayoutEffect(() => {
+    if (dirty || linking || awaitedRef.current > 0) return
+    const now = given.current?.()
+    if (!now || same(now, Object.fromEntries(Object.keys(now).map(key => [key, source[key as keyof typeof source]])))) return
+    given.onFollow?.()
+    setFollowed(last => ({ formKey, version: (last?.version ?? 0) + 1, item: now }))
+  })
 
   // The question may have come after its field gave up the focus for a save, which leaves the footer no field to give it back to.
   const askedRef = useRef(false)
@@ -569,7 +609,7 @@ export default function SsisEditorModal({
     if (!handOver(apply)) return 'failed'
     // The editor stays open when the script cannot be opened. Its next changes are those made since now.
     openedRef.current = updated
-    appliedItemRef.current = { from: itemOf(given), item: updated }
+    appliedItemRef.current = { from: itemOf(source), item: updated }
     // Drawn at once, as what is dirty after this was typed while the script opens.
     flushSync(clearDirtyState)
     await edit()
@@ -594,6 +634,7 @@ export default function SsisEditorModal({
   >
     <SsisEditorExpressionContext.Provider value={openExpression}>
     <SsisEditorApplyContext.Provider value={registerApply}>
+    <SsisEditorItemVersionContext.Provider value={followed?.version ?? 0}>
     <div
       ref={setDialogEl}
       className={`connection-modal ssis-editor-modal${wideModal ? ' is-wide' : ''}${fixedHeightModal ? ' is-fixed-height' : ''}`}
@@ -832,6 +873,7 @@ export default function SsisEditorModal({
         }}
       />}
     </div>
+    </SsisEditorItemVersionContext.Provider>
     </SsisEditorApplyContext.Provider>
     </SsisEditorExpressionContext.Provider>
   </DialogWindow>

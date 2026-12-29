@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { openExpressionEditor, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../../shared/ssis-studio/expression-hook'
 
 export type SsisEditorApplyHandler = () => Promise<boolean> | boolean
@@ -16,6 +16,28 @@ export type SsisEditorApplyRegistrar = (handler: SsisEditorApplyHandler, opened:
 
 export const SsisEditorApplyContext = createContext<SsisEditorApplyRegistrar | null>(null)
 
+/** Counts how often the open form was given the item anew, after a change made to it elsewhere. */
+export const SsisEditorItemVersionContext = createContext(0)
+
+/**
+ * State read from the item an editor shows. It is read again when the editor, having no changes of its own, follows a change
+ * made elsewhere. What belongs to the window, such as its tab, a filter or text not added yet, stays in `useState`.
+ */
+export function useItemState<T>(read: () => T): readonly [T, Dispatch<SetStateAction<T>>] {
+  const version = useContext(SsisEditorItemVersionContext)
+  const [kept, setKept] = useState(() => ({ version, value: read() }))
+  let state = kept
+  if (kept.version !== version) {
+    state = { version, value: read() }
+    setKept(state)
+  }
+  const setValue = useCallback<Dispatch<SetStateAction<T>>>(action => setKept(prev => {
+    const value = typeof action === 'function' ? (action as (value: T) => T)(prev.value) : action
+    return Object.is(value, prev.value) ? prev : { ...prev, value }
+  }), [])
+  return [state.value, setValue]
+}
+
 /**
  * Registers the active modal editor's Apply Changes action with `SsisEditorModal` so close-guard saves
  * (package close, solution close, quit) apply the editor's in-progress edits through the exact same path
@@ -30,9 +52,10 @@ export function useRegisterSsisEditorApply<T>(handler: SsisEditorApplyHandler, b
   attemptRef.current = onAttempt
   const leavingRef = useRef(leaving)
   leavingRef.current = leaving
-  const [opened] = useState(build)
+  const [opened] = useItemState(build)
 
-  useEffect(() => {
+  // Before the next event, which may apply.
+  useLayoutEffect(() => {
     if (!register) return
     return register(() => handlerRef.current(), opened, () => attemptRef.current?.(), {
       leave: async () => { await leavingRef.current?.leave() },

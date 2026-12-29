@@ -27,7 +27,7 @@ import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
 import TabLabel from '../../kit/TabLabel'
-import { useRegisterSsisEditorApply } from './editor-apply-context'
+import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface LookupEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -51,8 +51,8 @@ export default function LookupEditor({
   onDirtyChange
 }: LookupEditorProps) {
   const [tab, setTab] = useState<'general' | 'connection' | 'columns'>('general')
-  const [config, setConfig] = useState<LookupConfig>(() => parseLookupConfig(component))
-  const [facetDrafts, setFacetDrafts] = useState<Readonly<Record<string, string>>>({})
+  const [config, setConfig] = useItemState<LookupConfig>(() => parseLookupConfig(component))
+  const [facetDrafts, setFacetDrafts] = useItemState<Readonly<Record<string, string>>>(() => ({}))
 
   const facetKey = (rowId: string, field: FacetField) => `${rowId}:${field}`
 

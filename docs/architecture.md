@@ -1199,6 +1199,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     change that is made after the link waits with `whenEditable`, so that a waiting save or close comes after it.
     A layout write waits too (`afterLink` in `PackageDesignerSessionStore`) and looks up what to write only then. A save or a
     read that is a step of the link leaves the layout it settled to that write and does not wait for it.
+  - **An open SSIS editor follows its item.** State a task, constraint or component editor reads from its item goes through
+    `useItemState` (`editors/editor-apply-context.ts`), so that an editor without changes of its own shows a change made
+    elsewhere; its tab, filters and text not added yet stay in `useState`. Whatever opens an editor gives its target
+    `current`, the item as it is now, and `onFollow`, which takes that item as the base of the next apply. A component
+    editor also names columns of other components, so its `onFollow` takes the RefIds of the whole Data Flow too, and an
+    apply renames from those to the present ones. A new editor joins the `forms` list in `tests/ssis-editor-follow.test.ts`.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
     `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the
@@ -1549,10 +1555,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (persistent fixed-slot `AppStatusBar`, `RunBar`, or `EditorStatus`) paired with `StateChipPopover`
     (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
     states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
-    `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
+    `dismissOnModal: false`, and are hidden, still open, while their document's tab or workspace is out of sight; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
     presses, modals, menus, and `CloseWatcher`, and when the other workspace covers their trigger (`watchCovered`,
-    `src/renderer/src/core/windows.ts`; every menu, popover and card a workspace draws in the page's `body` uses it, or it would stay over the other one, and so does a native popover inside a workspace, which would be open again on return; those the status bar opens go with its segments, or serve both). A popover whose trigger is in a
-    query's output carries that output's `data-output-owner`, so keys in it are the output's. A focus inside goes to the trigger, also on a
+    `src/renderer/src/core/windows.ts`; every menu, popover and card a workspace draws in the page's `body` uses it, or `StateChipPopover`, which watches both ways, or it would stay over the other one, and so does a native popover inside a workspace, which would be open again on return; those the status bar opens go with its segments, or serve both). A popover whose trigger is in a
+    query's output carries that output's `data-output-owner`, so keys in it are the output's; what an SSIS document opens in the page's `body` carries `data-ssis-doc-owner`, so Ctrl+Tab from it takes the keyboard to the next document. A focus inside goes to the trigger, also on a
     press outside, since what is pressed may take none. A small question about one verb (Operations' Stop Operation) is the same
     popover on the verb's own button (`anchor`; Restore's two questions as well), as an `alertdialog` with the safe answer focused and Tab kept in it; unmounted with its
     document (another tab in front), it answers itself with the safe one, so it is never pending where nobody sees it.

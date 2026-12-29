@@ -1694,10 +1694,16 @@ export default function PackageDesignerTab({
     const edited = { id: exec.id }
     editedTaskRef.current = edited
     let base = exec
+    const live = () => historyRef.current ? findExecutableAnywhere(historyRef.current.current, edited.id)?.executable : undefined
     setEditorTarget(shown => ({
       kind: 'executable',
       opening: nextOpening(shown),
       executable: exec,
+      current: () => {
+        const executable = live()
+        return executable && { executable }
+      },
+      onFollow: () => { base = live() ?? base },
       forceGeneric: options?.forceGeneric,
       nameProblem: name => {
         // The name it was opened with changes nothing, whatever the canvas calls it now.
@@ -1918,7 +1924,7 @@ export default function PackageDesignerTab({
     if (!id || !activeScope) return
     const pc = findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
     if (!pc) return
-    const findLabel = (refId: string): string => {
+    const findLabel = (executables: readonly SsisExecutableDto[], refId: string): string => {
       const walk = (list: readonly SsisExecutableDto[]): string | undefined => {
         for (const e of list) {
           if (e.refId === refId || e.id === refId) return e.objectName
@@ -1927,21 +1933,31 @@ export default function PackageDesignerTab({
         }
         return undefined
       }
-      return walk(activeScope.state.executables) ?? refId
+      return walk(executables) ?? refId
     }
     if (refuseEdit() || !leaveEditor({ kind: 'constraint', constraint: followConstraint(pc) }, `pc:${pc.id || pc.refId}`)) return
+    const shownConstraint = (executables: readonly SsisExecutableDto[], constraint: SsisPrecedenceConstraintDto) => ({
+      constraint,
+      fromLabel: findLabel(executables, constraint.fromRefId),
+      toLabel: findLabel(executables, constraint.toRefId)
+    })
+    const live = () => {
+      const model = historyRef.current?.current, found = model && findConstraintAnywhere(model, pc.id)
+      return found && shownConstraint((found.eventHandler?.eventHandler ?? model).executables, found.constraint)
+    }
+    let base = pc
     setEditorTarget(shown => ({
       kind: 'constraint',
       opening: nextOpening(shown),
-      constraint: pc,
-      fromLabel: findLabel(pc.fromRefId),
-      toLabel: findLabel(pc.toRefId),
+      ...shownConstraint(activeScope.state.executables, pc),
+      current: live,
+      onFollow: () => { base = live()?.constraint ?? base },
       onApply: (updated, opened) => {
         let found = false
         commitScopeMutation('logical', scope => {
           const live = findConstraintById(scope.executables, scope.precedenceConstraints, pc.id)
           found = !!live
-          return live ? replaceConstraintInScope(scope, mergeConstraintEdit(live, { base: pc, opened, updated })) : scope
+          return live ? replaceConstraintInScope(scope, mergeConstraintEdit(live, { base, opened, updated })) : scope
         })
         return found
       }
@@ -3764,6 +3780,7 @@ export default function PackageDesignerTab({
 
     {/* PR 5B + PR 7G Calm Pro Local Execution Bar (Run Package, Run Selected, Validate Package, Pause at Start, Stop, Problems, Output dock) */}
     <RunBar
+      active={active}
       status={isStartingNewRun ? 'starting' : execStatus}
       startedAtMs={isStartingNewRun ? (startingAtMs ?? undefined) : execState?.startedAtMs}
       elapsedMs={isStartingNewRun ? undefined : execState?.elapsedMs}
@@ -3810,6 +3827,7 @@ export default function PackageDesignerTab({
         targetKind={execState.targetKind}
         message={execState.pauseMessage}
         busy={execActionBusy}
+        visible={active}
         onResume={runId => { void handleResumeExecution(runId) }}
         onStop={runId => { void handleStopExecution(runId) }}
       /> : undefined}

@@ -1760,10 +1760,8 @@ export default function DataFlowView({
    * Finds components again. Renaming the Data Flow Task gives its components other ids, and so does saving a renamed component, as an
    * Apply that links a shared script does.
    */
-  const followComponents = useCallback((comps: readonly SsisDataFlowComponentDto[]) => {
-    const owningTaskId = currentSessionTaskIdRef.current ?? undefined
+  const followComponents = useCallback((comps: readonly SsisDataFlowComponentDto[], owningTaskId = currentSessionTaskIdRef.current ?? undefined, opened = historyRef.current) => {
     const owningSession = () => owningTaskId ? taskSessionsRef.current.get(owningTaskId) : undefined
-    const opened = historyRef.current
     let known = { identities: new Map(comps.map(comp => [comp.id, opened?.identityOf(comp.id)])), history: opened, session: owningSession() }
     /** The component as it is now, by the id it had then. */
     return (askedId: string): SsisDataFlowComponentDto | undefined => {
@@ -1794,44 +1792,56 @@ export default function DataFlowView({
     const comp = liveModel.components.find(c => c.id === id)
     if (!comp) return
     const key = `comp:${comp.id || comp.refId}`
-    const edited = editedComponentRef.current, shown = edited?.live()?.id === comp.id
-    // The others too, as the editor names their columns.
-    const follow = followComponents(liveModel.components), live = () => follow(comp.id)
-    // The editor of a deleted component is not the one of a new component that has its id.
-    if (refuseEdit() || !leaveEditor({ kind: 'component', live, forceGeneric }, forceGeneric ? undefined : shown ? edited?.key : edited?.key === key ? undefined : key)) return
+    const edited = editedComponentRef.current, isOpen = edited?.live()?.id === comp.id
     const owningTaskId = currentSessionTaskIdRef.current ?? undefined
-    const owningTaskRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || ''
+    const taskRefIdNow = () => (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || ''
+    const historyNow = () => owningTaskId ? taskSessionsRef.current.get(owningTaskId)?.history : historyRef.current
+    // The Data Flow whose RefIds the form names everything by, until the form follows its component. The other components too,
+    // as it names their columns.
+    let shown = { id: comp.id, taskRefId: taskRefIdNow(), components: liveModel.components, follow: followComponents(liveModel.components) }
+    const live = () => shown.follow(shown.id)
+    // The editor of a deleted component is not the one of a new component that has its id.
+    if (refuseEdit() || !leaveEditor({ kind: 'component', live, forceGeneric }, forceGeneric ? undefined : isOpen ? edited?.key : edited?.key === key ? undefined : key)) return
     editorTaskIdRef.current = owningTaskId
-    const now = (item: SsisDataFlowComponentDto) =>
-      rekeyDataFlowComponentForTaskRename(item, owningTaskRefId, (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId)
-    /** Follows the components renamed since: the editor still names their columns by the RefIds from before. */
+    /** Gives what the form names the RefIds of now, after renames of the Data Flow Task and of components. */
     const renamer = () => {
-      const taskRefId = (owningTaskId && taskSessionsRef.current.get(owningTaskId)?.taskMeta.taskRefId) || owningTaskRefId
-      return refIdRenamer(liveModel.components.map(item => {
-        const before = remapTaskRefId(item.refId, owningTaskRefId, taskRefId)
+      const { taskRefId, components, follow } = shown, taskRefIdNew = taskRefIdNow() || taskRefId
+      const rename = refIdRenamer(components.map(item => {
+        const before = remapTaskRefId(item.refId, taskRefId, taskRefIdNew)
         return [before, follow(item.id)?.refId || before]
       }))
+      return (item: SsisDataFlowComponentDto) => withRenamedReferences(rekeyDataFlowComponentForTaskRename(item, taskRefId, taskRefIdNew), rename)
     }
     editedComponentRef.current = { key, live }
     let base = comp
     const upstream = collectUpstreamColumns(liveModel.components, liveModel.paths, comp.id)
-    setEditorTarget(shown => ({
+    setEditorTarget(last => ({
       kind: 'component',
-      opening: nextOpening(shown),
+      opening: nextOpening(last),
       component: comp,
       upstreamColumns: upstream,
       forceGeneric,
+      current: () => {
+        const component = live(), state = historyNow()?.current
+        return component && state && { component, upstreamColumns: collectUpstreamColumns(state.components, state.paths, component.id) }
+      },
+      onFollow: () => {
+        const item = live(), history = historyNow()
+        if (!item || !history) return
+        base = item
+        const { components } = history.current
+        shown = { id: item.id, taskRefId: taskRefIdNow(), components, follow: followComponents(components, owningTaskId, history) }
+      },
       nameProblem: name => {
         const item = live()
         // The name it was opened with changes nothing, whatever the canvas calls it now.
         if (!item || name.trim() === base.name.trim()) return null
-        return componentNameProblem((owningTaskId ? taskSessionsRef.current.get(owningTaskId)?.history : historyRef.current)?.current.components ?? [], item, name)
+        return componentNameProblem(historyNow()?.current.components ?? [], item, name)
       },
       onApply: (updated, opened) => {
         const item = live()
         if (!item) return owningTaskId && !taskSessionsRef.current.has(owningTaskId) && dataFlowTasksRef.current.some(task => task.id === owningTaskId) ? 'notLoaded' : false
-        const rename = renamer(), current = (edited: SsisDataFlowComponentDto) => withRenamedReferences(now(edited), rename)
-        const change = { base: current(base), opened: current(opened), updated: current(updated) }
+        const renamed = renamer(), change = { base: renamed(base), opened: renamed(opened), updated: renamed(updated) }
         commitMutation('logical', cur => replaceDataFlowComponent(cur, mergeComponentEdit(item, change)), owningTaskId ? { targetTaskId: owningTaskId } : undefined)
         base = updated
         return true

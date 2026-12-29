@@ -1,7 +1,6 @@
 // Calm Pro native Flat File Source & Flat File Destination Editor (PR 3C-1).
 // Source: Connection Manager, Retain Nulls, FileNameColumnName, output columns.
 // Destination: Connection Manager, Overwrite Data, Header text, Input -> External Column Mapping.
-import { useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
@@ -17,7 +16,7 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import Icon from '../../Icon'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
-import { useRegisterSsisEditorApply } from './editor-apply-context'
+import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface FlatFileEditorProps {
   readonly component: SsisDataFlowComponentDto
@@ -37,7 +36,7 @@ export default function FlatFileEditor(props: FlatFileEditorProps) {
 }
 
 function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCancel }: FlatFileEditorProps) {
-  const [config, setConfig] = useState<FlatFileSourceConfig>(() => parseFlatFileSourceConfig(component))
+  const [config, setConfig] = useItemState<FlatFileSourceConfig>(() => parseFlatFileSourceConfig(component))
   const nameCheck = useObjectNameCheck(config.name, nameProblem)
   const buildUpdated = () => applyFlatFileSourceConfig(component, config)
   const handleSave = (): boolean => {
@@ -150,7 +149,7 @@ function FlatFileSourceForm({ component, connections, nameProblem, onApply, onCa
 }
 
 function FlatFileDestinationForm({ component, upstreamColumns, connections, nameProblem, onApply, onCancel, onDirtyChange }: FlatFileEditorProps) {
-  const [config, setConfig] = useState<FlatFileDestinationConfig>(() => parseFlatFileDestinationConfig(component))
+  const [config, setConfig] = useItemState<FlatFileDestinationConfig>(() => parseFlatFileDestinationConfig(component))
   const nameCheck = useObjectNameCheck(config.name, nameProblem)
   const buildUpdated = () => applyFlatFileDestinationConfig(component, config)
   const handleSave = (): boolean => {

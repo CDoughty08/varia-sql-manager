@@ -21,7 +21,7 @@ import { missingLoopCondition } from './FieldProblem'
 import { unlistedSettingsNote } from './editor-router'
 import type { SsisNameProblem } from './ObjectNameField'
 import SsisPropertyGrid from '../properties/SsisPropertyGrid'
-import { useExpressionOpener, useRegisterSsisEditorApply } from './editor-apply-context'
+import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
 export interface GenericExecutablePropertyGridProps {
   readonly mode: 'executable'
@@ -101,7 +101,7 @@ function GenericExecutableGrid({
   winFormsDisabledReason
 }: GenericExecutablePropertyGridProps) {
   const openExpression = useExpressionOpener()
-  const [draft, setDraft] = useState<SsisExecutableDto>(executable)
+  const [draft, setDraft] = useItemState<SsisExecutableDto>(() => executable)
   const descriptors = useMemo(() => buildExecutablePropertyDescriptors(draft, connections), [draft, connections])
 
   const handleChange = (descriptorId: string, nextValue: string | undefined) => {
@@ -229,7 +229,7 @@ function GenericDataFlowGrid({
   onCancel,
   onDirtyChange
 }: GenericDataFlowPropertyGridProps) {
-  const [draft, setDraft] = useState<SsisDataFlowComponentDto>(component)
+  const [draft, setDraft] = useItemState<SsisDataFlowComponentDto>(() => component)
   const descriptors = useMemo(() => buildDataFlowComponentPropertyDescriptors(draft), [draft])
 
   const handleChange = (descriptorId: string, nextValue: string | undefined) => {
