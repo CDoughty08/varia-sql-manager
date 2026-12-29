@@ -295,6 +295,33 @@ describe('a grid document of SSIS Studio', () => {
     expect(css).toMatch(/\.ssis-grid-empty\.is-error > \.inline-error \{[^}]*position: sticky; left: 0; width: 100cqw;/)
   })
 
+  it('shows the message about a name in the top layer, where it neither scrolls the grid nor is cut off by it, until the other workspace covers it', async () => {
+    const shown: Element[] = [], scrolled: Element[] = [], proto = HTMLElement.prototype as { showPopover?: () => void }, own = Object.getOwnPropertyDescriptor(proto, 'showPopover')
+    Object.defineProperty(proto, 'showPopover', { configurable: true, value(this: Element) { shown.push(this) } })
+    cleanups.push(() => { if (own) Object.defineProperty(proto, 'showPopover', own); else delete proto.showPopover })
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this) })
+    cleanups.push(() => vi.restoreAllMocks())
+    const { host, type } = await mount(createElement(VariablesDock, { projectId: 'p', packageId: 'pkg', packageName: 'LoadSales', loadVariables: async () => variables, saveVariables: vi.fn(async () => variables) }))
+    host.className = 'workspace-layer'
+    act(() => host.querySelector<HTMLInputElement>('input[aria-label="Variable name RowThreshold"]')!.focus())
+    type('Variable name RowThreshold', 'a]')
+    const message = host.querySelector('.ssis-grid-name-field [role="alert"]')!
+    expect([message.getAttribute('popover'), shown, scrolled]).toEqual(['manual', [message], []])
+    await act(async () => { host.dataset.workspaceHidden = 'true'; await new Promise(resolve => setImmediate(resolve)) })
+    expect(message.isConnected).toBe(false)
+  })
+
+  it('keeps the message at its name and every refused field, a drop-down too, clear of the sticky header', () => {
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    const rule = (selector: string) => css.split('\n').find(line => line.startsWith(selector + ' {')) ?? ''
+    expect(rule('.ssis-studio-grid thead th')).toContain('position: sticky; top: 0; z-index: 2; height: 26px;')
+    expect(rule('.ssis-grid-scroll:has(> .ssis-studio-grid)')).toContain('scroll-padding-top: 26px;')
+    expect(rule('.ssis-studio-grid [data-row-field][aria-invalid="true"]')).toContain('scroll-margin-block: 30px 4px;')
+    expect(rule('.ssis-grid-name-field')).toContain('anchor-scope: --ssis-grid-name;')
+    expect(rule('.ssis-grid-name-field > input')).toContain('anchor-name: --ssis-grid-name;')
+    expect(rule('.ssis-grid-name-field > .ssis-inline-rename-error')).toMatch(/position: fixed; inset: auto; position-anchor: --ssis-grid-name; position-area: bottom span-right; position-try-fallbacks: flip-block,/)
+  })
+
   it('neither adds to nor saves parameters that were never read', async () => {
     const saveParams = vi.fn(async () => batchParams), registerDirtyDocument = vi.fn(() => ({ dispose() {} }))
     const store = new ProjectParamsSessionStore({ loadParams: async () => { throw new Error('The file is in use.') }, saveParams, setSecret: async () => true, registerDirtyDocument, markDocumentClean() {} })

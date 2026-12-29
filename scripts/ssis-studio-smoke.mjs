@@ -1001,6 +1001,41 @@ try {
   expect(await varsLayout()).toEqual(varsBefore)
   await varsGrid.getByLabel('Variable name a::b', { exact: true }).fill('BatchDate')
   await expect(varsGrid.getByRole('alert')).toHaveCount(0)
+  // In a pane two rows high the message moves nothing either, stays whole and leaves its field in sight, in the first row and in the last.
+  for (let added = 0; added < 2; added++) await varsBar.getByRole('button', { name: 'Add Variable', exact: true }).click()
+  const varsNames = varsGrid.getByLabel(/^Variable name /)
+  await expect(varsNames).toHaveCount(4)
+  await varsGrid.evaluate(node => { Object.assign(node.parentElement.style, { flex: 'none', height: '91px' }) })
+  const varsScroll = () => varsGrid.evaluate(node => ({ top: node.parentElement.scrollTop, height: node.parentElement.scrollHeight }))
+  // How far the focused field is clear of the sticky header and of the lower edge.
+  const varsRoom = () => varsGrid.evaluate(node => {
+    const field = document.activeElement.getBoundingClientRect(), view = node.parentElement.getBoundingClientRect()
+    return Math.min(field.top - node.querySelector('thead th').getBoundingClientRect().bottom, view.top + node.parentElement.clientHeight - field.bottom)
+  })
+  for (const name of [varsNames.first(), varsNames.last()]) {
+    await name.focus()
+    const before = await varsScroll(), old = await name.inputValue()
+    await name.press('End')
+    await name.press(']')
+    await expect(varsGrid.getByRole('alert')).toBeInViewport({ ratio: 1 })
+    expect(await varsScroll()).toEqual(before)
+    expect(await varsRoom()).toBeGreaterThanOrEqual(-1)
+    await name.fill(old)
+    await expect(varsGrid.getByRole('alert')).toHaveCount(0)
+  }
+  // A refused drop-down that lies under the sticky header is brought out from there.
+  await varsGrid.getByLabel('Data type for BatchDate', { exact: true }).selectOption({ label: 'Boolean' })
+  await varsGrid.evaluate(node => { node.parentElement.scrollTop = 28 })
+  await varsBar.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(varsGrid.getByLabel('Value for BatchDate', { exact: true })).toBeFocused()
+  await expect.poll(varsRoom).toBeGreaterThanOrEqual(-1)
+  await varsGrid.getByLabel('Data type for BatchDate', { exact: true }).selectOption({ label: 'String' })
+  await expect(varsRefusal).toHaveCount(0)
+  for (let left = 3; left >= 2; left--) {
+    await varsGrid.getByRole('button', { name: /^Delete variable / }).last().click()
+    await expect(varsNames).toHaveCount(left)
+  }
+  await varsGrid.evaluate(node => { node.parentElement.removeAttribute('style') })
   // Refused behind another tab, the save has its field focused once the pane is in front, over the press on its tab.
   await nativeLayout('ssisWindow.search')
   await expect(threshold).toBeHidden()
