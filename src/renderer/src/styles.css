@@ -3864,7 +3864,7 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .connect-outcome { flex: 0 1 auto; max-height: min(260px, 35vh); min-height: 0; overflow-y: auto; padding: var(--varia-space-2) var(--varia-space-4); border-top: 1px solid var(--varia-dialog-separatorBackground); }
 .connect-outcome > .field-note { margin: 0; }
 .connect-tested { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-.connect-wait, .connect-tested > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; }
+.connect-wait, .connect-tested > .field-note { display: flex; align-items: flex-start; gap: var(--varia-space-1); margin: 0; overflow-wrap: anywhere; }
 .connect-tested > .field-note[data-tone="success"] [data-icon] { color: var(--varia-successForeground); }
 /* A narrow window stacks the panes (saved servers above the form) in one scroll so neither is starved. */
 .connection-modal.connect-dialog.is-stacked { grid-template-columns: minmax(0, 1fr); }

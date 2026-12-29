@@ -157,6 +157,9 @@ describe('Connect dialog v2 form', () => {
     expect(valueOf('.connect-outcome', 'max-height')).toBe('min(260px, 35vh)')
     expect(valueOf('.connect-outcome', 'min-height')).toBe('0')
     expect(valueOf('.connect-outcome', 'overflow-y')).toBe('auto')
+    // A long server name wraps beside the spinner instead of adding a horizontal scrollbar.
+    expect(valueOf('.connect-wait, .connect-tested > .field-note', 'overflow-wrap')).toBe('anywhere')
+    expect(valueOf('.codicon[data-icon]', 'flex')).toBe('none')
     // Stacked (a narrow or zoomed window, via class or viewport media query): one scroll, splitter hidden, actions across.
     expect(valueOf('.connection-modal.connect-dialog.is-stacked', 'grid-template-columns')).toBe('minmax(0, 1fr)')
     expect(valueOf('.connection-modal.connect-dialog.is-stacked .connect-splitter', 'display')).toBe('none')
