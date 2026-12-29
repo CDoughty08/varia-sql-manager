@@ -7,6 +7,7 @@ import type { SsisSearchCategory, SsisSolutionSearchMatch } from '../../../share
 import { onUnexpectedError } from '../core/errors'
 import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
+import { isQueryDocument } from '../documents'
 import { CommandHistory } from '../quickinput/history'
 import type { QuickInputAnchor, QuickInputMessage, QuickPickAnswerItem, QuickPickItem, QuickPickOptions } from '../quickinput/QuickInputService'
 import { hitIcon, hitKindSpec, openHit } from '../search/hit-actions'
@@ -125,7 +126,8 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
     return ordered.map(document => {
       const connection = live.find(value => value.id === document.connectionId)
       const presentation = queryConnectionPresentation(document, connection, workbench.targets?.getSnapshot().find(target => target.id === document.targetId))
-      const server = presentation.disconnected ? presentation.label : presentation.displayName || presentation.server || 'Disconnected'
+      const server = !isQueryDocument(document) && !connection && !presentation.server ? ''
+        : presentation.disconnected ? presentation.label : presentation.displayName || presentation.server || 'Disconnected'
       const peers = byName.get(document.name.toLowerCase()) ?? []
       const folder = peers.length > 1 && document.file?.path
         ? distinguishingFolder(document.file.path, peers.map(peer => peer.file?.path ?? '').filter(Boolean))

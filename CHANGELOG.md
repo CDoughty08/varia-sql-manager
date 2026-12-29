@@ -91,6 +91,14 @@
 - **Wrong names and values saved in Package Variables and Project.params:** Text in a number field, or a name such as `Row]Bad::x`, was saved without a word. Such a field is now marked, its tooltip says what is wrong, and Save is refused until you correct it. For a masked secret that does not fit its data type, the type is marked. Evaluated Preview shows the error instead of the value. Packages and projects that already hold one still open.
 - **Query Store saying there are no queries while it loads:** The page showed 0 queries and asked you to select one before the list had arrived. It now says that it is loading, also when you press Refresh.
 - **View History showing no job checked:** The Log File Viewer opened from a job said "No job checked" until the server had answered. It now shows that job checked and says that its history is loading.
+- **Column headings in query editor tooltips** now line up with the values below them when you hover over a table or a procedure.
+- **Ctrl+Home in the query editor** now restores the space above the first line. Paging up to the top does the same.
+- **Search and Go to Query** no longer call Query History or other tabs with no connection “Disconnected”. A disconnected query still shows its status.
+- **Copy Raw in a narrow Cell Preview** keeps its place beside the other controls and shows just its icon when space is tight.
+- **Getting Started on a wide screen** now starts at the same left edge as its title.
+- **Filtering the guides in Getting Started** keeps the search box in place and the cards the same width, even for a single match.
+- **The sample Data Viewer in the SSIS Studio guide** now lines up amounts on the right and shows only the buttons you can use.
+- **Comparison cards in the SSIS Studio guide** now appear in pairs, or one per row in a narrow window.
 - **Column Lineage saying there are no columns while a Data Flow loads:** The pane, and its Diagnostics tab, now say that they are loading, or that the Data Flow could not be loaded.
 - **Hard to read button labels under the pointer:** Pointing at Run Profile, the main button in the IntelliSense popover or the new rows button of a live grid changed only part of its colors. The label now stays readable in both themes.
 - **Options search missed parts of some pages:** Searching Options now finds the SQL formatting rules and profile commands, Clear History, the proxy sign-in, the hint visibility presets, the theme choices, the tab styles, the live previews, the toolbar of Shortcuts and everything on the Remote Execution Host page. Each result has a button that opens its page. Searching for "remote execution host" no longer lists the page in the tree while the results say that nothing matches.

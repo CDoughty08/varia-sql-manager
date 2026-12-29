@@ -508,6 +508,12 @@ describe('shared control styles', () => {
     expect(value('.help-ssis-branch > .help-ssis-pill', 'align-self')).toBe('center')
   })
 
+  it('lays out the SSIS comparison cards in pairs and stacks them in a narrow guide', () => {
+    expect(value('.help-ssis-compare-grid', 'grid-template-columns')).toBe('repeat(2, minmax(0, 1fr))')
+    const narrow = rules.find(rule => rule.selector === '.help-ssis-compare-grid' && rule.at.includes('@container help-ssis-card (width < 39em)'))
+    expect(narrow?.declarations).toContainEqual({ property: 'grid-template-columns', value: 'minmax(0, 1fr)' })
+  })
+
   it('gives the guides\' home page the header of the guides it opens', () => {
     expect(value('[data-help-document] .document-title', 'font-size')).toBe('var(--varia-size-xl)')
     expect(value('[data-help-document] .document-header', 'min-height')).toBe('calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2))')

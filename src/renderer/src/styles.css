@@ -713,6 +713,7 @@ button.ui-button[aria-pressed="true"], button.ui-button[aria-pressed="true"]:hov
 .monaco-hover.workbench-hover.compact { pointer-events: none; }
 .monaco-hover.workbench-hover.compact { width: max-content; max-width: min(400px, calc(100vw - 16px)); }
 .monaco-hover.workbench-hover.compact .hover-contents { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.monaco-hover th { text-align: start; }
 /* Monaco's ActionWidget (Quick Fix menu) measures item content width assuming content-box sizing. */
 .action-widget { box-sizing: content-box; }
 /* So do Monaco's icon buttons: 16 px and 3 px of padding around it, in the Find box and in a panel's title. */
@@ -2208,7 +2209,7 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .profile-head > .profile-title { flex: 0 1e5 auto; min-width: calc-size(max-content, min(size, 9ch)); overflow: hidden; text-overflow: ellipsis; }
 .profile-head > .icon-button { flex-shrink: 0; }
 .results-panel-overlay > .profile-panel > .profile-sash { display: none; }
-.cell-preview-subbar { display: flex; flex-wrap: wrap; flex-shrink: 0; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
+.cell-preview-subbar { container: cell-preview-bar / inline-size; display: flex; flex-wrap: wrap; flex-shrink: 0; align-items: center; gap: 4px 6px; padding: 4px 8px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 /* One line of a fixed height and a basis of its own: what a cell adds to it (its size, a chip) wraps nothing, so the editor keeps its place. */
 .cell-preview-facts { container: cell-preview-facts / inline-size; display: flex; flex: 1 1 260px; align-items: center; gap: 6px; min-width: 0; height: 20px; }
 .cell-preview-type { flex: 0 1 auto; min-width: 32px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
@@ -2219,6 +2220,24 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .cell-preview-lang { width: 112px; height: var(--varia-control); padding: 0 5px; font-size: var(--varia-size-xs); }
 .cell-preview-copy { display: inline-flex; align-items: center; gap: 4px; height: var(--varia-control); padding: 0 7px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-xs); }
 .cell-preview-copy:hover:not(:disabled) { background: var(--varia-list-hoverBackground); }
+/* At the default panel width the bar has 363px inside its padding and border. A narrower bar uses the
+   copy icon alone. Keep the label available to screen readers, including the confirmation after copying. */
+@container cell-preview-bar (max-width: 362px) {
+  .cell-preview-actions { margin-left: 0; }
+  .cell-preview-copy { width: var(--varia-control); justify-content: center; padding: 0; }
+  .cell-preview-copy-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@container cell-preview-bar (min-width: 200px) {
+  .cell-preview-actions { min-width: 0; flex-wrap: nowrap; }
+  .cell-preview-actions > button, .cell-preview-actions > .segmented { flex: none; }
+  .cell-preview-lang { min-width: 0; text-overflow: ellipsis; }
+}
+@container cell-preview-bar (max-width: 310px) {
+  .cell-preview-actions { gap: 2px; }
+  .cell-preview-actions .segmented-option { padding-inline: 2px; }
+  .cell-preview-actions > button { width: 22px; padding: 0; }
+  .cell-preview-lang { padding-inline: 2px; }
+}
 .state-chip-trigger.cell-preview-chip { padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; }
 .state-chip-trigger.cell-preview-chip[data-tone="warning"], .state-chip-trigger.cell-preview-chip[data-tone="warning"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .state-chip-trigger.cell-preview-chip[data-tone="info"], .state-chip-trigger.cell-preview-chip[data-tone="info"]:is(:hover, [aria-expanded="true"]) { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
@@ -5761,7 +5780,8 @@ div.activity-pane-empty { display: flex; align-items: center; justify-content: c
 [data-help-document] .document-header { min-height: calc(max(var(--varia-control), var(--varia-line-xl)) + var(--varia-space-3) + var(--varia-space-2)); }
 [data-help-document] .document-title { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
 [data-help-guide] .document-section-title { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
-.help-home { max-width: 72em; margin: 0 auto; padding: var(--varia-space-5); }
+[data-help-document] > .document-content { scrollbar-gutter: stable; }
+.help-home { max-width: 72em; padding: var(--varia-space-5) var(--varia-space-4); }
 .help-intro p { margin: var(--varia-space-2) 0; max-width: 72em; }
 .help-intro h2 { font-size: var(--varia-size-xl); line-height: var(--varia-line-xl); }
 .help-muted { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
@@ -5773,6 +5793,7 @@ div.activity-pane-empty { display: flex; align-items: center; justify-content: c
 .help-search { display: flex; flex-direction: column; gap: var(--varia-space-2); margin-top: var(--varia-space-5); }
 .help-search > .search-field { max-width: 40em; }
 .help-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr)); gap: var(--varia-space-4); }
+.help-home .help-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 18em), 1fr)); }
 .help-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--varia-space-3); text-align: left; white-space: normal; padding: var(--varia-space-4); border: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
 .help-card strong { font-size: var(--varia-size-lg); line-height: var(--varia-line-lg); }
 .help-card span { line-height: var(--varia-line-md); }
@@ -5904,7 +5925,8 @@ button.help-ssis-stage[aria-pressed="true"] { background: var(--varia-chip-activ
 }
 @container help-ssis-card (max-width: 460px) { .help-ssis-designer-mini { grid-template-columns: minmax(0, 1fr); } }
 .help-ssis-mini-code { display: block; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); overflow-wrap: anywhere; }
-.help-ssis-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19em), 1fr)); gap: var(--varia-space-3); margin: 0; }
+.help-ssis-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); margin: 0; }
+@container help-ssis-card (width < 39em) { .help-ssis-compare-grid { grid-template-columns: minmax(0, 1fr); } }
 .help-ssis-compare-cell { padding: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); display: flex; flex-direction: column; gap: var(--varia-space-1); }
 .help-ssis-compare-cell dt { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .help-ssis-compare-cell dd { margin: 0; font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
@@ -5921,6 +5943,7 @@ button.help-ssis-stage[aria-pressed="true"] { background: var(--varia-chip-activ
 .help-ssis-mini-table { width: 100%; border-collapse: collapse; font-size: var(--varia-size-xs); }
 .help-ssis-mini-table th, .help-ssis-mini-table td { text-align: left; padding: var(--varia-space-1) var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); }
 .help-ssis-mini-table th { color: var(--varia-descriptionForeground); font-weight: 600; }
+.help-ssis-mini-table .help-ssis-amount { text-align: right; }
 .help-ssis-gantt { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .help-ssis-gantt-row { display: grid; grid-template-columns: minmax(0, 9.5em) minmax(0, 1fr) auto; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); }
 .help-ssis-gantt-meta { display: flex; flex-direction: column; min-width: 0; }
