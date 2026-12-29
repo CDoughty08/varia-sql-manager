@@ -1,3 +1,5 @@
+/* Tells a popout that this sheet applies there (popouts/popout-document.ts, unstyledBounds). */
+:root { --popout-styled: 1; }
 :root { --varia-font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Ubuntu, Cantarell, 'Noto Sans', sans-serif; --varia-font-mono: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', monospace; font-family: var(--varia-font-ui); color: var(--varia-foreground); background: var(--varia-editor-background); font-synthesis: none; }
 /* Metric tokens, as src/shared/theme/metrics.ts defines them (tests/theme-css.test.ts compares the two). */
 :root { --varia-size-xs: 11px; --varia-line-xs: 16px; --varia-size-sm: 12px; --varia-line-sm: 16px; --varia-size-md: 13px; --varia-line-md: 20px; --varia-size-lg: 15px; --varia-line-lg: 20px; --varia-size-xl: 20px; --varia-line-xl: 26px; --varia-space-0: 2px; --varia-space-1: 4px; --varia-space-2: 8px; --varia-space-3: 12px; --varia-space-4: 16px; --varia-space-5: 24px; --varia-space-6: 32px; --varia-radius-sm: 4px; --varia-radius-lg: 8px; --varia-radius-pill: 999px; --varia-shadow-glow: 0 0px 10px; --varia-shadow-menu: 0 4px 12px; --varia-shadow-popover: 0 8px 24px; --varia-shadow-dialog: 0 16px 48px; --varia-motion-fast: 80ms; --varia-motion-base: 120ms; --varia-motion-move: 180ms; --varia-motion-spin: 1500ms; --varia-motion-pulse: 2000ms; --varia-motion-delay: 300ms; --varia-motion-ease: cubic-bezier(0.2, 0, 0, 1); --varia-glyph-badge: 9px; --varia-glyph-sm: 12px; --varia-glyph-md: 16px; --varia-glyph-lg: 24px; --varia-progress: 4px; --varia-progressThin: 2px; --varia-resultTab: 240px; --varia-optionsLabel: 240px; --varia-optionsControl: 220px; --varia-header: 40px; --varia-bar: 36px; --varia-documentTab: 40px; --varia-control: 26px; --varia-row: 22px; --varia-status: 24px; }
@@ -6643,6 +6645,9 @@ span.help-variants { display: inline-grid; grid-template-columns: auto; min-widt
 /* A narrow tab's filters fold into a popover, and its tiles take less, so the rows have the height. */
 .ssis-filter-fold { display: flex; align-items: center; gap: var(--varia-space-2); min-width: 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); }
 .ssis-filter-fold .chip-count { min-width: 1ch; }
+/* One line at any width, and the way back no taller than the Filters button: neither may move the rows. The window gives up its room first. */
+.ssis-filter-window { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssis-monitor .ssis-filter-fold > .ssis-preview-picker { display: block; align-self: auto; flex: 0 1 auto; min-width: 0; height: var(--varia-control); padding-block: 0; margin: 0; margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis; }
 .state-chip-popover.ssis-filters-popover { width: min(560px, calc(100vw - 16px)); max-width: none; }
 .ssis-monitor[data-compact="true"] .ssis-tile .tile { padding: var(--varia-space-1) var(--varia-space-2); min-width: 0; }
 /* The preview's place before a run is chosen. */
@@ -7903,6 +7908,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-suspend-pick { padding: 2px var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-chip-background); color: var(--varia-chip-foreground); font-size: var(--varia-size-xs); }
 .agent-suspend-pick[aria-pressed="true"] { border-color: var(--varia-chip-activeBorder); background: var(--varia-chip-activeBackground); color: var(--varia-chip-activeForeground); transition: none; }
 .agent-suspend-pop-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--varia-space-1); margin-top: var(--varia-space-1); }
+.kept-connection-identity { margin: 0; padding: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
+.kept-connection-picker > select { min-width: 0; flex: 1; max-width: 100%; }
 .agent-suspend-inspect, .agent-suspend-restore, .agent-suspend-dismiss { display: flex; flex-direction: column; gap: var(--varia-space-2); }
 .agent-suspend-list-block { display: flex; flex-direction: column; gap: 4px; }
 .agent-suspend-list-title { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }

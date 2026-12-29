@@ -27,7 +27,7 @@ import { decodeKeptState, encodeKeptState, keptAgentText } from '../../../shared
 import type { QueryDocument } from '../documents'
 import { leaveFields, shownProblems, stillMissing, type RequiredSeen } from '../../../shared/agent/required.ts'
 import { DocumentFeedback, errorInDocument, namedNotice, type DocumentNotices } from './document-feedback'
-import { liveConnectionOn } from './kept-documents'
+import { liveConnectionOn, liveTargetConnection } from './kept-documents'
 
 export type SchedulesView = 'all' | 'unused' | 'disabled'
 /** The grid with the selected schedule's editor, or the Timeline of when jobs run (AG-14). */
@@ -812,12 +812,13 @@ ${scheduleId}`, pending = this.jobReads.get(key)
     const view: SchedulesView = extra['view'] === 'unused' || extra['view'] === 'disabled' ? extra['view'] : 'all'
     const filter = typeof extra['filter'] === 'string' ? extra['filter'].slice(0, 256) : ''
     const selected = typeof extra['selected'] === 'string' && (extra['selected'] === newScheduleKey || extra['selected'] in drafts || model.schedules.some(record => String(record.id) === extra['selected'])) ? extra['selected'] : undefined
-    const document = this.options.documents.openKeptCustom('agentSchedules', agentSchedulesTabName(value.server), kept.database ?? 'msdb', kept.targetId)
-    if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
-    this.put({ id: document.id, server: value.server, phase: 'ready', model, view, filter, ...selected !== undefined ? { selected } : {}, drafts, revision: 1, restored: true })
-    this.options.documents.setDirty(document.id, true)
     const live = liveConnectionOn(this.options.connections, this.options.targetIdOf, kept.targetId)
-    if (live) this.options.documents.update?.(document.id, { connectionId: live })
+    const server = live ? (live.displayName || live.server) : value.server
+    const document = this.options.documents.openKeptCustom('agentSchedules', agentSchedulesTabName(server), kept.database ?? 'msdb', kept.targetId)
+    if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
+    this.put({ id: document.id, server, phase: 'ready', model, view, filter, ...selected !== undefined ? { selected } : {}, drafts, revision: 1, restored: true })
+    this.options.documents.setDirty(document.id, true)
+    if (live) this.options.documents.update?.(document.id, { connectionId: live.id })
     return document
   }
   attachesOnReconnect(id: string): boolean { return !!this.get(id)?.restored }
@@ -853,6 +854,20 @@ ${scheduleId}`, pending = this.jobReads.get(key)
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  rebindKeptTarget(id: string, connectionId: string, targetId: string): boolean {
+    const state = this.get(id)
+    if (this.disposed || !state?.restored || this.live(id)) return false
+    const connection = liveTargetConnection(this.options.connections, this.options.targetIdOf, connectionId, targetId)
+    if (!connection) return false
+    this.targetBindings.bindTarget(id, targetId)
+    this.rereadOn.delete(id)
+    const server = connection.displayName || connection.server
+    if (state.server !== server) {
+      this.patch(id, { server })
+      this.options.documents.update?.(id, { name: agentSchedulesTabName(server) })
+    }
+    return true
+  }
   closed(id: string): void {
     this.feedback.clear(id)
     this.rereadOn.delete(id)

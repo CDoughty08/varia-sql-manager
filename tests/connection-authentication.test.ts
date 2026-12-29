@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { ConnectionAuthenticationGuard } from '../src/main/connection-authentication'
-import { connectionTargetOptions, type ConnectionWorkspace } from '../src/shared/connection-targets'
+import { sanitizeRecoveryWriteTarget } from '../src/main/recovery-write'
+import { connectionTargetLimits, connectionTargetOptions, findMatchingLiveSqlServerTarget, type ConnectionTarget, type ConnectionWorkspace } from '../src/shared/connection-targets'
+import type { RecoveryWrite } from '../src/shared/files/recovery'
 import type { ConnectionOptions } from '../src/shared/contracts'
 
 const options: ConnectionOptions = { server: 'server', database: 'Sales', authentication: 'sql', username: 'reader', trustServerCertificate: false }
@@ -71,5 +73,60 @@ describe('main-owned target authentication evidence', () => {
     expect(() => guard.prepare(options, update)).toThrow('identity changed')
     expect(() => guard.prepare({ ...typed, server: 'another' }, update)).toThrow('identity changed')
     expect(() => guard.prepare(typed, { ...update, expectedPrincipal: { ...principal, id: 'another-account' } })).toThrow('identity changed')
+  })
+})
+
+describe('the account of a target recovered from an AutoRecover copy', () => {
+  const recoveredFixture = () => {
+    const id = randomUUID(), target = { options: connectionTargetOptions(options), expectedPrincipal: principal }
+    // What the page registers on Recover and exports at a close: whatever account it claims is not main's evidence.
+    const page = (claimed: { id: string } = principal): ConnectionWorkspace => ({ version: 1, targets: [{ id, options: target.options, details: { autoReconnect: 'inherit' }, expectedPrincipal: { ...principal, ...claimed }, inExplorer: false, resumeWanted: false }] })
+    return { id, target, page, guard: new ConnectionAuthenticationGuard() }
+  }
+
+  it('is kept by a quit before its server connected, so the next run still matches the same server and account', () => {
+    const { id, target, page, guard } = recoveredFixture()
+    guard.recover(id, target)
+    const kept = guard.project(page())
+    expect(kept.targets[0]).toMatchObject({ id, options: target.options, expectedPrincipal: principal, resumeWanted: false })
+    // Projected again, as a page reload does, the account stays.
+    expect(guard.project(kept)).toEqual(kept)
+
+    const next = new ConnectionAuthenticationGuard()
+    next.restore(kept)
+    const restored = next.project(kept).targets[0]
+    const live = { ...restored, id: randomUUID(), lifecycle: { state: 'connected', handle: { id: randomUUID(), generation: 1 } } } as ConnectionTarget
+    expect(findMatchingLiveSqlServerTarget([live], { options: target.options, expectedPrincipal: restored.expectedPrincipal })?.id).toBe(live.id)
+    expect(next.evidence(id)).toMatchObject({ expectedPrincipal: principal })
+  })
+  it('never comes from the page, and never lets startup sign in to the target', () => {
+    const { id, target, page, guard } = recoveredFixture()
+    expect(guard.project(page()).targets[0].expectedPrincipal).toBeUndefined()
+    guard.recover(id, target)
+    const forged = page({ id: 'admin' }).targets[0]
+    expect(guard.project({ version: 1, targets: [{ ...forged, options: connectionTargetOptions({ ...options, server: 'another' }), resumeWanted: true }] }).targets[0])
+      .toMatchObject({ options: target.options, expectedPrincipal: principal, resumeWanted: false })
+    expect(guard.resolve(id)).toBeUndefined()
+    expect(() => guard.prepare(options, { targetId: id, mode: 'background' })).toThrow('Choose this target explicitly')
+  })
+  it('is written again with later AutoRecover copies, which survive another page and other targets being dropped', () => {
+    const { id, target, guard } = recoveredFixture()
+    const write: RecoveryWrite = { id: randomUUID(), name: 'Schedules', kind: 'agentSchedules', eol: 'lf', targetId: id, target: { options: target.options, expectedPrincipal: { ...principal, id: 'admin' } }, text: '{}' }
+    expect(sanitizeRecoveryWriteTarget(write, guard.evidence(id)).target?.expectedPrincipal).toBeUndefined()
+    guard.recover(id, target)
+    guard.retain(new Set())
+    expect(sanitizeRecoveryWriteTarget(write, guard.evidence(id)).target?.expectedPrincipal).toEqual(principal)
+  })
+  it('gives way to the account the target signs in with, goes with the target, and is bounded', () => {
+    const { id, target, guard } = recoveredFixture(), revision = guard.revision
+    guard.recover(id, target)
+    expect(guard.revision).toBeGreaterThan(revision)
+    guard.remember(id, options, { principal: { ...principal, id: 'other' } })
+    expect(guard.evidence(id)?.expectedPrincipal).toMatchObject({ id: 'other' })
+    guard.forget(id)
+    expect(guard.evidence(id)).toBeUndefined()
+    guard.recover(id, target)
+    for (let count = 0; count < connectionTargetLimits.targets; count++) guard.recover(randomUUID(), target)
+    expect(guard.evidence(id)).toBeUndefined()
   })
 })

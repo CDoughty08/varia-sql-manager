@@ -2900,7 +2900,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Session prompts | 1,024 queries, names ≤ 512 characters, 10 listed by name; 15 s for cancelled queries to stop | zod and renderer |
 | Files main opens | 32 at a time (Open, command line, second instance, macOS open-file, drop); paths ≤ 4,096 characters; errors ≤ 600 characters; change checks 2 at a time (counting those past their 2 s), none again for a file whose last has not settled | zod and main |
 | Recent Files | 50 entries in `recent-files.json` (≤ 256 KiB); 1 – 24 shown; names ≤ 260 characters; menu paths ≤ 60 | zod and main |
-| AutoRecover | 64 records and 256 MiB in `WorkbenchAutoRecover/`, 32 MiB each, read or written; text ≤ the kind's limit (5,000,000 characters for a query, 4,194,304 for a value, 8,388,608 for a plan); names ≤ 512, servers ≤ 256, databases ≤ 128 (BigQuery datasets ≤ 1,024), paths ≤ 4,096 characters; 256 ids a discard; every 1 – 60 minutes, kept 1 – 90 days | zod, renderer and main |
+| AutoRecover | 64 records and 256 MiB in `WorkbenchAutoRecover/`, 32 MiB each, read or written; text ≤ the kind's limit (5,000,000 characters for a query, 4,194,304 for a value, 8,388,608 for a plan); names ≤ 512, servers ≤ 256, databases ≤ 128 (BigQuery datasets ≤ 1,024), paths ≤ 4,096 characters; 256 ids a discard; every 1 – 60 minutes, kept 1 – 90 days; a kept draft's `target` as a session's targets | zod, renderer and main |
 | Server file picker | paths 1 – 260 UTF-16 code units, absolute, no U+0000 – U+001F or `*?"<>|`; ≤ 2,000 entries a folder (`truncated`), 10 s a listing (15 s deadline) | zod and backend |
 | Restore Database | 1 – 64 backup files (server paths as above); ≤ 1,024 databases and 1,024 sets a history or media read (`…Truncated`); ≤ 1,024 sets and 1,000 moves a restore; a file restore ≤ 1,024 sets, 256 files, 256 filegroups, 2,100 parameters; set names ≤ 128, ids ≤ 36 characters, LSNs ≤ 25 digits, positions 1 – 32,767; 120 s a read (130 s deadline) | zod and backend |
 | Object Explorer requests | node names 1 – 128 UTF-16 code units, or a kind's own bound up to 260 (`maxName`, only kinds without folders or rows of their own); other identity names (SSIS folders, projects) 1 – 128; no U+0000; pages of 1 – 2,000 nodes; cursors ≤ 1,650 characters; 1 – 256 ids a cancel | zod and backend |
@@ -3128,8 +3128,8 @@ and reports that block skipped.
   records without the file's path (a kept query reopens with its text and no file; a clean tab that kept only its path
   does not reopen), and Recent Files neither reads nor writes `recent-files.json`, listing only that run's dialogs'
   files. Other store content (text, names, settings, layouts, themes) is still read from the profile.
-- **AutoRecover** (`varia:recovery-write`, `-list`, `-take`, `-discard`, strict zod) writes query text only, never
-  results, connections or credentials, to `<userData>/WorkbenchProfile-v2/WorkbenchAutoRecover/<uuid>.json` (a lower-case uuid; a file named in upper case still counts against the caps,
+- **AutoRecover** (`varia:recovery-write`, `-list`, `-take`, `-discard`, strict zod) writes the text of queries and the kept state of
+  Agent documents and Table Designer drafts, never results, passwords, tokens or credential references, to `<userData>/WorkbenchProfile-v2/WorkbenchAutoRecover/<uuid>.json` (a lower-case uuid; a file named in upper case still counts against the caps,
   is quarantined rather than offered, and is purged; folder 0700, records 0600 on POSIX, atomic, never logged). The page
   names records by uuid and files by opaque id. A record belongs to the main process and renderer generation that wrote
   it (the page the main frame had committed when the message arrived, so a page being replaced by a reload still writes as
@@ -3138,7 +3138,11 @@ and reports that block skipped.
   two tabs. Writes stop while AutoRecover is off and once a close is approved; an approved close deletes the page's
   records first. Invalid records are quarantined and never offered; records, quarantined records and interrupted writes
   older than the retention are deleted at startup, only once settings were read, and not when settings.json held a
-  retention that was reset because the file or that value was invalid.
+  retention that was reset because the file or that value was invalid. An Agent document's or Table Designer draft's record
+  also holds its connection target (`target`: server, database, authentication, user name, TLS and advanced settings, labels,
+  saved-profile id and verified account id). Main writes the settings and account it knows itself, from its pin or from the
+  record the page recovered the draft from, and drops an account only the page claims. A recovered target's account also goes
+  into the session, sealed as others are, but without reconnect intent, so nothing signs in to it unasked.
 - **Hot exit** (`varia:session-write`, `varia:session-take`, strict zod; docs/hot-exit.md) writes open text tabs' names,
   unsaved text (untitled tabs included), line endings, file paths, server and database names to `<userData>/WorkbenchProfile-v2/WorkbenchSession/session.json` on an approved
   close (0700/0600 on POSIX, atomic, at most 64 tabs and 64 MB, also the non-secret connection workspace: targets' sanitized options, expected account,
