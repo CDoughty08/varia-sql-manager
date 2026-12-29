@@ -47,7 +47,8 @@ export function settled(selection: StepSelection, steps: readonly AgentStepDraft
   const back = steps.filter(item => item.name === goneStep)
   if (back.length === 1) { step = back[0]!.key; stepPicked = runDefault ? undefined : true; goneStep = undefined }
   if (shown && runDefault) {
-    const failed = rows && failedStep(rows), key = failed && stepOfRow(steps, rows, failed)
+    // Nobody picked it, so it is the step the run names or none: a step of another name may only have got the failed one's id.
+    const failed = rows && failedStep(rows), drawn = failed && stepOfRow(steps, rows, failed), key = steps.find(item => item.key === drawn)?.name === failed?.name ? drawn : undefined
     if (rows) { goneStep = key === undefined ? failed?.name : undefined; runPass = failed?.instance ?? runPass; step = key ?? step }
     runDefault = undefined
   }

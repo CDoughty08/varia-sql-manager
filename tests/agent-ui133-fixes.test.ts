@@ -663,6 +663,8 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
     // A default whose failed step is gone selects none.
     expect(filled({ step: 's1', runDefault: true }, rest, rows)).toEqual(gone)
     expect(filled({ step: 's1', runDefault: true }, all, rows)).toEqual({ step: 's2', runPass: 12 })
+    // Nor does it take the step that has the failed one's id since a save, or a new name.
+    expect(filled({ step: 's1', runDefault: true }, [all[0]!, step('s2', 'Shape'), all[2]!], rows)).toEqual(gone)
     expect(filled({ step: 's1', runDefault: true }, all, 'live')).toEqual({ step: 's1' })
     // A step that came back counts as picked, the first step in place of one that is gone does not.
     expect(filled(gone, all)).toEqual({ step: 's2', stepPicked: true, runPass: 12 })
@@ -749,7 +751,7 @@ describe('SQL Server Agent UI fixes (Batch 9)', () => {
         await events[event]!()
         if (awaited && overlay() === 'live') awaited = false
         if (awaited && overlay() === 'last' && rowsRead()) {
-          const failed = failedOf(jobs.history.get(id)!.selected!.instance), own = found(failed)
+          const failed = failedOf(jobs.history.get(id)!.selected!.instance), own = steps().find(step => step.name === failed)?.name
           awaited = false
           note('default')
           if (own) { step = own; gone = undefined } else gone = failed
