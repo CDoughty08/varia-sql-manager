@@ -471,7 +471,18 @@ export default function ProjectParamsTab({
               </td>
               <td className="ssis-cell-mono">
                 {row.sensitive ? <div className="ssis-secret-cell">
-                  {isEditingSecret ? <div className="ssis-secret-editor">
+                  {isEditingSecret ? <div
+                    className="ssis-secret-editor"
+                    onKeyDown={event => {
+                      if (event.key === 'Escape' && !secretBusy) {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        secretReturnFocusKeyRef.current = row.localKey
+                        setEditingSecretKey(null)
+                        editSecretDraft('')
+                      }
+                    }}
+                  >
                     <input
                       ref={secretInputRef}
                       type="password"
@@ -488,13 +499,6 @@ export default function ProjectParamsTab({
                         if (event.key === 'Enter') {
                           event.preventDefault()
                           if (!secretBusy && secretDraft.length > 0) void commitSecretDraft(row)
-                        }
-                        if (event.key === 'Escape') {
-                          event.preventDefault()
-                          event.stopPropagation()
-                          secretReturnFocusKeyRef.current = row.localKey
-                          setEditingSecretKey(null)
-                          editSecretDraft('')
                         }
                       }}
                     />

@@ -11175,6 +11175,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-env-matrix-tab { container: ssis-env-matrix / inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .ssis-env-matrix-tab > .ssis-studio-toolbar > .ui-button { flex: none; }
 .ssis-env-matrix-tab > .ssis-studio-toolbar > .ssis-toolbar-overflow { position: sticky; right: 0; z-index: 1; flex: none; align-self: stretch; display: flex; align-items: center; background: var(--varia-sideBar-background); box-shadow: var(--varia-space-3) 0 var(--varia-sideBar-background); }
+.ssis-env-matrix-tab > .ssis-studio-toolbar > .ssis-toolbar-overflow:empty { display: none; }
 @container ssis-env-matrix (max-width: 560px) {
   .ssis-env-add-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ssis-env-matrix-tab > .ssis-studio-toolbar { gap: var(--varia-space-1); }
@@ -16406,9 +16407,9 @@ button.qs-plan-legend-pill.is-selected, button.qs-plan-legend-pill.is-selected:h
     /* Clear of the edge, where the page beside it has the ring's color. */
     &:focus-visible { outline: 2px solid HighlightText; outline-offset: -3px; }
     /* What is inside inherits the opt-out, and with it the theme's own colours, which rules of any weight set. */
-    & :not(.connection-swatch, .connect-live-dot, .live-dot, .inspector-tab-dot, .ssis-port-dot, .ssis-port-mig-changed-dot, .ssis-corner-count, .ssis-sol-color-dot, .agent-step-track > i, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
+    & :not(.connection-swatch, .connect-live-dot, .live-dot, .inspector-tab-dot, .ssis-port-dot, .ssis-port-mig-changed-dot, .dirty-dot, .ssis-corner-count, .ssis-sol-color-dot, .agent-step-track > i, .options-theme-preview, .options-theme-preview *) { color: HighlightText !important; background-color: transparent !important; border-color: currentColor !important; outline-color: currentColor !important; }
     & .live-dot { background: HighlightText; }
-    & .inspector-tab-dot, & .ssis-port-dot, & .ssis-port-mig-changed-dot { background: HighlightText; }
+    & .inspector-tab-dot, & .ssis-port-dot, & .ssis-port-mig-changed-dot, & .dirty-dot { background: HighlightText; }
     /* It covers the icon under it in the fill of the button. */
     & .ssis-corner-count { background: Highlight; box-shadow: 0 0 0 1px Highlight; }
   }

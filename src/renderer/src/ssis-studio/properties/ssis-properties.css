@@ -718,7 +718,7 @@
 
 .ssis-lineage-tab-bar {
   flex: none;
-  height: var(--varia-row);
+  height: var(--varia-bar);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -734,7 +734,6 @@
   align-items: center;
   gap: var(--varia-space-1);
   min-width: 0;
-  height: var(--varia-row);
   color: var(--varia-descriptionForeground);
 }
 
@@ -769,6 +768,11 @@
   height: var(--varia-control);
   padding: 0 var(--varia-space-2);
   font-size: var(--varia-size-xs);
+}
+
+.ssis-props-picker > .ssis-pane-package {
+  flex: 0 1 auto;
+  max-width: 120px;
 }
 
 .ssis-props-body {

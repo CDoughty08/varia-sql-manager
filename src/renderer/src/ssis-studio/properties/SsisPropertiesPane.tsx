@@ -651,7 +651,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       actionIcon={pickerAction?.icon}
       actionTitle={pickerAction?.title}
       onAction={pickerAction?.onAction}
-      trailing={hasOuterTab ? <>{pinButton}<PaneMenuButton workspace="ssis" pane="properties" /></> : undefined}
+      trailing={hasOuterTab ? <>{packageElsewhere}{pinButton}<PaneMenuButton workspace="ssis" pane="properties" /></> : undefined}
     />
 
     {/* Main Property Grid Body */}

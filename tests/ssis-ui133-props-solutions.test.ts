@@ -208,6 +208,10 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     act(() => { properties.revertDraft('project:proj-1', { silent: true }) })
     expect(host.querySelector('[data-ssis-node-key="project:proj-1"] .dirty-dot')).toBeNull()
     expect(host.querySelector('[data-ssis-node-key="pkg:proj-1:pkg-1"] .dirty-dot')).not.toBeNull()
+
+    // Forced-colors selected rows keep .dirty-dot visible in HighlightText rather than clearing its background
+    expect(stylesCss).toMatch(/:not\([^)]*\.dirty-dot[^)]*\)\s*\{\s*color:\s*HighlightText !important;\s*background-color:\s*transparent !important;/)
+    expect(stylesCss).toMatch(/&\s*\.inspector-tab-dot[^}]*&\s*\.dirty-dot\s*\{\s*background:\s*HighlightText;\s*\}/)
   })
 
   it('UI-185 & UI-215: ProjectParamsTab focuses secret input and returns focus on Escape/Cancel/Set, widens & scrolls override preview with full tooltip', async () => {
@@ -240,6 +244,15 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(document.activeElement).toBe(pwdInput)
 
     act(() => { pwdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(host.querySelector('input[type="password"]')).toBeNull()
+    expect(document.activeElement).toBe(secretBtn())
+
+    // Escape while focus is on Cancel (or Set) also closes the editor and returns focus to the trigger button
+    act(() => { secretBtn().click() })
+    const cancelForEsc = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Cancel')!
+    act(() => { cancelForEsc.focus() })
+    expect(document.activeElement).toBe(cancelForEsc)
+    act(() => { cancelForEsc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(host.querySelector('input[type="password"]')).toBeNull()
     expect(document.activeElement).toBe(secretBtn())
 
@@ -365,6 +378,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(stylesCss).toContain('.ssis-env-matrix-tab { container: ssis-env-matrix / inline-size;')
     expect(stylesCss).toContain('@container ssis-env-matrix (max-width: 560px)')
     expect(stylesCss).toContain('.ssis-env-matrix-tab > .ssis-studio-toolbar > .ssis-toolbar-overflow { position: sticky; right: 0;')
+    expect(stylesCss).toContain('.ssis-env-matrix-tab > .ssis-studio-toolbar > .ssis-toolbar-overflow:empty { display: none; }')
   })
 
   it('UI-231, UI-301, UI-302 & UI-305: Properties and Column Lineage share header rules, avoid duplicate titles/close when tabbed, show header when alone, and keep toolbox/project icons consistent', () => {
@@ -465,9 +479,13 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     expect(host.querySelector('.ssis-properties-pane [aria-label="Close Properties"]')).toBeNull()
     expect(host.querySelector('.ssis-props-picker [aria-label="Pin Properties target"]')).not.toBeNull()
     expect(host.querySelector('.ssis-props-picker .pane-menu')).not.toBeNull()
+    // Tabbed Properties still shows PanePackageName inline in the fixed-height picker when its package is not in front
+    expect(host.querySelector('.ssis-props-picker .ssis-pane-package')?.textContent).toBe('LoadSales.dtsx')
     expect(host.querySelector('.ssis-column-lineage-pane .pane-header')).toBeNull()
     expect(host.querySelector('.ssis-column-lineage-pane [aria-label="Close Column Lineage"]')).toBeNull()
     expect(host.querySelector('.ssis-lineage-tab-bar .pane-menu')).not.toBeNull()
+    // Tabbed Column Lineage bar is tall enough (--varia-bar) for its 26px PaneMenuButton
+    expect(propertiesCss).toMatch(/\.ssis-lineage-tab-bar\s*\{[^}]*height:\s*var\(--varia-bar\)/)
 
     // Clicking Close Column Lineage when alone calls onRequestClose
     act(() => {
