@@ -4,7 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DockviewGroupPanel } from 'dockview-react'
-import { returnFocusTo } from '../src/renderer/src/core/focus'
+import { domFocusAdapter, returnFocusTo } from '../src/renderer/src/core/focus'
 import { GestureService } from '../src/renderer/src/core/gestures'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -1519,15 +1519,51 @@ describe('editor group tab shelves', () => {
       }
       const press = (target: HTMLElement, key: string) => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
 
-      it.each([false, true])('stays where it was scrolled when a menu gives it back (layout refreshed meanwhile: %s)', refreshed => {
+      // Menus and the quick input give focus back in the one way, dialogs in the other.
+      const ways = {
+        menu: (tab: HTMLElement) => domFocusAdapter({ getSnapshot: () => ({ documents: [], activeId: '' }), focusActive: () => {} } as unknown as Parameters<typeof domFocusAdapter>[0]).restore(tab),
+        dialog: (tab: HTMLElement) => returnFocusTo(tab)
+      }
+      it.each([['menu', false], ['menu', true], ['dialog', false], ['dialog', true]] as const)('stays where it was scrolled when a %s gives it back (layout refreshed meanwhile: %s)', (way, refreshed) => {
         const { view, places, outside, drawn } = scrolledAway(), before = places()
         outside.focus()
         if (refreshed) view.layout.refresh()
         press(outside, 'ArrowDown')
         press(outside, 'Escape')
-        returnFocusTo(view.nodes.get('q1'))
+        ways[way](view.nodes.get('q1')!)
         drawn()
         expect(places()).toEqual(before)
+      })
+
+      describe.each(['menu', 'dialog'] as const)('from a %s, while the OS has not focused the window', way => {
+        const late = (between: (outside: HTMLElement, q1: HTMLElement) => void) => {
+          const shelf = scrolledAway(), { view, places, outside, drawn } = shelf, before = places(), q1 = view.nodes.get('q1')!
+          outside.focus()
+          view.layout.refresh()
+          vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+          // Chromium makes it the active element at once and sends `focusin` when the window gets the focus.
+          const hold = (event: Event) => { event.stopImmediatePropagation() }
+          window.addEventListener('focusin', hold, true)
+          ways[way](q1)
+          window.removeEventListener('focusin', hold, true)
+          vi.mocked(document.hasFocus).mockRestore()
+          expect(document.activeElement).toBe(q1)
+          between(outside, q1)
+          if (document.activeElement === q1) q1.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+          else q1.focus({ preventScroll: true })
+          drawn()
+          return { before, after: places() }
+        }
+        it('stays where it was scrolled when the focus arrives', () => {
+          const { before, after } = late(() => {})
+          expect(after).toEqual(before)
+        })
+        it.each([
+          ['input came first', (outside: HTMLElement) => { press(outside, 'a') }],
+          ['the focus went elsewhere first', (outside: HTMLElement) => { outside.focus() }]
+        ] as const)('counts as any other focus when %s', (_what, between) => {
+          expect(late(between).after[0]).toBe(0)
+        })
       })
 
       it.each([false, true])('shows the tab the user moves it to with Tab (layout refreshed meanwhile: %s)', refreshed => {
@@ -1595,13 +1631,84 @@ describe('editor group tab shelves', () => {
       })
     })
 
-    it('shows a tab that had the keyboard before when a script or a screen reader focuses it again', () => {
+    describe.each([['one row', 1], ['stacked rows', 4]] as const)('when another tab changes places, in %s', (_name, rows) => {
+      const axis = rows === 1 ? 0 : 1
+      const start = (active: string) => {
+        const shelf = strip(600, 12, rows), { view, box, pointer, drawn } = shelf
+        if (rows > 1) view.size.height = 72
+        view.activate(active)
+        pointer('pointerenter')
+        const put = (id: string, to: number, pinned?: boolean) => {
+          const at = view.tabs.findIndex(tab => tab.id === id), [tab] = view.tabs.splice(at, 1), [panel] = view.group.panels.splice(at, 1)
+          if (pinned !== undefined) Object.assign(tab, { pinned })
+          // Dockview takes the tab out before it puts it in again, and the strip can be laid out in between.
+          view.layout.refresh()
+          view.tabs.splice(to, 0, tab)
+          view.group.panels.splice(to, 0, panel)
+          view.documents.set([...view.tabs])
+          view.layout.refresh()
+          drawn()
+        }
+        const scroll = (delta: number) => { view.wheel(10, 0, { ctrlKey: false, deltaX: rows === 1 ? delta : 0, deltaY: rows === 1 ? 0 : delta }); drawn() }
+        return { ...shelf, put, scroll, at: (id: string) => box(id)[axis] }
+      }
+
+      it('leaves the strip where it was scrolled when another tab is pinned, unpinned or moved past the active one', () => {
+        const { put, scroll, at } = start('q1')
+        scroll(100_000)
+        const from = at('q1'), end = at('q12')
+        expect(from).toBeLessThan(0)
+        put('q7', 0, true)
+        expect(at('q1')).toBeLessThan(0)
+        expect(at('q12')).toBeLessThanOrEqual(end + 36)
+        put('q7', 0, false)
+        expect(at('q1')).toBeLessThan(0)
+        put('q9', 0)
+        expect(at('q1')).toBeLessThan(0)
+      })
+
+      it('keeps the active tab in view when another tab is moved before it', () => {
+        const { put, at } = start('q3')
+        put('q9', 0)
+        expect(at('q3')).toBeGreaterThanOrEqual(0)
+        expect(at('q3')).toBeLessThanOrEqual(rows === 1 ? 400 : 36)
+      })
+
+      it('shows the active tab when it is pinned or unpinned itself', () => {
+        const { put, scroll, at } = start('q1')
+        put('q12', 0, true)
+        scroll(100_000)
+        put('q1', 1, true)
+        expect(at('q1')).toBe(rows === 1 ? 200 : 0)
+        put('q1', 1, false)
+        expect(at('q1')).toBeGreaterThanOrEqual(0)
+        expect(at('q1')).toBeLessThan(rows === 1 ? 600 : 72)
+      })
+    })
+
+    it('leaves nothing held after a move, so the tabs take their natural width at once', () => {
+      const { view, pointer, drawn } = strip(799, 4)
+      view.activate('q4')
+      pointer('pointerenter')
+      const [panel] = view.group.panels.splice(3, 1)
+      view.activate('q3')
+      view.group.panels.splice(0, 0, panel)
+      view.activate('q4')
+      expect(drawn()).toBe(199)
+      // Three are left in the row, and a held row would keep the width of four.
+      Object.assign(view.tabs.find(tab => tab.id === 'q4')!, { pinned: true })
+      view.documents.set([...view.tabs])
+      expect(drawn()).toBe(252)
+    })
+
+    it.each([['another tab became the active one', true], ['the strip was only scrolled', false]])('shows a tab that had the keyboard before when a script or a screen reader focuses it again after %s', (_since, another) => {
       const { view, box } = strip(600, 8), editor = document.createElement('button')
       document.body.append(editor)
       view.activate('q1')
       view.nodes.get('q1')!.focus({ preventScroll: true })
+      if (!another) view.wheel(10, 0, { ctrlKey: false, deltaX: 100_000 })
       editor.focus()
-      view.activate('q8')
+      if (another) view.activate('q8')
       expect(box('q1')[0]).toBe(-1000)
       view.nodes.get('q1')!.focus({ preventScroll: true })
       expect(box('q1')[0]).toBe(0)
