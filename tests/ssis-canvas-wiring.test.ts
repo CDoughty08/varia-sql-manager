@@ -896,6 +896,14 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       field.dispatchEvent(new Event('input', { bubbles: true }))
     })
 
+    /** Closes Varia, letting every unsaved change go. */
+    const closeVaria = (guard: ReturnType<typeof asking>, closeWindow: () => void): Promise<void> => {
+      const documents = new DocumentService((() => ({})) as never, {} as never, { emit: vi.fn(), on: () => ({ dispose: () => {} }) } as never)
+      const files = new FileService(documents, { isRunning: () => false, mayHaveTransaction: async () => false, confirmSessions: async () => new Map() } as never, { confirmClose: async () => ({ ok: true, value: 'discard' }), closeWindow, closeWindowCancelled: vi.fn() } as never)
+      cleanups.push(() => { files.dispose(); documents.dispose() })
+      return files.closeWindow(async () => {}, undefined, guard.dirty.dirtyCloseGuard)
+    }
+
     it.each([
       ['the solution', 'Apply', false], ['the solution', 'Apply', true], ['the solution', 'Link', true], ['the solution', 'Apply & Edit Script…', true], ['Varia', 'Apply', false], ['Varia', 'Apply', true]
     ])('is not linked, and nothing is applied, when closing %s lets it go while the package is saved for it by %s (another change: %s)', async (closed, how, described) => {
@@ -910,10 +918,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       let closing!: Promise<unknown>
       const closeWindow = vi.fn()
       if (closed === 'Varia') {
-        const documents = new DocumentService((() => ({})) as never, {} as never, { emit: vi.fn(), on: () => ({ dispose: () => {} }) } as never)
-        const files = new FileService(documents, { isRunning: () => false, mayHaveTransaction: async () => false, confirmSessions: async () => new Map() } as never, { confirmClose: async () => ({ ok: true, value: 'discard' }), closeWindow, closeWindowCancelled: vi.fn() } as never)
-        cleanups.push(() => { files.dispose(); documents.dispose() })
-        await act(async () => { closing = files.closeWindow(async () => {}, undefined, guard.dirty.dirtyCloseGuard).then(() => closeWindow.mock.calls.length === 1) })
+        await act(async () => { closing = closeVaria(guard, closeWindow).then(() => closeWindow.mock.calls.length === 1) })
       } else await act(async () => { closing = guard.dirty.confirmDirty(undefined, { commitDiscard: false }) })
       await act(async () => { save(); expect(await closing).toBe(true) })
       expect(linkSharedScript).not.toHaveBeenCalled()
@@ -946,6 +951,52 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       await vi.waitFor(() => expect(editor()).toBeNull())
       expect(linkSharedScript).toHaveBeenCalledTimes(1)
       expect(applied()).toContain(controlFlow ? 'ST_linked' : 'SC_linked')
+    })
+
+    it('is still linked when its editor and then Varia are closed meanwhile, as that waits', async () => {
+      let link!: () => void
+      const guard = asking(), closeWindow = vi.fn(), { editor, choose, footer, press, linkSharedScript } = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }) })
+      await choose('shared-scripts/Clean')
+      await footer('Apply')
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      await footer('Cancel')
+      await press('Discard & Close')
+      expect(editor()).toBeNull()
+      expect(guard.ids()).toEqual([])
+      let closing!: Promise<void>
+      await act(async () => { closing = closeVaria(guard, closeWindow); await new Promise(resolve => setImmediate(resolve)) })
+      expect(guard.links.isLocked(packageId)).toBe(true)
+      expect(closeWindow).not.toHaveBeenCalled()
+      await act(async () => { link(); await closing })
+      expect(closeWindow).toHaveBeenCalledTimes(1)
+    })
+
+    it('makes another editor of the package say why it cannot apply, only until the script is linked', async () => {
+      let link!: () => void
+      const guard = asking(), { editor, press, footer, engine } = await openEditor(false, undefined, '', { guard })
+      const notice = () => editor()!.querySelector('.ssis-ed-confirm')?.textContent ?? ''
+      let run!: Promise<void>
+      const lock = () => act(async () => { run = guard.links.run(packageId, () => new Promise(resolve => { link = resolve })); await new Promise(resolve => setImmediate(resolve)) })
+      const free = () => act(async () => { const freed = guard.links.whenFree(packageId); link(); await run; await freed })
+      await lock()
+      await press('Properties Grid')
+      expect(notice()).toContain('A shared script is still being linked in this package.')
+      expect(notice()).toContain('Close Editor')
+      await free()
+      expect(notice()).toBe('')
+      await typeDescription(editor()!, 'Applied later')
+      await lock()
+      await footer('Apply')
+      expect(notice()).toContain('A shared script is still being linked in this package.')
+      expect(notice()).toContain('Discard & Close')
+      expect(JSON.stringify(engine.items)).not.toContain('Applied later')
+      // The window itself says it, so the main window does not.
+      expect(guard.notices).toEqual([])
+      await free()
+      expect(notice()).toBe('')
+      await footer('Apply')
+      expect(editor()).toBeNull()
+      expect(JSON.stringify(engine.items)).toContain('Applied later')
     })
 
     it.each(['Apply', 'Apply & Edit Script…'])('has the busy sign on %s and on nothing else while it is linked, and Cancel still works', async how => {

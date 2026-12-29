@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { DocumentService } from '../src/renderer/src/services/documents'
+import { FileService } from '../src/renderer/src/services/files'
+import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
+import type { SsisServiceHost } from '../src/renderer/src/ssis-studio/services/types'
 import { PackageLinkLock, packageLinkedMessage } from '../src/renderer/src/ssis-studio/services/package-link-lock'
 
 const held = () => { let end!: () => void, fail!: (error: Error) => void; const ended = new Promise<void>((resolve, reject) => { end = resolve; fail = reject }); return { end, fail, ended } }
@@ -80,5 +84,62 @@ describe('the lock on a package while a shared script is linked in it', () => {
     await Promise.all(runs)
     expect(order).toEqual(['saving pkg', 'first', 'saving pkg', 'second'])
     expect(await links.whenFree()).toBe(false)
+  })
+})
+
+describe('a close while a shared script is linked', () => {
+  /** Two packages, each in a project of its own, with the studio's questions about unsaved changes. Every one is answered with Don't Save. */
+  function studio() {
+    const { links } = lock(), asked: string[] = [], dirtyMap: SsisServiceHost['dirtyMap'] = new Map()
+    const confirmClose = async (name: string) => { asked.push(name); return { ok: true, value: 'discard' } }
+    const dirty = new SsisDirtyAndPanelsController({
+      packageLinks: links, dirtyMap, isDisposed: () => false, patch: () => {}, syncDirtyList: () => {}, getSnapshot: () => ({ dirtyDocuments: [...dirtyMap.values()].map(entry => entry.doc) }),
+      projectById: (id: string) => ({ id, packages: [{ id: id === 'projectA' ? 'A' : 'B' }] }), api: { confirmClose }
+    } as unknown as SsisServiceHost, () => {}, () => {})
+    const change = (id: string) => { dirty.registerDirtyDocument({ id, name: id, revision: 1 }, async () => true) }
+    return { links, asked, dirty, change, confirmClose }
+  }
+
+  it.each<[string, readonly string[], (dirty: SsisDirtyAndPanelsController) => Promise<boolean>]>([
+    ['a package', ['A'], dirty => dirty.confirmPackageDirty('A')],
+    ['the editors of a package', ['A'], dirty => dirty.confirmPackageEditorsDirty('A')],
+    ['some documents', ['A'], dirty => dirty.confirmDirtyDocs([{ id: 'pkg:A', name: 'A', revision: 1 }])],
+    ['a script', [], dirty => dirty.confirmDirtyDocs([{ id: 'ssis-script:1:Main.cs', name: 'Main.cs', revision: 1 }])],
+    ['a project', ['A'], dirty => dirty.confirmDirty('projectA')],
+    ['some projects', ['A'], dirty => dirty.confirmDirty(new Set(['projectA']))],
+    ['a renamed package', ['A'], dirty => dirty.confirmDirty(undefined, { packageIds: new Set(['A']) })],
+    ['the workspace', ['A', 'B'], dirty => dirty.confirmDirty()]
+  ])('of %s waits for a link only in the packages it is about', async (_what, waitsFor, close) => {
+    for (const packageId of ['A', 'B']) {
+      const { links, dirty } = studio(), link = held(), closed = vi.fn()
+      const run = links.run(packageId, () => link.ended), closing = close(dirty).then(closed)
+      await turn()
+      expect(closed, packageId).toHaveBeenCalledTimes(waitsFor.includes(packageId) ? 0 : 1)
+      link.end()
+      await Promise.all([run, closing])
+      expect(closed, packageId).toHaveBeenCalledWith(true)
+    }
+  })
+
+  it.each(['before it', 'while it asks about transactions', 'while its last work runs'])('of Varia waits for a link begun %s, and does not lose what that leaves unsaved', async when => {
+    for (const leaves of [false, true]) {
+      const { links, asked, dirty, change, confirmClose } = studio(), link = held(), closeWindow = vi.fn()
+      let run: Promise<void> | undefined
+      const begin = async (now: string) => { if (now === when) run = links.run('A', async () => { await link.ended; if (leaves) change('pkg:A') }); await turn() }
+      const documents = new DocumentService((() => ({})) as never, {} as never, { emit: vi.fn(), on: () => ({ dispose: () => {} }) } as never)
+      const files = new FileService(documents, { isRunning: () => false, mayHaveTransaction: async () => false, confirmSessions: async () => { await begin('while it asks about transactions'); return new Map() } } as never, { confirmClose, closeWindow, closeWindowCancelled: vi.fn() } as never)
+      await begin('before it')
+      const closing = files.closeWindow(() => begin('while its last work runs'), undefined, dirty.dirtyCloseGuard)
+      await vi.waitFor(() => expect(links.isLocked('A')).toBe(true))
+      for (let n = 0; n < 5; n++) await turn()
+      expect(closeWindow).not.toHaveBeenCalled()
+      link.end()
+      await Promise.all([run, closing])
+      // Only a close that has not asked its questions yet can ask about it. A later one stops.
+      expect(asked).toEqual(leaves && when === 'before it' ? ['pkg:A'] : [])
+      expect(closeWindow).toHaveBeenCalledTimes(leaves && when !== 'before it' ? 0 : 1)
+      files.dispose()
+      documents.dispose()
+    }
   })
 })

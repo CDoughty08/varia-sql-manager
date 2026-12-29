@@ -53,11 +53,11 @@ export class PackageLinkLock extends SnapshotStore<ReadonlySet<string>> {
     return true
   }
 
-  /** Waits for the end of a link in the package, or in any package. Tells whether there was one. */
-  async whenFree(packageId?: string): Promise<boolean> {
+  /** Waits for the end of the links in the package, in the packages that `of` picks, or in any package. Tells whether there was one. */
+  async whenFree(of: string | ((packageId: string) => boolean) = () => true): Promise<boolean> {
     let waited = false
     for (;;) {
-      const link = packageId === undefined ? [...this.links.values()][0] : this.links.get(packageId)
+      const link = typeof of === 'string' ? this.links.get(of) : [...this.links].find(([packageId]) => of(packageId))?.[1]
       if (!link) return waited
       waited = true
       await link

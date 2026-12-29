@@ -197,7 +197,7 @@ export default function SsisEditorModal({
     return () => { mountedRef.current = false }
   }, [])
   const [raiseSeq, setRaiseSeq] = useState(0)
-  const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | 'gone' | 'notLoaded' | null>(null)
+  const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | 'gone' | 'notLoaded' | 'linking' | null>(null)
   const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
   const applyHandlerRef = useRef<SsisEditorApplyHandler | null>(null)
@@ -307,8 +307,14 @@ export default function SsisEditorModal({
     try { return await link(sharedSourcePath, isOpen) }
     finally { linkingRef.current = false }
   })
-  /** Whether the package cannot be changed now, because a shared script is being linked in it. The user is then told. */
-  const refuseEdit = () => ssisStudio?.packageLinks?.refuse(packageId) ?? false
+  /** Whether the package cannot be changed now, because a shared script is being linked in it. This window then says so until the link ends. */
+  const refuseEdit = (): boolean => {
+    const links = ssisStudio?.packageLinks
+    if (!links?.isLocked(packageId)) return false
+    setPendingAction('linking')
+    void links.whenFree(packageId).then(() => setPendingAction(action => action === 'linking' ? null : action))
+    return true
+  }
 
   // The modal guard may have put the focus on the dialog itself once its field lost it, which is no place to type.
   const returnToField = () => {
@@ -391,7 +397,7 @@ export default function SsisEditorModal({
       onClose()
       returnFocusTo(returnFocus)
       onOpenWinForms?.()
-    } else if (action === 'close' || action === 'gone' || action === 'notLoaded') {
+    } else if (action === 'close' || action === 'gone' || action === 'notLoaded' || action === 'linking') {
       onClose()
       returnFocusTo(returnFocus)
     }
@@ -796,12 +802,14 @@ export default function SsisEditorModal({
                 ? `This ${target.kind === 'executable' ? 'task' : target.kind} is no longer on the canvas. Undo its deletion there to apply your changes.`
                 : pendingAction === 'notLoaded'
                   ? 'The Data Flow of this component is not loaded. Show it on the canvas to apply your changes.'
-                : 'Closing discards your unsaved changes.',
+                  : pendingAction === 'linking'
+                    ? 'A shared script is still being linked in this package. Try again once that is done.'
+                    : 'Closing discards your unsaved changes.',
           discardLabel: pendingAction === 'toggleView'
             ? 'Discard & Switch'
             : pendingAction === 'openWinForms'
               ? 'Discard & Open WinForms'
-              : 'Discard & Close',
+              : pendingAction === 'linking' && !dirty ? 'Close Editor' : 'Discard & Close',
           onKeep: () => setPendingAction(null),
           onDiscard: confirmPendingAction
         }}

@@ -29,6 +29,7 @@ import type {
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../../services/files'
 import { isPackageDesignerDirtyDoc, isPackageDirtyDoc, saveOneByOne, ssisEditorPackageId, ssisEditorsWithChanges, waitForLink, type SsisEditorKind } from './changed-files'
+import { confirmDirtyBySelector, type LinkedIn } from './dirty-questions'
 import { unwrap, type RegisterDirtyDocumentOptions, type SsisOpenPackageRef, type SsisServiceHost } from './types'
 
 /**
@@ -66,7 +67,8 @@ export class SsisDirtyAndPanelsController {
       if (id !== undefined) [id, ...[...answered].reverse()].map(other => dirtyMap.get(other)?.onCancel).find(raise => raise)?.()
     },
     prepareClose: id => { this.host.dirtyMap.get(id)?.onPrepare?.() },
-    leaveDocument: async id => { await this.host.dirtyMap.get(id)?.onLeave?.() }
+    leaveDocument: async id => { await this.host.dirtyMap.get(id)?.onLeave?.() },
+    whenLinked: () => this.host.packageLinks.whenFree()
   }
 
   constructor(
@@ -171,70 +173,8 @@ export class SsisDirtyAndPanelsController {
     return true
   }
 
-  private async confirmDirtyBySelector(
-    selectDocs: () => readonly SsisDirtyDocument[],
-    options?: { readonly commitDiscard?: boolean }
-  ): Promise<boolean> {
-    const commitDiscard = options?.commitDiscard ?? true, discardedRevisions = new Map<string, number>()
-    let canceledId: string | undefined, settled = false
-    try {
-      do {
-        settled = await this.askDirtyBySelector(selectDocs, discardedRevisions, id => { canceledId = id })
-        if (settled && commitDiscard) for (const id of [...discardedRevisions.keys()]) {
-          this.discardDirtyDocument(id)
-          discardedRevisions.delete(id)
-        }
-        // The editor that linked applies the rest of its changes after the link, which may be new ones to ask about.
-      } while (settled && await this.host.packageLinks.whenFree())
-    } finally {
-      if (!settled && !this.host.isDisposed()) this.dirtyCloseGuard.cancelClose?.(canceledId, [...discardedRevisions.keys()])
-    }
-    return settled
-  }
-
-  private async askDirtyBySelector(
-    selectDocs: () => readonly SsisDirtyDocument[],
-    discardedRevisions: Map<string, number>,
-    canceled: (id: string) => void
-  ): Promise<boolean> {
-    const skippedIds = new Set<string>()
-    for (;;) {
-      const nextDoc = selectDocs().find(doc => !discardedRevisions.has(doc.id) && !skippedIds.has(doc.id))
-      if (!nextDoc) break
-      this.dirtyCloseGuard.prepareClose?.(nextDoc.id)
-      const liveEntry = this.host.dirtyMap.get(nextDoc.id)
-      const doc = liveEntry?.doc ?? nextDoc
-      const decision = unwrap(await this.host.api.confirmClose(doc.name))
-      if (this.host.isDisposed()) return false
-      if (decision === 'cancel') {
-        canceled(doc.id)
-        return false
-      }
-      if (decision === 'save') {
-        const saved = await this.dirtyCloseGuard.saveDocument(doc.id)
-        if (!saved || this.host.isDisposed()) return false
-        if (this.host.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
-          throw new Error(`${doc.name} changed while saving. Review the latest changes before closing.`)
-        }
-        if (!liveEntry) skippedIds.add(doc.id)
-      } else {
-        await this.dirtyCloseGuard.leaveDocument?.(doc.id)
-        if (this.host.isDisposed()) return false
-        const current = this.host.dirtyMap.get(doc.id)
-        if (current && current.doc.revision !== doc.revision) {
-          throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing.`)
-        }
-        if (current) discardedRevisions.set(doc.id, doc.revision)
-        else skippedIds.add(doc.id)
-      }
-    }
-    for (const [id, approvedRev] of discardedRevisions) {
-      const current = this.host.dirtyMap.get(id)
-      if (current && current.doc.revision !== approvedRev) {
-        throw new Error(`${current.doc.name} changed while confirming close. Review the latest changes before closing.`)
-      }
-    }
-    return true
+  private confirmDirtyBySelector(selectDocs: () => readonly SsisDirtyDocument[], linkedIn: LinkedIn, options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
+    return confirmDirtyBySelector(this.host, this.dirtyCloseGuard, id => this.discardDirtyDocument(id), selectDocs, linkedIn, options)
   }
 
   async confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
@@ -249,13 +189,16 @@ export class SsisDirtyAndPanelsController {
       )
       if (matched.length > 0) return matched
       return docs.filter(doc => this.host.dirtyMap.has(doc.id))
-    }, options)
+    }, packageId => docs.some(doc => isPackageDirtyDoc(doc, packageId)), options)
   }
 
   async confirmDirty(
     scope?: string | ReadonlySet<string>,
     options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }
   ): Promise<boolean> {
+    const projectIds = typeof scope === 'string' ? [scope] : [...scope ?? []], packageIds = options?.packageIds
+    const inScope = (packageId: string): boolean => packageIds?.has(packageId)
+      || projectIds.some(id => this.host.projectById(id)?.packages.some(pkg => pkg.id === packageId))
     return this.confirmDirtyBySelector(() => {
       const all = this.host.getSnapshot().dirtyDocuments
       if (!scope && !options?.packageIds) return all
@@ -264,7 +207,7 @@ export class SsisDirtyAndPanelsController {
         if (scope instanceof Set && doc.projectId && scope.has(doc.projectId)) return true
         return [...options?.packageIds ?? []].some(pkgId => isPackageDirtyDoc(doc, pkgId))
       })
-    }, options)
+    }, scope || packageIds ? inScope : undefined, options)
   }
 
   private async confirmDirtyScript(sessionId: string): Promise<boolean> {
@@ -438,7 +381,8 @@ export class SsisDirtyAndPanelsController {
   async confirmPackageEditorsDirty(packageId: string, kinds?: readonly SsisEditorKind[]): Promise<boolean> {
     try {
       const ok = await this.confirmDirtyBySelector(
-        () => ssisEditorsWithChanges(this.host.getSnapshot().dirtyDocuments, packageId, kinds)
+        () => ssisEditorsWithChanges(this.host.getSnapshot().dirtyDocuments, packageId, kinds),
+        packageId
       )
       return ok && !this.host.isDisposed()
     } catch (error) {
@@ -450,7 +394,8 @@ export class SsisDirtyAndPanelsController {
   async confirmPackageDirty(packageId: string): Promise<boolean> {
     try {
       const ok = await this.confirmDirtyBySelector(
-        () => this.host.getSnapshot().dirtyDocuments.filter(doc => isPackageDesignerDirtyDoc(doc.id, packageId))
+        () => this.host.getSnapshot().dirtyDocuments.filter(doc => isPackageDesignerDirtyDoc(doc.id, packageId)),
+        packageId
       )
       return ok && !this.host.isDisposed()
     } catch (error) {
