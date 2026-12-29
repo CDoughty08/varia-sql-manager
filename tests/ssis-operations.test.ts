@@ -410,6 +410,37 @@ describe('Integration Services Operations documents', () => {
       expect(service.get(id)?.preview?.executionId).toBe(82)
     } finally { vi.useRealTimers() }
   })
+  it('previews the run already previewed when its row is chosen in the list a narrow tab shows, but not while it has its own tab', async () => {
+    const { operations: service, documents } = operations()
+    const id = service.open('c1', 'executions')
+    const grid = new FakeGrid({ newRows: 0, following: true, lost: false })
+    service.attachGrid(id, grid as unknown as LiveGrid)
+    vi.useFakeTimers()
+    try {
+      grid.snapshot('81')
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(service.get(id)?.preview?.executionId).toBe(81)
+      for (const gesture of ['click', 'keyboard'] as const) {
+        service.showList(id, true)
+        service.choosePreview(id, 'context')
+        await vi.advanceTimersByTimeAsync(400)
+        expect(service.get(id)?.listShown).toBe(true)
+        service.choosePreview(id, gesture)
+        await vi.advanceTimersByTimeAsync(400)
+        expect(service.get(id)?.listShown).toBeUndefined()
+      }
+      const fixed = service.openRunTab('c1', 81)
+      service.showList(id, true)
+      service.choosePreview(id, 'click')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(service.get(id)?.listShown).toBe(true)
+      await documents.close(fixed)
+      expect(service.get(id)?.listShown).toBe(true)
+      service.closePreview(id)
+      expect(service.get(id)?.listShown).toBeUndefined()
+    } finally { vi.useRealTimers() }
+  })
   it('moves through rows that are no execution without a word: only Open says why it opens nothing', async () => {
     const { operations: service, notifications } = operations()
     const id = service.open('c1', 'executions')

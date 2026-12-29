@@ -119,6 +119,8 @@ export interface SsisOperationsState {
   readonly preview?: SsisExecutionPlace
   readonly protected?: boolean
   readonly previewFocused?: boolean
+  /** A narrow tab shows the list, not the preview in its place. It lasts while the same run is previewed, also while the tab is not drawn. */
+  readonly listShown?: boolean
   readonly missingPreview?: boolean
   readonly failedStreamKey?: string
   readonly connectionId?: string
@@ -786,7 +788,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const state = this.get(id)
     if (!state?.connectionId || !this.live(id) || this.place(id)?.kind !== 'list' || !isExecutionId(executionId)) return
     if (manual) this.protect(id)
-    if (state.preview?.executionId === executionId) return
+    if (state.preview?.executionId === executionId) {
+      // Chosen again from the list a narrow tab shows, it takes the list's place as any other run does.
+      if (manual && !this.shadowed(id)) this.showList(id, false)
+      return
+    }
     let cache = this.previews.get(id)
     if (!cache) this.previews.set(id, cache = new Map())
     const place = cache.get(executionId) ?? { kind: 'execution' as const, executionId, key: this.newId() }
@@ -892,6 +898,12 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (!state?.preview || !!state.previewFocused === previewFocused || state.confirm) return
     this.patch(id, { previewFocused, ...user ? { protected: true } : {} })
     this.syncStops()
+  }
+
+  /** Whether a narrow tab shows its list while a run is previewed. */
+  showList(id: string, shown: boolean): void {
+    const state = this.get(id)
+    if (state?.preview && !!state.listShown !== shown) this.patch(id, { listShown: shown || undefined })
   }
 
   /** The place the document shows. */
@@ -2024,6 +2036,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const next = { ...state, ...patch }
     const fields: Record<string, unknown> = next
     for (const key of Object.keys(patch)) if (fields[key] === undefined) delete fields[key]
+    if (next.preview?.key !== state.preview?.key) delete next.listShown
     const place = question && actionPlaceOf(next)
     const changed = question && ('connectionId' in patch || place?.key !== question.placeKey
       || (place.kind === 'execution' && this.shadowed(id))

@@ -1621,6 +1621,64 @@ it('keeps the list visible in a narrow group when the previewed run is open in i
   await act(async () => { await documents.close(otherRun) })
 })
 
+it('moves no row of a narrow list as the way back to the preview comes and goes, keeps the list while the tab is not drawn, and previews the same run again', async () => {
+  const { operations, documents, api, host, mount } = setup()
+  document.body.append(host)
+  cleanups.push(() => host.remove())
+  monitorWidth(580)
+  api.executionSsis.mockImplementation((async ({ executionId }: { executionId: number }) => run(executionId)) as never)
+  const id = operations.open('source', 'executions')
+  await mount([id])
+  const monitor = () => host.querySelector<HTMLElement>('.ssis-monitor')!, picker = () => host.querySelector<HTMLButtonElement>('.ssis-preview-picker')
+  /** What the list shows beside its Filters button, once it is sure that the list shows with nothing above it but its own parts. */
+  const wayBack = () => {
+    const list = host.querySelector('.ssis-monitor-list')!, page = list.querySelector('.ssis-operations')!
+    expect([list.hasAttribute('inert'), monitor().children.length, monitor().firstElementChild!.className]).toEqual([false, 1, 'ssis-monitor-body'])
+    expect([...page.children].map(part => part.className)).toEqual(['ssis-tiles', 'ssis-filter-fold', 'ssis-operations-grid'])
+    expect([null, page.children[1]]).toContain(picker()?.parentElement ?? null)
+    return picker()?.textContent
+  }
+  expect(wayBack()).toBeUndefined()
+  await act(async () => operations.preview(id, 102))
+  await settle()
+  expect(monitor().firstElementChild).toBe(picker())
+  // Each way leads the focus on, though its button goes with what it stood by.
+  const focused = vi.spyOn(operations, 'focus')
+  await act(async () => { picker()!.focus(); picker()!.click() })
+  expect(wayBack()).toBe('Return to execution #102')
+  await act(async () => { picker()!.focus(); picker()!.click() })
+  expect(picker()!.textContent).toBe('Choose another execution')
+  expect(focused.mock.calls).toEqual([[id, { preventScroll: true }], [id, { preventScroll: true }]])
+  await act(async () => picker()!.click())
+  // A run with its own tab is chosen, and that tab closes: the button in the filter row goes and comes.
+  const fixed = await act(async () => operations.openRunTab('source', 103))
+  await act(async () => documents.activate(id))
+  await act(async () => operations.preview(id, 103))
+  await settle()
+  expect(wayBack()).toBeUndefined()
+  // Another tab of the group covers Operations, which is then not drawn, while the run's own closes.
+  await mount([])
+  await act(async () => { await documents.close(fixed) })
+  await mount([id])
+  await settle()
+  expect(wayBack()).toBe('Return to execution #103')
+  // The run previewed is a row of that list like any other.
+  await act(async () => operations.preview(id, 103))
+  expect([monitor().dataset.picker, host.querySelector('.ssis-monitor-list')!.hasAttribute('inert'), picker()!.textContent]).toEqual(['false', true, 'Choose another execution'])
+  // Another run starts over from its preview.
+  await act(async () => picker()!.click())
+  await act(async () => operations.preview(id, 102))
+  await settle()
+  expect(picker()!.textContent).toBe('Choose another execution')
+  // The way back stays while the list has stopped, without its filters.
+  await act(async () => picker()!.click())
+  const handle = operations.handle(id) as unknown as FakeLiveHandle
+  await act(async () => handle.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'No access.', ticks: 0, elapsedMs: 1 } } as never))
+  expect(picker()!.textContent).toBe('Return to execution #102')
+  await act(async () => picker()!.click())
+  expect(monitor().dataset.picker).toBe('false')
+})
+
 it('re-reads and renders the preview cleanly after a sequential target reconnect and closing the standalone run tab', async () => {
   const { operations, documents, connections, live, api, host, mount } = setup()
   document.body.append(host)

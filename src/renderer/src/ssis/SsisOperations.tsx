@@ -241,9 +241,10 @@ function StoppingChip({ state }: { readonly state: SsisOperationsState }) {
 /**
  * The list: the header (where, what opened it, the live pill and the verbs), the tiles, the filter bar and the live grid of
  * operations, newest first. An execution's row opens its run page here (Open, a double-click). In a narrow tab (`compact`)
- * the filters fold behind a button, so the rows have most of the height.
+ * the filters fold behind a button, so the rows have most of the height; `back`, the way to the run previewed, shares that
+ * button's row, so the rows stay where they are as it comes and goes.
  */
-function ListPage({ documentId, state, compact }: { readonly documentId: string; readonly state: SsisOperationsState; readonly compact: boolean }) {
+function ListPage({ documentId, state, compact, back }: { readonly documentId: string; readonly state: SsisOperationsState; readonly compact: boolean; readonly back?: ReactNode }) {
   const workbench = useWorkbench()
   const service = workbench.operations
   const handle = service.handle(documentId)
@@ -329,7 +330,7 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
     tools={stale && <StaleBadge updatedAt={probe?.lastSampleAt} stale={stale} />} verbs={verbs} attributes={{ 'data-ssis-operations': documentId }}>
     <div ref={page} className="ssis-operations">
       {/* Why the view stopped, in place of its tiles, filters and rows. */}
-      {end ? <CatalogProblem role="status" message={end.message} code={end.code} onRefresh={() => service.refresh(documentId)} /> : <>
+      {end ? <>{back && <div className="ssis-filter-fold">{back}</div>}<CatalogProblem role="status" message={end.message} code={end.code} onRefresh={() => service.refresh(documentId)} /></> : <>
         <div className="ssis-tiles" role="group" aria-label="Operation counts">
           {operationTiles.map((tile, index) => {
             const count = state.counts?.[index]
@@ -350,7 +351,8 @@ function ListPage({ documentId, state, compact }: { readonly documentId: string;
             triggerAriaLabel={filtersOn ? `Filters, ${filtersOn} on` : 'Filters'}
             triggerContent={<><Icon name="filter" />Filters<span className="chip-count">{filtersOn || ''}</span><Icon name="chevron-down" /></>}
             popoverClassName="ssis-filters-popover" popoverAriaLabel="Filters">{filters}</StateChipPopover>
-          <span>{windowLabel(state.filters.windowHours)}</span>
+          <span className="ssis-filter-window">{windowLabel(state.filters.windowHours)}</span>
+          {back}
         </div> : filters}
         <div className="ssis-operations-grid" ref={menuTarget}
           onPointerDownCapture={event => {
@@ -1292,8 +1294,8 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
 }
 
 /**
- * A narrow tab's way between the list and the run previewed in its place. It goes with the preview, or once the tab is wide:
- * focus on it goes to what the tab then shows, not nowhere.
+ * A narrow tab's way between the list and the run previewed in its place: above the run, or in the list's filter row. It goes
+ * with what it stands by, or once the tab is wide: focus on it goes to what the tab then shows, not nowhere.
  */
 function PreviewPicker({ executionId, picking, disabled, onToggle, onLoseFocus, button }: {
   readonly executionId: number; readonly picking: boolean; readonly disabled: boolean; readonly onToggle: () => void; readonly onLoseFocus: () => void; readonly button: RefObject<HTMLButtonElement | null>
@@ -1342,7 +1344,7 @@ function PreviewDetail({ executionId, onFocus, onLoseFocus, children }: {
 function Monitor({ state, steps }: { readonly state: SsisOperationsState; readonly steps: RefObject<RunSteps> }) {
   const { operations, commands, documents } = useWorkbench()
   const { id, preview } = state
-  const [picker, setPicker] = useState(false)
+  const picker = !!state.listShown
   const root = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(false)
   useLayoutEffect(() => {
@@ -1361,9 +1363,8 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
   useLayoutEffect(() => {
     if (compact && preview && !state.confirm) operations.focusPreview(id, showingRun, false)
   }, [operations, id, compact, showingRun, preview?.key, state.confirm])
-  useLayoutEffect(() => { setPicker(false) }, [preview?.key])
   // The list stays when the run's own tab closes: the user may be working in it, and the picker then offers the run.
-  useLayoutEffect(() => { if (compact && owned) setPicker(true) }, [compact, owned, preview?.key])
+  useLayoutEffect(() => { if (compact && owned) operations.showList(id, true) }, [operations, id, compact, owned, preview?.key])
   // Restore focus in the layout phase after DOM deletions and attribute updates commit, so the list is already visible and not inert.
   const restoreFocus = useRef(false)
   const loseFocus = useCallback(() => { restoreFocus.current = true }, [])
@@ -1371,14 +1372,15 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
     if (!restoreFocus.current) return
     restoreFocus.current = false
     if (documents.getSnapshot().activeId === id) operations.focus(id, { preventScroll: true })
-  }, [operations, documents, id, compact, owned, shownPreview?.key])
+  }, [operations, documents, id, compact, owned, showingRun, shownPreview?.key])
   // The preview takes the list's place, and the focus the hidden list would lose goes to the way back to it.
   const rowsRef = useRef<HTMLDivElement>(null), pickerRef = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
     if (showingRun && rowsRef.current?.contains(rowsRef.current.ownerDocument.activeElement)) pickerRef.current?.focus({ preventScroll: true })
   }, [showingRun])
   const focus = (detail: boolean) => operations.focusPreview(id, detail, !compact)
-  const list = <ListPage documentId={id} state={state} compact={compact} />
+  const way = compact && shownPreview && <PreviewPicker key={picker ? 'back' : 'list'} button={pickerRef} executionId={shownPreview.executionId} picking={picker} disabled={!!state.confirm} onToggle={() => operations.showList(id, !picker)} onLoseFocus={loseFocus} />
+  const list = <ListPage documentId={id} state={state} compact={compact} back={picker && way} />
   const act = (command: CommandId) => {
     if (!preview || state.confirm || operations.get(id)?.preview?.key !== preview.key) return
     focus(true)
@@ -1417,7 +1419,7 @@ function Monitor({ state, steps }: { readonly state: SsisOperationsState; readon
   return <div ref={root} className="ssis-monitor" data-preview={pane} data-picker={picker} data-compact={compact}
     onMouseDownCapture={mouseDown} onClickCapture={swallowClick} onWheelCapture={() => operations.protect(id)} onKeyDownCapture={() => operations.protect(id)}
     onPointerDownCapture={() => operations.protect(id)}>
-    {compact && shownPreview && <PreviewPicker button={pickerRef} executionId={shownPreview.executionId} picking={picker} disabled={!!state.confirm} onToggle={() => setPicker(!picker)} onLoseFocus={loseFocus} />}
+    {!picker && way}
     <div className="ssis-monitor-body">
       <div ref={rowsRef} className="ssis-monitor-list" inert={showingRun} onFocusCapture={() => focus(false)} onPointerDownCapture={() => focus(false)}>
         {list}

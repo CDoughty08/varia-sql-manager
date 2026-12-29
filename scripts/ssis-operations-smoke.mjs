@@ -660,9 +660,19 @@ try {
   await expect(preview102).toContainText('Load facts')
   await page.getByRole('button', { name: 'Choose another execution', exact: true }).click()
   await expect(grid()).toBeVisible()
-  await selectOperation('103')
+  // The way back to 102 goes with the first press on 103, and no row moves: the second press of a slow double-click is on 103 too.
+  const wayBack = page.getByRole('button', { name: 'Return to execution #102', exact: true }), owned = grid().locator(gridPart.cell, { hasText: /^103$/ })
+  await expect(wayBack).toBeVisible()
+  let ownedAt
+  await expect.poll(async () => { const last = ownedAt; ownedAt = await owned.boundingBox(); return !!ownedAt && JSON.stringify(ownedAt) === JSON.stringify(last) }).toBe(true)
+  const press = [ownedAt.x + ownedAt.width / 2, ownedAt.y + ownedAt.height / 2]
+  await page.mouse.click(...press)
+  await expect(wayBack).toHaveCount(0)
+  expect(await owned.boundingBox()).toEqual(ownedAt)
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  await expect(besideRun.getByRole('grid', { name: /^Messages/ })).toBeFocused()
   await expect(preview102).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Return to execution #102', exact: true })).toHaveCount(0)
   await expect(grid()).toBeVisible()
   await expect(preview).toHaveCount(0)
   await expect(page.getByText('This execution is open in its own tab.')).toHaveCount(0)
@@ -672,6 +682,10 @@ try {
   await expect(runTab).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Return to execution #103', exact: true })).toBeVisible()
   await expect(grid()).toBeVisible()
+  // Its row previews it again, as any other run's does.
+  await selectOperation('103')
+  await expect(preview).toContainText('Failed at Load facts')
+  await expect(grid()).toHaveCount(0)
   await size(1440, 900)
   await expect(preview).toContainText('Failed at Load facts')
   await expect(grid()).toBeVisible()
