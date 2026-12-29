@@ -278,6 +278,9 @@ describe('session commands', () => {
     const rows = rowsOf(true)
     const target = { kind: 'output', tabId: '', view: 'live', resultIndex: 0, selectedText: '', element: {} as HTMLElement, live: { sortable: true, rows } as unknown as LiveOutput } as MenuTarget
     expect(targetKeys(target).outputLiveRows).toBe('session')
+    expect(targetKeys({ ...target, row: 0, column: 2 } as MenuTarget).outputLiveRows).toBe('session')
+    // A column header's context menu is about the column (Sort, Filter, Fit Column), never session row actions.
+    expect(targetKeys({ ...target, column: 2 } as MenuTarget).outputLiveRows).toBe('')
     expect(targetKeys({ ...target, live: { sortable: true } as LiveOutput } as MenuTarget).outputLiveRows).toBe('')
     expect(commands.isEnabled('activity.sessionDetails', { target, tabId: id })).toBe(true)
     void commands.execute('activity.killProcess', { target, tabId: id }, 'menu')

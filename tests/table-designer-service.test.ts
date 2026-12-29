@@ -15,7 +15,7 @@ import type { ConnectionAuthentication } from '../src/shared/connection-targets'
 import type { RestoredSession } from '../src/shared/contracts'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { designerContribution } from '../src/renderer/src/contributions/designer'
-import { selectorPress, TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
+import { cellPress, selectorPress, TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
 import { columnGroups } from '../src/renderer/src/designer/TableDesigner'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { tempTableMessage } from '../src/shared/designer/schema'
@@ -614,6 +614,22 @@ describe('table designer', () => {
     expect(selectorPress(press(2), 'win32', false)).toBe('single')
     expect(selectorPress(press(1), 'win32', false)).toBeUndefined()
   })
+  it('classifies a press on a grid cell so secondary click keeps a selected row and primary click always moves', () => {
+    const press = (button: number, ctrlKey = false) => ({ button, ctrlKey })
+    expect(cellPress(press(0), 'win32', true)).toBe('move')
+    expect(cellPress(press(0), 'win32', false)).toBe('move')
+    expect(cellPress(press(0, true), 'win32', true)).toBe('move')
+    expect(cellPress(press(0, true), 'linux', true)).toBe('move')
+    expect(cellPress(press(2), 'win32', true)).toBe('moveKeepingSelection')
+    expect(cellPress(press(2), 'win32', false)).toBe('move')
+    expect(cellPress(press(1), 'win32', false)).toBeUndefined()
+    // macOS: Control+click is a secondary click, keeping selection on a selected row and moving on an unselected one.
+    expect(cellPress(press(0, true), 'darwin', true)).toBe('moveKeepingSelection')
+    expect(cellPress(press(0, true), 'darwin', false)).toBe('move')
+    expect(cellPress(press(2), 'darwin', true)).toBe('moveKeepingSelection')
+    expect(cellPress(press(2), 'darwin', false)).toBe('move')
+    expect(cellPress(press(0), 'darwin', true)).toBe('move')
+  })
   it('turns the text-only commands off while a designer is active, and the editor keys with them', async () => {
     const { context, designers, id, commands } = designer()
     await settled()
@@ -873,6 +889,102 @@ describe('table designer', () => {
     // Moving to the empty placeholder row flips rowSelected from true to false -> 1 publish.
     designers.setCurrent(id, 5, 'name')
     expect(publishes).toBe(1)
+  })
+  it('clears row selection in setCurrent (also on the already-current cell) so Delete Column and Set Primary Key act on the current row (UI-005)', async () => {
+    const { designers, commands, id, state, api } = designer()
+    await settled()
+    for (const name of ['OrderId', 'CustomerName', 'Notes']) designers.setCell(id, state().rows.length, 'name', name)
+
+    // Select row 0, set current to row 2, delete: row 2 (Notes) is gone, not row 0.
+    designers.select(id, 0)
+    expect(state().selected).toEqual([state().rows[0].key])
+    designers.setCurrent(id, 2, 'name')
+    expect(state().selected).toEqual([])
+    expect(state().anchor).toBeUndefined()
+    expect(state().current).toEqual({ row: 2, column: 'name' })
+    designers.deleteColumns(id)
+    expect(state().rows.map(row => row.name)).toEqual(['OrderId', 'CustomerName'])
+
+    // Re-add Notes, make OrderId primary key, select row 0, then move to row 2: Set Primary Key targets row 2, and context flips from Remove to Set.
+    designers.setCell(id, 2, 'name', 'Notes')
+    designers.select(id, 0)
+    designers.setPrimaryKey(id)
+    expect(commands.isEnabled('tableDesigner.removePrimaryKey')).toBe(true)
+    designers.setCurrent(id, 2, 'name')
+    expect(commands.isEnabled('tableDesigner.removePrimaryKey')).toBe(false)
+    expect(commands.isEnabled('tableDesigner.setPrimaryKey')).toBe(true)
+    designers.setPrimaryKey(id)
+    expect(state().primaryKey).toEqual([state().rows[2].key])
+
+    // Calling setCurrent on the cell that is already current still clears selection and anchor.
+    designers.select(id, 0)
+    expect(state().current).toEqual({ row: 0, column: 'name' })
+    expect(state().selected).toEqual([state().rows[0].key])
+    expect(state().anchor).toBe(state().rows[0].key)
+    designers.setCurrent(id, 0, 'name')
+    expect(state().selected).toEqual([])
+    expect(state().anchor).toBeUndefined()
+    // Shift-clicking row 2 afterwards does not resurrect row 0 as anchor, and sets row 2 as the new anchor for later range clicks.
+    designers.select(id, 2, 'range')
+    expect(state().selected).toEqual([state().rows[2].key])
+    expect(state().anchor).toBe(state().rows[2].key)
+    designers.select(id, 0, 'range')
+    expect(state().selected).toEqual(state().rows.map(row => row.key))
+
+    // Moving to the empty placeholder row clears selection and disables row commands.
+    designers.setCurrent(id, 3, 'name')
+    expect(state().selected).toEqual([])
+    expect(commands.isEnabled('tableDesigner.deleteColumn')).toBe(false)
+    designers.deleteColumns(id)
+    expect(state().rows.map(row => row.name)).toEqual(['OrderId', 'CustomerName', 'Notes'])
+
+    // Refusing Save on a problem column clears stale selection when jumping to that column.
+    designers.setCell(id, 2, 'type', 'bogus_type')
+    designers.select(id, 0)
+    expect(await designers.save(id)).toBe(false)
+    expect(state().current).toEqual({ row: 2, column: 'type' })
+    expect(state().selected).toEqual([])
+    expect(state().anchor).toBeUndefined()
+
+    // Preflight column error from the backend also clears stale selection when jumping to that column.
+    designers.setCell(id, 2, 'type', 'int')
+    designers.select(id, 0)
+    api.executeObjectAction.mockResolvedValueOnce({ ok: true, value: { steps: [], messages: [], elapsedMs: 1, error: { code: 'NAME_IN_USE', message: 'The column name Notes is used twice.', retryable: false, column: 2 } } })
+    const saving = designers.save(id)
+    designers.answerName(id, 'Orders')
+    expect(await saving).toBe(false)
+    expect(state().current).toEqual({ row: 2, column: 'name' })
+    expect(state().selected).toEqual([])
+    expect(state().anchor).toBeUndefined()
+  })
+  it('starts a new range after the empty row, Delete Column or Save ended the selection (UI-005)', async () => {
+    const { designers, id, state } = designer()
+    await settled()
+    for (const name of ['OrderId', 'CustomerName', 'Notes', 'Total']) { designers.setCell(id, state().rows.length, 'name', name); designers.setCell(id, state().rows.length - 1, 'type', 'int') }
+    const names = () => state().rows.filter(row => state().selected.includes(row.key)).map(row => row.name)
+
+    // A click on the empty row's selector.
+    designers.select(id, 0)
+    designers.select(id, state().rows.length)
+    designers.select(id, 2, 'range')
+    expect(names()).toEqual(['Notes'])
+
+    // Delete Column, when the last row toggled is one that stays.
+    designers.select(id, 0)
+    designers.select(id, 3, 'toggle')
+    designers.select(id, 3, 'toggle')
+    designers.deleteColumns(id)
+    expect(state().rows.map(row => row.name)).toEqual(['CustomerName', 'Notes', 'Total'])
+    designers.select(id, 0, 'range')
+    expect(names()).toEqual(['CustomerName'])
+
+    // A successful Save.
+    const saving = designers.save(id)
+    designers.answerName(id, 'Orders')
+    expect(await saving).toBe(true)
+    expect(names()).toEqual([])
+    designers.select(id, 2, 'range')
+    expect(names()).toEqual(['Total'])
   })
 })
 

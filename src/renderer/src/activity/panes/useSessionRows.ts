@@ -6,9 +6,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { onUnexpectedError } from '../../core/errors'
 import { useWorkbench } from '../../core/WorkbenchContext'
-import type { LiveGrid } from '../../live/LiveGrid'
+import { picksActiveRow } from '../../grid/selection'
+import type { LiveGrid, LiveGridSnapshot } from '../../live/LiveGrid'
 import type { LiveRowAction, LiveRowActions } from '../../menus/targets'
 import { isVariaPool, jobUnavailable, sessionColumns, sessionFromRow, type SessionRef, type SessionTable } from '../session-actions'
+
+const hasPickedSession = (snapshot: LiveGridSnapshot): boolean =>
+  !!snapshot.selection && !(snapshot.table && snapshot.table.descriptor.rowsAvailable <= 0) && picksActiveRow(snapshot.selection)
 
 export interface SessionRows {
   /** For LiveGridPane: its LiveGrid, once built. */
@@ -33,7 +37,8 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
   const { rows, openLink } = useMemo<{ rows: LiveRowActions; openLink: () => void }>(() => {
     const read = async (): Promise<SessionRef | undefined> => {
       const shown = current.current.grid
-      return shown && sessionFromRow(table, await shown.activeRow(sessionColumns(table)))
+      if (!shown || !hasPickedSession(shown.getSnapshot())) return undefined
+      return sessionFromRow(table, await shown.activeRow(sessionColumns(table)))
     }
     const act = (action: LiveRowAction, session: SessionRef) => {
       if (action === 'details') activity.openDetails(monitorId, session)
@@ -54,7 +59,7 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
         let { session } = current.current
         const snapshot = shown?.getSnapshot()
         // A stopped monitor's rows cannot be read, though its grid still has the selection.
-        if (!snapshot?.selection || activity.stoppedReason(monitorId)) return false
+        if (!snapshot || !hasPickedSession(snapshot) || activity.stoppedReason(monitorId)) return false
         if (snapshot.activeKey === undefined || snapshot.activeKey !== key) {
           const cells = shown?.peekActiveRow(sessionColumns(table))
           if (!cells) return true
@@ -83,7 +88,7 @@ export function useSessionRows(monitorId: string, table: SessionTable): SessionR
     let reads = 0, last: { key?: string; table?: unknown } = {}
     const update = () => {
       const snapshot = grid.getSnapshot()
-      setHasSelection(!!snapshot.selection)
+      setHasSelection(hasPickedSession(snapshot))
       if (snapshot.activeKey === last.key && snapshot.table === last.table) return
       last = { key: snapshot.activeKey, table: snapshot.table }
       const mine = ++reads
