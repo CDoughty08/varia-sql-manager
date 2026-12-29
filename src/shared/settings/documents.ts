@@ -8,12 +8,12 @@ export const documentSettings = [
   {
     key: 'environment.autoRecover.enabled', page: 'environment.autoRecover', label: 'Save AutoRecover information', type: 'boolean', default: true,
     keywords: ['autorecover', 'recover', 'recovery', 'crash', 'backup', 'unsaved'],
-    description: 'Keeps a copy of each query with unsaved changes in Varia SQL Manager\'s profile folder, readable only by you, so a crash, a forced close or a power loss loses at most the last few minutes. The next start offers the copies in Recover Unsaved Queries. Turning it off deletes this window\'s copies; copies left by earlier runs are still offered.'
+    description: 'Keeps a copy of each document with unsaved changes in Varia SQL Manager\'s profile folder, readable only by you, so a crash, a forced close or a power loss loses at most the last few minutes. The next start offers the copies in Recover Unsaved Documents. Turning it off deletes this window\'s copies; copies left by earlier runs are still offered.'
   },
   {
     key: 'environment.autoRecover.intervalMinutes', page: 'environment.autoRecover', label: 'Save AutoRecover information every', type: 'integer', min: 1, max: 60, default: 5, unit: 'minutes',
     enabledBy: 'environment.autoRecover.enabled', keywords: ['autorecover', 'interval', 'minutes'],
-    description: 'How often AutoRecover saves the queries whose text changed since it last saved them.'
+    description: 'How often AutoRecover saves the documents that changed since it last saved them.'
   },
   {
     key: 'environment.autoRecover.keepDays', page: 'environment.autoRecover', label: 'Keep AutoRecover information for', type: 'integer', min: 1, max: 90, default: 7, unit: 'days',

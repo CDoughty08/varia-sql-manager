@@ -16,10 +16,22 @@ export const crossEngineGuardOwner = 'varia-cross-engine-guard'
 export const crossEngineGuardDebounceMs = 150
 /** Container width (px) at or below which Dual-Dialect Split auto-stacks Transact-SQL above GoogleSQL. */
 export const crossEngineStackBreakpointPx = 680
-/** The least a target chip shrinks to (`min-width` in styles.css), wider for one that says it is disconnected. */
+/** The least a target chip with a longer name shrinks to, wider for one that keeps the word Disconnected whole beside its name. */
 const chipMin = 104, offlineChipMin = 184
-/** Room for "+99" and the picker button after the chips, and the gap between two of them. */
-const moreRoom = 36, addRoom = 104, chipGap = 4
+/** Comfortable width for a chip showing both server and database before shortening "+ Add / Change" to an icon button. */
+const comfyChip = 168, comfyOfflineChip = 228
+/** Minimum readable width (px) for a truncated database suffix inside a target chip before omitting it. */
+export const targetChipMinDbWidth = 40
+/** Room for "+99", the picker button (full or compact icon) after the chips, and the gap between two of them. */
+const moreRoom = 36, addRoom = 104, compactAddRoom = 26, chipGap = 4
+
+/** Whether the target chip row is tight enough to shorten "+ Add / Change" to a compact icon button. */
+export function isTargetRowTight(offline: readonly boolean[], width: number): boolean {
+  if (width <= 0 || offline.length === 0) return false
+  let needed = addRoom
+  for (const lost of offline) needed += (lost ? comfyOfflineChip : comfyChip) + chipGap
+  return width < needed
+}
 
 /** How many of a pane's target chips fit on its one row of `width` px; the rest fold into "+N". All of them before a width is known. */
 export function visibleTargetChips(offline: readonly boolean[], width: number): number {
@@ -33,8 +45,64 @@ export function visibleTargetChips(offline: readonly boolean[], width: number): 
     }
     return count
   }
-  const all = fits(width - addRoom)
-  return all === offline.length ? all : fits(width - addRoom - moreRoom - chipGap)
+  const pickerRoom = isTargetRowTight(offline, width) ? compactAddRoom : addRoom
+  const all = fits(width - pickerRoom)
+  return all === offline.length ? all : fits(width - pickerRoom - moreRoom - chipGap)
+}
+
+/** A chip's parts at their full width: the server name, the database, and the rest (dot, buttons, padding, border). */
+export interface TargetChipSize { readonly name: number; readonly database: number; readonly rest: number; readonly offline: boolean }
+export interface TargetChipFit { readonly width: number; readonly database: boolean }
+
+const sum = (widths: readonly number[]) => widths.reduce((all, width) => all + width, 0)
+
+/** The most `size` can be, from `from` to `to`, while `total` stays within `room`. `total` grows with it. */
+function largestWithin(from: number, to: number, room: number, total: (size: number) => number): number {
+  let low = from, high = to
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (total(middle) <= room) low = middle
+    else high = middle - 1
+  }
+  return low
+}
+
+/** Shares `room` between parts that want their `whole` width and must get their `least`: the widest shorten to one width, and no pixel is left over. */
+function shareRoom(whole: readonly number[], least: readonly number[], room: number): number[] {
+  const at = (size: number) => whole.map((width, index) => Math.max(least[index]!, Math.min(width, size)))
+  const widths = at(largestWithin(0, Math.max(0, ...whole), room, size => sum(at(size))))
+  let spare = room - sum(widths)
+  return widths.map((width, index) => width < whole[index]! && spare-- > 0 ? width + 1 : width)
+}
+
+/**
+ * Shares a row's `room` between its chips. Server names come first: a database shows only once every name is whole, and only where
+ * it can be read (whole, or `targetChipMinDbWidth` of it). With too little room for the names, the longest give way first; with too
+ * little for the databases, the ones that need least are whole first.
+ */
+export function fitTargetChips(chips: readonly TargetChipSize[], room: number): readonly TargetChipFit[] {
+  const bare = chips.map(chip => Math.ceil(chip.name + chip.rest))
+  if (sum(bare) > room) {
+    // A chip never needs more than its whole name, so a short one leaves its room to the others.
+    const least = chips.map((chip, index) => Math.min(bare[index]!, chip.offline ? offlineChipMin : chipMin))
+    return shareRoom(bare, least, room).map(width => ({ width, database: false }))
+  }
+  const spare = room - sum(bare)
+  /** What a chip grows by to show `size` px of its database. */
+  const growth = (index: number, size: number) => Math.ceil(chips[index]!.name + chips[index]!.rest + chipGap + Math.min(chips[index]!.database, size)) - bare[index]!
+  const least = chips.map(() => 0), whole = chips.map(() => 0)
+  const grow = (index: number, to: number) => {
+    if (sum(least) - least[index]! + to > spare) return false
+    least[index] = to
+    return true
+  }
+  const shown = chips.map((_, index) => grow(index, growth(index, targetChipMinDbWidth)))
+  const byNeed = [...chips.keys()].filter(index => shown[index]).sort((a, b) => chips[a]!.database - chips[b]!.database)
+  for (const index of byNeed) {
+    whole[index] = growth(index, Infinity)
+    grow(index, whole[index]!)
+  }
+  return shareRoom(whole, least, spare).map((width, index) => ({ width: bare[index]! + width, database: shown[index]! }))
 }
 
 export interface CrossEngineViolation extends ReadOnlyViolation {
@@ -603,8 +671,8 @@ function CrossEngineEditorBody({
   </>
 }
 
-/** A pane's servers on one row, so both editors start on the same line however many each has: names give way first, and the ones with no
- *  room fold into "+N", which opens the same picker as Add / Change. */
+/** A pane's servers on one row, so both editors start on the same line however many each has: databases give way first, then names
+ *  (`fitTargetChips`), and the ones with no room fold into "+N", which opens the same picker as Add / Change. */
 function TargetChips({ items, emptyLabel, locked, starting, accent, onRemove, onPick }: {
   readonly items: readonly ResolvedTargetVisual[]
   readonly emptyLabel: string
@@ -628,13 +696,32 @@ function TargetChips({ items, emptyLabel, locked, starting, accent, onRemove, on
     const observer = observeResize(element, measure)
     return () => observer.dispose()
   }, [])
-  const count = visibleTargetChips(items.map(item => !item.live), width)
+  const offline = items.map(item => !item.live)
+  const compactAdd = isTargetRowTight(offline, width)
+  const count = visibleTargetChips(offline, width)
   // A narrower pane may fold the chip that has the focus, and a wider one takes "+N" away.
   useLayoutEffect(() => {
-    const active = row.current!.ownerDocument.activeElement
-    if (held.current && (!active || active === row.current!.ownerDocument.body)) picker.current?.focus({ preventScroll: true })
+    const element = row.current!
+    const chips = element.querySelectorAll<HTMLElement>('.cross-engine-chip')
+    const widthOf = (part: Element | null) => part?.getBoundingClientRect().width ?? 0
+    element.dataset.measuring = ''
+    for (const chip of chips) { delete chip.dataset.hideDb; chip.style.width = '' }
+    const sizes = [...chips].map((chip): TargetChipSize => {
+      const name = widthOf(chip.querySelector('.cross-engine-chip-name')), database = widthOf(chip.querySelector('.cross-engine-chip-db'))
+      return { name, database, rest: widthOf(chip) - name - database - chipGap, offline: !('live' in chip.dataset) }
+    })
+    delete element.dataset.measuring
+    let room = Math.floor(widthOf(element)) - (element.children.length - 1) * chipGap
+    for (const button of element.querySelectorAll(':scope > button')) room -= Math.ceil(widthOf(button))
+    fitTargetChips(sizes, room).forEach((fit, index) => {
+      const chip = chips[index]!
+      chip.style.width = `${fit.width}px`
+      if (!fit.database) chip.dataset.hideDb = ''
+    })
+    const active = element.ownerDocument.activeElement
+    if (held.current && (!active || active === element.ownerDocument.body)) picker.current?.focus({ preventScroll: true })
     held.current = false
-  }, [width])
+  }, [width, items, count])
   const target = (item: ResolvedTargetVisual) => item.target.database || (item.target.provider === 'bigquery' ? 'no default dataset' : 'master')
   const folded = items.slice(count).map(item => `${item.name} · ${target(item)}${item.live ? '' : ' (disconnected)'}`)
   return <div className="cross-engine-chips" data-run-starting={starting ? '' : undefined} ref={row}>
@@ -651,9 +738,11 @@ function TargetChips({ items, emptyLabel, locked, starting, accent, onRemove, on
     })}
     {folded.length > 0 && <button type="button" className="cross-engine-add-btn cross-engine-more-btn" disabled={locked} title={folded.join('\n')}
       aria-label={`${folded.length} more: ${folded.join(', ')}`} onClick={event => onPick(event.currentTarget.ownerDocument)}>{`+${folded.length}`}</button>}
-    <button ref={picker} type="button" className={items.length ? 'cross-engine-add-btn' : 'cross-engine-add-btn is-empty'} disabled={locked}
+    <button ref={picker} type="button" className={items.length ? (compactAdd ? 'cross-engine-add-btn is-compact' : 'cross-engine-add-btn') : 'cross-engine-add-btn is-empty'} disabled={locked}
+      aria-label={compactAdd ? 'Add or change targets' : undefined}
+      title={compactAdd ? 'Add or change targets' : undefined}
       onClick={event => onPick(event.currentTarget.ownerDocument)}>
-      {items.length ? '+ Add / Change' : emptyLabel}
+      {!items.length ? emptyLabel : compactAdd ? <Icon name="add" /> : '+ Add / Change'}
     </button>
   </div>
 }

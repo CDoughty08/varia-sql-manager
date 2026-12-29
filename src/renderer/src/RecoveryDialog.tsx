@@ -6,9 +6,9 @@ import { trapFocus } from './trap-focus'
 import DialogFooter from './kit/DialogFooter'
 
 /**
- * Recover Unsaved Queries: what AutoRecover kept of queries an earlier run or workbench did not save, all selected.
- * Recover Selected opens them as unsaved queries; Discard Selected deletes them after asking in place; Later (or
- * Escape) leaves them for the next start or File: Recover Unsaved Queries…, until Keep AutoRecover information for
+ * Recover Unsaved Documents: what AutoRecover kept of documents an earlier run or workbench did not save, all selected.
+ * Recover Selected opens them as unsaved documents; Discard Selected deletes them after asking in place; Later (or
+ * Escape) leaves them for the next start or File: Recover Unsaved Documents…, until Keep AutoRecover information for
  * passes.
  */
 export default function RecoveryDialog() {
@@ -42,7 +42,7 @@ export default function RecoveryDialog() {
   }
   const discard = async () => {
     setBusy(true)
-    try { await recovery.discard(chosen); setConfirming(false); setUnselected(new Set()) } catch (failure) { setError(failure instanceof Error ? failure.message : 'The queries could not be discarded.') } finally { setBusy(false) }
+    try { await recovery.discard(chosen); setConfirming(false); setUnselected(new Set()) } catch (failure) { setError(failure instanceof Error ? failure.message : 'The documents could not be discarded.') } finally { setBusy(false) }
   }
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     trapFocus(event)
@@ -53,14 +53,14 @@ export default function RecoveryDialog() {
     if (confirming) setConfirming(false)
     else close()
   }
-  const count = chosen.length === 1 ? '1 query' : `${chosen.length} queries`
+  const count = chosen.length === 1 ? '1 document' : `${chosen.length} documents`
   return <div className="modal-backdrop"><div className="connection-modal recovery-dialog" role="dialog" aria-modal="true" aria-labelledby="recovery-title" aria-describedby="recovery-text" tabIndex={-1} onKeyDown={keyDown}>
-    <div className="connection-heading"><h2 id="recovery-title">Recover Unsaved Queries</h2><button type="button" className="icon-button" aria-label="Close Recover Unsaved Queries" disabled={busy} onClick={close}><Icon name="close" /></button></div>
+    <div className="connection-heading"><h2 id="recovery-title">Recover Unsaved Documents</h2><button type="button" className="icon-button" aria-label="Close Recover Unsaved Documents" disabled={busy} onClick={close}><Icon name="close" /></button></div>
     <div className="connection-scroll">
-      <p className="field-note" id="recovery-text">Varia SQL Manager closed before these queries were saved. AutoRecover kept the copies below.</p>
+      <p className="field-note" id="recovery-text">Varia SQL Manager closed before these documents were saved. AutoRecover kept the copies below.</p>
       <table className="recovery-grid">
         <thead><tr>
-          <th scope="col"><input type="checkbox" ref={box => { if (box) box.indeterminate = some }} aria-label="Select all queries" checked={all} disabled={busy} onChange={event => { setConfirming(false); setUnselected(event.target.checked ? new Set() : new Set(entries.map(entry => entry.id))) }} /></th>
+          <th scope="col"><input type="checkbox" ref={box => { if (box) box.indeterminate = some }} aria-label="Select all documents" checked={all} disabled={busy} onChange={event => { setConfirming(false); setUnselected(event.target.checked ? new Set() : new Set(entries.map(entry => entry.id))) }} /></th>
           <th scope="col">Name</th><th scope="col">Original file</th><th scope="col">Server and database</th><th scope="col">Saved</th>
         </tr></thead>
         <tbody>{entries.map(entry => {

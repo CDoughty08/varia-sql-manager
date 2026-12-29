@@ -28,6 +28,7 @@ import { useCanceling } from './results/use-canceling'
 import { useRunLook } from './results/use-running-look'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
 import { documentUri } from './services/documents'
+import { findDisconnectedEnabledTargets, formatDisconnectedTargetWarning } from './services/multi-execute'
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
 const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
@@ -429,7 +430,7 @@ const EMPTY_HYGIENE_STORE = {
  * moves to its nearest enabled neighbor. F5 runs the query from the bar or editor.
  */
 export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActivate?: () => void }) {
-  const { commands, documents, queries, bigQueryParameters, bigQueryCostHygiene, settings } = useWorkbench()
+  const { commands, documents, queries, connections, targets, bigQueryParameters, bigQueryCostHygiene, settings } = useWorkbench()
   const { tab, model, running, startedAt, busy, commandArgs, canExecute } = useQueryCommands(tabId)
   const queryKey = tab?.id ?? ''
   const bqParamCount = useServiceSelector(bigQueryParameters ?? EMPTY_PARAM_STORE, snapshot => snapshot.get(queryKey)?.count ?? 0)
@@ -538,9 +539,12 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
     else if (focused.current && focused.current === (event.target as EventTarget)) focused.current = undefined
   }
   const tag = environmentTag(environment)
-  const multiUnreadyHint = isCross
-    ? 'Select at least 1 connected SQL Server and 1 connected BigQuery target to execute.'
-    : 'Select at least 1 connected target to execute.'
+  const disconnectedTargets = isMulti && !model.live && tab ? findDisconnectedEnabledTargets(tab.id, { documents, connections, targets }) : []
+  const multiUnreadyHint = disconnectedTargets.length > 0
+    ? formatDisconnectedTargetWarning(disconnectedTargets)
+    : isCross
+      ? 'Select at least 1 connected SQL Server and 1 connected BigQuery target to execute.'
+      : 'Select at least 1 connected target to execute.'
   return <div className="query-bar" role="toolbar" aria-label="SQL Editor" data-query-bar="" data-run-starting={running && !shown ? '' : undefined} data-tab-id={tabId} data-bigquery={isBigQuery ? '' : undefined} data-multi-server={isMulti ? '' : undefined} data-cross-engine={isCross ? '' : undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle} ref={bar} onPointerDown={onPointerDown} onKeyDown={onKeyDown} onFocus={onFocus} onBlur={onBlur}>
     <div className="query-bar-actions">
       {/* Same button element across Execute ↔ Cancel so keyboard focus rides the morph without dropping to body. */}

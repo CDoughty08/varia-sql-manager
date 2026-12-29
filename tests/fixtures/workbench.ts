@@ -262,7 +262,7 @@ export function recoveryApi(offered: RecoveryEntry[] = []) {
     listRecovery: vi.fn<VariaApi['listRecovery']>(async () => ({ ok: true, value: state.offered })),
     takeRecovery: vi.fn<VariaApi['takeRecovery']>(async id => {
       const entry = state.offered.find(item => item.id === id)
-      if (!entry) return { ok: false, error: 'This query is no longer offered for recovery.' }
+      if (!entry) return { ok: false, error: 'This document is no longer offered for recovery.' }
       state.offered = state.offered.filter(item => item.id !== id)
       return { ok: true, value: { text: `-- ${entry.name}`, name: entry.name, kind: entry.kind, eol: 'crlf', ...texts.get(id) } }
     }),
@@ -586,7 +586,7 @@ export function workbenchFixture(options: { placeFocus?: (place: () => void) => 
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
   const designers = new TableDesignerService({ api, documents, files, connections, explorer, targetIdOf,
     notices: { notify: toast => notifications.notify(toast), dismissByKey: (key, options) => notifications.dismissByKey(key, options) } })
-  const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf })
+  const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, notify: toast => { notifications.notify(toast) } })
   const ssisCatalogProperties = new CatalogPropertiesService({ api, documents, files, connections, targetIdOf, focusEditor })
   const properties = new DatabasePropertiesService({ api, documents, files, connections, explorer, targetIdOf, focusEditor, close: id => { void files.close(id) }, ...(options.timers ? { timers: options.timers } : {}) })
   const tableProperties = new TablePropertiesService({ api, documents, files, connections, targetIdOf, scriptingOptions, results, focusEditor, ...(options.timers ? { timers: options.timers } : {}) })

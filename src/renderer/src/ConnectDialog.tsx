@@ -480,6 +480,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const stopButton = useRef<HTMLButtonElement>(null)
   const connectButton = useRef<HTMLButtonElement>(null)
   const saveButton = useRef<HTMLButtonElement>(null)
+  const wasReviewOpen = useRef(false)
+  const stopFocusedForReview = useRef(false)
+  const redirectStopToConnect = useRef(false)
+  const focusPasswordAfter = useRef(false)
+  const passwordReturnButton = useRef<'connect' | 'save'>('connect')
+  const databasesButton = useRef<HTMLButtonElement>(null)
   // The entry whose remembered password main would use for this form: Password left empty sends that entry's id.
   const match = rememberedProfile(library.profiles, savedIds, options, selectedId)
   const rememberable = canRememberPassword(options.authentication) && !!storage?.available
@@ -530,21 +536,23 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     return { profileIds, labels }
   }, [connections, liveConnections, connectionTargets])
 
-  /** Main forgot every remembered password for these credentials, which SQL Server rejected. */
-  function passwordRejected() {
+  /** Main forgot every remembered password for these credentials, which SQL Server rejected. `moveFocus`: to the Password field, once it is enabled. */
+  function passwordRejected(moveFocus = true) {
     rejections.current++
     const binding = credentialBinding(currentOptions.current)
     setSavedIds(current => new Set([...current].filter(id => { const profile = library.profiles.find(item => item.id === id); return !!profile && credentialBinding(profile.options) !== binding })))
     setPersistedRejectedIds(current => new Set([...current].filter(id => { const profile = library.profiles.find(item => item.id === id); return !!profile && credentialBinding(profile.options) !== binding })))
     setRejectedBindings(current => { if (!current.has(binding)) return current; const next = new Set(current); next.delete(binding); return next })
     setRemember(false); warn(forgottenNotice)
+    if (moveFocus && !changePasswordPrompt) focusPasswordAfter.current = true
   }
   /** Main quarantined this remembered credential without erasing ciphertext (SQL 18456). */
-  function credentialQuarantined(target: ConnectionOptions = currentOptions.current) {
+  function credentialQuarantined(target: ConnectionOptions = currentOptions.current, moveFocus = true) {
     rejections.current++
     const binding = credentialBinding(target)
     setRejectedBindings(current => new Set([...current, binding]))
     warn(rejectedNotice)
+    if (moveFocus && !changePasswordPrompt) focusPasswordAfter.current = true
   }
   function stopChangePassword() {
     const id = changePasswordRequest.current
@@ -628,7 +636,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (activeEl && activeEl !== formElement && formElement.contains(activeEl)) return
     const selector = changePasswordPrompt
       ? (formElement.querySelector('#connect-current-password') ? '#connect-current-password' : '#connect-new-password')
-      : isBigQuery ? '#connect-bq-project' : '#connect-server'
+      : isBigQuery ? '#connect-bq-project'
+        // Opened because the saved password was refused: the form asks for it.
+        : (initialFailure?.credentialRejected || initialFailure?.passwordForgotten) && formElement.querySelector('#connect-password') ? '#connect-password' : '#connect-server'
     formElement.querySelector<HTMLInputElement>(selector)?.focus()
   }, [formElement, isBigQuery, changePasswordPrompt, loaded])
   useEffect(() => () => returnFocusBeside(returnFocus, '[data-connect-dialog]', () => documents.focusActive()), [returnFocus, documents])
@@ -717,9 +727,41 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   })
   // Connect disables the form, so focus moves to Stop, where Escape and Enter still reach the dialog, and back to Connect after.
   useEffect(() => {
-    if (busy) stopButton.current?.focus()
+    if (busy) { passwordReturnButton.current = 'connect'; stopButton.current?.focus() }
+    else if (focusPasswordAfter.current) return
     else if ((dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current) connectButton.current?.focus()
   }, [busy])
+  // ConnectionDetailsDialog opens while focus is on Stop, which turns back into Cancel before review closes.
+  // Redirect focus from Cancel back to Connect when review closes with Connect still open.
+  useLayoutEffect(() => {
+    const opened = !wasReviewOpen.current && !!reviewOpen
+    const closed = wasReviewOpen.current && !reviewOpen
+    wasReviewOpen.current = !!reviewOpen
+    if (opened) {
+      stopFocusedForReview.current = busy || (dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current
+      return
+    }
+    if (!closed) return
+    const shouldRedirect = stopFocusedForReview.current
+    stopFocusedForReview.current = false
+    if (!shouldRedirect || busy || testing?.kind === 'save') return
+    // Focus Connect before useKeepFocus runs, then catch ConnectionDetailsDialog's single returnFocusTo(stopButton) after flushSync.
+    connectButton.current?.focus()
+    redirectStopToConnect.current = true
+    const timer = setTimeout(() => { redirectStopToConnect.current = false }, 0)
+    return () => { redirectStopToConnect.current = false; clearTimeout(timer) }
+  }, [reviewOpen, busy, testing?.kind])
+  // When a saved password is refused during Connect, Test, or Load databases, focus the now-empty Password field once enabled,
+  // or restore focus off Cancel when on another tab where the Password field is not mounted.
+  useEffect(() => {
+    if (!focusPasswordAfter.current || locked || changePasswordPrompt || reviewOpen) return
+    focusPasswordAfter.current = false
+    const input = dialog.current?.querySelector<HTMLInputElement>('#connect-password')
+    if (input && !input.disabled) { input.focus(); return }
+    if ((dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current) {
+      (passwordReturnButton.current === 'save' ? saveButton : connectButton).current?.focus()
+    }
+  }, [locked, changePasswordPrompt, reviewOpen, rejections.current])
   // After the answer's own render, so the entry just saved and its password are the ones used; Connect then submits the loaded form.
   useEffect(() => {
     if (!rowNext) return
@@ -750,7 +792,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // Escape pressed meanwhile reaches the page instead of the dialog.
   const checkingSave = testing?.kind === 'save'
   useEffect(() => {
-    if (checkingSave) stopButton.current?.focus()
+    if (checkingSave) { passwordReturnButton.current = 'save'; stopButton.current?.focus() }
+    else if (focusPasswordAfter.current) return
     else if ((dialog.current?.ownerDocument.activeElement ?? null) === stopButton.current && !busy) saveButton.current?.focus()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkingSave])
@@ -891,10 +934,19 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     try {
       const result = await window.varia.discoverDatabases(options, { ...match ? { profileId: match.id } : {}, requestId })
       if (!alive.current || request !== dbRequest.current) return
-      if (!result.ok) { failed(result.error, result.details); if (result.passwordForgotten) passwordRejected(); else if (result.credentialRejected) credentialQuarantined(); return }
+      if (!result.ok) {
+        failed(result.error, result.details)
+        // Focusing Database Name loads the list too, with the form unlocked: the focus must not leave a field being typed in.
+        // The button is disabled while it loads, so a press of it leaves the focus on it, or parked on the dialog or the page.
+        const doc = dialog.current?.ownerDocument, active = doc?.activeElement ?? null
+        const idle = !active || active === doc?.body || active === dialog.current || active === databasesButton.current
+        if (result.passwordForgotten) passwordRejected(idle)
+        else if (result.credentialRejected) credentialQuarantined(undefined, idle)
+        return
+      }
       const values = result.value
       setDatabases(values); dbLoadedKey.current = key
-      setDbNote({ text: values.length ? `${values.length} databases available.` : noDatabases })
+      setDbNote({ text: values.length ? values.length === 1 ? '1 database available.' : `${values.length} databases available.` : noDatabases })
     } catch (reason) {
       if (!alive.current || request !== dbRequest.current) return
       failed(message(reason))
@@ -974,7 +1026,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         if (testRequest.current !== requestId || stopped.current.has(requestId)) { setNotice(kind === 'save' ? saveCancelledNotice : testCancelledNotice); return undefined }
         // The remembered password this check would use was just rejected and forgotten: signing in again without it
         // would only add a failed login (lockout policies). The notice asks for the password.
-        if (rejections.current !== rejected && !labelled.password) return undefined
+        if (rejections.current !== rejected && !labelled.password) { focusPasswordAfter.current = true; return undefined }
       }
       // The entry remembered for these settings, not the form's as rendered: a certificate retry changes them in the same
       // click, and a stale id would sign in with no password.
@@ -2150,6 +2202,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const folderNameInvalid = folderNameError ? { 'aria-invalid': true, 'aria-describedby': 'connect-folder-name-error' } as const : {}
   // BigQuery's Advanced tab says it under the field itself.
   const footerAdvancedError = isBigQuery && properties === 'advanced' ? '' : activeAdvancedError
+  // On Connection Properties, the rejected-password sentence stands under the Password field; keep it in the footer only on other tabs.
+  const passwordFieldShowsRejected = !isBigQuery && properties === 'properties' && passwordShown && (!storageNote || !!match) && !options.password && savedPasswordRejected
+  // The library's own warnings may be joined to it: they stay.
+  const footerNotice = passwordFieldShowsRejected ? notice.replace(rejectedNotice, '').trim() : notice
   /** What an out-of-range Advanced value says on the buttons it disables. */
   const advancedBlocked = activeAdvancedError ? { 'aria-describedby': advancedErrorId } : {}
 
@@ -2250,7 +2306,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       event.dataTransfer.effectAllowed = 'move'
                     }}
                     onDragEnd={clearFolderDrag}>
-                    <span className="connect-folder-title"><Icon name={folder.collapsed ? 'folder' : 'folder-opened'} /><span>{folder.name} ({items.length})</span></span>
+                    <span className="connect-folder-title" title={folder.name}><Icon name={folder.collapsed ? 'folder' : 'folder-opened'} /><span className="connect-folder-name">{folder.name}</span><span className="connect-folder-count">({items.length})</span></span>
                     <span className="connect-folder-actions" onClick={event => event.stopPropagation()}>
                       <button type="button" className="ui-button icon-button" aria-label={`Rename folder ${folder.name}`} title="Rename folder" disabled={locked} onClick={() => { setRenamingFolderId(folder.id); setRenameFolderName(folder.name); setFolderNameError(''); setCreatingFolder(false) }}><Icon name="edit" /></button>
                       <button type="button" className="ui-button icon-button" aria-label={`Delete folder ${folder.name}`} title="Delete folder (connections move to ungrouped)" disabled={locked} onClick={event => { if (event.detail < 2) deleteFolder(folder.id, folderIndex) }}><Icon name="trash" /></button>
@@ -2306,7 +2362,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
             </div>
             <div className="connection-tabs connection-property-tabs" role="tablist" aria-label="Connection details">
               <button type="button" className="page-tab" role="tab" aria-selected={properties === 'properties'} aria-controls="connection-properties" onClick={() => setProperties('properties')}><TabLabel text="Connection Properties" /></button>
-              <button type="button" className="page-tab" role="tab" aria-selected={properties === 'advanced'} aria-controls="connection-properties" aria-label={advSummaryText ? `Advanced (${advBadgeCount} set)` : 'Advanced'} disabled={!!changePasswordPrompt} onClick={() => setProperties('advanced')}><TabLabel text="Advanced" />{advBadgeCount > 0 && <span className="connect-tab-badge" aria-hidden="true">{advBadgeCount}</span>}</button>
+              <button type="button" className="page-tab" role="tab" aria-selected={properties === 'advanced'} aria-controls="connection-properties" aria-label={advSummaryText ? `Advanced (${advBadgeCount} set)` : 'Advanced'} disabled={!!changePasswordPrompt} onClick={() => setProperties('advanced')}><TabLabel text="Advanced" /><span className="connect-tab-badge" aria-hidden="true" data-empty={advBadgeCount === 0 || undefined}>{advBadgeCount > 0 ? advBadgeCount : ''}</span></button>
               {!isBigQuery && <button type="button" className="page-tab" role="tab" aria-selected={properties === 'string'} aria-controls="connection-properties" disabled={!!changePasswordPrompt} onClick={() => setProperties('string')}><TabLabel text="Connection String" /></button>}
             </div>
           </div>
@@ -2391,7 +2447,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       </section>}
                     </>}
                     {authNote && <div className="property-row"><span /><p className="field-note" id="connect-auth-note">{authNote}</p></div>}
-                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (!databasesNeedBrowser && dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label={databasesSigningIn ? 'Stop loading databases' : 'Load databases'} title={databasesSigningIn ? 'Stop loading databases' : activeAdvancedError || (databasesNeedBrowser ? 'Load databases from this server (signs in with your web browser)' : 'Load databases from this server')} {...advancedBlocked} disabled={locked || !databasesSigningIn && (dbBusy || !authReady || !!sqlAdvancedError)} onClick={event => { if (!databasesSigningIn) void loadDatabases(); else if (event.detail < 2) stopDatabases() /* not the second press of the double-click that started it */ }}><Icon name={databasesSigningIn ? 'debug-stop' : dbBusy ? 'loading' : 'refresh'} spin={dbBusy && !databasesSigningIn} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
+                    <div className="property-row"><label htmlFor="connect-database">Database Name</label><div className="property-input-action"><input className="ui-field" id="connect-database" list="available-databases" maxLength={128} disabled={locked} placeholder="<default>" value={options.database} onFocus={() => { if (!databasesNeedBrowser && dbLoadedKey.current !== databasesKey(currentOptions.current)) void loadDatabases() }} onChange={event => update({ database: event.target.value })} /><button ref={databasesButton} className="ui-button icon-button" data-control-variant="secondary" type="button" aria-label={databasesSigningIn ? 'Stop loading databases' : 'Load databases'} title={databasesSigningIn ? 'Stop loading databases' : activeAdvancedError || (databasesNeedBrowser ? 'Load databases from this server (signs in with your web browser)' : 'Load databases from this server')} {...advancedBlocked} disabled={locked || !databasesSigningIn && (dbBusy || !authReady || !!sqlAdvancedError)} onClick={event => { if (!databasesSigningIn) void loadDatabases(); else if (event.detail < 2) stopDatabases() /* not the second press of the double-click that started it */ }}><Icon name={databasesSigningIn ? 'debug-stop' : dbBusy ? 'loading' : 'refresh'} spin={dbBusy && !databasesSigningIn} /></button></div><datalist id="available-databases"><option value="" label="<default>" />{databases.map(database => <option key={database.name} value={database.name} />)}</datalist></div>
                     {/* The list loads as the field takes focus: its line is always there, and only a failure's words need more. */}
                     <div className="property-row connect-note-row"><span /><NoteSpace notes={[databasesNeedBrowser ? databasesSignIn : databasesLoading, noDatabases]}><div><LoadStatus note={dbBusy ? { text: databasesSigningIn ? databasesSignIn : databasesLoading } : dbNote} />{!dbBusy && dbDetails && <FailureDetails details={dbDetails} />}</div></NoteSpace></div>
                     <fieldset className="property-section connect-security-group">
@@ -2448,11 +2504,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         </div>
       </div>
       <div className="connect-actions">
-        {(busy || testing || tested || notice || serverType.previous || (busyNotice && !confirmClose && !sourcePrompt) || error || folderError || footerAdvancedError) && <div className="connect-outcome">
+        {(busy || testing || tested || footerNotice || serverType.previous || (busyNotice && !confirmClose && !sourcePrompt) || error || folderError || footerAdvancedError) && <div className="connect-outcome">
           {busy && <p className="field-note" role="status">{!isBigQuery && options.authentication === 'entraMfa' ? mfaWaiting : connectingLabel}</p>}
           {testing && <p className="field-note" role="status">{testing.kind === 'save' ? `Checking the password with ${testing.server}…` : `Testing the connection to ${testing.server}…`}{!isBigQuery && options.authentication === 'entraMfa' ? ' Complete the sign-in in your web browser.' : ''}</p>}
           {tested && <div className="connect-tested" role="status"><p className="field-note" data-tone="success"><Icon name="pass" />{tested.text}</p>{tested.warning && <p className="field-note" data-tone="warning"><Icon name="warning" />{tested.warning}</p>}</div>}
-          {notice && <p className="field-note" role="status" {...said.warning ? { 'data-tone': 'warning' } : {}}>{said.warning && <Icon name="warning" />}{notice}{lastRemoved && <> <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void undoRemove()}>Undo</button></>}</p>}
+          {footerNotice && <p className="field-note" role="status" {...said.warning ? { 'data-tone': 'warning' } : {}}>{said.warning && <Icon name="warning" />}{footerNotice}{lastRemoved && <> <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={() => void undoRemove()}>Undo</button></>}</p>}
           {serverType.previous && <p className="field-note" role="status">Server type changed to {serverTypeLabels[serverType.type]}; the {serverTypeLabels[serverType.previous]} fields are kept. <button type="button" className="ui-button connect-inline-action" data-control-size="dense" disabled={locked} onClick={undoServerTypeChange}>Undo</button></p>}
           {busyNotice && !confirmClose && !sourcePrompt && <p className="field-note" role="status">{busyNotice}</p>}
           {!error && folderError && <p className="field-note" role="alert" data-tone="warning"><Icon name="warning" />{folderError}</p>}
@@ -2470,8 +2526,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
           </div>
           <div className="connect-footer-end">
             <button ref={saveButton} className="ui-button" data-control-variant="secondary" type="button" title={activeAdvancedError || saveTitle} {...advancedBlocked} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onClick={() => void save()}>Save</button>
-            <button ref={connectButton} className="ui-button primary" type={changePasswordPrompt ? 'button' : 'submit'} data-reserve-label={pendingConnectLabel ?? connectLabel} data-reserve-busy-label={connectingLabel} title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !!changePasswordPrompt || !loaded || !ready}><span>{busy ? connectingLabel : connectLabel}</span></button>
-            <button ref={stopButton} className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={cancelLabel} disabled={saving} onClick={changingPassword ? stopChangePassword : busy ? stop : testing ? stopTest : requestClose}><span>{busy ? 'Stop' : cancelLabel}</span></button>
+            <button ref={connectButton} className="ui-button primary" type={changePasswordPrompt ? 'button' : 'submit'} data-reserve-label={pendingConnectLabel ?? connectLabel} data-reserve-busy-label={connectingLabel} title={activeAdvancedError || undefined} {...advancedBlocked} disabled={locked || !!changePasswordPrompt || !loaded || !ready} onKeyDown={() => { redirectStopToConnect.current = false }}><span>{busy ? connectingLabel : connectLabel}</span></button>
+            <button ref={stopButton} className="ui-button" data-control-variant="secondary" type="button" data-reserve-label={cancelLabel} disabled={saving} onPointerDown={() => { redirectStopToConnect.current = false }} onFocus={() => { if (redirectStopToConnect.current) { redirectStopToConnect.current = false; if (!busy && !checkingSave) connectButton.current?.focus() } }} onClick={changingPassword ? stopChangePassword : busy ? stop : testing ? stopTest : requestClose}><span>{busy ? 'Stop' : cancelLabel}</span></button>
           </div>
         </DialogFooter>
       </div>

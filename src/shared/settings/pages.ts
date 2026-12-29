@@ -12,7 +12,7 @@ import type { SettingPage } from './types'
 export const settingPages = [
   { id: 'environment', providers: bothProviders, title: 'Environment' },
   { id: 'environment.general', providers: bothProviders, title: 'General', parent: 'environment', layout: 'form', provider: 'theme' },
-  { id: 'environment.autoRecover', providers: bothProviders, title: 'AutoRecover', parent: 'environment', layout: 'form', description: 'Copies of queries with unsaved changes, offered after Varia SQL Manager closes unexpectedly.' },
+  { id: 'environment.autoRecover', providers: bothProviders, title: 'AutoRecover', parent: 'environment', layout: 'form', description: 'Copies of documents with unsaved changes, offered after Varia SQL Manager closes unexpectedly.' },
   { id: 'environment.documents', providers: bothProviders, title: 'Documents', parent: 'environment', layout: 'form', sections: [{ label: 'Startup' }, { label: 'Files changed outside Varia' }, { label: 'Saving' }] },
   { id: 'environment.fontsAndColors', providers: bothProviders, title: 'Fonts and Colors', parent: 'environment', layout: 'form', description: 'Colors come from the color theme (View › Theme).', sections: [{ label: 'Text Editor' }] },
   { id: 'environment.shortcuts', providers: bothProviders, title: 'Shortcuts', parent: 'environment', layout: 'shortcuts', description: 'Keyboard and mouse shortcuts: the defaults, your changes, and the scope each works in. Changes apply when you choose OK. Copy on a row copies its columns as shown.' },

@@ -517,7 +517,7 @@ try {
   // whose prompt says so, and the reloaded workbench offers it; Recover Selected opens it with its text, unsaved. Saved
   // again and then killed, the app offers it at the next start, and Discard Selected deletes every copy.
   const recoveryFolder = workbenchProfile(profile, 'WorkbenchAutoRecover')
-  const recoverDialog = () => page.getByRole('dialog', { name: 'Recover Unsaved Queries', exact: true })
+  const recoverDialog = () => page.getByRole('dialog', { name: 'Recover Unsaved Documents', exact: true })
   /** Runs script in the page through main: Playwright's page for a crashed renderer cannot be used after its reload. */
   const js = source => application.evaluate(({ BrowserWindow }, code) => BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(code).catch(error => 'error: ' + error.message), source)
   const activeTabSelector = part.documentTabs + ' [role="tab"][aria-selected="true"]'
@@ -546,7 +546,7 @@ try {
   const row = rows.find(cells => cells[0] === recovered)
   expect([row[0], row[1], row[3]]).toEqual([recovered, 'Not saved to a file', 'just now'])
   // Only this query: the others stay offered.
-  await js("document.querySelector('[aria-label=\"Select all queries\"]').click()")
+  await js("document.querySelector('[aria-label=\"Select all documents\"]').click()")
   await expect.poll(checkedRows).toBe(0)
   await js(`document.querySelector(${JSON.stringify(`[aria-label="Recover ${recovered}"]`)}).click()`)
   await expect.poll(checkedRows).toBe(1)
@@ -580,7 +580,7 @@ try {
   await expect(recoverDialog().locator('tbody tr').filter({ hasText: recovered })).toHaveCount(1)
   await recoverDialog().screenshot({ path: resolve('artifacts', 'files-recover-dialog.png') })
   await recoverDialog().getByRole('button', { name: 'Discard Selected', exact: true }).click()
-  await expect(recoverDialog().getByRole('alert')).toContainText(`Discard ${kept === 1 ? '1 query' : `${kept} queries`}? This cannot be undone.`)
+  await expect(recoverDialog().getByRole('alert')).toContainText(`Discard ${kept === 1 ? '1 document' : `${kept} documents`}? This cannot be undone.`)
   await recoverDialog().getByRole('button', { name: 'Discard', exact: true }).click()
   await expect(recoverDialog()).toHaveCount(0)
   expect(await readdir(recoveryFolder)).toEqual([])
