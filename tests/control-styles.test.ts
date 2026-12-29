@@ -1182,7 +1182,7 @@ describe('forced colors', () => {
 
   it('keeps each Cross-Engine pane\'s servers on one row, so both editors start level', () => {
     expect([value('.cross-engine-chips', 'flex-wrap'), value('.cross-engine-chips', 'flex'), value('.cross-engine-add-btn', 'flex')]).toEqual([undefined, '1 1 0', 'none'])
-    // The widths CrossEngineEditor counts with.
-    expect([value('.cross-engine-chip', 'min-width'), value('.cross-engine-chip:not([data-live])', 'min-width')]).toEqual(['104px', '184px'])
+    // CrossEngineEditor alone decides each chip's width.
+    expect([value('.cross-engine-chip', 'min-width'), value('.cross-engine-chip:not([data-live])', 'min-width')]).toEqual(['0', undefined])
   })
 })

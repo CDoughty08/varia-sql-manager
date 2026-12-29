@@ -1,6 +1,7 @@
-import { useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ComponentProps } from 'react'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EmptyState from '../kit/EmptyState'
+import { useFocusLost } from '../kit/focus-lost'
 import { formatDateClock } from '../kit/format'
 import Summary from '../kit/Summary'
 import { runStatusWords } from '../results/status'
@@ -53,20 +54,98 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
     documents.openText({ name, text: entry.xml, kind: 'sqlplan' })
     documents.focusActive()
   }
-  if (picks) return <PlanComparison active={active} close={() => planHistory.endComparison()} />
+  const comparisonInputRef = useRef<HTMLSelectElement | null>(null)
+  const compareButtonRef = useRef<HTMLButtonElement | null>(null)
+  const pendingFocus = useRef<'comparison' | 'compare' | undefined>(undefined)
+  const focusComparisonInput = useCallback(() => { comparisonInputRef.current?.focus({ preventScroll: true }) }, [])
+  const focusCompareButton = useCallback(() => { compareButtonRef.current?.focus({ preventScroll: true }) }, [])
+  const inComparison = Boolean(picks)
+  useLayoutEffect(() => {
+    const target = pendingFocus.current
+    pendingFocus.current = undefined
+    if (inComparison && target === 'comparison') focusComparisonInput()
+    else if (!inComparison && target === 'compare') focusCompareButton()
+  }, [inComparison, focusComparisonInput, focusCompareButton])
+  const beginComparison = () => {
+    pendingFocus.current = 'comparison'
+    planHistory.beginComparison()
+  }
+  const endComparison = () => {
+    pendingFocus.current = 'compare'
+    planHistory.endComparison()
+  }
+  if (picks) return <PlanComparison active={active} close={endComparison} firstInputRef={comparisonInputRef} onCloseFocusLost={focusCompareButton} />
+  return <RetainedPlansList
+    active={active}
+    entry={entry}
+    history={history}
+    busy={busy}
+    sources={sources}
+    entryConnectionId={entryConnectionId}
+    entryDatabase={entryDatabase}
+    compareButtonRef={compareButtonRef}
+    onCompareFocusLost={focusComparisonInput}
+    onSelect={id => planHistory.select(id)}
+    onPin={entry ? () => retainedPlans.pin(entry.id, !entry.pinned) : undefined}
+    onOpen={() => open()}
+    onSaveAs={() => open(true)}
+    onCompare={beginComparison}
+    onRemove={entry ? () => retainedPlans.remove(entry.id) : undefined}
+    onClearUnpinned={() => retainedPlans.clear()}
+    onClearAll={() => retainedPlans.clear(true)}
+    openQueryTab={openQueryTab ?? (documents?.newQuery ? (sql, target) => {
+      const targetConn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null
+      documents.newQuery(sql, target.title, targetConn, target.database, false)
+      documents.focusActive?.()
+    } : undefined)}
+    openDocument={entry ? (_, target) => {
+      const doc = documents.openText({ name: 'Retained Plan.sqlplan', text: entry.xml, kind: 'sqlplan' }); if (target) planPreparation.requestXml(doc.id, { ...target, revision: undefined }); documents.focusActive()
+    } : undefined}
+  />
+}
+
+function RetainedPlansList({
+  active, entry, history, busy, sources, entryConnectionId, entryDatabase,
+  compareButtonRef, onCompareFocusLost, onSelect, onPin, onOpen, onSaveAs, onCompare, onRemove, onClearUnpinned, onClearAll, openQueryTab, openDocument
+}: {
+  active: boolean
+  entry: RetainedPlan | undefined
+  history: { readonly entries: readonly RetainedPlan[]; readonly bytes: number; readonly pending: number; readonly notice?: string }
+  busy: boolean
+  sources: { readonly key: string; readonly label: string; readonly batchNumber?: number; readonly iteration: number; readonly batchLabel: string; read(): Promise<string> }[]
+  entryConnectionId: string | undefined
+  entryDatabase: string | undefined
+  compareButtonRef: { current: HTMLButtonElement | null }
+  onCompareFocusLost(): void
+  onSelect(id: string): void
+  onPin?: () => void
+  onOpen(): void
+  onSaveAs(): void
+  onCompare(): void
+  onRemove?: () => void
+  onClearUnpinned(): void
+  onClearAll(): void
+  openQueryTab?(sql: string, target: PlanMissingIndexTarget): void
+  openDocument?: ComponentProps<typeof PlanViewer>['openDocument']
+}) {
+  const focusLostCompare = useFocusLost<HTMLButtonElement>(onCompareFocusLost)
+  const setCompareRef = useCallback((element: HTMLButtonElement | null) => {
+    compareButtonRef.current = element
+    focusLostCompare.current = element
+  }, [compareButtonRef, focusLostCompare])
   return <section className="retained-plans" aria-label="Retained plans" data-retained-plans="">
     <div className="retained-plan-controls">
-      <label>Snapshot <select className="ui-field" aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => planHistory.select(event.target.value)}>
+      <label>Snapshot <select className="ui-field" aria-label="Retained plan" value={entry?.id ?? ''} disabled={!entry} onChange={event => onSelect(event.target.value)}>
         {!entry && <option value="">No retained plans</option>}
         {history.entries.map(item => <option key={item.id} value={item.id}>{description(item)}</option>)}
       </select></label>
-      <button type="button" disabled={!entry} aria-label={entry?.pinned ? 'Unpin snapshot' : 'Pin snapshot'} aria-pressed={entry?.pinned ?? false} onClick={() => entry && retainedPlans.pin(entry.id, !entry.pinned)}>{entry?.pinned ? 'Unpin' : 'Pin'}</button>
-      <button type="button" disabled={!entry || busy} aria-label="Open snapshot document" onClick={() => open()}>Open</button>
-      <button type="button" disabled={!entry || busy} aria-label="Save plan as…" onClick={() => open(true)}>Save as…</button>
-      <button type="button" onClick={() => planHistory.beginComparison()}>Compare plans</button>
-      <button type="button" disabled={!entry} aria-label="Remove snapshot" onClick={() => entry && retainedPlans.remove(entry.id)}>Remove</button>
-      <button type="button" disabled={!history.pending && !history.entries.some(entry => !entry.pinned)} onClick={() => retainedPlans.clear()}>Clear unpinned</button>
-      <button type="button" disabled={!history.pending && !history.entries.length} onClick={() => retainedPlans.clear(true)}>Clear all snapshots</button>
+      <button type="button" disabled={!entry} aria-label={entry?.pinned ? 'Unpin snapshot' : 'Pin snapshot'} aria-pressed={entry?.pinned ?? false} onClick={onPin}>{entry?.pinned ? 'Unpin' : 'Pin'}</button>
+      <button type="button" disabled={!entry || busy} aria-label="Open snapshot document" onClick={onOpen}>Open</button>
+      <button type="button" disabled={!entry || busy} aria-label="Save plan as…" onClick={onSaveAs}>Save as…</button>
+      <button ref={setCompareRef} type="button" onClick={onCompare}>Compare plans</button>
+      <button type="button" disabled={!entry} aria-label="Remove snapshot" onClick={onRemove}>Remove</button>
+      <button type="button" disabled={!history.pending && !history.entries.some(entry => !entry.pinned)} onClick={onClearUnpinned}>Clear unpinned</button>
+      <button type="button" disabled={!history.pending && !history.entries.length} onClick={onClearAll}>Clear all snapshots</button>
     </div>
     <div className="retained-plan-budget">{history.entries.length} / {retainedPlanLimits.entries} snapshots · {size(history.bytes)} / {size(retainedPlanLimits.bytes)} · In memory for this window; save XML to persist.
       {history.pending > 0 && <span> · Copying {history.pending} execution(s)…</span>}</div>
@@ -87,14 +166,8 @@ export default function RetainedPlans({ active, openQueryTab }: { active: boolea
       </details>
       {active && <PlanViewer key={'viewer:' + entry.id} sources={sources} identity={'retained:' + entry.id}
         connectionId={entryConnectionId} database={entryDatabase}
-        openQueryTab={openQueryTab ?? (documents?.newQuery ? (sql, target) => {
-          const targetConn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null
-          documents.newQuery(sql, target.title, targetConn, target.database, false)
-          documents.focusActive?.()
-        } : undefined)}
-        openDocument={(_, target) => {
-        const doc = documents.openText({ name: 'Retained Plan.sqlplan', text: entry.xml, kind: 'sqlplan' }); if (target) planPreparation.requestXml(doc.id, { ...target, revision: undefined }); documents.focusActive()
-      }} />}
+        openQueryTab={openQueryTab}
+        openDocument={openDocument} />}
     </> : <EmptyState icon="execution-plan" title="No retained plans" detail="Completed actual and estimated plan documents are copied here automatically. Pin a snapshot to protect it from history eviction. Closing results or query tabs keeps this history." />}
   </section>
 }
