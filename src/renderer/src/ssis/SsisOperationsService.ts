@@ -93,7 +93,7 @@ interface Intent {
   /** The row whose operation is read from that revision, until `done`. */
   naming?: { readonly row: number; done: boolean }
   /** A preview that waits for the row's key: only that row, while `table` still shows. */
-  pending?: { readonly table?: object; readonly row?: number; readonly delay: number }
+  pending?: { readonly table?: object; readonly row?: number; readonly delay: number; readonly again?: boolean }
 }
 interface StopTarget extends SelectedOperation {
   readonly connectionId: string
@@ -119,6 +119,9 @@ export interface SsisOperationsState {
   readonly preview?: SsisExecutionPlace
   readonly protected?: boolean
   readonly previewFocused?: boolean
+  /** A narrow tab shows the list, not the preview in its place. It lasts while the same run is previewed, also while the tab is not drawn,
+   *  until the user works in the preview of a wide tab. */
+  readonly listShown?: boolean
   readonly missingPreview?: boolean
   readonly failedStreamKey?: string
   readonly connectionId?: string
@@ -501,8 +504,17 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   /** History stays in Operations when the same execution has a dedicated owner. */
   shadowed(id: string): boolean {
     const state = this.get(id), place = this.detailPlace(id)
-    if (!state?.connectionId || place?.kind !== 'execution') return false
-    const owner = this.fixedOwner(state.connectionId, place.executionId)
+    if (!state || place?.kind !== 'execution') return false
+    if (state.connectionId) {
+      const owner = this.fixedOwner(state.connectionId, place.executionId)
+      if (owner && owner.id !== id) return true
+    }
+    if (this.live(id)) return false
+    // While disconnected, keep shadowing an execution whose standalone tab is still open on the same target (preferring a live owner, then first-opened order).
+    const peers = Object.values(this.getSnapshot().documents).filter(other =>
+      other.fixedExecutionId === place.executionId
+      && !!this.options.documents.get(other.id) && this.targetBindings.sameTarget(id, other.id))
+    const owner = peers.find(other => this.live(other.id)) ?? peers[0]
     return !!owner && owner.id !== id
   }
 
@@ -542,12 +554,17 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const source = this.actionPlace(beside)
     const valid = () => {
       const state = this.get(beside)
-      return !!source && state?.connectionId === connectionId && this.live(beside) && this.actionPlace(beside)?.key === source.key
+      const sameSource = !!source && (this.actionPlace(beside)?.key === source.key
+        || (source.kind === 'execution' && this.place(beside)?.kind === 'list' && state?.preview?.key === source.key && state.preview.executionId === executionId))
+      return sameSource && state?.connectionId === connectionId && this.live(beside)
         && (source.kind !== 'list' || state.selected?.id === executionId)
         && this.options.connections.getSnapshot().some(c => c.id === connectionId && c.generation === connection.generation)
     }
     if (!valid()) throw new Error('The selected execution changed. Select it again.')
-    return placeRunTab({ groups: this.options.groups, sourceId: beside, existingId: existing?.id, create, activate, valid, notify: this.options.notify })
+    const id = placeRunTab({ groups: this.options.groups, sourceId: beside, existingId: existing?.id, create, activate, valid, notify: this.options.notify })
+    // Opened from the list, which the user goes on choosing from: another run's preview must not take its place once the split makes the group narrow.
+    if (source?.kind === 'list') this.showList(beside, true)
+    return id
   }
 
   private createRunTab(connection: LiveConnection, executionId: number): string {
@@ -728,8 +745,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     return id
   }
 
-  /** Capture a user gesture, never a grid's automatic first cell or replacement after a swap. */
-  choosePreview(id: string, gesture: 'keyboard' | 'click' | 'context' = 'keyboard'): void {
+  /** Capture a user gesture, never a grid's automatic first cell or replacement after a swap. `again`: it asks for its row's
+   *  preview even if that run is the one previewed, behind the list a narrow tab shows; other gestures there keep the list. */
+  choosePreview(id: string, gesture: 'keyboard' | 'click' | 'context' = 'keyboard', again = false): void {
     this.protect(id)
     const entry = this.grids.get(id)
     const table = entry?.grid.getSnapshot().table
@@ -747,26 +765,37 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (this.grids.get(id) !== entry || this.choices.get(id) !== serial || !guard) return
       const now = entry.grid.getSnapshot(), row = now.selection?.active.row
       if (row !== undefined && gesture !== 'context' && this.get(id)?.preset === 'executions')
-        guard.pending = { table: now.table, row, delay: gesture === 'click' ? 90 : 350 }
+        guard.pending = { table: now.table, row, delay: gesture === 'click' ? 90 : 350, again }
       this.selectionChanged(id)
     }, 0))
   }
 
-  private schedulePreview(id: string, expected: string, delay: number): void {
+  /** A press on a row ended as a click. Only the run previewed waits for that: its press may still become a selection of cells. */
+  clickedRow(id: string): void {
+    const state = this.get(id), key = this.grids.get(id)?.grid.getSnapshot().activeKey
+    if (!state?.preview || !state.listShown || (key !== undefined && key !== String(state.preview.executionId))) return
+    this.choosePreview(id, 'click', true)
+  }
+
+  private schedulePreview(id: string, expected: string, delay: number, again = false): void {
     const entry = this.grids.get(id)
     const serial = this.choices.get(id)
     if (!entry || !serial) return
     clearTimeout(this.selectionTimers.get(id))
+    // Chosen while its own tab showed it, the run previewed already has nothing to open here, not even if that tab closes meanwhile.
+    if (this.shadowed(id) && String(this.get(id)?.preview?.executionId) === expected) return
     this.selectionTimers.set(id, setTimeout(() => {
       this.selectionTimers.delete(id)
       if (this.grids.get(id) !== entry || entry.grid.getSnapshot().activeKey !== expected || this.choices.get(id) !== serial) return
       void this.selectedExecution(id, true).then(target => {
-        if (target && String(target.executionId) === expected && this.choices.get(id) === serial && this.grids.get(id) === entry && this.get(id)?.preset === 'executions')
+        if (target && String(target.executionId) === expected && this.choices.get(id) === serial && this.grids.get(id) === entry && this.get(id)?.preset === 'executions') {
           this.preview(id, target.executionId)
+          if (again && !this.shadowed(id)) this.showList(id, false)
+        }
         // A refresh can retire the rows before the row is read: the next revision reads it again for the same choice.
         const guard = this.intent.get(id)
         if (!target && !this.get(id)?.selected && guard?.key === expected && this.choices.get(id) === serial && this.grids.get(id) === entry)
-          guard.pending = { delay: 0 }
+          guard.pending = { delay: 0, again }
       }).catch(onUnexpectedError)
     }, delay))
   }
@@ -879,8 +908,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   focusPreview(id: string, previewFocused: boolean, user = true): void {
     const state = this.get(id)
     if (!state?.preview || !!state.previewFocused === previewFocused || state.confirm) return
-    this.patch(id, { previewFocused, ...user ? { protected: true } : {} })
+    // Working in the preview beside the list takes back an earlier choice of the list: a tab made narrow then keeps the preview, and the focus in it.
+    this.patch(id, { previewFocused, ...user ? { protected: true } : {}, ...user && previewFocused ? { listShown: undefined } : {} })
     this.syncStops()
+  }
+
+  /** Whether a narrow tab shows its list while a run is previewed. */
+  showList(id: string, shown: boolean): void {
+    const state = this.get(id)
+    if (state?.preview && !!state.listShown !== shown) this.patch(id, { listShown: shown || undefined })
   }
 
   /** The place the document shows. */
@@ -1359,6 +1395,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   }
 
   private following(): void {
+    const toShow = new Set<string>()
     for (const state of Object.values(this.getSnapshot().documents)) {
       const { id } = state
       // DocumentService publishes the removal before provider.closed. Preserve the old identity until release.
@@ -1381,11 +1418,21 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         if (!state.fixedExecutionId) this.fetchedFilters.set(id, state.filters)
         this.patch(id, { connectionId, selected: undefined, confirm: undefined, stopping: [], liveExecution: undefined, failedStreamKey: undefined })
         if (generation === undefined) this.options.places.stopReads(keys)
-        else this.show(id)
+        else toShow.add(id)
       }
+    }
+    for (const { id } of Object.values(this.getSnapshot().documents)) {
+      if (!this.options.documents.get(id)) continue
       if (this.shadowed(id)) {
         this.closeLiveExecution(id)
-        this.options.places.stopReads([this.detailPlace(id)!.key])
+        const key = this.detailPlace(id)!.key
+        this.options.places.stopReads([key])
+        const current = this.get(id)
+        if (current && (current.liveExecution || current.failedStreamKey || current.confirm?.placeKey === key)) {
+          this.patch(id, { liveExecution: undefined, failedStreamKey: undefined })
+        }
+      } else if (toShow.has(id)) {
+        this.show(id)
       }
     }
     this.syncStops()
@@ -1539,7 +1586,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         const pending = guard.pending
         if (pending && (pending.table !== table || pending.row === row)) {
           guard.pending = undefined
-          this.schedulePreview(id, key, pending.delay)
+          this.schedulePreview(id, key, pending.delay, pending.again)
         }
       }
     }
@@ -1925,7 +1972,14 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   /** Legacy server-name reassociation is refused; reconnect callers must supply durable identity. */
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
-  coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean {
+    const moved = this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId)
+    if (moved && !this.disposed) {
+      this.publish({ documents: { ...this.getSnapshot().documents } })
+      this.publishContext()
+    }
+    return moved
+  }
   /** Pending stops are connection work. Keep them until the reply even if every tab closes. */
   closed(id: string): void {
     const closed = this.get(id)
@@ -1995,6 +2049,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const next = { ...state, ...patch }
     const fields: Record<string, unknown> = next
     for (const key of Object.keys(patch)) if (fields[key] === undefined) delete fields[key]
+    if (next.preview?.key !== state.preview?.key) delete next.listShown
     const place = question && actionPlaceOf(next)
     const changed = question && ('connectionId' in patch || place?.key !== question.placeKey
       || (place.kind === 'execution' && this.shadowed(id))

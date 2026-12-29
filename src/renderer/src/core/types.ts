@@ -83,6 +83,8 @@ export type WorkbenchEvent =
   | { type: 'query.connectRequested'; tabId: string; mode?: 'batch' | 'statement' }
   /** Activity Monitor ran with no server connected: the Connect dialog opens, and the monitor opens on the new connection. */
   | { type: 'activity.connectRequested' }
+  /** A disconnected restored Agent document or Table Designer draft asked to connect to its server. */
+  | { type: 'kept.connectRequested'; tabId: string; server: string }
   | { type: 'help.aboutRequested' }
   /** The query's SQL session ended (closed, or found lost), and its open transaction with it. */
   | { type: 'session.ended'; tabId: string }
