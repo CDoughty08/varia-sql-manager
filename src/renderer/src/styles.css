@@ -5440,7 +5440,7 @@ input.property-input[data-fixed]:not(:focus-visible) { outline: none; }
 .activity-filter-box { flex: 1 1 160px; width: 160px; min-width: 160px; max-width: 320px; margin-left: auto; }
 .activity-pane-grid { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .activity-pane-grid[data-activity-buffer-pool] { overflow: auto; }
-.activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-2) var(--varia-space-4); }
+.activity-pane-grid[data-activity-buffer-pool] > .empty-state { flex: none; margin: auto; padding: var(--varia-space-1) var(--varia-space-4); }
 .activity-pane-notice { flex: none; margin: var(--varia-space-1) var(--varia-space-2); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); }
 /* Session actions: the Details flyout over the monitor's right side (nonmodal), so the tiles, charts and panes keep their
    size and place, and Kill Process's confirm. */
@@ -5487,8 +5487,8 @@ button.stale-badge[data-stale]:hover:not(:disabled) { background: var(--varia-li
 .activity-pane-grid[data-stale] .activity-pane-rows { opacity: 0.6; }
 .activity-pane-loading { position: absolute; inset: 0; z-index: 4; padding: var(--varia-space-2); background: var(--varia-resultsGrid-background); }
 .activity-pane-empty { position: absolute; inset: var(--varia-row) 0 auto; z-index: 3; padding: var(--varia-space-4) var(--varia-space-3); text-align: center; pointer-events: none; }
-/* With its button beside the message, it fits the rows of a pane at its smallest. */
-div.activity-pane-empty { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--varia-space-1) var(--varia-space-3); padding-block: var(--varia-space-1); }
+/* A button beside the message is whole in a pane at its smallest, which has room for the grid's header and one row. */
+div.activity-pane-empty { display: flex; align-items: center; justify-content: center; gap: var(--varia-space-3); inset: min(var(--varia-row), 100% - var(--varia-control)) 0 0; max-height: calc(var(--varia-control) + 2 * var(--varia-space-1)); padding-block: 0; }
 .activity-pane-empty > button { pointer-events: auto; }
 .activity-pane-status { flex: none; margin: 0; padding: 0 var(--varia-space-2); height: var(--varia-status); line-height: var(--varia-status); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-top: 1px solid var(--varia-panel-border); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 /* Two rows of four tiles under 960 px of document (where eight still leave SSMS's names whole; D-am §3.2 says 1,100,
@@ -15707,9 +15707,9 @@ button.ssis-dock-tab.is-active:hover:not(:disabled) {
 .qs-control-label { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .qs-search-form { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: 0 1 auto; min-width: 0; }
 .qs-search-field { width: 200px; max-width: 100%; }
-/* Long names give way to the filters. The limit follows the document's width alone (84em is what the four filters, the status
-   and Refresh need beside the badge), so choosing a view never moves the View list. */
-.qs-db-badge { display: inline-flex; flex: none; max-width: max(13em, 100cqi - 84em); align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
+/* Long names give way to the filters. The limit follows the document's width alone (94ch is what the words of the four filters, the status
+   and Refresh need beside the badge in any font, 370px their boxes), so choosing a view never moves the View list. */
+.qs-db-badge { display: inline-flex; flex: none; max-width: max(13em, 100cqi - 94ch - 370px); align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-foreground); white-space: nowrap; }
 .qs-db-badge > span { min-width: calc-size(max-content, min(size, 5em)); max-width: 20em; overflow: hidden; text-overflow: ellipsis; }
 .qs-btn { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-control); padding: 0 var(--varia-space-2); border: 1px solid var(--varia-button-border); border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-button-secondaryForeground); font-size: var(--varia-size-xs); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
 .qs-btn:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); }

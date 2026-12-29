@@ -1065,7 +1065,7 @@ function RunPage({ documentId, state, place: here, steps, previewed }: {
       { command: 'ssis.openRunBeside' as const, args: { tabId: documentId }, label: 'Open beside', ...own('ssis.openRunBeside', still) }
     ],
     ...wasLive ? [{ command: 'ssis.stopOperation' as const, args: { tabId: documentId }, label: 'Stop Operation', emphasis: 'danger' as const, ...own('ssis.stopOperation', !operations.stoppable(documentId, true)) }] : [],
-    ...wasLive ? [{ command: 'ssis.pauseOperations' as const, args: { tabId: documentId }, label: paused ? 'Resume' : 'Pause', pressed: paused, ...own('ssis.pauseOperations', locked || !operations.pausable(documentId, true)) }] : [],
+    ...wasLive ? [{ command: 'ssis.pauseOperations' as const, args: { tabId: documentId }, label: paused ? 'Resume' : 'Pause', labelSaysState: true, ...own('ssis.pauseOperations', locked || !operations.pausable(documentId, true)) }] : [],
     { command: 'ssis.refreshOperations', args: { tabId: documentId }, label: 'Refresh', ...own('ssis.refreshOperations', still || !!next?.loading) }
   ]
   const previewEnd = previewed && <PreviewEnd previewed={previewed} locked={locked} />

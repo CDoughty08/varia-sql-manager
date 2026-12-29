@@ -44,7 +44,7 @@ it('chooses one Sessions view at a time, and offers Clear filters when no sessio
   const emptyBox = view.host.querySelector('.activity-pane-empty')!
   expect(emptyBox.textContent).toContain('No sessions match the filters.')
   // The button beside the message, not under it: two rows would not fit a pane at its smallest.
-  expect([styleOf(emptyBox).get('display'), styleOf(emptyBox).get('padding-block')]).toEqual(['flex', 'var(--varia-space-1)'])
+  expect([styleOf(emptyBox).get('display'), styleOf(emptyBox).get('padding-block')]).toEqual(['flex', '0'])
   const clearBtn = emptyBox.querySelector('button')!
   expect(clearBtn.textContent).toBe('Clear filters')
   await act(async () => { clearBtn.click() })
