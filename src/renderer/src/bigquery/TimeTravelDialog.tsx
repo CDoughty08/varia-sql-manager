@@ -9,6 +9,7 @@ import {
   validateCloneDestination, validateTimeTravelTimestamp,
   type TimeTravelMode, type TimeTravelPresetId
 } from '../../../shared/bigquery/time-travel'
+import { isBigQueryName } from '../../../shared/bigquery/names'
 import { useOptionalWorkbench, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import Segmented from '../kit/Segmented'
@@ -33,7 +34,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
   const documents = workbench?.documents
   const connections = workbench?.connections
 
-  const modeId = useId(), modeLabelId = useId(), customTsId = useId(), destProjId = useId(), destDsId = useId(), destTblId = useId(), tsErrorId = useId()
+  const modeId = useId(), modeLabelId = useId(), customTsId = useId(), destProjId = useId(), destDsId = useId(), destTblId = useId(), tsErrorId = useId(), destErrorId = useId()
   const readNow = () => nowMs ?? Date.now()
   const [mode, setMode] = useState<TimeTravelMode>(request.initialMode)
   const [preset, setPreset] = useState<TimeTravelPresetId>('1h')
@@ -80,6 +81,9 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
     [destProject, destDataset, destTable]
   )
   const destError = mode === 'clone' ? validateCloneDestination(destRef, request) : undefined
+  const invalidDestProj = mode === 'clone' && !isBigQueryName('project', destRef.project)
+  const invalidDestDs = mode === 'clone' && !isBigQueryName('dataset', destRef.dataset)
+  const invalidDestTbl = mode === 'clone' && (!isBigQueryName('table', destRef.table) || (!invalidDestProj && !invalidDestDs && !!destError))
 
   const buildSqlFor = (timestampIso: string): string => {
     if (mode === 'query') return buildTimeTravelQuerySql(request, timestampIso)
@@ -176,19 +180,19 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
         <div className="property-row">
           <label htmlFor={destProjId}>Clone project</label>
           <input id={destProjId} className="ui-field" type="text" spellCheck={false} maxLength={128}
-            value={destProject} onChange={e => setDestProject(e.target.value)} />
+            value={destProject} onChange={e => setDestProject(e.target.value)} aria-invalid={invalidDestProj || undefined} aria-describedby={invalidDestProj ? destErrorId : undefined} />
         </div>
         <div className="property-row">
           <label htmlFor={destDsId}>Clone dataset</label>
           <input id={destDsId} className="ui-field" type="text" spellCheck={false} maxLength={1024}
-            value={destDataset} onChange={e => setDestDataset(e.target.value)} />
+            value={destDataset} onChange={e => setDestDataset(e.target.value)} aria-invalid={invalidDestDs || undefined} aria-describedby={invalidDestDs ? destErrorId : undefined} />
         </div>
         <div className="property-row">
           <label htmlFor={destTblId}>Clone table</label>
           <input id={destTblId} className="ui-field" type="text" spellCheck={false} maxLength={1024}
-            value={destTable} onChange={e => setDestTable(e.target.value)} />
+            value={destTable} onChange={e => setDestTable(e.target.value)} aria-invalid={invalidDestTbl || undefined} aria-describedby={invalidDestTbl ? destErrorId : undefined} />
         </div>
-        <p className="field-note bq-tt-error" data-tone="error" role="alert">{destError}</p>
+        <p className="field-note bq-tt-error" id={destErrorId} data-tone="error" role="alert">{destError}</p>
       </>}
 
       <div className="bq-tt-preview-wrap">

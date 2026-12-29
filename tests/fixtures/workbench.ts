@@ -262,7 +262,7 @@ export function recoveryApi(offered: RecoveryEntry[] = []) {
     listRecovery: vi.fn<VariaApi['listRecovery']>(async () => ({ ok: true, value: state.offered })),
     takeRecovery: vi.fn<VariaApi['takeRecovery']>(async id => {
       const entry = state.offered.find(item => item.id === id)
-      if (!entry) return { ok: false, error: 'This query is no longer offered for recovery.' }
+      if (!entry) return { ok: false, error: 'This document is no longer offered for recovery.' }
       state.offered = state.offered.filter(item => item.id !== id)
       return { ok: true, value: { text: `-- ${entry.name}`, name: entry.name, kind: entry.kind, eol: 'crlf', ...texts.get(id) } }
     }),

@@ -64,7 +64,7 @@ export default function AboutDialog({ onClose, raise }: { readonly onClose: () =
         <button type="button" onClick={() => { void run('help.viewThirdPartyNotices') }}>Third-Party Notices<Icon name="link-external" /></button>
       </div>
       <div className="about-copy"><button type="button" onClick={() => { void copyText(window.varia.writeClipboardText, details).then(setCopied) }}><Icon name="copy" />Copy Version Details</button><span role="status">{copyStatus(copied, details)}</span></div>
-      <details className="about-details"><Summary>Version details</Summary><pre>{details}</pre></details>
+      <details className="about-details" onToggle={event => { if (event.currentTarget.open) event.currentTarget.scrollIntoView?.({ block: 'nearest' }) }}><Summary>Version details</Summary><pre>{details}</pre></details>
       {error && <InlineError message={error} copy={false} />}
     </div>
     <DialogFooter trailing={<button type="button" autoFocus onClick={close}>Done</button>} />
