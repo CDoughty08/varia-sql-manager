@@ -3,16 +3,41 @@
 import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import EmptyState from '../../kit/EmptyState'
+import PaneMenuButton from '../../PaneMenuButton'
 import ColumnLineagePanel from '../canvas/ColumnLineagePanel'
 import PaneKeyboard from './PaneKeyboard'
 import PanePackageName from './PanePackageName'
 import './ssis-properties.css'
 
-export default function SsisColumnLineagePane() {
-  const { ssisDocuments } = useWorkbench()
+export default function SsisColumnLineagePane({ onRequestClose }: { readonly onRequestClose?: () => void }) {
+  const { ssisDocuments, ssisPanes } = useWorkbench()
   const binding = useServiceSelector(ssisDocuments.columnLineage, s => s.binding)
+  const hasOuterTab = useServiceSelector(ssisPanes, () => ssisPanes.hasOuterTab?.('columnLineage') ?? false)
+  const header = !hasOuterTab ? <div className="explorer-header pane-header" role="toolbar" aria-label="Column Lineage toolbar">
+    <span className="ssis-props-header-lines">
+      <span className="pane-title">Column Lineage</span>
+      {binding && <span className="ssis-lineage-package"><PanePackageName pane="columnLineage" packageId={binding.packageId} /></span>}
+    </span>
+    {onRequestClose && <button
+      type="button"
+      className="ui-button icon-button"
+      aria-label="Close Column Lineage"
+      title="Close Column Lineage"
+      onClick={onRequestClose}
+    >
+      <Icon name="close" />
+    </button>}
+    <PaneMenuButton workspace="ssis" pane="columnLineage" />
+  </div> : <div className="ssis-lineage-tab-bar" role="toolbar" aria-label="Column Lineage toolbar">
+    {binding
+      ? <div className="ssis-lineage-package"><Icon name="ssis-package" /><PanePackageName pane="columnLineage" packageId={binding.packageId} /></div>
+      : <span className="ssis-lineage-package" />}
+    <PaneMenuButton workspace="ssis" pane="columnLineage" />
+  </div>
+
   if (!binding) {
     return <><PaneKeyboard pane="columnLineage" /><section className="ssis-column-lineage-pane" aria-label="Column Lineage" tabIndex={-1}>
+      {header}
       <EmptyState
         className="ssis-column-lineage-empty"
         icon="type-hierarchy"
@@ -22,7 +47,7 @@ export default function SsisColumnLineagePane() {
     </section></>
   }
   return <><PaneKeyboard pane="columnLineage" /><section className="ssis-column-lineage-pane" aria-label="Column Lineage" data-ssis-package-id={binding.packageId} tabIndex={-1}>
-    <div className="ssis-lineage-package"><Icon name="ssis-package" /><PanePackageName pane="columnLineage" packageId={binding.packageId} /></div>
+    {header}
     <ColumnLineagePanel
       taskKey={binding.taskKey ?? binding.ownerKey}
       unread={binding.unread}

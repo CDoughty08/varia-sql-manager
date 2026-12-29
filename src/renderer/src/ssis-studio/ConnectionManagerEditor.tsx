@@ -27,6 +27,7 @@ import DialogFooter from '../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 import { saveFailureText } from './services/changed-files'
+import TrustBanner from './TrustBanner'
 
 export interface ConnectionManagerEditorProps {
   readonly mode: 'create' | 'edit'
@@ -977,14 +978,12 @@ export default function ConnectionManagerEditor({
         </div>
 
         {/* Workspace Trust & Test Connection Result Banner */}
-        {!trusted && <div className="ssis-cm-trust-note" role="status">
-          <Icon name="warning" />
-          <span>Test Connection is blocked in Restricted (Untrusted) Mode to prevent untrusted repositories from initiating outbound connections or COM provider activation.</span>
-          {onTrustWorkspace && <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => void onTrustWorkspace(project.id)}>
-            <Icon name="workspace-trusted" />
-            <span>Trust Folder</span>
-          </button>}
-        </div>}
+        {!trusted && <TrustBanner
+          role="status"
+          folderLabel={project.name}
+          message="Test Connection is blocked in Restricted Mode to prevent untrusted repositories from initiating outbound connections or COM provider activation."
+          onTrust={onTrustWorkspace ? () => { void onTrustWorkspace(project.id) } : undefined}
+        />}
 
         {testResult && <div className={`ssis-cm-test-feedback status-${testResult.status}`} role="status">
           <Icon name={testResult.ok ? 'pass' : testResult.status === 'untrusted' || testResult.status === 'unsupported' ? 'warning' : 'error'} />

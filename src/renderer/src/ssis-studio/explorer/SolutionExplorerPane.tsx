@@ -69,7 +69,7 @@ function footerText(workspaces: readonly SsisWorkspaceSnapshot[], projects: read
 
 function recentIcon(kind: SsisRecentView['kind']): IconId {
   if (kind === 'sln' || kind === 'slnx') return 'ssis-solution'
-  if (kind === 'dtproj') return 'ssis-package'
+  if (kind === 'dtproj') return 'ssis-project'
   return 'file-code'
 }
 
@@ -209,7 +209,7 @@ export default function SolutionExplorerPane({
 
       {untrustedWorkspace && <TrustBanner
         compact
-        folderLabel={solutionDisplayName(untrustedWorkspace)}
+        folderLabel={solutionDisplayName(untrustedWorkspace, openWorkspaces)}
         busy={busy}
         onTrust={() => onTrustWorkspace(untrustedWorkspace.solutionId ? { solutionId: untrustedWorkspace.solutionId } : undefined)}
       />}

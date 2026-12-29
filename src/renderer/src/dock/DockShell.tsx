@@ -171,11 +171,18 @@ function DockShellInner<
     return !!panel && panel.group.activePanel?.id === id && panel.group.api.isVisible && (!api.hasMaximizedGroup() || panel.group.api.isMaximized())
   }
 
+  function hasOuterTab(api: DockviewApi, id: TPaneId): boolean {
+    if (popoutManager.recordOf(id)) return false
+    const panel = api.getPanel(id)
+    return Boolean(panel && panel.api.location.type === 'grid' && !panel.group.header.hidden)
+  }
+
   function publishVisibility(api: DockviewApi) {
     propsRef.current.onPublishVisibility(api, {
       showing: id => showing(api, id),
       selected: id => showing(api, id, true),
       location,
+      hasOuterTab: id => hasOuterTab(api, id),
       recordOf: id => popoutManager.recordOf(id)
     })
   }
@@ -626,7 +633,12 @@ function DockShellInner<
     return () => { clearInterval(poll) }
   }, [anyPopout, popoutManager])
 
-  useEffect(() => { if (apiRef.current) syncHeaders(apiRef.current) }, [panelTabs])
+  useEffect(() => {
+    if (apiRef.current) {
+      syncHeaders(apiRef.current)
+      if (ready.current) publishVisibility(apiRef.current)
+    }
+  }, [panelTabs])
   useEffect(() => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) }, [hidden])
   useEffect(() => {
     if (!managerMode) return

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import type { SsisScriptNode, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
+import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
 import { isElement } from '../../core/focus'
@@ -33,14 +34,16 @@ const noopSubscribe = (): (() => void) => () => {}
 
 function StickySolutionBand({
   workspace,
+  workspaces,
   onJumpToRoot
 }: {
   readonly workspace: SsisWorkspaceSnapshot
+  readonly workspaces: readonly SsisWorkspaceSnapshot[]
   readonly onJumpToRoot: () => void
 }) {
   const accent = useOptionalConnectionAccent(workspace.color)
-  const displayName = solutionDisplayName(workspace)
-  const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'
+  const displayName = solutionDisplayName(workspace, workspaces)
+  const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-project' : 'ssis-solution'
   return <button
     type="button"
     className="ssis-sticky-solution-band"
@@ -63,6 +66,7 @@ export interface SolutionTreeProps {
   readonly blueprintsBySolution?: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>>
   readonly filter: string
   readonly selectedNodeKey: string | null
+  readonly dirtyDraftKeys?: ReadonlySet<string>
   readonly busy: boolean
   readonly collapseSeq: number
   readonly onSelectNode: (key: string) => void
@@ -99,6 +103,7 @@ export default function SolutionTree({
   blueprintsBySolution: blueprintsBySolutionProp,
   filter,
   selectedNodeKey,
+  dirtyDraftKeys: dirtyDraftKeysProp,
   busy,
   collapseSeq,
   onSelectNode,
@@ -123,6 +128,16 @@ export default function SolutionTree({
 }: SolutionTreeProps) {
   const workbench = useOptionalWorkbench()
   const ssisStudio = workbench?.ssisStudio
+  const propertiesStore = workbench?.ssisDocuments?.properties
+  const subscribeProperties = useCallback(
+    (cb: () => void) => (propertiesStore?.subscribe ? propertiesStore.subscribe(cb) : noopSubscribe()),
+    [propertiesStore]
+  )
+  const getDraftsRevSnapshot = useCallback(
+    () => propertiesStore?.getSnapshot?.().draftsRev ?? 0,
+    [propertiesStore]
+  )
+  const draftsRev = useSyncExternalStore(subscribeProperties, getDraftsRevSnapshot, getDraftsRevSnapshot)
   const subscribeStudio = useCallback(
     (cb: () => void) => (ssisStudio?.subscribe ? ssisStudio.subscribe(cb) : noopSubscribe()),
     [ssisStudio]
@@ -164,6 +179,32 @@ export default function SolutionTree({
     if (workspacesProp && workspacesProp.length > 0) return workspacesProp.filter(w => w.kind !== 'none')
     return workspace.kind !== 'none' ? [workspace] : []
   }, [workspacesProp, workspace])
+  const dirtyDraftKeys = useMemo<ReadonlySet<string>>(() => {
+    void draftsRev
+    if (dirtyDraftKeysProp) return dirtyDraftKeysProp
+    const drafts = propertiesStore?.dirtyDrafts?.() ?? []
+    if (drafts.length === 0) return new Set()
+    const keys = new Set<string>()
+    const projects = allProjectsOf(openWorkspaces)
+    const normPath = (p: string) => p.replace(/\\/g, '/').toLowerCase()
+    for (const draft of drafts) {
+      keys.add(draft.targetKey)
+      const target = draft.target
+      if (target.kind === 'connection') {
+        const proj = projects.find(p => p.id === target.projectId)
+        const view = draft.value as SsisConnectionManagerView | undefined
+        if (proj && view) {
+          const matched = proj.connectionManagers.find(c =>
+            c.id === target.connectionId
+            || (view.relativePath && normPath(c.relativePath) === normPath(view.relativePath))
+            || c.name.toLowerCase() === view.name.toLowerCase()
+          )
+          if (matched) keys.add(`conn:${proj.id}:${matched.id}`)
+        }
+      }
+    }
+    return keys
+  }, [dirtyDraftKeysProp, propertiesStore, draftsRev, openWorkspaces])
   const multiRoot = openWorkspaces.length > 1
   const sharedBySol = sharedScriptsBySolutionProp ?? storeSharedBySol
   const blueprintsBySol = blueprintsBySolutionProp ?? storeBlueprintsBySol
@@ -434,6 +475,7 @@ export default function SolutionTree({
   return <RowMenuTargetContext.Provider value={menuTargetRef}><div className="ssis-tree-container">
     {stickyWorkspace && stickyRootId && <StickySolutionBand
       workspace={stickyWorkspace}
+      workspaces={openWorkspaces}
       onJumpToRoot={() => {
         const el = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-ssis-solution-group="${CSS.escape(stickyRootId)}"]`)
         el?.scrollIntoView({ block: 'start', behavior: 'smooth' })
@@ -465,6 +507,7 @@ export default function SolutionTree({
         return <div key={sol.rootId} className="ssis-sol-group" data-ssis-solution-group={sol.rootId} data-ssis-root-id={sol.rootId} role="group">
           <SolutionRootHeader
             workspace={sol.workspace}
+            workspaces={openWorkspaces}
             rootId={sol.rootId}
             nodeKey={solKey}
             expanded={solExpanded}
@@ -519,6 +562,7 @@ export default function SolutionTree({
               rootId={sol.rootId}
               baseDepth={1}
               selectedNodeKey={selectedNodeKey}
+              dirty={dirtyDraftKeys.has(`package:${sol.workspace.standalonePackage.id}`)}
               tabIndexFor={tabIndexFor}
               onSelectNode={onSelectNode}
               onOpenPackage={onOpenPackage}
@@ -531,6 +575,7 @@ export default function SolutionTree({
               query={query}
               expanded={expanded}
               selectedNodeKey={selectedNodeKey}
+              dirtyDraftKeys={dirtyDraftKeys}
               busy={busy}
               tabIndexFor={tabIndexFor}
               onSelectNode={onSelectNode}

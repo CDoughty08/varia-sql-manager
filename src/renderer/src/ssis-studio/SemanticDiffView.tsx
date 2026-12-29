@@ -41,6 +41,7 @@ import { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
 import { solutionDisplayName } from './services/workspace-collection'
 import { sortSsisByName } from './sort'
 import ToolbarOverflow from './ToolbarOverflow'
+import TrustBanner from './TrustBanner'
 
 export interface SemanticDiffInitialTarget {
   readonly solutionId?: string
@@ -1313,7 +1314,7 @@ export default function SemanticDiffView({
               void loadContext(workingBaseRef, { solutionIdOverride: nextId, projectIdOverride: nextProjId })
             }}
           >
-            {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws)}</option>)}
+            {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws, workspaces)}</option>)}
           </select>
         </label>}
         {mode === 'workingTree' && <>
@@ -1445,17 +1446,14 @@ export default function SemanticDiffView({
         </span>
       </div>}
 
-      {context && !context.trusted && mode !== 'localFile' && <div className="ssis-diff-notice" role="status">
-        <Icon name="warning" />
-        <span>Workspace is in Restricted Mode. Git &amp; PR operations require a Trusted Workspace, or switch to Local File for offline diff.</span>
-        {onTrustWorkspace && <button type="button" className="ui-button primary" onClick={() => onTrustWorkspace(activeProjectId)}>
-          <Icon name="workspace-trusted" />
-          <span>Trust Folder</span>
-        </button>}
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleSwitchMode('localFile')}>
+      {context && !context.trusted && mode !== 'localFile' && <TrustBanner
+        role="status"
+        message="Git & PR operations require a Trusted Workspace, or switch to Local File for offline diff."
+        onTrust={onTrustWorkspace ? () => onTrustWorkspace(activeProjectId) : undefined}
+        extraActions={<button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleSwitchMode('localFile')}>
           <span>Use Local File Diff</span>
-        </button>
-      </div>}
+        </button>}
+      />}
 
       {error && <div className="ssis-diff-error" role="alert">
         <Icon name="error" />

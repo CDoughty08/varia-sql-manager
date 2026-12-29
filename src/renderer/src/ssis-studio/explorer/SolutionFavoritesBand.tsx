@@ -8,7 +8,7 @@ import { useOptionalConnectionAccent } from './solution-accent'
 
 function recentIcon(kind: SsisRecentView['kind']): IconId {
   if (kind === 'sln' || kind === 'slnx') return 'ssis-solution'
-  if (kind === 'dtproj') return 'ssis-package'
+  if (kind === 'dtproj') return 'ssis-project'
   return 'file-code'
 }
 

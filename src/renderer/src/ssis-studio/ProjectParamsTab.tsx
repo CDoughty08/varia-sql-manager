@@ -135,6 +135,9 @@ export default function ProjectParamsTab({
   // Secret input draft stays strictly ephemeral in React local state and never enters the durable store.
   const [editingSecretKey, setEditingSecretKey] = useState<string | null>(null)
   const [secretDraft, setSecretDraft] = useState('')
+  const secretInputRef = useRef<HTMLInputElement | null>(null)
+  const secretReturnFocusKeyRef = useRef<string | null>(null)
+  const overrideHeaderRef = useRef<HTMLTableCellElement | null>(null)
   const editSecretDraft = (draft: string) => {
     setSecretDraft(draft)
     activeStore.secretDraftChanged(projectId)
@@ -145,6 +148,20 @@ export default function ProjectParamsTab({
     setSecretDraft('')
     setEditingSecretKey(null)
   }, [])
+
+  // Focus the password field when Set Secret / Replace opens, and return focus to its row button when it closes.
+  useEffect(() => {
+    if (editingSecretKey) {
+      secretInputRef.current?.focus()
+      return
+    }
+    const returnKey = secretReturnFocusKeyRef.current
+    if (!returnKey) return
+    secretReturnFocusKeyRef.current = null
+    const trigger = [...(sectionRef.current?.querySelectorAll<HTMLButtonElement>('tr[data-row-key] [data-secret-trigger]') ?? [])]
+      .find(btn => btn.closest('tr')?.getAttribute('data-row-key') === returnKey)
+    trigger?.focus()
+  }, [editingSecretKey])
 
   const refresh = useCallback(async (force = false) => {
     setEditingSecretKey(null)
@@ -249,6 +266,15 @@ export default function ProjectParamsTab({
     }
   }
 
+  const prevEnvPresetRef = useRef(envPreset)
+  useEffect(() => {
+    const prev = prevEnvPresetRef.current
+    prevEnvPresetRef.current = envPreset
+    if (envPreset !== 'none' && envPreset !== prev) {
+      overrideHeaderRef.current?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
+    }
+  }, [envPreset])
+
   const commitSecretDraft = async (row: EditableParamRow) => {
     const draftToStage = secretDraft
     setSecretBusy(true)
@@ -259,6 +285,7 @@ export default function ProjectParamsTab({
       if (ok) {
         // Clear draft immediately from React state so secret never lingers in renderer memory.
         setSecretDraft('')
+        secretReturnFocusKeyRef.current = row.localKey
         setEditingSecretKey(null)
       }
     } finally {
@@ -376,7 +403,7 @@ export default function ProjectParamsTab({
         <p>Unlock {projectName} from Solution Explorer before viewing or editing project parameters.</p>
       </div>
     </div> : <div className="ssis-grid-scroll">
-      <table className="ssis-studio-grid ssis-params-grid" aria-label="Project Parameters grid">
+      <table className={`ssis-studio-grid ssis-params-grid${envPreset !== 'none' ? ' has-env-preview' : ''}`} aria-label="Project Parameters grid">
         <colgroup>
           <col className="ssis-col-param-name" />
           <col className="ssis-col-param-type" />
@@ -394,7 +421,7 @@ export default function ProjectParamsTab({
             <th>Design Value</th>
             <th>Sensitive</th>
             <th>Required</th>
-            <th>SSISDB Override Preview</th>
+            <th ref={overrideHeaderRef}>SSISDB Override Preview</th>
             <th>Description</th>
             <th className="ssis-col-actions">Actions</th>
           </tr>
@@ -446,6 +473,7 @@ export default function ProjectParamsTab({
                 {row.sensitive ? <div className="ssis-secret-cell">
                   {isEditingSecret ? <div className="ssis-secret-editor">
                     <input
+                      ref={secretInputRef}
                       type="password"
                       className="ui-field ssis-grid-input ssis-val-input"
                       aria-label={`New secret value for ${row.name}`}
@@ -461,7 +489,13 @@ export default function ProjectParamsTab({
                           event.preventDefault()
                           if (!secretBusy && secretDraft.length > 0) void commitSecretDraft(row)
                         }
-                        if (event.key === 'Escape') { setEditingSecretKey(null); editSecretDraft('') }
+                        if (event.key === 'Escape') {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          secretReturnFocusKeyRef.current = row.localKey
+                          setEditingSecretKey(null)
+                          editSecretDraft('')
+                        }
                       }}
                     />
                     <button
@@ -477,7 +511,11 @@ export default function ProjectParamsTab({
                       className="ui-button ssis-mini-btn"
                       data-control-variant="secondary"
                       disabled={secretBusy}
-                      onClick={() => { setEditingSecretKey(null); editSecretDraft('') }}
+                      onClick={() => {
+                        secretReturnFocusKeyRef.current = row.localKey
+                        setEditingSecretKey(null)
+                        editSecretDraft('')
+                      }}
                     >
                       Cancel
                     </button>
@@ -490,6 +528,7 @@ export default function ProjectParamsTab({
                     </span>
                     <button
                       type="button"
+                      data-secret-trigger=""
                       className="ui-button ssis-mini-btn"
                       data-control-variant="secondary"
                       onClick={() => { setEditingSecretKey(row.localKey); setSecretDraft('') }}
@@ -583,7 +622,7 @@ export default function ProjectParamsTab({
                         : statusInfo?.status === 'SensitivityMismatch'
                           ? 'warn'
                           : 'accent'
-                    return <span className={`ssis-env-override-val ssis-pill ${tone}`} title={statusInfo?.detail || 'Preview of SSISDB Environment Variable binding'}>
+                    return <span className={`ssis-env-override-val ssis-pill ${tone}`} title={statusInfo?.detail ? `${envOverride} — ${statusInfo.detail}` : envOverride}>
                       <Icon name="ssis-environment" />
                       <span>{envOverride}</span>
                     </span>

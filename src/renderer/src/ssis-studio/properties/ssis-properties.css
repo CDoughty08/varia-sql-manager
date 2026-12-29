@@ -679,6 +679,7 @@
 }
 
 .ssis-pane-package {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -687,22 +688,53 @@
   color: var(--varia-descriptionForeground);
 }
 
+/* Keep the package name on the title's own line so the title never shifts vertically when another tab comes forward. */
 .ssis-props-header-lines {
   flex: 1 1 auto;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--varia-space-1);
   min-width: 0;
-  line-height: var(--varia-line-xs);
+  overflow: hidden;
+}
+
+.ssis-props-header-lines > .pane-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssis-props-header-lines > .ssis-pane-package,
+.ssis-props-header-lines > .ssis-lineage-package {
+  flex: 0 1000 auto;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  overflow: hidden;
+}
+
+.ssis-lineage-tab-bar {
+  flex: none;
+  height: var(--varia-row);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--varia-space-1);
+  padding: 0 var(--varia-space-1) 0 var(--varia-space-2);
+  border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);
+  background: var(--varia-sideBar-background);
 }
 
 .ssis-lineage-package {
-  flex: none;
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: var(--varia-space-1);
   min-width: 0;
   height: var(--varia-row);
-  padding: 0 var(--varia-space-2);
   color: var(--varia-descriptionForeground);
 }
 

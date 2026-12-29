@@ -47,7 +47,7 @@ import './ssis-properties.css'
 function targetMeta(target: SsisPropertyTarget | null): { readonly kindLabel: string; readonly icon: IconId; readonly fallbackLabel: string } {
   if (!target) return { kindLabel: '', icon: 'list-flat', fallbackLabel: 'Nothing selected' }
   switch (target.kind) {
-    case 'project': return { kindLabel: 'Project', icon: 'ssis-solution', fallbackLabel: target.projectName }
+    case 'project': return { kindLabel: 'Project', icon: 'ssis-project', fallbackLabel: target.projectName }
     case 'package': return { kindLabel: 'Package', icon: 'ssis-package', fallbackLabel: target.packageName }
     case 'executable': return { kindLabel: 'Executable', icon: 'ssis-controlflow', fallbackLabel: target.executableName }
     case 'multiExecutable': return { kindLabel: 'Multi-select', icon: 'list-tree', fallbackLabel: `${target.executableIds.length} Executables` }
@@ -60,8 +60,9 @@ function targetMeta(target: SsisPropertyTarget | null): { readonly kindLabel: st
 }
 
 export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequestClose: () => void }) {
-  const { ssisStudio, ssisDocuments, notifications } = useWorkbench()
+  const { ssisStudio, ssisDocuments, ssisPanes, notifications } = useWorkbench()
   const store = ssisDocuments.properties
+  const hasOuterTab = useServiceSelector(ssisPanes, () => ssisPanes.hasOuterTab?.('properties') ?? false)
 
   const target = useServiceSelector(store, s => s.target)
   const targetSeq = useServiceSelector(store, s => s.targetSeq)
@@ -323,7 +324,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         target: { kind: 'project', projectId: activeProject.id, projectName: activeProject.name },
         label: activeProject.name,
         kindLabel: 'Project',
-        icon: 'ssis-solution',
+        icon: 'ssis-project',
         depth: 0
       })
     }
@@ -523,6 +524,11 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   }, [target, liveSource, draft, store, openingProblem, notifications])
 
   const meta = targetMeta(target)
+  const currentOption = useMemo(
+    () => (targetKey ? pickerOptions.find(opt => opt.key === targetKey) : undefined),
+    [pickerOptions, targetKey]
+  )
+  const targetIcon: IconId = currentOption?.icon ?? meta.icon
   const targetLabel = target
     ? (liveSource ? liveSource.labelOf(target) : meta.fallbackLabel)
     : 'Nothing selected'
@@ -594,6 +600,19 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   const failure = loadError || (notRead && target?.kind !== 'package' ? openFailure : undefined)
 
   const savePane = useSavePane(ssisStudio, 'ssis-properties-dock')
+  const pinButton = <button
+    type="button"
+    className={`ui-button icon-button${pinned ? ' is-active' : ''}`}
+    aria-pressed={pinned}
+    aria-label={pinned ? 'Unpin Properties target' : 'Pin Properties target'}
+    title={pinned ? 'Unpin target (resume following selection)' : 'Pin current target'}
+    onClick={() => store.togglePinned()}
+  >
+    <Icon name={pinned ? 'pinned' : 'pin'} />
+  </button>
+  const packageElsewhere = target && target.kind !== 'project' && target.packageId
+    ? <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />
+    : null
 
   return <><PaneKeyboard pane="properties" /><section
     ref={paneRef}
@@ -602,21 +621,12 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     tabIndex={-1}
     {...savePane}
   >
-    <div className="explorer-header pane-header" role="toolbar" aria-label="Properties toolbar">
+    {!hasOuterTab && <div className="explorer-header pane-header" role="toolbar" aria-label="Properties toolbar">
       <span className="ssis-props-header-lines">
         <span className="pane-title">Properties</span>
-        {target && target.kind !== 'project' && target.packageId && <PanePackageName pane="properties" packageId={target.packageId} onlyElsewhere />}
+        {packageElsewhere}
       </span>
-      <button
-        type="button"
-        className={`ui-button icon-button${pinned ? ' is-active' : ''}`}
-        aria-pressed={pinned}
-        aria-label={pinned ? 'Unpin Properties target' : 'Pin Properties target'}
-        title={pinned ? 'Unpin target (resume following selection)' : 'Pin current target'}
-        onClick={() => store.togglePinned()}
-      >
-        <Icon name={pinned ? 'pinned' : 'pin'} />
-      </button>
+      {pinButton}
       <button
         type="button"
         className="ui-button icon-button"
@@ -627,20 +637,21 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         <Icon name="close" />
       </button>
       <PaneMenuButton workspace="ssis" pane="properties" />
-    </div>
+    </div>}
 
     {/* 36px Object Selector Bar */}
     <SsisPropertiesObjectPicker
       target={target}
       targetLabel={targetLabel}
-      targetKindLabel={meta.kindLabel}
-      targetIcon={meta.icon}
+      targetKindLabel={currentOption?.kindLabel ?? meta.kindLabel}
+      targetIcon={targetIcon}
       options={pickerOptions}
       onSelectOption={picked => store.pick(picked)}
       actionLabel={pickerAction?.label}
       actionIcon={pickerAction?.icon}
       actionTitle={pickerAction?.title}
       onAction={pickerAction?.onAction}
+      trailing={hasOuterTab ? <>{pinButton}<PaneMenuButton workspace="ssis" pane="properties" /></> : undefined}
     />
 
     {/* Main Property Grid Body */}

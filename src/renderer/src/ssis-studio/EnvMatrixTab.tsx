@@ -18,6 +18,7 @@ import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
 import { isBackdropPress } from '../kit/backdrop'
+import EmptyState from '../kit/EmptyState'
 import ModalPortal from '../kit/ModalPortal'
 import NoticesChip from '../kit/NoticesChip'
 import SearchField from '../kit/SearchField'
@@ -56,6 +57,7 @@ export interface EnvMatrixTabProps {
   readonly onOpenSqlScript: (script: string, title: string, connectionId: string, database: string) => void
   readonly onTrustWorkspace: (projectId: string) => void
   readonly onPinEnvPreview: (projectId: string, preview: SsisProjectEnvPreview) => void
+  readonly onConnect?: () => void
   readonly onBeginLongRun?: (connectionId: string, server: string, onRefused: (message: string) => void) => Disposable
   readonly sessionStore?: EnvMatrixSessionStore
 }
@@ -331,6 +333,7 @@ export default function EnvMatrixTab({
   onOpenSqlScript,
   onTrustWorkspace,
   onPinEnvPreview,
+  onConnect,
   onBeginLongRun,
   sessionStore
 }: EnvMatrixTabProps) {
@@ -1378,14 +1381,15 @@ export default function EnvMatrixTab({
       <button
         type="button"
         className="ui-button primary"
+        title="Add Server / Environment"
         disabled={loading || sqlConnections.length === 0 || columnSpecs.length >= ssisEnvMatrixLimits.maxSelectedEnvironments}
         onClick={openPicker}
       >
         <Icon name="add" />
-        <span>Add Server / Environment</span>
+        <span className="ssis-env-add-label">Add Server / Environment</span>
       </button>
 
-      <span className="ssis-pill neutral" title="Active comparison columns (max 8 across any open SQL Server connections)">
+      <span className="ssis-pill neutral ssis-env-count-pill" title="Active comparison columns (max 8 across any open SQL Server connections)">
         {columnSpecs.length}/{ssisEnvMatrixLimits.maxSelectedEnvironments} cols · {distinctServerCount} {distinctServerCount === 1 ? 'server' : 'servers'}
       </span>
 
@@ -1518,7 +1522,7 @@ export default function EnvMatrixTab({
       </label>
 
       <label className="ssis-toolbar-field">
-        <Icon name="ssis-package" />
+        <Icon name="ssis-project" />
         <span>Project</span>
         <select
           className="ui-field ssis-compact-select"
@@ -1581,13 +1585,20 @@ export default function EnvMatrixTab({
       onTrust={() => onTrustWorkspace(projectId)}
     />}
 
-    {sqlConnections.length === 0 ? <div className="ssis-empty-state">
-      <Icon name="server" />
-      <div>
-        <strong>Connect to one or more SQL Servers with SSISDB</strong>
-        <p>Open live SQL Server connections in SQL Workbench (e.g., SQL-DEV, SQL-QA, SQL-PROD) to compare {projectName} across servers and environments side by side.</p>
-      </div>
-    </div> : <div className="ssis-grid-scroll">
+    {sqlConnections.length === 0 ? <EmptyState
+      className="ssis-env-empty"
+      icon="server"
+      title="Connect to one or more SQL Servers with SSISDB"
+      detail={`Open live SQL Server connections in SQL Workbench (e.g., SQL-DEV, SQL-QA, SQL-PROD) to compare ${projectName} across servers and environments side by side.`}
+      actions={[{
+        label: 'Connect to Server…',
+        primary: true,
+        run: () => {
+          if (onConnect) onConnect()
+          else void workbench?.commands?.execute('connection.connect', undefined, 'toolbar')
+        }
+      }]}
+    /> : <div className="ssis-grid-scroll">
       <table className="ssis-studio-grid ssis-env-matrix-grid" aria-label="SSISDB Environment Matrix grid">
         <thead>
           <tr>

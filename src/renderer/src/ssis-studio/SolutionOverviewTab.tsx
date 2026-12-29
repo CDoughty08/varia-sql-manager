@@ -92,7 +92,7 @@ function ProjectCard({
     <div className="ssis-project-card-top">
       <div className="ssis-project-card-name">
         <span className={`ssis-tree-ico state-${project.state}`} aria-hidden="true">
-          <Icon name={locked ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-package'} />
+          <Icon name={locked ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-project'} />
         </span>
         <strong title={project.name}>{project.name}</strong>
         {project.startup && <span className="ssis-pill accent">Startup</span>}
@@ -185,6 +185,7 @@ export default function SolutionOverviewTab({
   onToggleFavorite
 }: SolutionOverviewTabProps) {
   const { platform, ssisStudio, ssisDocuments } = useWorkbench()
+  const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const workspace = useServiceSelector(ssisStudio, s => {
     const activeList = activeWorkspacesFromSnapshot(s)
     return (solutionId ? solutionById(activeList, solutionId) : undefined) ?? s.workspace
@@ -197,7 +198,7 @@ export default function SolutionOverviewTab({
   const extensions = useServiceSelector(ssisStudio, s => s.extensions)
   const [trayCollapsed, setTrayCollapsed] = useState(false)
   const accent = useConnectionAccent(workspace.color)
-  const displayName = solutionDisplayName(workspace)
+  const displayName = solutionDisplayName(workspace, workspaces)
   const solId = workspace.solutionId
 
   const lockedCount = workspace.projects.filter(p => p.state === 'locked').length
@@ -250,7 +251,7 @@ export default function SolutionOverviewTab({
           <header className="ssis-overview-header" style={accent ? { borderLeft: `3px solid ${accent}`, paddingLeft: '12px' } : undefined}>
             <div className="ssis-start-hero">
               <div className="ssis-start-hero-icon" aria-hidden="true">
-                <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'} />
+                <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-project' : 'ssis-solution'} />
               </div>
               <div className="ssis-start-hero-copy">
                 <div className="ssis-overview-title-row">

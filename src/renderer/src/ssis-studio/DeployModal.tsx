@@ -28,6 +28,7 @@ import Icon from '../Icon'
 import SearchField from '../kit/SearchField'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
+import TrustBanner from './TrustBanner'
 
 export interface DeployModalProps {
   readonly projects: readonly SsisProjectSummary[]
@@ -671,23 +672,14 @@ export default function DeployModal({
           Build a deterministic OPC <code>.ispac</code> into <code>bin/</code> without modifying source <code>.dtsx</code> files, inspect Pre-Deploy Diff, or stream directly to <code>SSISDB.catalog.deploy_project</code>.
         </p>
 
-        {selectedProject && !selectedProject.trusted && <div className="ssis-deploy-banner tone-warn" role="alert">
-          <Icon name="warning" />
-          <div className="ssis-deploy-banner-copy">
-            <strong>Restricted (Untrusted) Workspace</strong>
-            <span>Building and deploying to SSISDB are blocked until you trust this workspace folder.</span>
-          </div>
-          <button
-            type="button"
-            className="ui-button"
-            data-control-variant="secondary"
-            disabled={busy}
-            onClick={() => void onTrustWorkspace(selectedProject.id)}
-          >
-            <Icon name="workspace-trusted" />
-            <span>Trust Folder</span>
-          </button>
-        </div>}
+        {selectedProject && !selectedProject.trusted && <TrustBanner
+          role="alert"
+          heading="Restricted (Untrusted) Workspace"
+          folderLabel={selectedProject.name}
+          message="Building and deploying to SSISDB are blocked until you trust this workspace folder."
+          busy={busy}
+          onTrust={() => { void onTrustWorkspace(selectedProject.id) }}
+        />}
 
         {selectedConnection && windowsAuthBlocked && <div className="ssis-deploy-banner tone-err" role="alert">
           <Icon name="shield" />

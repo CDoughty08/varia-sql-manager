@@ -13,6 +13,7 @@ import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../shared/
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import EmptyState from '../kit/EmptyState'
 import InlineError from '../kit/InlineError'
 import SearchField from '../kit/SearchField'
 import Segmented from '../kit/Segmented'
@@ -423,45 +424,6 @@ export default function SsisSearchDock({
         </div>}
       </SearchField>
 
-      {workspaces && workspaces.length > 1 && <label className="ssis-toolbar-field">
-        <span>Solution</span>
-        <select
-          className="ui-field ssis-compact-select"
-          aria-label="Filter by solution"
-          title={chosenSolution ? solutionDisplayName(chosenSolution) : allSolutionsLabel}
-          value={solutionId ?? ''}
-          onChange={e => {
-            const nextSolId = e.target.value || null
-            const nextProjects = nextSolId
-              ? (workspaces.find(w => w.solutionId === nextSolId)?.projects ?? [])
-              : workspaces.flatMap(w => w.projects)
-            const keepProject = projectId && nextProjects.some(p => p.id === projectId)
-            onOptionsChange({ solutionId: nextSolId, projectId: keepProject ? projectId : null })
-            if (query.trim()) onRunSearch()
-          }}
-        >
-          <option value="">{allSolutionsLabel}</option>
-          {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws)}</option>)}
-        </select>
-      </label>}
-
-      {loadedProjects.length > 1 && <label className="ssis-toolbar-field">
-        <span>Project</span>
-        <select
-          className="ui-field ssis-compact-select"
-          aria-label="Filter by project"
-          title={loadedProjects.find(p => p.id === projectId)?.name ?? allProjectsLabel}
-          value={projectId ?? ''}
-          onChange={e => {
-            onOptionsChange({ projectId: e.target.value || null })
-            if (query.trim()) onRunSearch()
-          }}
-        >
-          <option value="">{allProjectsLabel}</option>
-          {loadedProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-      </label>}
-
       <button type="submit" className="ui-button primary ssis-search-submit" disabled={loading || !query.trim()}>
         <Icon name={loading ? 'loading' : 'search'} spin={loading} />
         <span>Find</span>
@@ -506,15 +468,49 @@ export default function SsisSearchDock({
           <span>{pill.label}</span>
         </button>
       })}
+      {workspaces && workspaces.length > 1 && <label className="ssis-toolbar-field">
+        <span>Solution</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Filter by solution"
+          title={chosenSolution ? solutionDisplayName(chosenSolution, workspaces) : allSolutionsLabel}
+          value={solutionId ?? ''}
+          onChange={e => {
+            const nextSolId = e.target.value || null
+            const nextProjects = nextSolId
+              ? (workspaces.find(w => w.solutionId === nextSolId)?.projects ?? [])
+              : workspaces.flatMap(w => w.projects)
+            const keepProject = projectId && nextProjects.some(p => p.id === projectId)
+            onOptionsChange({ solutionId: nextSolId, projectId: keepProject ? projectId : null })
+            if (query.trim()) onRunSearch()
+          }}
+        >
+          <option value="">{allSolutionsLabel}</option>
+          {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws, workspaces)}</option>)}
+        </select>
+      </label>}
+      {loadedProjects.length > 1 && <label className="ssis-toolbar-field">
+        <span>Project</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Filter by project"
+          title={loadedProjects.find(p => p.id === projectId)?.name ?? allProjectsLabel}
+          value={projectId ?? ''}
+          onChange={e => {
+            onOptionsChange({ projectId: e.target.value || null })
+            if (query.trim()) onRunSearch()
+          }}
+        >
+          <option value="">{allProjectsLabel}</option>
+          {loadedProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+      </label>}
       <span className="ssis-toolbar-grow" />
-      {activeResult && <span className="ssis-search-stats" role="status">
-        {activeResult.totalMatches} {activeResult.totalMatches === 1 ? 'match' : 'matches'}
-        {activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
-        {' · '}
-        {activeResult.filesIndexed} {activeResult.filesIndexed === 1 ? 'file' : 'files'}
-        {activeResult.fromCache ? ' · cached' : ''}
-        {` · ${activeResult.elapsedMs} ms`}
-      </span>}
+      {activeResult && (() => {
+        const summary = `${activeResult.totalMatches} ${activeResult.totalMatches === 1 ? 'match' : 'matches'}${activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''} · ${activeResult.filesIndexed} ${activeResult.filesIndexed === 1 ? 'file' : 'files'}`
+        const detail = `${summary}${activeResult.fromCache ? ' · cached' : ''} · ${activeResult.elapsedMs} ms`
+        return <span className="ssis-search-stats" role="status" title={detail}>{summary}</span>
+      })()}
     </div>}
 
     {mode === 'references' && <div className="ssis-search-categories" role="group" aria-label="Reference filters">
@@ -533,6 +529,43 @@ export default function SsisSearchDock({
           {ssisSymbolKinds.map(kind => <option key={kind} value={kind}>{symbolKindLabels[kind]}</option>)}
         </select>
       </label>
+      {workspaces && workspaces.length > 1 && <label className="ssis-toolbar-field">
+        <span>Solution</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Filter by solution"
+          title={chosenSolution ? solutionDisplayName(chosenSolution, workspaces) : allSolutionsLabel}
+          value={solutionId ?? ''}
+          onChange={e => {
+            const nextSolId = e.target.value || null
+            const nextProjects = nextSolId
+              ? (workspaces.find(w => w.solutionId === nextSolId)?.projects ?? [])
+              : workspaces.flatMap(w => w.projects)
+            const keepProject = projectId && nextProjects.some(p => p.id === projectId)
+            onOptionsChange({ solutionId: nextSolId, projectId: keepProject ? projectId : null })
+            if (query.trim()) onRunSearch()
+          }}
+        >
+          <option value="">{allSolutionsLabel}</option>
+          {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws, workspaces)}</option>)}
+        </select>
+      </label>}
+      {loadedProjects.length > 1 && <label className="ssis-toolbar-field">
+        <span>Project</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Filter by project"
+          title={loadedProjects.find(p => p.id === projectId)?.name ?? allProjectsLabel}
+          value={projectId ?? ''}
+          onChange={e => {
+            onOptionsChange({ projectId: e.target.value || null })
+            if (query.trim()) onRunSearch()
+          }}
+        >
+          <option value="">{allProjectsLabel}</option>
+          {loadedProjects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+      </label>}
       {activeResult && <>
         <span className="ssis-pill accent">
           <Icon name="references" />
@@ -540,14 +573,11 @@ export default function SsisSearchDock({
         </span>
         {activeResult.symbolKind && <span className="ssis-pill neutral">{symbolKindLabels[activeResult.symbolKind]}</span>}
         <span className="ssis-toolbar-grow" />
-        <span className="ssis-search-stats" role="status">
-          {activeResult.totalMatches} {activeResult.totalMatches === 1 ? 'reference' : 'references'}
-          {activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
-          {' · '}
-          {activeResult.filesIndexed} {activeResult.filesIndexed === 1 ? 'file' : 'files'}
-          {activeResult.fromCache ? ' · cached' : ''}
-          {` · ${activeResult.elapsedMs} ms`}
-        </span>
+        {(() => {
+          const summary = `${activeResult.totalMatches} ${activeResult.totalMatches === 1 ? 'reference' : 'references'}${activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''} · ${activeResult.filesIndexed} ${activeResult.filesIndexed === 1 ? 'file' : 'files'}`
+          const detail = `${summary}${activeResult.fromCache ? ' · cached' : ''} · ${activeResult.elapsedMs} ms`
+          return <span className="ssis-search-stats" role="status" title={detail}>{summary}</span>
+        })()}
       </>}
     </div>}
 
@@ -599,32 +629,26 @@ export default function SsisSearchDock({
     >
       {error && <InlineError message={error} />}
 
-      {!activeResult && !loading && !error && <div className="ssis-search-empty">
-        <Icon name={mode === 'references' ? 'references' : 'search'} />
-        <div>
-          <strong>{mode === 'references' ? 'Impact Analysis & Find All References' : 'Search across the entire SSIS solution'}</strong>
-          <p>
-            {mode === 'references'
-              ? 'Enter a variable (User::BatchId), parameter ($Project::Server), connection manager, SQL table, or task name to trace every usage across packages and projects.'
-              : 'Searches Execute SQL, Data Flow queries, expressions, Project.params, variables, connections, components, and externalized C# scripts. Sensitive values are always redacted.'}
-          </p>
-        </div>
-      </div>}
+      {!activeResult && !loading && !error && <EmptyState
+        className="ssis-search-empty"
+        icon={mode === 'references' ? 'references' : 'search'}
+        title={mode === 'references' ? 'Impact Analysis & Find All References' : 'Search across the entire SSIS solution'}
+        detail={mode === 'references'
+          ? 'Enter a variable (User::BatchId), parameter ($Project::Server), connection manager, SQL table, or task name to trace every usage across packages and projects.'
+          : 'Searches Execute SQL, Data Flow queries, expressions, Project.params, variables, connections, components, and externalized C# scripts. Sensitive values are always redacted.'}
+      />}
 
-      {activeResult && matches.length === 0 && !loading && <div className="ssis-search-empty">
-        <Icon name="info" />
-        <div>
-          <strong>{nothingSearched ? 'No project was searched' : 'No matches found'}</strong>
-          <p>
-            {nothingSearched ? (unloadedProjects.length > 0 || activeResult.lockedProjectsSkipped.length > 0
-              ? `"${executedQuery}" was not looked for. Load or unlock a project to search it.`
-              : `"${executedQuery}" was not looked for: there are no files to search here.`)
-              : mode === 'references'
-              ? `No declarations or usages of "${activeResult.normalizedSymbol || executedQuery}" were found in loaded unlocked projects.`
-              : `No items matched "${executedQuery}" with the active filters.`}
-          </p>
-        </div>
-      </div>}
+      {activeResult && matches.length === 0 && !loading && <EmptyState
+        className="ssis-search-empty"
+        icon="info"
+        title={nothingSearched ? 'No project was searched' : 'No matches found'}
+        detail={nothingSearched ? (unloadedProjects.length > 0 || activeResult.lockedProjectsSkipped.length > 0
+          ? `"${executedQuery}" was not looked for. Load or unlock a project to search it.`
+          : `"${executedQuery}" was not looked for: there are no files to search here.`)
+          : mode === 'references'
+            ? `No declarations or usages of "${activeResult.normalizedSymbol || executedQuery}" were found in loaded unlocked projects.`
+            : `No items matched "${executedQuery}" with the active filters.`}
+      />}
 
       {groups.map(group => {
         const collapsed = collapsedGroups.has(group.key)
@@ -636,7 +660,7 @@ export default function SsisSearchDock({
             onClick={() => toggleGroup(group.key)}
           >
             <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
-            <Icon name={group.packageName ? 'ssis-package' : 'ssis-solution'} />
+            <Icon name={group.packageName ? 'ssis-package' : 'ssis-project'} />
             <span className="ssis-search-group-project">{group.projectName}</span>
             {group.packageName && <span className="ssis-search-group-pkg">{group.packageName}</span>}
             <span className="ssis-pill neutral">{group.matches.length}</span>

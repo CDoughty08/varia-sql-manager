@@ -13,8 +13,10 @@ import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import DialogFooter from '../kit/DialogFooter'
+import EmptyState from '../kit/EmptyState'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
+import TrustBanner from './TrustBanner'
 
 export interface PluginManagerModalProps {
   readonly snapshot: SsisPluginsSnapshot
@@ -240,27 +242,17 @@ export default function PluginManagerModal({
         <p className="ssis-plugins-subtitle">
           Hardened <code>.varia-ssis-pkg.zip</code> bundles · SHA-256 lockfile pinning · Clean-room <code>ManagedDTS</code> ALC facade
         </p>
-        {!snapshot.workspaceTrusted && <div className="ssis-plugins-restricted-banner" role="alert" data-testid="ssis-plugins-restricted-banner">
-          <Icon name="lock" />
-          <div className="ssis-plugins-restricted-copy">
-            <strong>Restricted Mode — Plugin Execution &amp; Tool Probes Disabled</strong>
-            <span>
-              {snapshot.hasWorkspace
-                ? 'This workspace is untrusted. Static SHA-256 verification and PEReader IL scans remain visible, but installing bundles, pinning .varia/plugins.lock.json, loading plugin DLLs, and probing externalTools are blocked.'
-                : 'Open and trust an SSIS workspace to install plugin bundles, pin SHA-256 digests in .varia/plugins.lock.json, or probe external CLI tools.'}
-            </span>
-          </div>
-          {snapshot.hasWorkspace && onTrustWorkspace && <button
-            type="button"
-            className="ui-button primary"
-            disabled={isBusy}
-            data-testid="ssis-plugins-trust-btn"
-            onClick={onTrustWorkspace}
-          >
-            <Icon name="workspace-trusted" />
-            <span>Trust Folder</span>
-          </button>}
-        </div>}
+        {!snapshot.workspaceTrusted && <TrustBanner
+          role="alert"
+          testId="ssis-plugins-restricted-banner"
+          trustButtonTestId="ssis-plugins-trust-btn"
+          heading="Restricted Mode — Plugin Execution & Tool Probes Disabled"
+          message={snapshot.hasWorkspace
+            ? 'This workspace is untrusted. Static SHA-256 verification and PEReader IL scans remain visible, but installing bundles, pinning .varia/plugins.lock.json, loading plugin DLLs, and probing externalTools are blocked.'
+            : 'Open and trust an SSIS workspace to install plugin bundles, pin SHA-256 digests in .varia/plugins.lock.json, or probe external CLI tools.'}
+          busy={isBusy}
+          onTrust={snapshot.hasWorkspace && onTrustWorkspace ? onTrustWorkspace : undefined}
+        />}
 
         <div className="ssis-plugins-summary-bar" aria-label="Plugin inventory summary">
           <div className="ssis-plugins-stat">
@@ -317,12 +309,11 @@ export default function PluginManagerModal({
         </div>}
 
         {snapshot.plugins.length === 0 ? <div className="ssis-plugins-empty" data-testid="ssis-plugins-empty">
-          <Icon name="package" />
-          <h3>No Cross-Platform SSIS Plugins Installed</h3>
-          <p>
-            Install a hardened <code>.varia-ssis-pkg.zip</code> bundle to run pure-IL custom SSIS tasks
-            natively on Windows, Linux, and macOS via the clean-room <code>ManagedDTS</code> facade.
-          </p>
+          <EmptyState
+            icon="package"
+            title="No Cross-Platform SSIS Plugins Installed"
+            detail={<>Install a hardened <code>.varia-ssis-pkg.zip</code> bundle to run pure-IL custom SSIS tasks natively on Windows, Linux, and macOS via the clean-room <code>ManagedDTS</code> facade.</>}
+          />
         </div> : <div className="ssis-plugins-list" role="list" aria-label="Installed SSIS plugins">
           {snapshot.plugins.map(plugin => {
             const key = `${plugin.id}@${plugin.version}`

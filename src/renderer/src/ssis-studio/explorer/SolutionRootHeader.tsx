@@ -7,6 +7,7 @@ import { useOptionalConnectionAccent } from './solution-accent'
 
 export interface SolutionRootHeaderProps {
   readonly workspace: SsisWorkspaceSnapshot
+  readonly workspaces?: readonly SsisWorkspaceSnapshot[]
   readonly rootId: string
   readonly nodeKey: string
   readonly expanded: boolean
@@ -31,6 +32,7 @@ export interface SolutionRootHeaderProps {
  */
 export default function SolutionRootHeader({
   workspace,
+  workspaces,
   rootId,
   nodeKey,
   expanded,
@@ -50,12 +52,12 @@ export default function SolutionRootHeader({
 }: SolutionRootHeaderProps) {
   const rowMenuRef = useRowMenuTarget()
   const accent = useOptionalConnectionAccent(workspace.color)
-  const displayName = solutionDisplayName(workspace)
+  const displayName = solutionDisplayName(workspace, workspaces)
   const lockedProjects = workspace.projects.filter(p => p.state === 'locked')
   const titleText = workspace.alias?.trim() && workspace.alias.trim() !== workspace.name
     ? `${workspace.alias.trim()} (${workspace.name})\n${workspace.displayLocation}`
     : `${workspace.name}\n${workspace.displayLocation}`
-  const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'
+  const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-project' : 'ssis-solution'
   const solId = workspace.solutionId
 
   // One place in the row, on or off: a second click must not land on what moved under the pointer.

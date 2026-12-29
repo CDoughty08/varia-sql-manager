@@ -8,9 +8,23 @@ export function solutionKeyOf(ws: SsisWorkspaceSnapshot): string {
   return ws.solutionId ?? (ws.kind === 'none' ? '' : `${ws.kind}:${ws.name}:${ws.displayLocation}`)
 }
 
-export function solutionDisplayName(ws: Pick<SsisWorkspaceSnapshot, 'name' | 'alias'>): string {
-  const alias = ws.alias?.trim()
-  return alias || ws.name
+function folderLabelOf(displayLocation: string | undefined): string {
+  if (!displayLocation) return ''
+  const parts = displayLocation.replace(/\\/g, '/').split('/').filter(Boolean)
+  return parts.length >= 2 ? parts[parts.length - 2]! : ''
+}
+
+export function solutionDisplayName(
+  ws: Pick<SsisWorkspaceSnapshot, 'name' | 'alias'> & { readonly displayLocation?: string },
+  siblings?: readonly (Pick<SsisWorkspaceSnapshot, 'name' | 'alias'> & { readonly displayLocation?: string })[]
+): string {
+  const base = ws.alias?.trim() || ws.name
+  if (!siblings || siblings.length < 2) return base
+  const key = base.toLowerCase()
+  const duplicates = siblings.filter(item => (item.alias?.trim() || item.name).toLowerCase() === key).length
+  if (duplicates < 2) return base
+  const folder = folderLabelOf(ws.displayLocation)
+  return folder ? `${base} (${folder})` : base
 }
 
 /** Whether a solution's shared scripts and blueprints can be listed and used: both are read through a loaded project. */

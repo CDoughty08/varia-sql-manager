@@ -72,7 +72,7 @@ function readinessCards(platform: Platform): readonly ReadinessCard[] {
 
 function recentIcon(kind: SsisStartRecentEntry['kind']): IconId {
   if (kind === 'sln' || kind === 'slnx') return 'ssis-solution'
-  if (kind === 'dtproj') return 'ssis-package'
+  if (kind === 'dtproj') return 'ssis-project'
   return 'file-code'
 }
 

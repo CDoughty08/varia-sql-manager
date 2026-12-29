@@ -533,7 +533,7 @@ describe('DialogWindow', () => {
           onForgetAll: vi.fn(async () => {}),
           onClose: vi.fn()
         }),
-        expectedSelector: 'button.primary'
+        expectedSelector: '.dialog-footer button:not(:disabled)'
       },
       {
         name: 'ConnectionManagerEditor',
