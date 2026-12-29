@@ -9,14 +9,30 @@
 ### Fixes
 
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
-- **Cell Preview and Column Profile scrolling back to the top:** Leaving Results for Messages or another query tab and returning now restores your scroll position in Cell Preview (once a large value finishes loading) and in Column Profile.
-- **Word Wrap in Cell Preview on long single-line values:** Values over 65,536 characters without an early line break cannot wrap; Word Wrap now disables with the reason in its tooltip (and suggests Pretty when available) while keeping your setting for the next cell.
-- **Cell Preview toolbar control heights:** The syntax language list and Copy Raw button now match the 26 px height of the other toolbar controls.
-- **Query History recording state, timestamps, focus and split width:** Resume Recording no longer looks switched on while recording is paused; a neutral Paused chip marks the paused state instead. Timestamps now use the same 24-hour clock in both the list and the preview. Resetting filters or resuming from the empty view returns keyboard focus to the filter box, and opening or closing Plan History comparison moves focus between the plan picker and Compare plans. In narrow windows, Query History now keeps the SQL preview wider than the list.
-- **Query editor Find and hover cards on line 1:** Find now shifts text down only when the current match lies behind the Find box, and removes the extra space when Find closes. Hover cards near the top of the editor now open below the line so the query bar stays visible.
-- **Query bar toggle styling and connection box width:** Plan, Client Statistics and Read-Only now share one active look, and the server and database boxes size to the query's own selection so connecting a server with a long name does not shift other tabs' buttons.
-- **Multi-server and Cross-Engine target feedback:** Disconnected enabled targets now explain which server is disconnected in Execute's tooltip, and the target picker lists them under SQL Servers / BigQuery Projects. Switching between Coordinated Transaction and Fire and Forget keeps the Run button in place and keeps "no rollback" visible on the Sequential rollout badge. Failed multi-server summary cards show the server's error message without an internal code prefix. Cross-Engine target chips drop the database name when there is too little room to read it and shorten Add / Change to an icon button when the row is tight.
-- **Duplicate file names, server environment tags and guide titles:** Go to Query now shows the distinguishing folder when open files share a name, and Open Recent File shortens the folder path while keeping all folders searchable. Server pickers (Change Connection, Disconnect, Set Connection Environment, Activity Monitor, SQL Server Agent and Search Objects) now show each server's environment tag and match environment names when filtering. Getting Started guide navigation titles now wrap instead of cutting off.
+- **Cell Preview scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the value. A large value returns to it once it has loaded, unless you have scrolled in the meantime.
+- **Column Profile scrolling back to the top:** Going to Messages or another query tab and back now keeps your place in the list of columns.
+- **Word Wrap doing nothing on very long values in Cell Preview:** Values over 65,536 characters without an early line break cannot wrap. Word Wrap is now off for them, its tooltip says why, and your setting stays for the next cell.
+- **Uneven controls in the Cell Preview toolbar:** The syntax language list and Copy Raw are now as tall as the buttons beside them.
+- **Resume Recording looking switched on in Query History:** The button was highlighted while recording was paused. It now looks like any other button, and a Paused label marks the state.
+- **Different clocks in Query History:** The list and the preview now both use the 24-hour clock.
+- **Keyboard focus lost in Query History:** Reset, and Resume Recording in the empty list, now put focus in the filter box.
+- **Keyboard focus lost when comparing plans in Plan History:** Compare plans now puts focus in the first plan list, and Close comparison puts it back on Compare plans.
+- **Query History's SQL narrower than its list:** In a small window the SQL preview now gets more room than the list.
+- **Find covering a match on the first line of a query:** The text now moves down when the current match is behind the Find box, and moves back when Find closes.
+- **Hover cards covering the query bar:** A card for one of the first lines of a query now opens below the line.
+- **Plan, Client Statistics and Read-Only showing "on" in different ways:** The three buttons on the query bar now look the same when they are on.
+- **Query bar buttons moving when a server connects:** The server and database boxes were as wide as the longest connected name. They now fit what the query itself uses.
+- **Execute off without saying which server is disconnected:** With several targets, its tooltip now names the disconnected ones.
+- **SQL Server and BigQuery targets mixed in the target picker:** They are now listed under SQL Servers and BigQuery Projects.
+- **Run button moving in the multi-server Execute dialog:** It now stays in place when you switch between Coordinated Transaction and Fire and Forget.
+- **"No rollback" missing from Sequential rollout:** The label in the multi-server Execute dialog now says it.
+- **Internal codes in multi-server errors:** The card of a failed server now shows only the server's message.
+- **Unreadable database names on Cross-Engine targets:** A database name with too little room is now left out, so that more of the server name shows. The tooltip has both.
+- **Little room for Cross-Engine targets in a narrow pane:** Add / Change is now an icon button when the row is tight.
+- **Files with the same name in Go to Query:** Open files that share a name now show the folder that tells them apart.
+- **Long folder paths in Open Recent File:** Paths are now shortened, and you can still search for every folder in them.
+- **No environment in server pickers:** Change Connection, Disconnect, Set Connection Environment, Activity Monitor, SQL Server Agent and Search Objects now show each server's environment, and you can filter by it.
+- **Getting Started titles cut off in the navigation:** Long titles now wrap.
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
