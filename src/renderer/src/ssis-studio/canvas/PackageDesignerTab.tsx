@@ -50,6 +50,7 @@ import {
   deleteGraphSelection,
   findAncestorContainerIds,
   findExecutableById,
+  findSavedConstraint,
   findSavedExecutable,
   listEventHandlerTargets,
   mergeBlueprintIntoControlFlowScope,
@@ -146,7 +147,7 @@ const controlFlowEditorKinds: readonly SsisEditorKind[] = ['exec', 'pc']
 /** What waits for the open editor's changes to be applied or dropped. */
 type PackageEditorRequest =
   | { readonly kind: 'executable'; readonly task: () => SsisExecutableDto | undefined; readonly options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean } }
-  | { readonly kind: 'constraint'; readonly id: string }
+  | { readonly kind: 'constraint'; readonly constraint: () => SsisPrecedenceConstraintDto | undefined }
   | { readonly kind: 'promote'; readonly exec: SsisExecutableDto; readonly task: () => SsisExecutableDto | undefined }
   | { readonly kind: 'editScript' | 'detach'; readonly task: () => SsisExecutableDto | undefined }
 
@@ -1674,6 +1675,20 @@ export default function PackageDesignerTab({
     }
   }, [])
 
+  /** The same for a precedence constraint. Its tasks are followed too, as the applied editor can have renamed one of them. */
+  const followConstraint = useCallback((pc: SsisPrecedenceConstraintDto) => {
+    const asked = historyRef.current
+    const ends = asked && [pc.fromRefId, pc.toRefId].map(refId => findSavedExecutable(asked.current, { dtsId: '', refId })).map(task => task && followTask(task))
+    return (): SsisPrecedenceConstraintDto | undefined => {
+      const now = historyRef.current?.current
+      if (!now) return undefined
+      const known = findConstraintAnywhere(now, pc.id)?.constraint
+      if (historyRef.current === asked) return known
+      const last = (asked && findConstraintAnywhere(asked.current, pc.id)?.constraint) ?? pc
+      return findSavedConstraint(now, { ...last, fromRefId: ends?.[0]?.()?.refId ?? last.fromRefId, toRefId: ends?.[1]?.()?.refId ?? last.toRefId }) ?? known
+    }
+  }, [followTask])
+
   const openExecutableEditor = useCallback((nodeId?: string, options?: { readonly forceModal?: boolean; readonly forceGeneric?: boolean }) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
@@ -1926,7 +1941,7 @@ export default function PackageDesignerTab({
       }
       return walk(activeScope.state.executables) ?? refId
     }
-    if (!leaveEditor({ kind: 'constraint', id: pc.id }, `pc:${pc.id || pc.refId}`)) return
+    if (!leaveEditor({ kind: 'constraint', constraint: followConstraint(pc) }, `pc:${pc.id || pc.refId}`)) return
     setEditorTarget(shown => ({
       kind: 'constraint',
       opening: nextOpening(shown),
@@ -1943,10 +1958,14 @@ export default function PackageDesignerTab({
         return found
       }
     }))
-  }, [selectedConstraints, activeScope, commitScopeMutation, leaveEditor])
+  }, [selectedConstraints, activeScope, commitScopeMutation, followConstraint, leaveEditor])
 
   runEditorRequestRef.current = request => {
-    if (request.kind === 'constraint') return openConstraintEditor(request.id)
+    if (request.kind === 'constraint') {
+      const pc = request.constraint()
+      if (pc) openConstraintEditor(pc.id)
+      return
+    }
     const task = request.task()
     if (request.kind === 'promote') promoteScript(task ?? request.exec)
     else if (!task) return

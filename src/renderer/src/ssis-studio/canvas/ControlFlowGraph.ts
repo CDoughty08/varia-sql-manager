@@ -2734,6 +2734,15 @@ export function findSavedExecutable(saved: PackageDesignerModel, task: Pick<Ssis
   return byDtsId ?? byRefId
 }
 
+/** The constraint as a package read from the file has it. One without a RefId in the file is known by the tasks it joins. */
+export function findSavedConstraint(saved: PackageDesignerModel, line: Pick<SsisPrecedenceConstraintDto, 'dtsId' | 'refId' | 'fromRefId' | 'toRefId'>): SsisPrecedenceConstraintDto | undefined {
+  const scopes: Pick<PackageDesignerModel, 'precedenceConstraints'>[] = [saved, ...saved.eventHandlers]
+  forEachExecutable(saved, exec => { scopes.push(exec, ...exec.eventHandlers) })
+  const all = scopes.flatMap(scope => scope.precedenceConstraints)
+  return (line.dtsId ? all.find(pc => pc.dtsId?.toLowerCase() === line.dtsId.toLowerCase()) : undefined)
+    ?? (line.refId ? all.find(pc => pc.refId === line.refId) : all.find(pc => pc.fromRefId === line.fromRefId && pc.toRefId === line.toRefId))
+}
+
 function mapExecutables(model: PackageDesignerModel, change: (exec: SsisExecutableDto) => SsisExecutableDto): PackageDesignerModel {
   const each = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => change({
     ...exec,

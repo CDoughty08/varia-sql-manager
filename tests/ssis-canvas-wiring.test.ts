@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SsisDataFlowComponentDto, SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
 import { scopeItemsAround, scopePosition } from '../src/shared/ssis-studio/expression-scope'
 import type { SsisPackageScopeView } from '../src/shared/ssis-studio/expressions'
-import type { SsisExecutableDto, SsisNodeGeometryDto, SsisPackageGraphDto } from '../src/shared/ssis-studio/graph'
+import type { SsisExecutableDto, SsisNodeGeometryDto, SsisPackageGraphDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
 import type { SsisPropertyTarget } from '../src/shared/ssis-studio/properties'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -521,8 +521,8 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     const shared = ['Audit', 'Clean'].map(name => ({ name, kind, sourcePath: `shared-scripts/${name}`, tier: 'tierA', usageSummary: 'Not used', usages: [] }))
     const project = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_linked" VSTAMajorVersion="17" VSTAMinorVersion="0" Language="CSharp" EntryPoint="Run" /></DTS:ObjectData>'
     /** A task or component without a script project, which only linking gives it. */
-    async function openEditor(linkFails = false, answer: Promise<unknown> = Promise.resolve(), linkedBefore = '', { guard, linking, saving, afterRead, sessions, dtsId = 'a', secondDtsId }: { readonly secondDtsId?: string; readonly guard?: ReturnType<typeof asking>; readonly linking?: Promise<void>; readonly afterRead?: () => Promise<void>; readonly sessions?: PackageDesignerSessionStore; readonly saving?: Promise<void>; readonly dtsId?: string } = {}) {
-      const disk = { linked: linkedBefore, name: controlFlow ? 'Child' : 'a', dtsId, described: {}, others: [] as readonly string[], second: controlFlow ? 'Prepare' : 'b', secondDtsId }
+    async function openEditor(linkFails = false, answer: Promise<unknown> = Promise.resolve(), linkedBefore = '', { guard, linking, saving, afterRead, sessions, dtsId = 'a', secondDtsId, line }: { readonly line?: SsisPrecedenceConstraintDto; readonly secondDtsId?: string; readonly guard?: ReturnType<typeof asking>; readonly linking?: Promise<void>; readonly afterRead?: () => Promise<void>; readonly sessions?: PackageDesignerSessionStore; readonly saving?: Promise<void>; readonly dtsId?: string } = {}) {
+      const disk = { linked: linkedBefore, name: controlFlow ? 'Child' : 'a', dtsId, described: {}, others: [] as readonly string[], second: controlFlow ? 'Prepare' : 'b', secondDtsId, lines: line ? [line] : [] }
       // The version in the file last, after those that only Varia has written over since another program's change.
       let versions = ['1'.padStart(64, '0')], count = 1
       const next = () => (++count).toString(16).padStart(64, '0'), write = () => { versions = [...versions, next()] }, version = () => ({ fileSha256: versions.at(-1)! })
@@ -555,12 +555,12 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
         kind, targetId: 'a', displayName: 'a', vstaProjectName: '', language: 'CSharp', entryPoint: 'Main', sourcePath: disk.linked, externalized: !!disk.linked, hasBinary: false, isLinked: !!disk.linked, tier: 'tierA',
         readOnlyVariables: [], readWriteVariables: [], packages: [], sharedLibraries: [], initialized: true
       } }) } })
-      const graph = () => controlFlow ? { ...nightly, executables: [scriptTask(), second(), ...disk.others.map(name => task(name, name, 'SendMail'))], ...version() } : nightly
+      const graph = () => controlFlow ? { ...nightly, executables: [scriptTask(), second(), ...disk.others.map(name => task(name, name, 'SendMail'))], precedenceConstraints: disk.lines, ...version() } : nightly
       const designerView = await mountDesigner(designer, graph() as SsisPackageGraphDto, 2, { snapshot: { sharedScripts: shared }, ...(sessions ? { sessions } : {}), ...(guard ? { bind: guard.bind } : {}), studio: {
         loadPackageGraph: async () => { const read = graph(); if (disk.linked) await afterRead?.(); return read },
         loadDataFlow: async ({ taskId }: { taskId: string }) => { const read = { ...flow, taskId, ...version(), components: taskId === flowId ? [scriptComponent(), second(), ...disk.others.map(name => component(name, 'Sort'))] : [flow.components[1]!] }; if (disk.linked) await afterRead?.(); return read },
         linkSharedScript, ensureScriptExternalized, openScript, registerDirtyDocument, packageChangedOutside,
-        savePackageGraph: async ({ executables, baseSha256 }: { executables: readonly { readonly objectName: string; readonly description?: string; readonly dtsId?: string }[]; baseSha256?: string }) => { sentIds.push(executables.map(item => item.dtsId)); await saving; disk.name = executables[0]!.objectName; disk.dtsId ||= '{given}'; disk.second = executables[1]!.objectName; if (disk.secondDtsId === '') disk.secondDtsId = '{second}'; save(baseSha256, executables[1]!); return { ...graph(), ...version() } },
+        savePackageGraph: async ({ executables, precedenceConstraints, baseSha256 }: { executables: readonly { readonly objectName: string; readonly description?: string; readonly dtsId?: string }[]; precedenceConstraints: readonly SsisPrecedenceConstraintDto[]; baseSha256?: string }) => { sentIds.push(executables.map(item => item.dtsId)); await saving; disk.lines = precedenceConstraints.map(item => ({ ...item, id: '{line}', dtsId: '{line}', refId: item.refId || `Package.PrecedenceConstraints[${item.objectName}]` })); disk.name = executables[0]!.objectName; disk.dtsId ||= '{given}'; disk.second = executables[1]!.objectName; if (disk.secondDtsId === '') disk.secondDtsId = '{second}'; save(baseSha256, executables[1]!); return { ...graph(), ...version() } },
         saveDataFlow: async ({ components, baseSha256 }: { components: readonly { readonly name: string; readonly description?: string }[]; baseSha256?: string }) => { await saving; disk.name = components[0]!.name; disk.second = components[1]!.name; save(baseSha256, components[1]!); return { dataFlow: { ...flow, ...version(), components: [scriptComponent(), second()] } } },
         ...guard?.studio
       } })
@@ -790,6 +790,26 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
       if (own) return vi.waitFor(() => expect([...document.querySelectorAll('input')].map(input => input.value)).toContain('Sorted'))
       await vi.waitFor(() => expect(editor()?.textContent).toContain(controlFlow ? 'Execute SQL' : 'Aggregate'))
       expect([...editor()!.querySelectorAll('input')].map(input => input.value)).toContain('Sorted')
+    })
+
+    it.runIf(controlFlow).each([
+      ['only a RefId', 'Package.PrecedenceConstraints[Go]', false], ['only a RefId, in a package changed outside', 'Package.PrecedenceConstraints[Go]', true],
+      ['neither a DTSID nor a RefId, in a package changed outside', '', true]
+    ])('is linked by the save before a constraint with %s is asked for, which then opens', async (_name, refId, outside) => {
+      let link!: () => void
+      const line: SsisPrecedenceConstraintDto = { id: refId || 'Package\\Child->Package\\Prepare', refId, dtsId: '', objectName: 'Go', fromRefId: 'Package\\Child', toRefId: 'Package\\Prepare', value: 'Success', evalOp: 'Constraint', logicalAnd: true, disabled: false }
+      const guard = asking('save'), { host, properties, editor, rename, choose, linkSharedScript, changeOutside } = await openEditor(false, undefined, '', { guard, linking: new Promise(resolve => { link = resolve }), dtsId: '', secondDtsId: '', line })
+      act(() => { properties.liveSource(liveSourceKeyForPackage(packageId))!.apply({ kind: 'executable', packageId, executableId: 'Package\\Prepare', executableName: 'Prepare' }, 'exec:objectName', 'Sorted') })
+      await choose('shared-scripts/Clean')
+      await rename('Renamed')
+      await act(async () => { getSsisCanvasController(host.querySelector('[data-ssis-controller-id]')?.getAttribute('data-ssis-controller-id') ?? packageId)!.editSelected!(undefined, line.id) })
+      expect(guard.asked).toHaveLength(1)
+      await vi.waitFor(() => expect(linkSharedScript).toHaveBeenCalledTimes(1))
+      if (outside) changeOutside()
+      await act(async () => { link() })
+      await vi.waitFor(() => expect(editor()?.textContent).toContain('Precedence Constraint'))
+      expect(editor()!.textContent).toContain('Renamed')
+      expect(editor()!.textContent).toContain('Sorted')
     })
 
     it.runIf(controlFlow).each([
