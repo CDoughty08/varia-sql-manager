@@ -89,6 +89,7 @@ run the tests with your own SQL Server.
 - The loop as it stands in a graph. Nothing runs, and a name used in the steps inside is not followed.
 - A mapping with C# in one column. All of the mapping can be a variable or C#, not a single row of it.
 - Views, and tables in another database than that of the connection. Such a name is refused.
+- The panel by hand on a Mac. Only the tests ran there.
 - Shutting the computer down while something is not applied. Only closing the window was tried.
 - Escape in an open list of the browser, on a Mac. It is a menu of the system there. The lists of the panel were tried.
 - What to do with extra incoming columns, foreign keys and triggers under Replace, and the warnings that go with them.
@@ -193,6 +194,12 @@ The remarks of the owner led to these repairs. Each has a test that fails withou
 One more fault came up on the way. The Exact SQL for Add and Replace showed `KEEPIDENTITY` and `ROWS_PER_BATCH`. The server
 refuses the first one in `INSERT BULK`, and `SqlBulkCopy` sends neither. It keeps the numbers by naming the column. Both
 words are gone.
+
+And the caret could jump back while somebody typed in a code box. The editor takes the caret from the text that it keeps for
+screen readers, when the browser reports a change there. It draws that text only with the next frame. On a busy computer the
+report can come late, behind newer keys and before the frame, and then the caret went back to where it was drawn last. On
+GitHub's Mac this gave a wrong text in 19 of 40 new windows. The panel now draws the box before the editor hears such a report,
+and the test of these keys then passed 60 of 60 times there.
 
 ### Names
 

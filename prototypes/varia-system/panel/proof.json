@@ -17,8 +17,11 @@
       "systems": ["windows", "linux", "mac"],
       "commands": [
         { "name": "build", "run": ["node", "build.mjs"] },
-        { "name": "repeat", "run": ["node", "test/repeat.mjs", "60"], "systems": ["mac"] },
-        { "name": "record", "run": ["node", "test/record.mjs", "40"], "systems": ["mac"] },
+        { "name": "description", "run": ["node", "test/reader.mjs"], "writesCases": true },
+        { "name": "guide", "run": ["node", "test/guide.mjs"], "writesCases": true },
+        { "name": "panel", "run": ["node", "test/panel.mjs"], "writesCases": true },
+        { "name": "database", "run": ["node", "test/live.mjs"], "systems": ["linux"], "containers": ["sql"], "writesCases": true },
+        { "name": "count", "run": ["node", "tasks/count.mjs", "panel"], "systems": ["linux"], "containers": ["sql"], "writesCases": true },
         { "name": "count-studio", "run": ["node", "tasks/count.mjs", "studio"], "systems": ["windows"], "writesCases": true }
       ]
     }
