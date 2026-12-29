@@ -832,6 +832,31 @@ internal static class SsisLineageChecks
         check(azureSrcAfterEdit.Outputs.Count(o => o.IsErrorOut) == 1,
             "UI-018: editing an existing component while omitting error outputs still preserves its existing error output");
 
+        // So does an edit that brings another error output.
+        DataFlowPipelineEditor.MergePipelineEdits(
+            explicitOutTask,
+            [
+                new DataFlowComponentEdit(
+                    Id: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    RefId: "Package\\DFT ExplicitOutputs\\Azure Source",
+                    Name: "Azure Source",
+                    ComponentClassId: "Microsoft.ManagedComponentHost",
+                    Description: null,
+                    OutputDetails: [
+                        new DataFlowOutputDetailEdit(
+                            Id: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Rejected Rows]",
+                            Name: "Rejected Rows",
+                            IsErrorOut: true,
+                            RefId: "Package\\DFT ExplicitOutputs\\Azure Source.Outputs[Rejected Rows]",
+                            OutputColumns: [],
+                            ExternalMetadataColumns: []),
+                    ]),
+            ],
+            []);
+        check(explicitOutTask.DataFlow.Components.Single(c => c.Name == "Azure Source").Outputs.Where(o => o.IsErrorOut).Select(o => o.Name)
+                .SequenceEqual(["Rejected Rows", "Azure Source Error Output"]),
+            "UI-018: an existing component keeps its error output when an edit brings another one");
+
         // 3. High #3 + High #4 + Medium #9: Sidecar key parity without RefId, colliding names priority,
         //    and structured liveConnectionDescriber (no __TABLE__| hijacking + empty table / >128 length validation).
         var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-pr3b-reg-" + Guid.NewGuid().ToString("N"));

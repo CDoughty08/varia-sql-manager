@@ -574,49 +574,59 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       const persistedTaskLayout = savePackageLayout.mock.calls[0]?.[0]?.layout.dataFlows[taskRef]
       expect(persistedTaskLayout?.nodes[added.created.refId]).toMatchObject({ x: srcAfter.x, y: srcAfter.y, height: 86 })
 
-      // If Task 1 settled-layout savePackageLayout rejects during a multi-task flushAllDirtyDataFlows,
-      // saving active Task 2 right after must NOT wipe Task 1's retained settled layout or dfSaveError!
+      // A layout that could not be written is reported, and written by the next save, here that of the other Data Flow.
+      const growAgain = (name: string, x: number) => {
+        const below = addDataFlowComponentFromToolbox(dfHist.current, 'Sort', { x, y: 200 }, taskRef)
+        const more = addDataFlowComponentFromToolbox(below.state, 'ScriptComponent', { x, y: 100 }, taskRef, { scriptRole: 'Source', nameOverride: name })
+        dfHist.pushLogical(more.state)
+        const columns = canonicalComponents.find(c => c.id === added.created.id)!.columns
+        canonicalComponents = dfHist.current.components.map(c => c.id === more.created.id
+          ? { ...c, columns: columns.map(col => ({ ...col, lineageId: `${c.refId}.${col.name}`, componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name })) }
+          : c)
+        return more.created.refId
+      }
+      const editTask2 = (x: number) => {
+        task2Hist.pushLogical(addDataFlowComponentFromToolbox(task2Hist.current, 'Sort', { x, y: 80 }, task2Ref).state)
+        task2Components = task2Hist.current.components
+      }
+      const second = growAgain('Script Source 2', 1_000)
       savePackageLayout.mockRejectedValueOnce(new Error('disk full'))
-      const added2 = addDataFlowComponentFromToolbox(dfHist.current, 'ScriptComponent', { x: 400, y: 100 }, taskRef, {
-        scriptRole: 'Source',
-        nameOverride: 'Script Source 2'
-      })
-      dfHist.pushLogical(added2.state)
-      canonicalComponents = dfHist.current.components.map(c => c.id === added2.created.id
-        ? {
-            ...c,
-            columns: [
-              {
-                lineageId: `${c.refId}.Outputs[Err].Columns[ErrorCode]`, name: 'ErrorCode', dataType: 'i4', formattedType: 'i4',
-                componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name,
-                isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
-              },
-              {
-                lineageId: `${c.refId}.Outputs[Err].Columns[ErrorColumn]`, name: 'ErrorColumn', dataType: 'i4', formattedType: 'i4',
-                componentId: c.id, componentName: c.name, originComponentId: c.id, originComponentName: c.name,
-                isErrorColumn: true, isRenamed: false, hasBrokenLineage: false
-              }
-            ]
-          }
-        : c)
-      const task2Added2 = addDataFlowComponentFromToolbox(task2Hist.current, 'Sort', { x: 440, y: 80 }, task2Ref)
-      task2Hist.pushLogical(task2Added2.state)
-      task2Components = task2Hist.current.components
-
-      expect(await store.flushAllDirtyDataFlows('pkg-sales')).toBe(true)
-      expect(dfHist.isLayoutDirty).toBe(true)
-      expect(session.dfSaveError).toBe('disk full')
-      expect(Object.keys(session.dfPendingLayout?.dataFlows ?? {})).toEqual([taskRef])
-
-      // Retrying Save on Task 1 alone clears both dfSaveError and dfPendingLayout (no phantom pending Task 2 entry)
-      canonicalComponents = dfHist.current.components
       expect(await store.saveDataFlowTask('pkg-sales', 'df-load-sales')).toBe(true)
+      expect(session.dfSaveError).toBe('disk full')
+      // The save after it fails for a reason of its own, and the one after that says nothing any more.
+      editTask2(480)
+      saveDataFlow.mockRejectedValueOnce(new Error('locked'))
+      expect(await store.saveDataFlowTask('pkg-sales', 'df-load-summary')).toBe(false)
+      expect(session.dfSaveError).toContain('locked')
+      expect(await store.saveDataFlowTask('pkg-sales', 'df-load-summary')).toBe(true)
       expect(session.dfSaveError).toBe('')
-      expect(session.dfPendingLayout).toBeNull()
-      expect(dfHist.isLayoutDirty).toBe(false)
+      expect(savePackageLayout).toHaveBeenCalledTimes(3)
+      const retried = savePackageLayout.mock.lastCall![0].layout.dataFlows
+      expect(retried[taskRef]).toEqual(dfHist.current.layout)
+      expect(retried[taskRef]!.nodes[second]!.height).toBe(86)
+      expect(retried[task2Ref]).toEqual(task2Hist.current.layout)
+      editTask2(880)
+      expect(await store.saveDataFlowTask('pkg-sales', 'df-load-summary')).toBe(true)
+      expect(savePackageLayout).toHaveBeenCalledTimes(3)
+
+      // A drag while the layout is written is still to be saved after it.
+      growAgain('Script Source 3', 1_600)
+      session.activeDataFlowId = 'df-load-sales'
+      let written = () => {}
+      savePackageLayout.mockImplementationOnce(() => new Promise(resolve => { written = () => resolve({ saved: true }) }))
+      const saving = store.saveDataFlowTask('pkg-sales', 'df-load-sales')
+      await vi.waitFor(() => expect(savePackageLayout).toHaveBeenCalledTimes(4))
+      const dragged = { ...dfHist.current.layout, nodes: { ...dfHist.current.layout.nodes, [second]: { x: 2_000, y: 80, width: 246, height: 86 } } }
+      dfHist.pushLayout({ ...dfHist.current, layout: dragged })
+      store.scheduleDataFlowLayoutSave('pkg-sales', taskRef, dragged, { taskId: 'df-load-sales' })
+      written()
+      expect(await saving).toBe(true)
+      expect(dfHist.isLayoutDirty).toBe(true)
+      await store.flushPendingDataFlowLayout('pkg-sales')
+      expect(savePackageLayout.mock.lastCall![0].layout.dataFlows[taskRef]).toEqual(dragged)
 
       store.disposePackage('pkg-sales')
-      expect(savePackageLayout).toHaveBeenCalledTimes(2)
+      expect(savePackageLayout).toHaveBeenCalledTimes(5)
     })
   })
 

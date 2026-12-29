@@ -9,9 +9,10 @@ import {
 import {
   DataFlowHistory, addDataFlowComponentFromToolbox, addDataFlowExtensionFromToolbox, addDataFlowPath, addLibraryScriptComponentToDataFlow,
   applyPropagationSnapshotToModel, buildDataFlowScene, moveComponentsLayoutOnly, renameDataFlowComponent, settleDroppedComponents,
-  settleGrownComponents, type DataFlowModelState
+  followLineageId, replaceDataFlowComponent, settleGrownComponents, type DataFlowModelState
 } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
+import { applyDerivedColumnConfig, parseDerivedColumnConfig } from '../src/shared/ssis-studio/editor-codecs'
 import { makeRoomFor, nearestFreeOffset } from '../src/renderer/src/ssis-studio/canvas/free-spot'
 
 const spacing = { minX: 20, minY: 20, gapX: 26, gapY: 26 }
@@ -771,6 +772,10 @@ describe('dropping on the Data Flow canvas', () => {
     expect(renamed.tracesByLineageId?.[cascadedLid]?.diagnostics[0]?.lineageId).toBe(cascadedLid)
     expect(renamed.tracesByLineageId?.[errColLid]).toBeUndefined()
     expect(renamed.diagnostics?.[0]?.lineageId).toBe(cascadedLid)
+    // The column whose trace is shown stays the traced one, and does so again when the rename is undone.
+    expect(followLineageId(withLineage, renamed, errColLid)).toBe(cascadedLid)
+    expect(followLineageId(renamed, withLineage, cascadedLid)).toBe(errColLid)
+    expect(followLineageId(withLineage, { ...renamed, tracesByLineageId: {} }, errColLid)).toBeNull()
   })
 
   it('UI-018 safety net: replaceCanonicalModelInPlace moves only a component that grows on save, never its neighbours', () => {
@@ -921,5 +926,127 @@ describe('dropping on the Data Flow canvas', () => {
     expect(c!.y + c!.height).toBeLessThan(200)
     expect(hist.currentId(`${task}\\A`, opened)).toBe(`${task}\\B`)
     expect(hist.currentId(`${task}\\B`, opened)).toBe(`${task}\\C`)
+  })
+
+  const columnOf = (comp: SsisDataFlowComponentDto, name: string): SsisDataFlowColumnDto => ({
+    lineageId: `${comp.refId}.Outputs[Out].Columns[${name}]`, name, dataType: 'i4', formattedType: 'i4', componentId: comp.id, componentName: comp.name, originComponentId: comp.id, originComponentName: comp.name,
+    isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+  })
+  const taller = (state: DataFlowModelState, ids: readonly string[], columns = 5): DataFlowModelState => ({
+    ...state, components: state.components.map(comp => ids.includes(comp.id) ? { ...comp, columns: Array.from({ length: columns }, (_, index) => columnOf(comp, `Column number ${index}`)) } : comp)
+  })
+  const placesOf = (state: DataFlowModelState) => new Map(scene(state).components.map(comp => [comp.component.name, [comp.x, comp.y]]))
+  const stacked = (kinds: readonly ('RowCount' | 'Multicast' | 'UnionAll' | 'Sort')[]) => kinds.reduce<{ readonly state: DataFlowModelState; readonly ids: readonly string[] }>((made, kind, index) => {
+    const { state, created } = addDataFlowComponentFromToolbox(made.state, kind, { x: 100, y: 100 + index * 100 }, task)
+    return { state, ids: [...made.ids, created.id] }
+  }, { state: empty, ids: [] })
+
+  it('UI-018 safety net: a card that has room to grow stays when another one grows in the same save', () => {
+    const { state, ids } = stacked(['RowCount', 'Multicast', 'UnionAll', 'Sort'])
+    const was = scene(state).components, after = settleGrownComponents(state, taller(state, [ids[1]!, ids[3]!])), cards = scene(after).components
+    expect(was.map(card => [card.x, card.y])).toEqual([[100, 100], [100, 200], [100, 300], [100, 400]])
+    for (const index of [0, 2, 3]) expect([cards[index]!.x, cards[index]!.y]).toEqual([was[index]!.x, was[index]!.y])
+    for (const [index, card] of cards.entries()) for (const other of cards.slice(index + 1)) expect(meets(card, other)).toBe(false)
+  })
+
+  it('UI-018 safety net: a card that stays when only it grows stays when others grow too', () => {
+    let seed = 7
+    const random = (limit: number) => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return Math.floor(seed / 2_147_483_648 * limit) }
+    for (let round = 0; round < 60; round++) {
+      let state: DataFlowModelState = empty
+      for (let index = 0; index < 6; index++) state = addDataFlowComponentFromToolbox(state, 'Sort', { x: 60 + random(700), y: 60 + random(500) }, task).state
+      const ids = state.components.map(comp => comp.id).filter(() => random(2) === 0), was = placesOf(state)
+      const together = placesOf(settleGrownComponents(state, taller(state, ids)))
+      for (const comp of state.components) {
+        const alone = ids.includes(comp.id) ? placesOf(settleGrownComponents(state, taller(state, [comp.id]))).get(comp.name) : was.get(comp.name)
+        if (String(alone) === String(was.get(comp.name))) expect(together.get(comp.name), `round ${round}, ${comp.name}`).toEqual(alone)
+      }
+    }
+  })
+
+  it('UI-018 safety net: does not tear a connected card out of its flow, and makes the little room it needs', () => {
+    // The card is wedged between one above and one below, and nothing else is near.
+    const { state, ids } = stacked(['RowCount', 'Multicast', 'UnionAll'])
+    const target = addDataFlowComponentFromToolbox(state, 'Sort', { x: 600, y: 200 }, task)
+    const wired = addDataFlowPath(target.state, ids[1]!, false, target.created.id, task).state
+    const was = placesOf(wired), now = placesOf(settleGrownComponents(wired, taller(wired, [ids[1]!], 1)))
+    const [rowCount, multicast, unionAll] = wired.components.map(comp => comp.name)
+    for (const name of [rowCount!, multicast!, target.created.name]) expect(now.get(name)).toEqual(was.get(name))
+    // 30 more pixels of height.
+    expect(now.get(unionAll!)).toEqual([100, 330])
+  })
+
+  it('UI-018 safety net: keeps the places of an automatic layout, which would make room by itself', () => {
+    const { state, ids } = stacked(['Multicast', 'Sort', 'UnionAll'])
+    const automatic = { ...state, layout: { nodes: {}, annotations: [] } }
+    const was = placesOf(automatic), after = settleGrownComponents(automatic, taller(automatic, [ids[0]!])), now = placesOf(after)
+    expect([...now].slice(1)).toEqual([...was].slice(1))
+    expect(settleGrownComponents(automatic, taller(automatic, [ids[2]!])).layout).toBe(automatic.layout)
+  })
+
+  it('UI-018: a component has its final height once an editor is applied, so the save moves nothing', () => {
+    const ids = ['Src', 'Calc', 'Dst', 'Below'].map(name => `${task}\\${name}`)
+    const [src, calc, dst, below] = ids as [string, string, string, string]
+    const bare = (id: string, kind: SsisDataFlowComponentDto['kind'], role: SsisDataFlowComponentDto['role']): SsisDataFlowComponentDto => ({
+      id, refId: id, name: id.slice(task.length + 1), componentClassId: `Microsoft.${kind}`, kind, role, displayLabel: kind, inputs: [], outputs: [], columns: []
+    })
+    const source = bare(src, 'OleDbSource', 'Source'), order = columnOf(source, 'OrderId'), gross = columnOf(source, 'GrossAmount')
+    const output = (id: string, name: string) => `${id}.Outputs[${name}]`
+    const detail = (ref: string, name: string) => ({ id: `${ref}.Columns[${name}]`, refId: `${ref}.Columns[${name}]`, lineageId: `${ref}.Columns[${name}]`, name, dataType: 'i4' })
+    const calcBare = bare(calc, 'DerivedColumn', 'Transform')
+    const errors = ['ErrorCode', 'ErrorColumn'].map(name => detail(output(calc, 'Err'), name))
+    const passed = [order, gross].map(col => ({ ...col, componentId: calc, componentName: 'Calc', usageType: 'readOnly' }))
+    const calcSaved: SsisDataFlowComponentDto = {
+      ...calcBare,
+      inputs: [{ id: `${calc}.Inputs[In]`, refId: `${calc}.Inputs[In]`, name: 'In', isErrorOut: false, columnCount: 2 }],
+      inputDetails: [{ id: `${calc}.Inputs[In]`, refId: `${calc}.Inputs[In]`, name: 'In', externalMetadataColumns: [], inputColumns: [order, gross].map(col => ({ ...detail(`${calc}.Inputs[In]`, col.name), lineageId: col.lineageId, usageType: 'readOnly' })) }],
+      outputDetails: [
+        { id: output(calc, 'Out'), refId: output(calc, 'Out'), name: 'Out', isErrorOut: false, outputColumns: [detail(output(calc, 'Out'), 'Net')], externalMetadataColumns: [] },
+        { id: output(calc, 'Err'), refId: output(calc, 'Err'), name: 'Err', isErrorOut: true, outputColumns: errors, externalMetadataColumns: [] }
+      ],
+      columns: [columnOf(calcBare, 'Net'), ...errors.map(col => ({ ...columnOf(calcBare, col.name), lineageId: col.lineageId, isErrorColumn: true })), ...passed]
+    }
+    const path = (from: string, to: string) => ({
+      id: `${from}>${to}`, refId: '', name: '', startId: output(from, 'Out'), endId: `${to}.Inputs[In]`, sourceComponentId: from, sourceOutputId: output(from, 'Out'), sourceOutputName: 'Out', targetComponentId: to,
+      targetInputId: `${to}.Inputs[In]`, targetInputName: 'In', isErrorOutput: false, carriedLineageIds: []
+    })
+    const node = (x: number, y: number, height: number): SsisNodeGeometryDto => ({ x, y, width: 246, height })
+    const opened: DataFlowModelState = {
+      components: [{ ...source, columns: [order, gross] }, calcSaved, bare(dst, 'OleDbDestination', 'Destination'), bare(below, 'Sort', 'Transform')], paths: [path(src, calc), path(calc, dst)],
+      layout: { nodes: { [src]: node(48, 56, 86), [calc]: node(358, 56, 108), [dst]: node(668, 56, 56), [below]: node(358, 208, 56) }, annotations: [] }
+    }
+    const heightOf = (state: DataFlowModelState) => scene(state).componentById.get(calc)!.height
+    // The card is at its full height with 44 px below it.
+    expect(heightOf(opened)).toBe(108)
+
+    const config = parseDerivedColumnConfig(calcSaved)
+    const applied = replaceDataFlowComponent(opened, applyDerivedColumnConfig(calcSaved, { ...config, entries: [...config.entries, { id: 'new', action: 'add', name: 'Tax', expression: '1', dataType: 'i4', errorRowDisposition: 'FailComponent', truncationRowDisposition: 'FailComponent' }] }))
+    const edited = applied.components[1]!
+    // What the backend lists: data outputs, error outputs, then inputs.
+    expect(edited.columns.map(col => col.name)).toEqual(['Net', 'Tax', 'ErrorCode', 'ErrorColumn', 'OrderId', 'GrossAmount'])
+    expect(edited.columns.slice(-2).map(col => [col.originComponentName, col.usageType, col.isRenamed])).toEqual([['Src', 'readOnly', false], ['Src', 'readOnly', false]])
+    expect(edited.columns[1]).toMatchObject({ expression: '1', componentId: calc, originComponentId: calc, isErrorColumn: false })
+    const places = [...placesOf(applied).values()]
+    expect(places.slice(0, 3)).toEqual([...placesOf(opened).values()].slice(0, 3))
+
+    const history = new DataFlowHistory(opened)
+    history.pushLogical(applied)
+    history.replaceCanonicalModelInPlace({ components: applied.components.map(comp => ({ ...comp, columns: comp.columns.map(col => ({ ...col })) })) })
+    expect(heightOf(history.current)).toBe(heightOf(applied))
+    expect([...placesOf(history.current).values()]).toEqual(places)
+    expect(history.current.layout).toBe(opened.layout)
+  })
+
+  it('UI-018: input columns chosen in an editor show on the card at once', () => {
+    const source = addDataFlowComponentFromToolbox(empty, 'OleDbSource', { x: 40, y: 80 }, task), known = columnOf(source.created, 'OrderId')
+    const target = addDataFlowComponentFromToolbox({ ...source.state, components: [{ ...source.created, columns: [known, ...source.created.columns] }] }, 'OleDbDestination', { x: 460, y: 80 }, task)
+    const [input] = target.created.inputDetails!
+    const state = replaceDataFlowComponent(target.state, {
+      ...target.created,
+      inputDetails: [{ ...input!, inputColumns: [{ name: 'Order', lineageId: known.lineageId, usageType: 'readOnly' }, { name: 'Other', lineageId: `${task}\\Elsewhere.Outputs[Out].Columns[Other]` }] }]
+    })
+    expect(state.components[1]!.columns.map(col => [col.name, col.formattedType, col.originComponentName, col.originalName])).toEqual([
+      ['ErrorCode', 'i4', target.created.name, undefined], ['ErrorColumn', 'i4', target.created.name, undefined], ['Order', 'i4', source.created.name, 'OrderId'], ['Other', 'unknown', 'Elsewhere', undefined]
+    ])
   })
 })

@@ -882,8 +882,8 @@ public static class DataFlowPipelineEditor
             merged.Add(target);
         }
 
-        // Preserve any existing error output on existing components when incoming omitted error outputs.
-        if (preserveOmittedErrorOutputs && !incoming.Any(o => o.IsErrorOut))
+        // An existing component keeps an error output that the edit left out. A new one has only what was sent, not its template's.
+        if (preserveOmittedErrorOutputs)
         {
             foreach (var prev in component.Outputs)
             {

@@ -93,6 +93,8 @@ export interface PackageDesignerSession {
   pendingLayout: SsisLayoutSidecarDto | null
   dfPendingLayoutTimer: ReturnType<typeof setTimeout> | null
   dfPendingLayout: SsisLayoutSidecarDto | null
+  /** Writing the layout that a save settled failed. */
+  dfLayoutUnwritten: boolean
   saveChain: Promise<unknown>
   inFlightSave: { readonly logicalRev: number; readonly layoutRev: number; readonly promise: Promise<boolean> } | null
   dfSaveChain: Promise<unknown>
@@ -161,6 +163,7 @@ export function createPackageDesignerSession(
     pendingLayout: null,
     dfPendingLayoutTimer: null,
     dfPendingLayout: null,
+    dfLayoutUnwritten: false,
     saveChain: Promise.resolve(),
     inFlightSave: null,
     dfSaveChain: Promise.resolve(),
