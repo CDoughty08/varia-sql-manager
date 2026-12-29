@@ -11,6 +11,8 @@ export async function openPanel(folder, step, connections, more) {
   await page.getByRole('main').waitFor()
   const ended = new Promise(done => app.once('close', done))
   return { app, page, problems, starts: () => app.evaluate(() => globalThis.extension.starts), running: () => app.evaluate(() => globalThis.extension.running), hands: hands(page), ended,
+    // For a click or a key that closes the window. The window can be gone before the click is reported as done, which is no fault.
+    endedBy: async action => { await action.catch(error => { if (!/has been closed/.test(error.message)) throw error }); await ended },
     // Without the question about what is not applied.
     close: async () => { if (!page.isClosed()) await page.evaluate(() => window.panel.close()).catch(() => {}); await ended } }
 }

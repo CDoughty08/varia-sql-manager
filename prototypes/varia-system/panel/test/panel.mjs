@@ -305,7 +305,7 @@ await runCases({
     check(times[0] < 300, `The quickest took ${times[0].toFixed(0)} ms.`)
   }),
 
-  'nothing is written before Apply, and Cancel drops what came after it': () => using('labels', {}, async ({ page, ended, hands: { find, reach, press, retype } }) => {
+  'nothing is written before Apply, and Cancel drops what came after it': () => using('labels', {}, async ({ page, endedBy, hands: { find, reach, press, retype } }) => {
     const apply = find('button', 'Apply'), off = () => apply.getAttribute('aria-disabled')
     same([await state(page), await off()], ['Nothing to apply.', 'true'])
     // An off button does nothing.
@@ -329,23 +329,21 @@ await runCases({
     await retype('4')
     await until('Apply to be on', async () => await off() === null)
     // It says itself that it closes, so it does not ask.
-    await find('button', 'Cancel').click()
-    await ended
+    await endedBy(find('button', 'Cancel').click())
     same(saved(), values)
   }),
 
-  'OK applies and closes, with the keyboard only': () => using('labels', {}, async ({ page, ended, hands: { reach, press, retype } }) => {
+  'OK applies and closes, with the keyboard only': () => using('labels', {}, async ({ page, endedBy, hands: { reach, press, retype } }) => {
     await reach('textbox', 'Copies')
     await retype('3')
     await reach('button', 'OK')
     // Both buttons say to a screen reader whether the values can be applied.
     same(await page.getByRole('button', { name: 'OK', exact: true, description: await state(page) }).count(), 1)
-    await press('Enter')
-    await ended
+    await endedBy(press('Enter'))
     same(saved(), { Copies: fixed('3') })
   }),
 
-  'undo and redo work in the draft, also back over an Apply': () => using('labels', {}, async ({ ended, hands: { find, reach, press, retype, apply } }) => {
+  'undo and redo work in the draft, also back over an Apply': () => using('labels', {}, async ({ endedBy, hands: { find, reach, press, retype, apply } }) => {
     const off = () => find('button', 'Apply').getAttribute('aria-disabled'), isOff = wanted => until(`Apply to be ${wanted ? 'off' : 'on'}`, async () => (await off() === 'true') === wanted, 5)
     await reach('textbox', 'Copies')
     await retype('3')
@@ -366,8 +364,7 @@ await runCases({
     await apply()
     await press('ControlOrMeta+z', 'ControlOrMeta+z')
     await isOff(true)
-    await find('button', 'Cancel').click()
-    await ended
+    await endedBy(find('button', 'Cancel').click())
     same(saved(), { Copies: fixed('1') })
   }),
 
@@ -376,7 +373,7 @@ await runCases({
     await using('labels', {}, async ({ app, ended }) => { await closeIt(app); await ended })
     same(saved(), undefined)
     for (const [answer, wanted] of [['Discard', undefined], ['Apply and close', { Places: fixed({ Street: 'Region' }) }]]) {
-      await using('labels', {}, async ({ app, page, ended, hands: { find, reach, press, type } }) => {
+      await using('labels', {}, async ({ app, page, endedBy, hands: { find, reach, press, type } }) => {
         await reach('button', 'Refresh the columns of What is printed where')
         await press('Enter')
         await find('gridcell', /^Street: empty/).click()
@@ -396,14 +393,13 @@ await runCases({
         await focused('the cell again', page.locator('[data-field="setting-Places"]').locator(':focus'))
         same([await cell.count(), await keep.count()], [1, 0])
         await closeIt(app)
-        await find('button', answer).click()
-        await ended
+        await endedBy(find('button', answer).click())
       })
       same(saved(), wanted)
     }
   },
 
-  'Escape is Cancel, but first it closes what is open': () => using('labels', {}, async ({ page, ended, hands: { find, reach, press, type } }) => {
+  'Escape is Cancel, but first it closes what is open': () => using('labels', {}, async ({ page, endedBy, hands: { find, reach, press, type } }) => {
     const popup = page.locator('.combo-popup'), keep = find('button', 'Keep editing')
     await reach('combobox', 'Printer')
     await type('Printer 007')
@@ -437,21 +433,19 @@ await runCases({
     await focused('the cell', find('gridcell', /^Street: empty/))
     same([await keep.count(), saved()], [0, undefined])
     await press('Escape')
-    await find('button', 'Discard').click()
-    await ended
+    await endedBy(find('button', 'Discard').click())
     same(saved(), undefined)
   }),
 
-  'Escape closes at once when nothing has changed': () => using('labels', {}, async ({ ended, hands: { reach, press, type } }) => {
+  'Escape closes at once when nothing has changed': () => using('labels', {}, async ({ endedBy, hands: { reach, press, type } }) => {
     await reach('textbox', 'Greeting')
     await press('End')
     await type('x')
-    await press('Backspace', 'Escape')
-    await ended
+    await endedBy(press('Backspace', 'Escape'))
     same(saved(), undefined)
   }),
 
-  'a value that is not valid is shown, and can be applied': () => using('write', withTable({ Map: fixed({ OrderNo: 'order_no' }) }), async ({ page, ended, hands: { find, reach, retype } }) => {
+  'a value that is not valid is shown, and can be applied': () => using('write', withTable({ Map: fixed({ OrderNo: 'order_no' }) }), async ({ page, endedBy, hands: { find, reach, retype } }) => {
     await reach('textbox', 'Batch size')
     await retype('many')
     await page.locator('.panel-rows').getByText('Write a whole number.').waitFor()
@@ -459,11 +453,10 @@ await runCases({
     await find('button', 'Apply').click()
     await until('the word that it is applied', async () => await state(page) === 'Applied, with 1 error.')
     same(saved().BatchSize, fixed('many'))
-    await find('button', 'OK').click()
-    await ended
+    await endedBy(find('button', 'OK').click())
   }),
 
-  'OK waits for the columns that are on their way': () => using('labels', {}, async ({ app, page, ended, hands: { find } }) => {
+  'OK waits for the columns that are on their way': () => using('labels', {}, async ({ app, page, endedBy, hands: { find } }) => {
     await holdAnswers(app)
     await find('button', 'Refresh the columns of What is printed where').click()
     await find('button', 'OK').click()
@@ -476,12 +469,11 @@ await runCases({
       same([page.isClosed(), await page.locator('.panel-rows').evaluate(rows => rows.inert)], [false, false])
       await find('button', 'OK').click()
     }
-    await app.evaluate(() => globalThis.answer())
-    await ended
+    await endedBy(app.evaluate(() => globalThis.answer()))
     same(savedStep(folder).described.Places.items.map(item => item.name), ['Name', 'Street', 'Remark', 'Printed at'])
   }),
 
-  'an error that comes while OK waits is not hidden by closing': () => using('write', { connections: { warehouse: 'Server=nothing' } }, async ({ page, ended, hands: { find, reach, type } }) => {
+  'an error that comes while OK waits is not hidden by closing': () => using('write', { connections: { warehouse: 'Server=nothing' } }, async ({ page, endedBy, hands: { find, reach, type } }) => {
     await reach('combobox', 'Connection')
     await type('warehouse')
     await reach('combobox', 'Table')
@@ -491,8 +483,7 @@ await runCases({
     await page.locator('.dialog-footer').getByRole('alert').getByText('The extension reported an error, so nothing is applied yet. Press again to apply it like this.').waitFor()
     same(saved(), undefined)
     await focused('OK', find('button', 'OK'))
-    await page.keyboard.press('Enter')
-    await ended
+    await endedBy(page.keyboard.press('Enter'))
     same(saved(), { Target: fixed('warehouse'), Table: fixed('master.dbo.Nope') })
   }),
 
@@ -509,18 +500,16 @@ await runCases({
   }),
 
   'a name that was typed and not added is not lost by OK': async () => {
-    await using('labels', {}, async ({ ended, hands: { find, reach, type } }) => {
+    await using('labels', {}, async ({ endedBy, hands: { find, reach, type } }) => {
       await reach('textbox', 'Name of a column for What is printed where')
       await type('Region')
-      await find('button', 'OK').click()
-      await ended
+      await endedBy(find('button', 'OK').click())
       same(saved(), { Places: fixed({ Region: 'Region' }) })
     })
-    await using('file', {}, async ({ ended, hands: { find, reach, type } }) => {
+    await using('file', {}, async ({ endedBy, hands: { find, reach, type } }) => {
       await reach('textbox', 'Name of a new column in Columns')
       await type('One')
-      await find('button', 'OK').click()
-      await ended
+      await endedBy(find('button', 'OK').click())
       same(saved(), { Columns: fixed([{ name: 'One', type: 'text' }]) })
     })
   },
@@ -529,17 +518,15 @@ await runCases({
     // Written by a newer version, with a setting that nobody here knows, and laid out in another way.
     const values = { Later: { mode: 'fixed', value: { deep: [1, null, 'Øya'] } }, Table: fixed('dbo.Orders'), Target: fixed('warehouse'), BatchSize: fixed(' 5000'), Map: fixed({ Gone: 'x', OrderNo: 'order_no' }) }
     const text = `${JSON.stringify({ values, step: steps.write, described: { Map: { for: '["warehouse","dbo.Orders"]', items: orders } } }, null, 1)}\n\n`, without = { connections: { warehouse: 'nothing' }, prepare: () => { rmSync(join(folder, 'extensions'), { recursive: true }); writeFileSync(join(folder, 'step.json'), text) } }
-    await using('write', without, async ({ page, ended, hands: { find } }) => {
+    await using('write', without, async ({ page, endedBy, hands: { find } }) => {
       same(await state(page), 'Nothing to apply.')
-      await find('button', 'OK').click()
-      await ended
+      await endedBy(find('button', 'OK').click())
       same(readFileSync(join(folder, 'step.json'), 'utf8'), text)
     })
-    await using('write', without, async ({ ended, starts, hands: { find } }) => {
+    await using('write', without, async ({ endedBy, starts, hands: { find } }) => {
       await find('switch', 'Table lock').click()
       same(await starts(), 0)
-      await find('button', 'OK').click()
-      await ended
+      await endedBy(find('button', 'OK').click())
       same(JSON.stringify(saved()), JSON.stringify({ ...values, TableLock: fixed(true) }))
     })
   },

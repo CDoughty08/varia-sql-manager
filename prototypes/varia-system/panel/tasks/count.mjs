@@ -74,8 +74,7 @@ async function countPanel(index, then) {
     if (then) return found
     // Only the first task ends with something left to do, which is the second task.
     same(await panel.hands.find('radio', index === 0 ? 'Errors (1)' : 'Errors (0)').count(), 1)
-    await panel.hands.find('button', 'OK').click()
-    await panel.ended
+    await panel.endedBy(panel.hands.find('button', 'OK').click())
     same(savedStep(folder).values, panelValues[index + 1])
     // The last click closes the window with its counter.
     return { ...found, clicks: found.clicks + 1 }
