@@ -135,7 +135,7 @@ export class PackageDesignerSessionStore implements Disposable {
     session.pendingLayout = merged
     session.pendingLayoutTimer = setTimeout(() => {
       session.pendingLayoutTimer = null
-      void this.withoutLink(packageId, async () => {
+      void this.host.afterLink(packageId, async () => {
         const pending = session.pendingLayout
         session.pendingLayout = null
         if (this.disposed || session.disposed || !pending) return
@@ -175,7 +175,7 @@ export class PackageDesignerSessionStore implements Disposable {
     const targetTaskId = options?.taskId ?? session.activeDataFlowId
     session.dfPendingLayoutTimer = setTimeout(() => {
       session.dfPendingLayoutTimer = null
-      void this.withoutLink(packageId, async () => {
+      void this.host.afterLink(packageId, async () => {
         const pending = session.dfPendingLayout
         session.dfPendingLayout = null
         if (this.disposed || session.disposed || !pending) return
@@ -239,7 +239,7 @@ export class PackageDesignerSessionStore implements Disposable {
     session.dfLayoutUnwritten = true
     this.scheduleDataFlowLayoutSave(packageId, taskKey, layout, { taskId })
     const written = this.writePendingDataFlowLayout(packageId)
-    if (!this.host.isLinking?.(packageId)) return written
+    if (!this.host.isLinking(packageId)) return written
     void written.then(error => {
       if (!error || this.disposed || session.disposed) return
       session.dfSaveError = error
@@ -250,7 +250,7 @@ export class PackageDesignerSessionStore implements Disposable {
 
   private async writePendingDataFlowLayout(packageId: string): Promise<string> {
     let failure = ''
-    await this.withoutLink(packageId, async () => {
+    await this.host.afterLink(packageId, async () => {
       const session = this.sessions.get(packageId)
       if (!session) return
       if (session.dfPendingLayoutTimer) {
@@ -274,11 +274,6 @@ export class PackageDesignerSessionStore implements Disposable {
       }
     })
     return failure
-  }
-
-  /** Writes a layout with no shared script being linked in the package. `write` looks up what to write then, as the link can change it. */
-  private withoutLink(packageId: string, write: () => Promise<void>): Promise<void> {
-    return this.host.afterLink ? this.host.afterLink(packageId, write) : write()
   }
 
   syncControlFlowDirty(packageId: string): boolean {

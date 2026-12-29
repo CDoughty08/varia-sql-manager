@@ -1081,15 +1081,72 @@ describe('dropping on the Data Flow canvas', () => {
     expect(edited.columns.map(col => col.name)).toEqual(['Net', 'Tax', 'ErrorCode', 'ErrorColumn', 'OrderId', 'GrossAmount'])
     expect(edited.columns.slice(-2).map(col => [col.originComponentName, col.usageType, col.isRenamed])).toEqual([['Src', 'readOnly', false], ['Src', 'readOnly', false]])
     expect(edited.columns[1]).toMatchObject({ expression: '1', componentId: calc, originComponentId: calc, isErrorColumn: false })
-    const places = [...placesOf(applied).values()]
-    expect(places.slice(0, 3)).toEqual([...placesOf(opened).values()].slice(0, 3))
+    const places = [...placesOf(applied).values()], stood = [...placesOf(opened).values()]
+    // The edited card gives way by itself: up, so that the one below it stays.
+    expect(places).toEqual([stood[0], [358, 208 - 44 - heightOf(applied)], stood[2], stood[3]])
 
     const history = new DataFlowHistory(opened)
     history.pushLogical(applied)
     history.replaceCanonicalModelInPlace({ components: applied.components.map(comp => ({ ...comp, columns: comp.columns.map(col => ({ ...col })) })) })
     expect(heightOf(history.current)).toBe(heightOf(applied))
     expect([...placesOf(history.current).values()]).toEqual(places)
-    expect(history.current.layout).toBe(opened.layout)
+    expect(history.current.layout).toBe(applied.layout)
+  })
+
+  it('UI-018: a component that gets many columns from its editor, or from a refresh of its metadata, leaves the others where they are', () => {
+    const source = addDataFlowComponentFromToolbox(empty, 'OleDbSource', { x: 0, y: 0 }, task), { state } = addDataFlowComponentFromToolbox(source.state, 'OleDbDestination', { x: 200, y: 150 }, task)
+    const [output, errors] = source.created.outputDetails!, was = placesOf(state)
+    const outputColumns = Array.from({ length: 14 }, (_, index) => ({ name: `Column number ${index}`, lineageId: `${output!.refId}.Columns[${index}]`, dataType: 'i4' }))
+    const applied = replaceDataFlowComponent(state, { ...source.created, outputDetails: [{ ...output!, outputColumns }, errors!] })
+    const refreshed = applyPropagationSnapshotToModel(state, { components: taller(state, [source.created.id], 14).components, paths: [], tracesByLineageId: {}, diagnostics: [] })
+    for (const after of [applied, refreshed]) {
+      const [grown, other] = scene(after).components
+      expect(grown!.height).toBeGreaterThan(150)
+      expect([other!.x, other!.y]).toEqual(was.get(other!.component.name))
+      expect(meets(grown!, other!)).toBe(false)
+      expect(after.layout.nodes[grown!.refId]).toMatchObject({ x: grown!.x, y: grown!.y })
+    }
+  })
+
+  it('UI-018: what a blueprint adds goes round a component that gets taller in the same answer', () => {
+    const source = addDataFlowComponentFromToolbox(empty, 'Sort', { x: 0, y: 0 }, task), { state } = addDataFlowComponentFromToolbox(source.state, 'Sort', { x: 0, y: 150 }, task)
+    const added = { ...source.created, id: `${task}\\Added`, refId: `${task}\\Added`, name: 'Added' }
+    const after = applyPropagationSnapshotToModel(state, { components: [...taller(state, [source.created.id], 8).components, added], paths: [], tracesByLineageId: {}, diagnostics: [] }, { [added.refId]: { x: 0, y: 80, width: 246, height: 56 } })
+    const cards = scene(after).components
+    expect([cards[1]!.x, cards[1]!.y]).toEqual([0, 150])
+    for (const [index, card] of cards.entries()) {
+      expect(after.layout.nodes[card.refId]).toMatchObject({ x: card.x, y: card.y })
+      for (const other of cards.slice(index + 1)) expect(meets(card, other)).toBe(false)
+    }
+  })
+
+  /** Cards as another tool saved them, smaller and nearer to each other than they are drawn. */
+  const compact = (spots: readonly (readonly [number, number])[]): DataFlowModelState => {
+    const components = spots.map((_, index): SsisDataFlowComponentDto => ({
+      id: `${task}\\C${index}`, refId: `${task}\\C${index}`, name: `C${index}`, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort', inputs: [], outputs: [], columns: []
+    }))
+    return { components, paths: [], layout: { nodes: Object.fromEntries(spots.map(([x, y], index) => [`${task}\\C${index}`, { x, y, width: 150, height: 42 }])), annotations: [] } }
+  }
+
+  it('UI-018 safety net: holds all components where one that is drawn away from its saved place pushes the others', () => {
+    const state = compact([[210, 80], [580, 50], [140, 370], [70, 70], [430, 150]]), was = placesOf(state)
+    const now = placesOf(settleGrownComponents(state, taller(state, [state.components[0]!.id])))
+    for (const { name } of state.components.slice(1)) expect(now.get(name), name).toEqual(was.get(name))
+  })
+
+  it('UI-018: a dropped component stays in the free spot it took among cards that were saved too near to each other', () => {
+    const state = compact([[460, 460], [20, 480], [80, 490]]), was = placesOf(state)
+    const { state: after, created } = addDataFlowComponentFromToolbox(state, 'Sort', { x: 310, y: 470 }, task), card = scene(after).componentById.get(created.id)!
+    expect(after.layout.nodes[created.refId]).toMatchObject({ x: card.x, y: card.y })
+    for (const { name } of state.components) expect(placesOf(after).get(name), name).toEqual(was.get(name))
+  })
+
+  it('UI-018 safety net: a card that has to move stays as near to the one beside it as it was', () => {
+    // 64 px beside the card: less than a dropped one keeps, more than the least.
+    const state = compact([[358, 200], [48, 100], [358, 300]]), was = placesOf(state)
+    const grown = scene(settleGrownComponents(state, taller(state, [state.components[0]!.id]))).components
+    expect([grown[0]!.x, grown[0]!.y]).toEqual([358, 300 - 44 - grown[0]!.height])
+    for (const card of grown.slice(1)) expect([card.x, card.y]).toEqual(was.get(card.component.name))
   })
 
   it('UI-018: input columns chosen in an editor show on the card at once', () => {

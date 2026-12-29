@@ -190,8 +190,8 @@ async function mountDesigner(designer: 'Control Flow' | 'Data Flow', graph = nig
     at: (id: string) => { const item = engine.items.find(placed => placed.id === id)!; return { x: item.x, y: item.y } }
   }
 }
-const sessionStore = (more: object = {}) => {
-  const store = new PackageDesignerSessionStore({ registerDirtyDocument: () => ({ dispose() {} }), markDocumentClean() {}, savePackageLayout: vi.fn(async () => ({})), ...more } as unknown as PackageDesignerStoreHost)
+const sessionStore = (more: object = {}, links = packageLinks()) => {
+  const store = new PackageDesignerSessionStore({ isLinking: (id: string) => links.isLocked(id), afterLink: (id: string, write: () => Promise<void>) => links.after(id, write), registerDirtyDocument: () => ({ dispose() {} }), markDocumentClean() {}, savePackageLayout: vi.fn(async () => ({})), ...more } as unknown as PackageDesignerStoreHost)
   cleanups.push(() => store.dispose())
   return store
 }
@@ -1473,7 +1473,7 @@ describe.each(designers)('the $designer designer', ({ designer, toolbox, minimap
     it.runIf(!controlFlow)('writes the place of a component that a link makes taller, once the link has ended', async () => {
       const guard = asking(), written: boolean[] = []
       const savePackageLayout = vi.fn(async (_input: { readonly layout: SsisPackageGraphDto['layout'] }) => { written.push(guard.links.isLocked(packageId)); return {} })
-      const sessions = sessionStore({ savePackageLayout, isLinking: (id: string) => guard.links.isLocked(id), afterLink: (id: string, write: () => Promise<void>) => guard.links.after(id, write) })
+      const sessions = sessionStore({ savePackageLayout }, guard.links)
       const { editor, choose, footer, at, engine } = await openEditor(false, undefined, '', { guard, sessions, linkedColumns: 40 })
       const below = at('b'), before = at('a')
       await choose('shared-scripts/Clean')
@@ -2870,6 +2870,40 @@ describe('an open editor with changes', () => {
     await vi.waitFor(() => expect(guard.ids()).toEqual([`df:${packageId}:C`]))
     expect(saveDataFlow.mock.calls.map(([input]) => [input.taskId, input.components[0]!.name])).toEqual([['A', 'Changed in A'], ['B', 'B-a']])
     expect(editors()).toEqual([])
+  })
+
+  it('keeps the traced column of the Data Flow it was opened from, whose component it renames while another is on screen', async () => {
+    const guard = asking(), idIn = (ref: string, name: string) => `${ref}\\${name}.Outputs[Out].Columns[Id]`, lineageId = idIn('Package\\A', 'A-a')
+    const tasks = ['A', 'B'].map(id => task(id, id, 'DataFlow'))
+    const trace = {
+      lineageId, columnName: 'Id', formattedType: 'i4', originComponentId: 'A-a', originComponentName: 'A-a', upstreamComponentIds: [], downstreamComponentIds: [], highlightedComponentIds: ['A-a'], highlightedPathIds: [],
+      errorBranchPathIds: [], highlightedLineageIds: [lineageId], hops: [], diagnostics: []
+    }
+    const { host, properties, columnLineage, changeView } = await mountDesigner('Data Flow', nightly, 2, {
+      bind: guard.bind, studio: { ...guard.studio, loadDataFlow: async ({ taskId }: { readonly taskId: string }) => {
+        const read = flowOf(taskId)
+        return { ...read, components: read.components.map(item => ({ ...item, refId: `${read.taskRefId}\\${item.id}` })), tracesByLineageId: taskId === 'A' ? { [lineageId]: trace } : {} }
+      } },
+      view: { dataFlowTasks: tasks, activeTaskId: 'A' }
+    })
+    const show = async (id: string) => {
+      changeView({ activeTaskId: id })
+      await vi.waitFor(async () => { await act(async () => {}); expect(engines.at(-1)!.items[0]!.id).toBe(`${id}-a`) })
+    }
+    act(() => engines.at(-1)!.options.dataFlow!.onClickColumnPill('A-a', lineageId))
+    expect(columnLineage.binding!.activeLineageId).toBe(lineageId)
+    await edit(host, 'A-a')
+    await type('Orders')
+    await show('B')
+    await act(async () => { expect(await guard.dirty.dirtyCloseGuard.saveDocument(guard.ids().find(id => id.startsWith('ssis-editor:'))!)).toBe(true) })
+    await show('A')
+    expect(columnLineage.binding!.activeLineageId).toBe(idIn('Package\\A', 'Orders'))
+
+    // Renamed on screen as well, and then the task with it.
+    act(() => { properties.liveSource(liveSourceKeyForDataFlow(packageId, 'A'))!.apply({ kind: 'dfComponent', packageId, taskId: 'A', componentId: 'A-a', componentName: 'Orders' }, 'dfComp:name', 'Sales') })
+    expect(columnLineage.binding!.activeLineageId).toBe(idIn('Package\\A', 'Sales'))
+    await act(async () => { changeView({ dataFlowTasks: [{ ...tasks[0]!, refId: 'Package\\Again', objectName: 'Again' }, tasks[1]!] }) })
+    expect(columnLineage.binding!.activeLineageId).toBe(idIn('Package\\Again', 'Sales'))
   })
 
   it('checks the name in the Data Flow it was opened from, and leaves the one it was opened with alone', async () => {

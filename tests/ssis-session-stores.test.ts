@@ -15,6 +15,7 @@ import { SsisScriptEditorHost, maxScriptSessions } from '../src/main/ssis-studio
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { packageLinks } from './fixtures/package-links'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { createSsisSessionStores } from '../src/renderer/src/ssis-studio/ssis-document-types'
 import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
 import { ControlFlowHistory, addExecutableFromToolbox } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { DataFlowHistory, addDataFlowComponentFromToolbox, buildDataFlowScene } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
@@ -308,6 +309,8 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         saveDataFlow,
         registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
         markDocumentClean: id => studio.markDocumentClean(id),
+        isLinking: id => studio.packageLinks.isLocked(id),
+        afterLink: (id, write) => studio.packageLinks.after(id, write),
         detachActiveDataViewers,
         scrubDataViewers
       })
@@ -479,6 +482,45 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       expect(last.dataFlows[taskRef]!.nodes[grows.created.refId]).toEqual(settled())
       expect(last.controlFlow.nodes['Package\\Load']).toMatchObject({ x: 5, y: 5 })
       expect(session.dfLayoutUnwritten).toBe(false)
+
+      // A move of the user waits in the same way.
+      const dragged = { ...history.current.layout, nodes: { ...history.current.layout.nodes, [grows.created.refId]: { x: 900, y: 40, width: 246, height: 56 } } }
+      await links.run('pkg', async () => {
+        store.scheduleDataFlowLayoutSave('pkg', taskRef, dragged, { taskId: 'load', delayMs: 0 })
+        await vi.waitFor(() => expect(session.dfPendingLayoutTimer).toBeNull())
+        await new Promise(resolve => setTimeout(resolve))
+        expect(savePackageLayout).toHaveBeenCalledTimes(2)
+      })
+      await vi.waitFor(() => expect(savePackageLayout).toHaveBeenCalledTimes(3))
+      expect(locked).toEqual([false, false, false])
+      expect(savePackageLayout.mock.lastCall![0].layout.dataFlows[taskRef]).toEqual(dragged)
+
+      // Nobody waits for the write that comes after the link, so it says itself that it failed.
+      savePackageLayout.mockRejectedValueOnce(new Error('disk full'))
+      const notified = vi.fn()
+      store.subscribe('pkg', notified)
+      await links.run('pkg', async () => { expect(await store.saveSettledDataFlowLayout('pkg', 'load', taskRef, dragged)).toBe('') })
+      expect(session.dfSaveError).toBe('')
+      await vi.waitFor(() => expect(session.dfSaveError).toBe('disk full'))
+      expect(notified).toHaveBeenCalled()
+      expect(session.dfLayoutUnwritten).toBe(true)
+    })
+
+    it('waits for the studio\'s own link lock in the stores that the app makes', async () => {
+      const studio = createStudio(), written: boolean[] = [], layout = { nodes: { 'Package\\Load\\Sort': { x: 5, y: 5, width: 246, height: 56 } }, annotations: [] }
+      const savePackageLayout = vi.spyOn(studio, 'savePackageLayout').mockImplementation(async () => { written.push(studio.packageLinks.isLocked('pkg')); return { saved: true } })
+      const { packages } = createSsisSessionStores({ ssisStudio: studio, monaco: {} as never }, () => true)
+      cleanups.push(() => { packages.dispose(); studio.dispose() })
+      packages.ensure('pkg', 'Load.dtsx')
+      await studio.packageLinks.run('pkg', async () => {
+        // As a step of the link does: the answer comes at once, and the write waits.
+        expect(await packages.saveSettledDataFlowLayout('pkg', 'load', 'Package\\Load', layout)).toBe('')
+        await new Promise(resolve => setTimeout(resolve))
+        expect(savePackageLayout).not.toHaveBeenCalled()
+      })
+      await vi.waitFor(() => expect(savePackageLayout).toHaveBeenCalledTimes(1))
+      expect(written).toEqual([false])
+      expect(savePackageLayout.mock.lastCall![0].layout.dataFlows['Package\\Load']).toEqual(layout)
     })
 
     it('UI-018: keeps neighbour positions stable and persists adjusted layout when canonical save grows a component (Save Data Flow and package Save)', async () => {
@@ -528,6 +570,8 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         saveDataFlow,
         registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
         markDocumentClean: id => studio.markDocumentClean(id),
+        isLinking: id => studio.packageLinks.isLocked(id),
+        afterLink: (id, write) => studio.packageLinks.after(id, write),
         detachActiveDataViewers: vi.fn(),
         scrubDataViewers: vi.fn()
       })

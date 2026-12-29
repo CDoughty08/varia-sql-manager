@@ -480,6 +480,8 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     const themeSnap = { active: { type: 'dark', colors: new Proxy({}, { get: () => '#888888' }) } }
     const ssisProxy = new Proxy<Record<string, unknown>>({
       packageLinks: packageLinks(),
+      isLinking: () => false,
+      afterLink: (_packageId: string, write: () => Promise<void>) => write(),
       getSnapshot: () => ssisSnapshot,
       subscribe: () => () => {},
       loadDataFlow,

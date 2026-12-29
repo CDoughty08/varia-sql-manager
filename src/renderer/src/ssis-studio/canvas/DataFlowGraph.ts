@@ -924,9 +924,10 @@ export function settleDroppedComponents(before: DataFlowModelState, after: DataF
   if (dropped.length === 0) return after
   const others = now.components.filter(comp => !droppedIds.has(comp.id)).map(comp => was.componentById.get(comp.id) ?? comp)
   const offset = nearestFreeOffset(dropped.map(card => card.rect), others, CARD_SPACING)
-  if (offset.x === 0 && offset.y === 0) return holdComponentsInPlace(after, others)
+  const placed = [...others, ...dropped.map(({ comp, rect }) => ({ ...comp, x: Math.round(rect.x + offset.x), y: Math.round(rect.y + offset.y) }))]
+  if (offset.x === 0 && offset.y === 0) return holdComponentsInPlace(after, placed)
   for (const { comp, rect } of dropped) save(comp, rect.x + offset.x, rect.y + offset.y)
-  return holdComponentsInPlace({ ...after, layout: { ...after.layout, nodes } }, others)
+  return holdComponentsInPlace({ ...after, layout: { ...after.layout, nodes } }, placed)
 }
 
 /**
@@ -934,18 +935,21 @@ export function settleDroppedComponents(before: DataFlowModelState, after: DataF
  * compact cards starts from their saved positions, so a change can move components it is not about. One that would move is
  * saved where it stood.
  */
-function holdComponentsInPlace(after: DataFlowModelState, others: readonly PlacedDataFlowComponent[]): DataFlowModelState {
+function holdComponentsInPlace(after: DataFlowModelState, places: readonly PlacedDataFlowComponent[]): DataFlowModelState {
   const nodes: Record<string, SsisNodeGeometryDto> = { ...after.layout.nodes }
   const lowerNodes = lowerCaseNodes(after.layout.nodes), held = new Set<string>()
   // Holding one can change what separates the others, so look again until all of them stay.
   for (;;) {
     const next = buildDataFlowScene(after.components, after.paths, { ...after.layout, nodes: { ...nodes } })
-    const strayed = others.filter(stood => {
+    const strayed = places.filter(stood => {
       const comp = next.componentById.get(stood.id)
-      return comp && !held.has(stood.id) && (comp.x !== stood.x || comp.y !== stood.y)
+      return comp && (comp.x !== stood.x || comp.y !== stood.y)
     })
     if (strayed.length === 0) break
-    for (const stood of strayed) {
+    // One that is held already is pushed by another that is drawn in its place only because it was pushed there itself: hold them all.
+    const loose = strayed.filter(stood => !held.has(stood.id)), more = loose.length > 0 ? loose : places.filter(stood => !held.has(stood.id))
+    if (more.length === 0) break
+    for (const stood of more) {
       held.add(stood.id)
       // Not the height its columns give it now: the scene adds that, and a saved one would stay when the columns go.
       const height = findDataFlowGeometry(stood, after.layout.nodes, lowerNodes)?.height ?? DF_CARD_HEADER_HEIGHT
@@ -955,17 +959,13 @@ function holdComponentsInPlace(after: DataFlowModelState, others: readonly Place
   return held.size > 0 ? { ...after, layout: { ...after.layout, nodes } } : after
 }
 
-/** Drawing or deleting a path leaves every component where it was drawn. */
-function keepComponentsWhereDrawn(before: DataFlowModelState, after: DataFlowModelState): DataFlowModelState {
-  return holdComponentsInPlace(after, buildDataFlowScene(before.components, before.paths, before.layout).components)
-}
-
 /** A connected card that grew may move this far; past it, the cards in its way make room, as they do in its row or column. */
 const NEAR_MOVE = 96
 
 /**
- * Finishes a save, whose answer can make cards taller. A card that still has room stays. One that has not moves to the nearest
- * free spot, but is not torn out of its flow: where that spot is far from a connected card, its neighbours move a little instead.
+ * Finishes a change that can make cards taller: an edit, or the answer of a save. All others stay where `before` drew them, and so
+ * does a card that still has room. One that has not moves to the nearest free spot, but is not torn out of its flow: where that spot
+ * is far from a connected card, its neighbours move a little instead.
  */
 export function settleGrownComponents(before: DataFlowModelState, after: DataFlowModelState): DataFlowModelState {
   if (before.components.length === 0 || after.components.length === 0) return after
@@ -1102,11 +1102,12 @@ function columnsAfterEdit(state: DataFlowModelState, existing: SsisDataFlowCompo
   return columns.length > 0 ? columns : existing.columns
 }
 
-/** Finishes an edit that can change which columns arrive where: the cards that show them are as high now as after the save, and the paths count them. */
+/**
+ * Finishes an edit of a component or a path, which can change what columns arrive where: the cards that show them are as high now as
+ * after the save, the paths count them, and what became taller finds room.
+ */
 function passOnColumns(before: DataFlowModelState, after: DataFlowModelState): DataFlowModelState {
-  const { components, paths } = withArrivingColumns(before, after)
-  const counted = paths === after.paths ? after : { ...after, paths }
-  return components === after.components ? counted : settleGrownComponents(counted, { ...counted, components })
+  return settleGrownComponents(before, { ...after, ...withArrivingColumns(before, after) })
 }
 
 function measureCardHeight(componentId: string, columns: readonly SsisDataFlowColumnDto[], width = DF_CARD_WIDTH): number {
@@ -1596,11 +1597,11 @@ export function addDataFlowPath(
     isErrorOutput: outEp.isErrorOut,
     carriedLineageIds: []
   }
-  const next = passOnColumns(state, keepComponentsWhereDrawn(state, {
+  const next = passOnColumns(state, {
     ...state,
     components: nextComponents,
     paths: [...state.paths, created]
-  }))
+  })
   return { created: next.paths.at(-1)!, state: next }
 }
 
@@ -1649,13 +1650,13 @@ export function deleteDataFlowSelection(
   const nextDiagnostics = state.diagnostics
     ? state.diagnostics.filter(d => !d.componentId || !componentIds.has(d.componentId))
     : undefined
-  return passOnColumns(state, keepComponentsWhereDrawn(state, {
+  return passOnColumns(state, {
     components: nextComponents,
     paths: nextPaths,
     layout: { ...state.layout, nodes: nextNodes },
     ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {}),
     ...(nextDiagnostics !== undefined ? { diagnostics: nextDiagnostics } : {})
-  }))
+  })
 }
 
 function cascadeComponentRefId(value: string, oldRefId: string, newRefId: string): string {
@@ -2184,9 +2185,11 @@ export function applyPropagationSnapshotToModel(
     tracesByLineageId: snapshot.tracesByLineageId,
     diagnostics: snapshot.diagnostics
   }, snapshot.components.map(comp => [comp.id, idByRefId.get(comp.refId) ?? comp.id] as const))
-  if (nextLayout === state.layout) return next
-  const existing = new Set(state.components.map(comp => comp.id))
-  return settleDroppedComponents(state, next, new Set(next.components.filter(comp => !existing.has(comp.id)).map(comp => comp.id)))
+  const existing = new Set(state.components.map(comp => comp.id)), kept = next.components.filter(comp => existing.has(comp.id))
+  if (kept.length === next.components.length) return settleGrownComponents(state, next)
+  // Those that were here find room for their new columns first, and the added ones then drop among them.
+  const settled = settleGrownComponents(state, { ...next, components: kept })
+  return settleDroppedComponents(settled, { ...next, layout: settled.layout }, new Set(next.components.filter(comp => !existing.has(comp.id)).map(comp => comp.id)))
 }
 
 /** Collects upstream columns flowing into `targetComponentId` via incoming Data Flow paths. */
