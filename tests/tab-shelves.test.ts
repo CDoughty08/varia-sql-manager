@@ -4,6 +4,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DockviewGroupPanel } from 'dockview-react'
+import { returnFocusTo } from '../src/renderer/src/core/focus'
 import { GestureService } from '../src/renderer/src/core/gestures'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -1524,7 +1525,7 @@ describe('editor group tab shelves', () => {
         if (refreshed) view.layout.refresh()
         press(outside, 'ArrowDown')
         press(outside, 'Escape')
-        view.nodes.get('q1')!.focus({ preventScroll: true })
+        returnFocusTo(view.nodes.get('q1'))
         drawn()
         expect(places()).toEqual(before)
       })
@@ -1541,9 +1542,75 @@ describe('editor group tab shelves', () => {
       })
     })
 
+    describe.each([['one row', 1], ['stacked rows', 4]] as const)('when a command moves the active tab with the pointer on the strip, in %s', (_name, rows) => {
+      /** Moves a tab as Dockview does: out, the tab beside it active for the moment, and in again. */
+      const move = (view: ReturnType<typeof strip>['view'], id: string, to: number) => {
+        const { panels } = view.group, active = view.group.activePanel.id, from = panels.findIndex(panel => panel.id === id), [panel] = panels.splice(from, 1)
+        view.activate(active === id ? panels[Math.max(0, from - 1)].id : active)
+        panels.splice(to, 0, panel)
+        view.activate(active)
+      }
+      const start = () => {
+        const shelf = strip(600, 12, rows), { view, box, pointer, drawn } = shelf, axis = rows === 1 ? 0 : 1
+        if (rows > 1) view.size.height = 72
+        view.activate('q12')
+        pointer('pointerenter')
+        return { ...shelf, at: (id: string) => box(id)[axis], away: (delta: number) => { view.wheel(10, 0, { ctrlKey: false, deltaX: rows === 1 ? delta : 0, deltaY: rows === 1 ? 0 : delta }); drawn() } }
+      }
+
+      it.each([false, true])('shows it in its new place, frame by frame and in one frame (%s)', atOnce => {
+        const { view, at, drawn } = start()
+        for (let to = 10; to >= 0; to--) {
+          move(view, 'q12', to)
+          if (!atOnce) drawn()
+          expect(at('q12')).toBeGreaterThanOrEqual(0)
+        }
+        drawn()
+        expect(at('q12')).toBe(0)
+      })
+
+      it('shows it also after a close held the strip, whose widths still wait for the pointer to leave', () => {
+        const { view, at, away, close, pointer, drawn, ids } = start()
+        close('q11')
+        away(-100_000)
+        // To the end already: one place to the left.
+        move(view, 'q12', ids().length - 2)
+        const wide = drawn()
+        expect(at('q12')).toBeGreaterThan(rows === 1 ? 300 : 0)
+        expect(wide).toBe(200)
+        expect(at('q12')).toBeLessThan(rows === 1 ? 600 : 72)
+        away(100_000)
+        const before = at('q10')
+        pointer('pointerleave')
+        expect(at('q10')).toBe(before)
+      })
+
+      it('shows the active tab when another one with the keyboard changes places too', () => {
+        const { view, at, away, drawn } = start()
+        view.nodes.get('q11')!.focus({ preventScroll: true })
+        away(100_000)
+        move(view, 'q12', 0)
+        drawn()
+        expect(at('q12')).toBe(0)
+      })
+    })
+
+    it('shows a tab that had the keyboard before when a script or a screen reader focuses it again', () => {
+      const { view, box } = strip(600, 8), editor = document.createElement('button')
+      document.body.append(editor)
+      view.activate('q1')
+      view.nodes.get('q1')!.focus({ preventScroll: true })
+      editor.focus()
+      view.activate('q8')
+      expect(box('q1')[0]).toBe(-1000)
+      view.nodes.get('q1')!.focus({ preventScroll: true })
+      expect(box('q1')[0]).toBe(0)
+    })
+
     it('holds from the press on a Close, before the tab is gone', () => {
       const { view, box, pointer, close, drawn } = strip(587, 8)
       view.activate('q8')
+      view.tabRename.set({ id: 'q8' })
       pointer('pointerenter')
       const button = document.createElement('button')
       button.className = 'tab-close'
@@ -1551,9 +1618,8 @@ describe('editor group tab shelves', () => {
       button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
       view.wheel(10, 0, { ctrlKey: false, deltaX: -100_000 })
       const before = box('q2')[0]
-      // The active tab gets another place before the session has ended, which would bring it into view.
-      view.group.panels.splice(5, 0, ...view.group.panels.splice(7, 1))
-      view.documents.set([...view.tabs])
+      // The press ends a rename before the tab is gone, which would bring the active tab into view.
+      view.tabRename.set({ id: '' })
       drawn()
       expect(box('q2')[0]).toBe(before)
       close('q7')

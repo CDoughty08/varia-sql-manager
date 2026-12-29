@@ -6,7 +6,7 @@ import { environmentTag } from '../../../shared/environments'
 import type { IconId } from '../../../shared/icons'
 import { defaultDensity, densities } from '../../../shared/theme/metrics'
 import type { WorkspaceId } from '../../../shared/workspace'
-import { isElement } from '../core/focus'
+import { focusGivenBack, isElement } from '../core/focus'
 import { observeResize, watchCovered, windowOf, windows } from '../core/windows'
 import { useWorkbench } from '../core/WorkbenchContext'
 import type { Disposable } from '../core/types'
@@ -26,6 +26,8 @@ const moveKeys: ReadonlySet<string> = new Set(['Tab', 'ArrowLeft', 'ArrowRight',
 /** The place for the count of tabs out of view, and the group width under which a lone tab, never out of view, takes it for its name. */
 const countWidth = 40, roomyGroup = 280
 const wheelGestureMs = 220
+/** The place of `id` in `order` among the tabs that `others` has too, so that closed and new tabs do not count. */
+const placeAmong = (id: string, order: readonly string[], others: readonly string[]): number => order.includes(id) && others.includes(id) ? order.filter(value => others.includes(value)).indexOf(id) : -1
 const feedbackMs = 1400
 
 export interface ShelfFeedback {
@@ -130,7 +132,9 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
   private frozen?: ReadonlyMap<boolean, readonly string[]>
   private pointerInside = false
   private lastWidth = 0
-  private lastCount = 0
+  private lastOrder: readonly string[] = []
+  /** The tabs as they were before the closes of this frame, and the width held then: Dockview moves a tab by taking it out and putting it in again. */
+  private beforeClose?: { readonly order: readonly string[]; readonly held?: number }
   private lastCellWidth = 0
   /** The tabs' width while a close under the pointer holds it and the scroll position. */
   private heldCellWidth?: number
@@ -138,11 +142,9 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
   private settling = false
   /** That tab was not brought into view, so that nothing moved; it is once the hold ends. */
   private revealDue = false
-  /** The last input was one of `moveKeys`, so a focus that comes now is the user's move and not given back by a menu or dialog. */
+  /** The last input was one of `moveKeys`, so a focus that comes now is the user's move. */
   private moving = false
-  /** The tabs that have had the keyboard. */
-  private readonly visited = new Set<string>()
-  /** How the keyboard just came to a tab: by the user's move, or back to one that had it. */
+  /** How the keyboard is coming to a tab: moved there by the user, or given back by a menu or dialog; unset for any other focus. */
   private arrival?: 'moved' | 'returned'
   private readonly pointer: ReturnType<typeof afterPointer>
   private gesture?: { pinned: boolean; x: number; y: number; last: number; total: number; control?: number }
@@ -219,7 +221,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     if (!this.frame && !this.disposed) {
       const view = windowOf(this.list)
       this.frameView = view
-      this.frame = view.requestAnimationFrame(() => { this.frame = 0; this.frameView = undefined; this.refresh(); this.settling = false })
+      this.frame = view.requestAnimationFrame(() => { this.frame = 0; this.frameView = undefined; this.refresh(); this.settling = false; this.beforeClose = undefined })
     }
   }
 
@@ -243,8 +245,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
   }
 
   private focusArrived = (event: FocusEvent): void => {
-    const id = isElement(event.target) ? event.target.closest('.dv-tab')?.querySelector<HTMLElement>('[data-tab-id]')?.dataset.tabId : undefined
-    if (id) { this.arrival = this.moving ? 'moved' : this.visited.has(id) ? 'returned' : undefined; this.visited.add(id) }
+    if (isElement(event.target) && event.target.closest('.dv-tab')) this.arrival = focusGivenBack() ? 'returned' : this.moving ? 'moved' : undefined
     this.refresh()
     this.arrival = undefined
   }
@@ -253,6 +254,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     this.heldCellWidth = undefined
     if (this.revealDue) { this.reveal.clear(); this.verticalReveal = undefined }
     this.revealDue = this.settling = false
+    this.beforeClose = undefined
   }
 
   private freeze = (event: PointerEvent): void => {
@@ -297,12 +299,29 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     // After a close under the pointer, widths and scroll position stay until it leaves the strip or the strip is resized, also when
     // the rest would fit: the tab to the right, and its Close, comes under the pointer. The strip itself widens when a narrow
     // group's lone tab takes the count's place.
-    const closing = this.pointerInside && tabs.length < this.lastCount && width >= this.lastWidth
-    if (closing) { this.heldCellWidth = this.lastCellWidth; this.settling = true; this.schedule() }
-    else if (width !== this.lastWidth) this.release()
+    const order = tabs.map(tab => tab.id), closing = this.pointerInside && order.length < this.lastOrder.length && width >= this.lastWidth
+    if (closing) {
+      this.beforeClose ??= { order: this.lastOrder, held: this.heldCellWidth }
+      this.heldCellWidth = this.lastCellWidth
+      this.settling = true
+      this.schedule()
+    } else if (width !== this.lastWidth) this.release()
+    // What brings a tab into view, whoever has the keyboard and wherever the pointer is: another active, focused or renamed tab, and
+    // the active tab's move to another place among the others. Only the close of a tab, the keyboard that leaves the strip and the
+    // keyboard that a menu or dialog gives back leave the strip where it is.
+    const last = this.beforeClose?.order ?? this.lastOrder, active = this.group.activePanel?.id ?? ''
+    const putBack = !!this.beforeClose && order.some(id => last.includes(id) && !this.lastOrder.includes(id))
+    if (putBack) {
+      // A moved tab that Dockview took out for the move, not a closed one.
+      this.heldCellWidth = this.beforeClose!.held
+      this.revealDue &&= this.heldCellWidth !== undefined
+      this.settling = false
+      this.beforeClose = undefined
+    }
+    if (placeAmong(active, order, last) !== placeAmong(active, last, order)) { this.reveal.clear(); this.verticalReveal = undefined }
     const cellWidth = fits && this.heldCellWidth !== undefined && this.heldCellWidth * maxSection <= width ? this.heldCellWidth : naturalCellWidth
     this.lastWidth = width
-    this.lastCount = tabs.length
+    this.lastOrder = order
     this.lastCellWidth = cellWidth
     const sections = [pinned, unpinned]
     const allocated = sections.map((section, index) => Math.min(section.length ? this.rows[index ? 'unpinned' : 'pinned'] : 0, Math.ceil(section.length / columns)))
