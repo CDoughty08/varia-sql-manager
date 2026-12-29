@@ -10,10 +10,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { resizeContent } from './fixtures/window-resize.mjs'
+import { sizeOutput } from './fixtures/results-pane.mjs'
 import { chooseExplorerMenuItem, expandExplorerPath } from './fixtures/explorer-tree.mjs'
 import {
   columnProfile, connectDialogWindow, documentFrame, documentTab, editorText, editorTextbox, dockPanelSash, gridCell, gridPart,
-  gridTones, liveGrid, liveGridSelector, messages, moreResultsTools, outputPosition, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
+  gridTones, liveGrid, liveGridSelector, moreResultsTools, outputPane, outputPosition, outputStatus, outputView, profileCard, queryBar, queryBarButtonStarts, queryEstimateCutWidths, queryEstimateWhole,
   placesDuring, queryTransactionChip, queryTransactionChipGap, resultGrid, resultsToolsMenu, seeToast, statusBar, serverTypeChoice, submitConnect, toolbarButton
 } from './fixtures/ui.mjs'
 
@@ -656,19 +657,24 @@ try {
   await jobCard.getByRole('button', { name: 'Hide job details' }).click()
   await expect(jobCard.getByRole('button', { name: 'Job details' })).toBeInViewport({ ratio: 1 })
   await expect(jobsBar).toBeInViewport({ ratio: 1 })
-  // At the default height, short facts come first so at least two rows of facts fit in view on open.
-  await resizeContent(app, page, ...initialSize)
+  // At the default 1440x900 height (262 px output pane), short facts come first so at least two rows of facts fit in view on open.
+  await resizeContent(app, page, 1440, 900)
+  const outputBefore = Math.round((await outputPane(page).boundingBox()).height)
+  if (outputBefore < 262) await sizeOutput(page, 262)
   await jobCard.getByRole('button', { name: 'Job details' }).click()
-  const messagesBox = await messages(page).boundingBox()
-  await expect.poll(async () => jobCard.evaluate((card, view) => {
+  await expect.poll(async () => jobCard.evaluate(card => {
+    const view = card.parentElement.getBoundingClientRect()
+    const head = card.firstElementChild.getBoundingClientRect()
+    const top = Math.max(view.top, head.bottom)
     const tops = new Set()
     for (const fact of card.querySelectorAll('dl > div')) {
       const box = fact.getBoundingClientRect()
-      if (box.top >= view.y - 1 && box.bottom <= view.y + view.height + 1) tops.add(Math.round(box.top))
+      if (box.top >= top - 1 && box.bottom <= view.bottom + 1) tops.add(Math.round(box.top))
     }
     return tops.size
-  }, messagesBox)).toBeGreaterThanOrEqual(2)
+  })).toBeGreaterThanOrEqual(2)
   await jobCard.getByRole('button', { name: 'Hide job details' }).click()
+  if (outputBefore < 262) await sizeOutput(page, outputBefore)
   await resizeContent(app, page, 1024, 700)
   // Beside the query the card is at its narrowest: its buttons take another row, and none leaves it.
   await outputPosition(page).click()
