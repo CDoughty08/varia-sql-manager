@@ -410,7 +410,7 @@ export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
     if (!this.frozen) this.tops = positions
     this.scrollTop = Math.min(this.scrollTop, Math.max(0, this.contentHeight - this.viewportHeight))
     if (quiet && this.verticalReveal) this.verticalReveal = { key: verticalKey, rest, active: priorities[1], focused, focusedIndex }
-    else if (!this.frozen && (arrived || verticalKey !== this.verticalReveal?.key)) {
+    else if (!this.frozen && (arrived || kept !== undefined || verticalKey !== this.verticalReveal?.key)) {
       const selected = arrived ? focused : kept !== undefined ? kept : this.verticalReveal?.active !== priorities[1] ? priorities[1] : this.verticalReveal?.focused !== focused || this.verticalReveal?.focusedIndex !== focusedIndex ? focused : priorities[1]
       const id = [priorities[0], selected, priorities[1]].find(id => id !== undefined && positions.has(id))
       const position = id === undefined ? undefined : positions.get(id)
