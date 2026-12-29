@@ -505,6 +505,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   loadPackageGraph(packageId: string) { return this.connPkgCtrl.loadPackageGraph(packageId) }
   savePackageGraph(input: SsisSavePackageGraphInput) { return this.connPkgCtrl.savePackageGraph(input) }
   savePackageLayout(input: SsisSavePackageLayoutInput) { return this.connPkgCtrl.savePackageLayout(input) }
+  packageChangedOutside(packageId: string, held: string | undefined) { return this.connPkgCtrl.packageChangedOutside(packageId, held) }
   loadDataFlow(input: SsisLoadDataFlowInput) { return this.connPkgCtrl.loadDataFlow(input) }
   saveDataFlow(input: SsisSaveDataFlowInput) { return this.connPkgCtrl.saveDataFlow(input) }
   refreshMetadata(input: SsisRefreshMetadataInput) { return this.connPkgCtrl.refreshMetadata(input) }

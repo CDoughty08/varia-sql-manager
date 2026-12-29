@@ -1251,7 +1251,13 @@ static class SsisLinkedScriptChecks
 
         var before = await Load();
         check(before.Executables.All(e => string.IsNullOrEmpty(e.DtsId)), "The tasks of the package have no DTSID");
+        var openedVersion = SsisFileRevisions.HashFile(pkgPath)!;
+        File.AppendAllText(pkgPath, "\n");
+        var changedOutside = SsisFileRevisions.HashFile(pkgPath)!;
         await Link(@"Package\One", "Audit");
+        var afterLink = SsisFileRevisions.HashFile(pkgPath)!;
+        check(afterLink != changedOutside && SsisFileRevisions.IsOwnRevision(pkgPath, changedOutside, afterLink) && !SsisFileRevisions.IsOwnRevision(pkgPath, openedVersion, afterLink),
+            "A designer that keeps its version over a link can save on top of the link, but not over what another program changed before it");
         await Link(@"Package\Two", "Notify");
         await Link(@"Package\Box\Inner", "Clean");
         await CheckLinks("One=Audit, Two=Notify, Three=none, Inner=Clean", "Script Tasks without a DTSID are linked");

@@ -1178,13 +1178,15 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Saves never replace outside changes unasked.** Every load of a package or `.conmgr` returns the file's SHA-256, the
     editor keeps it with the state it adopted, and every save sends it back as `baseSha256`. The backend compares inside the
     file lock and refuses with `SSIS_FILE_CHANGED`; `SsisFileRevisions` (fed by `SsisAtomicFile`) lets editors that are only
-    behind Varia's own writes through. In the renderer every such save goes through `saveUnlessChanged`; a new editor of a
-    package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on `onDidReloadPackage`. An
-    Overwrite answer covers only the versions editors held when it was given, so every load reports its version to
-    `PackageChangeGuard.give`. The native Windows editors, whose package main holds, save only through `savePackageXml`
-    (`src/main/ssis-studio/package-xml-save.ts`), which asks the same question; the renderer opens them through
-    `nativeEditor`, so their answers count for the package's other editors too. The check on focus leaves out a package
-    whose save (or native editor) is still running and comes back to it when that ends.
+    behind Varia's own writes through. An editor takes over a newer version only together with the content read from it: a
+    canvas that keeps its own model over a shared-script link keeps its version too (`packageChangedOutside` tells it
+    whether another program changed the file). In the renderer every such save goes through `saveUnlessChanged`; a new
+    editor of a package adds its version to `SsisDocumentService.checkExternalChanges` and reloads on
+    `onDidReloadPackage`. An Overwrite answer covers only the versions editors held when it was given, so every load
+    reports its version to `PackageChangeGuard.give`. The native Windows editors, whose package main holds, save only
+    through `savePackageXml` (`src/main/ssis-studio/package-xml-save.ts`), which asks the same question; the renderer
+    opens them through `nativeEditor`, so their answers count for the package's other editors too. The check on focus
+    leaves out a package whose save (or native editor) is still running and comes back to it when that ends.
   - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
     keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
     `profilePathsRefused(smokeProfile)`. Main asks before it trusts a folder (`askTrustFolder`) and trusts exactly the

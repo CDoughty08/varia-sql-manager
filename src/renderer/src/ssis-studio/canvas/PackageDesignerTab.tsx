@@ -733,20 +733,19 @@ export default function PackageDesignerTab({
   } = {}) => {
     scopeMutationGenRef.current += 1
     const edited = historyRef.current
-    // A layout is saved a moment after it changes, so what is read may not have a task's new place yet, even if it is saved by the end.
-    const layoutBefore = edited?.current.layout, layoutUnsaved = edited?.isLayoutDirty
+    // Changes may be saved while the package is read, and then what was read does not have them even if nothing is unsaved by the end.
+    const before = edited?.current, unsaved = edited?.isLogicalDirty || edited?.isLayoutDirty
     const loaded = await ssisStudio.loadPackageGraph(packageId)
     if (!mountedRef.current) return
-    if (linked && edited && edited === historyRef.current && (edited.isLogicalDirty || layoutUnsaved || edited.current.layout !== layoutBefore)) {
-      // The canvas was changed since the package was saved for the link, and keeps that. It gets only what the link wrote into the
-      // task, and the DTSID that saving gave a task without one.
+    const outside = linked && await ssisStudio.packageChangedOutside(packageId, durableStore ? durableStore.get(packageId)?.graphMeta?.fileSha256 : fileSha256Ref.current)
+    if (!mountedRef.current) return
+    if (linked && edited && edited === historyRef.current && (!outside || unsaved || edited.current !== before)) {
+      // The canvas and its Undo stay. It gets only what the link wrote into the task, and the DTSID that saving gave a task without
+      // one. It also stays based on the version it was read from: the link counts as Varia's own write on top of that, and a change of
+      // another program, which the canvas does not have, makes the next save ask.
       const { task, saved } = linked, written = findSavedExecutable(loaded, saved)
       const base = { ...saved, id: task.id, dtsId: task.dtsId }
       if (written) edited.updateExecutableInPlace(task.id, item => mergeExecutableEdit(item, { base, opened: base, updated: { ...written, id: task.id } }))
-      fileSha256Ref.current = loaded.fileSha256
-      const session = durableStore?.get(packageId)
-      if (session?.graphMeta && loaded.fileSha256) session.graphMeta = { ...session.graphMeta, fileSha256: loaded.fileSha256 }
-      setGraphMeta(meta => meta && loaded.fileSha256 ? { ...meta, fileSha256: loaded.fileSha256 } : meta)
       setModel(edited.current)
       setRevisionTick(t => t + 1)
       return

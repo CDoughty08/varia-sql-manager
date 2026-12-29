@@ -1940,18 +1940,24 @@ export default function DataFlowView({
     })
     if (!mountedRef.current || !hist || !taskId) return before
     // The link writes a script project into a component without one, so the editor goes on from the component that is in the package now.
+    const revision = hist.logicalRevision, unsaved = hist.isLogicalDirty
     const written = await readFile(), loaded = ofOpenTask(written)
+    const outside = await ssisStudio.packageChangedOutside(packageGraph.packageId, taskSessionsRef.current.get(taskId)?.fileSha256)
     const sess = taskSessionsRef.current.get(taskId)
     if (!mountedRef.current || !sess || sess.history !== hist) return before
     const linked = findSavedComponent(written.components, saved)
     // Undo does not take the link back, and what was changed on the canvas since the save stays.
     if (linked) hist.updateComponentInPlace(before.id, item => mergeComponentEdit(item, { base: saved, opened: saved, updated: linked }))
-    if (!hist.isLogicalDirty) {
+    // An edit that was saved while the package was read is not in what was read.
+    if (!unsaved && hist.logicalRevision === revision) {
       hist.replaceCanonicalModelInPlace({ components: loaded.components, paths: loaded.paths, tracesByLineageId: loaded.tracesByLineageId, diagnostics: loaded.diagnostics })
+      // Earlier states do not have what another program changed, and a save after Undo would remove it.
+      if (outside) hist.reset(hist.current)
       sess.tracesByLineageId = loaded.tracesByLineageId
       sess.diagnostics = loaded.diagnostics
+      // Only a canvas that shows the version just read is based on it. Otherwise a change of another program makes the next save ask.
+      if (loaded.fileSha256) sess.fileSha256 = loaded.fileSha256
     }
-    if (loaded.fileSha256) sess.fileSha256 = loaded.fileSha256
     if (currentSessionTaskIdRef.current === taskId) {
       setModel(hist.current)
       setTracesByLineageId(sess.tracesByLineageId)

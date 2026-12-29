@@ -71,6 +71,7 @@ export class SsisConnectionsAndPackagesController {
     this.changes = new PackageChangeGuard(host, projectId => { void this.refreshConnections(projectId) })
   }
 
+  packageChangedOutside(packageId: string, held: string | undefined): Promise<boolean> { return this.changes.changedOutside(packageId, held) }
   checkExternalChanges(...args: Parameters<PackageChangeGuard['check']>): Promise<void> { return this.changes.check(...args) }
 
   /** Runs a native editor of a package, whose save main makes. */

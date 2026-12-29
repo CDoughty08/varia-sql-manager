@@ -367,6 +367,22 @@ describe('checking open packages when the window gets focus', () => {
     expect(h.checkPackageFiles.mock.calls.map(([input]) => input.packages.length)).toEqual([256, 1])
   })
 
+  it('tells another program\'s change of a package from Varia\'s own later saves', async () => {
+    const h = studioOver()
+    h.open()
+    h.editGraph()
+    expect(await h.documents.packages.saveLogicalPackage('pkg')).toBe(true)
+    expect(h.disk()).not.toBe(opened)
+    expect(await h.studio.packageChangedOutside('pkg', opened)).toBe(false)
+    h.change(outside)
+    expect(await h.studio.packageChangedOutside('pkg', opened)).toBe(true)
+    // Without an answer the file may hold anything.
+    h.change(opened)
+    h.checkPackageFiles.mockResolvedValueOnce({ ok: false, error: 'The backend is restarting.' } as never)
+    expect(await h.studio.packageChangedOutside('pkg', opened)).toBe(true)
+    expect(await h.studio.packageChangedOutside('pkg', undefined)).toBe(true)
+  })
+
   it('asks again about an edit made in another window while the question was open', async () => {
     const h = studioOver()
     h.open()

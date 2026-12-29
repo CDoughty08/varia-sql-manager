@@ -175,6 +175,17 @@ export class PackageChangeGuard {
     return this.saving(input.packageId, () => saveUnlessChanged(this.host, { packageId: input.packageId }, baseSha256, base => write({ ...edit, ...base } as I), this.actions(input.packageId, baseSha256)))
   }
 
+  /**
+   * Whether another program has changed the package since an editor was given the version `held`. Varia's own later writes do not
+   * count. Anything that keeps the file from being compared does: then only what is read from it now is known to be in it.
+   */
+  async changedOutside(packageId: string, held: string | undefined): Promise<boolean> {
+    const check = this.host.api.ssisStudio?.checkPackageFiles
+    if (!held || !check) return true
+    const result = await check({ packages: [{ packageId, known: [held] }] }).catch(() => undefined)
+    return !result?.ok || result.value.find(file => file.packageId === packageId)?.state !== 'unchanged'
+  }
+
   /** Runs a native editor of the package. Main saves its changes and asks about an outside change; the answer counts here as any other does. */
   native<T extends { readonly supported: boolean; readonly outsideChange?: SsisOutsideChange }>(packageId: string, run: () => Promise<T>): Promise<T> {
     return this.saving(packageId, async () => {
