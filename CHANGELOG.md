@@ -8,6 +8,7 @@
 
 ### Fixes
 
+- **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
 - **Main window commands acting on a separate query window:** Returning from a query window to the main window (for example by clicking Object Explorer) now makes the main window's shown document active on the first pointer press or key outside dialogs, and the Standard toolbar's Save dot follows the main window's shown query.
 - **Plans of several statements opening too small to read:** In a pane too short for the whole batch, a plan now opens on the selected statement at a size where its operators have names. A plan comparison opens on the selected pair in both plans. It shows the whole batch again when you make the pane larger. Fit batch still shows the whole batch at any size.
 - **Plan differences with no operator selected:** The Differences pane showed a table of unavailable values. It now asks you to select an operator, and the statement's table is still below.
