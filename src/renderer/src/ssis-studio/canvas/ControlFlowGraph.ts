@@ -18,7 +18,7 @@ import {
 } from '../../../../shared/ssis-studio/graph.ts'
 import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions.ts'
 import type { Rect } from '../../plans/geometry'
-import { cardsTooClose, makeRoomFor, nearestFreeOffset, type CardSpacing } from './free-spot.ts'
+import { cardsTooClose, makeRoomFor, nearestFreeOffset, NORMAL_VIEW_SHAPE, type CardSpacing } from './free-spot.ts'
 
 export const TASK_WIDTH = 228
 export const TASK_HEIGHT = 64
@@ -101,6 +101,8 @@ export interface ControlFlowScene {
   readonly bounds: Rect
   /** How far the separation of overlapping siblings moved a node, with its containers, from its saved position. */
   readonly shifts: ReadonlyMap<string, Point>
+  /** The containers, null for the package, whose loose nodes stand in a wrapped block. */
+  readonly wrappedScopes: ReadonlySet<string | null>
 }
 
 const CARD_SPACING: CardSpacing = { minX: 20, minY: 20, gapX: 26, gapY: 26 }
@@ -181,16 +183,29 @@ function countDescendants(exec: SsisExecutableDto): number {
   return count
 }
 
-/** Deterministic layered auto-layout positions for a sibling list of executables + constraints. */
+interface AutoPlacement {
+  readonly positions: Map<string, Point>
+  /** Whether the nodes without a constraint stand in a block of their own. */
+  readonly wrapped: boolean
+}
+
+/** Fits about five tasks beside each other. */
+const MIN_WRAP_WIDTH = 1400
+
+/**
+ * Deterministic layered positions for a list of siblings: each node in the layer after its predecessors. With `wrapLoose`, nodes
+ * without a constraint that would make the first layer too wide go into rows below the graph, where no line can cross them.
+ */
 export function computeAutoPositions(
   executables: readonly SsisExecutableDto[],
   constraints: readonly SsisPrecedenceConstraintDto[],
   sizes: ReadonlyMap<string, { readonly width: number; readonly height: number }>,
   originX = 48,
-  originY = 48
-): Map<string, Point> {
+  originY = 48,
+  wrapLoose = true
+): AutoPlacement {
   const positions = new Map<string, Point>()
-  if (executables.length === 0) return positions
+  if (executables.length === 0) return { positions, wrapped: false }
 
   const byRef = new Map<string, SsisExecutableDto>()
   for (const exec of executables) {
@@ -257,30 +272,39 @@ export function computeAutoPositions(
 
   const gapX = 48
   const gapY = 56
-  const sortedLayers = [...rows.keys()].sort((a, b) => a - b)
+  const sizeOf = (item: SsisExecutableDto) => sizes.get(item.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
+  const widthOf = (items: readonly SsisExecutableDto[]) => items.reduce((sum, item, index) => sum + sizeOf(item).width + (index > 0 ? gapX : 0), 0)
 
-  // Compute max row width so shorter rows stay centered nicely.
-  const rowWidths = new Map<number, number>()
-  let widest = 0
-  for (const l of sortedLayers) {
-    const items = rows.get(l)!
-    let w = 0
-    items.forEach((item, idx) => {
-      const sz = sizes.get(item.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
-      w += sz.width + (idx > 0 ? gapX : 0)
-    })
-    rowWidths.set(l, w)
-    widest = Math.max(widest, w)
+  const constrained = new Set(constraints.flatMap(pc => [pc.fromRefId, pc.toRefId]))
+  const isLoose = (exec: SsisExecutableDto) => !constrained.has(exec.id) && !constrained.has(exec.refId)
+  const loose = wrapLoose ? executables.filter(isLoose) : []
+  const widestGraphRow = Math.max(0, ...[...rows.values()].map(items => widthOf(items.filter(item => !isLoose(item)))))
+  const wrapped = loose.length > 0 && widthOf(rows.get(0) ?? []) > Math.max(MIN_WRAP_WIDTH, widestGraphRow)
+
+  const lines = [...rows.keys()].sort((a, b) => a - b).map(l => wrapped ? rows.get(l)!.filter(item => !isLoose(item)) : rows.get(l)!).filter(items => items.length > 0)
+  const graphRows = lines.length
+  let blockWidth = 0
+  if (wrapped) {
+    const area = loose.reduce((sum, item) => sum + (sizeOf(item).width + gapX) * (sizeOf(item).height + gapY), 0)
+    const maxWidth = Math.max(MIN_WRAP_WIDTH, widestGraphRow, Math.sqrt(area * NORMAL_VIEW_SHAPE))
+    const block: SsisExecutableDto[][] = []
+    for (const item of loose) {
+      const line = block.at(-1)
+      if (line && widthOf([...line, item]) <= maxWidth) line.push(item)
+      else block.push([item])
+    }
+    blockWidth = Math.max(...block.map(widthOf))
+    lines.push(...block)
   }
 
+  // Shorter layers stay centered. The rows of the block start at its left edge, so that their cards stand in columns.
+  const widest = Math.max(blockWidth, ...lines.map(widthOf))
   let y = originY
-  for (const l of sortedLayers) {
-    const items = rows.get(l)!
-    const rowWidth = rowWidths.get(l) ?? 0
-    let x = originX + Math.max(0, Math.round((widest - rowWidth) / 2))
+  for (const [index, items] of lines.entries()) {
+    let x = originX + Math.max(0, Math.round((widest - (index >= graphRows ? blockWidth : widthOf(items))) / 2))
     let maxH = 0
     for (const item of items) {
-      const sz = sizes.get(item.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
+      const sz = sizeOf(item)
       positions.set(item.id, { x, y })
       x += sz.width + gapX
       maxH = Math.max(maxH, sz.height)
@@ -288,7 +312,7 @@ export function computeAutoPositions(
     y += maxH + gapY
   }
 
-  return positions
+  return { positions, wrapped }
 }
 
 /** Evaluates a cubic Bezier at parameter t in [0, 1]. */
@@ -434,6 +458,9 @@ export function buildControlFlowScene(
     if (!lowerNodes.has(lower)) lowerNodes.set(lower, geom)
   }
 
+  /** A diagram that somebody has arranged keeps its nodes where they are, so only one without any saved position is wrapped. */
+  const nonePlaced = (list: readonly SsisExecutableDto[]) => !list.some(exec => findGeometry(exec, layout.nodes, lowerNodes))
+
   // Step 1: Measure desired sizes bottom-up so auto-layout knows container footprints.
   const measuredSizes = new Map<string, { width: number; height: number }>()
   const measureSubtree = (list: readonly SsisExecutableDto[], siblingConstraints: readonly SsisPrecedenceConstraintDto[]) => {
@@ -481,7 +508,7 @@ export function buildControlFlowScene(
             height: Math.max(CONTAINER_MIN_HEIGHT, spanH + CONTAINER_PAD_TOP + CONTAINER_PAD_BOTTOM, geom?.height ?? 0)
           })
         } else {
-          const childPositions = computeAutoPositions(exec.executables, exec.precedenceConstraints, measuredSizes, 0, 0)
+          const { positions: childPositions } = computeAutoPositions(exec.executables, exec.precedenceConstraints, measuredSizes, 0, 0, nonePlaced(exec.executables))
           let maxR = 0
           let maxB = 0
           for (const child of exec.executables) {
@@ -645,6 +672,8 @@ export function buildControlFlowScene(
     }
   }
 
+  const wrappedScopes = new Set<string | null>()
+
   // Step 2: Place nodes recursively (parent-first for coordinates, then bottom-up container bound expansion).
   const placeScope = (
     list: readonly SsisExecutableDto[],
@@ -656,16 +685,15 @@ export function buildControlFlowScene(
     originY: number
   ): PlacedControlFlowNode[] => {
     const needsAuto = list.some(exec => !findGeometry(exec, layout.nodes, lowerNodes))
-    const autoPositions = needsAuto
-      ? computeAutoPositions(list, scopeConstraints, measuredSizes, originX, originY)
-      : undefined
+    const auto = needsAuto ? computeAutoPositions(list, scopeConstraints, measuredSizes, originX, originY, nonePlaced(list)) : undefined
+    if (auto?.wrapped) wrappedScopes.add(parentId)
     const scopeIds: string[] = []
 
     for (const exec of list) {
       const geom = findGeometry(exec, layout.nodes, lowerNodes)
       const isContainer = exec.isContainer || isContainerKind(exec.kind)
       const collapsed = isContainer && (collapsedOverride ? collapsedOverride.has(exec.id) : !!geom?.collapsed)
-      const autoPos = autoPositions?.get(exec.id) ?? { x: originX, y: originY }
+      const autoPos = auto?.positions.get(exec.id) ?? { x: originX, y: originY }
       const x = geom ? geom.x : autoPos.x
       const y = geom ? geom.y : autoPos.y
       const measured = measuredSizes.get(exec.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
@@ -862,7 +890,8 @@ export function buildControlFlowScene(
     constraintById,
     annotations: placedAnnotations,
     bounds,
-    shifts
+    shifts,
+    wrappedScopes
   }
 }
 
@@ -1275,6 +1304,7 @@ export function moveNodesLayoutOnly(
   }
 
   const nextNodes: Record<string, SsisNodeGeometryDto> = { ...layout.nodes }
+  saveWrappedAround(scene, selectedIds, nextNodes)
   const movedVisibleIds = new Set<string>()
   for (const node of scene.nodes) {
     const key = layoutKeyOf(node.executable)
@@ -1331,6 +1361,17 @@ function saveWhereDrawn(was: ControlFlowScene, automatic: readonly PlacedControl
 }
 
 /**
+ * Saves the wrapped blocks that the nodes `ids` or their containers are in where `was` drew them. A block is wrapped anew when
+ * one of its nodes is saved or a container in it changes its size, which would throw its other nodes across the canvas.
+ */
+function saveWrappedAround(was: ControlFlowScene, ids: ReadonlySet<string>, nodes: Record<string, SsisNodeGeometryDto>): void {
+  for (const scope of was.wrappedScopes) {
+    const siblings = was.nodes.filter(node => node.parentId === scope)
+    if (siblings.some(node => [...ids].some(id => isAncestorInScene(was, node.id, id)))) saveWhereDrawn(was, siblings, nodes)
+  }
+}
+
+/**
  * A move from the keyboard: the nodes go exactly that far, also in a container that is drawn away from its saved position.
  * Where that would push their container against a card that does not give way, they go as far as there is room, or stay:
  * a distance that is saved but not drawn would have to be undone key by key, or end in a jump past that card.
@@ -1343,6 +1384,22 @@ export function nudgeNodesLayoutOnly(
   dx: number,
   dy: number,
   rootScopeKey = 'Package'
+): SsisCanvasLayoutDto {
+  const nodes = { ...layout.nodes }
+  saveWrappedAround(buildControlFlowScene(executables, constraints, layout, rootScopeKey), selectedIds, nodes)
+  const standing = { ...layout, nodes }
+  const nudged = nudgeStandingNodes(executables, constraints, standing, selectedIds, dx, dy, rootScopeKey)
+  return nudged === standing ? layout : nudged
+}
+
+function nudgeStandingNodes(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  layout: SsisCanvasLayoutDto,
+  selectedIds: ReadonlySet<string>,
+  dx: number,
+  dy: number,
+  rootScopeKey: string
 ): SsisCanvasLayoutDto {
   const moved = moveNodesLayoutOnly(executables, constraints, layout, selectedIds, dx, dy, rootScopeKey)
   if (moved === layout) return layout
@@ -1983,19 +2040,16 @@ export function toggleContainerCollapsedLayoutOnly(
   const shift = scene.shifts.get(containerId) ?? { x: 0, y: 0 }
   const shown = placed && !placed.collapsed ? { x: placed.x - shift.x, y: placed.y - shift.y, width: placed.width, height: placed.height } : undefined
   const from = nextCollapsed && shown && (shown.x !== existing?.x || shown.y !== existing.y) ? shown : existing ?? shown
-  const toggled: SsisCanvasLayoutDto = {
-    ...layout,
-    nodes: {
-      ...layout.nodes,
-      [layoutKeyOf(exec)]: {
-        x: Math.round(from?.x ?? placed?.x ?? 64),
-        y: Math.round(from?.y ?? placed?.y ?? 56),
-        width: Math.round(from?.width ?? CONTAINER_MIN_WIDTH),
-        height: Math.round(from?.height ?? CONTAINER_MIN_HEIGHT),
-        collapsed: nextCollapsed
-      }
-    }
+  const toggledNodes: Record<string, SsisNodeGeometryDto> = { ...layout.nodes }
+  saveWrappedAround(scene, new Set([containerId]), toggledNodes)
+  toggledNodes[layoutKeyOf(exec)] = {
+    x: Math.round(from?.x ?? placed?.x ?? 64),
+    y: Math.round(from?.y ?? placed?.y ?? 56),
+    width: Math.round(from?.width ?? CONTAINER_MIN_WIDTH),
+    height: Math.round(from?.height ?? CONTAINER_MIN_HEIGHT),
+    collapsed: nextCollapsed
   }
+  const toggled: SsisCanvasLayoutDto = { ...layout, nodes: toggledNodes }
   // The new size can change how far that is. Then everything outside the container keeps its place, so that the toggle stays
   // under the pointer and the next click gives the same picture again.
   const drawn = buildControlFlowScene(executables, constraints, toggled, rootScopeKey), now = drawn.nodeById.get(containerId)
@@ -2848,6 +2902,19 @@ export class ControlFlowHistory {
   /** Changes the task in every snapshot, for what the package has now and Undo does not take back. */
   updateExecutableInPlace(id: string, update: (exec: SsisExecutableDto) => SsisExecutableDto): void {
     const change = (model: PackageDesignerModel) => mapExecutables(model, exec => exec.id === id ? update(exec) : exec)
+    for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: change(entry.model) }
+    this.savedModel = change(this.savedModel)
+  }
+
+  /** Updates a Data Flow Task's component count across all snapshots without marking the package dirty or adding an Undo step. */
+  updateDataFlowComponentCountInPlace(taskId: string, taskRefId: string | undefined, count: number): void {
+    const matches = (exec: SsisExecutableDto) =>
+      exec.id === taskId || (!!taskRefId && exec.refId.toLowerCase() === taskRefId.toLowerCase())
+    const change = (model: PackageDesignerModel) => mapExecutables(model, exec => (
+      matches(exec) && exec.dataFlowComponentCount !== count
+        ? { ...exec, dataFlowComponentCount: count }
+        : exec
+    ))
     for (const [index, entry] of this.stack.entries()) this.stack[index] = { ...entry, model: change(entry.model) }
     this.savedModel = change(this.savedModel)
   }

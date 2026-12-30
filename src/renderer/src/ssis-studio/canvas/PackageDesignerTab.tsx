@@ -1,6 +1,6 @@
 // Package Designer Tab: hosts Control Flow, Data Flow (PR 3B slot), and Event Handlers sub-tabs,
 // Clean-Git .varia.json vs .dtsx separation, Undo/Redo, Toolbox, Minimap, and quick Calm Pro selection bar (PR 3A).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   toolboxItemForKind,
   type SsisCanvasLayoutDto,
@@ -267,7 +267,8 @@ function findConstraintById(
   return undefined
 }
 
-const dataFlowTaskText = (task: SsisExecutableDto) => `${task.objectName} (${task.dataFlowComponentCount} components)`
+const dataFlowTaskText = (task: SsisExecutableDto) => `${task.objectName} (${task.dataFlowComponentCount} ${task.dataFlowComponentCount === 1 ? 'component' : 'components'})`
+const packageSubTabOrder = ['controlFlow', 'dataFlow', 'eventHandlers'] as const
 
 function collectDataFlowTasks(
   list: readonly SsisExecutableDto[],
@@ -1620,21 +1621,32 @@ export default function PackageDesignerTab({
     return selectedNodes
   }, [selectedNodes])
 
-  const handleToggleDisable = useCallback((targetNodeId?: string) => {
-    const ids = resolveNodeActionTargets(targetNodeId)
-    if (ids.size === 0) return
-    commitScopeMutation('logical', scope => toggleExecutablesDisabled(scope, ids))
-  }, [resolveNodeActionTargets, commitScopeMutation])
-
-  const handleSetDisabled = useCallback((disabled: boolean, targetNodeId?: string) => {
-    const ids = resolveNodeActionTargets(targetNodeId)
-    if (ids.size === 0) return
-    commitScopeMutation('logical', scope => setExecutablesDisabled(scope, ids, disabled))
-  }, [resolveNodeActionTargets, commitScopeMutation])
-
   const handleUpdateConstraint = useCallback((constraintId: string, patch: ConstraintPatch) => {
     commitScopeMutation('logical', scope => updatePrecedenceConstraint(scope, constraintId, patch))
   }, [commitScopeMutation])
+
+  const handleToggleDisable = useCallback((targetNodeId?: string, targetConstraintId?: string) => {
+    const constraintId = targetConstraintId ?? (!targetNodeId && selectedNodes.size === 0 && selectedConstraints.size === 1 ? [...selectedConstraints][0] : undefined)
+    if (constraintId && activeScope) {
+      const pc = findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, constraintId)
+      if (pc) handleUpdateConstraint(constraintId, { disabled: !pc.disabled })
+      return
+    }
+    const ids = resolveNodeActionTargets(targetNodeId)
+    if (ids.size === 0) return
+    commitScopeMutation('logical', scope => toggleExecutablesDisabled(scope, ids))
+  }, [activeScope, selectedNodes, selectedConstraints, handleUpdateConstraint, resolveNodeActionTargets, commitScopeMutation])
+
+  const handleSetDisabled = useCallback((disabled: boolean, targetNodeId?: string, targetConstraintId?: string) => {
+    const constraintId = targetConstraintId ?? (!targetNodeId && selectedNodes.size === 0 && selectedConstraints.size === 1 ? [...selectedConstraints][0] : undefined)
+    if (constraintId) {
+      handleUpdateConstraint(constraintId, { disabled })
+      return
+    }
+    const ids = resolveNodeActionTargets(targetNodeId)
+    if (ids.size === 0) return
+    commitScopeMutation('logical', scope => setExecutablesDisabled(scope, ids, disabled))
+  }, [selectedNodes, selectedConstraints, handleUpdateConstraint, resolveNodeActionTargets, commitScopeMutation])
 
   const handleSetConstraintLogicalAnd = useCallback((logicalAnd: boolean, constraintId?: string) => {
     const id = constraintId ?? (selectedConstraints.size === 1 ? [...selectedConstraints][0] : undefined)
@@ -2172,11 +2184,11 @@ export default function PackageDesignerTab({
     [extensionIconIndex]
   )
   const winFormsDisabledReason = !winFormsSupported
-    ? 'Native Windows SSIS editors (WinForms IDtsTaskUI) require Windows with Varia.SsisHost.'
+    ? 'Windows SSIS editors (IDtsTaskUI) require Windows with Varia.SsisHost.'
     : !projectTrusted
-      ? 'This workspace is in Restricted Mode. Trust the folder before opening native Windows SSIS editors.'
+      ? 'This workspace is in Restricted Mode. Trust the folder before opening Windows SSIS editors.'
       : winFormsSession
-        ? 'Another native Windows SSIS editor dialog is currently open.'
+        ? 'Another Windows SSIS editor is currently open.'
         : undefined
 
   const execStatus = execState?.status ?? 'idle'
@@ -2653,11 +2665,11 @@ export default function PackageDesignerTab({
     setSaveError('')
 
     if (!winFormsSupported) {
-      setWinFormsNotice('Native Windows SSIS editors (WinForms IDtsTaskUI) are available on Windows only.')
+      setWinFormsNotice('Windows SSIS editors (IDtsTaskUI) are available on Windows only.')
       return
     }
     if (!projectTrusted) {
-      setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening native Windows WinForms editors.')
+      setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening Windows SSIS editors.')
       return
     }
 
@@ -2688,11 +2700,11 @@ export default function PackageDesignerTab({
         if (!mountedRef.current) return
         // H-12: Signal DataFlowView to clear cached sessions and reload updated .dtsx from disk after WinForms edits.
         setWinFormsReloadSeq(s => s + 1)
-        setWinFormsNotice(`Applied native WinForms changes for "${exec.objectName}" and saved canonical .dtsx XML.`)
+        setWinFormsNotice(`Applied Windows SSIS editor changes for "${exec.objectName}" and saved canonical .dtsx XML.`)
       }
     } catch (error) {
       if (!mountedRef.current) return
-      setSaveError(error instanceof Error ? error.message : 'Could not open native Windows SSIS editor.')
+      setSaveError(error instanceof Error ? error.message : 'Could not open the Windows SSIS editor.')
     }
   }, [
     selectedNodes,
@@ -3064,8 +3076,8 @@ export default function PackageDesignerTab({
       stopExecution: () => { void controllerActionsRef.current.handleStopExecution() },
       autoLayout: () => controllerActionsRef.current.handleAutoLayout(),
       renameSelected: nodeId => controllerActionsRef.current.startRename(nodeId),
-      toggleDisable: nodeId => controllerActionsRef.current.handleToggleDisable(nodeId),
-      setDisabled: (disabled, nodeId) => controllerActionsRef.current.handleSetDisabled(disabled, nodeId),
+      toggleDisable: (nodeId, constraintId) => controllerActionsRef.current.handleToggleDisable(nodeId, constraintId),
+      setDisabled: (disabled, nodeId, constraintId) => controllerActionsRef.current.handleSetDisabled(disabled, nodeId, constraintId),
       toggleCollapse: nodeId => {
         const cur = controllerActionsRef.current
         const id = nodeId ?? (cur.selectedNodes.size === 1 ? [...cur.selectedNodes][0] : undefined)
@@ -3365,6 +3377,34 @@ export default function PackageDesignerTab({
   const designerRootRef = useRef<HTMLDivElement>(null)
   const headersWrapRef = useRef<HTMLDivElement>(null)
   const designerBodyRef = useRef<HTMLDivElement>(null)
+  const subTabRefs = useRef<Partial<Record<(typeof packageSubTabOrder)[number], HTMLButtonElement | null>>>({})
+  const selectSubTab = useCallback((next: (typeof packageSubTabOrder)[number]) => {
+    setSubTab(next)
+    if (next !== 'dataFlow') {
+      setSelectedNodes(new Set())
+      setSelectedConstraints(new Set())
+    }
+  }, [])
+  const handleSubTabKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return
+    event.preventDefault()
+    const index = packageSubTabOrder.indexOf(subTab)
+    const next = event.key === 'Home'
+      ? packageSubTabOrder[0]
+      : event.key === 'End'
+        ? packageSubTabOrder[packageSubTabOrder.length - 1]!
+        : packageSubTabOrder[(index + (event.key === 'ArrowRight' ? 1 : -1) + packageSubTabOrder.length) % packageSubTabOrder.length]!
+    if (next !== subTab) selectSubTab(next)
+    subTabRefs.current[next]?.focus()
+  }, [subTab, selectSubTab])
+  const handleDataFlowSaved = useCallback((taskId: string, taskRefId: string | undefined, componentCount: number) => {
+    const hist = historyRef.current
+    if (!hist) return
+    hist.updateDataFlowComponentCountInPlace(taskId, taskRefId, componentCount)
+    setModel(hist.current)
+    setRevisionTick(t => t + 1)
+  }, [])
   const [designerMetrics, setDesignerMetrics] = useState<{
     readonly height: number | undefined
     readonly headersHeight: number
@@ -3532,7 +3572,7 @@ export default function PackageDesignerTab({
         </button>
       </> : <button type="button" className="ui-button primary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
         <Icon name="edit" />
-        <span>Edit</span>
+        <span>Edit…</span>
       </button>}
       {/* The bar folds from its end, so the actions used most come first. */}
       {selectedSingleExec.hasDataFlow && <button
@@ -3639,37 +3679,43 @@ export default function PackageDesignerTab({
     <div ref={headersWrapRef} className="ssis-designer-headers">
     {/* 36px Calm Pro Package Sub-Tab & Action Toolbar */}
     <div className="ssis-designer-bar" role="toolbar" aria-label={`${graphMeta.packageName} designer toolbar`}>
-      <div className="ssis-sub-tabs" role="tablist" aria-label="Package design surfaces">
+      <div className="ssis-sub-tabs" role="tablist" aria-label="Package design surfaces" onKeyDown={handleSubTabKeyDown}>
         <button
+          ref={el => { subTabRefs.current.controlFlow = el }}
           type="button"
           role="tab"
           aria-selected={subTab === 'controlFlow'}
+          tabIndex={subTab === 'controlFlow' ? 0 : -1}
           title="Control Flow"
           className={`ssis-sub-tab${subTab === 'controlFlow' ? ' is-active' : ''}`}
-          onClick={() => { setSubTab('controlFlow'); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
+          onClick={() => selectSubTab('controlFlow')}
         >
           <Icon name="ssis-controlflow" />
           <TabLabel text="Control Flow" />
         </button>
         <button
+          ref={el => { subTabRefs.current.dataFlow = el }}
           type="button"
           role="tab"
           aria-selected={subTab === 'dataFlow'}
+          tabIndex={subTab === 'dataFlow' ? 0 : -1}
           title="Data Flow"
           className={`ssis-sub-tab${subTab === 'dataFlow' ? ' is-active' : ''}`}
-          onClick={() => setSubTab('dataFlow')}
+          onClick={() => selectSubTab('dataFlow')}
         >
           <Icon name="ssis-dataflow" />
           <TabLabel text="Data Flow" />
           {dataFlowTasks.length > 0 && <span className="ssis-sub-tab-count">{dataFlowTasks.length}</span>}
         </button>
         <button
+          ref={el => { subTabRefs.current.eventHandlers = el }}
           type="button"
           role="tab"
           aria-selected={subTab === 'eventHandlers'}
+          tabIndex={subTab === 'eventHandlers' ? 0 : -1}
           title="Event Handlers"
           className={`ssis-sub-tab${subTab === 'eventHandlers' ? ' is-active' : ''}`}
-          onClick={() => { setSubTab('eventHandlers'); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
+          onClick={() => selectSubTab('eventHandlers')}
         >
           <Icon name="zap" />
           <TabLabel text="Event Handlers" />
@@ -4001,6 +4047,7 @@ export default function PackageDesignerTab({
             focusComponentSeq: dfFocusTarget?.seq ?? 0,
             focusOpenEditor: dfFocusTarget?.openEditor ?? false,
             onDirtyStateChange: setDataFlowDirty,
+            onDataFlowSaved: handleDataFlowSaved,
             flushDirtySessionsRef: flushDataFlowDirtyRef,
             externalReloadSeq: winFormsReloadSeq,
             onRunPackage: () => { void handleStartExecution('package') },

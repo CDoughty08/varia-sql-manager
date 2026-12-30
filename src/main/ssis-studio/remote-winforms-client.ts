@@ -42,7 +42,7 @@ function isValidRdpHost(host: string): boolean {
 
 export class SsisRemoteWinFormsUntrustedError extends Error {
   readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
-  constructor(message = 'This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening remote WinForms editors.') {
+  constructor(message = 'This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening remote Windows SSIS editors.') {
     super(message)
     this.name = 'SsisRemoteWinFormsUntrustedError'
   }
@@ -293,8 +293,8 @@ function isUserKeyPackageRead(readRes: { readonly protectionLevel?: string; read
 
 function createTier2AUserKeyRefusalError(canUseTier2B: boolean): Error {
   const msg = canUseTier2B
-    ? 'UserKey (DPAPI) encrypted packages cannot be opened over Tier 2A embedded WinForms streaming. Use Tier 2B RDS RemoteApp (Windows AD user session) or local Windows SSIS instead.'
-    : 'UserKey (DPAPI) encrypted packages cannot be opened over Tier 2A embedded WinForms streaming. They require local Windows SSIS or a Windows Server host configured for Tier 2B RDS RemoteApp (Windows AD user session).'
+    ? 'UserKey (DPAPI) encrypted packages cannot be opened in the streamed Windows SSIS editor (Tier 2A). Use Tier 2B RDS RemoteApp (Windows AD user session) or local Windows SSIS instead.'
+    : 'UserKey (DPAPI) encrypted packages cannot be opened in the streamed Windows SSIS editor (Tier 2A). They require local Windows SSIS or a Windows Server host configured for Tier 2B RDS RemoteApp (Windows AD user session).'
   return Object.assign(new Error(msg), { code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL' })
 }
 
@@ -326,7 +326,7 @@ function parseRawTiles(raw: unknown): readonly SsisRemoteWinFormsTile[] {
 }
 
 /**
- * Main-process Tier 2 Remote WinForms Escape Hatch client (PR 8B-3):
+ * Main-process Tier 2 remote Windows SSIS editor client (PR 8B-3):
  * - Tier 2A (`embedded-stream`): Streams GDI+ PNG tiles (<= 192 KiB/event) over `ssisHost.winforms.open`
  *   and forwards off-STA `input`, `clipboard`, and `resize` RPCs.
  * - Tier 2B (`rdp-remoteapp`): Allocates an atomically single-use opaque session via mTLS HTTP/2
@@ -358,7 +358,7 @@ export class RemoteWinFormsClient {
 
     const provider = this.deps.router.resolveExecutableProvider(input.targetId)
     if (!provider) {
-      throw new Error('No interactive Windows or paired Remote SSIS host is available for native WinForms editing.')
+      throw new Error('No interactive Windows or paired Remote SSIS host is available for the Windows SSIS editor.')
     }
 
     const caps = await this.deps.router.getProviderCapabilities(provider)
@@ -379,14 +379,14 @@ export class RemoteWinFormsClient {
           changed: false,
           cancelled: true,
           dialogResult: 'Unsupported',
-          message: 'Remote WinForms editing requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).',
+          message: 'The remote Windows SSIS editor requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).',
           code: 'WINFORMS_DESKTOP_UNAVAILABLE'
         }
       }
       if (requestedMode !== 'auto' && !supportedModes.includes(requestedMode)) {
         const msg = requestedMode === 'rdp-remoteapp'
           ? 'This remote host does not advertise verified Windows Server RDS RemoteApp support.'
-          : 'Remote WinForms streaming requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).'
+          : 'Streaming the remote Windows SSIS editor requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).'
         return {
           supported: false,
           sessionId: input.sessionId ?? randomUUID(),
@@ -497,7 +497,7 @@ export class RemoteWinFormsClient {
     applyUpdatedXml: (updatedXml: string) => Promise<PackageXmlSaveResult>
   ): Promise<SsisRemoteWinFormsOpenResult> {
     if (!provider.openWinForms) {
-      throw new Error(`${provider.label} does not support embedded WinForms streaming.`)
+      throw new Error(`${provider.label} does not support streaming the Windows SSIS editor.`)
     }
 
     const sessionId = input.sessionId ?? randomUUID()
@@ -615,7 +615,7 @@ export class RemoteWinFormsClient {
       if (stagedId && stagedGen !== undefined) {
         await provider.abortStage?.(stagedId, { generation: stagedGen }).catch(() => {})
       }
-      const message = error instanceof Error ? error.message : 'Remote WinForms stream failed.'
+      const message = error instanceof Error ? error.message : 'The remote Windows SSIS editor failed.'
       this.emit({
         type: 'winforms.sessionClosed',
         sessionId,
@@ -816,7 +816,7 @@ export class RemoteWinFormsClient {
         this.pendingRdpCleanups.delete(tempRdp.cleanup)
         await tempRdp.cleanup()
       }
-      const message = error instanceof Error ? error.message : 'RDS RemoteApp WinForms session failed.'
+      const message = error instanceof Error ? error.message : 'The Windows SSIS editor in the RDS RemoteApp failed.'
       emitSessionClosedOnce({
         changed: false,
         cancelled: true,
@@ -942,7 +942,7 @@ export class RemoteWinFormsClient {
         virtualOriginY: typeof ev.virtualOriginY === 'number' ? ev.virtualOriginY : 0,
         hostDesktopVisibleWarning: typeof ev.hostDesktopVisibleWarning === 'string'
           ? ev.hostDesktopVisibleWarning
-          : 'The native WinForms dialog is currently visible on the interactive Windows host desktop.'
+          : 'The Windows SSIS editor is currently visible on the interactive Windows host desktop.'
       })
     } else if (ev.type === 'winforms.frame') {
       const tiles = parseRawTiles(ev.tiles)

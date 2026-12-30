@@ -1772,9 +1772,9 @@ public sealed class RemoteSessionBridge
         if (WinFormsMethods.Contains(method))
         {
             if (!policy.AllowRemoteWinForms)
-                return ("POLICY_WINFORMS_DISABLED", "Remote WinForms editors are disabled by host policy (allowRemoteWinForms=false).");
+                return ("POLICY_WINFORMS_DISABLED", "Remote Windows SSIS editors are disabled by host policy (allowRemoteWinForms=false).");
             if (string.Equals(policy.Mode, RemotePolicyConfig.ModeWindowsService, StringComparison.Ordinal))
-                return ("SESSION0_UNSUPPORTED", "Tier 2A WinForms streaming requires interactive user-session mode; Windows Services run in Session 0.");
+                return ("SESSION0_UNSUPPORTED", "Streaming the Windows SSIS editor (Tier 2A) requires interactive user-session mode; Windows Services run in Session 0.");
         }
 
         // Strict security boundary: Tier 2A embedded WinForms streaming and service-hosted RPCs
@@ -1784,7 +1784,7 @@ public sealed class RemoteSessionBridge
         {
             return (
                 "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
-                "DPAPI UserKey (ProtectionLevel=1/4) forwarding is not permitted over service-hosted RPCs or Tier 2A embedded WinForms streaming; use local Windows SSIS or Tier 2B RDS RemoteApp (Windows AD user session).");
+                "DPAPI UserKey (ProtectionLevel=1/4) forwarding is not permitted over service-hosted RPCs or to the streamed Windows SSIS editor (Tier 2A); use local Windows SSIS or Tier 2B RDS RemoteApp (Windows AD user session).");
         }
 
         if (parameters.TryGetValue("packageEntryName", out var entryObj) && entryObj is string entryStr && !string.IsNullOrWhiteSpace(entryStr))

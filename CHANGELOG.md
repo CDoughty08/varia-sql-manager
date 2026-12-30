@@ -135,6 +135,23 @@
 - **The sample Data Viewer in the SSIS Studio guide** now lines up amounts on the right and shows only the buttons you can use.
 - **Comparison cards in the SSIS Studio guide** now appear in pairs, or one per row in a narrow window.
 - **Column Lineage saying there are no columns while a Data Flow loads:** The pane, and its Diagnostics tab, now say that they are loading, or that the Data Flow could not be loaded.
+- **SQL text landing in the variable field of an Execute SQL Task:** Changing **SQL Source Type** no longer copies the query into the field for the variable or file connection. The query is still there when you go back to **DirectInput**.
+- **An Execute SQL Task losing its query:** **Apply Changes** now asks for the variable or file connection when that field is empty, instead of saving the task without a statement.
+- **Synchronous outputs of a Script Component:** The check box is now always called **Synchronous (Input 0)**. It used to read **Asynchronous** while it was cleared.
+- **Wrong role in the title of the Script Component editor:** The title no longer says **Transform** after you choose another role.
+- **Wrong connections in Flat File and OLE DB editors:** The connection list now offers only connections of the right kind. The connection a component already has stays in the list.
+- **Short expression box in the Derived Column editor:** The **SSIS Expression** column now takes all free width and shows the whole expression in a tooltip.
+- **Two names for Microsoft's editors in SSIS Studio:** Buttons, menus and messages now all say **Windows SSIS editor**.
+- **Switching back from the Properties Grid of a task editor:** The button is now called **Editor View** instead of **Native View**.
+- **Very wide or tall diagrams in new SSIS layouts:** Tasks and components without any connection now go into a block of rows or columns when a single one would be too long. Diagrams you have arranged stay as they are.
+- **Fit to view cutting off large SSIS diagrams:** It can now zoom out further than 20%, so the whole diagram fits.
+- **Old component count on a Data Flow Task:** The card now shows the new count as soon as you save.
+- **Current value of a precedence constraint:** Its right-click menu now marks **Success**, **Failure** or **Completion**.
+- **Disabling a precedence constraint:** Its right-click menu now has **Disable** and **Enable**, like the bar above the canvas.
+- **Edit button above the SSIS canvas:** It is now called **Edit…** for both tasks and constraints.
+- **Keyboard use of the Control Flow, Data Flow and Event Handlers tabs:** They are now one Tab stop, and **Left**, **Right**, **Home** and **End** move between them.
+- **Flicker when an SSIS package opens:** The diagram, the minimap and the zoom buttons now appear together, in their final place.
+- **Different icon colors in the SSIS Toolbox:** An item's icon now has the same color in the Toolbox and on the canvas.
 - **Unsaved changes in Solution Explorer:** Projects, connections and closed packages changed in Properties now have the unsaved dot. When the changed item is out of sight in a closed folder, project or solution, the dot is on that instead.
 - **Open solutions with the same name** now show the folder that tells them apart, in Solution Explorer, tabs, the status bar and notices.
 - **Find in Solution in a small window or a side pane:** The search box, the categories and the lists stay in view without a scroll bar. Where space is tight, labels get shorter or become icons, and pointing at one shows its full name.

@@ -323,7 +323,6 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     ssisCanvasMultiSelected: target?.kind === 'ssisCanvas' && !!target.multiSelected,
     ssisCanvasNodeDisabled: target?.kind === 'ssisCanvas' && !!target.disabled,
     ssisCanvasContainerCollapsed: target?.kind === 'ssisCanvas' && !!target.collapsed,
-    ssisCanvasConstraintValue: target?.kind === 'ssisCanvas' ? target.constraintValue ?? '' : '',
     ssisCanvasConstraintOr: target?.kind === 'ssisCanvas' && !!target.constraintOr,
     ssisCanvasIsDataFlow: target?.kind === 'ssisCanvas' && !!target.isDataFlow,
     ssisCanvasTargetIsScript: target?.kind === 'ssisCanvas' && !!target.isScript
@@ -344,6 +343,7 @@ export function argsFor(target: MenuTarget): CommandArgs {
   if (target.kind === 'jobHistory' && target.row !== undefined) return { target, tabId: target.tabId, state: target.state ?? pressedJobKeys }
   const state = target.kind === 'searchHit' ? target.state
     : target.kind === 'explorer' && target.node?.kind === 'ssisPackage' ? { ssisPackageRunning: !!target.node.packageRunning }
+    : target.kind === 'ssisCanvas' && target.targetKind === 'constraint' ? { ssisCanvasConstraintValue: target.constraintValue ?? ('' as const) }
     : target.kind === 'output' && target.view === 'grid'
     ? { resultsGridTransposed: !!target.transposed, resultsGridComparison: target.resultKind === 'diff', comparisonInputsOpen: target.resultKind === 'diff' && !!target.inputsOpen,
       // The menu's row: a clicked cell's or row number's, or the active cell's a keyboard menu opens below; else (a header's

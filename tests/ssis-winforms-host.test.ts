@@ -288,7 +288,7 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     }
     expect(focused).toBe(true)
 
-    // Force-Close WinForms Host terminates sidecar cleanly, resolves pending open with { cancelled: true, forced: true }, and clears overlay!
+    // Force-Close Windows SSIS Editor terminates sidecar cleanly, resolves pending open with { cancelled: true, forced: true }, and clears overlay!
     const forceRes = await coordinator.forceClose()
     expect(forceRes).toEqual({ closed: true, hadActiveSession: true })
     expect(coordinator.activeSession).toBeNull()
@@ -423,7 +423,7 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
 
     const firstOpen = coordinator.open(baseParams)
     // Second open() starts immediately while firstOpen is still awaiting host.probe()!
-    await expect(coordinator.open(baseParams)).rejects.toThrow('Another native Windows SSIS editor dialog is already open')
+    await expect(coordinator.open(baseParams)).rejects.toThrow('Another Windows SSIS editor is already open')
     expect(probeSpy).toHaveBeenCalledTimes(1)
 
     resolveProbe({

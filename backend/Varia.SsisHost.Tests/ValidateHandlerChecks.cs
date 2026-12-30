@@ -564,7 +564,7 @@ internal static class ValidateHandlerChecks
             dontSaveSensitiveWithFlagXml,
             packagePassword: null,
             allowLocalUserKey: false,
-            operationLabel: "opening the native WinForms editor");
+            operationLabel: "opening the Windows SSIS editor");
         check(true, "DontSaveSensitive (0) package with bare DTS:Sensitive='1' passes without password");
 
         // 2. Issue #7D: Operation-specific error label (never says 'refreshing metadata' for WinForms/Execution).
@@ -575,13 +575,13 @@ internal static class ValidateHandlerChecks
                 lockedPwdXml,
                 packagePassword: null,
                 allowLocalUserKey: false,
-                operationLabel: "opening the native WinForms editor");
+                operationLabel: "opening the Windows SSIS editor");
             check(false, "Locked password package must throw INVALID_PASSWORD");
         }
         catch (RequestException ex)
         {
             check(ex.Code == "INVALID_PASSWORD"
-                && ex.Message.Contains("opening the native WinForms editor")
+                && ex.Message.Contains("opening the Windows SSIS editor")
                 && !ex.Message.Contains("refreshing metadata"),
                 $"Operation-specific password error avoids 'refreshing metadata' (got '{ex.Message}')");
         }

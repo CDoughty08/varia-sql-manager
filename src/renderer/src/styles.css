@@ -9030,13 +9030,14 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-toolbox-item:hover:not(.is-disabled) { background: var(--varia-list-hoverBackground); border-color: var(--varia-editorWidget-border); }
 .ssis-toolbox-item:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -2px; }
 .ssis-toolbox-item.is-disabled { opacity: 0.45; cursor: default; }
-.ssis-toolbox-ic { width: 22px; height: 22px; flex: none; border-radius: var(--varia-radius-sm); display: grid; place-items: center; background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); }
-.ssis-toolbox-ic.tone-accent { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); }
-.ssis-toolbox-ic.tone-blue { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
-.ssis-toolbox-ic.tone-purple { background: var(--varia-memoryPanel-packedBackground); color: var(--varia-memoryPanel-packedForeground); }
-.ssis-toolbox-ic.tone-teal { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
-.ssis-toolbox-ic.tone-warning { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
-.ssis-toolbox-ic.tone-success { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
+/* An item's icon as its card shows it on the canvas: in the same color, on the card's background. */
+.ssis-toolbox-ic { width: 22px; height: 22px; flex: none; border-radius: var(--varia-radius-sm); display: grid; place-items: center; background: var(--varia-editorWidget-background); color: var(--varia-statusPill-neutralForeground); }
+.ssis-toolbox-ic.tone-accent { color: var(--varia-focusBorder); }
+.ssis-toolbox-ic.tone-blue { color: var(--varia-charts-blue); }
+.ssis-toolbox-ic.tone-purple { color: var(--varia-charts-purple); }
+.ssis-toolbox-ic.tone-teal { color: var(--varia-charts-green); }
+.ssis-toolbox-ic.tone-warning { color: var(--varia-warningForeground); }
+.ssis-toolbox-ic.tone-success { color: var(--varia-successForeground); }
 .ssis-toolbox-ic:has(> .ssis-comp-icon-img), .ssis-cm-kind-ic:has(> .ssis-comp-icon-img) { background: var(--varia-button-secondaryHoverBackground); border: 1px solid var(--varia-button-border); }
 .ssis-comp-icon-img { display: block; object-fit: contain; pointer-events: none; user-select: none; image-rendering: auto; }
 .ssis-toolbox-copy { display: flex; flex-direction: column; min-width: 0; }
@@ -9068,6 +9069,8 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* Further in than elsewhere: the splitters beside a canvas lie over its edges. */
 .ssis-canvas-surface:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: -6px; }
 .ssis-canvas-surface > canvas { display: block; }
+/* Until the first drawing, so that the diagram, the minimap and the zoom buttons appear together. Their boxes stay, which the first fit measures. */
+.ssis-canvas-shell[data-undrawn] > .ssis-canvas-hud-bl, .ssis-canvas-shell[data-undrawn] > .ssis-minimap, .ssis-canvas-shell[data-undrawn] > .ssis-canvas-empty-hint, .ssis-canvas-shell[data-undrawn] > .ssis-canvas-surface > canvas { visibility: hidden; }
 .ssis-canvas-fallback { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); z-index: 10; text-align: center; padding: var(--varia-space-5); }
 .ssis-canvas-fallback.is-error { color: var(--varia-errorForeground); }
 .ssis-canvas-empty-hint { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-radius: var(--varia-radius-pill); background: var(--varia-menu-background); border: 1px dashed var(--varia-editorWidget-border); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); pointer-events: none; z-index: 2; }
@@ -10022,13 +10025,18 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-ed-table .ssis-ed-dir-select { min-width: 112px; }
 .ssis-ed-dc-table th { padding: 7px 6px; }
 .ssis-ed-dc-table td { padding: 6px 5px; }
-.ssis-ed-dc-table .ssis-ed-expr-cell { min-width: 176px; }
+.ssis-ed-dc-table .ssis-ed-dc-expr-col { width: 100%; }
+.ssis-ed-dc-table .ssis-ed-col-name { width: 118px; min-width: 104px; }
+.ssis-ed-dc-table .ssis-ed-action-select { width: 144px; min-width: 144px; }
+.ssis-ed-dc-table .ssis-ed-type-select { width: 148px; min-width: 136px; }
+.ssis-ed-dc-table .ssis-ed-expr-cell { min-width: 240px; }
 .ssis-ed-type-nums { display: inline-flex; align-items: center; gap: 4px; min-width: 84px; }
 .ssis-ed-disp-pair { display: flex; flex-direction: column; gap: 4px; min-width: 152px; }
 .ssis-ed-table .ui-field.ssis-ed-num-sm { width: 64px; min-width: 56px; }
 .ssis-ed-dc-table .ui-field.ssis-ed-num-sm { width: 52px; min-width: 48px; }
 .ssis-ed-dc-table .ssis-ed-type-nums { min-width: 108px; }
-.ssis-ed-dc-table .ssis-ed-disp-pair { min-width: 144px; }
+.ssis-ed-dc-table .ssis-ed-disp-pair { width: 146px; min-width: 146px; }
+@media (min-width: 1300px) { .ssis-ed-dc-table .ssis-ed-type-select { width: 212px; } }
 .ssis-ed-disp-pair > select.ui-field { height: 26px; min-height: 26px; font-size: var(--varia-size-xs); }
 .ssis-ed-row-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; white-space: nowrap; }
 

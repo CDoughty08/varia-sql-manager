@@ -30,7 +30,7 @@ import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { intersects, viewport, zoomAt, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
-import { areClear, CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, cutShare, isOnCanvas, isSameRect, MIN_READABLE_SCALE, needsRefit, unionRect, withRoom, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
+import { areClear, CANVAS_TOP_INSET, computeFitCamera, computeKeepInViewCamera, computeResetCamera, computeRevealCamera, computeRevealItemsCamera, cutShare, isOnCanvas, isSameRect, MIN_FIT_SCALE, MIN_READABLE_SCALE, needsRefit, unionRect, withRoom, type CanvasCamera, type CanvasOverlays } from './canvas-overlays'
 import { canvasStatusLabels } from '../run-status-labels'
 import {
   CARD_BADGE_HEIGHT,
@@ -154,6 +154,8 @@ export interface SsisCanvasOptions {
   onDoubleClickConstraint(constraintId: string): void
   onCameraChanged(camera: CanvasCamera, viewportWidth: number, viewportHeight: number, userInitiated: boolean): void
   onInitialized?(): void
+  /** After each drawing, in its frame. */
+  onDrawn?(): void
   onFailed(): void
 }
 
@@ -377,6 +379,8 @@ export class SsisCanvasEngine {
   private get width(): number { return this.host.width }
   private get height(): number { return this.host.height }
   private invalidate(): void { this.host.invalidate() }
+  /** Draws once more, changed or not. */
+  redraw(): void { this.invalidate() }
 
   private syncLiveTelemetry(): void {
     const cfRunning = Boolean(
@@ -413,6 +417,11 @@ export class SsisCanvasEngine {
 
   isReady(): boolean {
     return this.placed && !this.disposed
+  }
+
+  /** Whether a drawing comes by itself. A canvas without a WebGL context, such as one over the budget, waits for the user. */
+  canDraw(): boolean {
+    return this.host.state === 'initializing' || this.host.state === 'live'
   }
 
   setActive(active: boolean): void {
@@ -761,7 +770,7 @@ export class SsisCanvasEngine {
   }
 
   private zoomAbout(screenX: number, screenY: number, factor: number): void {
-    const nextScale = Math.max(0.15, Math.min(2.5, this.camera.scale * factor))
+    const nextScale = Math.max(MIN_FIT_SCALE, Math.min(2.5, this.camera.scale * factor))
     this.moveCamera(zoomAt(this.camera, screenX, screenY, nextScale / this.camera.scale), true, true)
   }
 
@@ -780,7 +789,7 @@ export class SsisCanvasEngine {
     this.camera = {
       x: camera.x,
       y: camera.y,
-      scale: Math.max(0.15, Math.min(2.5, camera.scale)),
+      scale: Math.max(MIN_FIT_SCALE, Math.min(2.5, camera.scale)),
       ...(camera.fit ? { fit: camera.fit } : {})
     }
     if (notify) this.options.onCameraChanged(this.getCamera(), this.width, this.height, userInitiated)
@@ -1553,6 +1562,7 @@ export class SsisCanvasEngine {
     // M-07: Never call global TexturePool.clear(true) during normal draws (evicts textures of sibling PixiJS canvases).
     app.render()
     prunePixiTextCache(app)
+    if (this.placed) this.options.onDrawn?.()
   }
 
   private drawDropContainer(g: Graphics, container: Rect, c: SsisCanvasColors): void {
@@ -2782,7 +2792,7 @@ export class SsisCanvasEngine {
       const subText = node.executable.disabled
         ? `${spec.label} · Disabled`
         : node.executable.kind === 'DataFlow' && node.executable.dataFlowComponentCount > 0
-          ? `${spec.label} · ${node.executable.dataFlowComponentCount} comps`
+          ? `${spec.label} · ${node.executable.dataFlowComponentCount} ${node.executable.dataFlowComponentCount === 1 ? 'component' : 'components'}`
           : (node.executable.description?.trim() || spec.label)
       putLabel(
         `s:${node.id}`,

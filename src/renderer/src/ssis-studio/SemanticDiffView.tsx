@@ -35,6 +35,7 @@ import { buildDataFlowScene } from './canvas/DataFlowGraph'
 import { useSsisPalette } from './canvas/canvas-colors'
 import type { CanvasOverlays } from './canvas/canvas-overlays'
 import type { SsisCanvasColors, SsisCanvasEngine, SsisCanvasOptions } from './canvas/SsisCanvasEngine'
+import { getLoadedCanvasEngine, loadCanvasEngine, type SsisCanvasEngineClass } from './canvas/canvas-engine-loader'
 import BarChoice from './BarChoice'
 import MonacoDiffField from './MonacoDiffField'
 import { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
@@ -295,7 +296,7 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
     if (!container || webglFailed) return
     let cancelled = false
 
-    void import('./canvas/SsisCanvasEngine').then(({ SsisCanvasEngine: EngineClass }) => {
+    const mountEngine = (EngineClass: SsisCanvasEngineClass) => {
       if (cancelled || !hostRef.current) return
       const cur = latestRef.current
       const options: SsisCanvasOptions = {
@@ -346,9 +347,15 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
       engineRef.current = engine
       prevSurfaceIdentityRef.current = surfaceIdentity
       syncEngineToLatest(engine, true)
-    }).catch(() => {
-      if (!cancelled) setWebglFailed(true)
-    })
+    }
+
+    const fail = () => { if (!cancelled) setWebglFailed(true) }
+    const cached = getLoadedCanvasEngine()
+    if (cached) {
+      try { mountEngine(cached) } catch { fail() }
+    } else {
+      void loadCanvasEngine().then(mountEngine).catch(fail)
+    }
 
     return () => {
       cancelled = true

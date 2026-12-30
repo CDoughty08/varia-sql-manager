@@ -616,16 +616,28 @@ export function ssisStudioContribution({
       run: args => {
         const target = ssisCanvasOf(args)
         const ctrl = getSsisCanvasController(target?.packageId)
-        if (ctrl?.setDisabled) ctrl.setDisabled(true, target?.nodeId)
-        else ctrl?.toggleDisable(target?.nodeId)
+        if (ctrl?.setDisabled) {
+          if (target?.constraintId) ctrl.setDisabled(true, target.nodeId, target.constraintId)
+          else ctrl.setDisabled(true, target?.nodeId)
+        } else if (target?.constraintId) {
+          ctrl?.toggleDisable(target.nodeId, target.constraintId)
+        } else {
+          ctrl?.toggleDisable(target?.nodeId)
+        }
       }
     }),
     commands.register('ssisCanvas.enable', {
       run: args => {
         const target = ssisCanvasOf(args)
         const ctrl = getSsisCanvasController(target?.packageId)
-        if (ctrl?.setDisabled) ctrl.setDisabled(false, target?.nodeId)
-        else ctrl?.toggleDisable(target?.nodeId)
+        if (ctrl?.setDisabled) {
+          if (target?.constraintId) ctrl.setDisabled(false, target.nodeId, target.constraintId)
+          else ctrl.setDisabled(false, target?.nodeId)
+        } else if (target?.constraintId) {
+          ctrl?.toggleDisable(target.nodeId, target.constraintId)
+        } else {
+          ctrl?.toggleDisable(target?.nodeId)
+        }
       }
     }),
     commands.register('ssisCanvas.collapseContainer', {

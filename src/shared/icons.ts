@@ -55,7 +55,7 @@ export const svgIcons = {
   'ssis-solution': { path: 'M2.5 3.5h11v4h-11ZM2.5 9.5h5v4h-5ZM8.5 9.5h5v4h-5Z', use: 'SSIS Studio: multi-project solutions (.sln / .slnx).' },
   'ssis-project': { path: 'M2.5 3.5h4l1.5 2h5.5v8h-11ZM5.5 8.5h5M5.5 11.5h3.5', use: 'SSIS Studio: projects (.dtproj).' },
   'ssis-script': { path: 'M5.5 4.5l-3 3.5 3 3.5M10.5 4.5l3 3.5-3 3.5M9 3.5l-2 9', use: 'SSIS Studio: C# Script Task and Script Component editors.' },
-  'ssis-host': { path: 'M2.5 2.5h11v11h-11ZM2.5 5.5h11M5.5 8.5l2 1.5-2 1.5M8.5 11.5h2', use: 'SSIS Studio: native Windows Varia.SsisHost runtime and WinForms editors.' },
+  'ssis-host': { path: 'M2.5 2.5h11v11h-11ZM2.5 5.5h11M5.5 8.5l2 1.5-2 1.5M8.5 11.5h2', use: 'SSIS Studio: Windows Varia.SsisHost runtime and Windows SSIS editors.' },
   'ssis-workspace-switch': { path: 'M3.5 5.5h9M10.5 3.5l2 2-2 2M12.5 10.5h-9M5.5 8.5l-2 2 2 2', use: 'Toggle between SQL Workbench and SSIS Studio workspaces.' },
   drive: { path: 'M2.5 9.5 4 3.5h8l1.5 6M3.5 9.5h9a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1ZM10.5 11.5h1', use: 'Drives in the server file picker.' },
   'ssis-environment': { path: 'M2.5 3.5h11M2.5 7.5h11M2.5 11.5h7M13.5 11.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z', use: 'Integration Services environments (planned).' },

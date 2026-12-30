@@ -49,6 +49,7 @@ vi.mock('../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine', () => {
 
     setRunActive() {}
     isReady(): boolean { return true }
+    canDraw(): boolean { return true }
     getCamera(): Camera { return this.camera }
     getViewportSize(): { width: number; height: number } { return { width: 960, height: 600 } }
     setCamera(cam: Camera, userInitiated = false): void {
