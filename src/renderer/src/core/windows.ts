@@ -329,12 +329,24 @@ export function observeModalMutations(
   }
 }
 
-/** Calls `opened` when a modal dialog appears in `doc` (one `[aria-modal="true"]` where there was none). */
+const isHiddenWorkspaceModal = (element: Element | null | undefined): boolean =>
+  typeof element?.closest === 'function' && !!element.closest('[data-workspace-hidden="true"]')
+
+/** All visible `[aria-modal="true"]` elements in `doc`, skipping modals inside hidden workspace layers (`[data-workspace-hidden="true"]`). */
+export function visibleModalsIn(doc: Document | null | undefined): Element[] {
+  if (!doc) return []
+  if (typeof doc.querySelectorAll === 'function') {
+    return [...doc.querySelectorAll('[aria-modal="true"]')].filter(element => !isHiddenWorkspaceModal(element))
+  }
+  const single = typeof doc.querySelector === 'function' ? doc.querySelector('[aria-modal="true"]') : null
+  return single && !isHiddenWorkspaceModal(single) ? [single] : []
+}
+
+/** Calls `opened` when a modal dialog appears in `doc` (one visible `[aria-modal="true"]` where there was none). */
 export function watchModals(doc: Document, opened: () => void, options?: WatchModalsOptions): Disposable {
-  const selector = '[aria-modal="true"]'
-  let open = !!doc.querySelector(selector)
+  let open = visibleModalsIn(doc).length > 0
   return observeModalMutations(doc, () => {
-    const now = !!doc.querySelector(selector)
+    const now = visibleModalsIn(doc).length > 0
     if (now && !open) opened()
     open = now
   }, options)

@@ -1,8 +1,7 @@
 import { isElement } from './focus'
 import type { Disposable } from './types'
-import { observeModalMutations, type WatchModalsOptions } from './windows'
+import { observeModalMutations, visibleModalsIn, type WatchModalsOptions } from './windows'
 
-const modalSelector = '[aria-modal="true"]'
 const focusable = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])'
 
 const isInert = (element: HTMLElement): boolean => element.inert === true || element.hasAttribute('inert')
@@ -13,7 +12,7 @@ const setInert = (element: HTMLElement, value: boolean): void => {
 }
 
 const topModalIn = (doc: Document): HTMLElement | undefined => {
-  const list = doc.querySelectorAll(modalSelector)
+  const list = visibleModalsIn(doc)
   for (let index = list.length - 1; index >= 0; index--) {
     const candidate = list[index]
     if (isElement(candidate)) return candidate
@@ -236,7 +235,8 @@ export function guardModals(doc: Document, options?: WatchModalsOptions): ModalG
   doc.addEventListener('focusout', onFocusOut, true)
   return {
     setRoots: next => {
-      if (modalObserver.setRoots(next)) syncInert()
+      modalObserver.setRoots(next)
+      syncInert()
     },
     dispose: () => {
       if (guards.get(doc) === handle) guards.delete(doc)
