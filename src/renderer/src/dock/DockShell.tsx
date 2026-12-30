@@ -16,7 +16,7 @@ import { paneDrag } from '../popouts/drag'
 import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
 import type { PaneLocation } from '../services/panes'
 import { computeReturnLocation, dockComponents, dockThemes, EmptyWorkspace, PaneContext, paneHost, PaneShellContext, PaneTab, RestoredContext, type DockShellProps, type PanelPlacementDefaults, type PaneHosts, type PaneShellContextValue, type ReturnLocation, type WorkspaceShellHandle } from './dock-chrome'
-import { dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdSavedWidths, keepDockSizes, sizeNow, widthToKeep, type DockSizes, type WantedSize } from './dock-sizes'
+import { dockAxis, dockLanding, dockLayout, fitDock, holdDockSizes, holdReturnSizes, holdSavedWidths, keepDockSizes, sizeNow, widthToKeep, type DockSizes, type WantedSize } from './dock-sizes'
 import { DockPopoutManager, type DockPopoutRecord } from './DockPopoutManager'
 import LayoutManagerDialog from './LayoutManagerDialog'
 
@@ -67,6 +67,9 @@ function DockShellInner<
   const pendingReveals = useRef(new Map<TPaneId, { focus?: boolean; raise?: boolean; raiseInactive?: boolean }>())
   const persistBlocked = useRef(false)
   const lastPersisted = useRef('')
+  const panelsChanged = useRef(false)
+  const returnSizes = useRef<(ReturnType<typeof holdReturnSizes> & { minimized: boolean }) | null>(null)
+  const saving = useRef(0)
   const layoutErrorKey = workspace === 'sql' ? 'global:layout' : `global:layout:${workspace}`
   const reportLayoutError = (text: string) => {
     workbench.notifications?.notify({ key: layoutErrorKey, severity: 'error', priority: 'high', autoHide: false, message: text })
@@ -252,6 +255,7 @@ function DockShellInner<
       const group = api.addGroup({ direction: side === 'top' ? 'above' : side === 'bottom' ? 'below' : side })
       panel.api.moveTo({ group, position: 'center' })
     }, sizeOn(api, id, side))
+    changed('panels')
     focusMoved(id, fromWindow)
   }
 
@@ -263,6 +267,7 @@ function DockShellInner<
     if (!panel || !target || id === other) return
     rememberDock(id)
     keepDockSizes(apiRef.current!, [id], () => panel.api.moveTo({ group: target.group, position: 'center' }))
+    changed('panels')
     focusMoved(id, fromWindow)
   }
 
@@ -431,6 +436,69 @@ function DockShellInner<
       return
     }
     const held = dockHolder()
+    arrangePanels(() => revealPanel(api, id))
+    publishVisibility(api)
+    if (options?.focus || options?.raise) focusWindowOf(root.current)
+    if (options?.focus) focusPane(id)
+    else if (options?.raise) focusReturned(id)
+    else focusCovered(held, id)
+  }
+
+  // A return can be followed by a drop into a specific group or side. Keep the final measured
+  // placement in case the host is minimized before the debounced save or quit.
+  function arrangePanels(change: () => void) {
+    const api = apiRef.current
+    if (!api) return
+    withDockRoom(api, () => {
+      change()
+      if (panelsChanged.current) returnSizes.current = { ...holdReturnSizes(api), minimized: false }
+    })
+  }
+
+  function hasDockRoom(api: DockviewApi) {
+    return api.width > 0 && api.height > 0 && api.width >= api.minimumWidth && api.height >= api.minimumHeight &&
+      api.groups.every(group => api.width >= (group.activePanel?.minimumWidth ?? 0))
+  }
+
+  // A save can finish between returning two tabs. Keep the split until the real host has room again.
+  function restoreReturnSizes(api: DockviewApi) {
+    if (!returnSizes.current?.minimized) return
+    if (!hasDockRoom(api)) {
+      if (returnSizes.current.resized(!hiddenRef.current)) panelsChanged.current = true
+      return
+    }
+    const { restore } = returnSizes.current
+    returnSizes.current = null
+    restore()
+  }
+
+  // Dockview can clamp an unmeasured host to a size smaller than its panels' minimums. Use the last
+  // saved space for a hidden return, including its split sizes, without changing the actual host bounds.
+  function withDockRoom<T>(api: DockviewApi, run: () => T): T {
+    const { width, height } = api
+    if (hasDockRoom(api) || (width > 0 && height > 0 && !hiddenRef.current && !returnSizes.current)) {
+      restoreReturnSizes(api)
+      return run()
+    }
+    const saved = stateRef.current.current?.grid
+    const room = saved && saved.width > 0 && saved.height > 0 ? saved : propsRef.current.defaultLayout(width, height).grid
+    const sizes = returnSizes.current
+    returnSizes.current = null
+    try {
+      api.layout(room.width, room.height)
+      fitDock(api)
+      sizes?.restore()
+      return run()
+    } finally {
+      const sizes = holdReturnSizes(api)
+      api.layout(width, height)
+      fitDock(api)
+      sizes.resized(false)
+      returnSizes.current = { ...sizes, minimized: true }
+    }
+  }
+
+  function revealPanel(api: DockviewApi, id: TPaneId) {
     let panel = api.getPanel(id)
     if (!panel) {
       const previous = returnLocations.current[id]
@@ -456,11 +524,6 @@ function DockShellInner<
     if (!panel.group.api.isVisible) panel.group.api.setVisible(true)
     if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
     if (!panel.api.isActive) panel.api.setActive()
-    publishVisibility(api)
-    if (options?.focus || options?.raise) focusWindowOf(root.current)
-    if (options?.focus) focusPane(id)
-    else if (options?.raise) focusReturned(id)
-    else focusCovered(held, id)
   }
 
   function uncover(id: TPaneId) {
@@ -480,29 +543,48 @@ function DockShellInner<
     cancelTimer()
     if (!ready.current || persistBlocked.current) throw new Error('Window layouts cannot be saved this session. Restart Varia to retry.')
     const text = JSON.stringify(next)
-    if (text === lastPersisted.current) return
-    unwrap(await propsRef.current.saveLayouts(next))
-    lastPersisted.current = text
-    clearLayoutError()
+    // Main serializes writes. A pending detach can still replace the last completed layout after a return.
+    if (!saving.current && text === lastPersisted.current) return
+    saving.current++
+    try {
+      unwrap(await propsRef.current.saveLayouts(next))
+      lastPersisted.current = text
+      clearLayoutError()
+    } finally { saving.current-- }
   }
   async function flush() {
     if (!ready.current || persistBlocked.current) return
     const api = apiRef.current
-    if (hiddenRef.current) {
-      if (!api || !stateRef.current.current) return
-      const popped = popoutManager.snapshot()
-      const next = { ...stateRef.current, current: propsRef.current.mergeHiddenPopoutLayout(stateRef.current.current, popped) }
-      stateRef.current = next
-      await persist(next)
-      return
+    if (!api) return
+    // Quit can precede Dockview's buffered event for a divider drag.
+    if (!hiddenRef.current && returnSizes.current?.minimized) fitDock(api)
+    restoreReturnSizes(api)
+    const previous = stateRef.current.current
+    // A hidden workspace keeps its saved grid through resizes and changes inside a popout. Once a panel
+    // crosses the boundary, save both sides together, even if we are quitting before it becomes visible.
+    let current: TLayout
+    // A temporary measurement also emits a resize. While still minimized, that event must not start
+    // another measurement on every autosave.
+    if (!panelsChanged.current && (hiddenRef.current || (returnSizes.current?.minimized && !hasDockRoom(api)))) {
+      if (!previous) return
+      current = propsRef.current.mergeHiddenPopoutLayout(previous, popoutManager.snapshot())
+    } else {
+      if (!panelsChanged.current && (api.width <= 0 || api.height <= 0)) return
+      current = withDockRoom(api, snapshot)
     }
-    if (!api || api.width <= 0 || api.height <= 0) return
-    const next = { ...stateRef.current, current: snapshot() }
+    panelsChanged.current = false
+    if (!returnSizes.current?.minimized) returnSizes.current = null
+    const next = { ...stateRef.current, current }
     stateRef.current = next
     await persist(next)
   }
-  function changed(source: 'grid' | 'popout' = 'grid') {
-    if (restoring.current || !ready.current || persistBlocked.current || closing.current || (source === 'grid' && hiddenRef.current)) return
+  function changed(source: 'grid' | 'popout' | 'panels' = 'grid') {
+    if (restoring.current || !ready.current || persistBlocked.current) return
+    if (source === 'panels') {
+      panelsChanged.current = true
+      returnSizes.current = null
+    }
+    if (closing.current || (source === 'grid' && hiddenRef.current)) return
     cancelTimer()
     timer.current = setTimeout(() => {
       void flush().catch(err => reportLayoutError('Could not remember window layout: ' + errorText(err)))
@@ -529,7 +611,7 @@ function DockShellInner<
     } finally { restoring.current = false }
     popoutManager.syncWindows(validated.windows ?? [])
     if (ready.current) { publishVisibility(api); focusRelaid(held) }
-    changed()
+    changed('panels')
   }
 
   async function applyAsync(layout: TLayout): Promise<boolean> {
@@ -597,8 +679,8 @@ function DockShellInner<
     location,
     moveToWindow: id => { popOut([id]) },
     moveToMainWindow: id => moveToMainWindow(id),
-    dockAt,
-    tabWith,
+    dockAt: (id, side) => arrangePanels(() => dockAt(id, side)),
+    tabWith: (id, other) => arrangePanels(() => tabWith(id, other)),
     flush: async closingNow => {
       if (closingNow) { cancelTimer(); closing.current = true; popoutManager.beginClose() }
       await flush()
@@ -681,6 +763,7 @@ function DockShellInner<
       ready.current = true
       const layout = api.onDidLayoutChange(() => {
         fitDock(api)
+        if (!restoring.current) restoreReturnSizes(api)
         if (hiddenRef.current) {
           if (!restoring.current) publishVisibility(api)
           return
@@ -688,11 +771,22 @@ function DockShellInner<
         propsRef.current.onLayoutChange?.(api)
         syncHeaders(api); changed(); publishVisibility(api)
       })
-      const maximized = api.onDidMaximizedGroupChange(() => publishVisibility(api))
-      const syncPanel = () => { syncHeaders(api); if (!restoring.current) publishVisibility(api) }
-      const panelEvents = [api.onDidAddPanel(syncPanel), api.onDidRemovePanel(syncPanel), api.onDidAddGroup(() => syncHeaders(api))]
+      // Dockview moves and tab selections can happen without adding or removing a panel. Keep them
+      // distinct from resize notifications even if we quit before the buffered layout event.
+      const interaction = () => {
+        if (returnSizes.current?.minimized && !restoring.current && !hiddenRef.current) panelsChanged.current = true
+      }
+      const maximized = api.onDidMaximizedGroupChange(() => { interaction(); publishVisibility(api) })
+      const syncPanel = () => { syncHeaders(api); changed('panels'); if (!restoring.current) publishVisibility(api) }
+      const panelEvents = [
+        api.onDidAddPanel(syncPanel), api.onDidRemovePanel(syncPanel), api.onDidAddGroup(() => syncHeaders(api)),
+        api.onDidMovePanel(interaction), api.onDidActivePanelChange(interaction)
+      ]
       const shellRoot = root.current!
-      const narrowed = observeResize(shellRoot, () => fitDock(api, shellRoot.clientWidth, shellRoot.clientHeight))
+      const narrowed = observeResize(shellRoot, () => {
+        fitDock(api, shellRoot.clientWidth, shellRoot.clientHeight)
+        restoreReturnSizes(api)
+      })
       guides.current = new DockingGuides(
         api,
         shellRoot,
@@ -736,7 +830,8 @@ function DockShellInner<
         if (!pane) return
         ev.preventDefault(); ev.stopPropagation()
         paneDrag.end()
-        moveToMainWindow(pane, guides.current?.dragDrop(ev.clientX, ev.clientY))
+        const target = guides.current?.dragDrop(ev.clientX, ev.clientY)
+        arrangePanels(() => moveToMainWindow(pane, target))
         window.focus()
       }
       shellRoot.addEventListener('dragover', over, true)

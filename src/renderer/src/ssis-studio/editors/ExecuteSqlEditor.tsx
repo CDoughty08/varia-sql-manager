@@ -24,6 +24,7 @@ import MonacoSqlField from './MonacoSqlField'
 import type { SsisScriptVariableOption } from './SsisEditorModal'
 import VariableNameField, { useMappedVariables, VariableNameList } from './VariableNameField'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
+import DialogFooter from '../../kit/DialogFooter'
 import TabLabel from '../../kit/TabLabel'
 import { useExpressionOpener, useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
@@ -760,7 +761,7 @@ export default function ExecuteSqlEditor({
       </div>}
     </div>
 
-    <div className="ssis-ed-footer">
+    <DialogFooter className="ssis-ed-footer" wrap>
       {onOpenWinForms && <button
         type="button"
         className="ui-button"
@@ -772,12 +773,12 @@ export default function ExecuteSqlEditor({
         <Icon name="ssis-host" />
         <span>Open Windows SSIS Editor…</span>
       </button>}
-      <div className="ssis-ed-spacer" />
+      <span className="dialog-footer-spacer" />
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
-    </div>
+    </DialogFooter>
   </div>
 }

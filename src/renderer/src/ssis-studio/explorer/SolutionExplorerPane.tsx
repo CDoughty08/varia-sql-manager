@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type MouseEvent } from 'react'
+import { gitDiffTitle } from '../../../../shared/page-title'
 import type {
   SsisProjectSummary,
   SsisRecentView,
@@ -137,7 +138,7 @@ export default function SolutionExplorerPane({
     {hasWorkspace && allProjects.length > 0 && onDeploy && <button type="button" className="icon-button" title={anyLoaded ? 'Build & Deploy to SSISDB…' : 'Load a project first.'} aria-label="Build and Deploy to SSISDB" disabled={busy || !anyLoaded} onClick={() => onDeploy()}>
       <Icon name="ssis-deploy" />
     </button>}
-    {hasWorkspace && onCompareGitDiff && <button type="button" className="icon-button" title="Compare with Git HEAD / Branch / PR…" aria-label="Compare with Git HEAD, Branch, or PR" disabled={busy} onClick={() => onCompareGitDiff()}>
+    {hasWorkspace && onCompareGitDiff && <button type="button" className="icon-button" title={gitDiffTitle + '…'} aria-label={gitDiffTitle} disabled={busy} onClick={() => onCompareGitDiff()}>
       <Icon name="git-compare" />
     </button>}
     <button
@@ -217,7 +218,7 @@ export default function SolutionExplorerPane({
         </span>
         <button
           type="button"
-          className="ssis-inline-pill is-accent"
+          className="ssis-inline-pill is-outline"
           disabled={busy}
           onClick={() => onUnlockProject(lockedProjects[0]!.id)}
         >

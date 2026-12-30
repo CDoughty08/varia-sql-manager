@@ -1,11 +1,12 @@
 // The Integration Services Operations document (D-ssis 6.2): what opens it, the presets SSMS's Active Operations dialog and
 // All Executions, All Validations and All Operations reports become, and its commands. The live source it shows, ssis.operations,
 // is in src/shared/live/catalog.ts; its kinds, statuses, tiles and tones are in ./catalog.ts. Erasable TypeScript (no enums).
+import { pageTitle } from '../page-title.ts'
 import { openStatuses, operationStatuses, operationTypes, stoppableOperationTypes, type OperationKind } from './catalog.ts'
 
 /** The document's title (its crumbs name the server and SSISDB), and its tab's: "Operations - SQL01". */
 export const operationsTitle = 'Operations'
-export const operationsTabName = (server: string): string => `Operations - ${server}`
+export const operationsTabName = (server: string): string => pageTitle(operationsTitle, server)
 
 /** What opens the document, and the filters each opens it with (its window and limit come from the settings). */
 export const operationsPresets = ['active', 'executions', 'validations', 'operations'] as const

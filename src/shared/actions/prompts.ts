@@ -69,6 +69,7 @@ export const actionPromptRequestSchema = z.discriminatedUnion('prompt', [
   z.object({ prompt: z.literal('renameDatabase'), facts: renameDatabaseFactsSchema }).strict(),
   z.object({ prompt: z.literal('disableLogin'), facts: disableLoginFactsSchema }).strict(),
   z.object({ prompt: z.literal('disableChangeTracking'), facts: disableChangeTrackingFactsSchema }).strict(),
+  z.object({ prompt: z.literal('ssisCloseRunningTab'), facts: z.object({ name: z.string().min(1).max(promptLimits.tabName) }).strict() }).strict(),
   z.object({ prompt: z.literal('ssisStopRuns'), facts: ssisStopRunsFactsSchema }).strict()
 ])
 export type ActionPromptRequest = z.infer<typeof actionPromptRequestSchema>
@@ -149,6 +150,20 @@ export const actionPrompts = {
     defaultAnswer: () => 'cancel',
     cancelAnswer: 'cancel'
   } satisfies ActionPromptSpec<'disableChangeTracking', 'apply' | 'cancel'>,
+  ssisCloseRunningTab: {
+    title: 'Close Running Package',
+    message: facts => `Close the tab for ${show(facts.name)} while the package is running?`,
+    detail: () => [
+      'If you keep the package running, output and the timeline continue to update. You can stop the run from Solution Explorer.'
+    ],
+    buttons: () => [
+      { answer: 'stop', label: 'Stop and Close' },
+      { answer: 'keepRunning', label: 'Keep Running and Close' },
+      { answer: 'cancel', label: 'Cancel' }
+    ],
+    defaultAnswer: () => 'cancel',
+    cancelAnswer: 'cancel'
+  } satisfies ActionPromptSpec<'ssisCloseRunningTab', 'stop' | 'keepRunning' | 'cancel'>,
   ssisStopRuns: {
     title: 'Stop Running SSIS Packages',
     message: facts => facts.count === 1 ? 'Stop the running SSIS package and continue?' : `Stop ${plural(facts.count, 'running SSIS package', 'running SSIS packages')} and continue?`,

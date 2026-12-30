@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IconId } from '../../../shared/icons'
+import { gitDiffTitle } from '../../../shared/page-title'
 import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -309,7 +310,7 @@ export default function SolutionOverviewTab({
               </button>}
               <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenSemanticDiff(solId ? { solutionId: solId } : undefined)}>
                 <Icon name="git-compare" />
-                <span>Git Diff…</span>
+                <span>{gitDiffTitle}…</span>
               </button>
               {!isStandalone && <button
                 type="button"

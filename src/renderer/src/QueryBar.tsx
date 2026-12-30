@@ -443,7 +443,7 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
   const [lockPopoverOpen, setLockPopoverOpen] = useState(false)
   const lastBlockedAt = useRef<number | undefined>(undefined)
   useEffect(() => {
-    if (busy) {
+    if (busy || running) {
       if (lockPopoverOpen) setLockPopoverOpen(false)
       return
     }
@@ -454,7 +454,7 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
       lastBlockedAt.current = undefined
       setLockPopoverOpen(false)
     }
-  }, [readOnlyBlocked, busy, lockPopoverOpen])
+  }, [readOnlyBlocked, busy, running, lockPopoverOpen])
   const scope = useExecutionScope(tabId)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
@@ -590,10 +590,11 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
       {tab && documentKind(tab) === 'sql' && !isCross && <ReadOnlyLockChip
         tabId={tab.id}
         locked={!!tab.readOnlyLock}
-        disabled={busy}
+        disabled={busy || running}
         blocked={readOnlyBlocked}
         popoverOpen={lockPopoverOpen}
         onPopoverOpenChange={open => {
+          if (busy || running) return
           if (readOnlyBlocked) {
             setLockPopoverOpen(open)
           } else {
@@ -602,6 +603,7 @@ export default function QueryBar({ tabId, onActivate }: { tabId?: string; onActi
         }}
         onNextBlocked={() => { queries.nextReadOnlyBlockedStatement(tab.id) }}
         onUnlock={() => {
+          if (busy || running) return
           setLockPopoverOpen(false)
           documents.update(tab.id, { readOnlyLock: false })
           queries.clearReadOnlyBlocked(tab.id)

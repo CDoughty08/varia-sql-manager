@@ -17,6 +17,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
 import EmptyState from '../kit/EmptyState'
 import ModalPortal from '../kit/ModalPortal'
@@ -1866,7 +1867,7 @@ export default function EnvMatrixTab({
             </label>)}
           </div>}
         </div>
-        <div className="connection-footer dialog-footer">
+        <DialogFooter wrap>
           <button
             type="button"
             className="ui-button"
@@ -1877,7 +1878,7 @@ export default function EnvMatrixTab({
             <Icon name="code" />
             <span>Open T-SQL in Workbench</span>
           </button>
-          <div className="ssis-toolbar-grow" />
+          <span className="dialog-footer-spacer" />
           <button
             type="button"
             className="ui-button primary"
@@ -1890,7 +1891,7 @@ export default function EnvMatrixTab({
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={applying} onClick={closeApplyModal}>
             Cancel
           </button>
-        </div>
+        </DialogFooter>
       </div>
     </div></ModalPortal>}
   </section>

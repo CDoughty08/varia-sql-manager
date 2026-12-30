@@ -41,7 +41,7 @@ internal sealed partial class SqlService
             }
             finally
             {
-                if (!ConnectionFailures.HasPendingAbandonedOpen(connection)) await connection.DisposeAsync();
+                await ConnectionFailures.DisposeIfNotAbandonedAsync(connection);
             }
         }
         catch (Exception error) when (cancellation.IsCancellationRequested && error is OperationCanceledException or SqlException or InvalidOperationException)

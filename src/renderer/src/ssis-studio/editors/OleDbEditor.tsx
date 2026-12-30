@@ -22,6 +22,7 @@ import Icon from '../../Icon'
 import MonacoSqlField from './MonacoSqlField'
 import DfConnectionSelect, { findDfConnection } from './DfConnectionSelect'
 import ObjectNameField, { useObjectNameCheck, type SsisNameProblem } from './ObjectNameField'
+import DialogFooter from '../../kit/DialogFooter'
 import TabLabel from '../../kit/TabLabel'
 import { useItemState, useRegisterSsisEditorApply } from './editor-apply-context'
 
@@ -217,14 +218,13 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
       </div>}
     </div>
 
-    <div className="ssis-ed-footer">
-      <div className="ssis-ed-spacer" />
+    <DialogFooter className="ssis-ed-footer" trailing={<>
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
-    </div>
+    </>} />
   </div>
 }
 
@@ -537,13 +537,12 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
       </div>}
     </div>
 
-    <div className="ssis-ed-footer">
-      <div className="ssis-ed-spacer" />
+    <DialogFooter className="ssis-ed-footer" trailing={<>
       <button type="button" className="ui-button primary" onClick={handleSave}>
         <Icon name="check" />
         <span>Apply Changes</span>
       </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
-    </div>
+    </>} />
   </div>
 }

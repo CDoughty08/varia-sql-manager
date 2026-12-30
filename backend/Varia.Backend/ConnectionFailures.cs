@@ -105,6 +105,15 @@ internal static class ConnectionFailures
     internal static bool HasPendingAbandonedOpen(SqlConnection connection) =>
         AbandonedOpens.TryGetValue(connection, out _);
 
+    /// <summary>Disposes <paramref name="connection"/> unless an abandoned synchronous unpooled <see cref="SqlConnection.Open"/>
+    /// is still in flight, in which case the abandon continuation owns disposal.</summary>
+    internal static ValueTask DisposeIfNotAbandonedAsync(SqlConnection? connection) =>
+        connection is null || HasPendingAbandonedOpen(connection) ? ValueTask.CompletedTask : connection.DisposeAsync();
+
+    /// <summary>Wraps an unpooled <see cref="SqlConnection"/> so <c>await using</c> skips concurrent disposal while an
+    /// abandoned synchronous open is still unwinding.</summary>
+    internal static UnpooledConnectionLease Lease(SqlConnection connection) => new(connection);
+
     /// <summary>True when the connection explicitly disables pooling and would otherwise enter SqlClient's
     /// ProcessorCount-sized s_pendingOpenNonPooled queue under OpenAsync.</summary>
     internal static bool IsUnpooled(SqlConnection connection)
@@ -285,6 +294,15 @@ internal static class ConnectionFailures
         for (; error is not null; error = error.InnerException) if (error is T match) return match;
         return null;
     }
+}
+
+/// <summary>Owns an unpooled <see cref="SqlConnection"/> for <c>await using</c>, skipping concurrent disposal while
+/// <see cref="ConnectionFailures.HasPendingAbandonedOpen"/> is true so the abandon continuation remains the sole disposer.</summary>
+internal readonly struct UnpooledConnectionLease(SqlConnection connection) : IAsyncDisposable
+{
+    public SqlConnection Connection => connection;
+
+    public ValueTask DisposeAsync() => ConnectionFailures.DisposeIfNotAbandonedAsync(connection);
 }
 
 /// <summary>Asks GSSAPI, as SqlClient's Negotiate token does, whether this user has a usable Kerberos ticket (after a token

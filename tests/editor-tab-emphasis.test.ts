@@ -268,7 +268,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(defaultSettings['textEditor.editorTab.activeTabEmphasis']).toBe('abCombined')
       expect(defaultSettings['textEditor.editorTab.indicatorColorMode']).toBe('themeAccent')
       expect(defaultSettings['textEditor.editorTab.indicatorCustomColor']).toBe(defaultTabCustomColor)
-      expect(defaultSettings['textEditor.editorTab.indicatorThicknessPx']).toBe('2.5')
+      expect(defaultSettings['textEditor.editorTab.indicatorThicknessPx']).toBe('2')
       expect(defaultSettings['textEditor.editorTab.activeWashOpacity']).toBe(13)
       expect(defaultSettings['textEditor.editorTab.activeFrameOpacity']).toBe(36)
       expect(defaultSettings['textEditor.editorTab.inactiveTabOpacity']).toBe(90)
@@ -297,6 +297,18 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       expect(inactiveSchema.safeParse(45).success).toBe(true)
       expect(inactiveSchema.safeParse(44).success).toBe(false)
       expect(inactiveSchema.safeParse(100).success).toBe(true)
+    })
+
+    it('uses a 2 px default and renders every supported indicator thickness unchanged', () => {
+      expect(tabStyleSpecs.abCombined.barH).toBe('2')
+      expect(readFileSync('src/renderer/src/styles.css', 'utf8')).toMatch(/\.editor-groups\s*\{[^}]*--tab-bar-h:\s*2px;/)
+      for (const indicatorThicknessPx of [undefined, 'unsupported']) {
+        expect(tabEmphasisPresentation({ indicatorThicknessPx }).cssVariables['--tab-bar-h']).toBe('2px')
+      }
+      for (const thickness of ['1.5', '2', '2.5', '3', '3.5', '4']) {
+        const input = tabEmphasisInputFromSettings({ 'textEditor.editorTab.indicatorThicknessPx': thickness })
+        expect(tabEmphasisPresentation(input).cssVariables['--tab-bar-h']).toBe(`${thickness}px`)
+      }
     })
 
     it('produces normalized data attributes and --tab-* CSS variables from settings', () => {

@@ -379,7 +379,9 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     expect(dockSource).toContain('hidden={hidden}')
     const dockShellSource = readFileSync('src/renderer/src/dock/DockShell.tsx', 'utf8')
     expect(dockShellSource).toContain('if (hiddenRef.current) return')
-    expect(dockShellSource).toContain('if (!api || api.width <= 0 || api.height <= 0) return')
+    // Passive zero-size layouts stay out of storage. A panel return must still be saved before quit.
+    expect(dockShellSource).toContain('if (!panelsChanged.current && (api.width <= 0 || api.height <= 0)) return')
+    expect(dockShellSource).toContain('withDockRoom(api, snapshot)')
 
     const ssisShellSource = readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')
     expect(ssisShellSource).toContain('hidden={!active}')

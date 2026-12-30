@@ -82,7 +82,7 @@ internal sealed class ActualPlanCapture(SqlConnection observer, bool databaseSco
         using var cancel = token.Register(() =>
         {
             try { command.Cancel(); }
-            catch (Exception error) when (error is SqlException or InvalidOperationException) { }
+            catch (Exception error) when (error is SqlException or InvalidOperationException or ObjectDisposedException) { }
         });
         token.ThrowIfCancellationRequested();
         await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, CancellationToken.None);
@@ -128,18 +128,25 @@ internal sealed class ActualPlanCapture(SqlConnection observer, bool databaseSco
         {
             if (attempted)
             {
-                if (observer.State != ConnectionState.Open)
+                if (ConnectionFailures.HasPendingAbandonedOpen(observer))
                 {
-                    observer.Close();
-                    // Native observers retain their target principal across a cleanup-only reconnect.
-                    if (open is not null) await open(observer, token);
-                    else await observer.OpenAsync(token);
+                    notice = $"Actual plan capture could not remove its Extended Events session ({name}).";
                 }
-                await using var command = observer.CreateCommand();
-                command.CommandTimeout = 0;
-                command.CommandText = ActualPlanSql.Drop(databaseScoped);
-                command.Parameters.Add("@name", SqlDbType.NVarChar, 128).Value = name;
-                await command.ExecuteNonQueryAsync(token);
+                else
+                {
+                    if (observer.State != ConnectionState.Open)
+                    {
+                        observer.Close();
+                        // Native observers retain their target principal across a cleanup-only reconnect.
+                        if (open is not null) await open(observer, token);
+                        else await observer.OpenAsync(token);
+                    }
+                    await using var command = observer.CreateCommand();
+                    command.CommandTimeout = 0;
+                    command.CommandText = ActualPlanSql.Drop(databaseScoped);
+                    command.Parameters.Add("@name", SqlDbType.NVarChar, 128).Value = name;
+                    await command.ExecuteNonQueryAsync(token);
+                }
             }
         }
         catch (SqlException error) when (!Started && error.Number == 15151) { }
@@ -149,7 +156,7 @@ internal sealed class ActualPlanCapture(SqlConnection observer, bool databaseSco
         }
         finally
         {
-            try { await observer.DisposeAsync(); }
+            try { await ConnectionFailures.DisposeIfNotAbandonedAsync(observer); }
             catch (Exception error) when (error is SqlException or RequestException or InvalidOperationException or OperationCanceledException or IOException)
             { notice ??= "Actual plan capture could not close its observer connection."; }
         }

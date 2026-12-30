@@ -107,10 +107,10 @@ internal sealed class LivePlanSampler(ILiveHost host, LiveGates gates, string co
         LiveSampleBatch Error(string code, string message) => new([], [LiveErrors.Create(Probe, code, message)]);
     }
 
-    private static void Cancel(SqlCommand command)
+    internal static void Cancel(SqlCommand command)
     {
         try { command.Cancel(); }
-        catch (Exception e) when (e is SqlException or InvalidOperationException) { }
+        catch (Exception e) when (e is SqlException or InvalidOperationException or ObjectDisposedException) { }
     }
     public void Apply(object value) { if (value is not LivePlanArgs next || next != args) throw new RequestException("INVALID_PARAMS", "A live plan cannot change its query identity."); }
     internal static string Signature(LivePlanTarget target, PlanDocument document) => JsonSerializer.Serialize(new

@@ -6,12 +6,15 @@ import { createDockview, DockviewApi, type IContentRenderer } from 'dockview-rea
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import DockWorkspace, { type WorkspaceHandle } from '../src/renderer/src/DockWorkspace'
+import { DockingGuides } from '../src/renderer/src/docking-guides'
+import { paneDrag } from '../src/renderer/src/popouts/drag'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { defaultWorkspaceLayout, paneTitles, parseWorkspaceLayout, type WorkspaceLayout } from '../src/shared/layouts'
-import type { LayoutLoad } from '../src/shared/layouts'
+import type { LayoutLoad, LayoutState } from '../src/shared/layouts'
 import type { ApiResult } from '../src/shared/contracts'
 import { workbenchFixture } from './fixtures/workbench'
 import { deferred } from './fixtures/documents'
+import { childWindow } from './fixtures/dock-child'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -36,7 +39,7 @@ function mountWorkspace(current: WorkspaceLayout | null, options: { load?: () =>
   })
   cleanups.push(f.dispose)
   const loadLayouts = options.load ?? (async () => ({ ok: true, value: { state: { version: 4, current, saved: [] }, pending: options.pending } }))
-  const saveLayouts = vi.fn(async () => ({ ok: true, value: undefined }))
+  const saveLayouts = vi.fn(async (_state: LayoutState) => ({ ok: true, value: undefined }))
   const acknowledgeLayoutUpgrade = vi.fn(async () => ({ ok: true, value: undefined }))
   ;(window as unknown as { varia: unknown }).varia = { ...f.api, loadLayouts, saveLayouts, acknowledgeLayoutUpgrade }
 
@@ -183,6 +186,146 @@ describe('SQL workspace layout startup', () => {
     }))
     expect(handleRef.current?.location('editor')).toBe('grid')
     expect(handleRef.current?.location('explorer')).toBe('grid')
+  })
+
+  it.each([[1000, 600, false], [0, 600, false], [1000, 0, false], [0, 0, false], [1000, 600, true]] as const)('remembers Explorer when redocked behind SSIS at %i × %i (minimize after return: %s)', async (width, height, minimize) => {
+    const fromJSON = vi.spyOn(DockviewApi.prototype, 'fromJSON')
+    const child = childWindow()
+    vi.spyOn(window, 'open').mockReturnValue(child.view)
+    const { handleRef, setHidden, saveLayouts } = mountWorkspace(defaultWorkspaceLayout(1000, 600))
+    await flushMicrotasks()
+    const api = fromJSON.mock.contexts[0] as DockviewApi
+    const shell = handleRef.current!
+    act(() => { api.layout(1000, 600); api.getPanel('explorer')!.group.api.setSize({ width: 350 }); shell.moveToWindow('explorer') })
+    await shell.flush()
+    const last = () => saveLayouts.mock.calls.at(-1)![0].current!
+    expect(last().windows?.[0].panes).toEqual(['explorer'])
+    expect(Object.keys(last().panels)).toEqual(['editor'])
+    setHidden(true)
+    act(() => api.layout(width, height))
+    const host = [api.width, api.height]
+    act(() => shell.moveToMainWindow('explorer'))
+    expect(shell.location('explorer')).toBe('grid')
+    expect([api.width, api.height]).toEqual(host)
+    if (minimize) act(() => api.layout(0, 0))
+    const before = [api.width, api.height]
+    await shell.flush(true)
+
+    expect([api.width, api.height]).toEqual(before)
+    const saved = parseWorkspaceLayout(last())
+    expect(saved.grid.root.data).toMatchObject([{ size: 350 }, { size: 650 }])
+    expect(saved.windows).toBeUndefined()
+    expect(Object.keys(saved.panels).sort()).toEqual(['editor', 'explorer'])
+    expect(saved.grid.width).toBeGreaterThan(0)
+    expect(saved.grid.height).toBeGreaterThan(0)
+    const restarted = mountWorkspace(saved)
+    await flushMicrotasks()
+    expect(restarted.handleRef.current!.location('explorer')).toBe('grid')
+    expect(restarted.handleRef.current!.location('editor')).toBe('grid')
+    expect(window.open).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['right', 'tab', 'drop'] as const)('remembers the final %s placement when minimized before saving', async placement => {
+    const fromJSON = vi.spyOn(DockviewApi.prototype, 'fromJSON')
+    vi.spyOn(window, 'open').mockReturnValue(childWindow().view)
+    const { handleRef, setHidden, saveLayouts } = mountWorkspace({
+      ...editorOnly(), windows: [{ id: crypto.randomUUID(), panes: ['explorer'], active: 'explorer', bounds: { x: 100, y: 100, width: 600, height: 400 } }]
+    })
+    await flushMicrotasks()
+    const shell = handleRef.current!, api = fromJSON.mock.contexts[0] as DockviewApi
+    if (placement === 'drop') {
+      vi.spyOn(DockingGuides.prototype, 'dragDrop').mockReturnValue({ group: api.getPanel('editor')!.group, position: 'right' })
+      const transfer = new DataTransfer()
+      paneDrag.start('explorer', transfer)
+      try {
+        act(() => { document.querySelector('.dock-shell')!.dispatchEvent(Object.assign(new Event('drop'), { dataTransfer: transfer })) })
+      } finally { paneDrag.end() }
+    } else setHidden(true)
+    act(() => api.layout(0, 0))
+    await flushMicrotasks()
+    if (placement !== 'drop') act(() => placement === 'tab' ? shell.tabWith('explorer', 'editor') : shell.dockAt('explorer', 'right'))
+    await shell.flush()
+    await flushMicrotasks()
+    // A visible but minimized dock can send a new geometry event after its first save. A second
+    // save must settle without another temporary resize, or the autosave itself triggers a loop.
+    const resize = vi.spyOn(api, 'layout')
+    const writes = saveLayouts.mock.calls.length
+    await shell.flush()
+    expect(resize).not.toHaveBeenCalled()
+    expect(saveLayouts).toHaveBeenCalledTimes(writes)
+    const saved = saveLayouts.mock.calls.at(-1)![0].current!
+    expect(saved.windows).toBeUndefined()
+    const leaf = (...views: string[]) => ({ type: 'leaf', data: { views } })
+    expect(saved.grid.root.data).toMatchObject(placement === 'tab' ? [leaf('editor', 'explorer')] : [leaf('editor'), leaf('explorer')])
+  })
+
+  it.each(['reset', 'cancel close', 'cancel after pagehide'] as const)('saves a returned panel after %s even if SQL stays hidden until exit', async route => {
+    const child = childWindow()
+    vi.spyOn(window, 'open').mockReturnValue(child.view)
+    const { handleRef, setHidden, saveLayouts } = mountWorkspace({
+      ...editorOnly(), windows: [{ id: crypto.randomUUID(), panes: ['explorer'], active: 'explorer', bounds: { x: 100, y: 100, width: 600, height: 400 } }]
+    })
+    await flushMicrotasks()
+    const shell = handleRef.current!
+    if (route === 'reset') {
+      act(() => shell.reset())
+      setHidden(true)
+    } else {
+      setHidden(true)
+      await shell.flush(true)
+      const writes = saveLayouts.mock.calls.length
+      act(() => {
+        if (route === 'cancel close') shell.moveToMainWindow('explorer')
+        else child.fire('pagehide')
+      })
+      expect(saveLayouts).toHaveBeenCalledTimes(writes)
+      act(() => shell.closeCancelled())
+    }
+    expect(shell.location('explorer')).toBe('grid')
+    await shell.flush(true)
+    const saved = saveLayouts.mock.calls.at(-1)![0].current!
+    expect(saved.windows).toBeUndefined()
+    expect(saved.panels.explorer?.id).toBe('explorer')
+  })
+
+  it('writes a return to the same group even while its earlier popout save is pending', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(childWindow().view)
+    const fromJSON = vi.spyOn(DockviewApi.prototype, 'fromJSON')
+    const layout = defaultWorkspaceLayout(1000, 600)
+    layout.panels.explorer!.tabComponent = 'props.defaultTabComponent'
+    const { handleRef, setHidden, saveLayouts } = mountWorkspace(layout)
+    await flushMicrotasks()
+    const shell = handleRef.current!
+    const api = fromJSON.mock.contexts[0] as DockviewApi
+    act(() => { api.layout(1000, 600); shell.tabWith('explorer', 'editor') })
+    await shell.flush()
+    const original = saveLayouts.mock.calls.at(-1)![0].current!
+    const pending = deferred<{ ok: boolean; value: undefined }>()
+    saveLayouts.mockImplementationOnce(() => pending.promise)
+    act(() => shell.moveToWindow('explorer'))
+    const detached = shell.flush()
+    setHidden(true)
+    act(() => shell.moveToMainWindow('explorer'))
+    const quit = shell.flush(true)
+    pending.resolve({ ok: true, value: undefined })
+    await Promise.all([detached, quit])
+    expect(saveLayouts.mock.calls.at(-1)![0].current).toEqual(original)
+  })
+
+  it('keeps a hidden popout close distinct from returning its panel to the grid', async () => {
+    const child = childWindow()
+    vi.spyOn(window, 'open').mockReturnValue(child.view)
+    const layout = editorOnly()
+    const { handleRef, setHidden, saveLayouts } = mountWorkspace({
+      ...layout, windows: [{ id: crypto.randomUUID(), panes: ['explorer'], active: 'explorer', bounds: { x: 100, y: 100, width: 600, height: 400 } }]
+    })
+    await flushMicrotasks()
+    const shell = handleRef.current!
+    setHidden(true)
+    act(() => shell.close('explorer'))
+    await shell.flush(true)
+    expect(saveLayouts.mock.calls.at(-1)![0].current).toEqual(layout)
+    expect(shell.location('explorer')).toBe('closed')
   })
 
   it('preserves the loaded layout across hidden workspace switches without writing it', async () => {

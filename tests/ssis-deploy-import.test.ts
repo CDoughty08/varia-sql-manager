@@ -1009,7 +1009,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     // Local .ispac tab and footer Cancel are NOT disabled during phase === 'catalog'
     const localTab = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Local .ispac File')) as HTMLButtonElement
     expect(localTab.disabled).toBe(false)
-    const footerCancel = host.querySelector('.ssis-deploy-footer button[type="button"]') as HTMLButtonElement
+    const footerCancel = host.querySelector('.dialog-footer button[type="button"]') as HTMLButtonElement
     expect(footerCancel.disabled).toBe(false)
 
     // Switching to Local .ispac File cancels pending catalog probe and switches immediately

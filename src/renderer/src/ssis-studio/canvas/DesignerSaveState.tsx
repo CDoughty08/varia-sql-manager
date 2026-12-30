@@ -30,7 +30,7 @@ export interface DesignerSaveStateProps {
 export default function DesignerSaveState({ dirty, dirtyTitle, dirtyLabel, cleanTitle, cleanLabel, layoutSaving, linking = false }: DesignerSaveStateProps) {
   const slowSave = useSlow(layoutSaving), slowLink = useSlow(linking)
   const state = slowLink ? { tone: 'neutral', text: 'Linking script…', title: 'A shared script is being linked. The package cannot be changed until that is done.' }
-    : dirty ? { tone: 'warn', text: dirtyLabel, title: dirtyTitle }
+    : dirty ? { tone: 'neutral', text: dirtyLabel, title: dirtyTitle }
       : slowSave ? { tone: 'neutral', text: 'Saving layout…', title: 'Saving the layout to .varia.json…' }
         : { tone: 'ok', text: cleanLabel, title: cleanTitle }
   return <span className="ssis-clean-git-status" title={state.title}>

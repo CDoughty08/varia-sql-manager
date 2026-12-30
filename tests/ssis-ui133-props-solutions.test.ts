@@ -520,6 +520,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     properties.select({ kind: 'project', projectId: 'proj-1', projectName: 'SalesEtl' })
 
     const workbench = {
+      keybindings: { subscribe: () => () => {}, getRevision: () => 0, lookup: () => undefined, lookupWorkbench: () => undefined },
       ssisStudio: { ...store({ ...initialSsisStudioSnapshot(), workspace, workspaces: [workspace] }), setActivePanel: vi.fn(), activeProjectId: () => 'proj-1', getProjectProperties: () => new Promise(() => {}) },
       ssisDocuments: { ...store({ documents: [], activeId: '', busy: false }), properties, columnLineage },
       ssisEditorGroups: store({ groups: [], activeGroup: '' }),

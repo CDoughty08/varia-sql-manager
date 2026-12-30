@@ -3625,10 +3625,10 @@ export default function DataFlowView({
 
       <button
         type="button"
-        className={`ui-button${anyDataFlowDirty ? ' primary' : ''}`}
-        data-control-variant={anyDataFlowDirty ? undefined : 'secondary'}
+        className="ui-button"
+        data-control-variant="secondary"
         disabled={saving || !anyDataFlowDirty}
-        title="Save Data Flow pipeline changes to .dtsx (Ctrl+S)"
+        title="Save Data Flow pipeline changes to .dtsx"
         onClick={() => { void saveOpenComponentEditorsAndDataFlow() }}
       >
         <Icon name="save" />
@@ -3887,7 +3887,7 @@ export default function DataFlowView({
                 <strong className="ssis-sel-title" title={`${selectedSingleComp.name} (${selectedSingleComp.role} · ${selectedSingleComp.displayLabel})`}>{selectedSingleComp.name}</strong>
                 <span className="ssis-sel-kind" {...overflowText}>{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span>
                 {selectedSingleComp.kind === 'ScriptComponent' ? <>
-                  <button type="button" className="ui-button primary" onClick={() => editScriptOf(selectedSingleComp.id)}>
+                  <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => editScriptOf(selectedSingleComp.id)}>
                     <Icon name="ssis-script" />
                     <span>Edit Script…</span>
                   </button>
@@ -3895,7 +3895,7 @@ export default function DataFlowView({
                     <Icon name="edit" />
                     <span>Configure…</span>
                   </button>
-                </> : <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
+                </> : <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
                   <Icon name="edit" />
                   <span>Edit…</span>
                 </button>}

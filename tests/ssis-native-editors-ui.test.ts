@@ -197,10 +197,12 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     act(() => { setInputValue(nameInputAfterTab, 'Task A Edited') })
     expect(host.textContent).toContain('Unsaved')
 
-    // Attempting to switch to Properties Grid prompts confirmation instead of silently dropping edits
+    // A wrapped action bar belongs to the child editor. The separately mounted question must reserve both rows.
+    const actions = host.querySelector<HTMLElement>('.ssis-ed-footer')!
+    Object.defineProperty(actions, 'offsetHeight', { configurable: true, value: 77 })
     const toggleBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Properties Grid'))!
     act(() => { toggleBtn.click() })
-    expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).toBeTruthy()
+    expect(host.querySelector<HTMLElement>('.dialog-footer.is-confirming[role="alert"]')?.style.minHeight).toBe('77px')
     expect(document.activeElement?.textContent).toBe('Keep Editing')
     expect(host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')?.value).toBe('Task A Edited')
 
@@ -209,11 +211,13 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     act(() => { keepBtn.click() })
     expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')).toBeNull()
 
-    // Clicking Close when dirty prompts confirmation
+    // A second confirmation measures the current height if the editor has since widened.
+    Object.defineProperty(actions, 'offsetHeight', { configurable: true, value: 43 })
     const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close Editor"]')!
     act(() => { closeBtn.click() })
     expect(onClose).not.toHaveBeenCalled()
     expect(host.querySelector('.dialog-footer.is-confirming[role="alert"]')?.textContent).toContain('Closing discards your unsaved changes.')
+    expect(host.querySelector<HTMLElement>('.dialog-footer.is-confirming')?.style.minHeight).toBe('43px')
 
     // Confirm Discard & Close closes the modal
     const discardCloseBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Discard & Close'))!

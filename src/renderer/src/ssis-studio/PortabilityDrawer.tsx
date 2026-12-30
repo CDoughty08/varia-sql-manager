@@ -18,6 +18,7 @@ import {
 import type { IconId } from '../../../shared/icons'
 import { windowOf } from '../core/windows'
 import Icon from '../Icon'
+import DialogFooter from '../kit/DialogFooter'
 import { isBackdropPress } from '../kit/backdrop'
 import ModalPortal from '../kit/ModalPortal'
 import SearchField from '../kit/SearchField'
@@ -723,13 +724,14 @@ export default function PortabilityDrawer({
           </div>}
         </div>
 
-        <div className="ssis-port-mig-ftr">
-          <span className="ssis-port-mig-hint" data-testid="ssis-tierb-migration-hint">
+        <DialogFooter
+          wrap
+          status={<span className="ssis-port-mig-hint" data-testid="ssis-tierb-migration-hint">
             {!workspaceTrusted
               ? 'Restricted Mode: diff preview is read-only. Trust the workspace folder to apply Tier B migrations.'
               : <>Updates C# files and <code>varia.script.json</code> only when you confirm.</>}
-          </span>
-          <div className="ssis-port-mig-ftr-actions">
+          </span>}
+          trailing={<>
             <button
               type="button"
               className="ui-button primary"
@@ -750,8 +752,8 @@ export default function PortabilityDrawer({
             >
               Cancel
             </button>
-          </div>
-        </div>
+          </>}
+        />
       </div>
     </div></ModalPortal>}
   </>

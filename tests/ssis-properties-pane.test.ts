@@ -30,12 +30,16 @@ import { SsisConnectionsAndPackagesController } from '../src/renderer/src/ssis-s
 import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
 import { emptySsisWorkspace, initialSsisStudioSnapshot, type DirtyEntry, type SsisServiceHost } from '../src/renderer/src/ssis-studio/services/types'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
+import { EditorGroupService } from '../src/renderer/src/services/editor-groups'
+import { compileWhen } from '../src/shared/commands/when'
+import { KeybindingService } from '../src/renderer/src/core/keybindings'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 
 // The stores behind the package name in the header: no documents are open.
 const never = () => () => {}, noDocumentsSnapshot = { documents: [], activeId: '', busy: false }, noGroupsSnapshot = { groups: [], activeGroup: '' }, noPanesSnapshot = {}
 const noDocuments = { subscribe: never, getSnapshot: () => noDocumentsSnapshot }, noGroups = { subscribe: never, getSnapshot: () => noGroupsSnapshot }
 const noPanes = { subscribe: never, getSnapshot: () => noPanesSnapshot, location: () => 'grid' }
+const noKeys = { subscribe: never, getRevision: () => 0, lookup: () => undefined, lookupWorkbench: () => undefined }
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -327,17 +331,103 @@ describe('savePackageProperties open-designer guard (carry-over #23)', () => {
   })
 })
 
-function mountPane(store: SsisPropertiesStore) {
+function mountPane(store: SsisPropertiesStore, tabs?: { documents: SsisDocumentService; groups: EditorGroupService }, keybindings: KeybindingService | typeof noKeys = noKeys) {
   const snapshot = initialSsisStudioSnapshot()
   const workbench = {
-    ssisStudio: { packageLinks: packageLinks(), getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
-    panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
+    ssisStudio: { packageLinks: packageLinks(), getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: tabs?.documents ?? { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: tabs?.groups ?? noGroups,
+    keybindings, panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
     menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
   }
   return mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
 }
 
 describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
+  const bindings = (platform: 'win32' | 'darwin') => {
+    const keys = new KeybindingService({ platform, commands: { execute: async () => true }, context: { get: () => ({}) as never }, modalOpen: () => false, editorHasTextFocus: () => false })
+    cleanups.push(() => keys.dispose())
+    return keys
+  }
+
+  it('keeps the Properties Save hint separate from a long name and follows a remap or removal', () => {
+    const packageName = 'Sales'.repeat(28), packageId = 'sales', store = new SsisPropertiesStore(), keys = bindings('darwin')
+    store.registerLiveSource({
+      key: liveSourceKeyForPackage(packageId), packageId, packageName, revision: () => 1, subscribe: never, describe: () => [], labelOf: () => packageName,
+      supportsCustomAttributes: () => false, objects: () => [], apply: () => false, applyExpression: () => false, isDirty: () => false, save: vi.fn()
+    })
+    store.select({ kind: 'package', packageId, packageName })
+    const { host } = mountPane(store, undefined, keys)
+    const status = host.querySelector<HTMLElement>('.ssis-props-footer-text')!
+    const hint = () => host.querySelector('.ssis-props-footer-key')?.textContent
+    expect([status.textContent, status.title, hint()]).toEqual([`Synced with ${packageName}.dtsx`, `Synced with ${packageName}.dtsx`, ' · ⌘S to save'])
+    const binding = keys.getRules().find(rule => rule.command === 'file.save')!
+    act(() => keys.setRules([{ ...binding, chords: ['meta+shift+s'] }]))
+    expect(hint()).toBe(' · ⇧⌘S to save')
+    const canvasOnly = { ...binding, when: compileWhen('ssisCanvasFocus'), whenSource: 'ssisCanvasFocus' }
+    act(() => keys.setRules([canvasOnly]))
+    expect(hint()).toBeUndefined()
+    act(() => keys.setRules([canvasOnly, { ...binding, chords: ['meta+shift+s'] }]))
+    expect(hint()).toBe(' · ⇧⌘S to save')
+    act(() => keys.setRules([]))
+    expect(hint()).toBeUndefined()
+    expect(host.querySelector('.ssis-props-footer')!.textContent).toBe(status.title)
+  })
+
+  it('keeps the Properties shortcut but only offers a live Save away from that package designer', () => {
+    const snapshot = initialSsisStudioSnapshot()
+    const documents = new SsisDocumentService({ ssisStudio: { getSnapshot: () => snapshot, subscribe: never, markDocumentClean: vi.fn() }, monaco: {} } as never)
+    const groups = new EditorGroupService(documents)
+    cleanups.push(() => documents.dispose(), () => groups.dispose())
+    const store = documents.properties, packageName = 'LoadSales'
+    const current = documents.openPackage({ id: 'one', name: 'LoadSales.dtsx' })
+    const other = documents.openPackage({ id: 'two', name: 'LoadSales.dtsx', activate: false })
+    const register = (packageId: string, taskId?: string) => {
+      const save = vi.fn(async () => true)
+      store.registerLiveSource({
+        key: taskId ? liveSourceKeyForDataFlow(packageId, taskId) : liveSourceKeyForPackage(packageId),
+        packageId, packageName, revision: () => 1, subscribe: never, describe: () => [], labelOf: () => packageName,
+        supportsCustomAttributes: () => false, objects: () => [], apply: () => false, applyExpression: () => false, isDirty: () => true, save
+      })
+      return save
+    }
+    const firstSave = register('one'), flowSave = register('one', 'Load'), otherSave = register('two')
+    store.select({ kind: 'package', packageId: 'one', packageName })
+    const { host } = mountPane(store, { documents, groups }, bindings('win32'))
+    const footer = host.querySelector('.ssis-props-footer')!
+    const save = () => footer.querySelector('button')
+    const shortcutOnly = () => {
+      expect(footer.textContent).toBe('Unsaved changes in LoadSales.dtsx · Ctrl+S to save')
+      expect(save()).toBeNull()
+      expect(store.activeTargetSaveDescriptor()).toEqual({ livePackageId: 'one' })
+    }
+    shortcutOnly()
+    act(() => store.select({ kind: 'dfComponent', packageId: 'one', taskId: 'Load', componentId: 'sort', componentName: 'Sort' }))
+    shortcutOnly()
+    act(() => documents.activate(other.id))
+    expect(save()?.textContent).toBe('Save')
+    expect(save()?.dataset.controlVariant).toBe('secondary')
+    expect(save()?.classList.contains('primary')).toBe(false)
+    act(() => save()!.click())
+    expect(flowSave).toHaveBeenCalledOnce()
+    act(() => documents.activate(current.id))
+    shortcutOnly()
+    act(() => store.select({ kind: 'package', packageId: 'two', packageName }))
+    act(() => save()!.click())
+    expect(otherSave).toHaveBeenCalledOnce()
+    expect(firstSave).not.toHaveBeenCalled()
+    act(() => documents.activate(other.id))
+    expect(save()).toBeNull()
+    // The selected tab is in a popout. Properties still belongs to the main window.
+    act(() => groups.update({ activeGroup: 'pop', groups: [
+      { id: 'main', documents: [current.id], active: current.id },
+      { id: 'pop', documents: [other.id], active: other.id, windowId: 'w' }
+    ] }))
+    expect(save()?.textContent).toBe('Save')
+    act(() => groups.update({ activeGroup: '', groups: [] }))
+    expect(save()).toBeNull()
+    act(() => { documents.openOverview(undefined, 'Overview') })
+    expect(save()?.textContent).toBe('Save')
+  })
+
   it('says why a component of a Data Flow does not take a name, once, and goes back to the one it has', () => {
     const component = (id: string) => ({ id, refId: `Package\\Load\\${id}`, name: id, componentClassId: 'Microsoft.Sort', kind: 'Sort', role: 'Transform', displayLabel: 'Sort', inputs: [], outputs: [], columns: [] }) as const
     const model = { components: [component('Sort'), component('Other')], paths: [], layout: { nodes: {}, annotations: [] } }
@@ -392,19 +482,19 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     const snapshot = initialSsisStudioSnapshot()
     const workbench = {
       ssisStudio: { packageLinks: packageLinks(), getSnapshot: () => snapshot, subscribe: never, activeProjectId: () => undefined, setActivePanel: vi.fn() }, ssisDocuments: { properties: store, ...noDocuments }, ssisPanes: noPanes, ssisEditorGroups: noGroups,
-      panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
+      keybindings: noKeys, panes: { location: () => 'grid' }, notifications: { notify: vi.fn() }, menuTargets: { register: () => {} },
       menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
     }
     const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
     Object.assign(host.dataset, { pane: 'properties', paneWorkspace: 'ssis' })
     const control = (name: string) => host.querySelector<HTMLElement>(`.ssis-props-row [aria-label="${name}"]`)
     // Its Reset goes with the change; the row stays.
-    control('Reset MaxConcurrentExecutables')!.focus()
+    act(() => control('Reset MaxConcurrentExecutables')!.focus())
     act(() => control('Reset MaxConcurrentExecutables')!.click())
     expect(control('Reset MaxConcurrentExecutables')).toBeNull()
     expect(document.activeElement).toBe(control('MaxConcurrentExecutables'))
     // A task has no such row.
-    control('VersionBuild')!.focus()
+    act(() => control('VersionBuild')!.focus())
     select(onTask)
     expect(control('VersionBuild')).toBeNull()
     expect(document.activeElement).toBe(host.querySelector('.ssis-properties-pane'))
@@ -538,7 +628,8 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
 
     // Footer should now show Revert and Save buttons
     const saveBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Save')!
-    expect(saveBtn).toBeDefined()
+    expect([...host.querySelectorAll<HTMLButtonElement>('.ssis-props-footer button')].map(b => [b.textContent, b.dataset.controlVariant, b.classList.contains('primary')]))
+      .toEqual([['Revert', 'secondary', false], ['Save', 'secondary', false]])
     act(() => { saveBtn.click() })
 
     // Upgrading to password-encrypted mode must open the write-only password prompt modal portaled to document.body
@@ -877,7 +968,7 @@ describe('PR 2 round-1 review regression guards', () => {
     // As a tab restored at startup opens: the studio service's own list of opened packages does not have it.
     const openTab = () => act(() => { documents.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', activate: false }) })
     const workbench = {
-      ssisStudio, ssisDocuments: documents, ssisPanes: noPanes, ssisEditorGroups: noGroups, panes: { location: () => 'grid' }, notifications: { notify }, menuTargets: { register: () => {} },
+      keybindings: noKeys, ssisStudio, ssisDocuments: documents, ssisPanes: noPanes, ssisEditorGroups: noGroups, panes: { location: () => 'grid' }, notifications: { notify }, menuTargets: { register: () => {} },
       menus: { menuFor: { getSnapshot: () => null, subscribe: never }, register: () => ({ dispose: () => {} }), openForElement: vi.fn() }
     }
     const { host } = mount(createElement(WorkbenchProvider, { workbench: workbench as never, children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() }) }))
@@ -1083,6 +1174,7 @@ describe('PR 2 round-1 review regression guards', () => {
     store.select(projTarget)
 
     const fakeWorkbench = {
+      keybindings: noKeys,
       ssisStudio: {
         packageLinks: packageLinks(),
         getSnapshot: () => studioSnap,
