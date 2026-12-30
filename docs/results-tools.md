@@ -66,6 +66,9 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
   (first 4,096 rows plus visible rows, within width limits). From the keyboard menu, the active column.
+  The initial width of a result column is capped at 400 px. An ellipsis marks text that does not fit.
+  Widen the column or open **Preview Cell** to see more. Copy reads the stored value. If a storage limit
+  truncated that value, its ellipsis stays visible even after you widen the column.
 - **Columns** (grid menu › **Columns**, results toolbar **Choose Columns** button, **More results tools**, or Command Palette):
   the grid context menu offers **Pin / Unpin Column**, **Pin Columns Up to Here**, **Hide Column**, **Unpin All Columns**,
   **Show All Columns**, and **Choose Columns…** on the clicked or active column; the Command Palette offers

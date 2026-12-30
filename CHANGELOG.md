@@ -49,6 +49,7 @@
 - **Hide Column** and **Show All Columns** have distinct icons. The Messages strip opens on a whole line when it scrolls to an error.
 - **Column names cut off by the sort arrow in live grids:** Narrow columns in Activity Monitor and similar pages now have room for it.
 - **Columns jumping when a grid first opens:** The columns are now at their final widths when the first rows appear, also when Query Store changes its view.
+- Grid text that does not fit ends in an ellipsis. Widening the column reveals more text, and Copy still uses the stored value.
 - **The close button of a result cut off in a narrow pane:** The selected result's tab is now shown whole, and the button beside it counts only the other results.
 - **Empty space beside the Client Statistics table:** The Definition column now fills it.
 - **Keyboard focus lost when a sort or filter finishes:** With the focus on its progress button, F5 did nothing afterwards. The focus now goes to the grid.

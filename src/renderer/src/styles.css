@@ -2671,11 +2671,11 @@ button.column-picker-pin[aria-pressed="true"] { background: var(--varia-list-act
 .rg-row.tone-changed .rg-c.is-chg:has(.rg-old) { display: flex; align-items: baseline; gap: 4px; }
 .rg-row.tone-changed .rg-c.is-chg.is-num:has(.rg-old) { justify-content: flex-end; }
 .rg-row:is(.tone-changed, .tone-changedOld, .tone-changedNew) .rg-c:not(.is-chg, .is-sel, .is-null, .is-link, .is-err) { color: var(--varia-resultsGrid-diffContextForeground); }
-.rg-old { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--varia-resultsGrid-diffOldForeground); text-decoration-line: line-through; }
+.rg-old { flex: 0 1e6 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--varia-resultsGrid-diffOldForeground); text-decoration-line: line-through; }
 .rg-old.is-null { font-style: italic; }
 .rg-old.is-err { font-style: italic; color: var(--varia-errorForeground); }
 .rg-arrow { flex: none; color: var(--varia-resultsGrid-diffContextForeground); font-family: var(--varia-font-ui); }
-.rg-new { flex: none; font-weight: 600; }
+.rg-new { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .rg-c.is-sel .rg-old, .rg-c.is-sel .rg-arrow { color: inherit; }
 .rg[data-gutter='diff'] .rg-rn.tone-changed { box-shadow: inset 3px 0 0 var(--varia-resultsGrid-diffChangedBackground); }
 .rg[data-gutter='diff'] .rg-rn.cur.tone-changed { box-shadow: inset 3px 0 0 var(--varia-resultsGrid-diffChangedBackground), inset 0 -2px 0 var(--varia-warningForeground); }
@@ -2812,17 +2812,16 @@ button.column-picker-pin[aria-pressed="true"] { background: var(--varia-list-act
   .rg-ch.hl { border-top: 3px double CanvasText; }
   .rg-rn.cur { outline: 2px solid Highlight; outline-offset: -2px; }
 }
-.rg-c { position: absolute; top: 0; height: 20px; box-sizing: border-box; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: clip; unicode-bidi: isolate; contain: strict; border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
-/* A live value outgrows its column between one look and the next, so a cut one says so. */
-.rg[data-grow-columns] .rg-c { text-overflow: ellipsis; }
-/* A number cut without a mark would read as another number. */
-.rg-c.is-num { text-overflow: ellipsis; text-align: right; font-variant-numeric: tabular-nums; }
+.rg-c { position: absolute; top: 0; height: 20px; box-sizing: border-box; padding: 0 6px; white-space: pre; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; contain: strict; border-right: 1px solid var(--varia-resultsGrid-gridlines); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
+.rg-c.is-num { text-align: right; font-variant-numeric: tabular-nums; }
 /* A row still being read: a bar where its value will be, once the read has been slow (GridView's markWaiting). A read that
    failed has the strip instead. The bar takes the cell's layers too, or a selection's or highlight's fill would hide it. */
 .rg-waiting .rg-c.is-load:not(.is-err)::before { content: ''; position: absolute; top: calc(50% - 4px); left: 6px; width: min(60%, 160px); height: 8px; border-radius: var(--varia-radius-sm); background-color: var(--varia-skeleton-background);
   background-image: linear-gradient(var(--rg-sel, transparent), var(--rg-sel, transparent)), linear-gradient(var(--rg-hit, transparent), var(--rg-hit, transparent)), linear-gradient(var(--rg-hl, transparent), var(--rg-hl, transparent)), linear-gradient(var(--rg-tint, transparent), var(--rg-tint, transparent)); }
 .rg-waiting .rg-c.is-load.is-num:not(.is-err)::before { left: auto; right: 6px; }
 .rg-c.is-null { color: var(--varia-resultsGrid-nullForeground); background-color: var(--varia-resultsGrid-nullBackground); font-style: italic; }
+/* A stored prefix already has a permanent mark, even when it fits. Suppress the width-based mark for that value. */
+.rg-c.is-trunc, .rg-c.is-trunc > .rg-new { text-overflow: clip; }
 /* The ellipsis hides the text under it, so it is opaque: the grid's colour under the cell's own layers. */
 .rg-c.is-trunc::after { content: '…'; position: absolute; top: 0; right: 0; padding: 0 3px; color: var(--varia-resultsGrid-truncationForeground); background-color: var(--varia-resultsGrid-background);
   background-image: linear-gradient(var(--rg-sel, transparent), var(--rg-sel, transparent)), linear-gradient(var(--rg-hit, transparent), var(--rg-hit, transparent)), linear-gradient(var(--rg-hl, transparent), var(--rg-hl, transparent)), linear-gradient(var(--rg-tint, transparent), var(--rg-tint, transparent)); }
