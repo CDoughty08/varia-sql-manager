@@ -5235,6 +5235,7 @@ body:has(.modal-backdrop:not(.sub-dialog-backdrop)) .sub-dialog-backdrop::before
 .ssis-value-rule { display: grid; grid-column: 2; margin-top: calc(-1 * var(--varia-space-1)); }
 .ssis-value-rule > p { grid-area: 1 / 1; margin: 0; }
 .ssis-references-field > label.checkbox-label { color: var(--varia-foreground); }
+.ssis-sensitive-choice { display: grid; grid-column: 2; justify-items: start; gap: var(--varia-space-1); }
 .ssis-references-picker { display: flex; flex-direction: column; min-width: 0; max-width: 44em; border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); }
 .ssis-references-picker > .search-field { border: 0; border-bottom: 1px solid var(--varia-panel-border); border-radius: 0; }
 .ssis-references-options { max-height: calc(var(--varia-row) * 9); overflow: auto; padding-bottom: var(--varia-space-1); }

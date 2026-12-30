@@ -363,7 +363,11 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
       act(() => { [...container.querySelectorAll<HTMLButtonElement>('[data-row-index]')].find(item => item.textContent === name)!.click() })
     }
     const open = (command: string) => { const trigger = button(container, command); act(() => { trigger.focus(); trigger.click() }); return trigger }
-    return { fixture, documentId, container, choose, open, refresh }
+    const remount = () => {
+      act(() => { root.render(null) })
+      act(() => { root.render(page()) })
+    }
+    return { fixture, documentId, container, choose, open, refresh, remount }
   }
 
   const longEnvironment: SsisEnvironmentModel = {
@@ -555,6 +559,105 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
   })
 
   const catalogNames = ['constructor', 'toString', '__proto__', 'ApiKey']
+
+  const sensitiveForm = async (adding: boolean) => {
+    const variables = ['Token', 'Other'].map(name => ({ name, type: 'String' as const, sensitive: true }))
+    const view = await openEditor('environment', { ...environment, variables })
+    const { container, open, choose } = view
+    const field = (suffix: string) => container.querySelector<HTMLInputElement>(`form input[id$="-${suffix}"]`)!
+    const type = (value: string) => {
+      const select = container.querySelector<HTMLSelectElement>('form select')!
+      act(() => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })) })
+    }
+    const toggle = () => act(() => { container.querySelector<HTMLInputElement>('form input[type="checkbox"]:not([id$="-empty"])')!.click() })
+    if (adding) {
+      open('Add Variable')
+      act(() => { setInputValue(field('var-name'), 'NewToken'); setInputValue(field('var-desc'), 'Nightly load') })
+      toggle()
+    } else {
+      choose('Token')
+      open('Edit Value')
+    }
+    const password = () => field(adding ? 'var-value' : 'edit-val')
+    const submit = () => button(container, adding ? 'Create Variable' : 'Save Value')
+    const empty = () => field('empty')
+    const enter = (value: string) => act(() => { setInputValue(password(), value) })
+    return { ...view, field, type, toggle, password, submit, empty, enter }
+  }
+
+  it.each([true, false])('requires fresh input when restoring a sensitive variable form (adding %s)', async adding => {
+    const { fixture, documentId, container, field, password, enter, submit, remount } = await sensitiveForm(adding)
+    enter('first-value')
+    expect(submit().disabled).toBe(false)
+    expect(JSON.stringify(fixture.ssisProperties.get(documentId)?.catalogEditor)).not.toContain('first-value')
+    expect(fixture.ssisProperties.scriptText(documentId)).not.toContain('first-value')
+    remount()
+    if (adding) {
+      expect(field('var-name').value).toBe('NewToken')
+      expect(field('var-desc').value).toBe('Nightly load')
+    }
+    expect(password().type).toBe('password')
+    expect(password().value).toBe('')
+    await act(async () => { container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settled() })
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+    expect(submit().disabled).toBe(true)
+    expect(document.getElementById(password().getAttribute('aria-describedby')!)?.textContent).toContain('Sensitive values are cleared')
+    enter('replacement')
+    enter('')
+    expect(submit().disabled).toBe(true)
+    enter(' final value ')
+    await act(async () => { submit().click(); await settled() })
+    expect(fixture.api.executeSsis).toHaveBeenCalledTimes(1)
+    expect(fixture.api.executeSsis.mock.calls[0][0].action).toMatchObject({
+      verb: adding ? 'createEnvironmentVariable' : 'setEnvironmentVariableValue',
+      variableName: adding ? 'NewToken' : 'Token', sensitive: true, value: ' final value '
+    })
+  })
+
+  it.each([true, false])('accepts an explicit empty String only for this form and target (adding %s)', async adding => {
+    const { fixture, documentId, open, choose, field, type, toggle, empty, enter, submit, remount } = await sensitiveForm(adding)
+    const optIn = () => {
+      expect(submit().disabled).toBe(true)
+      expect(empty().checked).toBe(false)
+      act(() => { empty().click() })
+      expect(submit().disabled).toBe(false)
+    }
+    optIn()
+    remount()
+    optIn()
+    if (adding) {
+      act(() => { setInputValue(field('var-name'), 'NewTarget') })
+      optIn()
+      toggle()
+      expect(submit().disabled).toBe(false)
+      toggle()
+      optIn()
+      type('Boolean')
+      expect(empty()).toBeNull()
+      expect(submit().disabled).toBe(true)
+      enter('invalid')
+      expect(submit().disabled).toBe(true)
+      enter('False')
+      expect(submit().disabled).toBe(false)
+      remount()
+      expect(submit().disabled).toBe(true)
+      toggle()
+      toggle()
+      expect(field('var-value').value).toBe('')
+      expect(submit().disabled).toBe(true)
+      type('String')
+    } else {
+      choose('Other')
+      open('Edit Value')
+    }
+    optIn()
+    expect(fixture.ssisProperties.scriptText(documentId)).toContain('<sensitive value>')
+    await act(async () => { submit().click(); await settled() })
+    expect(fixture.api.executeSsis.mock.calls[0][0].action).toMatchObject({
+      verb: adding ? 'createEnvironmentVariable' : 'setEnvironmentVariableValue',
+      variableName: adding ? 'NewTarget' : 'Other', sensitive: true, value: ''
+    })
+  })
 
   it('isolates an environment render failure and retries without retaining the replacement or writing', async () => {
     const variables = [{ name: 'ApiKey', type: 'String' as const, sensitive: true }]
