@@ -34,6 +34,7 @@
 - **Controls of different heights:** The Pivot panel, the column filter, the plan outline and the Script button of dialogs now have controls of the standard height.
 - **Empty check boxes and radio buttons** now match the fill and border of nearby text fields. In Dark, a gray box could look disabled.
 - **Varia freezing when Object Explorer moves to its own window:** With thousands of objects loaded in the tree, Move into New Window stopped every Varia window for 10 seconds or more. The window now opens at once, however many objects are loaded.
+- **Pinned** shows one pin icon and the object count on the right. **Pin Object** and **Unpin Object** still appear when you search the command palette for “Server Favorites”.
 - Object Explorer keeps its connection count when you return from SSIS Studio and explains which servers Reconnect All skips. Search filters and the Jobs menu use consistent labels. BigQuery Properties and Search Objects both offer **Show CREATE Statement** before a billed read.
 - The Search options popover now has the same rounded corners as other popovers. Changed settings stand out in Properties, dialog facts have visible separators, and Peek has an even focus ring. Editing a Table Designer cell keeps the text in place with one focus ring.
 - **Visible rows counted as hidden in a comparison:** With Changes only, rows that differ only by collation stay in view but were counted as hidden.

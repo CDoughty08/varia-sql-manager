@@ -381,7 +381,7 @@ explorer.context, for a pinnable table
   Rena&me  F2  -+++
   D&elete  ⌘⌫  -+++
   ---
-  P&in to Server Favorites  -+++
+  P&in Object  -+++
   ---
   Re&fresh  F5  -+++
   ---
@@ -441,7 +441,7 @@ explorer.context, for a pinned table
   Rena&me  F2  -+++
   D&elete  ⌘⌫  -+++
   ---
-  Unp&in from Server Favorites  -+++
+  Unp&in Object  -+++
   ---
   Re&fresh  F5  -+++
   ---

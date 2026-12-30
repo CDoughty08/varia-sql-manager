@@ -617,14 +617,14 @@ export const commandCatalog = {
     title: 'Group by Schema', category: 'Object Explorer', icon: 'symbol-namespace', keywords: ['schema', 'group', 'folders', 'tree'], toggled: 'explorerGroupBySchema',
     menus: [{ menu: 'explorer.tools', group: '1_tools', order: 4, mnemonic: 'g' }]
   },
-  // Object Explorer ★ Pinned Objects (per server target) & Connection Folders.
+  // Object Explorer Pinned Objects (per server target) & Connection Folders.
   'explorer.pinObject': {
-    title: 'Pin to Server Favorites', category: 'Object Explorer', icon: 'pin', keywords: ['pin', 'favorite', 'star', 'bookmark', 'explorer'],
+    title: 'Pin Object', category: 'Object Explorer', icon: 'pin', keywords: ['pin', 'to', 'server', 'favorites', 'star', 'bookmark', 'explorer'],
     precondition: 'hasConnection', unavailableHint: 'Select an object in Object Explorer to pin.', providers: both,
     menus: [{ menu: 'explorer.context', group: '7_favorites', order: 1, mnemonic: 'i', when: 'explorerNodePinnable && !explorerNodePinned && !explorerServerLost && !explorerMultiSelected' }]
   },
   'explorer.unpinObject': {
-    title: 'Unpin from Server Favorites', category: 'Object Explorer', icon: 'pinned', keywords: ['unpin', 'favorite', 'star', 'remove', 'explorer'],
+    title: 'Unpin Object', category: 'Object Explorer', icon: 'pinned', keywords: ['unpin', 'from', 'server', 'favorites', 'star', 'remove', 'explorer'],
     precondition: 'hasConnection', unavailableHint: 'Select a pinned object in Object Explorer.', providers: both,
     menus: [{ menu: 'explorer.context', group: '7_favorites', order: 1, mnemonic: 'i', when: 'explorerNodePinnable && explorerNodePinned && !explorerServerLost && !explorerMultiSelected' }]
   },
