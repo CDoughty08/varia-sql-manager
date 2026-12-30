@@ -2267,7 +2267,8 @@ describe('what the designers pass on', () => {
   it('brings Column Lineage up for a column chosen in a Data Flow only until that is left', async () => {
     const { engine, columnLineage, button, unmount } = await mountDesigner('Data Flow')
     const { showSeq, revealSeq, shownFor } = columnLineage.getSnapshot()
-    expect(shownFor).toEqual([packageId])
+    // UI-560 (#1788 Option A): Entering Data Flow does not auto-open Column Lineage over Properties.
+    expect(shownFor).toEqual([])
     for (const column of ['12', '__overflow__']) act(() => engine.options.dataFlow!.onClickColumnPill('a', column))
     // Not what a user asks for by name, which would keep the pane in front.
     expect(columnLineage.getSnapshot()).toMatchObject({ showSeq: showSeq + 2, revealSeq, shownFor: [packageId] })

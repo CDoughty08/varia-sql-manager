@@ -1,6 +1,6 @@
 // Calm Pro Local Execution Bar & collapsible Build & Execution Output / Problems Dock (PR 5B + PR 7G).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type {
   SsisExecutionStatus,
@@ -450,17 +450,23 @@ export default function RunBar({
 
   const showPortabilitySplitPill = !!(onTogglePortability || onSelectTarget)
 
+  const runBlockedId = useId()
+  const runBlockedReason = runBlocked ? (disabledReason || (status === 'starting' || status === 'running' ? 'A package run is already in progress.' : undefined)) : undefined
+  const runBlockedReasonId = runBlockedReason ? runBlockedId : undefined
+
   return <div className="ssis-studio-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
     <button
       type="button"
       className="ui-button primary ssis-run-btn ssis-run-package"
       disabled={runBlocked}
       title={runPackageTitle}
+      aria-describedby={runBlockedReasonId}
       onClick={onRunPackage}
     >
       <Icon name="play" />
       <span>Run Package</span>
     </button>
+    <span id={runBlockedId} className="visually-hidden">{runBlockedReason ?? ''}</span>
 
     <button
       type="button"

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DockviewApi } from 'dockview-react'
 import type { SsisRecentView, SsisScriptNode } from '../../../shared/ssis-studio/contracts'
-import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, ssisRightDockMinWidth, ssisRightDockWidth, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../../../shared/ssis-studio/layouts'
+import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, ssisRightDockMinViewport, ssisRightDockMinWidth, ssisRightDockWidth, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../../../shared/ssis-studio/layouts'
 import type { SsisShellHost } from '../contributions/shell'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import DockShell, { type PanelPlacementDefaults, type ReturnLocation, type WorkspaceShellHandle } from '../dock/DockShell'
@@ -262,7 +262,11 @@ export default function SsisStudioShell({
       outerShellRef.current?.reveal(pane, options)
     },
     manageLayouts: mode => outerShellRef.current?.manage(mode),
-    resetLayout: () => outerShellRef.current?.reset(),
+    resetLayout: () => {
+      hasSavedLayoutRef.current = false
+      propertiesDeferredRef.current = workspaceRef.current.kind === 'none'
+      outerShellRef.current?.reset()
+    },
     closePane: pane => outerShellRef.current?.close(pane),
     paneLocation: pane => outerShellRef.current?.location(pane) ?? 'closed',
     dockPaneAt: (pane, side) => outerShellRef.current?.dockAt(pane, side),
@@ -399,18 +403,36 @@ export default function SsisStudioShell({
     columnLineage: <SsisColumnLineagePane onRequestClose={closeColumnLineagePane} />
   }), [recentViews, tabAdapter, variablesLocation, closeVariablesPane, closeSearchPane, closePropertiesPane, closeColumnLineagePane])
 
-  const loadSsisLayouts = useCallback(() => (
-    window.varia?.loadSsisLayouts ? window.varia.loadSsisLayouts() : Promise.resolve({ ok: true as const, value: { state: emptySsisLayoutState() } })
-  ), [])
-  const saveSsisLayouts = useCallback((next: SsisLayoutState) => (
-    window.varia?.saveSsisLayouts ? window.varia.saveSsisLayouts(next) : Promise.resolve({ ok: true as const, value: undefined })
-  ), [])
-  const importSsisLayout = useCallback(() => (
-    window.varia?.importSsisLayout ? window.varia.importSsisLayout() : Promise.resolve({ ok: true as const, value: null })
-  ), [])
-  const exportSsisLayout = useCallback((layout: SsisWorkspaceLayout) => (
-    window.varia?.exportSsisLayout ? window.varia.exportSsisLayout(layout) : Promise.resolve({ ok: true as const, value: false })
-  ), [])
+  const propertiesLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('properties'))
+  const hasOpenWorkspace = workspace.kind !== 'none'
+  const [layoutLoaded, setLayoutLoaded] = useState(false)
+  const [shellLayoutTick, setShellLayoutTick] = useState(0)
+  const hasSavedLayoutRef = useRef(false)
+  const propertiesDeferredRef = useRef(workspace.kind === 'none')
+  const prevPropertiesLocationRef = useRef(propertiesLocation)
+  useEffect(() => {
+    const prev = prevPropertiesLocationRef.current
+    prevPropertiesLocationRef.current = propertiesLocation
+    if (prev !== propertiesLocation) propertiesDeferredRef.current = false
+  }, [propertiesLocation])
+  useEffect(() => {
+    if (!layoutLoaded || !active || !hasOpenWorkspace || !propertiesDeferredRef.current || hasSavedLayoutRef.current) return
+    const handle = outerShellRef.current, api = handle?.getApi()
+    if (!handle || !api || api.width <= 0) return
+    propertiesDeferredRef.current = false
+    if (handle.location('properties') === 'closed' && api.width >= ssisRightDockMinViewport) handle.reveal('properties')
+  }, [layoutLoaded, active, hasOpenWorkspace, propertiesLocation, shellLayoutTick])
+
+  const defaultLayout = useCallback((width: number, height: number) => defaultSsisLayout(width, height, { includeProperties: workspaceRef.current.kind !== 'none' }), [])
+  const loadSsisLayouts = useCallback(async () => {
+    const loaded = window.varia?.loadSsisLayouts ? await window.varia.loadSsisLayouts() : { ok: true as const, value: { state: emptySsisLayoutState() } }
+    if (loaded.ok && loaded.value.state.current !== undefined) { hasSavedLayoutRef.current = true; propertiesDeferredRef.current = false }
+    setLayoutLoaded(true)
+    return loaded
+  }, [])
+  const saveSsisLayouts = useCallback((next: SsisLayoutState) => window.varia?.saveSsisLayouts ? window.varia.saveSsisLayouts(next) : Promise.resolve({ ok: true as const, value: undefined }), [])
+  const importSsisLayout = useCallback(() => window.varia?.importSsisLayout ? window.varia.importSsisLayout() : Promise.resolve({ ok: true as const, value: null }), [])
+  const exportSsisLayout = useCallback((layout: SsisWorkspaceLayout) => window.varia?.exportSsisLayout ? window.varia.exportSsisLayout(layout) : Promise.resolve({ ok: true as const, value: false }), [])
 
   useEffect(() => () => {
     const each = <T,>(value: T) => Object.fromEntries(ssisPaneIds.map(id => [id, value])) as Record<SsisPaneId, T>
@@ -433,7 +455,7 @@ export default function SsisStudioShell({
       hidden={!active}
       panes={outerPanes}
       emptyState={emptySsisLayoutState}
-      defaultLayout={defaultSsisLayout}
+      defaultLayout={defaultLayout}
       parseLayout={parseSsisLayout}
       withoutHeaderState={withoutSsisHeaderState}
       mergeHiddenPopoutLayout={mergeHiddenSsisPopoutLayout}
@@ -445,12 +467,13 @@ export default function SsisStudioShell({
       exportLayout={exportSsisLayout}
       panelDefaults={outerPanelDefaults}
       beforeClose={beforeOuterClose}
-      onLayoutChange={() => { if (activeRef.current) onLayoutRef.current?.() }}
+      onLayoutChange={() => { if (propertiesDeferredRef.current) setShellLayoutTick(t => t + 1); if (activeRef.current) onLayoutRef.current?.() }}
       onPublishVisibility={(_api, { showing, location, hasOuterTab }) => {
         const each = <T,>(read: (id: SsisPaneId) => T) => Object.fromEntries(ssisPaneIds.map(id => [id, read(id)])) as Record<SsisPaneId, T>
         ssisPanes.setOuterTabs(each(hasOuterTab))
         ssisPanes.set(each(showing), each(location))
         lineagePane.layoutChanged()
+        if (propertiesDeferredRef.current) setShellLayoutTick(t => t + 1)
       }}
     />
     <SsisStudioModals liveConnections={liveConnections} />

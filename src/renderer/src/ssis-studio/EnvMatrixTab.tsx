@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { environmentTag } from '../../../shared/environments'
 import {
   ssisEnvMatrixLimits,
@@ -25,7 +25,6 @@ import NoticesChip from '../kit/NoticesChip'
 import SearchField from '../kit/SearchField'
 import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { trapFocus } from '../trap-focus'
-import TrustBanner from './TrustBanner'
 import { GridReadFailureRow, useGridReadFailure } from './GridReadFailure'
 import { useSsisDocumentToasts } from './use-document-toasts'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
@@ -337,6 +336,7 @@ export default function EnvMatrixTab({
   sessionStore
 }: EnvMatrixTabProps) {
   const workbench = useOptionalWorkbench()
+  const applyBlockedId = useId()
   const sqlConnections = useMemo(
     () => connections.filter(c => isLiveConnection(c) && c.options.provider !== 'bigquery'),
     [connections]
@@ -1578,12 +1578,6 @@ export default function EnvMatrixTab({
       <SearchField className="ssis-toolbar-search" label="Filter Environment Matrix Rows" placeholder="Filter parameters" value={searchFilter} onChange={setSearchFilter} />
     </div>}
 
-    {!trusted && <TrustBanner
-      folderLabel={projectName}
-      busy={false}
-      onTrust={() => onTrustWorkspace(projectId)}
-    />}
-
     {sqlConnections.length === 0 ? <EmptyState
       className="ssis-env-empty"
       icon="server"
@@ -1776,12 +1770,6 @@ export default function EnvMatrixTab({
           </button>
         </div>
         <div className="connection-scroll ssis-modal-body">
-          {!trusted && <TrustBanner
-            folderLabel={projectName}
-            busy={applying}
-            onTrust={() => onTrustWorkspace(projectId)}
-          />}
-
           {applyModalError && <div className="ssis-inline-banner is-error" role="alert">
             <Icon name="error" />
             <span>{applyModalError}</span>
@@ -1878,11 +1866,26 @@ export default function EnvMatrixTab({
             <Icon name="code" />
             <span>Open T-SQL in Workbench</span>
           </button>
+          {!trusted && <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={applying}
+            onClick={() => onTrustWorkspace(projectId)}
+          >
+            <Icon name="workspace-trusted" />
+            <span>Trust folder</span>
+          </button>}
           <span className="dialog-footer-spacer" />
+          {!applying && (!trusted || readyPlansCount === 0) && <span id={applyBlockedId} className="connect-unavailable-note">
+            {!trusted ? 'Trust this folder to apply SSISDB environment changes.' : 'Confirm production targets before applying.'}
+          </span>}
           <button
             type="button"
             className="ui-button primary"
             disabled={applying || !trusted || readyPlansCount === 0}
+            title={!applying ? (!trusted ? 'Trust this folder to apply SSISDB environment changes.' : readyPlansCount === 0 ? 'Confirm production targets before applying.' : undefined) : undefined}
+            aria-describedby={!applying && (!trusted || readyPlansCount === 0) ? applyBlockedId : undefined}
             onClick={() => { void handleApplyPlans() }}
           >
             <Icon name={applying ? 'loading' : 'sync'} spin={applying} />

@@ -165,7 +165,7 @@ export function createPackageDesignerSession(
     showMinimap: true,
     dfShowToolbox: null,
     dfShowMinimap: true,
-    dfShowLineagePanel: true,
+    dfShowLineagePanel: false,
     cameras: new Map(),
     lastReloadSeq: 0,
     lastDfReloadSeq: 0,

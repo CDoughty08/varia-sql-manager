@@ -171,9 +171,8 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
       }
     }}
   >
-    <div className="ssis-toolbox-header">
+    <div className="ssis-toolbox-header" title="Drag or double-click a component to add it to the Data Flow">
       <span className="ssis-toolbox-title">Data Flow Toolbox</span>
-      <span className="ssis-toolbox-hint">Drag or double-click</span>
     </div>
 
     <div className="ssis-toolbox-search-row">

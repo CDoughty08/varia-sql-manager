@@ -70,15 +70,21 @@ export const ssisLayoutFile = (layout: SsisWorkspaceLayout) => stateParser.forma
 export const parseSsisLayoutFile = (value: unknown): SsisWorkspaceLayout => stateParser.parseFile(value)
 
 /**
- * Default SSIS Studio outer layout: Solution Explorer on the left (278 px), SSIS Editor in the centre and, when the
- * window is at least 860 px wide, Properties docked on the right (332 px). Variables and Find in Solution open on demand
- * below the editor (240 px); Column Lineage opens as a tab beside Properties. Saved layouts are left as they are.
+ * Default SSIS Studio outer layout: Solution Explorer on the left (278 px) and SSIS Editor in the centre.
+ * On an empty Start Page, Properties stays closed until a solution or package opens (or the user opens it from the
+ * Window menu). Passing `includeProperties: true` docks Properties on the right (332 px) when the window is at least
+ * 860 px wide. Variables and Find in Solution open on demand below the editor (240 px); Column Lineage opens as a tab
+ * beside Properties. Saved layouts are left as they are.
  */
-export function defaultSsisLayout(width: number, height: number): SsisWorkspaceLayout {
+export function defaultSsisLayout(
+  width: number,
+  height: number,
+  options?: { readonly includeProperties?: boolean }
+): SsisWorkspaceLayout {
   const effectiveWidth = positiveLayoutSize(width) ?? 800
   const effectiveHeight = positiveLayoutSize(height) ?? 600
   const explorerWidth = Math.min(278, Math.max(200, effectiveWidth - 320))
-  const withProperties = effectiveWidth >= ssisRightDockMinViewport
+  const withProperties = Boolean(options?.includeProperties) && effectiveWidth >= ssisRightDockMinViewport
   const propertiesWidth = withProperties ? ssisRightDockWidth : 0
   const editorWidth = Math.max(320, effectiveWidth - explorerWidth - propertiesWidth)
   return parseSsisLayout({
