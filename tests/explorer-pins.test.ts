@@ -317,7 +317,7 @@ describe('ExplorerPinsStore persistence & smoke guard', () => {
   })
 })
 
-describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand sync', () => {
+describe('Object Explorer synthetic Pinned folder & ExplorerPinnedBand sync', () => {
   const makeServerInfo = (id: string, server: string) => ({
     id, server, database: 'master', serverVersion: '16.0.4135', productVersion: '16.0.4135.4', login: 'sa', engineEdition: 3, generation: 1
   })
@@ -325,7 +325,7 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
     server, database: 'master', authentication: 'sql' as const, username: 'sa', trustServerCertificate: true
   })
 
-  it('renders collapsible ★ Pinned (N) under server root, supports expand/drag/unpin, survives reconnect, and keeps ExplorerPinnedBand serverIndices in sync', async () => {
+  it('renders a collapsible Pinned folder under the server root and keeps counts and ExplorerPinnedBand serverIndices in sync', async () => {
     const pins = new ExplorerPinsService({})
     const connections = new ConnectionService()
     const events = new EventBus()
@@ -381,7 +381,7 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
 
     const snapPinned = explorer.settle()
     const labelsPinned = snapPinned.rows.nodes.map(n => n?.label)
-    expect(labelsPinned).toEqual(['srv-a', '★ Pinned (2)', 'dbo.Orders', 'dbo.Invoices', 'Databases', 'Security', 'srv-b', 'Databases', 'Security'])
+    expect(labelsPinned).toEqual(['srv-a', 'Pinned', 'dbo.Orders', 'dbo.Invoices', 'Databases', 'Security', 'srv-b', 'Databases', 'Security'])
 
     // Server index of srv-b shifted from 3 -> 6, and pinnedServerBands tracks the exact new offset!
     const layoutPinned = rowLayout(snapPinned.rows)
@@ -394,15 +394,16 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
     expect(bandsTight.top.headers).toEqual([6])
     expect(bandsTight.top.overflow).toEqual([0])
 
-    // Collapse ★ Pinned (2) -> srv-b shifts from 6 -> 4, layout & bands stay synchronized!
+    // Collapsing Pinned shifts srv-b from 6 to 4 and keeps the count.
     const pinnedFolderRow = snapPinned.rows.nodes[1]!
-    expect(pinnedFolderRow.syntheticKind).toBe('pinnedFolder')
+    expect(pinnedFolderRow).toMatchObject({ syntheticKind: 'pinnedFolder', total: 2 })
     explorer.collapse(pinnedFolderRow.id)
     const snapCollapsed = explorer.settle()
-    expect(snapCollapsed.rows.nodes.map(n => n?.label)).toEqual(['srv-a', '★ Pinned (2)', 'Databases', 'Security', 'srv-b', 'Databases', 'Security'])
+    expect(snapCollapsed.rows.nodes.map(n => n?.label)).toEqual(['srv-a', 'Pinned', 'Databases', 'Security', 'srv-b', 'Databases', 'Security'])
+    expect(snapCollapsed.rows.nodes[1]?.total).toBe(2)
     expect(rowLayout(snapCollapsed.rows).serverIndices).toEqual([0, 4])
 
-    // Expand ★ Pinned (2) back, then expand the pinned table dbo.Orders directly inside ★ Pinned (2)!
+    // Expand Pinned and then the table dbo.Orders inside it.
     explorer.expand(pinnedFolderRow.id)
     const ordersNode = explorer.settle().rows.nodes.find(n => n?.pinnedItem && n.label === 'dbo.Orders')!
     expect(explorer.insertText(ordersNode.id)).toBe('[dbo].[Orders]')
@@ -416,7 +417,10 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
     expect(afterExpandTable.rows.nodes.map(n => n?.label)).toContain('Columns')
     expect(rowLayout(afterExpandTable.rows).serverIndices).toEqual([0, 7])
 
-    // Unpin both -> ★ Pinned folder disappears cleanly
+    // Count only direct pins, even when a pin has expanded children. The last removal hides the folder.
+    expect(afterExpandTable.rows.nodes[1]?.total).toBe(2)
+    pins.unpin(serverKeyA, pinObjectPathKey(tableRef('Invoices')))
+    expect(explorer.settle().rows.nodes[1]).toMatchObject({ id: pinnedFolderRow.id, label: 'Pinned', total: 1 })
     pins.clearServer(serverKeyA)
     const snapCleared = explorer.settle()
     expect(snapCleared.rows.nodes.map(n => n?.label)).toEqual(['srv-a', 'Databases', 'Security', 'srv-b', 'Databases', 'Security'])
@@ -581,12 +585,12 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
     explorer.objectDeleted(connId, dbRef('Commerce'))
     expect(pins.pinsFor(serverKey).some(p => p.ref.kind === 'database')).toBe(false)
 
-    // 8. reset() + partial server load failure (`failed()` with partial nodes) preserves ★ Pinned (N)
+    // 8. reset() + partial server load failure (`failed()` with partial nodes) preserves Pinned
     failServerPartial = true
     explorer.reset()
     await Promise.resolve(); await Promise.resolve()
-    const afterResetLabels = explorer.settle().rows.nodes.map(n => n?.label)
-    expect(afterResetLabels).toContain('★ Pinned (1)')
+    const afterReset = explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'pinnedFolder')
+    expect(afterReset).toMatchObject({ label: 'Pinned', total: 1 })
 
     explorer.dispose()
     pins.dispose()
@@ -705,7 +709,7 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
     expect(pins.isCollapsed(server2Key)).toBe(false)
     expect(pins.isCollapsed(serverKey)).toBe(true)
 
-    // Re-expand server 1's ★ Pinned -> pinned dbo.Orders -> Columns (which gets NOT_FOUND)
+    // Re-expand server 1's Pinned -> pinned dbo.Orders -> Columns (which gets NOT_FOUND)
     const pinnedFolder = explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'pinnedFolder' && n.connectionId === connId)!
     explorer.expand(pinnedFolder.id)
     const pinnedTable = explorer.settle().rows.nodes.find(n => n?.pinnedItem && n.label === 'dbo.Orders')!
@@ -767,7 +771,7 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
       expect(Object.keys(state.byServer)).toHaveLength(explorerPinsLimits.maxServers)
       expect(serializedExplorerPinsBytes(state)).toBeLessThanOrEqual(explorerPinsLimits.fileBytes)
 
-      // Persist full documented limit and collapse every server's ★ Pinned folder: must still save cleanly
+      // Persist full documented limit and collapse every server's Pinned folder: must still save cleanly
       await store.save(state)
       const collapsedAll = setPinnedFoldersCollapsed(state, Object.keys(state.byServer), true)
       await store.save(collapsedAll)
@@ -810,7 +814,7 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
     }
   }, heavyTimeout)
 
-  it('keeps ★ Pinned toggle, unpin, and Collapse All O(pins) with 100k loaded rows and 64 unloaded pins across 4 servers', async () => {
+  it('keeps Pinned toggle, unpin, and Collapse All O(pins) with 100k loaded rows and 64 unloaded pins across 4 servers', async () => {
     const serverCount = 4
     const tablesPerServer = 25_000
     const pageSize = 5_000
@@ -904,7 +908,7 @@ describe('Object Explorer synthetic ★ Pinned (N) folder & ExplorerPinnedBand s
     const pinnedFolder0 = explorer.settle().rows.nodes.find(n => n?.syntheticKind === 'pinnedFolder' && n.connectionId === serverIds[0])!
     expect(pinnedFolder0.expanded).toBe(true)
 
-    // 1. Meter ★ Pinned toggle (collapse + expand): must NOT scan the 100k nodes
+    // 1. Meter Pinned toggle (collapse + expand): must NOT scan the 100k nodes
     let tableLookups = 0
     const origGet = explorer.table.get
     explorer.table.get = function (id: number) { tableLookups++; return origGet.call(this, id) }

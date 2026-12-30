@@ -267,9 +267,9 @@ export const contextKeys = {
     type: 'enum', scope: 'target', menu: 'explorer.context', values: ['', 'billing', 'starred', 'session'],
     description: "The role of the BigQuery project node the menu is for: 'billing', 'starred', or 'session' (shown for this session only), or '' for any other node."
   },
-  explorerNodePinnable: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for a live Object Explorer object that can be pinned to Server Favorites.' },
-  explorerNodePinned: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for an Object Explorer object that is currently pinned to Server Favorites.' },
-  explorerPinnedFolder: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for the synthetic ★ Pinned (N) folder under a connected server.' },
+  explorerNodePinnable: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for a live Object Explorer object that can be pinned on this server.' },
+  explorerNodePinned: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for an Object Explorer object pinned on this server.' },
+  explorerPinnedFolder: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for the Pinned folder under a connected server.' },
   explorerConnectionFolder: { type: 'boolean', scope: 'target', menu: 'explorer.context', description: 'The menu is for a Connection Folder group header in Object Explorer.' },
   outputView: { type: 'enum', scope: 'target', menu: 'output.context', values: ['grid', 'messages', 'live', ''], description: "The Query Output view the menu is for: a results grid, the messages, or a grid with its own source: a live view's (an Activity Monitor pane) or a local table's (a Peek list)." },
   outputGridTransposable: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a results grid that can be drawn transposed: a query's rows or a pivot, not a comparison or a plan set." },
