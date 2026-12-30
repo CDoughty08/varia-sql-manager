@@ -89,7 +89,7 @@ const groupNames = index => editorGroupTabs(editorGroups(page).nth(index)).evalu
 const text = async () => (await activeGroupEditorText(page)).replaceAll('\u00a0', ' ')
 const prompts = () => application.evaluate(() => globalThis.variaHotExit.prompts)
 const typeInNew = async text => {
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   await editorTextbox(page).focus()
   await page.keyboard.insertText(text)
 }
@@ -285,7 +285,7 @@ try {
   await expect(unsavedMark(documentTab(page, 'Orders report'))).toHaveCount(0)
   await expect(page.getByRole('dialog', { name: 'Recover Unsaved Documents', exact: true })).toHaveCount(0)
   // New queries are numbered after the reopened ones.
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   expect(await activeDocumentName(page)).toBe('SQLQuery4.sql')
   console.log('Hot exit checks: a relaunch reopens every tab in order, with its text, unsaved state and name, in its editor group, and no Recover dialog.')
 

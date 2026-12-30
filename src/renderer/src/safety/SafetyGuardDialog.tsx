@@ -177,7 +177,7 @@ function ActiveSafetyPrompt({
       }}
       onOk={() => safetyPrompts.answer(id, true)}
       onCancel={() => safetyPrompts.answer(id, false)}
-      status={<button type="button" className="link-button" onClick={openSettings}>Safety settings…</button>}
+      status={<button type="button" className="link-button" onClick={openSettings}>Safety Settings…</button>}
     >
       <div id={describedBy} ref={bodyRef} className="safety-guard-body">
         <p className="safety-guard-sentence">{sentence}</p>

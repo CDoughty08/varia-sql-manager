@@ -129,11 +129,11 @@ export function rebaseCatalogDraft(model: Pick<SsisCatalogModel, 'properties'>, 
   return draft
 }
 
-/** The step a change is in Apply's result: "Set Retention period (days) to 90". */
+/** The step a change is in Apply's result: "Set Retention Period (days) to 90". */
 export function catalogChangeSummary(change: CatalogPropertyChange): string {
   const spec = specByName.get(change.name)
   if (!spec) return change.name
-  if (spec.editor.kind === 'customizedLevel') return `Set Server-wide default logging level to ${change.value}`
+  if (spec.editor.kind === 'customizedLevel') return `Set ${specByName.get('SERVER_LOGGING_LEVEL')!.label} to ${change.value}`
   return `Set ${spec.label} to ${catalogPropertyText({ name: change.name, value: change.value, spec })}`
 }
 

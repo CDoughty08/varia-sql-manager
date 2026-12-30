@@ -38,9 +38,9 @@ export const jobCategoryText = {
   skipped: 'Already in this category',
   customFilter: 'Filtered by Filter Settings',
   done: (category: string) => `Category set to ${category}`,
-  apply: (jobs: number) => `Change ${jobs} ${jobs === 1 ? 'job' : 'jobs'}`,
+  apply: (jobs: number) => `Change ${jobs} ${jobs === 1 ? 'Job' : 'Jobs'}`,
   unknown: 'Not read',
-  allCategories: 'All categories',
+  allCategories: 'All Categories',
   reading: 'Reading categories…',
   none: 'No job categories',
   truncated: 'More categories than shown: use Filter Settings…'

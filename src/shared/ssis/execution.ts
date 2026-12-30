@@ -145,12 +145,12 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
     'ssis.openRunTab': {
       title: 'Open Execution in Tab', category: 'Integration Services', icon: 'go-to-file', keywords: ['ssis', 'run', 'monitor'],
       precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Operations.',
-      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 2, title: 'Open in tab', mnemonic: 't' }]
+      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 2, title: 'Open in Tab', mnemonic: 't' }]
     },
     'ssis.openRunBeside': {
       title: 'Open Execution Beside', category: 'Integration Services', icon: 'split-horizontal', keywords: ['ssis', 'run', 'monitor', 'compare'],
       precondition: 'backendReady && activeDocumentIsSsisOperations', unavailableHint: 'Select an execution in Operations.',
-      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 4, title: 'Open beside', mnemonic: 'b' }]
+      menus: [{ menu: 'ssis.operation.context', group: '1_operation', order: 4, title: 'Open Beside', mnemonic: 'b' }]
     },
     'ssis.compareExecutions': {
       title: 'Compare Executions…', category: 'Integration Services', icon: 'git-compare', keywords: ['ssis', 'ssisdb', 'compare', 'diff', 'executions', 'runs', 'regression', 'delta'],

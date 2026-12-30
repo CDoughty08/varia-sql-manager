@@ -613,13 +613,13 @@ export default function RunBar({
         }}
       >
         <div className="ssis-port-target-menu-hdr">
-          <span>Execution Target</span>
+          <span>Execution target</span>
           {onRefreshTargets && <button
             type="button"
             role="menuitem"
             className="ui-button icon-button"
             title="Probe live target capabilities"
-            aria-label="Refresh target capabilities"
+            aria-label="Refresh Target Capabilities"
             onClick={() => onRefreshTargets()}
           >
             <Icon name="refresh" />

@@ -558,7 +558,7 @@ export default function ConnectionManagerEditor({
         {/* Provider-specific structured fields */}
         {showSqlFields && <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>Server &amp; Database</span>
+            <span>Server &amp; database</span>
             <span className="ssis-pill info">{detectedKindLabel}</span>
           </div>
           <div className="ssis-cm-form-grid">
@@ -638,7 +638,7 @@ export default function ConnectionManagerEditor({
               />
             </div>
             <div className="ssis-form-field">
-              <label htmlFor="ssis-cm-encrypt">Encrypt connection (TLS)</label>
+              <label htmlFor="ssis-cm-encrypt">Encrypt Connection (TLS)</label>
               <select
                 className="ui-field"
                 id="ssis-cm-encrypt"
@@ -676,7 +676,7 @@ export default function ConnectionManagerEditor({
 
         {(kind === 'flatfile' || kind === 'file') && <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>{kind === 'flatfile' ? 'Flat File Path' : 'File / Folder Path'}</span>
+            <span>{kind === 'flatfile' ? 'Flat file path' : 'File / folder path'}</span>
           </div>
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-filepath">Path</label>
@@ -694,8 +694,8 @@ export default function ConnectionManagerEditor({
 
         {kind === 'excel' && <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>Excel Workbook</span>
-            <span className="ssis-pill neutral">Windows Host</span>
+            <span>Excel workbook</span>
+            <span className="ssis-pill neutral">Windows host</span>
           </div>
           <div className="ssis-cm-form-grid">
             <div className="ssis-form-field">
@@ -727,7 +727,7 @@ export default function ConnectionManagerEditor({
 
         {kind === 'http' && <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>HTTP Endpoint</span>
+            <span>HTTP endpoint</span>
           </div>
           <div className="ssis-cm-form-grid">
             <div className="ssis-form-field">
@@ -759,7 +759,7 @@ export default function ConnectionManagerEditor({
 
         {kind === 'smtp' && <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>SMTP Mail Server</span>
+            <span>SMTP mail server</span>
           </div>
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-smtp">SMTP Server (host[:port])</label>
@@ -776,7 +776,7 @@ export default function ConnectionManagerEditor({
           <div className="ssis-cm-checks-row">
             <label className="ssis-checkbox-row">
               <input type="checkbox" checked={useWindowsAuth} disabled={saving} onChange={event => setUseWindowsAuth(event.target.checked)} />
-              <span>Use Windows Authentication</span>
+              <span>Use Windows authentication</span>
             </label>
             <label className="ssis-checkbox-row">
               <input type="checkbox" checked={enableSsl} disabled={saving} onChange={event => setEnableSsl(event.target.checked)} />
@@ -787,7 +787,7 @@ export default function ConnectionManagerEditor({
 
         {kind === 'custom' && <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>Custom Provider</span>
+            <span>Custom provider</span>
           </div>
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-creation">CreationName</label>
@@ -820,12 +820,12 @@ export default function ConnectionManagerEditor({
           <div className="ssis-cm-section-hdr">
             <span>Credentials</span>
             {effectiveHasPassword
-              ? <span className="ssis-pill ok"><Icon name="lock" /><span>Password Stored</span></span>
-              : <span className="ssis-pill neutral">No Password</span>}
+              ? <span className="ssis-pill ok"><Icon name="lock" /><span>Password stored</span></span>
+              : <span className="ssis-pill neutral">No password</span>}
           </div>
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-password">
-              {hadStoredPassword && !clearPassword ? 'New password' : 'Password'}
+              {hadStoredPassword && !clearPassword ? 'New Password' : 'Password'}
             </label>
             <div className="ssis-password-row">
               <input
@@ -847,7 +847,7 @@ export default function ConnectionManagerEditor({
                 className="ui-button ssis-password-toggle"
                 data-control-variant="secondary"
                 aria-pressed={showPassword}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                aria-label={showPassword ? 'Hide Password' : 'Show Password'}
                 disabled={saving}
                 onClick={() => setShowPassword(value => !value)}
               >
@@ -874,7 +874,7 @@ export default function ConnectionManagerEditor({
         {/* Parameterized Property Expressions (fx) */}
         <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>Parameterized Expressions (fx)</span>
+            <span>Parameterized expressions (fx)</span>
             <button
               type="button"
               className="ui-button ssis-fx-add-btn"
@@ -899,7 +899,7 @@ export default function ConnectionManagerEditor({
               <button
                 type="button"
                 className="ssis-fx-chip"
-                title={`Edit ${expr.name} expression`}
+                title={`Edit ${expr.name} Expression`}
                 onClick={() => void handleOpenExpressionHook(expr.name, expr.expression)}
               >
                 <Icon name="ssis-expression" />
@@ -909,7 +909,7 @@ export default function ConnectionManagerEditor({
               <button
                 type="button"
                 className="ui-button icon-button"
-                aria-label={`Remove ${expr.name} expression`}
+                aria-label={`Remove ${expr.name} Expression`}
                 disabled={saving}
                 onClick={() => removeExpression(expr.name)}
               >
@@ -921,7 +921,7 @@ export default function ConnectionManagerEditor({
           {addingExpr && <div className="ssis-cm-fx-inline">
             <select
               className="ui-field"
-              aria-label="Expression property"
+              aria-label="Expression Property"
               value={newExprProp}
               onChange={event => setNewExprProp(event.target.value)}
             >
@@ -930,7 +930,7 @@ export default function ConnectionManagerEditor({
             <input
               className="ui-field"
               type="text"
-              aria-label="SSIS expression"
+              aria-label="SSIS Expression"
               value={newExprText}
               placeholder='@[$Project::DwConnectionString]'
               onChange={event => setNewExprText(event.target.value)}
@@ -940,7 +940,7 @@ export default function ConnectionManagerEditor({
               <Icon name="check" />
               <span>Apply</span>
             </button>
-            <button type="button" className="ui-button icon-button" aria-label="Cancel expression edit" onClick={() => setAddingExpr(false)}>
+            <button type="button" className="ui-button icon-button" aria-label="Cancel Expression Edit" onClick={() => setAddingExpr(false)}>
               <Icon name="close" />
             </button>
           </div>}
@@ -949,7 +949,7 @@ export default function ConnectionManagerEditor({
         {/* Options & Sanitized Preview */}
         <div className="ssis-cm-section">
           <div className="ssis-cm-section-hdr">
-            <span>Options &amp; Sanitized Connection String</span>
+            <span>Options &amp; sanitized connection string</span>
           </div>
           <div className="ssis-form-field">
             <label htmlFor="ssis-cm-desc">Description</label>

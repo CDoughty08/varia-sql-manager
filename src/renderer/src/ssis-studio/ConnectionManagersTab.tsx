@@ -67,7 +67,7 @@ function formatTestBadge(result: SsisTestConnectionResult | undefined, testing: 
   if (!result) return null
   if (result.ok) return { tone: 'ok', label: `Verified · ${result.elapsedMs} ms` }
   if (result.status === 'untrusted') return { tone: 'warn', label: 'Restricted' }
-  if (result.status === 'unsupported') return { tone: 'warn', label: 'Windows Host Required' }
+  if (result.status === 'unsupported') return { tone: 'warn', label: 'Windows host required' }
   return { tone: 'err', label: 'Failed' }
 }
 
@@ -158,7 +158,7 @@ export default function ConnectionManagersTab({
         <Icon name={loading ? 'loading' : 'refresh'} spin={loading} />
       </button>
 
-      <Segmented id={scopeId} label="Filter by scope" scroll value={scopeFilter} onChange={next => setScopeFilter(next as typeof scopeFilter)} segments={[
+      <Segmented id={scopeId} label="Filter by Scope" scroll value={scopeFilter} onChange={next => setScopeFilter(next as typeof scopeFilter)} segments={[
         { value: 'all', label: `All ${connections.length}` },
         ...isStandalone ? [] : [{ value: 'project', label: `Project ${projectCount}` }],
         { value: 'package', label: `Package ${packageCount}` }
@@ -166,7 +166,7 @@ export default function ConnectionManagersTab({
 
       <select
         className="ssis-cm-kind-select"
-        aria-label="Filter by provider type"
+        aria-label="Filter by Provider Type"
         value={kindFilter}
         onChange={event => setKindFilter(event.target.value as 'all' | SsisConnectionKind)}
       >
@@ -174,7 +174,7 @@ export default function ConnectionManagersTab({
         {ssisConnectionKinds.map(k => <option key={k} value={k}>{connectionKindLabel(k)}</option>)}
       </select>
 
-      <SearchField className="ssis-cm-search" label="Filter connection managers" placeholder="Filter by name, server, expression" value={query} onChange={setQuery} />
+      <SearchField className="ssis-cm-search" label="Filter Connection Managers" placeholder="Filter by name, server, expression" value={query} onChange={setQuery} />
 
       <div className="ssis-cm-toolbar-spacer" />
       <span className="ssis-cm-security-note" title="Secrets stay in backend memory & OS credential store — never plain text in Git.">
@@ -232,7 +232,7 @@ export default function ConnectionManagersTab({
             <div className="ssis-cm-card-meta">
               <span>{connectionKindLabel(conn.kind)}</span>
               {conn.parsedFields.provider && <span>· {conn.parsedFields.provider}</span>}
-              {conn.hasPassword && <span className="ssis-pill ok"><Icon name="lock" /><span>Password Stored</span></span>}
+              {conn.hasPassword && <span className="ssis-pill ok"><Icon name="lock" /><span>Password stored</span></span>}
               {conn.retainSameConnection && <span className="ssis-pill neutral">RetainSameConnection</span>}
               {conn.delayValidation && <span className="ssis-pill neutral">DelayValidation</span>}
             </div>
@@ -246,7 +246,7 @@ export default function ConnectionManagersTab({
                 key={expr.name}
                 type="button"
                 className="ssis-fx-chip"
-                title={`Edit expression for ${expr.name}`}
+                title={`Edit Expression for ${expr.name}`}
                 onClick={() => onOpenExpression(conn, expr.name, expr.expression)}
               >
                 <Icon name="ssis-expression" />
@@ -281,7 +281,7 @@ export default function ConnectionManagersTab({
                 Cancel
               </button>
             </div> : demotePickerId === conn.id ? <div className="ssis-cm-inline-confirm">
-              <span>Demote to package:</span>
+              <span>Demote to Package:</span>
               {packages.map(pkg => <button
                 key={pkg.id}
                 type="button"
@@ -291,7 +291,7 @@ export default function ConnectionManagersTab({
               >
                 {pkg.name}
               </button>)}
-              <button type="button" className="ui-button icon-button" aria-label="Cancel demote" onClick={() => setDemotePickerId(null)}>
+              <button type="button" className="ui-button icon-button" aria-label="Cancel Demote" onClick={() => setDemotePickerId(null)}>
                 <Icon name="close" />
               </button>
             </div> : <div className="ssis-cm-card-actions">
@@ -300,7 +300,7 @@ export default function ConnectionManagersTab({
                 className="ui-button ssis-cm-action-btn"
                 data-control-variant="secondary"
                 disabled={!trusted || testing}
-                title={trusted ? 'Test connection' : 'Trust the folder to test this connection'}
+                title={trusted ? 'Test Connection' : 'Trust the folder to test this connection'}
                 onClick={() => onTestConnection(conn)}
               >
                 <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testing} />

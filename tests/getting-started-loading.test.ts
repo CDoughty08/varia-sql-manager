@@ -225,16 +225,16 @@ it('sorts numeric ranks consistently while text-sort and copy settings change li
   const button = (name: string) => [...view.host.querySelectorAll('button')].find(button => button.textContent === name)!
   const ranks = () => shown(view.host, 'tbody tr').map(row => row.firstElementChild?.textContent)
   try {
-    await act(async () => button('Sort Rank ascending').click())
+    await act(async () => button('Sort Rank Ascending').click())
     for (const mode of ['chars', 'bytes', 'value'] as const) {
       const headers = mode !== 'value'
       await act(async () => view.fixture.settings.update({ 'queryResults.grid.sortText': mode, 'queryResults.grid.copyColumnHeaders': headers }))
       expect(ranks()).toEqual(['10', '20', '30'])
       expect(view.host.textContent).toContain(`Ordinary Copy currently ${headers ? 'includes' : 'omits'} column headers`)
     }
-    await act(async () => button('Show Open rows only').click())
+    await act(async () => button('Show Open Rows Only').click())
     expect(ranks()).toEqual(['20', '30'])
-    await act(async () => button('Sort Rank ascending').click())
+    await act(async () => button('Sort Rank Ascending').click())
     expect(ranks()).toEqual(['30', '20'])
     expect(view.fixture.api.execute).not.toHaveBeenCalled()
   } finally { view.dispose() }
@@ -248,12 +248,12 @@ it('reads the SQL Server Agent schedule sample through the production schedule r
   try {
     expect(sentence()).toBe('Occurs every day at 02:30. Schedule will be used starting on 2026-01-05.')
     expect(runs()).toEqual(['Tue 2026-01-06 02:30', 'Wed 2026-01-07 02:30', 'Thu 2026-01-08 02:30'])
-    await act(async () => button('Weekly on').click())
+    await act(async () => button('Weekly On').click())
     expect(runs()).toEqual(['Mon 2026-01-12 02:30', 'Mon 2026-01-19 02:30', 'Mon 2026-01-26 02:30'])
-    await act(async () => button('Every N minutes').click())
+    await act(async () => button('Every N Minutes').click())
     expect(runs()).toEqual(['Mon 2026-01-05 09:00', 'Mon 2026-01-05 09:15', 'Mon 2026-01-05 09:30'])
     // Only the first-tier presets; the More menu's (when Agent starts, CPU idle, one time) are not offered.
-    expect([...view.host.querySelectorAll('[aria-label="Sample schedule starting point"] button')].map(item => item.textContent)).toEqual(['Every day at', 'Weekdays at', 'Weekly on', 'Every N minutes', 'Monthly on day'])
+    expect([...view.host.querySelectorAll('[aria-label="Sample schedule starting point"] button')].map(item => item.textContent)).toEqual(['Every Day At', 'Weekdays At', 'Weekly On', 'Every N Minutes', 'Monthly on Day'])
     expect(view.fixture.api.execute).not.toHaveBeenCalled()
     expect(view.fixture.api.executeObjectAction).not.toHaveBeenCalled()
   } finally { view.dispose() }

@@ -364,7 +364,7 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
       onNavigate: () => {},
       onFindReferencesForSymbol: () => {}
     }))
-    expect(refsHtml).toMatch(/role="radiogroup" aria-label="Search mode"/)
+    expect(refsHtml).toMatch(/role="radiogroup" aria-label="Search Mode"/)
     // Choosing a mode moves nothing in the bar: the control comes first, Find keeps its name, and each mode's filters have the row below.
     for (const [html, filters] of [[searchHtml, 'Search category filters'], [refsHtml, 'Reference filters']] as const) {
       const [bar, below] = html.split('</form>') as [string, string]
@@ -373,7 +373,7 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
       expect(bar).not.toContain('<select')
       expect(below.startsWith(`<div class="ssis-search-categories" role="group" aria-label="${filters}">`)).toBe(true)
     }
-    expect(refsHtml.split('</form>')[1]).toContain('aria-label="Reference symbol kind" title="Variable"')
+    expect(refsHtml.split('</form>')[1]).toContain('aria-label="Reference Symbol Kind" title="Variable"')
     expect(refsHtml).toMatch(/data-value="references"[^>]* aria-checked="true"[^>]*><span[^>]*><\/span><span class="segmented-text">Find All References</)
     expect(refsHtml).toContain('User::BatchId')
     expect(refsHtml).toContain('Expression')
@@ -388,7 +388,7 @@ describe('PR 7C: SSIS Solution Search & Find All References', () => {
         caseSensitive: false, wholeWord: false, useRegex: false, symbolKind: 'auto', loading: false, error: '', result: null, focusToken: 1,
         onOptionsChange: () => {}, onRunSearch: () => {}, onNavigate: () => {}, onFindReferencesForSymbol: () => {}
       } as never))
-      return ['solution', 'project'].map(kind => new RegExp(`aria-label="Filter by ${kind}" title="([^"]*)"`).exec(html)?.[1])
+      return ['Solution', 'Project'].map(kind => new RegExp(`aria-label="Filter by ${kind}" title="([^"]*)"`).exec(html)?.[1])
     }
     expect(titles(null, null)).toEqual(['All Solutions 2', 'All Projects 2'])
     expect(titles('s1', 'p1')).toEqual(['Enterprise Data Warehouse', 'Regional Sales Warehouse Nightly Load'])

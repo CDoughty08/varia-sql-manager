@@ -46,7 +46,7 @@ password in both versions, remove it in each one. Treat both copies as private w
 - Click the pin on a row or choose **Unpin Object** from its menu. Choose **Clear Pinned Objects** on the folder to
   remove all pins for that server. Searching the command palette for **Server Favorites** finds both pin and unpin.
 - If an object cannot be found, for example because its database is offline or metadata access is restricted,
-  its pin stays in the list with a `(missing)` mark. Choose **Remove missing pin** to remove it.
+  its pin stays in the list with a `(missing)` mark. Choose **Remove Missing Pin** to remove it.
 
 ## Connection folders
 
@@ -145,7 +145,7 @@ password in both versions, remove it in each one. Treat both copies as private w
 
 Connect opens in its own resizable OS window (`900 × 730` by default) showing History or Browse in a resizable rail
 beside the form panes, and stacks when narrowed (`720 px` or less). Add favorite and Register server sit beside Server
-type in the right-pane header, **Reset** sits at the top of the connections rail, **Labels & Custom Properties** remain
+type in the right-pane header, **Reset** sits at the top of the connections rail, **Labels & custom properties** remain
 open on Connection Properties, newly typed passwords offer a show/hide toggle (saved passwords never leave main and show
 an inline saved-password indicator instead), **Advanced** opens inline with filtering and a count badge, and **Connection
 String** adds Copy and Parse & Fill Form. Removing a History entry offers inline **Undo** (restoring its recency, though

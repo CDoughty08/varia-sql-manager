@@ -134,7 +134,7 @@ try {
   await expect(deadlockEvents(page).getByRole('option').first()).toBeFocused()
 
   const toolbar = deadlockToolbar(page)
-  const zoom = toolbar.getByRole('button', { name: 'Reset zoom to 100%' })
+  const zoom = toolbar.getByRole('button', { name: 'Reset Zoom to 100%' })
   const canvas = page.getByLabel('Deadlock graph canvas', { exact: true }).filter({ visible: true })
   await expect(canvas.locator('canvas')).toBeVisible()
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 700))
@@ -146,9 +146,9 @@ try {
   // A fitted graph follows the window: it was larger in the wider one.
   await expect.poll(share).toBeLessThan(75)
   const fitted = await zoom.textContent()
-  await toolbar.getByRole('button', { name: 'Fit to view', exact: true }).click()
+  await toolbar.getByRole('button', { name: 'Fit to View', exact: true }).click()
   await expect(zoom).toHaveText(fitted)
-  await toolbar.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await toolbar.getByRole('button', { name: 'Zoom In', exact: true }).click()
   await expect(zoom).not.toHaveText(fitted)
   const manual = await zoom.textContent()
   // The shorter live toolbar fits at more widths. Force a split narrow enough for its scroll arrows.

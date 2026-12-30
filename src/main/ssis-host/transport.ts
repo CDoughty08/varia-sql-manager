@@ -39,6 +39,7 @@ export class StdioProtocolTransport implements ProtocolStreamTransport {
   private readonly child: ChildProcessWithoutNullStreams
   private started = false
   private closedEmitted = false
+  private closeInfo: ProtocolTransportCloseInfo | undefined
   private closeListeners: ((info: ProtocolTransportCloseInfo) => void)[] = []
 
   constructor(spec: SsisHostSpawnSpec, spawnFn: typeof spawnProcess = spawnProcess) {
@@ -71,6 +72,15 @@ export class StdioProtocolTransport implements ProtocolStreamTransport {
     child.stdin.on('error', () => {
       if (this.started) this.emitClose({ reason: 'exit', detail: 'stdin closed' })
     })
+    if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') {
+      resolveClosed()
+      this.emitClose({
+        reason: 'exit',
+        detail: child.signalCode ? 'signal ' + child.signalCode : 'exit code ' + child.exitCode,
+        exitCode: child.exitCode,
+        signal: child.signalCode
+      })
+    }
   }
 
   get pid(): number | undefined { return this.child.pid }
@@ -114,12 +124,18 @@ export class StdioProtocolTransport implements ProtocolStreamTransport {
   }
 
   onClose(listener: (info: ProtocolTransportCloseInfo) => void): void {
+    if (this.closeInfo) {
+      const info = this.closeInfo
+      queueMicrotask(() => listener(info))
+      return
+    }
     this.closeListeners.push(listener)
   }
 
   private emitClose(info: ProtocolTransportCloseInfo): void {
     if (this.closedEmitted) return
     this.closedEmitted = true
+    this.closeInfo = info
     for (const listener of this.closeListeners.splice(0)) listener(info)
   }
 }
@@ -146,6 +162,7 @@ export class Http2ProtocolTransport implements ProtocolStreamTransport {
   private readonly closeSessionOnEnd: boolean
   private readonly onDispose?: () => void
   private closedEmitted = false
+  private closeInfo: ProtocolTransportCloseInfo | undefined
   private closeListeners: ((info: ProtocolTransportCloseInfo) => void)[] = []
 
   constructor(options: Http2ProtocolTransportOptions) {
@@ -160,6 +177,7 @@ export class Http2ProtocolTransport implements ProtocolStreamTransport {
     const finish = (info: ProtocolTransportCloseInfo) => {
       if (this.closedEmitted) return
       this.closedEmitted = true
+      this.closeInfo = info
       resolveClosed()
       if (this.closeSessionOnEnd && this.session && !this.session.closed && !this.session.destroyed) {
         try { this.session.close() } catch { /* ignore */ }
@@ -186,6 +204,16 @@ export class Http2ProtocolTransport implements ProtocolStreamTransport {
       this.session.on('close', () => {
         finish({ reason: 'exit', detail: 'http2 session closed', exitCode: 0 })
       })
+    }
+    if (this.stream.destroyed === true || this.stream.closed === true) {
+      const rst = this.stream.rstCode
+      finish({
+        reason: 'exit',
+        detail: rst ? `http2 rst ${rst}` : 'http2 stream closed',
+        exitCode: rst || 0
+      })
+    } else if (this.session && (this.session.destroyed === true || this.session.closed === true)) {
+      finish({ reason: 'exit', detail: 'http2 session closed', exitCode: 0 })
     }
   }
 
@@ -233,6 +261,11 @@ export class Http2ProtocolTransport implements ProtocolStreamTransport {
   }
 
   onClose(listener: (info: ProtocolTransportCloseInfo) => void): void {
+    if (this.closeInfo) {
+      const info = this.closeInfo
+      queueMicrotask(() => listener(info))
+      return
+    }
     this.closeListeners.push(listener)
   }
 }

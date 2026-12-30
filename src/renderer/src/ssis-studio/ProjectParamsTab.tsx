@@ -403,7 +403,7 @@ export default function ProjectParamsTab({
         <span>Env Matrix</span>
       </button>}
 
-      <SearchField className="ssis-toolbar-search" label="Filter project parameters" placeholder="Filter parameters" value={filter} onChange={text => activeStore.setFilter(projectId, text)} />
+      <SearchField className="ssis-toolbar-search" label="Filter Project Parameters" placeholder="Filter parameters" value={filter} onChange={text => activeStore.setFilter(projectId, text)} />
       <ToolbarOverflow />
     </div>
 
@@ -463,14 +463,14 @@ export default function ProjectParamsTab({
               <td className="ssis-cell-mono">
                 <div className="ssis-param-name-cell">
                   <span className="ssis-ns-prefix">$Project::</span>
-                  <GridNameField label={`Parameter name ${row.name}`} value={row.name} problem={nameError} onChange={name => updateRow(row.localKey, { name })} />
+                  <GridNameField label={`Parameter Name ${row.name}`} value={row.name} problem={nameError} onChange={name => updateRow(row.localKey, { name })} />
                 </div>
               </td>
               <td>
                 <select
                   className="ui-field ssis-grid-select"
                   data-row-field="type"
-                  aria-label={`Data type for ${row.name}`}
+                  aria-label={`Data Type for ${row.name}`}
                   aria-invalid={typeError ? true : undefined}
                   title={typeError ?? undefined}
                   value={row.dataType}
@@ -498,7 +498,7 @@ export default function ProjectParamsTab({
                       ref={secretInputRef}
                       type="password"
                       className="ui-field ssis-grid-input ssis-val-input"
-                      aria-label={`New secret value for ${row.name}`}
+                      aria-label={`New Secret Value for ${row.name}`}
                       aria-invalid={secretValueError ? true : undefined}
                       title={secretValueError ?? undefined}
                       placeholder="Write-only secret…"
@@ -553,8 +553,8 @@ export default function ProjectParamsTab({
                     {row.hasValue && <button
                       type="button"
                       className="ui-button icon-button"
-                      title="Clear secret value"
-                      aria-label={`Clear secret for ${row.name}`}
+                      title="Clear Secret Value"
+                      aria-label={`Clear Secret for ${row.name}`}
                       onClick={() => clearRowSecret(row)}
                     >
                       <Icon name="close" />
@@ -646,7 +646,7 @@ export default function ProjectParamsTab({
                     const tone = statusInfo.status === 'SensitivityMismatch' ? 'warn' : 'error'
                     return <span className={`ssis-pill ${tone}`} title={statusInfo.detail}>
                       <Icon name={tone === 'warn' ? 'warning' : 'error'} />
-                      <span>{statusInfo.status === 'MissingRequired' ? 'Missing Req' : statusInfo.status === 'TypeMismatch' ? 'Type Mismatch' : 'Sens. Mismatch'}</span>
+                      <span>{statusInfo.status === 'MissingRequired' ? 'Missing req' : statusInfo.status === 'TypeMismatch' ? 'Type mismatch' : 'Sens. mismatch'}</span>
                     </span>
                   }
                   return <span className="ssis-muted-cell">(Design default)</span>
@@ -667,7 +667,7 @@ export default function ProjectParamsTab({
                   type="button"
                   className="ui-button icon-button"
                   title={`Delete ${row.name}`}
-                  aria-label={`Delete parameter ${row.name}`}
+                  aria-label={`Delete Parameter ${row.name}`}
                   onClick={() => removeRow(row.localKey)}
                 >
                   <Icon name="trash" />

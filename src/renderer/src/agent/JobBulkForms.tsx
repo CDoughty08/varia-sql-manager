@@ -68,7 +68,7 @@ function OwnerFields({ id, service, form }: { readonly id: string; readonly serv
   const inputId = useId()
   const denied = form.sysadmin === false
   const note = denied ? agentBulkText.ownerSysadmin : agentBulkText.ownerHint
-  return <PropertyField id={inputId} label="New owner" note={note}>
+  return <PropertyField id={inputId} label="New Owner" note={note}>
     <input id={inputId} className="property-input agent-bulk-owner-input" type="text" list={`${inputId}-logins`} maxLength={agentLimits.nameChars} spellCheck={false} autoFocus value={form.owner} disabled={denied}
       {...fieldAria(inputId, { note })}
       onChange={event => service.setFormOwner(id, event.target.value)}
@@ -87,10 +87,10 @@ function ScheduleFields({ id, service, form }: { readonly id: string; readonly s
   const now = momentOfText(model.now)
   const runs = picked && now ? nextRuns(picked, now, 5) : []
   const note = `${agentBulkText.scheduleHint}${model.sysadmin ? '' : ` ${agentBulkText.ownJobsOnly}`}`
-  return <PropertyField id={searchId} label="Shared schedule" note={note}>
+  return <PropertyField id={searchId} label="Shared Schedule" note={note}>
     <div className="agent-schedules agent-bulk-schedules">
       <div className="agent-schedule-list">
-        <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} autoFocus
+        <SearchField id={searchId} label="Search Shared Schedules" placeholder="Search Shared Schedules" maxLength={agentLimits.nameChars} autoFocus
           {...fieldAria(searchId, { note })}
           value={form.search} onChange={text => service.setFormSearch(id, text)} />
         {matches.length ? <ul aria-label="Shared schedules">
@@ -128,7 +128,7 @@ function CategoryFields({ id, service, form }: { readonly id: string; readonly s
   const categories = form.categories ?? []
   const chosen = form.category
   return <>
-    <PropertyField id={selectId} label="New category" note={jobCategoryText.hint}>
+    <PropertyField id={selectId} label="New Category" note={jobCategoryText.hint}>
       <select id={selectId} className="property-input agent-bulk-category-select" autoFocus value={chosen} {...fieldAria(selectId, { note: jobCategoryText.hint })}
         onChange={event => service.setFormCategory(id, event.target.value)}>
         <option value="" disabled>{jobCategoryText.empty}</option>
@@ -143,7 +143,7 @@ function CategoryFields({ id, service, form }: { readonly id: string; readonly s
 const CategoryPreview = memo(function CategoryPreview({ jobs, chosen }: { readonly jobs: CategoryForm['jobs']; readonly chosen: string }) {
   return <div className="agent-bulk-category-scroll">
     <table className="agent-table agent-bulk-category-preview" aria-label="Jobs to change">
-      <thead><tr><th scope="col">Job</th><th scope="col">Current category</th><th scope="col"><span className="visually-hidden">Change</span></th><th scope="col">New category</th></tr></thead>
+      <thead><tr><th scope="col">Job</th><th scope="col">Current Category</th><th scope="col"><span className="visually-hidden">Change</span></th><th scope="col">New Category</th></tr></thead>
       <tbody>{jobs.map(job => {
         const same = !!chosen && job.category === chosen
         return <tr key={job.id} data-category-same={same || undefined}>
@@ -167,7 +167,7 @@ export default function JobBulkForm({ id, service, form }: { readonly id: string
     </FormFrame>
   }
   if (form.verb === 'changeOwner') {
-    return <FormFrame id={id} service={service} form={form} title={agentBulkText.ownerTitle(form.jobs.length)} submit="Change owner">
+    return <FormFrame id={id} service={service} form={form} title={agentBulkText.ownerTitle(form.jobs.length)} submit="Change Owner">
       <OwnerFields id={id} service={service} form={form} />
     </FormFrame>
   }

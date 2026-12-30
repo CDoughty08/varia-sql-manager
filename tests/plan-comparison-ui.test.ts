@@ -96,7 +96,7 @@ it('asks for two plans, then names each side without internal status codes or ze
   expect(host.querySelector('.empty-state-title')?.textContent).toBe('No comparison yet')
   expect(host.querySelector('.empty-state-detail')?.textContent).toBe('Choose two plans to compare.')
   expect(host.textContent).not.toContain('provenance')
-  await click('Compare selected plans')
+  await click('Compare Selected Plans')
   const worker = MatchingWorker.instances[0]
   await act(async () => worker.onmessage!({ data: { ok: true, pairs: [
     { left: 'a:s', status: 'left-only', operators: [{ left: 'a:n', status: 'left-only' }] },
@@ -106,10 +106,10 @@ it('asks for two plans, then names each side without internal status codes or ze
   const options = [...host.querySelectorAll('.comparison-pair option')].map(option => option.textContent)
   expect(options[0]).toContain('Left plan only')
   expect(options[1]).toContain('Right plan only')
-  await click('Pairing list')
+  await click('Pairing List')
   expect(host.querySelector('.comparison-pairing')?.textContent).toContain('Left plan only')
   expect(host.querySelector('.comparison-pairing')?.textContent).toContain('1 entry')
-  const statement = host.querySelector<HTMLSelectElement>('[aria-label="Comparison statement pair"]')!
+  const statement = host.querySelector<HTMLSelectElement>('[aria-label="Comparison Statement Pair"]')!
   await act(async () => { statement.value = '1'; statement.dispatchEvent(new Event('change', { bubbles: true })) })
   expect(host.querySelector('.comparison-pairing')?.textContent).toContain('No operators')
   await act(async () => host.querySelector<HTMLButtonElement>('.comparison-input')!.click())
@@ -119,7 +119,7 @@ it('asks for two plans, then names each side without internal status codes or ze
 })
 
 it('links only conservative counterparts and camera events, supports independent views, and releases matching/scopes on close', async () => {
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   const worker = MatchingWorker.instances[0]
   await act(async () => worker.complete())
   expect(host.textContent).toContain('1 paired operator')
@@ -142,14 +142,14 @@ it('links only conservative counterparts and camera events, supports independent
   expect(viewers.renders).toEqual(rendersUnlinked)
   await act(async () => checkbox.click())
   expect(viewers.restored[0]).toHaveBeenCalledExactlyOnceWith(independent)
-  await click('Close comparison'); expect(close).toHaveBeenCalledOnce()
+  await click('Close Comparison'); expect(close).toHaveBeenCalledOnce()
   await render(false)
   expect(worker.terminated).toBe(true)
   expect(cache.stats.parsed.entries).toBe(0); expect(cache.stats.layouts.entries).toBe(0)
 })
 
 it('fits only the plan last fitted again when the panes are resized, and shows the same part of the other', async () => {
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances[0].complete())
   const changed = (side: number, camera: PlanCamera, resized?: true) => act(async () => { if (resized) viewers.navigation[side]!.cameraChanged!(camera, resized); else viewers.navigation[side]!.cameraChanged!(camera) })
   const fitted = { id: 'left:s', text: 'SELECT 1' }
@@ -192,7 +192,7 @@ it('fits only the plan last fitted again when the panes are resized, and shows t
 })
 
 it('releases pending work when another tab takes over and rebuilds frozen inputs after both sources close', async () => {
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   const old = MatchingWorker.instances[0]
   await render(false)
   expect(old.terminated).toBe(true)
@@ -203,7 +203,7 @@ it('releases pending work when another tab takes over and rebuilds frozen inputs
     await render()
     expect(host.querySelectorAll('option')).toHaveLength(2)
     expect(host.querySelector('select')!.selectedOptions[0].textContent).toBe('Input unavailable')
-    expect(Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Compare selected plans')!.disabled).toBe(true)
+    expect(Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Compare Selected Plans')!.disabled).toBe(true)
     await act(async () => old.complete())
     expect(host.textContent).not.toContain('1 paired operator')
     await act(async () => MatchingWorker.instances[1].complete())
@@ -216,9 +216,9 @@ it('releases pending work when another tab takes over and rebuilds frozen inputs
 })
 
 it('ignores a stale matching reply after swapping, and clears selection', async () => {
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   const old = MatchingWorker.instances[0]
-  await click('Swap plans')
+  await click('Swap Plans')
   expect(old.terminated).toBe(true)
   const current = MatchingWorker.instances[1]
   await act(async () => old.complete())
@@ -232,7 +232,7 @@ it('clears the other selection for an ambiguous operator instead of inventing a 
   parse.mockResolvedValue({ ok: true, value: { ...model, statements: [{ ...model.statements[0], nodes: [model.statements[0].nodes[0],
     { ...model.statements[0].nodes[0], id: 'repeat1', object: 'Repeated' }, { ...model.statements[0].nodes[0], id: 'repeat2', object: 'Repeated' }
   ] }] } })
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances[0].complete())
   expect(host.textContent).toContain('4 ambiguous operators')
   await act(async () => viewers.navigation[0]!.select!('a:n'))
@@ -244,9 +244,9 @@ it('clears the other selection for an ambiguous operator instead of inventing a 
 it('cancels both pending readers when input selection changes, and prevents late parse results from restoring comparison caches', async () => {
   const waiting = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementation(() => waiting.promise)
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   expect(parse).toHaveBeenCalledTimes(2)
-  const select = host.querySelector<HTMLSelectElement>('select[aria-label="Left comparison input"]')!
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="Left Plan"]')!
   await act(async () => { select.value = 'document:b'; select.dispatchEvent(new Event('change', { bubbles: true })) })
   await act(async () => waiting.resolve({ ok: true, value: model }))
   expect(MatchingWorker.instances).toHaveLength(0)
@@ -257,7 +257,7 @@ it('cancels both pending readers when input selection changes, and prevents late
 it('closing while unary parses are pending releases inputs and ignores later responses', async () => {
   const waiting = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementation(() => waiting.promise)
-  await render(); await click('Compare selected plans'); await render(false)
+  await render(); await click('Compare Selected Plans'); await render(false)
   planHistory.endComparison()
   await act(async () => waiting.resolve({ ok: true, value: model }))
   expect(MatchingWorker.instances).toHaveLength(0); expect(cache.stats.parsed.entries).toBe(0)
@@ -266,7 +266,7 @@ it('closing while unary parses are pending releases inputs and ignores later res
 it.each([true, false])('rejoins submitted parses across hide and show (component stays mounted: %s)', async mounted => {
   const waiting = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementation(() => waiting.promise)
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await render(mounted, false); await render(true, true)
   await act(async () => waiting.resolve({ ok: true, value: model }))
   expect(parse).toHaveBeenCalledTimes(2)
@@ -280,7 +280,7 @@ it.each([true, false])('rejoins submitted parses across hide and show (component
 it('releases both graphs in a minimized owner window and rematches the frozen pair on restore', async () => {
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
   try {
-    await render(); await click('Compare selected plans')
+    await render(); await click('Compare Selected Plans')
     await act(async () => MatchingWorker.instances[0].complete())
     expect(cache.mounted.stats.nodes).toBe(2)
     hidden.mockReturnValue(true)
@@ -297,7 +297,7 @@ it('releases both graphs in a minimized owner window and rematches the frozen pa
 it('discards parses that settle while the comparison stays hidden', async () => {
   const waiting = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementation(() => waiting.promise)
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await render(true, false)
   await act(async () => waiting.resolve({ ok: true, value: model }))
   expect(cache.stats.pending).toBe(0)
@@ -312,20 +312,20 @@ it('reserves both sides before matching and preserves the frozen pair when a vie
   other.active = true
   expect(other.reserve([left], [right])).toBe(true)
   await render()
-  await click('Compare selected plans')
+  await click('Compare Selected Plans')
   expect(MatchingWorker.instances).toHaveLength(0)
   expect(cache.mounted.stats.nodes).toBe(20_000)
   expect(other.isPaused()).toBe(false)
   expect(host.querySelector('[role="status"]')?.textContent).toContain('Comparison paused to free memory. Choose Load comparison')
   expect(parse).toHaveBeenCalledTimes(2)
   await render(false); await render()
-  await click('Swap plans')
+  await click('Swap Plans')
   expect(host.textContent).toContain('Load comparison')
   expect(parse).toHaveBeenCalledTimes(2)
-  await click('Swap plans')
+  await click('Swap Plans')
   expect(parse).toHaveBeenCalledTimes(2)
   // In a short editor group the inputs are above the scrolled-down Load comparison button.
-  const input = host.querySelector<HTMLSelectElement>('[aria-label="Left comparison input"]')!
+  const input = host.querySelector<HTMLSelectElement>('[aria-label="Left Plan"]')!
   const focus = vi.spyOn(input, 'focus')
   await click('Load comparison')
   expect(parse).toHaveBeenCalledTimes(4)
@@ -341,7 +341,7 @@ it('reserves both sides before matching and preserves the frozen pair when a vie
   for (const side of ['Left', 'Right']) {
     const line = () => [...host.querySelectorAll<HTMLButtonElement>('.comparison-input')].find(button => button.textContent!.startsWith(side))!
     await act(async () => line().click())
-    expect(host.querySelector(`[aria-label="Open ${side.toLowerCase()} comparison XML"]`)).not.toBeNull()
+    expect(host.querySelector(`[aria-label="Open Frozen XML (${side})"]`)).not.toBeNull()
     await act(async () => line().click())
   }
   await click('Load comparison')
@@ -358,7 +358,7 @@ it('reserves both sides before matching and preserves the frozen pair when a vie
   expect(viewers.navigation.map(n => n?.camera)).toEqual([camera, camera])
   expect(viewers.views[0]).toBe(views[0])
   expect(viewers.views[1]).toBe(views[1])
-  await click('Swap plans')
+  await click('Swap Plans')
   await act(async () => MatchingWorker.instances[3].complete())
   expect(viewers.views[0]!.current).toBeUndefined()
   expect(viewers.views[1]!.current).toBeUndefined()
@@ -372,7 +372,7 @@ it('does not displace a visible peer on automatic show after hiding a requested 
   other.active = true
   other.reserve([full()], [full()])
   await render()
-  await click('Compare selected plans')
+  await click('Compare Selected Plans')
   const waiting = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementation(() => waiting.promise)
   await click('Load comparison')
@@ -386,9 +386,9 @@ it('does not displace a visible peer on automatic show after hiding a requested 
 
 it('prepares a repeated comparison input once while rendering both sides', async () => {
   await render()
-  const right = host.querySelector<HTMLSelectElement>('select[aria-label="Right comparison input"]')!
+  const right = host.querySelector<HTMLSelectElement>('select[aria-label="Right Plan"]')!
   await act(async () => { right.value = 'document:a'; right.dispatchEvent(new Event('change', { bubbles: true })) })
-  await click('Compare selected plans')
+  await click('Compare Selected Plans')
   expect(parse).toHaveBeenCalledExactlyOnceWith('<a/>')
   await act(async () => MatchingWorker.instances[0].complete())
   expect(viewers.navigation.every(Boolean)).toBe(true)
@@ -400,7 +400,7 @@ it('prepares a repeated comparison input once while rendering both sides', async
 it('keeps shared viewer reads queued until a submitted comparison parse settles even after closing', async () => {
   const left = deferred<{ ok: true; value: PlanDocument }>(), right = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementationOnce(() => left.promise).mockImplementationOnce(() => right.promise)
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   expect(parse).toHaveBeenCalledTimes(2)
   const read = vi.fn(async () => '<viewer/>')
   const viewer = cache.load('viewer', [{ key: 'v', label: 'Viewer', read }],
@@ -421,7 +421,7 @@ it('keeps shared viewer reads queued until a submitted comparison parse settles 
 it('swapping while loads are pending joins the two parses already in flight and matches only the new ordering', async () => {
   const waiting = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementation(() => waiting.promise)
-  await render(); await click('Compare selected plans'); await click('Swap plans'); await click('Swap plans'); await click('Swap plans')
+  await render(); await click('Compare Selected Plans'); await click('Swap Plans'); await click('Swap Plans'); await click('Swap Plans')
   expect(parse).toHaveBeenCalledTimes(2)
   expect(cache.stats.pending).toBe(2)
   await act(async () => waiting.resolve({ ok: true, value: model }))
@@ -437,7 +437,7 @@ it('bounds preparation time and releases scopes before late unary replies settle
   vi.useFakeTimers()
   const waiting = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementation(() => waiting.promise)
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await act(async () => vi.advanceTimersByTime(35_000))
   await render(false); await render()
   expect(host.textContent).toContain('exceeded 35 seconds')
@@ -448,7 +448,7 @@ it('bounds preparation time and releases scopes before late unary replies settle
 
 it.each(['parser', 'worker'])('preserves a %s failure while hidden until the user retries', async source => {
   if (source === 'parser') parse.mockResolvedValueOnce({ ok: false, error: 'Plan exceeds the input limit.' })
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   if (source === 'worker') await act(async () => MatchingWorker.instances[0].onerror?.())
   const message = host.querySelector('[role="alert"]')?.textContent
   expect(message).toContain(source === 'parser' ? 'Plan exceeds' : 'comparison worker')
@@ -457,24 +457,24 @@ it.each(['parser', 'worker'])('preserves a %s failure while hidden until the use
   expect(host.querySelector('[role="alert"]')?.textContent).toEqual(message)
   expect(parse).toHaveBeenCalledTimes(2)
   expect(MatchingWorker.instances).toHaveLength(source === 'parser' ? 0 : 1)
-  await click('Compare selected plans')
+  await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances.at(-1)!.complete())
   expect(host.querySelector('[role="alert"]')).toBeNull()
   expect(host.textContent).toContain('1 paired operator')
 })
 
 it('keeps a matching failure through remount and swap, retrying only on Compare', async () => {
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances[0].onmessage?.({ data: { ok: false, error: 'Previous matching failure' } }))
   for (const mounted of [true, false]) {
     await render(mounted, false); await render()
     expect(host.querySelector('[role="alert"]')?.textContent).toBe('Previous matching failure')
   }
-  await click('Swap plans')
+  await click('Swap Plans')
   expect(host.textContent).toContain('Previous matching failure')
   expect(parse).toHaveBeenCalledTimes(2)
   expect(MatchingWorker.instances).toHaveLength(1)
-  await click('Compare selected plans')
+  await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances[1].complete())
   expect(host.textContent).not.toContain('Previous matching failure')
   expect(host.textContent).toContain('1 paired operator')
@@ -482,7 +482,7 @@ it('keeps a matching failure through remount and swap, retrying only on Compare'
 
 it('asks for an operator while none is chosen, instead of a table with no values, and keeps the statements\' table', async () => {
   parse.mockImplementation(async (xml: string) => ({ ok: true, value: xml.includes('b') ? { ...model, statements: [{ ...model.statements[0], nodes: [] }] } : model }))
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances[0].complete())
   await click('Differences')
   const details = () => host.querySelector('[aria-label="Plan differences"]')!, toggle = 'Statement estimates, parameters, memory grants and warnings'
@@ -499,7 +499,7 @@ it('asks for an operator while none is chosen, instead of a table with no values
 })
 
 it('keeps the inputs, the counts and the statement on one row, whose text does not come and go', async () => {
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   const row = () => host.querySelector('.comparison-provenance')!, counts = () => row().querySelector('[role="status"]')!
   expect(host.querySelectorAll('.comparison-controls:not(.comparison-pair)')).toHaveLength(1)
   expect(counts().textContent).toBe('Preparing comparison…')
@@ -508,12 +508,12 @@ it('keeps the inputs, the counts and the statement on one row, whose text does n
   // What is zero is left out, so there is room for how each capture ended.
   expect(counts().textContent).toBe('1 paired statement · 1 paired operator')
   expect(row().querySelectorAll('.comparison-input')).toHaveLength(2)
-  expect(row().querySelector('[aria-label="Comparison statement pair"]')).not.toBeNull()
+  expect(row().querySelector('[aria-label="Comparison Statement Pair"]')).not.toBeNull()
   expect(row().nextElementSibling!.className).toBe('comparison-viewers')
   // What the lines open follows the whole row, so Tab goes down the page and never back up.
   for (const line of row().querySelectorAll<HTMLButtonElement>('.comparison-input')) await act(async () => line.click())
   expect([...row().querySelectorAll('button, select')].map(control => control.getAttribute('aria-label') ?? control.textContent!.split(' · ')[0]))
-    .toEqual(['Left', 'Right', 'Comparison statement pair', 'Open left comparison XML', 'Open right comparison XML'])
+    .toEqual(['Left', 'Right', 'Comparison Statement Pair', 'Open Frozen XML (Left)', 'Open Frozen XML (Right)'])
 })
 
 it('opens linked plans on the chosen pair in both, also one that only the side that follows has, until they are moved', async () => {
@@ -521,10 +521,10 @@ it('opens linked plans on the chosen pair in both, also one that only the side t
   const plan = (...statements: PlanStatement[]) => ({ ok: true, value: { ...model, statements } })
   parse.mockImplementation(async (xml: string) => xml.includes('b') ? plan(text('0', 'SET NOCOUNT ON', 0), text('1', 'SELECT extra FROM dbo.Other'), text('2', 'SELECT 1')) : plan(text('0', 'SET NOCOUNT ON', 0), text('1', 'SELECT 1')))
   viewers.areas = { 'a:0': { x: 0, y: 0, width: 216, height: 43 }, 'b:0': { x: 0, y: 0, width: 216, height: 43 }, 'a:1': { x: 0, y: 60, width: 500, height: 100 }, 'b:1': { x: 0, y: 60, width: 400, height: 200 }, 'b:2': { x: 0, y: 280, width: 500, height: 100 } }
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances[0].complete())
   const target = () => viewers.navigation.map(navigation => navigation?.openingTarget?.())
-  const list = () => host.querySelector<HTMLSelectElement>('[aria-label="Comparison statement pair"]')!
+  const list = () => host.querySelector<HTMLSelectElement>('[aria-label="Comparison Statement Pair"]')!
   const choose = (name: string) => act(async () => { list().value = [...list().options].find(option => option.text.includes(name))!.value; list().dispatchEvent(new Event('change', { bubbles: true })) })
   // SET has no operators. The next pair is at another height in each plan, and both places are in the view.
   expect(list().selectedOptions[0].text).toContain('SET NOCOUNT ON')
@@ -554,14 +554,14 @@ it('opens linked plans on the chosen pair in both, also one that only the side t
 it('restores linked, differences, pairing, selected statement and operator and each side’s camera on return', async () => {
   const second = { ...model.statements[0], id: 's2', text: 'SELECT 2', nodes: [{ ...model.statements[0].nodes[0], id: 'n2' }] }
   parse.mockResolvedValue({ ok: true, value: { ...model, statements: [...model.statements, second] } })
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances[0].complete())
   const camera = { x: 3, y: 4, scale: 0.75 }
   await act(async () => viewers.navigation[0]!.select!('a:n2'))
   await act(async () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
   await click('Differences')
   await click('Statement estimates, parameters, memory grants and warnings')
-  await click('Pairing list')
+  await click('Pairing List')
   await act(async () => host.querySelector<HTMLButtonElement>('.comparison-input')!.click())
   await act(async () => viewers.navigation[1]!.cameraChanged!(camera))
   await render(false); await render()
@@ -570,21 +570,21 @@ it('restores linked, differences, pairing, selected statement and operator and e
   expect([...host.querySelectorAll('.comparison-input')].map(line => line.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
   expect(host.querySelector('[role="group"][aria-label="Left input details"]')).not.toBeNull()
   expect(host.textContent).toContain('Statement differences')
-  expect(host.querySelector<HTMLSelectElement>('[aria-label="Comparison statement pair"]')!.value).toBe('1')
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="Comparison Statement Pair"]')!.value).toBe('1')
   expect(host.querySelector('[aria-label="Operator pairing list"] [aria-pressed="true"]')).not.toBeNull()
-  expect([...host.querySelectorAll('button[aria-pressed="true"]')].map(button => button.textContent)).toEqual(expect.arrayContaining(['Differences', 'Pairing list']))
+  expect([...host.querySelectorAll('button[aria-pressed="true"]')].map(button => button.textContent)).toEqual(expect.arrayContaining(['Differences', 'Pairing List']))
   expect(viewers.navigation.map(n => n?.camera)).toEqual([undefined, camera])
   expect(viewers.navigation.map(n => n?.selected)).toEqual(['a:n2', 'b:n2'])
 })
 
 it('swapping a finished comparison reuses both parsed inputs and their layouts, and reverses the sides', async () => {
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances[0].complete())
   expect(parse).toHaveBeenCalledTimes(2)
   const before = [...viewers.scopes] as string[]
   expect(new Set(before).size).toBe(2)
   cache.rememberLayout(before[0], 'topology', { nodes: [], edges: [] } as never, [])
-  await click('Swap plans')
+  await click('Swap Plans')
   expect(MatchingWorker.instances[0].terminated).toBe(true)
   const worker = MatchingWorker.instances[1]
   expect(worker.data!.left[0].id).toBe('b:s'); expect(worker.data!.right[0].id).toBe('a:s')
@@ -596,11 +596,11 @@ it('swapping a finished comparison reuses both parsed inputs and their layouts, 
 })
 
 it('comparing again replaces the inputs: the previous preparations and layouts are released and both inputs parse afresh', async () => {
-  await render(); await click('Compare selected plans')
+  await render(); await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances[0].complete())
   const before = [...viewers.scopes] as string[]
   cache.rememberLayout(before[0], 'topology', { nodes: [], edges: [] } as never, [])
-  await click('Swap plans'); await click('Compare selected plans')
+  await click('Swap Plans'); await click('Compare Selected Plans')
   await act(async () => MatchingWorker.instances.at(-1)!.complete())
   expect(parse).toHaveBeenCalledTimes(4)
   expect(cache.layout(before[0], 'topology')).toBeUndefined()
@@ -614,7 +614,7 @@ it('tells apart open documents that share a name before either is acquired', asy
     { id: 'b', name: 'query.sqlplan', kind: 'sqlplan', dirty: false, file: { path: 'C:\\plans\\after\\query.sqlplan' } }] as unknown as typeof original
   try {
     await render()
-    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Left comparison input"]')!
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Left Plan"]')!
     expect(Array.from(select.options, option => option.textContent)).toEqual(['Document · query.sqlplan · C:\\plans\\before', 'Document · query.sqlplan · C:\\plans\\after'])
     expect(select.getAttribute('aria-description')).toBe('C:\\plans\\before\\query.sqlplan')
     expect(select.options[1].title).toBe('C:\\plans\\after\\query.sqlplan')
@@ -627,11 +627,11 @@ it('says in words how the run behind each retained snapshot ended', async () => 
     { status, endedAt: startedAt + 1 }, [{ key: status, label: 'Plan', captureType: 'actual', batchNumber: 1, iteration: 1, read: async () => ({ text: `<${status}/>`, truncated: false }) }])
   await render()
   for (const [side, status] of [['Left', 'cancelled'], ['Right', 'completedWithErrors']] as const) {
-    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${side} comparison input"]`)!
+    const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${side} Plan"]`)!
     const entry = history.getSnapshot().entries.find(({ context }) => context.executionId === status)!
     await act(async () => { select.value = [...select.options].find(option => option.value.includes(entry.id))!.value; select.dispatchEvent(new Event('change', { bubbles: true })) })
   }
-  await click('Compare selected plans')
+  await click('Compare Selected Plans')
   const lines = [...host.querySelectorAll<HTMLButtonElement>('.comparison-input')]
   for (const line of lines) await act(async () => line.click())
   const sides = lines.map(line => host.ownerDocument.getElementById(line.getAttribute('aria-controls')!)!)
@@ -642,6 +642,6 @@ it('says in words how the run behind each retained snapshot ended', async () => 
 it('opens a saved plan through the command, which puts the keyboard in it', async () => {
   await render()
   execute.mockClear()
-  await click('Open saved plan…')
+  await click('Open Saved Plan…')
   expect(execute.mock.calls).toEqual([['file.open', undefined, 'toolbar']])
 })

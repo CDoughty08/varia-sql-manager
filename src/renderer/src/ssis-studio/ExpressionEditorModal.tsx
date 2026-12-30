@@ -313,11 +313,11 @@ export default function ExpressionEditorModal({
   }
 
   const statusPill = useMemo(() => {
-    if (!expression.trim()) return { tone: 'neutral', text: 'Empty Expression' }
-    if (evalTransportError) return { tone: 'error', text: 'Evaluation Unavailable' }
+    if (!expression.trim()) return { tone: 'neutral', text: 'Empty expression' }
+    if (evalTransportError) return { tone: 'error', text: 'Evaluation unavailable' }
     if (!activeResult) return evaluating ? { tone: 'info', text: 'Evaluating…' } : { tone: 'neutral', text: 'Evaluating…' }
-    if (!activeResult.valid || errorCount > 0) return { tone: 'error', text: `${errorCount || 1} ${errorCount === 1 ? 'Error' : 'Errors'}` }
-    if (warningCount > 0) return { tone: 'warn', text: `Valid (${warningCount} ${warningCount === 1 ? 'Warning' : 'Warnings'}) · ${activeResult.resultType}` }
+    if (!activeResult.valid || errorCount > 0) return { tone: 'error', text: `${errorCount || 1} ${errorCount === 1 ? 'error' : 'errors'}` }
+    if (warningCount > 0) return { tone: 'warn', text: `Valid (${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}) · ${activeResult.resultType}` }
     return { tone: 'ok', text: `Valid · ${activeResult.resultType}` }
   }, [activeResult, errorCount, evalTransportError, evaluating, expression, warningCount])
 
@@ -398,10 +398,10 @@ export default function ExpressionEditorModal({
         </div>
 
         {/* Live Evaluated Preview + Interactive Test Overrides */}
-        <div className="ssis-expr-live-card" aria-label="Live Evaluation Preview">
+        <div className="ssis-expr-live-card" aria-label="Live evaluation preview">
           <div className="ssis-expr-live-main">
             <div className="ssis-expr-live-head">
-              <span className="ssis-expr-eyebrow">Live Evaluated Preview</span>
+              <span className="ssis-expr-eyebrow">Live evaluated preview</span>
               <span className={`ssis-pill ${statusPill.tone}`}>{statusPill.text}</span>
               {evaluating && <span className="ssis-expr-eval-spinner"><Icon name="loading" spin /></span>}
             </div>
@@ -437,8 +437,8 @@ export default function ExpressionEditorModal({
             </ul>}</div>
           </div>
 
-          <div className="ssis-expr-overrides" aria-label="Interactive Test Overrides">
-            <div className="ssis-expr-eyebrow">Test Overrides (Live Sandbox)</div>
+          <div className="ssis-expr-overrides" aria-label="Interactive test overrides">
+            <div className="ssis-expr-eyebrow">Test overrides (live sandbox)</div>
             {referencedVars.length === 0 ? <p className="ssis-expr-overrides-empty">
               Reference variables, parameters, or columns (e.g. <code>@[User::Count]</code> or <code>[GrossAmt]</code>) to override values during preview.
             </p> : <div className="ssis-expr-override-list">
@@ -457,7 +457,7 @@ export default function ExpressionEditorModal({
                   <div className="ssis-expr-override-controls">
                     {isBool ? <select
                       className="ui-field ssis-grid-select"
-                      aria-label={`Test override for ${refItem.token}`}
+                      aria-label={`Test Override for ${refItem.token}`}
                       disabled={!!local?.isNull}
                       value={parseSsisBoolPreview(currentVal)}
                       onChange={event => updateOverride(refItem.token, { value: event.target.value, isNull: false }, refItem.dataType)}
@@ -467,7 +467,7 @@ export default function ExpressionEditorModal({
                     </select> : <input
                       type="text"
                       className="ui-field ssis-grid-input"
-                      aria-label={`Test override for ${refItem.token}`}
+                      aria-label={`Test Override for ${refItem.token}`}
                       placeholder={refItem.sensitive ? 'Sample value…' : 'Override…'}
                       disabled={!!local?.isNull}
                       value={local?.isNull ? 'NULL' : currentVal}
@@ -486,7 +486,7 @@ export default function ExpressionEditorModal({
                       type="button"
                       className="ui-button icon-button"
                       title="Reset override to design value"
-                      aria-label={`Reset override for ${refItem.token}`}
+                      aria-label={`Reset Override for ${refItem.token}`}
                       onClick={() => clearOverride(refItem.token)}
                     >
                       <Icon name="discard" />
@@ -500,7 +500,7 @@ export default function ExpressionEditorModal({
 
         {/* 3-Column Double-Click-to-Insert Reference Picker */}
         <div className="ssis-expr-picker-bar">
-          <SearchField className="ssis-picker-search" label="Filter variables, functions, and type casts" placeholder="Filter variables, functions, and type casts" value={pickerQuery} onChange={setPickerQuery} />
+          <SearchField className="ssis-picker-search" label="Filter Variables, Functions, and Type Casts" placeholder="Filter variables, functions, and type casts" value={pickerQuery} onChange={setPickerQuery} />
           <div className="ssis-fn-cat-chips" role="tablist" aria-label="Function categories">
             {(['All', 'NULL', 'String', 'Date/Time', 'Math'] as const).map(cat => <button
               key={cat}
@@ -519,7 +519,7 @@ export default function ExpressionEditorModal({
           {/* Column 1: Variables & Parameters */}
           <div className="ssis-expr-ref-col">
             <div className="ssis-expr-ref-hdr">
-              <span>Variables &amp; Parameters</span>
+              <span>Variables &amp; parameters</span>
               <span className="ssis-expr-ref-hint">Double-click to insert</span>
             </div>
             {filteredVars.length === 0
@@ -551,7 +551,7 @@ export default function ExpressionEditorModal({
           {/* Column 2: SSIS Functions */}
           <div className="ssis-expr-ref-col">
             <div className="ssis-expr-ref-hdr">
-              <span>SSIS Functions</span>
+              <span>SSIS functions</span>
               <span className="ssis-expr-ref-hint">Double-click to insert</span>
             </div>
             {filteredFunctions.length === 0
@@ -578,7 +578,7 @@ export default function ExpressionEditorModal({
           {/* Column 3: Type Casts */}
           <div className="ssis-expr-ref-col">
             <div className="ssis-expr-ref-hdr">
-              <span>Type Casts</span>
+              <span>Type casts</span>
               <span className="ssis-expr-ref-hint">Double-click to insert</span>
             </div>
             {filteredCasts.length === 0

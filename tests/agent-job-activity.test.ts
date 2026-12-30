@@ -842,9 +842,9 @@ describe('JobActivityMonitor UI (AP-3)', () => {
       panes.set({ ...panes.getSnapshot(), editor: visible }, undefined, true)
       return { ok: true, value: { steps: [], messages: [], elapsedMs: 1 } }
     })
-    await click('Suspend 1 job')
+    await click('Suspend 1 Job')
     // The dialog has closed. A slow reply must not take focus back from a person filtering the list.
-    const filter = host.querySelector<HTMLInputElement>('input[placeholder="Filter jobs"]')!
+    const filter = host.querySelector<HTMLInputElement>('input[placeholder="Filter Jobs"]')!
     if (visible) filter.focus()
     await act(async () => { complete(); await settled() })
     if (visible) expect(document.activeElement).toBe(filter)
@@ -873,7 +873,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label*="Suspended (1)"]')!.click())
     await click('Restore Jobs…')
     toast.mockClear()
-    await click('Restore 1 job')
+    await click('Restore 1 Job')
     expect(host.querySelector('[aria-label="Enable Jobs results"]')?.textContent).toContain('NightlyDone')
     expect(toast.mock.calls.map(([notice]) => notice.message)).toEqual(visible ? [] : [expect.stringContaining('Restored 1 job')])
   })
@@ -985,26 +985,26 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(toolbar).not.toBeNull()
     expect(toolbar.textContent).toContain('Select a job')
 
-    // Clicking Last run failed tile sets aria-pressed and Clear filters clears it.
+    // Clicking Last Run Failed tile sets aria-pressed and Clear Filters clears it.
     await act(async () => { tiles[1]!.click() })
     expect(tiles[1]!.getAttribute('aria-pressed')).toBe('true')
-    const clearBtn = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Clear filters"]')!
+    const clearBtn = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Clear Filters"]')!
     expect(clearBtn.disabled).toBe(false)
     await act(async () => { clearBtn.click() })
     expect(tiles[1]!.getAttribute('aria-pressed')).toBe('false')
 
-    // 2 selected jobs: toolbar shows "2 jobs selected", Enable / Disable and More actions menus work via portals.
+    // 2 selected jobs: toolbar shows "2 jobs selected", Enable / Disable and More Actions menus work via portals.
     await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
     expect(toolbar.textContent).toContain('2 jobs selected')
     const enableTrigger = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Enable / Disable"]')!
-    const moreTrigger = toolbar.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
-    const lastRunTrigger = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('Last run'))!
+    const moreTrigger = toolbar.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]')!
+    const lastRunTrigger = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.includes('Last Run'))!
     expect(enableTrigger.disabled).toBe(false)
     expect(moreTrigger.disabled).toBe(false)
     expect(lastRunTrigger.disabled).toBe(true)
 
     await act(async () => { moreTrigger.click() })
-    const moreMenu = document.body.querySelector<HTMLElement>('[role="menu"][aria-label="More actions"]')!
+    const moreMenu = document.body.querySelector<HTMLElement>('[role="menu"][aria-label="More Actions"]')!
     expect(moreMenu).not.toBeNull()
     const menuItems = Array.from(moreMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
     expect(menuItems.map(item => item.textContent)).toEqual(['Change Owner…', 'Attach Schedule…', 'Change Category…', 'View History', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
@@ -1017,15 +1017,15 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect([menuItems[3]!.disabled, menuItems[3]!.title]).toEqual([true, 'Select at most 64 jobs to view their history.'])
     await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
     await act(async () => { moreMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(document.body.querySelector('[role="menu"][aria-label="More actions"]')).toBeNull()
+    expect(document.body.querySelector('[role="menu"][aria-label="More Actions"]')).toBeNull()
     // Picking an item returns the focus to the menu's button, with the mouse (which leaves it on the item that goes) as with the keyboard.
     for (const detail of [1, 0]) {
       ;(document.activeElement as HTMLElement | null)?.blur()
       await act(async () => { moreTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })) })
-      const item = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More actions"] [role="menuitem"]')].find(button => button.textContent === 'Change Owner…')!
+      const item = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More Actions"] [role="menuitem"]')].find(button => button.textContent === 'Change Owner…')!
       item.focus()
       await act(async () => { item.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })) })
-      expect(document.body.querySelector('[role="menu"][aria-label="More actions"]')).toBeNull()
+      expect(document.body.querySelector('[role="menu"][aria-label="More Actions"]')).toBeNull()
       expect(document.activeElement, `detail ${detail}`).toBe(moreTrigger)
     }
 
@@ -1067,10 +1067,10 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     const preview = lastRunSection.querySelector('[role="region"][aria-label="Step message preview"]')!
     expect(preview.textContent).toContain('Step 2 · Load')
     expect(preview.textContent).toContain(fullMessage)
-    // Only Hide the last run is a direct child button of .agent-last-run-head.
+    // Only Hide the Last Run is a direct child button of .agent-last-run-head.
     const headDirectButtons = lastRunSection.querySelectorAll('.agent-last-run-head > button')
     expect(headDirectButtons).toHaveLength(1)
-    expect(headDirectButtons[0]!.getAttribute('aria-label')).toBe('Hide the last run')
+    expect(headDirectButtons[0]!.getAttribute('aria-label')).toBe('Hide the Last Run')
 
     // Direct Open Job and Log File Viewer buttons still work even if Jobs grid selection is cleared.
     await act(async () => { grid.clear(); await settled() })
@@ -1098,31 +1098,31 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     fixture.jobActivity.attachGrid(id, grid as unknown as LiveGrid)
     const bar = host.querySelector<HTMLElement>('[role="toolbar"][aria-label="Job actions"]')!
     const button = (name: string) => [...bar.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)!
-    const shown = () => ({ count: /Select a job|\d+ jobs? selected/.exec(bar.textContent!)?.[0], off: ['Start', 'More actions', 'Last run'].filter(name => button(name).disabled) })
+    const shown = () => ({ count: /Select a job|\d+ jobs? selected/.exec(bar.textContent!)?.[0], off: ['Start', 'More Actions', 'Last Run'].filter(name => button(name).disabled) })
     const state = () => fixture.jobActivity.get(id)!
-    expect(shown()).toEqual({ count: 'Select a job', off: ['Start', 'More actions', 'Last run'] })
+    expect(shown()).toEqual({ count: 'Select a job', off: ['Start', 'More Actions', 'Last Run'] })
     const jobs = [row(nightly, 'Nightly'), row(backup, 'Backup')]
     const pick = (top: number, bottom: number, again = true) => act(async () => { grid.select(jobs, [{ top, bottom }], 'busy', again); await settled() })
     await pick(0, 0, false)
     expect(state().selected).toEqual([])
     expect(shown()).toEqual({ count: '1 job selected', off: [] })
     await act(async () => { await vi.waitFor(() => expect(state().selected.map(job => job.name)).toEqual(['Nightly']), { timeout: 10_000 }) })
-    // Another job picked: Last run and Suspend Jobs… wait for it rather than take the job read before.
+    // Another job picked: Last Run and Suspend Jobs… wait for it rather than take the job read before.
     await pick(1, 1)
     expect(shown()).toEqual({ count: '1 job selected', off: [] })
     expect(state().selected).toEqual([])
-    await act(async () => { button('Last run').click(); void fixture.commands.execute('agent.suspendJobs', { tabId: id }, 'toolbar'); await settled() })
+    await act(async () => { button('Last Run').click(); void fixture.commands.execute('agent.suspendJobs', { tabId: id }, 'toolbar'); await settled() })
     expect([state().expanded, state().suspendOpen]).toEqual([undefined, undefined])
     await act(async () => { await vi.waitFor(() => expect(state().suspendOpen).toBe(true), { timeout: 10_000 }) })
     expect(state().expanded?.name).toBe('Backup')
     expect(state().selected.map(job => job.name)).toEqual(['Backup'])
     await act(async () => fixture.jobActivity.setSuspendOpen(id, false))
     await pick(0, 1)
-    expect(shown()).toEqual({ count: '2 jobs selected', off: ['Last run'] })
+    expect(shown()).toEqual({ count: '2 jobs selected', off: ['Last Run'] })
   })
 
   const iconOf = (button: Element) => [button.textContent, button.querySelector('[data-icon]')?.getAttribute('data-icon')] as const
-  it('folds verbs into More actions by the toolbar\'s width alone, keeps the count after them, and opens a form under the list', async () => {
+  it('folds verbs into More Actions by the toolbar\'s width alone, keeps the count after them, and opens a form under the list', async () => {
     const show = async (width: number) => {
       const measured = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
       const fixture = workbenchFixture({ windowsClient: true })
@@ -1141,21 +1141,21 @@ describe('JobActivityMonitor UI (AP-3)', () => {
       const none = verbs()
       await act(async () => { grid.select([row(nightly, 'Nightly'), row(backup, 'Backup')]); await settled() })
       expect(verbs()).toEqual(none)
-      await act(async () => { bar.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
-      const items = [...[...document.body.querySelectorAll('[role="menu"][aria-label="More actions"]')].at(-1)!.querySelectorAll('[role="menuitem"]')]
+      await act(async () => { bar.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]')!.click() })
+      const items = [...[...document.body.querySelectorAll('[role="menu"][aria-label="More Actions"]')].at(-1)!.querySelectorAll('[role="menuitem"]')]
       return { fixture, id, host, bar, verbs: none.slice(2), more: items.map(item => item.textContent), icons: [...bar.querySelectorAll('button'), ...items].map(iconOf) }
     }
     const wide = await show(1300)
-    expect(wide.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'More actions', 'Last run'])
+    expect(wide.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'More Actions', 'Last Run'])
     expect(wide.more[0]).toBe('Change Owner…')
     // The count is after every verb, so its text moves none of them.
     const count = [...wide.bar.querySelectorAll('span')].find(item => item.textContent === '2 jobs selected')!
-    expect(wide.bar.querySelector('button[aria-label="More actions"]')!.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(wide.bar.querySelector('button[aria-label="More Actions"]')!.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     const middle = await show(1000)
-    expect(middle.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'More actions', 'Last run'])
+    expect(middle.verbs).toEqual(['Start', 'Stop', 'Enable / Disable', 'More Actions', 'Last Run'])
     expect(middle.more.slice(0, 2)).toEqual(['Suspend Jobs…', 'Change Owner…'])
     const narrow = await show(900)
-    expect(narrow.verbs).toEqual(['Start', 'Stop', 'More actions', 'Last run'])
+    expect(narrow.verbs).toEqual(['Start', 'Stop', 'More Actions', 'Last Run'])
     expect(narrow.more.slice(0, 4)).toEqual(['Enable', 'Disable', 'Suspend Jobs…', 'Change Owner…'])
 
     // Each verb has its command's icon, as in the context menus.
@@ -1192,11 +1192,11 @@ describe('JobActivityMonitor UI (AP-3)', () => {
       return { fixture, bar, verbs: [...bar.querySelectorAll('button')].slice(1).map(button => button.getAttribute('aria-label') ?? button.textContent!) }
     }
     const wide = await shown(1300)
-    expect(wide.verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'View run', 'More actions'])
+    expect(wide.verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'Suspend Jobs…', 'View Run', 'More Actions'])
     expect(Object.fromEntries([...wide.bar.querySelectorAll('button')].map(iconOf))['Suspend Jobs…']).toBe(commandDescriptor('agent.suspendJobs').icon)
     expect(wide.bar.lastElementChild!.textContent).toMatch(/^Select jobs/)
-    expect((await shown(1130)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'More actions'])
-    expect((await shown(1000)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'More actions'])
+    expect((await shown(1130)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'Enable / Disable', 'More Actions'])
+    expect((await shown(1000)).verbs.slice(0, -1)).toEqual(['Start', 'Stop', 'More Actions'])
     // Its verbs have their commands' icons too.
     const { fixture, bar } = await shown(1300)
     fixture.fleetJobActivity.bulkUnavailable = () => undefined
@@ -1417,7 +1417,7 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
 
     const input = host.querySelector<HTMLInputElement>('input[type="search"]')!
-    const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear filters"]')!
+    const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear Filters"]')!
     expect(clearBtn.disabled).toBe(true)
 
     await act(async () => {

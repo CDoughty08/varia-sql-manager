@@ -26,10 +26,10 @@ function statusPillFor(state: SsisWinFormsActiveSession['state']): {
   readonly spin: boolean
   readonly label: string
 } {
-  if (state === 'opening') return { tone: 'info', icon: 'loading', spin: true, label: 'Starting Host' }
+  if (state === 'opening') return { tone: 'info', icon: 'loading', spin: true, label: 'Starting host' }
   if (state === 'saving') return { tone: 'ok', icon: 'loading', spin: true, label: 'Applying XML' }
-  if (state === 'closing') return { tone: 'warn', icon: 'loading', spin: true, label: 'Closing Host' }
-  return { tone: 'info', icon: 'window', spin: false, label: 'Dialog Active' }
+  if (state === 'closing') return { tone: 'warn', icon: 'loading', spin: true, label: 'Closing host' }
+  return { tone: 'info', icon: 'window', spin: false, label: 'Dialog active' }
 }
 
 /**

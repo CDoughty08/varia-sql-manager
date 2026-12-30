@@ -9,8 +9,8 @@ export function choice<const V extends Record<string, string>>(label: string, op
   return { label, type: 'enum', values, default: initial } as const
 }
 
-const qualification = choice('Name qualification', { short: 'Short', alias: 'Include alias', full: 'Fully qualified' }, 'short')
-const maxHops = range('Maximum hops', 1, 16, 5)
+const qualification = choice('Name Qualification', { short: 'Short', alias: 'Include alias', full: 'Fully qualified' }, 'short')
+const maxHops = range('Maximum Hops', 1, 16, 5)
 const typeDetail = toggle('Show types')
 const countDetail = toggle('Include details')
 const sources = {
@@ -18,7 +18,7 @@ const sources = {
   tables: toggle('Tables'), views: toggle('Views'), routines: toggle('Routines')
 }
 const tempSites = { tableVariables: toggle('Include SQL Server table variables'), atUses: toggle('Show at uses', false), atDeclaration: toggle('Show at declaration') }
-const tempReferences = { ...tempSites, countBy: choice('Count by', { statement: 'Statements', reference: 'References' }, 'statement') }
+const tempReferences = { ...tempSites, countBy: choice('Count By', { statement: 'Statements', reference: 'References' }, 'statement') }
 const starSites = { bare: toggle('Unqualified wildcards'), qualified: toggle('Qualified wildcards') }
 const conversionSites = {
   predicates: toggle('Predicates'), joins: toggle('Joins'), writes: toggle('Writes'), expressions: toggle('Expressions'),
@@ -28,7 +28,7 @@ const routines = { procedures: toggle('Procedures'), udfs: toggle('User-defined 
 const includeBatch = toggle('Include whole-run summaries', false)
 const job = { showJobId: toggle('Show job ID', false), children: toggle('Include verified child jobs') }
 const estimate = { thresholdOnly: toggle('Only above the warning threshold', false), incomplete: toggle('Include incomplete estimates') }
-const review = choice('Scope preview', { compact: 'Compact', detailed: 'Expanded' }, 'detailed')
+const review = choice('Scope Preview', { compact: 'Compact', detailed: 'Expanded' }, 'detailed')
 
 // Keep shared control definitions small. Every occurrence becomes a separately stored key for its hint.
 export const hintControls = {
@@ -36,17 +36,17 @@ export const hintControls = {
     direct: toggle('Direct columns'), computed: toggle('Computed expressions'), casts: toggle('Explicit casts'),
     literals: toggle('Literals'), aggregates: toggle('Aggregates'), windows: toggle('Window functions'), ctes: toggle('CTE outputs'),
     numericFacets: toggle('Show precision and scale'), length: toggle('Show length'),
-    casing: choice('Type casing', { dialect: 'Dialect default', upper: 'Uppercase', lower: 'Lowercase' }, 'dialect'),
-    depth: range('Nested type depth', 0, 8, 2)
+    casing: choice('Type Casing', { dialect: 'Dialect default', upper: 'Uppercase', lower: 'Lowercase' }, 'dialect'),
+    depth: range('Nested Type Depth', 0, 8, 2)
   },
   nullability: {
-    states: choice('Which states to show', { nullable: 'All nullable', changed: 'Changed only', both: 'Both states' }, 'nullable'),
-    style: choice('Label style', { words: 'Words', symbol: 'Compact symbol' }, 'words'),
+    states: choice('Which States to Show', { nullable: 'All nullable', changed: 'Changed only', both: 'Both states' }, 'nullable'),
+    style: choice('Label Style', { words: 'Words', symbol: 'Compact symbol' }, 'words'),
     origin: toggle('Include source nullability')
   },
   insertTarget: {
-    rows: choice('VALUES rows', { first: 'First row', all: 'All rows' }, 'first'),
-    qualification: choice('Name qualification', { short: 'Column', alias: 'Table and column', full: 'Full target path' }, 'short'),
+    rows: choice('VALUES Rows', { first: 'First row', all: 'All rows' }, 'first'),
+    qualification: choice('Name Qualification', { short: 'Column', alias: 'Table and column', full: 'Full target path' }, 'short'),
     skipIdentical: toggle('Hide matching names', false),
     implicit: toggle('Include omitted target lists'),
     targetType: toggle('Show target type', false), ordinal: toggle('Show target number', false)
@@ -60,19 +60,19 @@ export const hintControls = {
     certain: toggle('Include proven overflow'), potential: toggle('Include possible loss')
   },
   lineage: {
-    source: choice('Source level', { nearest: 'Nearest', base: 'Base' }, 'base'), qualification,
-    aliasesOnly: toggle('Only for aliases', false), maxHops, maxSources: range('Maximum sources', 1, 32, 3),
+    source: choice('Source Level', { nearest: 'Nearest', base: 'Base' }, 'base'), qualification,
+    aliasesOnly: toggle('Only for aliases', false), maxHops, maxSources: range('Maximum Sources', 1, 32, 3),
     summarize: toggle('Summarize multiple sources')
   },
   ordinal: {
     orderBy: toggle('ORDER BY'), groupBy: toggle('GoogleSQL GROUP BY'),
     expression: choice('Display', { alias: 'Prefer alias', expression: 'Source expression' }, 'alias'),
-    maxLength: range('Maximum expression length', 8, 256, 48)
+    maxLength: range('Maximum Expression Length', 8, 256, 48)
   },
   argument: { ...routines, literalsOnly: toggle('Literals only', false), skipIdentical: toggle('Hide matching names'), typeDetail, modeDetail: toggle('Show input and output mode') },
   starCount: { ...starSites, duplicates: toggle('Indicate duplicate names') },
   starPreview: {
-    ...starSites, maxColumns: range('Columns in preview', 1, 200, 12), typeDetail,
+    ...starSites, maxColumns: range('Columns in Preview', 1, 200, 12), typeDetail,
     duplicates: toggle('Indicate duplicate names'), hover: toggle('Preview on hover', false)
   },
   starAction: starSites,
@@ -96,7 +96,7 @@ export const hintControls = {
     pin: toggle('Pin until edit', false), navigation: toggle('Offer next and previous hop')
   },
   run: {
-    label: choice('Action label', { short: 'Run', statement: 'Run this statement', kind: 'Include statement kind' }, 'statement'),
+    label: choice('Action Label', { short: 'Run', statement: 'Run This Statement', kind: 'Include statement kind' }, 'statement'),
     readsOnly: toggle('Only verified reads'), review
   },
   describeSchema: { inline: toggle('Use verified output facts inline', false) },
@@ -105,12 +105,12 @@ export const hintControls = {
   rowCount: { returned: toggle('Rows returned'), affected: toggle('Rows affected'), truncated: toggle('Include truncated results'), includeBatch },
   viewResults: { truncated: toggle('Include truncated results'), includeBatch },
   viewHistory: { includeBatch },
-  viewPlan: { ...job, kind: choice('SQL Server plans', { both: 'Both', actual: 'Actual', estimated: 'Estimated' }, 'both') },
+  viewPlan: { ...job, kind: choice('SQL Server Plans', { both: 'Both', actual: 'Actual', estimated: 'Estimated' }, 'both') },
   viewJob: job,
   cteColumns: { countDetail },
   cteReferences: { list: toggle('Offer reference list') },
   cteSchema: { typeDetail },
-  ctePreview: { rows: range('Maximum rows', 1, 1000, 100), review },
+  ctePreview: { rows: range('Maximum Rows', 1, 1000, 100), review },
   tempColumns: { ...tempSites, countDetail },
   tempReads: tempReferences,
   tempWrites: tempReferences,

@@ -945,7 +945,7 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
     renderDrawer(reportA)
 
     // Select 'script' category, then update report so 'script' category disappears -> resets to 'all' so remaining finding is visible!
-    const catSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Filter by portability category"]')!
+    const catSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Filter by Portability Category"]')!
     act(() => {
       catSelect.value = 'script'
       catSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -959,7 +959,7 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
 
     // Search matches surface label ('Data Flow') and raw surface ('dataFlow')
     renderDrawer(reportA)
-    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter portability findings"]')!
+    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter Portability Findings"]')!
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     act(() => {
       setVal.call(searchInput, 'Data Flow')

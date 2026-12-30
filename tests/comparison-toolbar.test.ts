@@ -86,7 +86,7 @@ describe('a comparison\'s toolbar', () => {
     expect(view.toolbar().querySelector('[aria-label="Sides"]')?.textContent).toBe('− Result 1+ Result 2')
     act(() => { view.button('− Result 1')!.click() })
     expect(view.goTo).toHaveBeenCalledWith(view.keys[0])
-    act(() => { view.button('Swap sides')!.click() })
+    act(() => { view.button('Swap Sides')!.click() })
     expect(view.replace).toHaveBeenLastCalledWith('t1', view.slot().key, { swap: true })
     // One row per entry is pressed (the setting's default; the fake backend answers two rows, so it is drawn so); Two rows switches it.
     view.draw({ layout: 'entry' })
@@ -103,7 +103,7 @@ describe('a comparison\'s toolbar', () => {
     expect([...view.toolbar().querySelectorAll('button')].filter(item => item.tabIndex === 0)).toEqual([view.button('− Result 1')])
     view.button('− Result 1')!.focus()
     act(() => { view.button('− Result 1')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
-    expect(document.activeElement).toBe(view.button('Swap sides'))
+    expect(document.activeElement).toBe(view.button('Swap Sides'))
   })
 
   it('makes every control that runs the comparison again unavailable while an input is closed, saying which (D10)', async () => {
@@ -111,7 +111,7 @@ describe('a comparison\'s toolbar', () => {
     act(() => { view.results.removeEntry('t1', view.keys[0]) })
     view.draw()
     expect(view.toolbar().querySelector('[aria-label="Sides"]')?.textContent).toContain('Result 1 (closed)')
-    for (const name of ['Swap sides', 'One row', 'Two rows', 'Exact text', 'All rows', 'Changes only', 'Match rows: Automatic: Id']) {
+    for (const name of ['Swap Sides', 'One row', 'Two rows', 'Exact text', 'All rows', 'Changes only', 'Match rows: Automatic: Id']) {
       const control = view.button(name)!
       expect(control, name).toBeDefined()
       expect(control.getAttribute('aria-disabled'), name).toBe('true')
@@ -465,11 +465,11 @@ describe('a comparison\'s toolbar', () => {
     const nav = view.toolbar().querySelector('[role="group"][aria-label="Differences"]')!
     // Before any move it says the comparison's change units (the fake backend's answer has 2).
     expect(nav.textContent).toBe('2 changes')
-    expect(view.button('Next difference')!.title).toBe('Next difference (Alt+F5)')
-    expect(view.button('Next difference')!.getAttribute('aria-keyshortcuts')).toBe('Alt+F5')
-    act(() => { view.button('Next difference')!.click() })
+    expect(view.button('Next Difference')!.title).toBe('Next Difference (Alt+F5)')
+    expect(view.button('Next Difference')!.getAttribute('aria-keyshortcuts')).toBe('Alt+F5')
+    act(() => { view.button('Next Difference')!.click() })
     expect(navigate).toHaveBeenLastCalledWith('t1', view.slot().key, 'next')
-    act(() => { view.button('Previous difference')!.click() })
+    act(() => { view.button('Previous Difference')!.click() })
     expect(navigate).toHaveBeenLastCalledWith('t1', view.slot().key, 'previous')
     // Where the last move landed, in what the grid shows now.
     navigate.mockRestore()
@@ -494,8 +494,8 @@ describe('a comparison\'s toolbar', () => {
     }
     // No change: both are unavailable and say why; the controls stay in the toolbar.
     view.draw({ units: 0 })
-    expect(view.button('Next difference')!.getAttribute('aria-disabled')).toBe('true')
-    expect(view.button('Previous difference')!.title).toBe('Previous difference: no differences')
+    expect(view.button('Next Difference')!.getAttribute('aria-disabled')).toBe('true')
+    expect(view.button('Previous Difference')!.title).toBe('Previous Difference: no differences')
   })
 
   it('folds other controls away before it cuts the sides and Match to a letter', () => {

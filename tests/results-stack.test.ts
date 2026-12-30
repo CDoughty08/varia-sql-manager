@@ -1238,7 +1238,7 @@ describe('Round 6 multi-server statement filter focus', () => {
 
     // Clicking All statements keeps a2Key focused because a2Key is visible in All statements.
     draw('t1')
-    const allBtn = [...container.querySelectorAll<HTMLButtonElement>('.rs-stmt-btn')].find(btn => btn.textContent === 'All statements')!
+    const allBtn = [...container.querySelectorAll<HTMLButtonElement>('.rs-stmt-btn')].find(btn => btn.textContent === 'All Statements')!
     act(() => { allBtn.click() })
     expect(results.getSnapshot().t1.focused).toBe(a2Key)
 

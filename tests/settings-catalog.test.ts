@@ -229,7 +229,7 @@ describe('settings catalogue', () => {
       if (def.hint !== undefined) expect(def.hint.length, def.key).toBeLessThanOrEqual(40)
     }
     expect(settingTitle('queryResults.plan.outline')).toBe('Show execution plan outline')
-    expect(settingTitle('textEditor.sql.tabSize')).toBe('Tab size')
+    expect(settingTitle('textEditor.sql.tabSize')).toBe('Tab Size')
   })
   it('titles Select Top Rows from its setting, and leaves other commands and invalid values alone', () => {
     expect(commandTitle('explorer.selectTopRows')).toBe('Select Top 1000 Rows')

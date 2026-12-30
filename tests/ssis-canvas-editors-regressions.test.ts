@@ -260,7 +260,7 @@ describe('UI-130: Execute SQL Task per-source-type text isolation', () => {
 })
 
 describe('UI-131: Script Component synchronous output checkbox keeps fixed label', () => {
-  it('labels the checkbox Synchronous (Input 0) even when unchecked for an asynchronous output', () => {
+  it('labels the checkbox Synchronous (input 0) even when unchecked for an asynchronous output', () => {
     const comp = makeDfComp('sc-1', 'Script Transform', 'Transform', 'ScriptComponent')
     const host = mount(createElement(ScriptComponentEditor, {
       component: comp,
@@ -277,13 +277,13 @@ describe('UI-131: Script Component synchronous output checkbox keeps fixed label
     const addAsyncBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Async Output'))!
     act(() => { addAsyncBtn.click() })
 
-    const syncBox = host.querySelector<HTMLInputElement>('input[aria-label="Synchronous Output"]')!
+    const syncBox = host.querySelector<HTMLInputElement>('input[aria-label="Synchronous (input 0)"]')!
     expect(syncBox.checked).toBe(false)
-    expect(syncBox.closest('label')?.textContent).toBe('Synchronous (Input 0)')
+    expect(syncBox.closest('label')?.textContent).toBe('Synchronous (input 0)')
 
     act(() => { syncBox.click() })
     expect(syncBox.checked).toBe(true)
-    expect(syncBox.closest('label')?.textContent).toBe('Synchronous (Input 0)')
+    expect(syncBox.closest('label')?.textContent).toBe('Synchronous (input 0)')
   })
 })
 
@@ -966,7 +966,7 @@ describe('UI-216: Derived Column expression column expands and exposes full tool
       onCancel: vi.fn()
     }))
 
-    const exprInput = host.querySelector<HTMLInputElement>('input[aria-label="Derived column expression"]')!
+    const exprInput = host.querySelector<HTMLInputElement>('input[aria-label="Derived Column Expression"]')!
     expect(exprInput.title).toBe('ISNULL(GrossAmount) ? 0 : GrossAmount * 0.95')
     expect(exprInput.closest('td')?.classList.contains('ssis-ed-dc-expr-col')).toBe(true)
 

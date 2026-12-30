@@ -516,17 +516,17 @@ describe('StateChipPopover', () => {
     const control = document.body.appendChild(document.createElement('button'))
     mountIn(document, createElement(StateChipPopover, {
       open: true, onOpenChange: () => {}, tone: 'warning', anchor: () => control, autoFocusPopover: true, popoverRole: 'alertdialog',
-      children: ['Stop', 'Keep running'].map(name => createElement('button', { key: name, ...name === 'Stop' ? {} : { 'data-autofocus': '' } }, name))
+      children: ['Stop', 'Keep Running'].map(name => createElement('button', { key: name, ...name === 'Stop' ? {} : { 'data-autofocus': '' } }, name))
     }))
-    expect(document.activeElement!.textContent).toBe('Keep running')
+    expect(document.activeElement!.textContent).toBe('Keep Running')
     // Between two of its controls the browser moves the focus.
-    expect(tab(true)).toEqual([false, 'Keep running'])
+    expect(tab(true)).toEqual([false, 'Keep Running'])
     expect(tab(false)).toEqual([true, 'Stop'])
-    expect(tab(true)).toEqual([true, 'Keep running'])
+    expect(tab(true)).toEqual([true, 'Keep Running'])
     // From its own text, which a press focuses, it goes to the first or the last.
     const popover = document.querySelector<HTMLElement>('[role="alertdialog"]')!
     act(() => popover.focus())
-    expect(tab(true)).toEqual([true, 'Keep running'])
+    expect(tab(true)).toEqual([true, 'Keep Running'])
     act(() => popover.focus())
     expect(tab(false)).toEqual([false, popover.textContent])
   })
@@ -1052,10 +1052,10 @@ describe('NotificationBell, Toasts unmount hold, notifications.focus, and minima
         key,
         severity: 'success',
         message: 'Refreshed metadata — 3 downstream schema changes detected.',
-        actions: [{ label: 'Review & Propagate (3)', run: vi.fn() }]
+        actions: [{ label: 'Review & propagate (3)', run: vi.fn() }]
       })
     })
-    expect(notifications.getSnapshot().visible[0]?.actions?.map(a => a.label)).toEqual(['Review & Propagate (3)'])
+    expect(notifications.getSnapshot().visible[0]?.actions?.map(a => a.label)).toEqual(['Review & propagate (3)'])
 
     // Clearing propagationPlan drops the action button.
     act(() => { setPlan(null) })
@@ -1068,7 +1068,7 @@ describe('NotificationBell, Toasts unmount hold, notifications.focus, and minima
         key,
         severity: 'success',
         message: 'Refreshed again.',
-        actions: [{ label: 'Review & Propagate (2)', run: vi.fn() }]
+        actions: [{ label: 'Review & propagate (2)', run: vi.fn() }]
       })
     })
     expect(notifications.getSnapshot().visible[0]?.actions).toHaveLength(1)
@@ -1083,7 +1083,7 @@ describe('NotificationBell, Toasts unmount hold, notifications.focus, and minima
         key,
         severity: 'success',
         message: 'Task 1 refreshed.',
-        actions: [{ label: 'Review & Propagate (1)', run: vi.fn() }]
+        actions: [{ label: 'Review & propagate (1)', run: vi.fn() }]
       })
     })
     expect(notifications.getSnapshot().visible[0]?.actions).toHaveLength(1)
@@ -1096,7 +1096,7 @@ describe('NotificationBell, Toasts unmount hold, notifications.focus, and minima
         key,
         severity: 'success',
         message: 'Before unmount.',
-        actions: [{ label: 'Review & Propagate (1)', run: vi.fn() }]
+        actions: [{ label: 'Review & propagate (1)', run: vi.fn() }]
       })
     })
     expect(notifications.getSnapshot().visible[0]?.actions).toHaveLength(1)

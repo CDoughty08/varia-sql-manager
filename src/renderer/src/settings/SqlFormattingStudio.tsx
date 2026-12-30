@@ -90,6 +90,11 @@ function uniqueProfileName(base: string, taken: readonly SqlFormatProfile[], suf
 }
 
 const commaContextKeys = ['select', 'inList', 'ddl', 'fnArgs', 'values', 'set', 'procParams', 'struct', 'options', 'except'] as const
+const commaContextLabels: Record<typeof commaContextKeys[number], string> = {
+  select: 'SELECT', inList: 'IN List', ddl: 'DDL', fnArgs: 'Function Arguments', values: 'VALUES', set: 'SET',
+  procParams: 'Procedure Parameters', struct: 'STRUCT', options: 'OPTIONS', except: 'EXCEPT'
+}
+const identifierTargets = { tables: 'Tables', columns: 'Columns', schemas: 'Schemas' } as const
 const commaOverrideChoices = [
   { value: 'inherit', label: 'Inherit' },
   { value: 'preserve', label: 'Preserve' },
@@ -254,7 +259,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
                 checked={targets[targetKey]}
                 onChange={event => onChange({ ...targets, [targetKey]: event.target.checked })}
               />
-              <span>{targetKey}</span>
+              <span>{identifierTargets[targetKey]}</span>
             </label>
           ))}
         </div>
@@ -266,7 +271,7 @@ const StudioRuleRow = memo(function StudioRuleRow({
         <div className="sql-fmt-comma-grid" role="group" aria-label={ariaLabel}>
           {commaContextKeys.map(ctxKey => (
             <label key={ctxKey} className="sql-fmt-comma-cell">
-              <span>{ctxKey}</span>
+              <span>{commaContextLabels[ctxKey]}</span>
               <select
                 className="ui-field sql-fmt-tiny-select"
                 data-control-size="dense"
@@ -416,8 +421,8 @@ const StudioRuleRow = memo(function StudioRuleRow({
             type="button"
             className="ui-button icon-button"
             data-control-size="dense"
-            aria-label={`Reset ${ui.label} to base`}
-            title={`Reset ${ui.label} to ${profileExtends ?? 'Calm Pro'} base`}
+            aria-label={`Reset ${ui.label} to Base`}
+            title={`Reset ${ui.label} to ${profileExtends ?? 'Calm Pro'} Base`}
             onClick={event => {
               setIntDrafts({})
               setKwDraft(null)
@@ -1239,7 +1244,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                     maxLength={maxNameLength}
                     value={newProfileName}
                     placeholder="New profile name…"
-                    aria-label="New profile name"
+                    aria-label="New Profile Name"
                     aria-describedby="sql-fmt-new-name-length"
                     onChange={event => setNewProfileName(event.target.value)}
                     onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleCreateProfile(dismiss) } }}
@@ -1283,7 +1288,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                     maxLength={maxNameLength}
                     value={renameText}
                     placeholder="Rename profile…"
-                    aria-label="Rename profile"
+                    aria-label="Rename Profile"
                     aria-describedby="sql-fmt-rename-length"
                     onChange={event => setRenameText(event.target.value)}
                     onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void handleRenameProfile(dismiss) } }}
@@ -1374,7 +1379,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               align="end"
               dismissOnModal={false}
               triggerClassName="chip sql-fmt-trust-chip"
-              triggerAriaLabel="Manage trusted SQL formatting folders"
+              triggerTitle="Manage Trusted SQL Formatting Folders"
               triggerContent={
                 <>
                   <Icon name={folderResolution?.found && (!folderResolution.trusted || Boolean(folderResolution.ignoredReason)) ? 'lock' : 'workspace-trusted'} />
@@ -1471,7 +1476,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
             <select
               className="ui-field sql-fmt-tiny-select"
               data-control-size="dense"
-              aria-label="Global default formatting profile"
+              aria-label="Global Default Formatting Profile"
               title={profileNameOf(profilesState.defaults.global, 'Built-in fallback')}
               value={profilesState.defaults.global ?? ''}
               onChange={event => void handleSetScope('global', event.target.value || null)}
@@ -1479,7 +1484,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               <option value="">Built-in fallback</option>
               {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit global default" aria-label="Clear global default" disabled={profilesState.defaults.global === null} onClick={event => void handleSetScope('global', null, undefined, event.currentTarget)}>
+            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit Global Default" aria-label="Clear Global Default" disabled={profilesState.defaults.global === null} onClick={event => void handleSetScope('global', null, undefined, event.currentTarget)}>
               <Icon name="close" />
             </button>
           </div>
@@ -1489,7 +1494,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
             <select
               className="ui-field sql-fmt-tiny-select"
               data-control-size="dense"
-              aria-label="T-SQL default formatting profile"
+              aria-label="T-SQL Default Formatting Profile"
               title={profileNameOf(profilesState.defaults.dialect.tsql, `Inherit (${profileNameOf(profilesState.defaults.global, 'Varia Calm Pro')})`)}
               value={profilesState.defaults.dialect.tsql ?? ''}
               onChange={event => void handleSetScope('dialect', event.target.value || null, 'tsql')}
@@ -1497,7 +1502,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               <option value="">Inherit ({profilesState.defaults.global ?? 'varia-calm'})</option>
               {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit T-SQL default" aria-label="Clear T-SQL default" disabled={profilesState.defaults.dialect.tsql === null} onClick={event => void handleSetScope('dialect', null, 'tsql', event.currentTarget)}>
+            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit T-SQL Default" aria-label="Clear T-SQL Default" disabled={profilesState.defaults.dialect.tsql === null} onClick={event => void handleSetScope('dialect', null, 'tsql', event.currentTarget)}>
               <Icon name="close" />
             </button>
           </div>
@@ -1507,7 +1512,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
             <select
               className="ui-field sql-fmt-tiny-select"
               data-control-size="dense"
-              aria-label="BigQuery default formatting profile"
+              aria-label="BigQuery Default Formatting Profile"
               title={profileNameOf(profilesState.defaults.dialect.bigquery, `Inherit (${profileNameOf(profilesState.defaults.global, 'Varia Calm Pro')})`)}
               value={profilesState.defaults.dialect.bigquery ?? ''}
               onChange={event => void handleSetScope('dialect', event.target.value || null, 'bigquery')}
@@ -1515,7 +1520,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               <option value="">Inherit ({profilesState.defaults.global ?? 'varia-calm'})</option>
               {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit BigQuery default" aria-label="Clear BigQuery default" disabled={profilesState.defaults.dialect.bigquery === null} onClick={event => void handleSetScope('dialect', null, 'bigquery', event.currentTarget)}>
+            <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit BigQuery Default" aria-label="Clear BigQuery Default" disabled={profilesState.defaults.dialect.bigquery === null} onClick={event => void handleSetScope('dialect', null, 'bigquery', event.currentTarget)}>
               <Icon name="close" />
             </button>
           </div>
@@ -1526,7 +1531,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
               <select
                 className="ui-field sql-fmt-tiny-select"
                 data-control-size="dense"
-                aria-label="Connection default formatting profile"
+                aria-label="Connection Default Formatting Profile"
                 title={profileNameOf(profilesState.defaults.connections[activeConnectionKey], 'Inherit')}
                 value={profilesState.defaults.connections[activeConnectionKey] ?? ''}
                 onChange={event => void handleSetScope('connection', event.target.value || null)}
@@ -1534,7 +1539,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                 <option value="">Inherit</option>
                 {allProfiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit connection default" aria-label="Clear connection default" disabled={!profilesState.defaults.connections[activeConnectionKey]} onClick={event => void handleSetScope('connection', null, undefined, event.currentTarget)}>
+              <button type="button" className="ui-button icon-button" data-control-size="dense" title="Clear / Inherit Connection Default" aria-label="Clear Connection Default" disabled={!profilesState.defaults.connections[activeConnectionKey]} onClick={event => void handleSetScope('connection', null, undefined, event.currentTarget)}>
                 <Icon name="close" />
               </button>
             </div>
@@ -1544,14 +1549,14 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
 
       {/* ── Filter Toolbar ── */}
       <div className="sql-fmt-toolbar" role="toolbar" aria-label="Formatting rules filter toolbar">
-        <Segmented id={tierId} label="Rule tier" value={tier} onChange={value => setTier(value as typeof tier)}
+        <Segmented id={tierId} label="Rule Tier" value={tier} onChange={value => setTier(value as typeof tier)}
           segments={[{ value: 'essentials', label: 'Essentials 12' }, { value: 'all', label: `Show All ${FORMAT_RULES.length}` }]} />
 
         <div className="sql-fmt-filter-right">
           <select
             className="ui-field sql-fmt-tiny-select"
             data-control-size="dense"
-            aria-label="Filter rules by dialect"
+            aria-label="Filter Rules by Dialect"
             value={dialectFilter}
             onChange={event => {
               const next = event.target.value as DialectFilter
@@ -1567,7 +1572,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
           <select
             className="ui-field sql-fmt-tiny-select"
             data-control-size="dense"
-            aria-label="Filter rules by style class"
+            aria-label="Filter Rules by Style Class"
             value={classFilter}
             onChange={event => setClassFilter(event.target.value as ClassFilter)}
           >
@@ -1592,7 +1597,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
 
           <SearchField
             className="sql-fmt-search"
-            label="Search formatting rules"
+            label="Search Formatting Rules"
             placeholder="Filter rules"
             value={ruleSearch}
             onChange={setRuleSearch}
@@ -1620,7 +1625,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
             data-control-size="dense"
             onClick={event => void handleSetScope('dialect', autoClonedProfile.id, previewDialect, event.currentTarget)}
           >
-            Set as {previewDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} default
+            Set as {previewDialect === 'bigquery' ? 'BigQuery' : 'T-SQL'} Default
           </button>
         )}
       </div>
@@ -1795,7 +1800,7 @@ export default function SqlFormattingStudio({ draft, theme, onDescribeRule }: Sq
                 className="ui-button primary"
                 onClick={() => closeRewriteConfirm(true)}
               >
-                Apply Rewrite changes
+                Apply Rewrite Changes
               </button>
               <button
                 type="button"

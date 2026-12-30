@@ -186,7 +186,7 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     // Changing the unsubmitted "Add property expression" picker must NOT mark the modal dirty
     const exprTabBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Expressions'))!
     act(() => { exprTabBtn.click() })
-    const addExprSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Property to add expression for"]')!
+    const addExprSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Property to Add Expression For"]')!
     act(() => { setInputValue(addExprSelect, 'TimeOut') })
     expect(host.textContent).not.toContain('Unsaved')
     const generalTabBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('General'))!
@@ -235,7 +235,7 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     expect(nameInputB.value).toBe('Task B')
 
     // Filtering in Properties Grid search input must NOT mark the modal dirty
-    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter Properties"]')!
     act(() => { setInputValue(filterInput, 'Transaction') })
     expect(host.textContent).not.toContain('Unsaved')
   })
@@ -410,7 +410,7 @@ describe('A For Loop in the property grid', () => {
     const { host } = mount(createElement(GenericPropertyGrid, { mode: 'executable', executable: makeExec({ kind: 'ForLoop', creationName: 'STOCK:FORLOOP', isContainer: true }), packageId: 'pkg-1', onApply, onCancel: vi.fn() }))
     const apply = () => act(() => [...host.querySelectorAll('button')].find(item => item.textContent?.includes('Apply Changes'))!.click())
     const field = () => host.querySelector<HTMLInputElement>('input[aria-label="EvalExpression"]')
-    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!, 'Description'))
+    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Filter Properties"]')!, 'Description'))
     expect(field()).toBeNull()
     for (let press = 0; press < 2; press++) {
       ;(document.activeElement as HTMLElement | null)?.blur()
@@ -456,9 +456,9 @@ describe('Rows added to a mapping or a column list', () => {
   const foreach = { creationName: 'STOCK:FOREACHLOOP', kind: 'ForEachLoop', isContainer: true } as const
 
   it.each([
-    ['a parameter', {}, 'Parameter Mapping', 'Add Parameter', 'Parameter variable name', ['User::BatchDate', 'User::Fixed', '$Project::BatchName']],
-    ['a result', {}, 'Result Set', 'Add Result Mapping', 'Result target variable', ['User::BatchDate']],
-    ['a Foreach value', foreach, 'Variable Mappings', 'Add Mapping', 'Mapped variable', ['User::BatchDate']]
+    ['a parameter', {}, 'Parameter Mapping', 'Add Parameter', 'Parameter Variable Name', ['User::BatchDate', 'User::Fixed', '$Project::BatchName']],
+    ['a result', {}, 'Result Set', 'Add Result Mapping', 'Result Target Variable', ['User::BatchDate']],
+    ['a Foreach value', foreach, 'Variable Mappings', 'Add Mapping', 'Mapped Variable', ['User::BatchDate']]
   ] as const)('starts %s without a variable, offers those of the package and marks one it does not have', (_name, over, tab, add, label, offered) => {
     const onApply = vi.fn()
     const target = { kind: 'executable', executable: makeExec(over), onApply } as const
@@ -515,7 +515,7 @@ describe('Rows added to a mapping or a column list', () => {
     const objectDataXml = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" SQLTask:SqlStatementSource="SELECT ?"><SQLTask:ParameterBinding SQLTask:ParameterName="0" SQLTask:DtsVariableName="" SQLTask:ParameterDirection="Input" SQLTask:DataType="3" SQLTask:ParameterSize="-1" /></SQLTask:SqlTaskData></DTS:ObjectData>'
     const { host } = mount(createElement(SsisEditorModal, { target: { kind: 'executable', executable: makeExec({ objectDataXml }), onApply: vi.fn() }, packageId: 'pkg-1', connections: [], availableVariables, onClose: vi.fn() }))
     press(host, 'Parameter Mapping')
-    const input = host.querySelector<HTMLInputElement>('input[aria-label="Parameter variable name"]')!
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Parameter Variable Name"]')!
     expect(note(input)).toBe('Choose a variable, or remove this row.')
     expect(host.querySelector('[role="alert"]')).toBeNull()
     expect(document.activeElement).not.toBe(input)
@@ -531,11 +531,11 @@ describe('Rows added to a mapping or a column list', () => {
   it('gives a new connection of a Script Component a name that is not in use', () => {
     const { host } = mount(createElement(ScriptComponentEditor, { component: makeComponent({ kind: 'ScriptComponent' }), upstreamColumns: [], packageId: 'pkg-1', connections: [], onApply: vi.fn(), onCancel: vi.fn() }))
     act(() => [...host.querySelectorAll<HTMLElement>('[role="tab"]')].find(tab => tab.textContent?.includes('Connections'))!.click())
-    const names = () => [...host.querySelectorAll<HTMLInputElement>('input[aria-label="Script connection name"]')].map(input => input.value)
+    const names = () => [...host.querySelectorAll<HTMLInputElement>('input[aria-label="Script Connection Name"]')].map(input => input.value)
     for (let count = 0; count < 3; count += 1) press(host, 'Add Connection')
     const added = names()
     expect(new Set(added).size).toBe(3)
-    press(host, 'Remove connection')
+    press(host, 'Remove Connection')
     press(host, 'Add Connection')
     expect(names().slice(0, 2)).toEqual(added.slice(1))
     expect(new Set(names()).size).toBe(3)
@@ -544,7 +544,7 @@ describe('Rows added to a mapping or a column list', () => {
   it('gives a new column or case a name that is not in use', () => {
     const derived = mount(createElement(DerivedColumnEditor, { component: makeComponent(), upstreamColumns: [], packageId: 'pkg-1', onApply: vi.fn(), onCancel: vi.fn() })).host
     const split = mount(createElement(ConditionalSplitEditor, { component: makeComponent({ kind: 'ConditionalSplit' }), upstreamColumns: [], packageId: 'pkg-1', onApply: vi.fn(), onCancel: vi.fn() })).host
-    for (const [host, add, remove, prefix] of [[derived, 'Add Derived Column', 'Remove derived column', 'DerivedColumn'], [split, 'Add Branch', 'Delete Case 1', 'Case ']] as const) {
+    for (const [host, add, remove, prefix] of [[derived, 'Add Derived Column', 'Remove Derived Column', 'DerivedColumn'], [split, 'Add Branch', 'Delete Case 1', 'Case ']] as const) {
       for (let count = 0; count < 3; count += 1) press(host, add)
       press(host, remove)
       press(host, add)
@@ -601,8 +601,8 @@ describe('P0-08 UI: ExecuteSqlEditor & ForEachLoopEditor parse-error read-only b
       onCancel: vi.fn()
     }))
 
-    const dirFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit Directory expression"]')!
-    const specFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit FileSpec expression"]')!
+    const dirFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit Directory Expression"]')!
+    const specFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit FileSpec Expression"]')!
     await act(async () => { dirFxBtn.click(); await Promise.resolve() })
     await act(async () => { specFxBtn.click(); await Promise.resolve() })
 
@@ -657,7 +657,7 @@ describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline valid
     expect(host.querySelector<HTMLSelectElement>('select[aria-label="TransactionOption"]')?.value).toBe('2')
 
     // Search matches General values & Property Expressions
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter Properties"]')!
     act(() => { setInputValue(search, 'DynamicQuery') })
     expect(host.textContent).toContain('@[User::DynamicQuery]')
     expect(host.querySelector('input[aria-label="Name"]')).toBeNull()
@@ -667,7 +667,7 @@ describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline valid
     act(() => { setInputValue(search, '') })
 
     // Invalid / reserved custom attribute shows inline role="alert" validation error
-    const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="New attribute name"]')!
+    const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="New Attribute Name"]')!
     act(() => { setInputValue(keyInput, 'DTS:ObjectName') })
     const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Attribute'))!
     act(() => { addBtn.click() })
@@ -708,7 +708,7 @@ describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline valid
       onApply: vi.fn(),
       onCancel: vi.fn()
     }))
-    const commitInput = oleHost.querySelector<HTMLInputElement>('input[aria-label="Maximum insert commit size"]')!
+    const commitInput = oleHost.querySelector<HTMLInputElement>('input[aria-label="Maximum Insert Commit Size"]')!
     act(() => { setInputValue(commitInput, '') })
     expect(commitInput.value).toBe('')
 
@@ -726,7 +726,7 @@ describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline valid
       onApply: vi.fn(),
       onCancel: vi.fn()
     }))
-    const cpInput = dcHost.querySelector<HTMLInputElement>('input[aria-label="Column code page"]')!
+    const cpInput = dcHost.querySelector<HTMLInputElement>('input[aria-label="Column Code Page"]')!
     act(() => { setInputValue(cpInput, '') })
     expect(cpInput.value).toBe('')
   })

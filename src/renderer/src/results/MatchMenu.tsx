@@ -173,7 +173,7 @@ export default function MatchMenu({ tabId, entryKey, state, anchor, focusBack, o
             <span className="compare-target-name">{choice.label}</span><small>{choice.hint}</small>
           </label>)}
         </fieldset>
-        <SearchField label="Search key columns" placeholder="Search columns" value={search} maxLength={wire.search.maxText} disabled={!columns}
+        <SearchField label="Search Key Columns" placeholder="Search columns" value={search} maxLength={wire.search.maxText} disabled={!columns}
           onChange={text => { setSearch(text); setActive(0) }} />
         <div ref={list} className="compare-match-list" role="listbox" aria-multiselectable="true" aria-label="Key columns" aria-disabled={!columns || undefined}
           tabIndex={columns && shown.length > 0 ? 0 : -1} aria-activedescendant={columns && shown[at] !== undefined ? optionId(shown[at]) : undefined} onKeyDown={listKeys}>

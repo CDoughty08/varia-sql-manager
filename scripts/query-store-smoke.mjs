@@ -85,7 +85,7 @@ try {
   const title = controls.getByRole('heading', { level: 1, name: 'Query Store', exact: true })
   await expect(path.getByRole('listitem')).toHaveText([server, 'AppData'])
   await expect(title).toHaveCSS('font-size', '15px')
-  await expect(controls.getByLabel('Query Store view', { exact: true })).toHaveValue('regressed')
+  await expect(controls.getByLabel('Query Store View', { exact: true })).toHaveValue('regressed')
   await expect(page.getByRole('region', { name: 'Ranked queries', exact: true })).toBeVisible()
   await expect(page.getByRole('grid', { name: /^Query Store ranked queries/ })).toBeVisible()
 
@@ -98,7 +98,7 @@ try {
 
   // 3. Changing Time window sends exactly 1 ranked + 1 detail call (no duplicate detail request).
   const beforeCalls = (await calls('queryStore.query')).length
-  await controls.getByLabel('Time window', { exact: true }).selectOption('24h')
+  await controls.getByLabel('Time Window', { exact: true }).selectOption('24h')
   await expect.poll(async () => (await calls('queryStore.query')).slice(beforeCalls).map(c => c.params.operation)).toEqual(['ranked', 'detail'])
 
   // 4. The list and the chart are as tall as their dividers say, from the keyboard too, and reset to the default.
@@ -114,10 +114,10 @@ try {
     await expect.poll(heights, name).toEqual(before)
   }
   // Script button previews the ActionService T-SQL in the docked Script drawer, as high as its script; the plan keeps its height and zoom.
-  const planLook = async () => ({ height: Math.round((await queryStorePlanArea(page).boundingBox()).height), zoom: await queryStorePlanArea(page).getByRole('button', { name: 'Reset zoom to 100%', exact: true }).textContent() })
+  const planLook = async () => ({ height: Math.round((await queryStorePlanArea(page).boundingBox()).height), zoom: await queryStorePlanArea(page).getByRole('button', { name: 'Reset Zoom to 100%', exact: true }).textContent() })
   const planBefore = await planLook()
   await planActions.getByRole('button', { name: 'Script', exact: true }).click()
-  const scriptText = page.getByLabel('Script text', { exact: true })
+  const scriptText = page.getByLabel('Script Text', { exact: true })
   const plans = page.getByRole('group', { name: 'Query Store plans', exact: true })
   await expect(scriptText).toHaveValue(/sp_query_store_unforce_plan .*@plan_id = 107;/)
   await plans.getByRole('button', { name: /Plan #112/ }).click()
@@ -177,8 +177,8 @@ try {
   await expect(cmpTab).toHaveAttribute('aria-selected', 'true')
   const comparison = page.getByRole('region', { name: 'Plan comparison', exact: true })
   await expect(comparison).toBeVisible()
-  await expect(comparison.getByRole('combobox', { name: 'Left comparison input', exact: true })).toHaveValue('initial:0')
-  await expect(comparison.getByRole('combobox', { name: 'Right comparison input', exact: true })).toHaveValue('initial:1')
+  await expect(comparison.getByRole('combobox', { name: 'Left Plan', exact: true })).toHaveValue('initial:0')
+  await expect(comparison.getByRole('combobox', { name: 'Right Plan', exact: true })).toHaveValue('initial:1')
   await expect(comparison).not.toContainText('Input unavailable')
   await expect(comparison.getByRole('status').filter({ hasText: /paired statements?\b/ })).toContainText(/[1-9]\d* paired operators?\b/)
   const leftView = comparison.getByRole('region', { name: 'Left plan view', exact: true })
@@ -194,7 +194,7 @@ try {
 
   // The filters a view adds take no room from the server's name, so the View list stays where it was just used,
   // and Tracked Queries places its search box and Find button at the top of its list where both stay fully in view.
-  const viewList = controls.getByLabel('Query Store view', { exact: true })
+  const viewList = controls.getByLabel('Query Store View', { exact: true })
   const rankedPane = page.getByRole('region', { name: 'Ranked queries', exact: true })
   for (const width of [1024, 1152, 1280, 1440, 1600]) {
     await resizeContent(app, page, width, 960)
@@ -221,7 +221,7 @@ try {
       // Where the filters have their room, a long server name takes none of it: all of them are in view.
       if (width >= 1440) await expect(controls.getByRole('button', { name: /Scroll .* right$/ })).toHaveCount(0)
       if (view === 'tracked') {
-        await expect(rankedPane.getByRole('searchbox', { name: 'Query ID or SQL text', exact: true })).toBeInViewport({ ratio: 1 })
+        await expect(rankedPane.getByRole('searchbox', { name: 'Query ID or SQL Text', exact: true })).toBeInViewport({ ratio: 1 })
         await expect(last).toBeInViewport({ ratio: 1 })
       }
       offsets.push(await viewList.evaluate(select => Math.round(select.getBoundingClientRect().left)))
@@ -234,7 +234,7 @@ try {
   const pinned = [controls.getByRole('button', { name: /^Query Store status/ }), controls.getByRole('button', { name: 'Refresh', exact: true })]
   await viewList.selectOption('regressed')
   await viewList.focus()
-  for (const label of ['Time window', 'Metric', 'Statistic']) {
+  for (const label of ['Time Window', 'Metric', 'Statistic']) {
     const filter = controls.getByLabel(label, { exact: true })
     await page.keyboard.press('Tab')
     await expect(filter).toBeFocused()

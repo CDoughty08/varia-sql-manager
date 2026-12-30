@@ -185,7 +185,7 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     const frame = (surface: 'full' | 'peek') => createElement(ObjectInspectorFrameView, {
       id: 'insp', title: 'Orders', surface, tabs: makeTabs(2), activeTab: 'sec-1', onSelectTab: () => {}, vitals: 'Facts', vitalsOpen: true, onVitalsOpenChange: () => {}
     })
-    const el = mount(frame('peek')), hides = () => [...el.querySelectorAll('[aria-label="Hide Vitals panel"]')].map(button => button.classList.contains('inspector-vitals-toggle') ? 'header' : 'rail')
+    const el = mount(frame('peek')), hides = () => [...el.querySelectorAll('[aria-label="Hide Vitals Panel"]')].map(button => button.classList.contains('inspector-vitals-toggle') ? 'header' : 'rail')
     expect([el.querySelector('.inspector-vitals-rail') !== null, hides()]).toEqual([true, ['header']])
     act(() => { root!.render(frame('full')) })
     expect(hides()).toEqual(['header', 'rail'])
@@ -334,7 +334,7 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     const toggle = el.querySelector<HTMLButtonElement>('.inspector-vitals-toggle')!
     expect(toggle).not.toBeNull()
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
-    expect(toggle.getAttribute('aria-label')).toBe('Show Vitals panel')
+    expect(toggle.getAttribute('aria-label')).toBe('Show Vitals Panel')
     expect(onOpen).not.toHaveBeenCalled()
 
     act(() => { toggle.click() })
@@ -454,8 +454,8 @@ describe('ObjectInspectorFrameView keyboard, overflow, archetypes and Vitals sas
     expect(bar.hasAttribute('data-clip-end')).toBe(true)
     expect(hiddenTabs(strip)).toBe(3)
 
-    const leftBtn = el.querySelector<HTMLButtonElement>('[aria-label="Scroll tabs left"]')!
-    const rightBtn = el.querySelector<HTMLButtonElement>('[aria-label="Scroll tabs right"]')!
+    const leftBtn = el.querySelector<HTMLButtonElement>('[aria-label="Scroll Tabs Left"]')!
+    const rightBtn = el.querySelector<HTMLButtonElement>('[aria-label="Scroll Tabs Right"]')!
     expect(leftBtn.disabled).toBe(true)
     expect(rightBtn.disabled).toBe(false)
 

@@ -78,11 +78,11 @@ export const databaseOptionDefs: readonly DatabaseOptionDef[] = [
   // Header fields above the grid.
   { key: 'collation', label: 'Collation', category: 'header', control: 'choice', settable: true, notOn: all, sql: { kind: 'collate' }, smoOrder: 3, refusedReadOnly: true,
     description: 'Specify the collation of the database by selecting from the list. For more information, see Set or Change the Database Collation.' },
-  { key: 'recoveryModel', label: 'Recovery model', category: 'header', control: 'choice', choices: recovery, settable: true, notOn: ['tempdb'], sql: set('RECOVERY', keywords(recovery)), smoOrder: 29,
+  { key: 'recoveryModel', label: 'Recovery Model', category: 'header', control: 'choice', choices: recovery, settable: true, notOn: ['tempdb'], sql: set('RECOVERY', keywords(recovery)), smoOrder: 29,
     description: 'Specify one of the following models for recovering the database: Full, Bulk-Logged, or Simple. For more information, see Recovery Models.' },
-  { key: 'compatibilityLevel', label: 'Compatibility level', category: 'header', control: 'choice', choices: compatibilityLevels.map(level => ({ token: String(level), label: compatibilityLabel(level) })),
+  { key: 'compatibilityLevel', label: 'Compatibility Level', category: 'header', control: 'choice', choices: compatibilityLevels.map(level => ({ token: String(level), label: compatibilityLabel(level) })),
     settable: true, sql: { kind: 'compat' }, smoOrder: 2, refusedReadOnly: true, description: 'Specify the latest version of SQL Server that the database supports.' },
-  { key: 'containmentType', label: 'Containment type', category: 'header', control: 'choice', choices: containment, settable: true, notOn: ['tempdb'],
+  { key: 'containmentType', label: 'Containment Type', category: 'header', control: 'choice', choices: containment, settable: true, notOn: ['tempdb'],
     sql: { kind: 'set', keyword: 'CONTAINMENT', eq: true, tokens: keywords(containment), termination: true }, smoOrder: 1,
     description: 'Specify none or partial to designate if this is a contained database. For more information, see Contained Databases.' },
   // Automatic.

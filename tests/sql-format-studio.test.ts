@@ -997,20 +997,20 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
           onApplyToEditor: onApply
         }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy')) as HTMLButtonElement
       await vi.waitFor(() => {
         expect(copyBtn.disabled).toBe(false)
       })
 
       expect(copyBtn.querySelector('.visually-hidden')?.textContent).toBe('Copy')
-      expect(copyBtn.title).toBe('Copy formatted SQL')
+      expect(copyBtn.title).toBe('Copy Formatted SQL')
       // Canned sample: Apply MUST be disabled!
       expect(applyBtn).toBeDefined()
       expect(applyBtn.disabled).toBe(true)
 
       // Switch preview source to Current Editor SQL -> Apply becomes enabled!
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -1042,11 +1042,11 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       })
       expect(applyBtn.disabled).toBe(true)
       expect(copyBtn.disabled).toBe(true)
-      expect(host.textContent).toContain('“Apply to query” and Copy are disabled.')
-      expect(applyBtn.title).toContain('“Apply to query” is disabled')
+      expect(host.textContent).toContain('“Apply to Query” and Copy are disabled.')
+      expect(applyBtn.title).toContain('“Apply to Query” is disabled')
       await act(async () => { root.render(createElement(SqlFormattingPreview, abortedPreview)) })
       expect(host.textContent).toContain('Copy is disabled.')
-      expect(host.textContent).not.toContain('Apply to query')
+      expect(host.textContent).not.toContain('Apply to Query')
     } finally {
       await act(async () => { root.unmount() })
       host.remove()
@@ -1079,7 +1079,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       expect(trigger.getAttribute('aria-label')).toBe('Formatting Report · 2 issues')
       expect(trigger.title).toBe('Formatting Report · 2 issues')
       await act(async () => { trigger.click() })
-      expect([...document.querySelectorAll('.sql-fmt-report-list li')].map(item => item.textContent)).toEqual(['Max line width: Too narrow.', 'Anchor spacing · disabledByDependency'])
+      expect([...document.querySelectorAll('.sql-fmt-report-list li')].map(item => item.textContent)).toEqual(['Max Line Width: Too narrow.', 'Anchor Spacing · disabledByDependency'])
     } finally {
       await act(async () => { root.unmount() })
       host.remove()
@@ -1181,8 +1181,8 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await act(async () => { showAllBtn.click() })
 
       // Per-dialect split disablement (M5.1): whereAnchor is T-SQL-only, so anchorSpacing's T-SQL control is enabled and BQ control is disabled!
-      const tsqlControl = host.querySelector('select[aria-label="Anchor spacing (T-SQL)"]') as HTMLSelectElement
-      const bqControl = host.querySelector('select[aria-label="Anchor spacing (BigQuery)"]') as HTMLSelectElement
+      const tsqlControl = host.querySelector('select[aria-label="Anchor Spacing (T-SQL)"]') as HTMLSelectElement
+      const bqControl = host.querySelector('select[aria-label="Anchor Spacing (BigQuery)"]') as HTMLSelectElement
       expect(tsqlControl.disabled).toBe(false)
       expect(bqControl.disabled).toBe(true)
 
@@ -1250,7 +1250,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await pick(reExpanded.id)
       const feedback = () => host.querySelector('.sql-fmt-feedback-text')?.textContent
       const type = (text: string) => act(async () => {
-        const field = host.querySelector<HTMLInputElement>('input[aria-label="Max line width"]')!
+        const field = host.querySelector<HTMLInputElement>('input[aria-label="Max Line Width"]')!
         field.focus()
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text)
         field.dispatchEvent(new Event('input', { bubbles: true }))
@@ -1258,11 +1258,11 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       })
       await type('9999')
       expect(savedProfiles.at(-1)!.overrides.maxLineWidth).toBe(240)
-      expect(feedback()).toBe('Max line width takes a whole number from 40 to 240. It is now 240.')
+      expect(feedback()).toBe('Max Line Width takes a whole number from 40 to 240. It is now 240.')
       await type('120')
       expect(feedback()).toMatch(/^Saved profile/)
       await type('')
-      expect(feedback()).toBe('Max line width takes a whole number from 40 to 240. It stays at 120.')
+      expect(feedback()).toBe('Max Line Width takes a whole number from 40 to 240. It stays at 120.')
 
       // A failure is said as one, on the same line; the next thing done takes it away.
       const importButton = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Import…') as HTMLButtonElement
@@ -1350,13 +1350,13 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       expect(await press(kept.querySelector<HTMLElement>('[aria-label^="Reset "]')!)).toBe(button('Mod '))
       await act(async () => { button('Mod ').click() })
 
-      expect(await press(named('Clear global default'))).toBe(named('Global default formatting profile'))
+      expect(await press(named('Clear Global Default'))).toBe(named('Global Default Formatting Profile'))
       const profile = host.querySelector<HTMLSelectElement>('#sql-fmt-profile-select')!
       await act(async () => { profile.value = 'varia-calm'; profile.dispatchEvent(new Event('change', { bubbles: true })) })
       const list = host.querySelector<HTMLSelectElement>('[data-rule] select:not(:disabled)')!
       await act(async () => { list.value = [...list.options].find(option => !option.selected)!.value; list.dispatchEvent(new Event('change', { bubbles: true })) })
-      const promote = button('Set as T-SQL default')
-      expect(await press(promote)).toBe(named('T-SQL default formatting profile'))
+      const promote = button('Set as T-SQL Default')
+      expect(await press(promote)).toBe(named('T-SQL Default Formatting Profile'))
       expect(promote.isConnected).toBe(false)
     } finally {
       await act(async () => { root.unmount() })
@@ -1532,8 +1532,8 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       })
 
       // Switch to Current Editor SQL -> immediately while debounce/request is pending, Apply MUST remain disabled (stale sample cannot be applied!)
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -1574,7 +1574,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await act(async () => {
         root.render(createElement(WorkbenchProvider, { workbench: fakeWbXml, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
       })
-      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply to query')).toBe(false)
+      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply to Query')).toBe(false)
       expect((host.querySelector('option[value="currentEditor"]') as HTMLOptionElement).disabled).toBe(true)
 
       const crossFileDoc: QueryDocument = { id: 'cross-1', name: 'Cross.sql', multiMode: 'cross', crossView: 'file', dirty: false, savedVersionId: null, database: '' }
@@ -1586,7 +1586,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       await act(async () => {
         root.render(createElement(WorkbenchProvider, { workbench: fakeWbCross, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
       })
-      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply to query')).toBe(false)
+      expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Apply to Query')).toBe(false)
       expect((host.querySelector('option[value="currentEditor"]') as HTMLOptionElement).disabled).toBe(true)
     } finally {
       await act(async () => { root.unmount() })
@@ -1655,7 +1655,7 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       expect(saveProfileSpy).not.toHaveBeenCalled()
 
       // 2. M-R2-1: Pressing Enter in Filter rules, integer input, and kwCaseOverrides never reaches parent <form> commit!
-      const searchInput = host.querySelector('input[aria-label="Search formatting rules"]') as HTMLInputElement
+      const searchInput = host.querySelector('input[aria-label="Search Formatting Rules"]') as HTMLInputElement
       const intInput = (host.querySelector('[data-rule="indentSize"]') as HTMLElement).querySelector('input[type="number"]') as HTMLInputElement
       for (const el of [searchInput, intInput, kwInput]) {
         await act(async () => {
@@ -2020,12 +2020,12 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
           onApplyToEditor: onApply
         }))
       })
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy')) as HTMLButtonElement
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
@@ -2111,12 +2111,12 @@ describe('SqlFormattingPreview & SqlFormattingStudio UI invariants (H1, M1, M5, 
       expect(host.querySelector('.sql-fmt-scope-active')?.textContent).toContain('Active (BQ)')
 
       // Switch preview source to Current Editor SQL and Apply -> edits secondary BigQuery model, NOT primary T-SQL model!
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
       })
@@ -2688,7 +2688,7 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       expect(host.querySelector('.sql-fmt-hover-head strong')?.textContent).toBe('Newline after SELECT')
 
       // 3. MF-3 & Nit-3: Folder Trust popover displays full configDir + configPath + ancestor note, passes expectedConfigDir, renders trusted-but-invalid error, and surfaces failed Revoke via toast!
-      const trustTrigger = host.querySelector('button[aria-label="Manage trusted SQL formatting folders"]') as HTMLButtonElement
+      const trustTrigger = host.querySelector('button[title="Manage Trusted SQL Formatting Folders"]') as HTMLButtonElement
       await act(async () => { trustTrigger.click() })
       const popover = document.querySelector('[aria-label="SQL Folder Trust"]') as HTMLElement
       expect(popover.textContent).toContain('C:\\repo')
@@ -2741,25 +2741,25 @@ describe('PR #1000 review regressions (Must Fix 1–5, Should Fix 1–13, Nits 1
       // 4. SF-1, Nit-2 & Perf-2: Live editor edit updates Current Editor SQL preview (capped at PREVIEW_MAX_LINES), locks dialect to BigQuery, and Apply delegates to sqlFormatting.formatDocument!
       const huge2k = Array.from({ length: 2000 }, (_, i) => `select col_${i} from t;`).join('\n')
       await act(async () => { bqModel.setValue(huge2k) })
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
       // Try switching dialect filter to T-SQL while on currentEditor -> preview MUST stay locked to BigQuery!
-      const dialectSelect = host.querySelector('select[aria-label="Filter rules by dialect"]') as HTMLSelectElement
+      const dialectSelect = host.querySelector('select[aria-label="Filter Rules by Dialect"]') as HTMLSelectElement
       await act(async () => {
         dialectSelect.value = 'tsql'
         dialectSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
       })
       expect(host.querySelectorAll('.sql-fmt-code-line')).toHaveLength(PREVIEW_MAX_LINES)
       expect(host.querySelector('[data-preview-truncated="true"]')).toBeTruthy()
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Copy') as HTMLButtonElement
-      expect(copyBtn.title).toBe(`Copy formatted preview (first ${PREVIEW_MAX_LINES} lines)`)
+      expect(copyBtn.title).toBe(`Copy Formatted Preview (first ${PREVIEW_MAX_LINES} lines)`)
       const lastFmtReq = formatSqlSpy.mock.calls.at(-1)?.[0]
       expect(lastFmtReq?.dialect).toBe('bigquery')
 
@@ -3017,7 +3017,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       expect(reportBtn.getAttribute('aria-label')).toBe('Formatting Report')
 
       // Switch preview source to Current Editor SQL -> now last editor run skipped spans ARE counted and surfaced in popover!
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -3082,13 +3082,13 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         root.render(createElement(WorkbenchProvider, { workbench: fakeWb, children: createElement(SqlFormattingStudio, { draft: draftWithEdits }) }))
       })
 
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
 
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(applyBtn.disabled).toBe(false)
       })
@@ -3170,19 +3170,19 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         })
 
       await act(async () => { root.render(renderPreview()) })
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(formatSpy).toHaveBeenCalled()
         // Even though the truncated 500-line slice returned `aborted: true`, Apply MUST remain enabled because Apply formats the full document!
         expect(applyBtn.disabled).toBe(false)
       })
-      expect(host.textContent).toContain('“Apply to query” formats the whole query.')
-      expect(applyBtn.title).toContain('“Apply to query” formats the whole query.')
+      expect(host.textContent).toContain('“Apply to Query” formats the whole query.')
+      expect(applyBtn.title).toContain('“Apply to Query” formats the whole query.')
       const callsAfterInitial = formatSpy.mock.calls.length
 
       // Edit line 600 (past 500-line cap) directly on the real Monaco model AND re-render with a fresh onResultChange closure -> 0 additional formatSql calls!
@@ -3464,12 +3464,12 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       })
 
       // Switch preview source to Custom SQL and paste lowercase + 2-space indented SQL!
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'custom'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const textarea = host.querySelector('textarea[aria-label="Custom SQL input for live preview"]') as HTMLTextAreaElement
+      const textarea = host.querySelector('textarea[aria-label="Custom SQL Input for Live Preview"]') as HTMLTextAreaElement
       const customLowerSql = 'select\n  a\n  ,b\nfrom dbo.orders\nwhere a = 1\n  and b = 2;'
       await act(async () => {
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
@@ -3597,7 +3597,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       })
 
       // Nit 2: On doc1 (`found: false`, `ignoredReason: 'unsafePath'`), popover MUST NOT say "Folder config ignored" and MUST show neutral location status!
-      const trustBtn = host.querySelector('button[aria-label="Manage trusted SQL formatting folders"]') as HTMLButtonElement
+      const trustBtn = host.querySelector('button[title="Manage Trusted SQL Formatting Folders"]') as HTMLButtonElement
       await act(async () => { trustBtn.click() })
       expect(document.querySelector('.sql-fmt-trust-issue')).toBeNull()
       expect(document.querySelector('[data-location-status="unsafePath"]')?.textContent).toContain('Temporary directory refused')
@@ -3607,12 +3607,12 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       await vi.waitFor(() => {
         expect(resolveFolderSpy).toHaveBeenCalledWith(doc2.file!.id)
       })
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       await vi.waitFor(() => { expect(applyBtn.disabled).toBe(false) })
       await act(async () => { applyBtn.click() })
       expect(formatDocumentDetailedSpy).toHaveBeenCalledWith(ed2.editor, doc2, expect.objectContaining({ overrideProfileId: 'varia-calm' }))
@@ -3770,12 +3770,12 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         profileSelect.value = 'custom-editor-ruler'
         profileSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       await vi.waitFor(() => {
         expect(previewRulers.length).toBeGreaterThan(0)
         expect(applyBtn.disabled).toBe(false)
@@ -3869,12 +3869,12 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
           children: createElement(SqlFormattingStudio, { draft: { ...defaultSettings, 'textEditor.sqlFormatting.confirmRewriteDiff': true } })
         }))
       })
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       await vi.waitFor(() => { expect(applyBtn.disabled).toBe(false) })
 
       // 1. Click Apply -> Studio modal renders inside Studio DOM, main-window quickInput.pick NOT called!
@@ -3893,7 +3893,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       // 2. Click Apply again -> confirm inside Studio modal -> applies to editor!
       await act(async () => { applyBtn.click() })
       const modal2 = host.querySelector('[data-studio-rewrite-confirm="true"]') as HTMLElement
-      const confirmBtn = [...modal2.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Rewrite')) as HTMLButtonElement
+      const confirmBtn = [...modal2.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply Rewrite Changes') as HTMLButtonElement
       await act(async () => { confirmBtn.click() })
       expect(host.querySelector('[data-studio-rewrite-confirm="true"]')).toBeNull()
       expect(mainQuickInputPick).not.toHaveBeenCalled()
@@ -3972,7 +3972,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         root.render(createElement(WorkbenchProvider, { workbench: fakeWb, children: createElement(SqlFormattingStudio, { draft: defaultSettings }) }))
       })
       const reportBtn = host.querySelector('[data-sql-fmt-report-trigger="true"]') as HTMLButtonElement
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
 
       // Check T-SQL Sample, Custom SQL, and Tab A Current Editor SQL -> ALL stay at Report, with no issues!
       for (const mode of ['tsqlSample', 'custom', 'currentEditor'] as const) {
@@ -4125,12 +4125,12 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
           children: createElement(SqlFormattingStudio, { draft: { ...defaultSettings, 'textEditor.sqlFormatting.confirmRewriteDiff': true } })
         }))
       })
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
       })
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       await vi.waitFor(() => { expect(applyBtn.disabled).toBe(false) })
 
       // 1. Focus Apply, open modal -> Escape on document/backdrop cancels ONLY modal, parent listener never fires, focus restores to Apply!
@@ -4278,7 +4278,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         }))
       })
       const callsBeforeSwitch = formatSpy.mock.calls.length
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -4291,7 +4291,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
       expect(report.getAttribute('aria-label')).toBe('Formatting Report')
       expect(report.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('info')
       expect(host.textContent).not.toContain('dbo.Orders')
-      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to query') as HTMLButtonElement
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Apply to Query') as HTMLButtonElement
       const copyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Copy') as HTMLButtonElement
       expect(applyBtn.disabled).toBe(true)
       expect(copyBtn.disabled).toBe(true)
@@ -4440,7 +4440,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
           onApplyToEditor: vi.fn()
         }))
       })
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -4626,7 +4626,7 @@ describe('PR #1000 Round 2 code review regressions (MF2–3, SF1–9, Nits 2 & 4
         expect((host.querySelector('#sql-fmt-profile-select') as HTMLSelectElement).value).toBe('lost-conn-profile')
       })
       studioPreviewCalls.length = 0
-      const sourceSelect = host.querySelector('select[aria-label="Preview SQL source"]') as HTMLSelectElement
+      const sourceSelect = host.querySelector('select[aria-label="Preview SQL Source"]') as HTMLSelectElement
       await act(async () => {
         sourceSelect.value = 'currentEditor'
         sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -5390,7 +5390,7 @@ describe('SqlFormattingService notices', () => {
     const doc: QueryDocument = { id: 'dismissed-in-flight', name: 'InFlight.sql', dirty: true, savedVersionId: null, database: 'master' }
     const takeDown: [string, () => void][] = [
       ['Dismiss', () => notifications.dismiss(notifications.getSnapshot().visible[0]!.id)],
-      ['Clear all', () => notifications.clear()]
+      ['Clear All', () => notifications.clear()]
     ]
     try {
       for (const [, takeItDown] of takeDown) {

@@ -16,7 +16,7 @@ export const safetySettings = [
     key: 'queryExecution.safety.productionPrompt',
     page: 'queryExecution.safety',
     group: 'Environment guardrails',
-    label: 'Production connections',
+    label: 'Production Connections',
     type: 'enum',
     default: 'preset',
     values: [
@@ -34,7 +34,7 @@ export const safetySettings = [
     key: 'queryExecution.safety.stagingPrompt',
     page: 'queryExecution.safety',
     group: 'Environment guardrails',
-    label: 'Staging connections',
+    label: 'Staging Connections',
     type: 'enum',
     default: 'preset',
     values: [
@@ -52,7 +52,7 @@ export const safetySettings = [
     key: 'queryExecution.safety.nonProdPrompt',
     page: 'queryExecution.safety',
     group: 'Environment guardrails',
-    label: 'Test, Development, and untagged connections',
+    label: 'Test, Development, and Untagged Connections',
     type: 'enum',
     default: 'off',
     values: [
@@ -70,7 +70,7 @@ export const safetySettings = [
     key: 'queryExecution.safety.customEnvironmentRules',
     page: 'queryExecution.safety',
     group: 'Environment guardrails',
-    label: 'Custom rules by environment tag',
+    label: 'Custom Rules by Environment Tag',
     type: 'text',
     default: '',
     maxLength: 2048,

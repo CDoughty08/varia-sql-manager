@@ -99,22 +99,22 @@ describe('Job categories: shared rules', () => {
 
 describe('Filter by category ›', () => {
   const titles = (items: ReturnType<typeof filterByCategoryItems>) => items.map(item => item.kind === 'separator' ? '---' : `${item.title}${'checked' in item && item.checked ? ' ✓' : ''}${'enabled' in item && item.enabled === false ? ' (disabled)' : ''}`)
-  it('lists All categories with the total, then each category with its job count, the filtered one checked', () => {
+  it('lists All Categories with the total, then each category with its job count, the filtered one checked', () => {
     expect(titles(filterByCategoryItems({ state: 'ready', categories, at: 0 }, undefined, undefined)))
-      .toEqual(['All categories (6) ✓', '---', 'Database Maintenance (2)', 'ETL (3)', '[Uncategorized (Local)] (1)'])
+      .toEqual(['All Categories (6) ✓', '---', 'Database Maintenance (2)', 'ETL (3)', '[Uncategorized (Local)] (1)'])
     const items = filterByCategoryItems({ state: 'ready', categories, at: 0 }, 'ETL', undefined)
-    expect(titles(items)).toEqual(['All categories (6)', '---', 'Database Maintenance (2)', 'ETL (3) ✓', '[Uncategorized (Local)] (1)'])
+    expect(titles(items)).toEqual(['All Categories (6)', '---', 'Database Maintenance (2)', 'ETL (3) ✓', '[Uncategorized (Local)] (1)'])
     expect(items.flatMap(item => item.kind === 'command' ? [item.args?.jobCategory] : [])).toEqual([{ name: null }, { name: 'Database Maintenance' }, { name: 'ETL' }, { name: '[Uncategorized (Local)]' }])
   })
   it('keeps a filter on a category the read does not list, and says why while there is no read', () => {
-    expect(titles(filterByCategoryItems({ state: 'ready', categories: [{ name: 'ETL', jobs: 3 }], at: 0 }, 'Gone', undefined))).toEqual(['All categories (3)', '---', 'Gone (0) ✓', 'ETL (3)'])
+    expect(titles(filterByCategoryItems({ state: 'ready', categories: [{ name: 'ETL', jobs: 3 }], at: 0 }, 'Gone', undefined))).toEqual(['All Categories (3)', '---', 'Gone (0) ✓', 'ETL (3)'])
     expect(titles(filterByCategoryItems(undefined, undefined, undefined))).toEqual([`${jobCategoryText.reading} (disabled)`])
     expect(titles(filterByCategoryItems({ state: 'failed', error: 'The SELECT permission was denied.' }, undefined, undefined))).toEqual(['The SELECT permission was denied. (disabled)'])
-    expect(titles(filterByCategoryItems({ state: 'ready', categories: [], at: 0 }, undefined, undefined))).toEqual(['All categories (0) ✓', '---', `${jobCategoryText.none} (disabled)`])
+    expect(titles(filterByCategoryItems({ state: 'ready', categories: [], at: 0 }, undefined, undefined))).toEqual(['All Categories (0) ✓', '---', `${jobCategoryText.none} (disabled)`])
     expect(titles(filterByCategoryItems({ state: 'ready', categories, truncated: true, at: 0 }, undefined, undefined)).slice(-2)).toEqual(['---', `${jobCategoryText.truncated} (disabled)`])
     // A Contains filter from Filter Settings checks nothing; a failed read keeps the last categories and says so.
-    expect(titles(filterByCategoryItems({ state: 'ready', categories: [{ name: 'ETL', jobs: 3 }], at: 0 }, undefined, undefined, true))).toEqual(['All categories (3)', `${jobCategoryText.customFilter} (disabled)`, '---', 'ETL (3)'])
-    expect(titles(filterByCategoryItems({ state: 'failed', error: 'Gone.', categories: [{ name: 'ETL', jobs: 3 }] }, undefined, undefined))).toEqual(['All categories (3) ✓', '---', 'ETL (3)', '---', 'Gone. (disabled)'])
+    expect(titles(filterByCategoryItems({ state: 'ready', categories: [{ name: 'ETL', jobs: 3 }], at: 0 }, undefined, undefined, true))).toEqual(['All Categories (3)', `${jobCategoryText.customFilter} (disabled)`, '---', 'ETL (3)'])
+    expect(titles(filterByCategoryItems({ state: 'failed', error: 'Gone.', categories: [{ name: 'ETL', jobs: 3 }] }, undefined, undefined))).toEqual(['All Categories (3) ✓', '---', 'ETL (3)', '---', 'Gone. (disabled)'])
   })
 })
 
@@ -196,7 +196,7 @@ describe('JobCategoriesService', () => {
     connections.changed()
     expect(service.get('c1')).toBeUndefined()
   })
-  it('after Change category reloads a listed Jobs folder and reads the counts again', () => {
+  it('after Change Category reloads a listed Jobs folder and reads the counts again', () => {
     const reconcile = vi.fn(), read = vi.fn(async () => ({ state: 'ready' }) as never)
     categoriesChanged({ folderNode: (connectionId: string, _owner: unknown, folder: string) => connectionId === 'c1' && folder === 'agentJobs' ? 12 : undefined, reconcile } as never, { read } as never, 'c1')
     expect(reconcile).toHaveBeenCalledWith(12, { background: true })
@@ -222,7 +222,7 @@ describe('Object Explorer: Change Category…', () => {
   })
 })
 
-describe('Change category: as many jobs as the list holds', () => {
+describe('Change Category: as many jobs as the list holds', () => {
   it("takes every job the list can hold, while the other bulk verbs keep startJobs", () => {
     expect(bulkCap('changeCategory')).toBe(agentLimits.listRows)
     expect(bulkCap('changeOwner')).toBe(agentLimits.startJobs)
@@ -232,7 +232,7 @@ describe('Change category: as many jobs as the list holds', () => {
     expect(bulkUnavailable(agentLimits.startJobs + 1)).toBe('Select at most 100 jobs: each one is its own request.')
     expect(bulkUnavailable(agentLimits.startJobs + 1, 'changeOwner')).toBe('Select at most 100 jobs: each one is its own request.')
   })
-  it('opens Change category for 150 selected jobs, where Change owner is refused', async () => {
+  it('opens Change Category for 150 selected jobs, where Change Owner is refused', async () => {
     const jobs = Array.from({ length: 150 }, (_, at) => row(`${String(at).padStart(8, '0')}-1111-1111-1111-111111111111`, `Job ${at}`))
     const { jobActivity, api, id, commands } = await monitor(jobs)
     expect(jobActivity.get(id)).toMatchObject({ overCap: true })
@@ -258,7 +258,7 @@ describe('Change category: as many jobs as the list holds', () => {
     expect(focused).toEqual(['agentJobActivity'])
     expect(openForm).toHaveBeenCalledWith(documents.active!.id, 'changeCategory', [expect.objectContaining({ id: nightly, category: 'ETL' })])
   })
-  it('counts a wider selection past the kept jobs at once, and refuses Change category past its cap', async () => {
+  it('counts a wider selection past the kept jobs at once, and refuses Change Category past its cap', async () => {
     const jobs = Array.from({ length: agentLimits.listRows + 10 }, (_, at) => row(`${String(at).padStart(8, '0')}-1111-1111-1111-111111111111`, `Job ${at}`))
     const { jobActivity, id, grid } = await monitor(jobs.slice(0, 200))
     expect(jobActivity.get(id)).toMatchObject({ overCap: true, selectionCount: 200 })
@@ -285,7 +285,7 @@ describe('Change category: as many jobs as the list holds', () => {
     await run
     expect(jobActivity.get(id)?.bulk).toMatchObject({ running: false })
   })
-  it('opens Change category for every one of 5,000 selected jobs, past the results worker window', async () => {
+  it('opens Change Category for every one of 5,000 selected jobs, past the results worker window', async () => {
     const jobs = Array.from({ length: agentLimits.listRows }, (_, at) => row(`${String(at).padStart(8, '0')}-1111-1111-1111-111111111111`, `Job ${at}`))
     const { jobActivity, api, id, commands } = await monitor(jobs)
     expect(jobActivity.selectedCount(id, 'changeCategory')).toBe(agentLimits.listRows)

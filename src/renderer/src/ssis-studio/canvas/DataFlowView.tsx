@@ -452,7 +452,7 @@ export default function DataFlowView({
     }
     const actions = notice.kind === 'ok' && (notice.propagationCount ?? 0) > 0
       ? [{
-          label: `Review & Propagate (${notice.propagationCount})`,
+          label: `Review & propagate (${notice.propagationCount})`,
           run: () => {
             setRefreshOpen(false)
             setPropagationDrawerOpen(true)
@@ -2917,7 +2917,7 @@ export default function DataFlowView({
       id: placed.id,
       startedAs: movedRenameRef.current?.id === placed.id ? movedRenameRef.current.startedAs : undefined,
       initialName: placed.component.name,
-      ariaLabel: 'Component name',
+      ariaLabel: 'Component Name',
       worldRect: {
         x: placed.x + 42,
         y: placed.y + 11,
@@ -3496,7 +3496,7 @@ export default function DataFlowView({
         <div className="ssis-eh-empty-icon" aria-hidden="true">
           <Icon name="ssis-dataflow" />
         </div>
-        <h3>No Data Flow Tasks Yet</h3>
+        <h3>No Data Flow Tasks yet</h3>
         <p>
           Add a <strong>Data Flow Task</strong> from the SSIS Toolbox on the Control Flow tab, then double-click it to inspect its pipeline and column lineage here.
         </p>
@@ -3617,7 +3617,7 @@ export default function DataFlowView({
         dirty={anyDataFlowDirty}
         dirtyLabel="Unsaved Data Flow"
         dirtyTitle={hasDirtyComponentEditor && !isLogicalDirty ? 'Unsaved changes in an open component editor' : 'Unsaved logical Data Flow changes to .dtsx XML'}
-        cleanLabel="Data Flow Clean"
+        cleanLabel="Data Flow clean"
         cleanTitle="Clean Git: Data Flow layout lives in .varia.json without dirtying .dtsx"
         layoutSaving={layoutSaving}
         linking={linking}
@@ -3663,7 +3663,7 @@ export default function DataFlowView({
         <label className="ssis-df-field">
           <span>Component</span>
           <select
-            aria-label="Metadata refresh target component"
+            aria-label="Metadata Refresh Target Component"
             value={refreshTargetCompId}
             onChange={event => {
               const id = event.target.value
@@ -3682,7 +3682,7 @@ export default function DataFlowView({
         <label className="ssis-df-field">
           <span>SQL Workbench Connection (SQL Server)</span>
           <select
-            aria-label="SQL Server connection for metadata refresh"
+            aria-label="SQL Workbench Connection (SQL Server) for Metadata Refresh"
             value={refreshConnectionId}
             onChange={event => setRefreshConnectionId(event.target.value)}
           >
@@ -4021,8 +4021,8 @@ export default function DataFlowView({
               <button
                 type="button"
                 className="ssis-hud-btn"
-                title="Clear lineage highlight"
-                aria-label="Clear lineage highlight"
+                title="Clear Lineage Highlight"
+                aria-label="Clear Lineage Highlight"
                 onClick={() => setActiveLineageId(null)}
               >
                 <Icon name="close" />
@@ -4056,7 +4056,7 @@ export default function DataFlowView({
               </button>
               <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void commands.execute('help.copyDiagnostics', undefined, 'toolbar') }}>
                 <Icon name="copy" />
-                <span>Copy Diagnostics</span>
+                <span>Copy diagnostics</span>
               </button>
             </div>
           </div>}
@@ -4066,7 +4066,7 @@ export default function DataFlowView({
             <span>WebGL canvas context was unavailable.</span>
             <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setRetryCount(c => c + 1)}>
               <Icon name="refresh" />
-              <span>Retry Canvas</span>
+              <span>Retry canvas</span>
             </button>
           </div>}
 

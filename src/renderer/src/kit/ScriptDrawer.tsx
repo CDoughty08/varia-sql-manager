@@ -128,7 +128,7 @@ export default function ScriptDrawer({ id, open, size, autoSize, content, onTogg
       {content.state === 'failed' && <InlineError {...content.error} role="status" />}
       {content.state === 'ready' && (preview.lines > 0
         // A read-only text box: the caret, Shift+arrows, Ctrl+A and Ctrl+C work inside it, and the keys treat it as text.
-        ? <textarea className="document-script-text" readOnly aria-label="Script text" spellCheck={false} wrap="off" rows={autoLines}
+        ? <textarea className="document-script-text" readOnly aria-label="Script Text" spellCheck={false} wrap="off" rows={autoLines}
           style={autoLines !== undefined ? { height: `calc(${autoLines} * var(--varia-line-sm) + 2 * var(--varia-space-2) + 10px)` } : undefined} value={preview.text} />
         : <p className="document-script-empty">The script is empty.</p>)}
       {note && <p className="document-script-note">{note}</p>}

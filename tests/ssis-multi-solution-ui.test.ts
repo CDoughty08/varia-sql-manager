@@ -468,10 +468,10 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       }))
     })
 
-    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Delete blueprint StagingStage"]')!.click() })
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Delete Blueprint StagingStage"]')!.click() })
     expect(onDeleteBlueprint).toHaveBeenCalledWith('StagingStage', 'sln-b')
 
-    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Check updates for StagingStage"]')!.click() })
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Check Updates for StagingStage"]')!.click() })
     expect(onCheckBlueprintUpdates).toHaveBeenCalledWith({ blueprintName: 'StagingStage', solutionId: 'sln-b' })
   })
 
@@ -662,11 +662,11 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       })
     })))
     const picker = host.querySelector<HTMLInputElement>('#ssis-solution-color-custom')!
-    const red = host.querySelector<HTMLButtonElement>('[aria-label="Red solution color"]')!
-    const initial = host.querySelector<HTMLButtonElement>('[aria-label="Default solution color"]')!
+    const red = host.querySelector<HTMLButtonElement>('[aria-label="Red Solution Color"]')!
+    const initial = host.querySelector<HTMLButtonElement>('[aria-label="Default Solution Color"]')!
     const check = () => host.querySelector('.connect-swatches [data-icon="check"]')
     const custom = () => {
-      expect(picker.getAttribute('aria-label')).toBe('Custom solution color, selected')
+      expect(picker.getAttribute('aria-label')).toBe('Custom Solution Color, selected')
       expect(host.querySelector('.connect-swatch-btn[aria-pressed="true"]')).toBeNull()
       expect(check()?.parentElement).toBe(picker.parentElement)
       expect(check()?.getAttribute('aria-hidden')).toBe('true')
@@ -681,7 +681,7 @@ describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites',
       picker.focus()
       expect(document.activeElement).toBe(picker)
       expect(check()?.parentElement).toBe(preset)
-      expect(picker.getAttribute('aria-label')).toBe('Custom solution color')
+      expect(picker.getAttribute('aria-label')).toBe('Custom Solution Color')
       expect(host.querySelectorAll('.connect-swatches [data-icon="check"]')).toHaveLength(1)
     }
     act(() => {

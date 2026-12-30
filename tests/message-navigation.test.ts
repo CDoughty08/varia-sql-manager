@@ -68,7 +68,7 @@ describe('SQL error source navigation', () => {
     const render = () => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: f.workbench, children: createElement(MessagesView, { tabId: f.tab.id, tab: f.snapshot() }) }))
     const initial = render()
     expect(initial).toContain('<pre class="msg error">Msg 207, Level 16, State 1, Line 2\nInvalid column name.</pre>')
-    expect(initial).toContain('Go to line 2')
+    expect(initial).toContain('Go to Line 2')
     expect(initial).not.toContain('disabled=""')
     f.model(f.tab.id).applyEdits([{ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, text: ' ' }])
     expect(render()).toContain('disabled=""')

@@ -63,7 +63,7 @@ it('chooses one ranking at a time in Recent Expensive Queries', async () => {
   const view = mount(RecentQueriesPane, { state: fixture.activity.get(docId)!, handle, snapshot }, workbench)
   await view.render()
 
-  const rankGroup = view.host.querySelector('[role="radiogroup"][aria-label="Rank by"]')!
+  const rankGroup = view.host.querySelector('[role="radiogroup"][aria-label="Rank By"]')!
   expect(rankGroup).not.toBeNull()
   expect(rankGroup.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('CPU')
   const showGroup = view.host.querySelector('[role="group"][aria-label="Show"]')!

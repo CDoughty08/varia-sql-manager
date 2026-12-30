@@ -459,5 +459,42 @@ static class QueryStoreChecks
                 && csb.InitialCatalog == "SalesDb",
                 "Query Store reads use their own dedicated ' - Query Store' pool scoped to the target database (never ExplorerPool)");
         }
+
+        // 9. QueryStoreService.Dispose() must not dispose globalGate underneath an in-flight QueryAsync holder (#1791).
+        {
+            using var enteredOpen = new ManualResetEventSlim();
+            using var releaseOpen = new ManualResetEventSlim();
+            var disposeHost = new BlockingQueryStoreHost(enteredOpen, releaseOpen);
+            var qs = new QueryStoreService(disposeHost);
+            var qsConnId = Guid.NewGuid().ToString("D");
+            var inFlightTask = qs.QueryAsync(new QueryStoreQueryArgs(qsConnId, Guid.NewGuid().ToString("D"), "SalesDb", "overview"), CancellationToken.None);
+            check(enteredOpen.Wait(10_000), "in-flight QueryStoreService.QueryAsync enters OpenAsync while holding globalGate");
+            qs.Dispose();
+            releaseOpen.Set();
+            var inFlightCode = "";
+            Exception? unexpected = null;
+            try { await inFlightTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (RequestException ex) { inFlightCode = ex.Code; }
+            catch (Exception ex) { unexpected = ex; }
+
+            var afterDisposeCode = "";
+            try { await qs.QueryAsync(new QueryStoreQueryArgs(qsConnId, Guid.NewGuid().ToString("D"), "SalesDb", "overview"), CancellationToken.None); }
+            catch (RequestException ex) { afterDisposeCode = ex.Code; }
+
+            check(inFlightCode == "CANCELLED" && unexpected is null && afterDisposeCode == "CANCELLED",
+                $"QueryStoreService.Dispose cancels in-flight QueryAsync without ObjectDisposedException on globalGate.Release and rejects subsequent queries (inFlight={inFlightCode}, unexpected={unexpected?.GetType().Name ?? "none"}, after={afterDisposeCode})");
+        }
+    }
+
+    private sealed class BlockingQueryStoreHost(ManualResetEventSlim enteredOpen, ManualResetEventSlim releaseOpen) : IQueryStoreHost
+    {
+        public ServerProfile Profile(string connectionId) => ServerProfile.Fallback("16.0.4150");
+        public SqlConnection Connection(string connectionId, string database) => new("Data Source=offline;Pooling=true");
+        public Task OpenAsync(SqlConnection connection, CancellationToken token) => Task.Run(() =>
+        {
+            enteredOpen.Set();
+            releaseOpen.Wait(10_000);
+            token.ThrowIfCancellationRequested();
+        }, CancellationToken.None);
     }
 }

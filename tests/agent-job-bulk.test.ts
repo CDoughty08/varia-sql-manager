@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Job Activity Monitor's bulk Change owner and Attach schedule (AG-3b): the request each sends for one job, which jobs get one, and the
+// Job Activity Monitor's bulk Change Owner and Attach Schedule (AG-3b): the request each sends for one job, which jobs get one, and the
 // forms' flow through JobActivityService, with a refusal failing only its own job's line.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
@@ -66,8 +66,8 @@ const schedulesModel = (patch: Partial<AgentSchedulesModel> = {}): AgentSchedule
   links: [{ scheduleId: 7, jobId: nightly.toUpperCase() }], ...patch
 })
 
-describe('Change owner and Attach schedule: shared rules', () => {
-  it("takes Change owner's request with the job, its identity and a login of 1 to 128 characters, and nothing else", () => {
+describe('Change Owner and Attach Schedule: shared rules', () => {
+  it("takes Change Owner's request with the job, its identity and a login of 1 to 128 characters, and nothing else", () => {
     const valid = { ...ids, action: 'changeJobOwner', target: { kind: 'agentJob', name: 'Nightly' }, agentIdentity: { jobId: nightly }, jobOwner: 'CONTOSO\\agent' }
     expect(actionExecuteRequestSchema.safeParse(valid).success).toBe(true)
     expect(changeJobOwnerRequestSchema.safeParse({ ...valid, jobOwner: 'l'.repeat(128) }).success).toBe(true)
@@ -99,7 +99,7 @@ describe('Change owner and Attach schedule: shared rules', () => {
   })
 })
 
-describe('Job Activity Monitor: Change owner', () => {
+describe('Job Activity Monitor: Change Owner', () => {
   it("reads the logins, then sends one changeJobOwner per job; a refusal fails only its line and a job already owned sends nothing", async () => {
     const { jobActivity, api, id, commands } = await monitor([row(nightly, 'Nightly'), row(backup, 'Backup', 'ops'), row(archive, 'Archive')])
     api.describeObject.mockImplementation(async () => ({ ok: true, value: { elapsedMs: 1, agentJobDocument: { login: 'sa', sysadmin: true, owners: ['sa', 'ops', 'etl'] } } }) as never)
@@ -156,7 +156,7 @@ describe('Job Activity Monitor: Change owner', () => {
   })
 })
 
-describe('Job Activity Monitor: Attach schedule', () => {
+describe('Job Activity Monitor: Attach Schedule', () => {
   it("reads the shared schedules, then attaches the picked one with one guarded save per job; each job's result is its own", async () => {
     const { jobActivity, api, id, commands } = await monitor([row(nightly, 'Nightly'), row(backup, 'Backup'), row(archive, 'Archive')])
     api.describeObject.mockImplementation(async () => ({ ok: true, value: { elapsedMs: 1, agentSchedules: schedulesModel({ jobs: [...schedulesModel().jobs!, { id: archive, name: 'Archive', enabled: true, owner: 'sa', version: 1 }] }) } }) as never)
@@ -194,7 +194,7 @@ describe('Job Activity Monitor: Attach schedule', () => {
 })
 
 describe('JobBulkForms UI (AP-3)', () => {
-  it('renders Change owner and Attach schedule in 160px PropertyField rows and closes on Escape', async () => {
+  it('renders Change Owner and Attach Schedule in 160px PropertyField rows and closes on Escape', async () => {
     const fixture = await monitor([row(nightly, 'Nightly'), row(backup, 'Backup')])
     const { jobActivity, api, id } = fixture
     api.describeObject.mockImplementation(async () => ({ ok: true, value: { elapsedMs: 1, agentJobDocument: { login: 'sa', sysadmin: true, owners: ['sa', 'ops'] } } }) as never)
@@ -211,7 +211,7 @@ describe('JobBulkForms UI (AP-3)', () => {
 
     const ownerField = host.querySelector('.agent-bulk-form .property-field')!
     expect(ownerField).not.toBeNull()
-    expect(ownerField.querySelector('.property-field-label label')?.textContent).toBe('New owner')
+    expect(ownerField.querySelector('.property-field-label label')?.textContent).toBe('New Owner')
     expect(ownerField.querySelector('.property-field-note')?.textContent).toContain(agentBulkText.ownerHint)
     const ownerInput = ownerField.querySelector<HTMLInputElement>('input')!
     await act(async () => { ownerInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
@@ -221,7 +221,7 @@ describe('JobBulkForms UI (AP-3)', () => {
     await jobActivity.openForm(id, 'attachSchedule')
     await renderForm()
     const scheduleField = host.querySelector('.agent-bulk-form .property-field')!
-    expect(scheduleField.querySelector('.property-field-label label')?.textContent).toBe('Shared schedule')
+    expect(scheduleField.querySelector('.property-field-label label')?.textContent).toBe('Shared Schedule')
     const pickBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.agent-schedule-item')).find(btn => btn.textContent?.includes('Nightly 02:30'))!
     await act(async () => { pickBtn.click() })
     await renderForm()

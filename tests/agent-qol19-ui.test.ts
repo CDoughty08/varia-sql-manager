@@ -110,7 +110,7 @@ describe('Agent current run navigation', () => {
     const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
     const second = fleetJobActivity.getSnapshot().rows.find(row => row.connectionId === 'second')!
     await act(async () => { fleetJobActivity.setSelection([second]) })
-    const button = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'View run')!
+    const button = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'View Run')!
     expect(button.disabled).toBe(false)
     const focus = vi.spyOn(documents, 'focusActive')
     await act(async () => { button.click() })
@@ -146,7 +146,7 @@ describe('Agent current run navigation', () => {
     expect(host.contains(document.activeElement)).toBe(true)
   })
 
-  it("greys View History in the Fleet monitor's More actions with the command's own reason, so a click never does nothing", async () => {
+  it("greys View History in the Fleet monitor's More Actions with the command's own reason, so a click never does nothing", async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     const { api, commands, connections, fleetJobActivity, live } = fixture
@@ -160,8 +160,8 @@ describe('Agent current run navigation', () => {
     const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
     const pick = (jobs: number) => act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows.slice(0, jobs)) })
     await pick(1)
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
-    const item = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More actions"] [role="menuitem"]')].find(entry => entry.textContent === 'View History')!
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]')!.click() })
+    const item = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More Actions"] [role="menuitem"]')].find(entry => entry.textContent === 'View History')!
     for (const picked of [1, agentLimits.historyJobs, agentLimits.historyJobs + 1, count]) {
       await pick(picked)
       const offered = commands.isEnabled('agent.viewHistory', { tabId: documentId })
@@ -171,7 +171,7 @@ describe('Agent current run navigation', () => {
     expect(item().title).toBe('Select at most 64 jobs to view their history.')
   })
 
-  it("offers Job Activity Monitor's forms in the Fleet monitor's More actions, greyed with their commands' own reasons", async () => {
+  it("offers Job Activity Monitor's forms in the Fleet monitor's More Actions, greyed with their commands' own reasons", async () => {
     const fixture = workbenchFixture()
     cleanups.push(() => fixture.dispose())
     const { api, commands, connections, fleetJobActivity, live } = fixture
@@ -185,10 +185,10 @@ describe('Agent current run navigation', () => {
     })
     await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(2))
     const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
-    const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More actions"] [role="menuitem"]')]
+    const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="More Actions"] [role="menuitem"]')]
     const forms = () => items().filter(item => /^(Change|Attach)/.test(item.textContent)).map(item => [item.textContent, item.disabled, item.title])
     await act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows) })
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="More Actions"]')!.click() })
     expect(items().map(item => item.textContent)).toEqual(['Change Owner…', 'Attach Schedule…', 'Change Category…', 'Open Job', 'View History', 'Create Job Like This…', 'Compare Job…', 'Copy Job to Server…'])
     const why = 'Select jobs from one server to change them.'
     expect(forms()).toEqual([['Change Owner…', true, why], ['Attach Schedule…', true, why], ['Change Category…', true, why]])
@@ -254,7 +254,7 @@ describe('Agent current run navigation', () => {
     await vi.waitFor(() => expect(dialogs.current?.phase).toBe('ready'))
     const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench,
       createElement(StartJobPage, { open: dialogs.current!, editable: true }))
-    const button = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'View current run')!
+    const button = [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'View Current Run')!
     expect(button.disabled).toBe(false)
     await act(async () => { button.click() })
     expect(dialogs.current).toBeUndefined()
@@ -423,7 +423,7 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     expect(host.querySelector('.empty-state-title')?.textContent).toBe('The selected servers are not connected')
     // Another Agent server is connected, so the header must not deny it.
     expect(host.querySelector('.document-header .live-pill')?.textContent).toBe('Not connected')
-    await act(async () => { [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'Include all servers')!.click() })
+    await act(async () => { [...host.querySelectorAll('button')].find(item => item.textContent.trim() === 'Include All Servers')!.click() })
     expect(host.querySelector('.empty-state-title')?.textContent).not.toContain('not connected')
     expect(fixture.fleetJobActivity.getSnapshot().servers.map(server => server.connectionId)).toEqual(['other'])
     expect(host.querySelector('.document-header .live-pill')?.textContent).toContain('1 server')
@@ -456,7 +456,7 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     expect(dialog.textContent).toContain('Production server')
     const cancel = [...dialog.querySelectorAll('button')].find(button => button.textContent === 'Cancel')!
     expect(document.activeElement).toBe(cancel)
-    const confirmBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent?.includes('Suspend 1 job')) as HTMLButtonElement
+    const confirmBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent?.includes('Suspend 1 Job')) as HTMLButtonElement
     expect(confirmBtn).toBeTruthy()
     expect(confirmBtn.disabled).toBe(false)
 
@@ -543,7 +543,7 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     const restoreJobsBtn = [...popover.querySelectorAll('button')].find(b => b.textContent === 'Restore Jobs…') as HTMLButtonElement
     await act(async () => { restoreJobsBtn.click(); await settled() })
 
-    const confirmRestoreBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Restore 2 jobs')) as HTMLButtonElement
+    const confirmRestoreBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Restore 2 Jobs')) as HTMLButtonElement
     expect(confirmRestoreBtn).toBeTruthy()
     expect(confirmRestoreBtn.disabled).toBe(true)
 
@@ -557,13 +557,13 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
       await settled()
     })
 
-    const enabledRestoreBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Restore 2 jobs')) as HTMLButtonElement
+    const enabledRestoreBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Restore 2 Jobs')) as HTMLButtonElement
     expect(enabledRestoreBtn.disabled).toBe(false)
     // The time is written as the monitor writes one, and each view puts its main button first and the way out last, as dialogs do.
     expect(popover.querySelector('.agent-suspend-pop-title > span')?.textContent).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/)
     const actions = () => [...popover.querySelectorAll('.agent-suspend-pop-actions > button')].map(button => button.textContent)
     const choose = async (name: string) => { await act(async () => { [...popover.querySelectorAll('button')].find(button => button.textContent === name)!.click(); await settled() }) }
-    expect(actions()).toEqual(['Restore 2 jobs', 'Cancel'])
+    expect(actions()).toEqual(['Restore 2 Jobs', 'Cancel'])
     await choose('Cancel')
     expect(actions()).toEqual(['Restore Jobs…', 'Inspect Snapshot', 'Dismiss'])
     await choose('Inspect Snapshot')
@@ -589,7 +589,7 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     await vi.waitFor(() => expect(fleetJobActivity.getSnapshot().rows).toHaveLength(1))
     const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(FleetJobActivity, { documentId }))
     await act(async () => { fleetJobActivity.setSelection(fleetJobActivity.getSnapshot().rows) })
-    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Enable / Disable"], button[aria-label="More actions"]')!.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Enable / Disable"], button[aria-label="More Actions"]')!.click() })
     const disable = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === 'Disable')!
     await act(async () => { disable.click() })
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
@@ -701,7 +701,7 @@ describe('QOL-19 UI components (SuspendJobsDialog, SuspendSnapshotChip, FleetJob
     await act(async () => { cfgChip.click(); await settled() })
     const cfgPopover = document.body.querySelector('[aria-label="Fleet refresh settings"]') as HTMLElement
     expect(cfgPopover).toBeTruthy()
-    expect([...cfgPopover.querySelectorAll('label > span')].map(label => label.textContent)).toEqual(['Refresh every', 'Servers read at once'])
+    expect([...cfgPopover.querySelectorAll('label > span')].map(label => label.textContent)).toEqual(['Refresh Every', 'Servers Read at Once'])
     const selects = [...cfgPopover.querySelectorAll('select')]
     expect(selects[0]?.value).toBe('45000')
     expect(selects[1]?.value).toBe('10')

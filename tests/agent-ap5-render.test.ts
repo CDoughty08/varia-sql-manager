@@ -136,17 +136,17 @@ describe('AP-5 inspector and properties rendering', () => {
     expect(host.querySelectorAll('[aria-label="Operator DBA Team"]')).toHaveLength(1)
     expect(host.querySelector('.varia-split-rail')?.hasAttribute('role')).toBe(false)
     expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Open Operator')
-    expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Send test e-mail')
+    expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Send Test E-mail')
     // What it opens takes the focus.
     const focused: (string | undefined)[] = [], focus = vi.spyOn(fixture.documents, 'focusActive').mockImplementation(() => { focused.push(fixture.documents.active?.kind) })
     const press = (name: string) => act(async () => { [...host.querySelectorAll('button')].find(button => button.textContent === name)!.click() })
     await press('Open Operator')
     await act(async () => { tabs[1].click() })
-    await press('Open job')
+    await press('Open Job')
     await act(async () => { tabs[0].click(); fixture.documents.activate(id) })
     focus.mockRestore()
     expect(focused).toEqual(['agentOperator', 'agentJob'])
-    expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Delete & reassign…')
+    expect(host.querySelector('.agent-operators-side-actions')?.textContent).toContain('Delete & Reassign…')
 
     const cell = host.querySelector<HTMLButtonElement>('[data-cell="0:1"]')!
     await act(async () => { cell.click() })
@@ -176,8 +176,8 @@ describe('AP-5 inspector and properties rendering', () => {
 
     const newAlertHost = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(AlertDocument, { documentId: newAlertId }))
     expect(newAlertHost.querySelector('[data-agent-object-focus]')?.getAttribute('id')).toContain('-name')
-    expect(newAlertHost.querySelector('.agent-alert-add > select[aria-label="Add an operator"]')).not.toBeNull()
-    expect(newAlertHost.querySelector('.agent-alert-add > button')?.textContent).toContain('New operator')
+    expect(newAlertHost.querySelector('.agent-alert-add > select[aria-label="Add an Operator"]')).not.toBeNull()
+    expect(newAlertHost.querySelector('.agent-alert-add > button')?.textContent).toContain('New Operator')
 
     const existingAlertHost = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(AlertDocument, { documentId: existingAlertId }))
     const alertTabs = [...existingAlertHost.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
@@ -185,7 +185,7 @@ describe('AP-5 inspector and properties rendering', () => {
     expect([...existingAlertHost.querySelectorAll('.agent-eyebrow')].map(el => el.textContent)).toEqual(['When', 'Then', 'Options', 'Activity'])
     expect(existingAlertHost.querySelector('.fact-grid')?.textContent).toContain('2026-11-25 18:14:00')
     expect(existingAlertHost.querySelector('[role="group"][aria-labelledby$="-includeIn-label"]')).not.toBeNull()
-    expect(existingAlertHost.querySelector('.agent-alert-add > button')?.textContent).toContain('New operator')
+    expect(existingAlertHost.querySelector('.agent-alert-add > button')?.textContent).toContain('New Operator')
 
     const newOpHost = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(OperatorDocument, { documentId: newOperatorId }))
     expect(newOpHost.querySelector('[data-agent-object-focus]')?.getAttribute('id')).toContain('-name')
@@ -237,7 +237,7 @@ describe('AP-5 inspector and properties rendering', () => {
     const changeSwitch = credHost.querySelector<HTMLInputElement>('[role="switch"][data-credential-focus]')!
     expect(changeSwitch).not.toBeNull()
     // The names and the format Peek, Properties and Search Objects use.
-    expect(credHost.querySelector('.fact-grid')?.textContent).toBe('Created2025-03-02 10:20Last modified2026-11-08 16:02')
+    expect(credHost.querySelector('.fact-grid')?.textContent).toBe('Created2025-03-02 10:20Last Modified2026-11-08 16:02')
     await act(async () => { fixture.credentialDocuments.setChange(credId, true) })
     const credPwd = credHost.querySelector<HTMLInputElement>('input.password-field')!
     credPwd.value = 'CredSecret-2'

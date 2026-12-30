@@ -273,11 +273,11 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
           onFocus={event => { setActive(index); if (current && current.part !== part) setTyping(undefined); event.currentTarget.select() }} onMouseUp={event => event.currentTarget.select()} />
       </Fragment>
     })}
-    <button type="button" className="time-field-pick" tabIndex={-1} aria-label="Choose a time" aria-haspopup="dialog" aria-expanded={open}
+    <button type="button" className="time-field-pick" tabIndex={-1} aria-label="Choose a Time" aria-haspopup="dialog" aria-expanded={open}
       aria-controls={open ? `${ids}picker` : undefined} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={() => toggle()}>
       <Icon name="watch" />
     </button>
-    {picker && createPortal(<div ref={popover} id={`${ids}picker`} className="time-picker" role="dialog" aria-label="Choose a time" onKeyDown={popoverKey}
+    {picker && createPortal(<div ref={popover} id={`${ids}picker`} className="time-picker" role="dialog" aria-label="Choose a Time" onKeyDown={popoverKey}
       // A press on its headings, gaps or padding keeps the focus where it is, so the picker stays open (its columns take the
       // focus themselves on a click).
       onMouseDown={event => event.preventDefault()}

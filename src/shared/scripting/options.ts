@@ -172,7 +172,7 @@ export const scriptingOptionDefs = [
     description: 'Scripts for the version, edition and engine type of the object\'s server. Turn it off to choose them below.'
   },
   {
-    key: 'targetEngineEdition', group: 'version', label: 'Script for database engine edition', type: 'enum', default: 'enterprise', disabledWhen: 'matchSourceSettings',
+    key: 'targetEngineEdition', group: 'version', label: 'Script for Database Engine Edition', type: 'enum', default: 'enterprise', disabledWhen: 'matchSourceSettings',
     values: [
       { value: 'personal', label: 'Microsoft SQL Server Personal Edition' }, { value: 'standard', label: 'Microsoft SQL Server Standard Edition' },
       { value: 'enterprise', label: 'Microsoft SQL Server Enterprise Edition' }, { value: 'express', label: 'Microsoft SQL Server Express Edition' }
@@ -180,12 +180,12 @@ export const scriptingOptionDefs = [
     smo: '`TargetDatabaseEngineEdition`', description: 'The database engine edition the script is for. ' + versionOptions
   },
   {
-    key: 'targetEngineType', group: 'version', label: 'Script for database engine type', type: 'enum', default: 'standalone', disabledWhen: 'matchSourceSettings',
+    key: 'targetEngineType', group: 'version', label: 'Script for Database Engine Type', type: 'enum', default: 'standalone', disabledWhen: 'matchSourceSettings',
     values: [{ value: 'standalone', label: 'Stand-alone instance' }],
     smo: '`TargetDatabaseEngineType`', description: 'The database engine type the script is for. ' + versionOptions
   },
   {
-    key: 'targetServerVersion', group: 'version', label: 'Script for server version', type: 'enum', default: '160', disabledWhen: 'matchSourceSettings',
+    key: 'targetServerVersion', group: 'version', label: 'Script for Server Version', type: 'enum', default: '160', disabledWhen: 'matchSourceSettings',
     values: [
       { value: '130', label: 'SQL Server 2016' }, { value: '140', label: 'SQL Server 2017' }, { value: '150', label: 'SQL Server 2019' },
       { value: '160', label: 'SQL Server 2022' }, { value: '170', label: 'SQL Server 2025' }

@@ -158,7 +158,7 @@ export default function SolutionFavoritesBand({
 
   if (favorites.length === 0) return null
 
-  return <section className="ssis-favorites-band" aria-label="Favorite Solutions" data-ssis-favorites-band="">
+  return <section className="ssis-favorites-band" aria-label="Favorite solutions" data-ssis-favorites-band="">
     <button
       type="button"
       className="ssis-favorites-header"

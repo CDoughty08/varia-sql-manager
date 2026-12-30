@@ -218,6 +218,13 @@ bidirectional-text characters are removed from names, and the window chrome only
 
 ## For contributors
 
+- Use title case for toolbar, page header and dialog buttons, menu commands and field labels. Capitalize the first
+  and last words, verbs and other main words. Keep articles, short prepositions and coordinating conjunctions
+  lowercase in the middle, as in **Open in Tab**, **Save as Script** and **Server Name**.
+- Use sentence case for checkboxes, group headings, informational messages and actions inside notices, such as
+  **Match case** and **Try again**. Match the visible words in accessible names. Keep the spelling of
+  product names, acronyms, code and user data. Write labels in the right case at the source so a name such as
+  **BigQuery** or a server chosen by the user keeps its capitalization.
 - Colors live only in `src/shared/theme/`: the built-in palettes in `palette.ts` and the keys, their defaults, and the
   SQL scopes in `registry.ts`. CSS and TSX use `var(--varia-<key>)`, with dots in the key replaced by hyphens.
   `tests/theme-css.test.ts` rejects color literals in `styles.css` and renderer components and checks that every CSS key
@@ -325,7 +332,8 @@ bidirectional-text characters are removed from names, and the window chrome only
   `:is(…)` with several alternatives against every element at each change of the page, so split the list, or name the tags in
   a `:where(…)`, which adds no weight. `tests/control-styles.test.ts` lists the few exceptions.
 - The headings of groups inside a page, document or editor share one rule in `styles.css`, in sentence case: add the
-  selector there. Capitals are for the headers of menus and pickers, for tags and for pills. The heading of a `<details>` is
+  selector there. Keep headings inside a picker in sentence case. Capitals are for the menu or picker title, tags and pills.
+  The heading of a `<details>` is
   `kit/Summary.tsx`, which draws the chevron.
 - The interface uses US spelling (**Canceled**, **color**) and an ellipsis character (…) for a command that asks for more
   and for work under way. `tests/ui-source.test.ts` checks both, the button order and the disclosures.

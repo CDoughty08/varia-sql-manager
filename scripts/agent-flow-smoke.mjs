@@ -1,7 +1,7 @@
 // The job document's Steps › Flow view (docs/sql-server-agent.md › Steps › Flow; mocks rx-flow*) against the fake backend's Nightly job
 // (tests/fixtures/backend.mjs, VARIA_TEST_BACKEND=workbench): the document opens on List and the switch shows Flow, drawn by the Pixi canvas
 // with the steps' accessible tree over it. Nightly's last step goes to the next step, so the End warning shows with its fix; the keyboard
-// moves the selection, Shift+F10 opens the step's menu whose On failure › makes a loop (warned), Enter docks the List's editor, a ✗ port
+// moves the selection, Shift+F10 opens the step's menu whose On Failure › makes a loop (warned), Enter docks the List's editor, a ✗ port
 // dragged onto a step sets Go to step, List shows the same draft, and Save sends it. Screenshots in Dark and Light go to artifacts/.
 import { electron, expect } from './fixtures/smoke.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
@@ -45,7 +45,7 @@ try {
   step = 'switch'
   // Every document opens on List; the switch leads the list's header, then the graph's toolbar.
   await inspectorTab(job, 'Steps').click()
-  const views = job.getByRole('radiogroup', { name: 'Steps view', exact: true })
+  const views = job.getByRole('radiogroup', { name: 'Steps View', exact: true })
   await expect(views.getByRole('radio', { name: 'List' })).toHaveAttribute('aria-checked', 'true')
   // A radio group's keys: one tab stop, and the arrow chooses Flow.
   await views.getByRole('radio', { name: 'List' }).focus()
@@ -64,10 +64,10 @@ try {
   await page.screenshot({ path: 'artifacts/agent-flow-dark.png' })
 
   step = 'end'
-  // The last step goes to the next step: warned, with Quit reporting success as its fix.
+  // The last step goes to the next step: warned, with Quit Reporting Success as its fix.
   const end = checks.getByRole('listitem').filter({ hasText: 'Step 3 goes to the next step, but it is the last step' })
   await expect(end).toBeVisible()
-  await end.getByRole('button', { name: 'Quit reporting success' }).click()
+  await end.getByRole('button', { name: 'Quit Reporting Success' }).click()
   await expect(end).toHaveCount(0)
   await expect(item(3)).toHaveAccessibleName(/On success, quit reporting success\./)
   await expect(documentVerb(job, 'Nightly', /^Save/)).toBeEnabled()
@@ -81,15 +81,15 @@ try {
   await page.keyboard.press('Shift+F10')
   const menu = page.getByRole('menu', { name: 'Step actions', exact: true })
   await expect(menu).toBeVisible()
-  await menu.getByRole('menuitem', { name: /On failure/ }).click()
-  const failure = page.getByRole('menu', { name: 'On failure' })
-  await expect(failure.getByRole('menuitemradio', { name: /Quit the job reporting failure/ })).toHaveAttribute('aria-checked', 'true')
-  await failure.getByRole('menuitemradio', { name: /Go to step 1: Check integrity/ }).click()
+  await menu.getByRole('menuitem', { name: /On Failure/ }).click()
+  const failure = page.getByRole('menu', { name: 'On Failure' })
+  await expect(failure.getByRole('menuitemradio', { name: /Quit the Job Reporting Failure/ })).toHaveAttribute('aria-checked', 'true')
+  await failure.getByRole('menuitemradio', { name: /Go to Step 1: Check integrity/ }).click()
   await expect(item(2)).toHaveAccessibleName(/On failure, go to step 1, loop\./)
   await expect(checks.getByRole('listitem').filter({ hasText: 'Steps 1 and 2 can repeat' })).toBeVisible()
 
   step = 'editor'
-  // Enter docks the List's step editor beside the graph; Close editor goes back to the summary.
+  // Enter docks the List's step editor beside the graph; Close Editor goes back to the summary.
   // First verify summary-mode and edit-mode side panel resizing via the standalone SplitSash (PR 10).
   const dragSash = async (sash, dx) => {
     const box = await sash.boundingBox()
@@ -102,8 +102,8 @@ try {
   }
   const [origW, origH] = await page.evaluate(() => [window.innerWidth, window.innerHeight])
   const flowToolbar = job.getByRole('toolbar', { name: 'Steps flow', exact: true })
-  const hideVitals = job.getByRole('button', { name: 'Hide Vitals panel', exact: true })
-  const showVitals = job.getByRole('button', { name: 'Show Vitals panel', exact: true })
+  const hideVitals = job.getByRole('button', { name: 'Hide Vitals Panel', exact: true })
+  const showVitals = job.getByRole('button', { name: 'Show Vitals Panel', exact: true })
   // Temporarily hide Vitals (instead of closing Dockview panes) so the flow pane fits > 1040 px in edit mode
   // without disturbing Dockview's root grid or reducing the Job document height on 1024x768 displays.
   // On narrow windows (<= 900 px job page width, e.g. 1024x768 CI), UI-204 starts Vitals hidden in overlay mode.
@@ -133,7 +133,7 @@ try {
   await tree.focus()
   await page.keyboard.press('Enter')
   const editor = job.getByRole('group', { name: 'Step 2: Rebuild indexes', exact: true })
-  await expect(editor.getByLabel('On failure', { exact: true })).toHaveValue(/^goto:/)
+  await expect(editor.getByLabel('On Failure', { exact: true })).toHaveValue(/^goto:/)
   await expect(job.getByText('Step 2 of 3')).toBeVisible()
   // Edit mode has its own independently persisted SplitSash width when flow width > 1040 px.
   const editSash = job.getByRole('separator', { name: 'Resize step editor panel', exact: true })
@@ -155,7 +155,7 @@ try {
   await expect(editSash).toBeHidden()
   await expect.poll(async () => (await tree.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(260)
 
-  await job.getByRole('button', { name: 'Close editor' }).click()
+  await job.getByRole('button', { name: 'Close Editor' }).click()
   await expect(editor).toHaveCount(0)
   // The button went with the editor: the focus is back on the step in the graph.
   await expect(tree).toBeFocused()
@@ -164,14 +164,14 @@ try {
   await expect(flowToolbar).toBeInViewport({ ratio: 1 })
   await tree.focus()
   await page.keyboard.press('Enter')
-  await expect(editor.getByLabel('Step name', { exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(editor.getByLabel('Step Name', { exact: true })).toBeInViewport({ ratio: 1 })
   // The graph is out of view, so its keys (Delete) are not in reach either.
-  await expect(editor.getByLabel('Step name', { exact: true })).toBeFocused()
+  await expect(editor.getByLabel('Step Name', { exact: true })).toBeFocused()
   // Also over the command's text, which has nothing of its own to scroll.
   await editorSurface(editor).hover()
   await page.mouse.wheel(0, -4000)
   await expect(flowToolbar).toBeInViewport({ ratio: 1 })
-  await job.getByRole('button', { name: 'Close editor' }).click()
+  await job.getByRole('button', { name: 'Close Editor' }).click()
   await expect(flowToolbar).toBeInViewport({ ratio: 1 })
 
   await resizeContent(app, page, Math.max(700, 680 + exactDelta), origH)
@@ -189,14 +189,14 @@ try {
   await showVitals.click()
   await expect(hideVitals.first()).toBeVisible()
   // The percentage reads the graph's own zoom, and takes it back to 100%.
-  const percentage = job.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
+  const percentage = job.getByRole('button', { name: 'Reset Zoom to 100%', exact: true })
   await percentage.click()
   await expect(percentage).toHaveText('100%')
-  await job.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await job.getByRole('button', { name: 'Zoom In', exact: true }).click()
   await expect(percentage).not.toHaveText('100%')
   await percentage.click()
   await expect(percentage).toHaveText('100%')
-  await job.getByRole('button', { name: 'Fit to view', exact: true }).click()
+  await job.getByRole('button', { name: 'Fit to View', exact: true }).click()
   await tree.scrollIntoViewIfNeeded()
   // Vitals gives the graph its width and takes it back: the fitted graph stays whole in its pane.
   const whole = async () => {

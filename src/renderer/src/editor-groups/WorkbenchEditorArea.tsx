@@ -44,7 +44,7 @@ function WorkbenchTab(props: IDockviewPanelHeaderProps) {
  */
 function WindowReturnButton({ controller, adapter, windowId }: { readonly controller: EditorAreaController; readonly adapter: TabDocumentAdapter; readonly windowId: string }) {
   return <button type="button" className="icon-button popout-dock" draggable data-query-popout-drag-handle={windowId}
-    aria-label="Move window back into main window" title="Move window back into main window, or drag onto another window to dock there"
+    aria-label="Move Window Back into Main Window" title="Move window back into main window, or drag onto another window to dock there"
     onClick={() => controller.moveWindowToMain(windowId)}
     onDragStart={event => documentDrag.start(windowId, event.dataTransfer, adapter.workspace)}
     onDragEnd={() => { documentDrag.end(); controller.clearExternalDragGuides() }}><Icon name="window-return" /></button>

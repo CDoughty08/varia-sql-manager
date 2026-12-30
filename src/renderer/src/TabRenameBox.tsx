@@ -40,6 +40,6 @@ export default function TabRenameBox({ tabId, name, service }: { readonly tabId:
       refocus(event.currentTarget, returnTo)
     }
   }
-  return <input ref={input} className="tab-rename" type="text" aria-label="Tab name" defaultValue={name} maxLength={tabNameChars} spellCheck={false} data-document-tab
+  return <input ref={input} className="tab-rename" type="text" aria-label="Tab Name" defaultValue={name} maxLength={tabNameChars} spellCheck={false} data-document-tab
     onKeyDown={key} onBlur={event => service.commit(tabId, event.currentTarget.value)} onMouseDown={event => event.stopPropagation()} onDragStart={event => { event.preventDefault(); event.stopPropagation() }} />
 }

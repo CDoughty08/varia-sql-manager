@@ -509,7 +509,7 @@ describe('pinned Monaco hint rendering', () => {
     const items: QueryHintLabel[] = [
       { ...label(1, 9, 'int'), kind: 'outputType' },
       { ...label(1, 19, 'nullable'), kind: 'nullability' },
-      { ...label(1, 1, 'View results'), kind: 'viewResults', statement: true }
+      { ...label(1, 1, 'View Results'), kind: 'viewResults', statement: true }
     ]
     renderQueryHints(monaco, editor, input, owner, items, { ...appearance, overrides: {
       'textEditor.queryHints.outputType.appearance.style': 'angleMarks',
@@ -520,8 +520,8 @@ describe('pinned Monaco hint rendering', () => {
     await vi.waitFor(() => expect(Array.from(root.querySelectorAll('.query-hint-inline'), node =>
       node.textContent?.trim().replaceAll('\u00a0', ' '))).toEqual(['⟨int⟩', '· nullable']))
     const action = root.querySelector<HTMLButtonElement>('.query-hint-action')!
-    expect(action.textContent).toBe('[View results]')
-    expect(action.getAttribute('aria-label')).toBe('View results')
+    expect(action.textContent).toBe('[View Results]')
+    expect(action.getAttribute('aria-label')).toBe('View Results')
     expect(action.style.fontSize).toBe('13px')
     expect(model.getValue()).toBe(text)
     const rules = () => editor.getContainerDomNode().querySelector('style')?.textContent

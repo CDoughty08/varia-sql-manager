@@ -44,10 +44,10 @@ try {
   await page.keyboard.type('plan history')
   await expect(quickInputActive(page)).toContainText('View: Plan History')
   await page.keyboard.press('Enter')
-  await page.getByRole('button', { name: 'Compare plans', exact: true }).click()
+  await page.getByRole('button', { name: 'Compare Plans', exact: true }).click()
   const comparison = page.getByRole('region', { name: 'Plan comparison', exact: true })
   for (const [i, side] of ['Left', 'Right'].entries()) {
-    await comparison.getByRole('combobox', { name: side + ' comparison input', exact: true }).selectOption({ label: 'Document · ' + names[i] })
+    await comparison.getByRole('combobox', { name: side + ' Plan', exact: true }).selectOption({ label: 'Document · ' + names[i] })
   }
 
   // Only the benchmark process wraps the real handler. Count successful backend replies and, for the pending
@@ -72,7 +72,7 @@ try {
     }
   })
   const read = () => meter.evaluate(meter => meter.read())
-  const compare = () => comparison.getByRole('button', { name: 'Compare selected plans', exact: true }).click()
+  const compare = () => comparison.getByRole('button', { name: 'Compare Selected Plans', exact: true }).click()
   const ready = async () => {
     await comparison.getByRole('status').filter({ hasText: '1 paired operator · 15998 ambiguous operators' }).waitFor()
     for (const side of ['Left', 'Right']) await planCanvas(comparison.getByRole('region', { name: side + ' plan view' })).locator('canvas').waitFor()

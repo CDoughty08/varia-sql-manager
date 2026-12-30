@@ -579,7 +579,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     })
     expect(host.querySelector('.ssis-properties-pane .pane-header')).toBeNull()
     expect(host.querySelector('.ssis-properties-pane [aria-label="Close Properties"]')).toBeNull()
-    expect(host.querySelector('.ssis-props-picker [aria-label="Pin Properties target"]')).not.toBeNull()
+    expect(host.querySelector('.ssis-props-picker [aria-label="Pin Properties Target"]')).not.toBeNull()
     expect(host.querySelector('.ssis-props-picker .pane-menu')).not.toBeNull()
     // Tabbed Properties still shows PanePackageName inline in the fixed-height picker when its package is not in front
     expect(host.querySelector('.ssis-props-picker .ssis-pane-package')?.textContent).toBe('LoadSales.dtsx')
@@ -683,8 +683,8 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
 
     // UI-332: Solution and Project selects are in .ssis-search-categories, NOT in .ssis-search-toolbar
     expect(host.querySelector('.ssis-search-toolbar select')).toBeNull()
-    expect(host.querySelector('.ssis-search-categories select[aria-label="Filter by solution"]')).not.toBeNull()
-    expect(host.querySelector('.ssis-search-categories select[aria-label="Filter by project"]')).not.toBeNull()
+    expect(host.querySelector('.ssis-search-categories select[aria-label="Filter by Solution"]')).not.toBeNull()
+    expect(host.querySelector('.ssis-search-categories select[aria-label="Filter by Project"]')).not.toBeNull()
 
     // Words give way to shorter ones and to icons, each control keeps its full name, and both modes have the same lists. The SSIS Studio smoke suite measures the rows.
     expect([...host.querySelectorAll('.ssis-search-cat-pill')].map(pill => pill.getAttribute('aria-label'))).toEqual(['All', 'SQL', 'Expressions', 'Variables & Params', 'Connections', 'Scripts', 'Components'])
@@ -729,7 +729,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
       onClose: vi.fn()
     }))
     expect(refHost.querySelector('.ssis-search-toolbar select')).toBeNull()
-    expect(refHost.querySelector('.ssis-search-categories select[aria-label="Filter by solution"]')).not.toBeNull()
+    expect(refHost.querySelector('.ssis-search-categories select[aria-label="Filter by Solution"]')).not.toBeNull()
     const refStats = refHost.querySelector<HTMLElement>('.ssis-search-stats')!
     expect(refStats.textContent).toBe('3 references · 10 files')
     expect(refStats.title).toContain('cached')
@@ -748,13 +748,13 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     }))
 
     const fieldOrder = () => [...host.querySelectorAll('.ssis-form-grid .ssis-form-field > label')].map(el => el.textContent)
-    expect(fieldOrder()).toEqual(['Project name', 'Deployment model', 'Target SQL Server', 'Protection level'])
+    expect(fieldOrder()).toEqual(['Project Name', 'Deployment Model', 'Target SQL Server', 'Protection Level'])
     expect(host.querySelector('#ssis-new-project-name')?.closest('.ssis-form-field')?.classList.contains('ssis-form-span')).toBe(true)
 
     expect(host.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('ssis-project')
     const newSolBtn = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'New Solution')!
     act(() => { newSolBtn.click() })
-    expect(fieldOrder()).toEqual(['Project name', 'Deployment model', 'Target SQL Server', 'Protection level', 'Solution name', 'Location'])
+    expect(fieldOrder()).toEqual(['Project Name', 'Deployment Model', 'Target SQL Server', 'Protection Level', 'Solution Name', 'Location'])
     // Project defaults stay above what the mode adds, and a scroll bar has room of its own, so nothing moves or changes width.
     const defaults = host.querySelector('[aria-label="Project defaults"]')!
     expect(defaults.compareDocumentPosition(host.querySelector('#ssis-new-solution-name')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -791,7 +791,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     }
   })
 
-  it('UI-286: Restricted Mode notice uses shared TrustBanner with secondary Trust Folder button across Deploy, Plugins, Diff, Connections, and Connection Editor', async () => {
+  it('UI-286: Restricted Mode notice uses shared TrustBanner with secondary Trust folder button across Deploy, Plugins, Diff, Connections, and Connection Editor', async () => {
     const project = makeProject({ trusted: false })
     const workspace = makeWorkspace({ trusted: false, projects: [project] })
 
@@ -852,7 +852,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
       const banner = host.querySelector('.ssis-trust-banner')
       expect(banner).not.toBeNull()
       const trustBtn = banner!.querySelector<HTMLButtonElement>('.ssis-trust-action')!
-      expect(trustBtn.textContent).toContain('Trust Folder')
+      expect(trustBtn.textContent).toContain('Trust folder')
       expect(trustBtn.classList.contains('primary')).toBe(false)
       expect(trustBtn.getAttribute('data-control-variant')).toBe('secondary')
       expect(banner!.querySelector('strong')?.textContent).toMatch(/^Restricted Mode/)
@@ -885,7 +885,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
     const diffTrustBtn = diffBanner.querySelector<HTMLButtonElement>('.ssis-trust-action')!
     expect(diffTrustBtn.classList.contains('primary')).toBe(false)
     expect(diffTrustBtn.getAttribute('data-control-variant')).toBe('secondary')
-    expect(diffBanner.textContent).toContain('Use Local File Diff')
+    expect(diffBanner.textContent).toContain('Use local file diff')
     expect(named(diffHost)).toBe('SalesEtl')
   })
 
@@ -915,7 +915,7 @@ describe('Batch 12: SSIS Studio properties, variables, parameters, solutions, se
       onClose: vi.fn()
     }))
     expect(remoteHost.querySelector('.empty-state')).not.toBeNull()
-    const pairBtn = [...remoteHost.querySelectorAll<HTMLButtonElement>('.empty-state button')].find(b => b.textContent === 'Pair New Host')!
+    const pairBtn = [...remoteHost.querySelectorAll<HTMLButtonElement>('.empty-state button')].find(b => b.textContent === 'Pair new host')!
     act(() => { pairBtn.click() })
     expect(remoteHost.querySelector('#ssis-pair-label')?.closest('.ssis-form-field')).not.toBeNull()
     expect(remoteHost.querySelector('#ssis-pair-uri')?.closest('.ssis-password-row')).not.toBeNull()

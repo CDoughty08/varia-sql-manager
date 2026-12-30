@@ -64,7 +64,7 @@ function statusPill(result: SsisTestConnectionResult | undefined, testing: boole
   if (!result) return null
   if (result.ok) return { tone: 'ok', label: `OK · ${result.elapsedMs} ms` }
   if (result.status === 'untrusted') return { tone: 'warn', label: 'Restricted' }
-  if (result.status === 'unsupported') return { tone: 'warn', label: 'Windows Only' }
+  if (result.status === 'unsupported') return { tone: 'warn', label: 'Windows only' }
   return { tone: 'err', label: 'Failed' }
 }
 
@@ -136,7 +136,7 @@ export default function ConnectionManagersTray({
         <span className="ssis-pill neutral ssis-conn-count" title={loading ? 'Loading connection managers' : undefined}>{loading ? '…' : connections.length}</span>
       </div>
       <div className="ssis-conn-tray-actions">
-        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" disabled={unavailable !== undefined} title={unavailable ?? 'New connection manager'} onClick={onNewConnection}>
+        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" disabled={unavailable !== undefined} title={unavailable ?? 'New Connection Manager'} onClick={onNewConnection}>
           <Icon name="add" />
           <span>New</span>
         </button>
@@ -167,7 +167,7 @@ export default function ConnectionManagersTray({
         <span>{unavailable}</span>
       </div> : connections.length === 0 ? <div className="ssis-conn-tray-empty">
         <Icon name="plug" />
-        <span>No Project or Package connection managers yet.</span>
+        <span>No project or package connection managers yet.</span>
         <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" onClick={onNewConnection}>
           <Icon name="add" />
           <span>Add Connection Manager</span>
@@ -221,7 +221,7 @@ export default function ConnectionManagersTray({
               <button
                 type="button"
                 className={`ssis-fx-chip${primaryExpr ? '' : ' is-empty'}`}
-                aria-label={primaryExpr ? `Expression ${primaryExpr.name} for ${conn.name}` : `Add expression for ${conn.name}`}
+                aria-label={primaryExpr ? `Expression ${primaryExpr.name} for ${conn.name}` : `Add Expression for ${conn.name}`}
                 title={primaryExpr ? `${primaryExpr.name}: ${primaryExpr.expression}` : 'Parameterize property with SSIS expression'}
                 onClick={() => onOpenExpression(conn, primaryExpr?.name ?? 'ConnectionString', primaryExpr?.expression ?? '')}
               >

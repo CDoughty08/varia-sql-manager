@@ -172,10 +172,10 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
       type="button"
       className="ui-button icon-button"
       data-control-variant="secondary"
-      aria-label="More actions"
+      aria-label="More Actions"
       aria-haspopup="menu"
       aria-expanded={open}
-      title="More actions"
+      title="More Actions"
       onClick={() => setOpen(prev => !prev)}
       onKeyDown={event => {
         if (event.key === 'ArrowDown' && !open) {
@@ -196,7 +196,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
         className="ssis-selection-overflow"
         role="menu"
         tabIndex={-1}
-        aria-label="More actions"
+        aria-label="More Actions"
         data-ssis-doc-owner={ssisDocumentOf(triggerRef.current)}
         data-ssis-follower-menu={followerMenu ? '' : undefined}
         style={{ left: `${pos.left}px`, top: `${pos.top}px` }}

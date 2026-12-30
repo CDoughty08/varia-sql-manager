@@ -144,7 +144,7 @@ export function estimateLabels(evidence: BigQueryEstimateEvidence, context: Esti
     details.push(label, note)
     add('scanCost', label, note + ' ' + explanation)
   }
-  if (visible('estimateDetails')) add('estimateDetails', detail('estimateDetails') || full ? 'View estimate details' : 'View estimate',
+  if (visible('estimateDetails')) add('estimateDetails', detail('estimateDetails') || full ? 'View Estimate Details' : 'View Estimate',
     source + ' · ' + explanation, context.inspect(details))
   return labels
 }

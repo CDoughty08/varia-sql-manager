@@ -16,7 +16,7 @@ export function StartJobPage({ open, editable }: PageProps) {
   return <div className="agent-start-job">
     {model.running && (!draft.listed || draft.listed === model.agentIdentity.jobId) && <button type="button" disabled={!editable} onClick={() => {
       if (dialogs.close()) jobActivity.viewRunActivity(open.connectionId, model.agentIdentity.jobId, model.name)
-    }}>View current run</button>}
+    }}>View Current Run</button>}
     {!model.enabled && <ul className="object-dialog-warnings" aria-label="Warnings"><li><Icon name="info" /><span>{agentDialogText.disabled}</span></li></ul>}
     <section className="agent-props-section">
       <h3 className="agent-eyebrow" id="agent-start-step">{agentDialogText.startStep}</h3>

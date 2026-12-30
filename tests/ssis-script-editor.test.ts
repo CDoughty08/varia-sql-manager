@@ -271,7 +271,7 @@ describe('ScriptEditorTab', () => {
     // File tree renders primary ScriptMain.cs, read-only DtsVariables.g.cs, and SharedAnalytics/TaxCalculator.cs.
     expect(container.textContent).toContain('ScriptMain.cs')
     expect(container.textContent).toContain('DtsVariables.g.cs')
-    expect(container.textContent).toContain('Shared Libraries (1)')
+    expect(container.textContent).toContain('Shared libraries (1)')
     expect(container.textContent).toContain('TaxCalculator.cs')
     expect(container.textContent).toContain('CS0103')
 
@@ -286,7 +286,7 @@ describe('ScriptEditorTab', () => {
     await act(async () => { scriptBtn.click() })
     const defBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Definition'))!
     await act(async () => { defBtn.click() })
-    expect(container.textContent).toContain('Shared Library: SharedAnalytics')
+    expect(container.textContent).toContain('Shared library: SharedAnalytics')
 
     // Editing ScriptMain.cs registers a dirty document in SsisStudioService.
     const mainModel = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
@@ -298,7 +298,7 @@ describe('ScriptEditorTab', () => {
     await act(async () => { buildBtn.click() })
     expect(api.saveScriptFile).toHaveBeenCalled()
     expect(api.buildScriptTierA).toHaveBeenCalled()
-    expect(container.textContent).toContain('Native / Mixed-Mode DLL Warnings (1)')
+    expect(container.textContent).toContain('Native / mixed-mode DLL warnings (1)')
     expect(container.textContent).toContain('e_sqlite3.dll')
   })
 
@@ -558,7 +558,7 @@ describe('ScriptEditorTab', () => {
     expect(container.textContent).toContain(`${defaultTierBTargetFramework} · 10k batch`)
 
     // An arrow key only moves between the tiers: nothing is saved or switched until Enter, Space or a click.
-    const tiers = () => [...container!.querySelectorAll<HTMLButtonElement>('[aria-label="Script execution tier"] [role="radio"]')]
+    const tiers = () => [...container!.querySelectorAll<HTMLButtonElement>('[aria-label="Script Execution Tier"] [role="radio"]')]
     const calls = vi.mocked(api.setScriptTier!).mock.calls.length, saves = vi.mocked(api.saveScriptFile!).mock.calls.length
     tiers()[1]!.focus()
     await act(async () => { tiers()[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })) })
@@ -977,7 +977,7 @@ describe('ScriptEditorTab', () => {
     expect(new Set(ids).size).toBe(ids.length)
 
     // Edit input -> Save -> edit again while save is in flight -> dirty remains true when save resolves
-    const input = container.querySelector<HTMLInputElement>('input[aria-label="Bind input variable Region"]')!
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Bind Input Variable Region"]')!
     const setVal = (v: string) => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
       setter?.call(input, v)
@@ -1854,9 +1854,9 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     await act(async () => { mainModelBefore.setValue(unsavedEdit) })
 
     // Open + File inline form
-    const addFileBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add C# file"]')!
+    const addFileBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add C# File"]')!
     await act(async () => { addFileBtn.click() })
-    const fileInput = container.querySelector<HTMLInputElement>('input[aria-label="New C# file name"]')!
+    const fileInput = container.querySelector<HTMLInputElement>('input[aria-label="New C# File Name"]')!
     const createBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Create') as HTMLButtonElement
 
     // Rejects generated wrapper extension (.g.cs), Windows reserved name (CON.cs), and duplicate (ScriptMain.cs)
@@ -1982,9 +1982,9 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     await act(async () => { mainModel.setValue(dirtyCode) })
 
     // Open + NuGet, Verify, then Add
-    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Add NuGet package"]')!.click() })
-    const idInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')!
-    const verInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package version"]')!
+    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Add NuGet Package"]')!.click() })
+    const idInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet Package ID"]')!
+    const verInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet Package Version"]')!
     await act(async () => { setInputVal(idInput, 'CsvHelper'); setInputVal(verInput, '33.0.1') })
 
     const verifyBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Verify') as HTMLButtonElement
@@ -2005,7 +2005,7 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     expect(container.textContent).toContain('CsvHelper')
 
     // Open + Lib, select Domain.Models, Link -> reloads Roslyn AND preserves dirty Monaco buffer!
-    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Link shared library"]')!.click() })
+    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Link Shared Library"]')!.click() })
     expect(listSolutionCSharpLibraries).toHaveBeenCalled()
     const linkBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Link') as HTMLButtonElement
     await act(async () => { linkBtn.click() })
@@ -2029,9 +2029,9 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
         children: createElement(ScriptEditorTab, { session: makeBoundSession({ trusted: false }), api })
       }))
     })
-    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Add NuGet package"]')!.click() })
-    const rId = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')!
-    const rVer = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package version"]')!
+    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Add NuGet Package"]')!.click() })
+    const rId = container.querySelector<HTMLInputElement>('input[aria-label="NuGet Package ID"]')!
+    const rVer = container.querySelector<HTMLInputElement>('input[aria-label="NuGet Package Version"]')!
     await act(async () => { setInputVal(rId, 'Dapper'); setInputVal(rVer, '2.1.35') })
     const rVerify = [...container.querySelectorAll('button')].find(b => b.textContent === 'Verify') as HTMLButtonElement
     const rAdd = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add') as HTMLButtonElement
@@ -2231,36 +2231,36 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     })
 
     // 1. + File: focuses name input; Escape closes, clears draft, returns focus to + File button.
-    const addFileBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add C# file"]')!
+    const addFileBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add C# File"]')!
     await act(async () => { addFileBtn.click() })
-    const fileInput = container.querySelector<HTMLInputElement>('input[aria-label="New C# file name"]')!
+    const fileInput = container.querySelector<HTMLInputElement>('input[aria-label="New C# File Name"]')!
     expect(document.activeElement).toBe(fileInput)
     await act(async () => { setInputVal(fileInput, 'Temp.cs') })
     await act(async () => { fileInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(container.querySelector('input[aria-label="New C# file name"]')).toBeNull()
+    expect(container.querySelector('input[aria-label="New C# File Name"]')).toBeNull()
     expect(document.activeElement).toBe(addFileBtn)
     await act(async () => { addFileBtn.click() })
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="New C# file name"]')?.value).toBe('')
-    await act(async () => { container!.querySelector('input[aria-label="New C# file name"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="New C# File Name"]')?.value).toBe('')
+    await act(async () => { container!.querySelector('input[aria-label="New C# File Name"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
 
     // 2. + NuGet: focuses Package ID input; Escape closes from either field and returns focus to + NuGet button.
-    const addNugetBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add NuGet package"]')!
+    const addNugetBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add NuGet Package"]')!
     await act(async () => { addNugetBtn.click() })
-    const pkgIdInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')!
+    const pkgIdInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet Package ID"]')!
     expect(document.activeElement).toBe(pkgIdInput)
-    const verInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package version"]')!
+    const verInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet Package Version"]')!
     verInput.focus()
     await act(async () => { verInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(container.querySelector('input[aria-label="NuGet package ID"]')).toBeNull()
+    expect(container.querySelector('input[aria-label="NuGet Package ID"]')).toBeNull()
     expect(document.activeElement).toBe(addNugetBtn)
 
     // 3. + Lib (with libraries): focuses library <select>; Escape closes and returns focus to + Lib button.
-    const addLibBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Link shared library"]')!
+    const addLibBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Link Shared Library"]')!
     await act(async () => { addLibBtn.click() })
-    const libSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Shared C# library"]')!
+    const libSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Shared C# Library"]')!
     expect(document.activeElement).toBe(libSelect)
     await act(async () => { libSelect.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(container.querySelector('select[aria-label="Shared C# library"]')).toBeNull()
+    expect(container.querySelector('select[aria-label="Shared C# Library"]')).toBeNull()
     expect(document.activeElement).toBe(addLibBtn)
 
     // 4. + Lib (empty): focuses Cancel button; Escape closes and returns focus to + Lib button.
@@ -2279,32 +2279,32 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
       await act(async () => { addLibBtn.click() })
       if (stays) addNugetBtn.focus()
       await act(async () => { answerLibs(libsRes) })
-      const select = container.querySelector<HTMLSelectElement>('select[aria-label="Shared C# library"]')!
+      const select = container.querySelector<HTMLSelectElement>('select[aria-label="Shared C# Library"]')!
       expect(document.activeElement).toBe(stays ? addNugetBtn : select)
       await act(async () => { select.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     }
 
     // 5. Switching from + NuGet (with draft text) to + Lib clears the stale NuGet draft, and Escape while busy does not close the form.
     await act(async () => { addNugetBtn.click() })
-    await act(async () => { setInputVal(container!.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')!, 'CsvHelper') })
+    await act(async () => { setInputVal(container!.querySelector<HTMLInputElement>('input[aria-label="NuGet Package ID"]')!, 'CsvHelper') })
     await act(async () => { addLibBtn.click() })
     await act(async () => { addNugetBtn.click() })
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')?.value).toBe('')
-    await act(async () => { container!.querySelector('input[aria-label="NuGet package ID"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="NuGet Package ID"]')?.value).toBe('')
+    await act(async () => { container!.querySelector('input[aria-label="NuGet Package ID"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
 
     let resolveCreate!: (res: unknown) => void
     ;(api.createScriptFile as ReturnType<typeof vi.fn>).mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve }))
     await act(async () => { addFileBtn.click() })
-    const busyInput = container.querySelector<HTMLInputElement>('input[aria-label="New C# file name"]')!
+    const busyInput = container.querySelector<HTMLInputElement>('input[aria-label="New C# File Name"]')!
     await act(async () => { setInputVal(busyInput, 'Pending.cs') })
     const createBtn = [...container.querySelectorAll<HTMLButtonElement>('.ssis-script-inline-card button[type="submit"]')][0]!
     act(() => { createBtn.click() })
     // While creatingFile is true, Escape must not close the form or drop focus.
     await act(async () => { busyInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(container.querySelector('input[aria-label="New C# file name"]')).not.toBeNull()
+    expect(container.querySelector('input[aria-label="New C# File Name"]')).not.toBeNull()
     await act(async () => { resolveCreate({ ok: false, error: 'cancelled' }) })
-    await act(async () => { container!.querySelector('input[aria-label="New C# file name"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-    expect(container.querySelector('input[aria-label="New C# file name"]')).toBeNull()
+    await act(async () => { container!.querySelector('input[aria-label="New C# File Name"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(container.querySelector('input[aria-label="New C# File Name"]')).toBeNull()
   })
 
   it('keeps Roslyn status in front of free space and reserves Save* width so toolbar buttons do not shift (UI-239)', async () => {

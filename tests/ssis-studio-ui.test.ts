@@ -191,8 +191,8 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     expect(host.textContent).toContain('Externalized Scripts')
     expect(host.textContent).toContain('.varia/')
 
-    // Click Trust Folder
-    const trustBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Trust Folder'))!
+    // Click Trust folder
+    const trustBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Trust folder'))!
     act(() => { trustBtn.click() })
     expect(onTrust).toHaveBeenCalledOnce()
 
@@ -281,7 +281,7 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     const trustHost = mount(createElement(TrustBanner, { folderLabel: 'ContosoAnalytics', onTrust }))
     expect(trustHost.textContent).toContain('ContosoAnalytics')
     // The second click of a double-click whose first one moved the banner under the pointer trusts nothing.
-    const trustButton = [...trustHost.querySelectorAll('button')].find(b => b.textContent === 'Trust Folder')!
+    const trustButton = [...trustHost.querySelectorAll('button')].find(b => b.textContent === 'Trust folder')!
     act(() => { trustButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })) })
     expect(onTrust).not.toHaveBeenCalled()
     act(() => { trustButton.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })

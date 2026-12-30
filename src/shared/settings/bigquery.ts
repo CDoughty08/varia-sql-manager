@@ -34,7 +34,7 @@ export const bigQuerySettings = [
   {
     key: 'queryExecution.bigQuery.costThreshold', page: 'queryExecution.bigQuery.cost', group: 'Prompt', label: 'Threshold', type: 'integer', min: 1, max: 1_048_576, default: 10, unit: 'GiB',
     enabledBy: 'queryExecution.bigQuery.costPrompt', applies: 'nextExecution', keywords: ['bigquery', 'cost', 'bytes'],
-    description: 'Queries estimated to process more than this ask before running. The estimate beside Execute turns amber above it. A connection\'s own threshold (Advanced Properties › Prompt above) wins over this one.'
+    description: 'Queries estimated to process more than this ask before running. The estimate beside Execute turns amber above it. A connection\'s own threshold (Advanced Properties › Prompt Above) wins over this one.'
   },
   {
     key: 'queryExecution.bigQuery.incompleteEstimateWarning', page: 'queryExecution.bigQuery.cost', group: 'Prompt', label: 'Warn when an estimate may be low', type: 'boolean', default: true,
@@ -42,35 +42,35 @@ export const bigQuerySettings = [
     description: 'Asks once per query tab before running a query whose estimate may be low: a script (estimated only up to its first DDL or control statement), external or row-level-security tables (0 bytes before they run), or an estimate BigQuery marks as a lower bound or could not make accurate.'
   },
   {
-    key: 'queryExecution.bigQuery.maximumBytesBilled', page: 'queryExecution.bigQuery.cost', group: 'Limit', label: 'Maximum bytes billed per query', type: 'integer', min: 0, max: 1_048_576, default: 0, unit: 'GiB', hint: '0 = no limit',
+    key: 'queryExecution.bigQuery.maximumBytesBilled', page: 'queryExecution.bigQuery.cost', group: 'Limit', label: 'Maximum Bytes Billed per Query', type: 'integer', min: 0, max: 1_048_576, default: 0, unit: 'GiB', hint: '0 = no limit',
     applies: 'nextExecution', keywords: ['bigquery', 'cost', 'cap', 'limit', 'maximumBytesBilled'],
     description: 'Every BigQuery job carries this limit, so BigQuery fails a query that would bill more, at no charge. A connection\'s own limit (Advanced Properties) wins over this one.'
   },
   {
-    key: 'queryExecution.bigQuery.showCost', page: 'queryExecution.bigQuery.cost', group: 'Estimates', label: 'Show cost as', type: 'enum', default: 'onDemand',
+    key: 'queryExecution.bigQuery.showCost', page: 'queryExecution.bigQuery.cost', group: 'Estimates', label: 'Show Cost As', type: 'enum', default: 'onDemand',
     values: [{ value: 'onDemand', label: 'On-demand US rate ($6.25 per TiB)' }, { value: 'bytes', label: 'Bytes only' }], keywords: ['bigquery', 'price', 'dollars', 'cost'],
     description: 'Dollars beside every byte figure (the estimate, the Results status, Messages and the prompts), at the US on-demand rate. Projects that use reserved capacity are not billed per byte; Bytes only leaves the dollars out.'
   },
   {
-    key: 'queryExecution.bigQuery.queryMode', page: 'queryExecution.bigQuery.sessions', label: 'New query tabs run', type: 'enum', default: 'session',
+    key: 'queryExecution.bigQuery.queryMode', page: 'queryExecution.bigQuery.sessions', label: 'New Query Tabs Run', type: 'enum', default: 'session',
     values: [{ value: 'session', label: 'In a session' }, { value: 'fresh', label: 'Fresh each run' }],
     keywords: ['bigquery', 'session', 'fresh', 'temp tables', 'dataset_project_id', 'dataset_id', 'variables', 'studio'],
     description: 'In a session keeps a BigQuery query tab\'s temp tables, SET system variables (such as @@dataset_project_id) and transaction from one Execute to the next, until the tab closes. Fresh each run starts every Execute clean, as the BigQuery console does: nothing one run creates or sets is there for the next. The Session chip in the query bar switches one tab; a tab reopened after a restart takes this setting, unless it re-attaches to a job running in its session.'
   },
   {
-    key: 'queryExecution.bigQuery.closeRunningJob', page: 'queryExecution.bigQuery.sessions', label: 'When a closing query holds a running job', type: 'enum', default: 'ask',
+    key: 'queryExecution.bigQuery.closeRunningJob', page: 'queryExecution.bigQuery.sessions', label: 'When a Closing Query Holds a Running Job', type: 'enum', default: 'ask',
     values: [{ value: 'ask', label: 'Ask' }, { value: 'cancel', label: 'Cancel the job' }, { value: 'leave', label: 'Leave it running' }],
     keywords: ['bigquery', 'job', 'close', 'cancel', 'leave running', 'detach', 'quit'],
     description: 'What closing, Change Connection, disconnecting, switching location or Close Results does with a BigQuery query\'s running job. Ask offers Cancel the job, Leave it running or Don\'t close, and "Remember my choice" in that prompt sets this. Quitting always asks about tabs that will not be restored, listing the job ids; tabs hot exit keeps leave their jobs running. A job left running finishes in BigQuery, where its job history lists it. A prompt that also lists other executing queries asks anyway, with "Leave BigQuery jobs running" checked when this is Leave it running.'
   },
   {
-    key: 'queryResults.bigQuery.residence', page: 'queryResults.bigQuery.results', label: 'Keep results', type: 'enum', default: 'automatic',
+    key: 'queryResults.bigQuery.residence', page: 'queryResults.bigQuery.results', label: 'Keep Results', type: 'enum', default: 'automatic',
     values: [{ value: 'automatic', label: 'Automatically, by size' }, { value: 'memory', label: 'Always in memory' }, { value: 'windowed', label: 'Always windowed in BigQuery' }],
     applies: 'nextExecution', keywords: ['bigquery', 'memory', 'windowed', 'remote', 'large results', 'residence'],
     description: 'Automatically keeps a result in memory when it fits in half of the room the query may still take, and leaves a larger one windowed in BigQuery: its rows are read in blocks as you scroll, free, and expire with the result table BigQuery keeps for about 24 hours. Always in memory truncates at the result memory budget instead.'
   },
   {
-    key: 'queryResults.bigQuery.windowCacheMiB', page: 'queryResults.bigQuery.results', label: 'Block cache per windowed result', type: 'integer', min: 16, max: 4096, default: 64, unit: 'MiB',
+    key: 'queryResults.bigQuery.windowCacheMiB', page: 'queryResults.bigQuery.results', label: 'Block Cache per Windowed Result', type: 'integer', min: 16, max: 4096, default: 64, unit: 'MiB',
     applies: 'nextExecution', keywords: ['bigquery', 'memory', 'windowed', 'cache', 'blocks'],
     description: 'The rows of a windowed result kept in memory as you scroll, part of the result memory budget (Window cache in the Memory panel). The least recently read blocks go first.'
   }

@@ -25,7 +25,7 @@ const emptyPlanHistorySnapshot: { readonly picks?: [string, string]; readonly ru
 const emptyPlanHistoryStore = { subscribe: () => () => {}, getSnapshot: () => emptyPlanHistorySnapshot }
 const pageSize = 50
 const sideNames = ['Left', 'Right'] as const
-const inputLabels = ['Left comparison input', 'Right comparison input'] as const
+const inputLabels = ['Left Plan', 'Right Plan'] as const
 const openedLabels = ['Left input details', 'Right input details'] as const
 const pairingLabels: Record<ComparisonIndex['status'], string> = { paired: 'Paired', ambiguous: 'Ambiguous', 'left-only': 'Left plan only', 'right-only': 'Right plan only' }
 const mark = (operator: ComparisonIndex['operators'][number]) => operator.status !== 'paired' ? pairingLabels[operator.status] : [operator.structural ? 'Structure changed' : operator.structureUnknown ? 'Parent relationship unavailable' : '', operator.propertiesChanged ? 'Properties changed' : operator.propertiesUnverified ? 'Property equality unverified (shortened fields)' : ''].filter(Boolean).join(' · ') || 'Paired'
@@ -298,19 +298,19 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
   }, [comparison])
   return <section ref={container} className="plan-comparison" data-plan-comparison={documentId} aria-label="Plan comparison">
     <div className="comparison-controls">
-      {sideNames.map((side, index) => <label key={side}>{side} plan <select ref={index === 0 ? firstInputRef : undefined} className="ui-field" aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
+      {sideNames.map((side, index) => <label key={side}>{side} Plan <select ref={index === 0 ? firstInputRef : undefined} className="ui-field" aria-label={inputLabels[index]} value={picks[index]} title={choices.find(choice => choice.id === picks[index])?.detail}
         aria-description={choices.find(choice => choice.id === picks[index])?.detail} onChange={event => {
         if (pickSide(index, event.target.value)) { setComparison(undefined); setCaptureError('') }
       }}>
         {!choices.some(choice => choice.id === picks[index]) && <option value={picks[index]} disabled>{picks[index] ? 'Input unavailable' : 'Choose a plan'}</option>}
         {choices.map(choice => <option key={choice.id} value={choice.id} title={choice.detail}>{choice.label}</option>)}
       </select></label>)}
-      <button type="button" className="ui-button primary" onClick={start} disabled={!picks.every(pick => choices.some(choice => choice.id === pick))}>Compare selected plans</button>
+      <button type="button" className="ui-button primary" onClick={start} disabled={!picks.every(pick => choices.some(choice => choice.id === pick))}>Compare Selected Plans</button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => {
         swap(); setCaptureError(''); setComparison(undefined)
-      }}>Swap plans</button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void commands.execute('file.open', undefined, 'toolbar') }} disabled={docs.busy}>Open saved plan…</button>
-      <button ref={closeButtonRef} type="button" className="ui-button" data-control-variant="secondary" onClick={close}>Close comparison</button>
+      }}>Swap Plans</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void commands.execute('file.open', undefined, 'toolbar') }} disabled={docs.busy}>Open Saved Plan…</button>
+      <button ref={closeButtonRef} type="button" className="ui-button" data-control-variant="secondary" onClick={close}>Close Comparison</button>
       <label><input type="checkbox" checked={linked} onChange={event => {
         configure({ linked: event.target.checked })
         if (event.target.checked) {
@@ -322,7 +322,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
         }
       }} />Link selection, zoom and pan</label>
       <button type="button" className="ui-button" data-control-variant="secondary" aria-pressed={details} onClick={() => configure({ details: !details })}>Differences</button>
-      <button type="button" className="ui-button" data-control-variant="secondary" aria-pressed={pairing} onClick={() => configure({ pairing: !pairing })}>Pairing list</button>
+      <button type="button" className="ui-button" data-control-variant="secondary" aria-pressed={pairing} onClick={() => configure({ pairing: !pairing })}>Pairing List</button>
     </div>
     {!run && <EmptyState icon="execution-plan" title="No comparison yet" detail="Choose two plans to compare." />}
     {error && <p className="comparison-note" role="alert">{error}</p>}
@@ -336,7 +336,7 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
         : `${input.label} · ${input.provenance}`}</span></button>)}
       <div className="comparison-controls comparison-pair">
         {!paused && (comparison || !error) && <span className="comparison-counts" role="status" title={comparison && counts}>{comparison ? counts : 'Preparing comparison…'}</span>}
-        {comparison && <label>Statement pair <select className="ui-field" aria-label="Comparison statement pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
+        {comparison && <label>Statement Pair <select className="ui-field" aria-label="Comparison Statement Pair" value={pairIndex} onChange={event => selectStatement(Number(event.target.value))}>
           {comparison.pairs.map((pair, index) => <option key={index} value={index}>{index + 1}. {pairingLabels[pair.status]} · {(indexes?.[0].statements.get(pair.left ?? '')?.text ?? indexes?.[1].statements.get(pair.right ?? '')?.text)?.slice(0, 72)}</option>)}
         </select></label>}
       </div>
@@ -349,9 +349,9 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
         <dt>Ended</dt><dd>{formatDateClock(input.snapshot.outcome.endedAt)} · {input.snapshot.outcome.elapsedMs === undefined ? 'Elapsed unavailable' : `${input.snapshot.outcome.elapsedMs} ms`}</dd>
         <dt>SQL context</dt><dd>{input.snapshot.context.sqlScope}, line {input.snapshot.context.startLine} · requested database {input.snapshot.context.database} · final database {input.snapshot.outcome.database ?? 'Unavailable'}</dd>
         <dt>Execution error</dt><dd>{input.snapshot.outcome.error ?? 'None reported'}</dd></dl>}
-      <button type="button" aria-label={`Open ${sideNames[side].toLowerCase()} comparison XML`} onClick={() => {
+      <button type="button" aria-label={`Open Frozen XML (${sideNames[side]})`} onClick={() => {
         documents.openText({ name: `${sideNames[side]} comparison.sqlplan`, text: input.xml, kind: 'sqlplan' }); documents.focusActive()
-      }}>Open frozen XML</button>
+      }}>Open Frozen XML</button>
       <p>{input.document ? 'Compare again to include later edits.' : 'Frozen comparison input. Capture outcome and XML completeness are independent. Diagnostic omissions and parser notices remain visible in each viewer.'}</p>
     </div>)}</div>}
     </div>}
@@ -365,9 +365,9 @@ export default function PlanComparison({ initialInputs, active: selectedView = t
     </div>}
     {comparison && run && <>
       {pairing && pair && <div className="comparison-pairing" role="region" aria-label="Operator pairing list">
-        <div className="comparison-controls"><button type="button" className="ui-button" data-control-variant="secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous operators</button>
+        <div className="comparison-controls"><button type="button" className="ui-button" data-control-variant="secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous Operators</button>
           <span>{pair.operators.length === 0 ? 'No operators' : pair.operators.length === 1 ? '1 entry' : `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, pair.operators.length)} of ${pair.operators.length} entries`}</span>
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={(page + 1) * pageSize >= pair.operators.length} onClick={() => setPage(page + 1)}>Next operators</button></div>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={(page + 1) * pageSize >= pair.operators.length} onClick={() => setPage(page + 1)}>Next Operators</button></div>
         {pair.operators.slice(page * pageSize, (page + 1) * pageSize).map((op, offset) => <button type="button" key={page * pageSize + offset} aria-pressed={operatorIndex === page * pageSize + offset}
           onClick={() => select(op.left ? 0 : 1, op.left ?? op.right!)}>{mark(op)} · L: {op.left ? indexes?.[0].nodes.get(op.left)?.physicalOp : 'Unmatched'} · R: {op.right ? indexes?.[1].nodes.get(op.right)?.physicalOp : 'Unmatched'} · {op.reason}</button>)}
       </div>}

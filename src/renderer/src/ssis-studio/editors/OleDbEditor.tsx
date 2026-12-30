@@ -138,7 +138,6 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
           <input
             type="text"
             className="ui-field ssis-ed-mono"
-            aria-label="OpenRowset table name"
             placeholder="[dbo].[SalesOrders]"
             value={config.openRowset}
             onChange={e => setConfig(prev => ({ ...prev, openRowset: e.target.value }))}
@@ -150,7 +149,6 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
           <input
             type="text"
             className="ui-field ssis-ed-mono"
-            aria-label="OpenRowset variable"
             placeholder="User::SourceTable"
             value={config.openRowsetVariable}
             onChange={e => setConfig(prev => ({ ...prev, openRowsetVariable: e.target.value }))}
@@ -176,7 +174,7 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
           <input
             type="text"
             className="ui-field ssis-ed-mono"
-            aria-label="SQL command variable"
+            aria-label="SQL Command Variable"
             placeholder="User::SourceQuery"
             value={config.sqlCommandVariable}
             onChange={e => setConfig(prev => ({ ...prev, sqlCommandVariable: e.target.value }))}
@@ -187,7 +185,7 @@ function OleDbSourceForm({ component, connections, nameProblem, onApply, onCance
       {tab === 'columns' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Output Columns Preview</strong>
+            <strong>Output columns preview</strong>
             <span className="ssis-ed-hint">Use Refresh Metadata on the Data Flow toolbar to discover live SQL Server columns.</span>
           </div>
         </div>
@@ -349,7 +347,6 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
             <input
               type="text"
               className="ui-field ssis-ed-mono"
-              aria-label="Target table variable"
               placeholder="User::TargetTable"
               value={config.openRowsetVariable ?? ''}
               onChange={e => setConfig(prev => ({ ...prev, openRowsetVariable: e.target.value }))}
@@ -359,7 +356,6 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
             <input
               type="text"
               className="ui-field ssis-ed-mono"
-              aria-label="Target table name"
               placeholder="[dw].[FactSales]"
               value={config.openRowset}
               onChange={e => setConfig(prev => ({ ...prev, openRowset: e.target.value }))}
@@ -382,7 +378,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
         </div>}
 
         {isFastLoadMode && <div className="ssis-ed-card">
-          <div className="ssis-ed-card-title">Fast Load Options</div>
+          <div className="ssis-ed-card-title">Fast load options</div>
           <div className="ssis-ed-checks-row">
             <label className="ssis-ed-check">
               <input type="checkbox" checked={config.fastLoadKeepIdentity} onChange={e => setConfig(prev => ({ ...prev, fastLoadKeepIdentity: e.target.checked }))} />
@@ -404,24 +400,24 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
 
           <div className="ssis-ed-grid-2">
             <label className="ssis-ed-field">
-              <span className="ssis-ed-label">Rows per batch</span>
+              <span className="ssis-ed-label">Rows per Batch</span>
               <input
                 type="text"
                 inputMode="numeric"
                 className="ui-field ssis-ed-mono"
-                aria-label="Rows per batch"
+                aria-label="Rows per Batch"
                 placeholder="(default)"
                 value={config.fastLoadRowsPerBatch}
                 onChange={e => setConfig(prev => ({ ...prev, fastLoadRowsPerBatch: e.target.value }))}
               />
             </label>
             <label className="ssis-ed-field">
-              <span className="ssis-ed-label">Maximum insert commit size</span>
+              <span className="ssis-ed-label">Maximum Insert Commit Size</span>
               <input
                 type="text"
                 inputMode="numeric"
                 className="ui-field ssis-ed-mono"
-                aria-label="Maximum insert commit size"
+                aria-label="Maximum Insert Commit Size"
                 value={commitSizeText}
                 onChange={e => {
                   const raw = e.target.value
@@ -449,7 +445,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
       {tab === 'mappings' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Input to Destination Column Mappings</strong>
+            <strong>Input to destination column mappings</strong>
             <span className="ssis-ed-hint">Map upstream pipeline columns to target table external columns.</span>
           </div>
           <div className="ssis-ed-row-actions">
@@ -483,7 +479,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
                     const mapVal = m.inputColumnLineageId || m.inputColumnName
                     return <select
                       className="ui-field ssis-ed-mono"
-                      aria-label="Source input column"
+                      aria-label="Source Input Column"
                       value={mapVal}
                       onChange={e => {
                         const col = upstreamColumns.find(c => c.lineageId === e.target.value)
@@ -501,7 +497,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
                   })() : <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Source input column"
+                    aria-label="Source Input Column"
                     title={isCanonicalLineageId(m.inputColumnLineageId, m.inputColumnName) ? `Preserved lineage ID: ${m.inputColumnLineageId}` : undefined}
                     value={m.inputColumnName}
                     onChange={e => {
@@ -520,13 +516,13 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, namePro
                   <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Destination external column"
+                    aria-label="Destination External Column"
                     value={m.externalColumnName}
                     onChange={e => updateMapping(m.id, { externalColumnName: e.target.value, externalColumnId: '' })}
                   />
                 </td>
                 <td className="ssis-ed-actions-cell">
-                  <button type="button" className="ui-button icon-button" aria-label="Remove column mapping" onClick={() => removeMapping(m.id)}>
+                  <button type="button" className="ui-button icon-button" aria-label="Remove Column Mapping" onClick={() => removeMapping(m.id)}>
                     <Icon name="trash" />
                   </button>
                 </td>

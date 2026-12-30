@@ -48,7 +48,7 @@ export default function SsisPropertiesObjectPicker({
     </span>
     <select
       className="ui-field ssis-props-picker-select"
-      aria-label="Inspected SSIS object"
+      aria-label="Inspected SSIS Object"
       title={current ? `${current.label} (${current.kindLabel})` : target ? `${targetLabel} (${targetKindLabel})` : undefined}
       value={currentKey}
       disabled={options.length === 0 && !target}

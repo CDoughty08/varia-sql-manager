@@ -159,7 +159,7 @@ export default function ConstraintEditor({
         </div>
 
         <div className="ssis-ed-card">
-          <div className="ssis-ed-card-title">Multiple Constraints</div>
+          <div className="ssis-ed-card-title">Multiple constraints</div>
           <div className="ssis-ed-radio-group" role="radiogroup" aria-label="Multiple constraint logic">
             <label className="ssis-ed-radio">
               <input

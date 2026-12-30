@@ -79,7 +79,7 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
     </div>
     <div className="attach-database-buttons">
       <button type="button" data-attach-add disabled={!editable} onClick={() => void addAttachDatabase(host)}>Add…</button>
-      <button type="button" aria-label="Remove the selected database" disabled={!editable || !selected} onClick={removeDatabase}>Remove</button>
+      <button type="button" aria-label="Remove the Selected Database" disabled={!editable || !selected} onClick={removeDatabase}>Remove</button>
     </div>
     {draft.problem && <p className="attach-database-problem" role="alert"><Icon name="warning" /><span>{draft.problem}</span></p>}
     {server.loginsTruncated && <p className="field-note">Owner lists the first {owners.length.toLocaleString('en-US')} logins.</p>}
@@ -103,7 +103,7 @@ export default function AttachDatabasePage({ open, editable }: PageProps) {
         </table>
       </div>
       <div className="attach-database-buttons">
-        <button type="button" aria-label="Remove the selected log file" disabled={!editable || file?.type !== 'log'} onClick={removeFile}>Remove</button>
+        <button type="button" aria-label="Remove the Selected Log File" disabled={!editable || file?.type !== 'log'} onClick={removeFile}>Remove</button>
       </div>
       {!selected.files.some(item => item.type === 'log') && <p className="field-note">{attachMessages.rebuildLog}</p>}
     </>}

@@ -57,6 +57,8 @@ describe('Create several: the table', () => {
     // Owner is a column for sysadmin only; every column has a label.
     expect(context.columns.some(column => column.id === 'owner')).toBe(false)
     expect(contextOf(model({ sysadmin: true, login: 'sa' })).columns.some(column => column.id === 'owner')).toBe(true)
+    expect(context.columns.find(column => column.id === 'step:s2:runAs')).toMatchObject({ label: 'Step 2 · Run As', checkboxLabel: 'Step 2 · run as' })
+    expect(context.columns.find(column => column.id === 'eventLogLevel')).toMatchObject({ label: 'Windows Event Log · When', checkboxLabel: 'Windows event log · when' })
     expect(context.columns.find(column => column.id === 'step:s2:runAs')?.options?.map(option => option.label)).toEqual(['SQL Server Agent Service Account', 'SSISRunner'])
   })
   it('uses the template\'s value in an empty cell and the typed one only for its row, accent-marked when it differs', () => {
@@ -87,7 +89,7 @@ describe('Create several: the table', () => {
     const checks = severalChecks(context, table)
     expect(checks.get('r1')?.blocking).toEqual([createSeveralText.duplicateName])
     expect(checks.get('r2')?.blocking).toEqual([createSeveralText.duplicateName])
-    expect(checks.get('r3')?.blocking).toEqual(['Step 2 · retries: A whole number from 0 to 9999.', createSeveralText.existingName])
+    expect(checks.get('r3')?.blocking).toEqual(['Step 2 · Retries: A whole number from 0 to 9999.', createSeveralText.existingName])
     expect(checks.get('r3')?.cellErrors).toHaveProperty(['step:s2:retries'])
     expect(checks.get('r4')?.blocking).toEqual(['Choose the operator to notify.'])
     // A required SSIS parameter without a value warns; it does not block.
@@ -124,8 +126,8 @@ describe('Create several: the table', () => {
     expect(cut.cut).toBe(4)
   })
   it('names no number in a button until there is something to add or create', () => {
-    expect([0, 1, 3].map(createSeveralText.pasteAdd)).toEqual(['Add rows', 'Add 1 row', 'Add 3 rows'])
-    expect([0, 1, 3].map(createSeveralText.review)).toEqual(['Review and create', 'Review and create 1 job', 'Review and create 3 jobs'])
+    expect([0, 1, 3].map(createSeveralText.pasteAdd)).toEqual(['Add Rows', 'Add 1 Row', 'Add 3 Rows'])
+    expect([0, 1, 3].map(createSeveralText.review)).toEqual(['Review and Create', 'Review and Create 1 Job', 'Review and Create 3 Jobs'])
   })
 
   it('keeps the row lines whole and the Check column in view, with the change mark inside its cell', () => {
@@ -187,7 +189,7 @@ describe('Create several: the table', () => {
     expect(severalRowDraft(context, table.rows[0]!).draft).toEqual(edited)
     const differences = severalDifferences(context, table, table.rows[0]!)
     expect(differences.map(item => [item.label, item.inColumn])).toEqual([
-      ['Name', true], ['Description', false], ['E-mail · operator', false], ['Step 3 · command', true], ['Step 3 · retries', false], ['Step 3 · retry minutes', false], ['Steps (other changes)', false]
+      ['Name', true], ['Description', false], ['E-mail · Operator', false], ['Step 3 · Command', true], ['Step 3 · Retries', false], ['Step 3 · Retry Minutes', false], ['Steps (other changes)', false]
     ])
     expect(severalOtherCount(context, table, table.rows[0]!)).toBe(5)
     expect(differences.at(-1)?.value).toContain('Added Notify')
@@ -239,7 +241,7 @@ describe('Create several: the table', () => {
     expect(severalCell(context, table.rows[0]!, column)).toEqual({ value: '', inherited: false, changed: true })
     expect(severalRowDraft(context, table.rows[0]!).draft.emailOperator).toBe('')
     expect(severalDifferences(context, table, table.rows[0]!)).toEqual([
-      { id: 'emailOperator', label: 'E-mail · operator', template: 'DBA team', value: '(none)', inColumn: false }
+      { id: 'emailOperator', label: 'E-mail · Operator', template: 'DBA team', value: '(none)', inColumn: false }
     ])
     expect(severalChecks(context, table).get('r1')?.blocking).toContain('Choose the operator to notify.')
 

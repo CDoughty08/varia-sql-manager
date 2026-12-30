@@ -670,7 +670,7 @@ describe('UI-157, UI-181, UI-189, UI-315: Query History & Plan History', () => {
     expect(strip.scrollLeft).toBe(0)
   })
 
-  it('UI-181: moves focus to Left comparison input on Compare plans and back to Compare plans on Close comparison', async () => {
+  it('UI-181: moves focus to Left Plan on Compare plans and back to Compare plans on Close comparison', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
     const host = document.body.appendChild(document.createElement('div'))
@@ -680,14 +680,14 @@ describe('UI-157, UI-181, UI-189, UI-315: Query History & Plan History', () => {
     await act(async () => {
       root.render(withWorkbench(fixture as unknown as Workbench, createElement(RetainedPlans, { active: true })))
     })
-    const compareBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Compare plans')!
+    const compareBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Compare Plans')!
     await act(async () => { compareBtn.focus(); compareBtn.click() })
-    const leftSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Left comparison input"]')!
+    const leftSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Left Plan"]')!
     expect(document.activeElement).toBe(leftSelect)
 
-    const closeBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Close comparison')!
+    const closeBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Close Comparison')!
     await act(async () => { closeBtn.focus(); closeBtn.click() })
-    const compareBtnAgain = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Compare plans')!
+    const compareBtnAgain = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Compare Plans')!
     expect(document.activeElement).toBe(compareBtnAgain)
   })
 })

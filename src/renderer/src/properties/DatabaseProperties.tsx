@@ -87,14 +87,14 @@ export function FilesSection({ state, model, draft, editable, errors, service }:
   const files = useMemo(() => filesTable(model), [model])
   return <div className="properties-files">
     <h3 className="properties-group-title">Database</h3>
-    <FactGrid facts={[{ label: 'Database name', value: displayText(model.general.name), mono: true }, { label: 'Use full-text indexing', value: 'Always on (since SQL Server 2008)' }]} />
+    <FactGrid facts={[{ label: 'Database Name', value: displayText(model.general.name), mono: true }, { label: 'Use full-text indexing', value: 'Always on (since SQL Server 2008)' }]} />
     <h3 className="properties-group-title">Ownership</h3>
     <PropertyField id={id} label="Owner" changed={changed} {...text}>
       <span className="properties-owner">
         <input id={id} className="property-input" type="text" list={`${id}-logins`} maxLength={128} spellCheck={false} value={draft.owner} disabled={disabled}
           data-changed={changed || undefined} {...fieldAria(id, { ...text, changed })} onChange={event => service.updateDraft(state.id, { owner: event.target.value })} />
         <datalist id={`${id}-logins`}>{model.logins.map(login => <option key={login} value={login} />)}</datalist>
-        <button type="button" className="property-browse" aria-label="Browse for the owner" title="Browse for the owner" disabled={disabled || model.logins.length === 0} onClick={() => setChoosing(true)}>…</button>
+        <button type="button" className="property-browse" aria-label="Browse for the Owner" title="Browse for the Owner" disabled={disabled || model.logins.length === 0} onClick={() => setChoosing(true)}>…</button>
       </span>
     </PropertyField>
     <h3 className="properties-group-title">Database files</h3>
@@ -228,7 +228,7 @@ export default function DatabaseProperties({ documentId }: { documentId: string 
   // An orphan (Varia deleted the database) has only Close: a database that takes the name later is another one.
   const recovery = state.gone ? [{ label: 'Close', run: () => properties.closeGone(state.id) }]
     : reread && properties.canRefresh(state.id) ? [{ label: 'Refresh', run: () => properties.refresh(state.id) }]
-    : reread && properties.canDiscard(state.id) ? [{ label: 'Discard Changes', run: () => properties.discard(state.id) }] : []
+    : reread && properties.canDiscard(state.id) ? [{ label: 'Discard changes', run: () => properties.discard(state.id) }] : []
   const readOnly = model?.readOnlyReason ?? (model?.options.readOnly === 'true' ? greyNotes.readOnlyDatabase : undefined)
   const banner = <>
     {state.error && <InlineError message={state.error.message} code={state.error.code} role={stopped ? 'status' : 'alert'} tone={stopped ? 'warning' : 'error'} context={`Database Properties - ${state.label} on ${state.server}`}

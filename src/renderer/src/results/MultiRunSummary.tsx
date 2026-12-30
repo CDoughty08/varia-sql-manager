@@ -248,7 +248,7 @@ function MultiRunSummary({ tabId, tab, active = false, compact = false, onSelect
             <span className="multi-target-error-text" data-error-code={target.errorCode || undefined}>{target.errorMessage}</span>
             <div className="multi-target-error-actions">
               {target.errorLine !== undefined && <button type="button" className="multi-target-link" disabled={!canJumpLine}
-                title={canJumpLine ? `Go to line ${target.errorLine}` : 'The query text has changed since execution.'}
+                title={canJumpLine ? `Go to Line ${target.errorLine}` : 'The query text has changed since execution.'}
                 onClick={() => jumpToLine(target)}>
                 <Icon name="go-to-file" /><span>Line {target.errorLine}</span>
               </button>}

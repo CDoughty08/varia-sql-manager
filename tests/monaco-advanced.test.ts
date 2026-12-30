@@ -487,11 +487,11 @@ describe('MonacoAdvancedPreview and OptionsDialog integration', () => {
 
     // Filtering by section chip updates the bottom description pane to the first visible setting in that section.
     const chips = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Monaco Advanced sections"] button')]
-    const minimapChip = chips.find(btn => btn.textContent?.startsWith('Minimap & Scrolling'))!
+    const minimapChip = chips.find(btn => btn.textContent?.startsWith('Minimap & scrolling'))!
     const checked = () => chips.filter(chip => chip.querySelector('[data-icon="check"]'))
     expect(checked()).toEqual([chips[0]])
     expect(chips[0].querySelector('.chip-count')?.textContent).toBe(String(monacoAdvancedSettings.length))
-    expect(minimapChip.querySelector('.chip-count')?.textContent).toBe(String(monacoAdvancedSettings.filter(def => def.group === 'Minimap & Scrolling').length))
+    expect(minimapChip.querySelector('.chip-count')?.textContent).toBe(String(monacoAdvancedSettings.filter(def => def.group === 'Minimap & scrolling').length))
     act(() => { minimapChip.click() })
     expect(checked()).toEqual([minimapChip])
     expect(minimapChip.getAttribute('aria-pressed')).toBe('true')

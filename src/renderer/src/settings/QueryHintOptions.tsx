@@ -39,6 +39,11 @@ export function effectiveModeSummary(hints: QueryHintDraft, key: string, view: '
 
 type Edit = (change: (hints: QueryHintDraft) => void) => void
 
+export function hintGroupHeading(first: SettingKey) {
+  const id = modes.get(first)?.id
+  return id && queryHintCatalog[id].heading
+}
+
 export function HintActions({ first, onEdit }: { first: SettingKey, onEdit: Edit }) {
   const id = modes.get(first)?.id
   if (!id) return null
@@ -46,15 +51,15 @@ export function HintActions({ first, onEdit }: { first: SettingKey, onEdit: Edit
   return <>
     <code className="options-hint-sample">{hint.sample}</code>
     <button type="button" className="ui-button options-hint-reset" data-control-variant="secondary" data-control-size="dense"
-      aria-label={`Reset ${hint.label} including provider overrides`} title="Reset this hint and its provider overrides"
-      onClick={() => onEdit(next => next.reset({ id }))}>Reset hint</button>
+      aria-label={`Reset Hint for ${hint.label} including provider overrides`} title="Reset this hint and its provider overrides"
+      onClick={() => onEdit(next => next.reset({ id }))}>Reset Hint</button>
   </>
 }
 
 /** Narrows a page with a group per hint to one of them. */
 export function HintPicker({ groups, value, onChange }: { groups: readonly RowGroup[], value: string, onChange: (label: string) => void }) {
   return <div className="options-hint-selector options-hint-filter">
-    <label htmlFor="options-hint-filter">Hint to show</label>
+    <label htmlFor="options-hint-filter">Hint to Show</label>
     <select className="ui-field" id="options-hint-filter" value={value} onChange={event => onChange(event.target.value)}>
       <option value="all">All hints ({groups.length})</option>
       {groups.map(group => <option key={group.label} value={group.label}>{group.label}</option>)}
@@ -79,12 +84,12 @@ export function HintPresets({ hints, onEdit }: { hints: QueryHintDraft, onEdit: 
       <p className="options-section-description">Preview changes here. Apply or OK saves the draft.</p>
     </div>
     <div className="options-hint-pickers">
-      <label>Visibility preset
+      <label>Visibility Preset
         <select ref={presetList} className="ui-field" value={preset} onChange={event => setPreset(event.target.value as Preset)}>
           {available.map(key => <option key={key} value={key}>{presets[key]}</option>)}
         </select>
       </label>
-      <label>Preset target
+      <label>Preset Target
         <select className="ui-field" value={provider ?? ''} onChange={event => setProvider(providerIds.find(id => event.target.value === id))}>
           <option value="">Per-hint settings</option>
           {providerIds.map(id => <option key={id} value={id}>{providers[id]} overrides</option>)}
@@ -95,9 +100,9 @@ export function HintPresets({ hints, onEdit }: { hints: QueryHintDraft, onEdit: 
       <Switch id="hint-customized" checked={includeCustomized} onChange={setIncludeCustomized} />
       <label htmlFor="hint-customized">Include customized settings</label>
       <button ref={use} className="ui-button" type="button" data-control-variant="secondary" data-control-size="dense" disabled={!changes.length}
-        onClick={() => edit(next => next.applyPreset(preset, options), undo)}>Use preset</button>
+        onClick={() => edit(next => next.applyPreset(preset, options), undo)}>Use Preset</button>
       <button ref={undo} className="ui-button" type="button" data-control-variant="secondary" data-control-size="dense" disabled={!hints.canUndoPreset}
-        onClick={() => edit(next => next.undoPreset(), use)}>Undo preset</button>
+        onClick={() => edit(next => next.undoPreset(), use)}>Undo Preset</button>
     </div>
     <div className="options-hint-preview" aria-live="polite">
       {changes.length ? <table aria-label="Preset preview">

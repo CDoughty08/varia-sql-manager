@@ -11,7 +11,7 @@ export const textEditorSettings = [
     keywords: ['drag', 'drop'], description: 'Selected text can be dragged to move it, or copied with Ctrl held (Option on macOS).'
   },
   {
-    key: 'textEditor.multiCursorModifier', page: 'textEditor.general', group: 'Settings', label: 'Add a cursor with', type: 'enum', default: 'alt',
+    key: 'textEditor.multiCursorModifier', page: 'textEditor.general', group: 'Settings', label: 'Add a Cursor With', type: 'enum', default: 'alt',
     values: [{ value: 'alt', label: 'Alt+Click (Option on macOS)' }, { value: 'ctrlCmd', label: 'Ctrl+Click (Command on macOS)' }], keywords: ['multi-cursor', 'multiple cursors', 'caret', 'mouse'],
     description: 'The modifier that adds another cursor where you click in the query editor. The mouse gestures list shows it too.'
   },
@@ -36,15 +36,15 @@ export const textEditorSettings = [
     keywords: ['gutter'], description: 'Shows line numbers beside the query text.'
   },
   {
-    key: 'textEditor.sql.tabSize', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Tab size', type: 'integer', min: 1, max: 60, default: 4,
+    key: 'textEditor.sql.tabSize', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Tab Size', type: 'integer', min: 1, max: 60, default: 4,
     keywords: ['indent', 'indentation'], description: 'The number of columns a tab character takes.'
   },
   {
-    key: 'textEditor.sql.indentSize', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Indent size', type: 'integer', min: 1, max: 60, default: 4,
+    key: 'textEditor.sql.indentSize', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Indent Size', type: 'integer', min: 1, max: 60, default: 4,
     keywords: ['indent', 'indentation'], description: 'The number of columns Tab and automatic indentation indent by.'
   },
   {
-    key: 'textEditor.sql.tabs', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Tab characters', type: 'enum', presentation: 'radio', default: 'tabs',
+    key: 'textEditor.sql.tabs', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Tab Characters', type: 'enum', presentation: 'radio', default: 'tabs',
     values: [{ value: 'spaces', label: 'Insert spaces' }, { value: 'tabs', label: 'Keep tabs' }], keywords: ['indent', 'indentation', 'spaces', 'insert spaces', 'keep tabs'],
     description: 'Whether Tab and indentation insert spaces or tab characters. The indentation already in a query is not detected.'
   }

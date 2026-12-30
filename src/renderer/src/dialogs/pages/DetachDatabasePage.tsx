@@ -64,9 +64,9 @@ export default function DetachDatabasePage({ open, editable }: PageProps) {
       </tr></thead>
       <tbody><tr>
         <td><bdi>{name}</bdi></td>
-        <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Drop Connections" checked={draft.dropConnections}
+        <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Drop connections" checked={draft.dropConnections}
           disabled={!editable || !model || gone || model.sessions === 0} onChange={event => choose({ dropConnections: event.target.checked })} />}</td>
-        <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Update Statistics" checked={draft.updateStatistics && !statisticsBlocked}
+        <td className="object-dialog-cell-check">{draft && <input type="checkbox" aria-label="Update statistics" checked={draft.updateStatistics && !statisticsBlocked}
           title={statisticsBlocked} disabled={!editable || !model || gone || !!statisticsBlocked} onChange={event => choose({ updateStatistics: event.target.checked })} />}</td>
         <td><StatusPill tone={status.tone} icon={status.icon} label={status.label} size="small" /></td>
         <td className="object-dialog-cell-message"><span aria-live="polite">{detachMessage(open, waiting)}</span></td>
@@ -101,7 +101,7 @@ export default function DetachDatabasePage({ open, editable }: PageProps) {
     </>}
     {model && (before || files.length > 0) && <div className="object-dialog-actions">
       {before && <button type="button" disabled={open.phase === 'loading'} onClick={() => dialogs.reload()}>Check Again</button>}
-      {files.length > 0 && <button type="button" onClick={() => void dialogs.copyPaths()}>Copy paths</button>}
+      {files.length > 0 && <button type="button" onClick={() => void dialogs.copyPaths()}>Copy Paths</button>}
     </div>}
   </div>
 }
