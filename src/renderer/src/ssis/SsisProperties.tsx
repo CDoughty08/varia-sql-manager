@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { Component, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { ssisDocumentSpecs } from '../../../shared/ssis/catalog.ts'
 import { findInWindows } from '../core/focus'
@@ -8,6 +8,7 @@ import InlineError, { type ErrorAction } from '../kit/InlineError'
 import { StaleBadge } from '../kit/LivePill'
 import Skeleton from '../kit/Skeleton'
 import StatusPill from '../kit/StatusPill'
+import { freshEnterOnly, usePanelFocus } from './CatalogPanel'
 import CatalogProblem from './CatalogProblem'
 import SsisEnvironmentEditor, { CatalogWriteStatus } from './SsisEnvironmentEditor'
 import { ssisCrumbs, ssisFacts, ssisHeaderState, ssisSectionViews, ssisVariableList, truncatedNote } from './properties-view'
@@ -16,17 +17,49 @@ import type { SsisPropertiesState } from './SsisPropertiesService'
 /** The DOM id prefix of a document's frame. */
 export const ssisFrameId = (documentId: string) => `ssis-${documentId}`
 
+/** A failed editor can be remounted without reloading other tabs or replaying a catalog write. */
+class EnvironmentBoundary extends Component<{ documentId: string; children: ReactNode; stop?: ErrorAction }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  private retry = () => this.setState({ failed: false }, () => keepFocusIn(frameOf(this.props.documentId)))
+  render() {
+    if (!this.state.failed) return this.props.children
+    return <EnvironmentFailure documentId={this.props.documentId}
+      actions={[{ label: 'Retry', run: this.retry }, ...this.props.stop ? [this.props.stop] : []]} />
+  }
+}
+
+function EnvironmentFailure({ documentId, actions }: { documentId: string; actions: ErrorAction[] }) {
+  const panel = usePanelFocus(documentId, documentId)
+  return <div data-ssis-document={documentId}>
+    <div data-catalog-panel ref={element => { panel.current = element }} {...freshEnterOnly}>
+      <CatalogProblem role="alert" copy={false} message="The environment editor stopped. Retry to reopen it, then re-enter any sensitive values." actions={actions} />
+    </div>
+  </div>
+}
+
 /**
  * An SSIS Catalog object's properties as a document (Folder, Project, Package or Environment Properties): the path to it,
  * its name, its state and Refresh, then its sections. Read-only; the model stays on screen while Refresh reads, and after
  * a failure, with the failure above it.
  */
 export default function SsisProperties({ documentId }: { readonly documentId: string }) {
-  const { ssisProperties: service, commands } = useWorkbench()
+  const { ssisProperties: service } = useWorkbench()
   const { documents } = useServiceSnapshot(service)
   const state = documents[documentId]
+  if (!state) return null
+  const page = <PropertiesPage documentId={documentId} state={state} />
+  return state.kind === 'ssisEnvironment'
+    ? <EnvironmentBoundary key={documentId} documentId={documentId} stop={state.catalogEditor?.writing
+      ? { label: 'Stop', run: () => service.stopCatalogAction(documentId), disabled: !service.canStopCatalogAction(documentId) }
+      : undefined}>{page}</EnvironmentBoundary>
+    : page
+}
+
+function PropertiesPage({ documentId, state }: { documentId: string; state: SsisPropertiesState }) {
+  const { ssisProperties: service, commands } = useWorkbench()
   // Retry pressed from inside the document: once its read ends, focus stays in the document even if the notice went.
-  const retried = useRef(false), loading = state?.loading ?? false
+  const retried = useRef(false), loading = state.loading
   const retry = () => {
     const frame = frameOf(documentId)
     const active = frame?.ownerDocument.activeElement
@@ -39,7 +72,6 @@ export default function SsisProperties({ documentId }: { readonly documentId: st
       keepFocusIn(frameOf(documentId))
     }
   }, [loading, documentId])
-  if (!state) return null
   const spec = ssisDocumentSpecs[state.kind], title = state.model?.name ?? state.target.name ?? ''
   const verbs: Verb[] = [{ command: 'ssis.refreshProperties', args: { tabId: documentId }, label: 'Refresh' }]
   const header = ssisHeaderState(state)

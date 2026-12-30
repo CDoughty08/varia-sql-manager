@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ssisLimits } from '../src/shared/ssis/catalog'
+import * as ssisValues from '../src/shared/ssis/values'
 import type { SsisCatalogModel, SsisEnvironmentModel, SsisFolderModel, SsisProjectModel } from '../src/shared/ssis/schema'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -551,6 +552,93 @@ describe('SsisEnvironmentEditor & SsisParameterBindings UI behavior', () => {
     // Closed, the form starts over.
     open(command)
     expect(typed()?.value).toBe(initial)
+  })
+
+  const catalogNames = ['constructor', 'toString', '__proto__', 'ApiKey']
+
+  it('isolates an environment render failure and retries without retaining the replacement or writing', async () => {
+    const variables = [{ name: 'ApiKey', type: 'String' as const, sensitive: true }]
+    const { fixture, container, open } = await openEditor('environment', { ...environment, variables })
+    open('Clone Environment…')
+    const field = () => container.querySelector<HTMLInputElement>('[aria-label="Sensitive Value for ApiKey"]')!
+    const validate = ssisValues.ssisValueProblem
+    const failure = vi.spyOn(ssisValues, 'ssisValueProblem').mockImplementation((type, value) => {
+      if (value === 'fixture-value') throw new Error('Synthetic render failure')
+      return validate(type, value)
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      act(() => { setInputValue(field(), 'fixture-value') })
+      expect(container.textContent).toContain('The environment editor stopped.')
+      expect(container.textContent).not.toContain('Synthetic render failure')
+      expect(document.activeElement).toBe(button(container, 'Retry'))
+    } finally { failure.mockRestore(); logged.mockRestore() }
+    open('Retry')
+    expect(field().value).toBe('')
+    expect(button(container, 'Clone Environment').disabled).toBe(true)
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('contains script preview failures without stealing focus (clone open %s)', async cloning => {
+    const { fixture, container, documentId, open, refresh } = await openEditor('environment')
+    if (cloning) open('Clone Environment…')
+    const outside = document.body.appendChild(document.createElement('input'))
+    outside.focus()
+    const failure = vi.spyOn(fixture.ssisProperties, 'scriptText').mockImplementation(() => { throw new Error('Script unavailable') })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      refresh(project)
+      expect(container.querySelector(`[data-ssis-document="${documentId}"] [data-catalog-panel]`)?.textContent).toContain('Retry')
+      expect(document.activeElement).toBe(outside)
+    } finally { failure.mockRestore(); logged.mockRestore() }
+    const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    button(container, 'Retry').dispatchEvent(held)
+    expect(held.defaultPrevented).toBe(true)
+    open('Retry')
+    if (cloning) expect(container.querySelector('form[aria-label="Clone environment"]')?.contains(document.activeElement)).toBe(true)
+    else expect(container.contains(document.activeElement)).toBe(true)
+    expect(fixture.api.executeSsis).not.toHaveBeenCalled()
+  })
+
+  it('keeps clone replacements independent for all catalog names and forgets skipped values', async () => {
+    const variables = catalogNames.map(name => ({ name, type: 'String' as const, sensitive: true }))
+    const { fixture, documentId, container, open } = await openEditor('environment', { ...environment, variables })
+    open('Clone Environment…')
+    const submit = () => button(container, 'Clone Environment')
+    const field = (name: string) => container.querySelector<HTMLInputElement>(`[aria-label="Sensitive Value for ${name}"]`)!
+    expect(submit().disabled).toBe(true)
+    for (const name of catalogNames) {
+      expect(field(name).value).toBe('')
+      act(() => { setInputValue(field(name), 'replacement-' + name) })
+    }
+    expect(submit().disabled).toBe(false)
+    for (const [index, name] of catalogNames.entries()) {
+      const row = field(name).closest('tr')!
+      const checkbox = row.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[index % 2]!
+      act(() => { checkbox.click() })
+      expect(field(name)).toBeNull()
+      act(() => { checkbox.click() })
+      expect(field(name).value).toBe('')
+      expect(submit().disabled).toBe(true)
+      act(() => { setInputValue(field(name), 'replacement-' + name) })
+    }
+    expect(JSON.stringify(fixture.ssisProperties.get(documentId)?.catalogEditor)).not.toContain('replacement-')
+    expect(fixture.ssisProperties.scriptText(documentId)).not.toContain('replacement-')
+    await act(async () => { submit().click(); await settled() })
+    expect(fixture.api.executeSsis.mock.calls[0][0].action).toMatchObject({
+      verb: 'cloneEnvironment', variables: catalogNames.map(name => ({ name, value: 'replacement-' + name }))
+    })
+  })
+
+  it.each(catalogNames)('adds a sensitive variable named %s with only the supplied value', async name => {
+    const { fixture, container, open } = await openEditor('environment')
+    open('Add Variable')
+    const form = container.querySelector('form[aria-label="Add environment variable"]')!
+    act(() => { setInputValue(form.querySelector('input')!, name) })
+    act(() => { form.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click() })
+    act(() => { setInputValue(form.querySelector('input[type="password"]')!, 'test-only') })
+    await act(async () => { button(form, 'Create Variable').click(); await settled() })
+    expect(fixture.api.executeSsis.mock.calls[0][0].action).toMatchObject({ verb: 'createEnvironmentVariable', variableName: name, sensitive: true, value: 'test-only' })
   })
 
   it('keeps every value of a form chosen again, and starts over for another variable or parameter', async () => {
