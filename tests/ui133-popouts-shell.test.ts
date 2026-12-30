@@ -277,19 +277,37 @@ describe('Wave 2 Batch C regressions (UI-531, UI-534, UI-536)', () => {
       expect(link).not.toBeNull()
       expect(document.activeElement).toBe(input)
 
+      // Modified Ctrl/Alt/Meta+Tab must NOT cycle focus away from input.
+      await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(input)
+      await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', altKey: true, bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(input)
+      await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', metaKey: true, bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(input)
+
       // Tab moves focus from input to action link without closing QuickInput.
       await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
       expect(document.activeElement).toBe(link)
       expect(quickInput.visible).toBe(true)
 
-      // Tab cycles back from action link to input.
-      await act(async () => { link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
+      // Replacing view.message with a new message that also has an action remounts the button; focus restores to input (never stranded on body) so Escape still works.
+      await act(async () => {
+        quickInput.setMessage({ text: 'Updated hint ', severity: 'info', action: { label: 'Retry', run: actionRun } })
+      })
+      const updatedLink = document.body.querySelector<HTMLButtonElement>('.quick-input-message-link')!
+      expect(updatedLink).not.toBe(link)
+      expect(document.activeElement).toBe(input)
+
+      // Tab cycles to updated link and back to input.
+      await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(updatedLink)
+      await act(async () => { updatedLink.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
       expect(document.activeElement).toBe(input)
 
       // Move back to action link, then press Escape -> closes QuickInput.
       await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
-      expect(document.activeElement).toBe(link)
-      await act(async () => { link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+      expect(document.activeElement).toBe(updatedLink)
+      await act(async () => { updatedLink.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
       expect(quickInput.visible).toBe(false)
 
       // Re-open with action link, focus link, blur outside QuickInput -> closes QuickInput.
@@ -304,7 +322,7 @@ describe('Wave 2 Batch C regressions (UI-531, UI-534, UI-536)', () => {
       expect(quickInput.visible).toBe(false)
     })
 
-    it('reverts ssisStudio.enabled and reports error when ssisDeactivateGuard rejects or throws synchronously', async () => {
+    it('reverts ssisStudio.enabled and reports error when ssisDeactivateGuard rejects or throws synchronously (including sync update throws)', async () => {
       let stored = true
       const listeners = new Set<() => void>()
       const update = vi.fn(async (patch: Partial<{ 'ssisStudio.enabled': boolean }>) => {
@@ -338,16 +356,18 @@ describe('Wave 2 Batch C regressions (UI-531, UI-534, UI-536)', () => {
       expect(stored).toBe(true)
       expect(ws.getSnapshot()).toEqual({ active: 'ssis', ssisEnabled: true })
 
-      // Synchronous throw
+      // Synchronous throw + synchronous throw from settings.update revert
       const syncBoom = new Error('sync guard failed')
+      const revertBoom = new Error('sync update failed')
+      update.mockImplementationOnce(() => { throw revertBoom })
       ws.setSsisDeactivateGuard(() => { throw syncBoom })
       stored = false
       for (const fn of listeners) fn()
       await flush()
 
       expect(onDeactivateError).toHaveBeenCalledWith(syncBoom)
+      expect(onDeactivateError).toHaveBeenCalledWith(revertBoom)
       expect(update).toHaveBeenCalledTimes(2)
-      expect(stored).toBe(true)
       expect(ws.getSnapshot()).toEqual({ active: 'ssis', ssisEnabled: true })
     })
 

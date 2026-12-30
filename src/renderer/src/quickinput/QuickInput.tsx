@@ -98,10 +98,10 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
   }, [view.input])
   useLayoutEffect(() => { if (input.current && input.current.ownerDocument.activeElement !== input.current) input.current.focus({ preventScroll: true }) }, [view.session, view.input.version, surface])
   useLayoutEffect(() => {
-    if (!view.message?.action && input.current && surface.activeElement === surface.body) {
+    if (input.current && (!surface.activeElement || surface.activeElement === surface.body)) {
       input.current.focus({ preventScroll: true })
     }
-  }, [view.message?.action, surface])
+  }, [view.message, surface])
   // The active row is always scrolled into the list (and so rendered), which keeps aria-activedescendant resolvable.
   useLayoutEffect(() => {
     const element = list.current
@@ -158,6 +158,7 @@ function Widget({ view, surface }: { view: QuickInputView; surface: Document }) 
     if (event.key === 'Tab') {
       event.preventDefault()
       event.stopPropagation()
+      if (event.ctrlKey || event.altKey || event.metaKey) return
       const link = actionLink.current
       if (!link) return
       const target = event.target === link ? input.current : link

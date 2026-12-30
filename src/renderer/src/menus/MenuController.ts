@@ -114,6 +114,12 @@ export class MenuController extends SnapshotStore<MenuView> {
       const parent = next[depth - 1], current = levels[depth]
       const owner = parent.active >= 0 ? parent.items[parent.active] : undefined
       if (owner?.kind !== 'submenu' || !owner.enabled || !owner.items.some(isItem)) break
+      const itemsChanged = owner.items.length !== current.items.length || owner.items.some((item, index) => item.key !== current.items[index].key)
+      if (itemsChanged) {
+        if (this.hover?.level === depth) this.cancelHover()
+        if (this.sibling?.level === depth) this.cancelSibling()
+        if (this.resting?.entered?.level === depth) this.resting.entered = undefined
+      }
       const prevActive = current.active >= 0 ? current.items[current.active] : undefined
       let active = -1
       if (prevActive) {
@@ -124,6 +130,7 @@ export class MenuController extends SnapshotStore<MenuView> {
       next.push({ ...current, label: owner.title, items: owner.items, active })
     }
     if (next.length < levels.length) {
+      this.cancelTypeAhead()
       if (this.hover && this.hover.level >= next.length) this.cancelHover()
       if (this.sibling && this.sibling.level >= next.length - 1) this.cancelSibling()
       if (this.resting?.entered && this.resting.entered.level >= next.length) this.resting.entered = undefined

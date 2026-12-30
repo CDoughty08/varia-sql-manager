@@ -63,8 +63,12 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
           if (this.disposed || seq !== this.disableSeq) return
           reportDeactivateError(error)
           if (!options.settings!.getSnapshot().values['ssisStudio.enabled']) {
-            const reverting = options.settings!.update?.({ 'ssisStudio.enabled': true })
-            if (reverting) void Promise.resolve(reverting).catch(reportDeactivateError)
+            try {
+              const reverting = options.settings!.update?.({ 'ssisStudio.enabled': true })
+              if (reverting) void Promise.resolve(reverting).catch(reportDeactivateError)
+            } catch (revertError) {
+              reportDeactivateError(revertError)
+            }
           }
         }
         let pending: Promise<boolean>

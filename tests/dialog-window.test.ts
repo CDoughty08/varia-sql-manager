@@ -1212,7 +1212,12 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     const { useEffect, useState } = await import('react')
     const host = document.createElement('div')
     document.body.append(host)
-    const fake = fakeChild(), attachWindow = vi.fn(() => ({ dispose: vi.fn() }))
+    const fake = fakeChild()
+    let sawDialogRootDuringAttach = false
+    const attachWindow = vi.fn((target: Window) => {
+      sawDialogRootDuringAttach = !!target.document.querySelector('.dialog-window-root')
+      return { dispose: vi.fn() }
+    })
     vi.spyOn(window, 'open').mockImplementation(() => fake.child as unknown as Window)
     const workbench = { platform: 'win32', attachWindow, dialogWindows: true } as unknown as Workbench
     const adopted = vi.fn()
@@ -1228,7 +1233,7 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
         mounts++
         return () => { unmounts++ }
       }, [])
-      return createElement('form', { role: 'dialog', 'aria-modal': 'true', 'data-draft': draft },
+      return createElement('form', { role: 'dialog', 'aria-modal': 'true', tabIndex: -1, 'data-draft': draft },
         createElement('input', { value: draft, onChange: event => setDraft(event.target.value) })
       )
     }
@@ -1248,6 +1253,7 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
       }))
     })
 
+    expect(sawDialogRootDuringAttach).toBe(true)
     const childDialog = fake.child.document.querySelector<HTMLFormElement>('.dialog-window-root > [role="dialog"]')
     expect(childDialog).not.toBeNull()
     expect(mounts).toBe(1)
@@ -1269,6 +1275,8 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     expect(fallbackDialog!.ownerDocument).toBe(document)
     expect(fallbackDialog!.dataset.draft).toBe('unsaved-edit')
     expect(adopted).toHaveBeenCalledTimes(1)
+    // Fallback dialog takes focus rather than stranding document.activeElement on body.
+    expect(document.activeElement).toBe(fallbackDialog)
 
     // Backdrop clicks work after reparenting to fallback mode.
     act(() => { fallbackBackdrop!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
@@ -1278,5 +1286,31 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: null })) })
     expect(unmounts).toBe(1)
     expect(host.querySelector('.modal-backdrop')).toBeNull()
+  })
+
+  it('rescues persistent container cleanly into main fallback when attachWindow throws during open (UI-533)', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const fake = fakeChild()
+    vi.spyOn(window, 'open').mockImplementation(() => fake.child as unknown as Window)
+    const workbench = {
+      platform: 'win32',
+      attachWindow: () => { throw new Error('attach failed') },
+      dialogWindows: true
+    } as unknown as Workbench
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, { kind: 'options', onClose: vi.fn(), children: createElement('form', { role: 'dialog', 'aria-modal': 'true' }) })
+      }))
+    })
+
+    expect(fake.child.close).toHaveBeenCalled()
+    const fallbackDialog = host.querySelector<HTMLFormElement>('.modal-backdrop > [role="dialog"]')
+    expect(fallbackDialog).not.toBeNull()
+    expect(fallbackDialog!.ownerDocument).toBe(document)
   })
 })

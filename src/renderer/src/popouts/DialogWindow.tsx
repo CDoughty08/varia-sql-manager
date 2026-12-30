@@ -220,7 +220,9 @@ function openHost(
   kind: DialogWindowKind,
   attach: (target: Window) => { dispose(): void },
   title?: string,
-  anchor?: Window
+  anchor?: Window,
+  container?: HTMLDivElement | null,
+  rescueContainer?: (expectedDoc?: Document) => void
 ): Host | undefined {
   const hostAnchor = anchor && !anchor.closed ? anchor : (windows.active?.() ?? window)
   const screen = {
@@ -250,11 +252,20 @@ function openHost(
   let prepared: ReturnType<typeof preparePopoutDocument> | undefined, attached: { dispose(): void } | undefined
   try {
     prepared = preparePopoutDocument(child, document, title ?? dialogWindowKinds[kind].title)
+    if (container) {
+      container.className = 'dialog-window-root'
+      delete container.dataset.maximized
+      container.removeAttribute('role')
+      prepared.root.replaceWith(container)
+    } else {
+      prepared.root.className = 'dialog-window-root'
+    }
     child.document.body.className = 'popout-body dialog-window-body'
     // `workbench.attachWindow(child, workspace)` registers the child window with Monaco's multi-window registry
     // (`registerMonacoWindow`), keybindings, menus, focus tracking, and reduced-motion observers, and disposes them all on close.
     attached = attach(child)
   } catch {
+    rescueContainer?.(child.document)
     prepared?.dispose(); attached?.dispose(); if (!child.closed) child.close()
     return undefined
   }
@@ -448,7 +459,7 @@ export default function DialogWindow({
       delete container.dataset.maximized
       container.removeAttribute('role')
       const before = container.ownerDocument
-      if (container.parentNode !== host.child.document.body) host.child.document.body.replaceChildren(container)
+      if (container.parentNode !== host.child.document.body) host.child.document.body.prepend(container)
       if (container.ownerDocument !== before) windows.adopted()
       return
     }
@@ -480,24 +491,18 @@ export default function DialogWindow({
     // The window the user opened the dialog from: anchor bounds & workspace scope to it so Monitor 2 popouts stay on Monitor 2.
     const opener = windows.active?.() ?? window
     const openerWorkspace = windows.workspaceOf?.(opener) ?? 'sql'
+    const beforeDoc = container?.ownerDocument
     const opened = workbench?.dialogWindows
-      ? openHost(kind, target => workbench.attachWindow(target, openerWorkspace), titleRef.current, opener)
+      ? openHost(kind, target => workbench.attachWindow(target, openerWorkspace), titleRef.current, opener, container, rescueContainer)
       : undefined
     maximizeSeqRef.current++
     togglingMaximizeRef.current = false
     maximizedRef.current = false
     maximizedSizeRef.current = undefined
     setMaximized(false)
-    if (opened && container) {
-      const before = container.ownerDocument
-      container.className = 'dialog-window-root'
-      delete container.dataset.maximized
-      container.removeAttribute('role')
-      opened.child.document.body.replaceChildren(container)
-      if (hostRef.current !== undefined && (adoptedFromChildRef.current || container.ownerDocument !== before)) {
-        adoptedFromChildRef.current = false
-        windows.adopted()
-      }
+    if (opened && container && hostRef.current !== undefined && (adoptedFromChildRef.current || container.ownerDocument !== beforeDoc)) {
+      adoptedFromChildRef.current = false
+      windows.adopted()
     }
     hostRef.current = opened ?? null
     setHost(opened ?? null)
@@ -622,7 +627,11 @@ export default function DialogWindow({
     if (host !== null || !fellBack.current) return
     fellBack.current = false
     window.focus()
-  }, [host])
+    const active = document.activeElement
+    if (container && (!active || (!container.contains(active) && !active.closest?.('[aria-modal="true"]')))) {
+      container.querySelector<HTMLElement>('[aria-modal="true"], [role="dialog"]')?.focus({ preventScroll: true })
+    }
+  }, [container, host])
   useEffect(() => { if (raise !== undefined && host && !host.child.closed) host.child.focus() }, [raise, host])
 
   const toggleMaximize = useCallback(() => {
