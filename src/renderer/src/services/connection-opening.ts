@@ -2,7 +2,8 @@ import type { ProviderConnectionOptions } from '../../../shared/contracts'
 import { changedConnectionDetails, type ConnectionDetailField, type ConnectionDetails } from '../../../shared/connection-targets'
 import { detailsOf, type ConnectionAssociationHandoff, type ConnectionAttempt, type ConnectionService, type LiveConnection, type TargetConnectionInfo } from './connections'
 import type { ConnectionCompletion } from './connection-targets'
-import { isQueryDocument } from '../documents'
+import { documentProvider, isQueryDocument } from '../documents'
+import type { Workbench } from '../core/workbench'
 import type { CommandService } from '../core/commands'
 import type { DocumentService } from './documents'
 import type { TargetService } from './targets'
@@ -77,6 +78,74 @@ export function finishConnectionDetails(connections: ConnectionService, opened: 
   if (changedConnectionDetails(connections.details(connection.id)!, opened.current).length && opened.reused) return undefined
   if (choice === 'selected') connections.setDetails(connection.id, opened.selected)
   return connections.get(connection.id)
+}
+
+export interface PendingQuery {
+  readonly tabId: string
+  readonly kind: 'batch' | 'statement'
+  cancel(): void
+  resume(opened: OpenedConnection): Promise<void>
+}
+
+/** Connect is modeless. The group editor may show an entirely different model by the time it accepts. */
+export function capturePendingQuery(workbench: Pick<Workbench, 'documents' | 'queries' | 'settings' | 'connections' | 'targets' | 'commands' | 'notifications'>, tabId: string, kind: PendingQuery['kind'] = 'batch'): PendingQuery | undefined {
+  const { documents, queries, settings, connections, targets, notifications } = workbench
+  const tab = documents.get(tabId), model = documents.getModel(tabId)
+  const view = () => documents.editorOf(tabId, 'primary') ?? (documents.getSnapshot().activeId === tabId ? documents.boundEditor : undefined)
+  const editor = view(), range = editor?.getSelection()
+  const cancel = () => {
+    notifications.notify({ severity: 'info', message: 'Query execution was canceled because the query, selection or target changed while connecting. Review the query and its connection before running it again.' })
+  }
+  if (!tab || !isQueryDocument(tab) || tab.multiMode || !model || model.isDisposed() || !range || editor?.getModel() !== model) {
+    cancel()
+    return
+  }
+  const revision = documents.revision(tabId), version = queries.executionVersion(tabId)
+  const withSelection = settings.get('queryExecution.statementAtCaret.withSelection')
+  const preamble = settings.get('queryExecution.statementAtCaret.includeBatchSetPreamble')
+  const selection = !range.isEmpty() && (kind === 'batch' || withSelection === 'runSelection')
+    ? { sql: model.getValueInRange(range), startLine: range.startLineNumber, startColumn: range.startColumn }
+    : undefined
+  const unchanged = () => {
+    const current = documents.get(tabId)
+    if (!current || !isQueryDocument(current) || current.multiMode || model.isDisposed() || documents.getModel(tabId) !== model
+      || documents.revision(tabId) !== revision || queries.executionVersion(tabId) !== version || documentProvider(current) !== documentProvider(tab)) return false
+    if (kind === 'statement' && (settings.get('queryExecution.statementAtCaret.withSelection') !== withSelection
+      || settings.get('queryExecution.statementAtCaret.includeBatchSetPreamble') !== preamble)) return false
+    if (selection) return true
+    const now = view()?.getSelection()
+    return kind === 'batch' ? !now || now.isEmpty() : !!now && range.equalsSelection(now)
+  }
+  let consumed = false, canceled = false
+  const resume = async (opened: OpenedConnection) => {
+    if (consumed || canceled) return
+    consumed = true
+    const waiting = documents.get(tabId)
+    const bound = tab.targetId !== undefined
+    // A verified receipt may coalesce the remembered target into its canonical identity.
+    if (!waiting || !unchanged() || waiting.database !== tab.database
+      || (tab.attachWanted && !waiting.attachWanted)
+      || (bound && tab.targetId !== opened.targetId && tab.targetId !== opened.sourceTargetId)
+      || (waiting.targetId !== tab.targetId && !(bound && waiting.targetId === opened.targetId))
+      || (waiting.connectionId !== tab.connectionId && !(bound && waiting.connectionId === opened.id))
+      || (connections.get(opened.id)?.providerId ?? 'sqlserver') !== documentProvider(tab)) return cancel()
+    const database = bound ? tab.database : connections.get(opened.id)?.database
+    const callbacks = pendingQueryCallbacks(workbench)
+    const run = () => {
+      if (canceled) return
+      if (!unchanged() || documents.get(tabId)?.database !== database) return cancel()
+      // Explicit selections skip formatting. QueryService still applies safety, parameter and cost checks.
+      if (selection) {
+        // Accepting a whitespace request replaces an earlier pending run without sending either.
+        if (!selection.sql.trim()) return
+        if (!workbench.commands.isEnabled(kind === 'statement' ? 'query.executeStatementAtCaret' : 'query.execute', { tabId })) return cancel()
+        return queries.execute(tabId, undefined, undefined, selection)
+      }
+      return kind === 'statement' ? callbacks.executeStatement(tabId) : callbacks.executeBatch(tabId)
+    }
+    await executePendingQuery({ tabId, kind, opened, connections, documents, targets, queries, executeBatch: run, executeStatement: run })
+  }
+  return { tabId, kind, resume, cancel: () => { canceled = true } }
 }
 
 /** Shared command callbacks for `executePendingQuery` so App and tests exercise the exact same `'api'` command wiring. */

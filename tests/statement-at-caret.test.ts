@@ -845,10 +845,9 @@ describe('QOL-06 Execute Current Statement at Caret', () => {
 
     const plan = planConnectRequest(false, false, 1, {
       kind: 'execute',
-      pendingExecute: connectEvents[0]!.tabId,
-      pendingExecuteKind: connectEvents[0]!.mode as 'statement'
+      pendingExecute: { tabId: connectEvents[0]!.tabId, kind: connectEvents[0]!.mode as 'statement', cancel: () => {}, resume: async () => {} }
     }, connectionDefaults('win32'))
-    expect(plan).toMatchObject({ action: 'open', pendingExecute: tab.id, pendingExecuteKind: 'statement' })
+    expect(plan).toMatchObject({ action: 'open', pendingExecute: { tabId: tab.id, kind: 'statement' } })
 
     const resolvedStmt: ResolveStatementResult = {
       dialect: 'sqlserver',

@@ -536,6 +536,8 @@ describe('saving connection details', () => {
 
   it('keeps nothing in History when Stop ends a connect that main then answers', async () => {
     const view = await mount()
+    const onStop = vi.fn()
+    await view.reopen(undefined, { onStop })
     await view.choose('Off profile')
     await pick(view, '#connect-name', 'Renamed')
     const answer = deferred<Awaited<ReturnType<VariaApi['connect']>>>()
@@ -543,6 +545,7 @@ describe('saving connection details', () => {
     await act(async () => view.button('Connect').click())
     expect(view.host.querySelector('.connect-outcome [role="status"] [data-icon="loading"].codicon-modifier-spin')).not.toBeNull()
     await act(async () => view.button('Stop').click())
+    expect(onStop).toHaveBeenCalledOnce()
     await act(async () => answer.resolve({ ok: true, value: { id: id(100), server: 'server-1', database: '', generation: 1, serverVersion: '17', authentication: { principal: { provider: 'sqlserver', authentication: 'windows', id: 'sid:fixture' } } } }))
     expect(view.saveConnectionProfile).not.toHaveBeenCalled()
   })
@@ -2143,7 +2146,7 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     const inflight = deferred<Awaited<ReturnType<VariaApi['connect']>>>()
     view.api.connect.mockImplementationOnce(() => inflight.promise)
     await act(async () => view.button('Connect').click())
-    await view.reopen(undefined, { raise: 6, incomingRequest: { seq: 4, kind: 'execute', pendingExecute: 'tab-b', reconnecting: id(99), options: { ...connectionDefaults('win32'), server: 'prod-server' } } })
+    await view.reopen(undefined, { raise: 6, incomingRequest: { seq: 4, kind: 'execute', pendingExecute: { tabId: 'tab-b', kind: 'batch', cancel: () => {}, resume: async () => {} }, reconnecting: id(99), options: { ...connectionDefaults('win32'), server: 'prod-server' } } })
     expect(view.onAcceptRequest).toHaveBeenCalledTimes(1)
     expect(view.host.querySelector<HTMLInputElement>('#connect-server')!.value).toBe('reconnected-server')
     expect(view.host.querySelector('.connect-outcome')?.textContent).toContain('run the query again')

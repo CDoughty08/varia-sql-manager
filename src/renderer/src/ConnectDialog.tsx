@@ -128,6 +128,7 @@ interface Props {
   /** The engine the dialog was opened for (F5 on a query tab, Activity Monitor): it stays on that Server type. */
   initialEngine?: ProviderId
   onConnected(info: ConnectionInfo, options: ProviderConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect'], attempt: ConnectionAttempt, requestId: string, signal: AbortSignal, changedDetails: readonly ConnectionDetailField[]): Promise<void>
+  onStop?(): void
   onClose(): void
 }
 type Field = { key: keyof AdvancedConnectionOptions; label: string; choices?: readonly string[]; min?: number; max?: number; boolean?: boolean; maxLength?: number }
@@ -286,7 +287,7 @@ function ConnectFooterReset({ disabled, onReset }: { readonly disabled: boolean;
   return useDialogWindow().inWindow ? null : <button className="ui-button" data-control-variant="secondary" type="button" disabled={disabled} onClick={onReset}>Reset Form</button>
 }
 
-export default function ConnectDialog({ initial, initialFailure, initialTargetId, raise, incomingRequest, onAcceptRequest, reviewOpen, review, initialAutoReconnect, initialEngine, onConnected, onClose }: Props) {
+export default function ConnectDialog({ initial, initialFailure, initialTargetId, raise, incomingRequest, onAcceptRequest, reviewOpen, review, initialAutoReconnect, initialEngine, onConnected, onStop, onClose }: Props) {
   const { theme, platform, gestures, connections, connectionFolders, backend, connectionReady, startupReconnect, settings, documents, bigQueryCost } = useWorkbench()
   const foldersState = useServiceSnapshot(connectionFolders)
   const [creatingFolder, setCreatingFolder] = useState(false)
@@ -617,6 +618,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   /** Stop: the connect ends at once, even while it waits for a Microsoft Entra sign-in in the web browser. */
   function stop() {
+    if (alive.current && connectAbort.current) onStop?.()
     connectAbort.current?.abort()
     if (targetAttempt.current) connections.cancelAttempt(targetAttempt.current)
     const id = connectRequest.current

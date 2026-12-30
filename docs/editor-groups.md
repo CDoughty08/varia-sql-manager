@@ -17,6 +17,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 - **Execute, Cancel and Plan menu.** While idle, the primary button reads **Execute**, with **All** beside it as plain text.
   With text selected it reads **Run Selection**, and a filled label gives the lines (`Line N` / `Lines N–M`); a click inside
   the selection clears it and places the caret. The label is also filled for a previewed statement and for **Both dialects**.
+  If Connect opens, Run Selection keeps the selected text even if you switch tabs. Editing the script or changing its
+  target while connecting cancels the pending run. Choosing Stop also cancels it, even if you retry the connection. Review the query and run it again.
   Once the query is sent, the button becomes a red **Cancel** with a live timer (`1.4s`), in the same place and with the
   keyboard focus it had. A press cancels from the start, and the bar's other controls take no input, but the red button,
   the gray controls, the running color and text of the status bar and the output, and the tab's spinner appear only after
