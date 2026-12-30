@@ -160,6 +160,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
         if (current.unlockModalProjectId) ssisStudio.closeUnlockModal()
         if (current.vaultModalOpen) ssisStudio.closeVaultModal()
         if (current.newProjectModalOpen) ssisStudio.closeNewProjectModal()
+        if (current.blueprintUpdateModalOpen) ssisStudio.closeBlueprintUpdateModal()
       }
       previous = active
     })
@@ -386,14 +387,14 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       onCancelRequest={reqId => ssisStudio.cancelRequest(reqId)}
       onClose={() => ssisStudio.closeImportModal()}
     />}
-    {blueprintUpdateModalOpen && <BlueprintUpdateModal
+    {inSsisWorkspace && blueprintUpdateModalOpen && <ModalPortal><BlueprintUpdateModal
       initialFilter={blueprintUpdateFilter ?? undefined}
       connectionsByProject={connectionsByProject}
       onCheckUpdates={input => ssisStudio.checkBlueprintUpdates(input)}
       onPreviewReapply={input => ssisStudio.previewBlueprintReapply(input)}
       onReapply={input => ssisStudio.reapplyBlueprint(input)}
       onClose={() => ssisStudio.closeBlueprintUpdateModal()}
-    />}
+    /></ModalPortal>}
     {remoteHostsModalOpen && <RemoteHostsModal
       snapshot={remoteHosts}
       busy={busy}

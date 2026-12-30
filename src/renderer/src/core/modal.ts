@@ -1,15 +1,4 @@
-import { windows } from './windows'
-
-const isHiddenWorkspaceModal = (element: Element | null | undefined): boolean =>
-  typeof element?.closest === 'function' && !!element.closest('[data-workspace-hidden="true"]')
-
-const visibleModalsIn = (doc: Document): Element[] => {
-  if (typeof doc.querySelectorAll === 'function') {
-    return [...doc.querySelectorAll('[aria-modal="true"]')].filter(element => !isHiddenWorkspaceModal(element))
-  }
-  const single = typeof doc.querySelector === 'function' ? doc.querySelector('[aria-modal="true"]') : null
-  return single && !isHiddenWorkspaceModal(single) ? [single] : []
-}
+import { visibleModalsIn, windows } from './windows'
 
 /**
  * A modal dialog owns the keyboard and the workbench behind it: keys, menus, and the palette do not act while one is open.

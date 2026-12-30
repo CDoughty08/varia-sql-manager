@@ -5,8 +5,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventBus } from '../src/renderer/src/core/events'
+import { domFocusAdapter, returnFocusBeside } from '../src/renderer/src/core/focus'
 import { modalOpen, openModal } from '../src/renderer/src/core/modal'
 import { guardModals, syncModalInert } from '../src/renderer/src/core/modal-guard'
+import { watchModals } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider, useServiceSnapshot } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import QueryBar from '../src/renderer/src/QueryBar'
@@ -146,7 +148,7 @@ describe('UI-504 (#1732): Cross-Engine Split <-> File undo safety, edits counter
 })
 
 describe('UI-506 (#1734): hidden workspace modal guard and portaled SSIS modals on workspace switch', () => {
-  it('ignores [aria-modal="true"] inside [data-workspace-hidden="true"] in modal-guard, modalOpen, and openModal', () => {
+  it('ignores [aria-modal="true"] inside [data-workspace-hidden="true"] in modal-guard, modalOpen, openModal, watchModals, and focus restoration', async () => {
     const app = document.createElement('div')
     app.className = 'app'
     const header = document.createElement('header')
@@ -202,11 +204,44 @@ describe('UI-506 (#1734): hidden workspace modal guard and portaled SSIS modals 
     expect(sqlLayer.hasAttribute('inert')).toBe(false)
     expect(header.hasAttribute('inert')).toBe(false)
     expect(footer.hasAttribute('inert')).toBe(false)
+
+    // watchModals must treat a hidden-workspace modal as closed so opening a real main-window modal triggers opened().
+    const opened = vi.fn()
+    const stopWatching = watchModals(document, opened)
+    cleanups.push(() => stopWatching.dispose())
+    const visibleModal = document.createElement('div')
+    visibleModal.setAttribute('role', 'dialog')
+    visibleModal.setAttribute('aria-modal', 'true')
+    document.body.append(visibleModal)
+    cleanups.push(() => visibleModal.remove())
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1))
+    visibleModal.remove()
+
+    // domFocusAdapter.restore and returnFocusBeside must ignore hidden-workspace modals and restore focus to SQL workspace.
+    const focusActive = vi.fn()
+    const adapter = domFocusAdapter({
+      getSnapshot: () => ({ documents: [{ id: 'doc-1' }], activeId: 'doc-1' } as never),
+      focusActive
+    })
+    adapter.restore(undefined)
+    expect(focusActive).toHaveBeenCalledTimes(1)
+
+    const sqlButton = document.createElement('button')
+    sqlButton.textContent = 'SQL Target'
+    sqlLayer.append(sqlButton)
+    const otherwise = vi.fn()
+    returnFocusBeside(sqlButton, '.closing-dialog', otherwise)
+    expect(document.activeElement).toBe(sqlButton)
+    expect(otherwise).not.toHaveBeenCalled()
+
+    returnFocusBeside(null, '.closing-dialog', otherwise)
+    expect(otherwise).toHaveBeenCalledTimes(1)
   })
 
-  it('portals all 6 workspace-scoped SSIS modals to document.body and dismisses them on programmatic SSIS -> SQL switch', async () => {
+  it('portals all 7 workspace-scoped SSIS modals to document.body and dismisses them on programmatic SSIS -> SQL switch', async () => {
     const workspace = new WorkspaceService({ initial: 'ssis' })
     const studio = new SsisStudioService({ platform: 'win32', workspace } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    vi.spyOn(studio, 'checkBlueprintUpdates').mockResolvedValue({ instances: [] } as never)
     const publish = (next: object) => (studio as unknown as { publish(next: unknown): void }).publish({ ...studio.getSnapshot(), ...next })
     cleanups.push(() => { studio.dispose(); workspace.dispose() })
 
@@ -294,6 +329,11 @@ describe('UI-506 (#1734): hidden workspace modal guard and portaled SSIS modals 
         name: 'NewProjectModal',
         open: () => studio.openNewProjectModal('newSolution'),
         isOpen: () => studio.getSnapshot().newProjectModalOpen
+      },
+      {
+        name: 'BlueprintUpdateModal',
+        open: () => studio.openBlueprintUpdateModal(),
+        isOpen: () => studio.getSnapshot().blueprintUpdateModalOpen
       }
     ]
 
@@ -405,7 +445,7 @@ describe('UI-527 (#1755): QueryService.run post-gate drift checks, SafetyGuardSe
       serverVersion: '16.0',
       generation: 1,
       providerId: provider,
-      environment: 'Production' as const,
+      environment: 'Production' as string,
       lost: false
     }
     let liveConnection: typeof connection | undefined = connection
@@ -445,11 +485,12 @@ describe('UI-527 (#1755): QueryService.run post-gate drift checks, SafetyGuardSe
     }
   }
 
-  it.each(['database', 'disconnect', 'lost', 'generation', 'lockOn', 'lockOff'] as const)(
+  it.each(['database', 'disconnect', 'lost', 'generation', 'environment', 'lockOn', 'lockOff'] as const)(
     'aborts before api.execute if %s drifts during async safetyGate',
     async drift => {
       const h = queryGateHarness('sqlserver')
       if (drift === 'lockOff') h.documents.update(h.tab.id, { readOnlyLock: true })
+      if (drift === 'environment') h.connection.environment = 'Development'
       const gate = deferred<{ allowed: boolean }>()
       h.queries.setSafetyGate(() => gate.promise)
 
@@ -460,6 +501,7 @@ describe('UI-527 (#1755): QueryService.run post-gate drift checks, SafetyGuardSe
       if (drift === 'disconnect') h.setConnection(undefined)
       if (drift === 'lost') h.connection.lost = true
       if (drift === 'generation') h.connection.generation = 2
+      if (drift === 'environment') h.connection.environment = 'Production'
       if (drift === 'lockOn') h.documents.update(h.tab.id, { readOnlyLock: true })
       if (drift === 'lockOff') h.documents.update(h.tab.id, { readOnlyLock: false })
 

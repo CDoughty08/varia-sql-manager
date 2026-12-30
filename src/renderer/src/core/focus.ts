@@ -2,7 +2,7 @@ import { dialogWindowKind } from '../../../shared/popouts'
 import type { DocumentService } from '../services/documents'
 import { modalOpen, openModal, transientSurfaces as transient } from './modal'
 import { afterModalUninerts } from './modal-guard'
-import { mainDocument, windows } from './windows'
+import { mainDocument, visibleModalsIn, windows } from './windows'
 
 /** Where focus was before a menu or the quick input took it, and how to return there; the DOM version is `domFocusAdapter`. */
 export interface FocusAdapter { capture(): unknown; restore(target: unknown): void }
@@ -38,10 +38,7 @@ export function domFocusAdapter(
       return isElement(element) && element !== element.ownerDocument.body && !element.closest(transient) ? element : undefined
     },
     restore: target => {
-      const topModalOf = (doc: Document | null | undefined) => {
-        const list = doc?.querySelectorAll?.('[aria-modal="true"]')
-        return list?.length ? list[list.length - 1] : undefined
-      }
+      const topModalOf = (doc: Document | null | undefined) => visibleModalsIn(doc).at(-1)
       const mainModal = topModalOf(mainDocument())
       if (isElement(target) && target !== target.ownerDocument.body && target.isConnected && !target.ownerDocument.defaultView?.closed) {
         const modal = target.closest('[aria-modal="true"]')
@@ -220,7 +217,7 @@ const focusable = 'button:not(:disabled), input:not(:disabled), select:not(:disa
 export function returnFocusBeside(element: HTMLElement | null | undefined, closing: string, otherwise: () => void, main: Window | undefined = typeof window === 'undefined' ? undefined : window): void {
   const own = element?.isConnected ? element.ownerDocument : undefined, top = mainDocument()
   // A dialog over the main window holds every popout too, so the main window's comes before the element's own window.
-  const blocking = [top, ...own && own !== top ? [own] : []].flatMap(doc => Array.from(doc?.querySelectorAll?.('[aria-modal="true"]') ?? []).reverse())
+  const blocking = [top, ...own && own !== top ? [own] : []].flatMap(doc => visibleModalsIn(doc).reverse())
     .find(modal => isElement(modal) && !modal.closest(closing) && !(element && modal.contains(element)))
   if (isElement(blocking)) {
     // The closing modal may still be mounted while React commits its unmount, leaving `blocking` inert until then.
@@ -240,7 +237,7 @@ export function returnFocusBeside(element: HTMLElement | null | undefined, closi
     return
   }
   if (element?.isConnected && !element.ownerDocument.defaultView?.closed) returnFocusTo(element, main)
-  else if (top?.querySelector('[aria-modal="true"]')) afterModalUninerts(top, null, otherwise)
+  else if (visibleModalsIn(top).length > 0) afterModalUninerts(top, null, otherwise)
   else otherwise()
 }
 /** What takes the keyboard in a document that is a list: the list, or the header's first button while there is none (no access, a failed read, nothing

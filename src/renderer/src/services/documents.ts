@@ -347,7 +347,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       try { this.replaceModelValue(entry.model, combined, eol) }
       finally { entry.syncing = false }
       entry.edits++
-      const matchesSaved = !wasDirty || (entry.savedCrossBaseline !== undefined && entry.savedCrossBaseline.eol === eol && combined === entry.savedCrossBaseline.text)
+      const matchesSaved = !wasDirty || (entry.savedCrossBaseline !== undefined && entry.savedCrossBaseline.eol === eol && entry.model.getValue() === entry.savedCrossBaseline.text)
       const savedVersionId = matchesSaved ? entry.model.getAlternativeVersionId() : null
       const dirty = this.isEntryDirty({ ...document, savedVersionId }, entry)
       this.replace(id, { crossView: 'file', activePane: 'primary', savedVersionId, dirty })
