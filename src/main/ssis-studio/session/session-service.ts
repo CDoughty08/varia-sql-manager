@@ -69,6 +69,7 @@ export class SsisStudioSessionService {
   private readonly projectLifecycle: SsisProjectLifecycle
   private readonly packageOps: SsisPackageOps
   private replaceEpoch = 0
+  private queuedCloseAllEpoch?: number
   private userOpenEpoch = 0
   private readonly solutionEpochs = new Map<string, number>()
   private readonly projectEpochs = new Map<string, number>()
@@ -129,6 +130,10 @@ export class SsisStudioSessionService {
   }
 
   getReplaceEpoch(): number { return this.replaceEpoch }
+  /** Close requests invalidate starts immediately, before the workspace queue can remove handles. */
+  isSolutionClosing(solutionId: string): boolean {
+    return this.queuedCloseAllEpoch !== undefined || this.solutionEpochs.has(solutionId)
+  }
   getUserOpenEpoch(): number { return this.userOpenEpoch }
   async getWorkspace(): Promise<SsisWorkspaceSnapshot> { return this.buildSnapshot() }
   getActiveWorkspaceRoot(): string | undefined { return activeSolutionOf(this.sessions, this.activeSolutionId)?.canonicalRoot }
@@ -332,7 +337,9 @@ export class SsisStudioSessionService {
     }
 
     const epoch = this.advanceReplaceEpoch()
+    this.queuedCloseAllEpoch = epoch
     return this.serializeWorkspaceOp(async () => {
+      if (this.queuedCloseAllEpoch === epoch) this.queuedCloseAllEpoch = undefined
       if (epoch !== this.replaceEpoch) return this.buildSnapshot()
       const priorSolutions = [...this.sessions.values()]
       this.sessions.clear()
@@ -522,6 +529,7 @@ export class SsisStudioSessionService {
 
   reset(): void {
     this.advanceReplaceEpoch()
+    this.queuedCloseAllEpoch = undefined
     const priorSolutions = [...this.sessions.values()]
     this.sessions.clear()
     this.activeSolutionId = null

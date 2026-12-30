@@ -184,7 +184,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       releaseLocalLongRun: runId => this.executionCtrl.releaseLocalLongRun(runId)
     })
     this.executionCtrl = new SsisExecutionController(host, this.execReducer)
-    this.lifecycleCtrl = new SsisWorkspaceLifecycleController(host)
+    this.lifecycleCtrl = new SsisWorkspaceLifecycleController(host, this.executionCtrl.packageRuns)
     this.connPkgCtrl = new SsisConnectionsAndPackagesController(host)
     this.searchLibCtrl = new SsisSearchAndLibrariesController(host)
     this.diagDiffCtrl = new SsisDiagnosticsAndDiffController(host)
@@ -289,6 +289,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const refresh = refreshSig !== null && refreshSig !== this.lastRefreshSignature
     const listsLibraries = Boolean(this.api.ssisStudio?.listSharedScripts || this.api.ssisStudio?.listBlueprints)
     const opened = refresh && listsLibraries ? reconciled.addedSolutionIds : []
+    for (const closed of reconciled.closedEvents) this.executionCtrl.packageRuns.cancelStarts(new Set(closed.packageIds))
     this.patch(opened.length > 0 ? { ...reconciled.patch, librariesLoading: [...current.librariesLoading, ...opened] } : reconciled.patch)
     this.syncContextStore(!reconciled.workspaceCleared, reconciled.activeWorkspace.trusted, this.dirtyMap.size > 0)
     for (const closed of reconciled.closedEvents) {

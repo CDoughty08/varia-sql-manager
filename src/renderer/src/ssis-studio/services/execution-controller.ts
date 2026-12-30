@@ -27,7 +27,8 @@ import type {
 import type { Disposable } from '../../core/types'
 import type { LongRunService } from '../../services/long-runs'
 import type { SsisExecutionEventReducer } from './execution-reducer'
-import { SsisPackageRunGuard } from './package-run-guard'
+import { SsisPackageRunGuard, type PendingLaunch } from './package-run-guard'
+import { promptLimits } from '../../../../shared/actions/prompts'
 import { isExecutionActive, unwrap, type SsisPackageExecutionState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot, projectByIdInWorkspaces } from './workspace-collection'
 
@@ -147,20 +148,25 @@ export class SsisExecutionController {
   }
 
   async confirmActiveExecutions(scope?: ExecutionScopeFilter): Promise<boolean> {
-    const active = this.activeExecutionEntries(scope)
-    if (active.length === 0) return true
+    const target = this.resolveTargetPackages(scope)
+    const active = new Set(this.activeExecutionEntries(scope).map(([id]) => id))
+    for (const id of this.packageRuns.pendingStarts()) {
+      if (!target || target.has(id)) active.add(id)
+    }
+    if (active.size === 0) return true
     if (!this.host.api.confirmAction) return true
     const names: string[] = []
-    for (const [pkgId] of active) {
-      const label = this.packageDisplayName(pkgId)
+    for (const pkgId of active) {
+      const label = this.packageDisplayName(pkgId).slice(0, promptLimits.tabName).replace(/[\uD800-\uDBFF]$/, '')
       if (label && !names.includes(label)) names.push(label)
       if (names.length >= 5) break
     }
-    const result = await this.host.api.confirmAction({ prompt: 'ssisStopRuns', facts: { count: active.length, names } })
+    const result = await this.host.api.confirmAction({ prompt: 'ssisStopRuns', facts: { count: active.size, names } })
     return !this.host.isDisposed() && result.ok && result.value === 'stop'
   }
 
   async stopActiveExecutions(scope?: ExecutionScopeFilter): Promise<void> {
+    this.packageRuns.cancelStarts(this.resolveTargetPackages(scope), true)
     const toStop = this.activeExecutionEntries(scope)
     if (toStop.length === 0) return
     const stopCalls: Promise<unknown>[] = []
@@ -180,10 +186,10 @@ export class SsisExecutionController {
   }
 
   startLocalExecution(input: SsisStartExecutionInput, packageName: string, requestedAtMs = Date.now()): Promise<SsisStartExecutionResult> {
-    return this.packageRuns.start(input.packageId, () => this.launch(input, packageName, requestedAtMs))
+    return this.packageRuns.start(input.packageId, state => this.launch(input, packageName, requestedAtMs, state))
   }
 
-  private async launch(input: SsisStartExecutionInput, packageName: string, requestedAtMs: number): Promise<SsisStartExecutionResult> {
+  private async launch(input: SsisStartExecutionInput, packageName: string, requestedAtMs: number, state: PendingLaunch): Promise<SsisStartExecutionResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.startExecution) {
       return {
@@ -205,7 +211,19 @@ export class SsisExecutionController {
     const closings = this.viewerClosings.get(input.packageId)
     const pendingToken = this.reducer.rememberPendingStart(input.packageId, requestedAtMs)
     try {
-      const result = unwrap(await ssis.startExecution(effectiveInput))
+      const reply = await ssis.startExecution(effectiveInput)
+      if (state.cancelled) {
+        if (reply.ok && reply.value.supported) {
+          const { runId } = reply.value
+          this.reducer.rememberRunPackageTombstone(runId, input.packageId)
+          if (state.handledRunId !== runId) {
+            const stop = await this.packageRuns.stopLocalExecution(runId).catch(() => undefined)
+            if (stop && (stop.stopped || !stop.found)) this.packageRuns.settleStoppedRun(input.packageId, runId)
+          }
+        }
+        return { supported: false, reason: 'host-unavailable', message: 'Package startup was canceled.' }
+      }
+      const result = unwrap(reply)
       if (this.host.isDisposed()) return result
       if (result.supported) {
         const curSnap = this.host.getSnapshot()

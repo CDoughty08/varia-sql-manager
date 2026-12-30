@@ -24,6 +24,7 @@ import { SsisWinFormsService } from '../src/main/ssis-studio/winforms'
 import { RemoteWinFormsClient } from '../src/main/ssis-studio/remote-winforms-client'
 import { SsisDeployCoordinator } from '../src/main/ssis-studio/deploy-handlers'
 import { SsisDiffService } from '../src/main/ssis-studio/diff'
+import { SsisExecutionService } from '../src/main/ssis-studio/execution'
 import { SsisExtensionsService } from '../src/main/ssis-studio/extensions'
 import { SsisPluginsService } from '../src/main/ssis-studio/plugins'
 import { listSsisBlueprints } from '../src/main/ssis-studio/blueprints'
@@ -254,6 +255,10 @@ function createMockBackend(): MockBackendHarness {
         return { stored: true } as unknown as SsisStudioMainMethods[M]['result']
       }
 
+      if (method === 'ssisStudio.readPackageXml') {
+        return { packageName: 'Test', packageXml: '<DTS:Executable />' } as unknown as SsisStudioMainMethods[M]['result']
+      }
+
       if (method === 'ssisStudio.closeSolution' || method === 'ssisStudio.unloadProject') {
         return { ok: true } as unknown as SsisStudioMainMethods[M]['result']
       }
@@ -440,6 +445,57 @@ describe('labels of open solutions shown under one name', () => {
 })
 
 describe('PR 6 — Multi-Solution Main Process, Scoped Teardown & Band Contention Guard', () => {
+  it.each([false, true])('blocks launches as soon as close is queued behind another teardown (all=%s)', async all => {
+    const { root, mock, session } = createHarness()
+    const open = (path: string) => session.openStandaloneFromDialogPath(path, undefined, 'add')
+    const secondPath = makeStandaloneDtsx(root, 'Second.dtsx')
+    const first = await open(makeStandaloneDtsx(root, 'First.dtsx'))
+    const second = await open(secondPath)
+    const third = await open(makeStandaloneDtsx(root, 'Third.dtsx'))
+    let finishFirst!: () => void
+    let finishReads!: () => void
+    mock.setDelay('ssisStudio.closeSolution:', new Promise<void>(resolve => { finishFirst = resolve }))
+    mock.setDelay('ssisStudio.readPackageXml:', new Promise<void>(resolve => { finishReads = resolve }))
+    const blocked = session.closeSolution({ solutionId: first.solutionId! })
+    const start = vi.fn().mockResolvedValue({ supported: false, reason: 'runtime-missing', message: 'Test host' })
+    const execution = new SsisExecutionService({
+      session,
+      trust: { isTrusted: async () => true },
+      client: { supported: true, start, resume: vi.fn(), stop: vi.fn(), reset: vi.fn(), getActiveRuns: () => [] }
+    })
+    const launches = Promise.allSettled([second, third].map(solution =>
+      execution.start({ packageId: solution.standalonePackage!.id, scope: 'package' })
+    ))
+    await vi.waitFor(() => expect(mock.calls.filter(c => c.method === 'ssisStudio.readPackageXml')).toHaveLength(2))
+    const close = session.closeSolution(all ? { all: true } : { solutionId: second.solutionId! })
+    try {
+      finishReads()
+      const [closing, sibling] = await launches
+      expect(closing).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/canceled/i) }) })
+      expect(sibling.status).toBe(all ? 'rejected' : 'fulfilled')
+      expect(start.mock.calls.map(([params]) => params.packageId)).toEqual(all ? [] : [third.standalonePackage!.id])
+    } finally {
+      finishFirst()
+      await Promise.all([blocked, close])
+    }
+    expect(session.isSolutionClosing(second.solutionId!)).toBe(false)
+    const reopened = await open(secondPath)
+    await execution.start({ packageId: reopened.standalonePackage!.id, scope: 'package' })
+    expect(start.mock.calls.at(-1)?.[0].packageId).toBe(reopened.standalonePackage!.id)
+  })
+
+  it('clears a superseded close-all when a replacement does not open', async () => {
+    const { root, session } = createHarness()
+    const current = await session.openStandaloneFromDialogPath(makeStandaloneDtsx(root, 'Live.dtsx'))
+    const close = session.closeSolution({ all: true })
+    expect(session.isSolutionClosing(current.solutionId!)).toBe(true)
+    const replacement = session.openRecent('missing-recent')
+    await close
+    await expect(replacement).resolves.toBeNull()
+    expect(session.isSolutionClosing(current.solutionId!)).toBe(false)
+    expect(session.resolvePackageTarget(current.standalonePackage!.id).solutionId).toBe(current.solutionId)
+  })
+
   it('opens multiple solutions/projects/standalone packages concurrently via mode: "add", deduplicates canonical paths, enforces maxOpenSolutions = 12, and defaults to mode: "replace"', async () => {
     const { root, mock, session } = createHarness()
     const solA = makeFixtureSolution(root, 'SolA', { projectName: 'ProjA', packageNames: ['A1.dtsx'] })

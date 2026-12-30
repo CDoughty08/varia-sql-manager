@@ -11,6 +11,7 @@ import type {
   SsisWorkspaceSnapshot
 } from '../../../../shared/ssis-studio/contracts'
 import { isPackageDirtyDoc } from './changed-files'
+import type { SsisPackageRunGuard } from './package-run-guard'
 import {
   unwrap,
   waitForNextPaint,
@@ -34,7 +35,7 @@ export class SsisWorkspaceLifecycleController {
   private restoreSeq = 0
   private inFlightRestoreCallback: ((snapshot: SsisWorkspaceSnapshot) => void) | undefined
 
-  constructor(private readonly host: SsisServiceHost) {}
+  constructor(private readonly host: SsisServiceHost, private readonly packageRuns: SsisPackageRunGuard) {}
 
   bumpRestoreSeq(): void {
     this.restoreSeq += 1
@@ -358,13 +359,15 @@ export class SsisWorkspaceLifecycleController {
     const closingEntireWorkspace = closeAll || workspaces.length <= 1
     const execScope = closingEntireWorkspace ? undefined : { projectIds: closingProjectIds, packageIds: closingPackageIds }
 
-    await this.host.runBusy(async () => {
+    await this.packageRuns.whileClosing(closingPackageIds, () => this.host.runBusy(async () => {
       if (!await this.host.confirmActiveExecutions(execScope)) return
       if (!await this.host.confirmDirty(closingEntireWorkspace ? undefined : closingProjectIds, {
         commitDiscard: false,
         ...(closingEntireWorkspace ? {} : { packageIds: closingPackageIds })
       })) return
-      await this.host.stopActiveExecutions(execScope)
+      // Send close in the same turn. Waiting for one slow stop would let another
+      // package finish reading and launch before main learns its owner is closing.
+      const stopping = this.host.stopActiveExecutions(execScope)
       this.bumpRestoreSeq()
 
       const ipcArgs: SsisCloseSolutionInput | undefined = closeAll
@@ -372,7 +375,8 @@ export class SsisWorkspaceLifecycleController {
         : (explicitId || workspaces.length > 1)
           ? { solutionId: targetSol!.solutionId }
           : undefined
-      const next = unwrap(ipcArgs ? await ssis.closeSolution(ipcArgs) : await ssis.closeSolution())
+      const [closed] = await Promise.all([ipcArgs ? ssis.closeSolution(ipcArgs) : ssis.closeSolution(), stopping])
+      const next = unwrap(closed)
 
       if (closingEntireWorkspace) {
         this.host.dirtyMap.clear()
@@ -399,7 +403,7 @@ export class SsisWorkspaceLifecycleController {
           heatMapEnabledByPackage: {}
         })
       }
-    })
+    }))
   }
 
   async loadProject(projectId: string): Promise<void> {

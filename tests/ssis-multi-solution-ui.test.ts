@@ -8,6 +8,7 @@ import type { SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { connectionAccent } from '../src/shared/theme/connection-colors'
 import { stylesheetRules } from './fixtures/css-rules'
+import { deferred } from './fixtures/documents'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import SolutionExplorerPane, { type SolutionExplorerProps } from '../src/renderer/src/ssis-studio/explorer/SolutionExplorerPane'
@@ -131,6 +132,163 @@ function makeMockWorkbench(themeMode: 'dark' | 'light' = 'dark'): Workbench {
     ssisStudio: { subscribe: emptyListeners, getSnapshot: () => studioSnap }
   } as unknown as Workbench
 }
+
+describe('Closing solutions while an SSIS package is starting', () => {
+  const standalone: SsisWorkspaceSnapshot = {
+    kind: 'standalone', solutionId: 'sln-a', name: 'Load.dtsx', displayLocation: 'C:\\Work\\Load.dtsx',
+    trusted: true, vaultAvailable: true, projects: [],
+    hostState: { supported: true, status: 'standby', installedBands: ['16.0'] },
+    standalonePackage: {
+      id: 'pkg-a', name: 'Load.dtsx', relativePath: 'Load.dtsx', entryPoint: true,
+      protectionLevel: 'DontSaveSensitive', executableCount: 1, hasLayoutSidecar: false
+    }
+  }
+  const other = makeSolution('sln-b', {
+    name: 'Staging.sln', projectId: 'proj-b', projectName: 'Staging', packageId: 'pkg-b', packageName: 'Stage.dtsx'
+  })
+  const runA = { runId: 'run-a', packageId: 'pkg-a', packageName: 'Load.dtsx', scope: 'package', targetBand: '16.0' } as const
+  const runB = { ...runA, runId: 'run-b', packageId: 'pkg-b', packageName: 'Stage.dtsx' }
+  const started = { ...runA, type: 'started', ssisHostPid: 1001, skippedExecutableIds: [] } as const
+  const completed = {
+    type: 'completed', runId: 'run-a', packageId: 'pkg-a', status: 'cancelled', elapsedMs: 10,
+    errorCount: 0, warningCount: 0, droppedEvents: 0, message: ''
+  } as const
+  const stopPrompt = { prompt: 'ssisStopRuns', facts: { count: 1, names: ['Load.dtsx'] } }
+
+  async function pendingLaunch(answer: 'cancel' | 'stop', sibling?: 'pending' | 'running', dirtyAnswer: 'discard' | 'cancel' = 'discard') {
+    const workspace = sibling ? makeMultiSnapshot([standalone, other], 'sln-b') : standalone
+    const empty: SsisWorkspaceSnapshot = {
+      kind: 'none', name: '', displayLocation: '', trusted: false, vaultAvailable: true, projects: [], hostState: standalone.hostState
+    }
+    const reply = deferred<void>()
+    const confirmAction = vi.fn(async () => ({ ok: true as const, value: answer }))
+    const closeSolution = vi.fn(async (options?: { all?: boolean }) => ({
+      ok: true, value: sibling && !options?.all ? makeMultiSnapshot([other]) : empty
+    }))
+    const stopExecution = vi.fn(async ({ runId }: { runId: string }) => ({ ok: true, value: { runId, stopped: true, found: true } }))
+    const service = new SsisStudioService({
+      platform: 'win32', confirmAction,
+      confirmClose: async () => ({ ok: true, value: dirtyAnswer }),
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: workspace }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { available: true, entries: [] } }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        onExecutionEvent: () => () => {},
+        startExecution: async ({ packageId }: { packageId: string }) => {
+          await reply.promise
+          return { ok: true, value: { supported: true, pauseAtStart: false, ...(packageId === 'pkg-a' ? runA : runB) } }
+        },
+        closeSolution, stopExecution
+      } as never
+    })
+    cleanups.push(() => service.dispose())
+    await vi.waitFor(() => expect(service.getSnapshot().workspaces).toHaveLength(sibling ? 2 : 1))
+    if (sibling === 'running') service.applyExecutionEvent({ ...started, ...runB })
+    const launches = (sibling === 'pending' ? [runA, runB] : [runA]).map(({ packageId, packageName }) =>
+      service.startLocalExecution({ packageId, scope: 'package', pauseAtStart: false }, packageName))
+    return {
+      service, confirmAction, closeSolution, stopExecution,
+      async release() { reply.resolve(); await Promise.all(launches) }
+    }
+  }
+
+  it('preserves the pending launch if the user cancels closing the last solution', async () => {
+    const { service, confirmAction, closeSolution, stopExecution, release } = await pendingLaunch('cancel')
+    await service.closeSolution()
+    await release()
+    service.applyExecutionEvent(started)
+    expect(confirmAction).toHaveBeenCalledWith(stopPrompt)
+    expect(closeSolution).not.toHaveBeenCalled()
+    expect(stopExecution).not.toHaveBeenCalled()
+    expect(service.getSnapshot().executionsByPackage['pkg-a']).toMatchObject({ runId: 'run-a', status: 'running' })
+  })
+
+  it('keeps startup intact if the unsaved edits question cancels close after agreeing to stop', async () => {
+    const { service, confirmAction, closeSolution, stopExecution, release } = await pendingLaunch('stop', undefined, 'cancel')
+    const dirty = service.registerDirtyDocument({ id: 'pkg:pkg-a', name: 'Load.dtsx', revision: 1 }, async () => true)
+    await service.closeSolution()
+    await release()
+    expect(confirmAction).toHaveBeenCalledWith(stopPrompt)
+    expect(closeSolution).not.toHaveBeenCalled()
+    expect(stopExecution).not.toHaveBeenCalled()
+    expect(service.getSnapshot().executionsByPackage['pkg-a']).toMatchObject({ runId: 'run-a', status: 'starting' })
+    dirty.dispose()
+  })
+
+  it('stops a late reply after closing the last solution and never restores its execution or performance state', async () => {
+    const { service, confirmAction, stopExecution, release } = await pendingLaunch('stop')
+    const begin = vi.fn(() => ({ dispose: vi.fn() }))
+    service.useLongRuns({ begin })
+    await service.closeSolution()
+    expect(service.getSnapshot().workspace.kind).toBe('none')
+    await release()
+    service.applyExecutionEvent(started)
+    service.applyExecutionEvent(completed)
+    expect(service.getSnapshot().executionsByPackage).toEqual({})
+    expect(service.getSnapshot().perfByPackage).toEqual({})
+    expect(begin).not.toHaveBeenCalled()
+    expect(confirmAction).toHaveBeenCalledWith(stopPrompt)
+    expect(stopExecution).toHaveBeenCalledWith({ runId: 'run-a' })
+  })
+
+  it('only prompts for and stops the pending launch belonging to the closed solution', async () => {
+    const { service, confirmAction, stopExecution, release } = await pendingLaunch('stop', 'pending')
+    await service.closeSolution({ solutionId: 'sln-a' })
+    expect(service.getSnapshot().workspaces.map(w => w.solutionId)).toEqual(['sln-b'])
+    await release()
+    expect(confirmAction).toHaveBeenCalledWith(stopPrompt)
+    expect(stopExecution).toHaveBeenCalledExactlyOnceWith({ runId: 'run-a' })
+    expect(service.getSnapshot().executionsByPackage).toEqual({
+      'pkg-b': expect.objectContaining({ runId: 'run-b', status: 'starting' })
+    })
+  })
+
+  it('counts and stops a launch once when started arrives before close and the reply arrives after it', async () => {
+    const { service, confirmAction, stopExecution, release } = await pendingLaunch('stop')
+    service.applyExecutionEvent(started)
+    await service.closeSolution()
+    await release()
+    expect(confirmAction).toHaveBeenCalledExactlyOnceWith(stopPrompt)
+    expect(stopExecution).toHaveBeenCalledExactlyOnceWith({ runId: 'run-a' })
+    expect(service.getSnapshot().executionsByPackage).toEqual({})
+  })
+
+  it('does not prompt, stop or restore a run that completed before close but still has a pending start reply', async () => {
+    const { service, confirmAction, stopExecution, release } = await pendingLaunch('stop')
+    service.applyExecutionEvent(started)
+    service.applyExecutionEvent({ ...completed, status: 'succeeded' })
+    await service.closeSolution()
+    await release()
+    expect(service.getSnapshot().workspace.kind).toBe('none')
+    expect(confirmAction).not.toHaveBeenCalled()
+    expect(stopExecution).not.toHaveBeenCalled()
+    expect(service.getSnapshot().executionsByPackage).toEqual({})
+  })
+
+  it('sends close to main while another package is still stopping so a pending launch cannot finish preflight', async () => {
+    const { service, confirmAction, closeSolution, stopExecution, release } = await pendingLaunch('stop', 'running')
+    const slowStop = deferred<void>()
+    stopExecution.mockImplementationOnce(async ({ runId }) => {
+      await slowStop.promise
+      return { ok: true, value: { runId, stopped: true, found: true } }
+    })
+    const closing = service.closeSolution({ all: true })
+    try {
+      await vi.waitFor(() => expect(stopExecution).toHaveBeenCalledWith({ runId: 'run-b' }))
+      expect(closeSolution).toHaveBeenCalledWith({ all: true })
+      expect(confirmAction).toHaveBeenCalledWith({
+        prompt: 'ssisStopRuns', facts: { count: 2, names: expect.arrayContaining(['Load.dtsx', 'Stage.dtsx']) }
+      })
+    } finally {
+      slowStop.resolve()
+      await closing
+      await release()
+    }
+    expect(service.getSnapshot().executionsByPackage).toEqual({})
+  })
+})
 
 describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites', () => {
   it('opens 2 solutions additively, updates per-solution metadata, and scopes closeSolution teardown strictly to the closed solution', async () => {

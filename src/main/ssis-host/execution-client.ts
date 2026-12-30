@@ -67,6 +67,8 @@ export interface SsisHostExecutionTransport {
 }
 
 export interface HostExecutionStartParams {
+  /** Main-only ownership check for launches still awaiting a host probe or staging. */
+  readonly isCurrent?: () => boolean
   readonly trusted: boolean
   readonly packageId: string
   readonly packageName: string
@@ -124,6 +126,7 @@ interface ActiveRunEntry {
   generation?: number
   requestId?: number
   stopping: boolean
+  stopRequest?: Promise<SsisStopExecutionResult>
   settled: boolean
   done: Promise<void>
   readonly pendingWideRows: Map<string, PendingWideRow>
@@ -383,7 +386,8 @@ export class SsisHostExecutionClient {
         }
       }
 
-      if (this.resetEpoch !== epoch) {
+      // Until the run is registered below, a scoped solution close cannot find it to stop it.
+      if (this.resetEpoch !== epoch || params.isCurrent?.() === false) {
         return {
           supported: false,
           reason: 'host-unavailable',
@@ -475,6 +479,18 @@ export class SsisHostExecutionClient {
     if (!entry) {
       return { runId, stopped: false, found: false }
     }
+    // Renderer stop and solution teardown can overlap. Share the entire stop/cancel/kill sequence.
+    if (entry.stopRequest) return entry.stopRequest
+    entry.stopRequest = this.stopRun(entry)
+    try {
+      return await entry.stopRequest
+    } finally {
+      entry.stopRequest = undefined
+    }
+  }
+
+  private async stopRun(entry: ActiveRunEntry): Promise<SsisStopExecutionResult> {
+    const { runId } = entry.snapshot
     entry.stopping = true
     const host = entry.host
 
@@ -562,7 +578,7 @@ export class SsisHostExecutionClient {
         pinnedGeneration = staged.generation
         entry.generation = staged.generation
         // If stop() or reset() was invoked while chunked staging was in flight, abort the stage and exit without launching execution.
-        if (entry.stopping || this.resetEpoch !== epoch) {
+        if (entry.stopping || this.resetEpoch !== epoch || params.isCurrent?.() === false) {
           await host.abortStage?.(staged.stageId, { generation: staged.generation }).catch(() => {})
           this.emit({
             type: 'completed',
