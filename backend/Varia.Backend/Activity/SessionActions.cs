@@ -615,12 +615,14 @@ internal sealed partial class SessionActions
             command.Parameters.Add(new SqlParameter(parameter.Name, parameter.Type) { Value = value(parameter) ?? DBNull.Value, Size = parameter.Size > 0 ? parameter.Size : 0 });
         // SqlSequentialTextReader.ReadAsync does not wire CancellationToken into the underlying TDS socket read, so
         // cancel the command directly on budget/user cancellation (matching LivePlanSampler / ActualPlanCapture).
+        token.ThrowIfCancellationRequested();
         using var cancel = token.Register(() =>
         {
             try { command.Cancel(); }
             catch (Exception error) when (error is InvalidOperationException or SqlException or ObjectDisposedException) { }
         });
-        var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, token).ConfigureAwait(false);
+        var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, CancellationToken.None).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         return await ReadSequentialPlanRowAsync(reader, statement.Columns, maxUtf8Bytes, command.Cancel, token).ConfigureAwait(false);
     }
 

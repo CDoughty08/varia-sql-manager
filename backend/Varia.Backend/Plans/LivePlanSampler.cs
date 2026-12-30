@@ -63,12 +63,17 @@ internal sealed class LivePlanSampler(ILiveHost host, LiveGates gates, string co
             command.CommandText = LivePlanSql.For(profile?.EngineEdition, profile?.Major);
             command.Parameters.Add("@spid", SqlDbType.Int).Value = target.Spid;
             command.Parameters.Add("@client", SqlDbType.UniqueIdentifier).Value = target.ServerConnectionId;
+            budget.Token.ThrowIfCancellationRequested();
             using var cancel = budget.Token.Register(() => Cancel(command));
-            await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, budget.Token);
-            if (!await reader.ReadAsync(budget.Token) || reader.GetInt32(0) != 1)
+            await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, CancellationToken.None);
+            budget.Token.ThrowIfCancellationRequested();
+            if (!await reader.ReadAsync(CancellationToken.None) || reader.GetInt32(0) != 1)
                 return Error("PERMISSION_DENIED", profile?.EngineEdition == 5 ? "Live Plan requires VIEW DATABASE STATE or an administrator on this Azure SQL tier." : LiveErrors.PermissionMessage);
-            await reader.NextResultAsync(budget.Token);
-            if (!await reader.ReadAsync(budget.Token) || await reader.IsDBNullAsync(0, budget.Token)) return Phase("waiting");
+            budget.Token.ThrowIfCancellationRequested();
+            await reader.NextResultAsync(CancellationToken.None);
+            budget.Token.ThrowIfCancellationRequested();
+            if (!await reader.ReadAsync(CancellationToken.None) || await reader.IsDBNullAsync(0, CancellationToken.None)) return Phase("waiting");
+            budget.Token.ThrowIfCancellationRequested();
             using var text = reader.GetTextReader(0);
             var xml = new StringBuilder();
             var buffer = new char[8192];

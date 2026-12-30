@@ -162,6 +162,79 @@ internal static class HostChecks
             check(inspectingPool.Returned >= 4 && inspectingPool.NonZeroReturns == 0 && zeroInitAdvanceOk && overflowRejected && disposedRejected,
                 $"ZeroingBufferWriter zeroes entire backing arrays on every growth and Dispose (returned={inspectingPool.Returned}, nonZero={inspectingPool.NonZeroReturns}, zeroInit={zeroInitAdvanceOk}, overflow={overflowRejected}, disposed={disposedRejected})");
 
+            // #1791: JsonBridge.ParseControl(sensitive: true) must zero the entire backing array even when ToJson throws mid-write before Utf8JsonWriter flushes.
+            var parsePool = new ZeroCheckPool();
+            var rawBuf = new System.Buffers.ArrayBufferWriter<byte>();
+            var msgWriter = new MsgPackWriter(rawBuf);
+            msgWriter.WriteMapHeader(2);
+            msgWriter.WriteString("password");
+            msgWriter.WriteString("MIDWRITE_SECRET_PAYLOAD_987654321");
+            msgWriter.WriteString("bad");
+            msgWriter.WriteBinary([0xDE, 0xAD]);
+            var malformedSecretPayload = rawBuf.WrittenSpan.ToArray();
+            var parseFailed = false;
+            try { JsonBridge.ParseControl(malformedSecretPayload, sensitive: true, parsePool); }
+            catch (ProtocolException ex) when (ex.Code == "TYPE") { parseFailed = true; }
+            check(parseFailed && parsePool.Returned >= 1 && parsePool.NonZeroReturns == 0,
+                $"JsonBridge.ParseControl(sensitive: true) zeroes the full backing buffer on mid-write ProtocolException (failed={parseFailed}, returned={parsePool.Returned}, nonZero={parsePool.NonZeroReturns})");
+
+            // #1791: ProtocolHost.Request must zero body on every early-exit path (malformed envelope, invalid request id, invalid params, MaxInFlight BUSY).
+            {
+                var requestMethod = typeof(ProtocolHost).GetMethod("Request", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                using var tempStream = new MemoryStream();
+                var protoHost = new ProtocolHost(Stream.Null, tempStream, () => new StubDispatcher(), Json, new HostOptions { MaxInFlight = 0, Exit = _ => { }, Diagnostic = _ => { } });
+                var secretBytes = System.Text.Encoding.UTF8.GetBytes("EARLY_EXIT_SECRET_TOKEN");
+                var badEnvelopeBody = (byte[])secretBytes.Clone();
+                _ = requestMethod.Invoke(protoHost, [new FrameHeader(FrameKind.Request, (uint)badEnvelopeBody.Length, 1, 0), badEnvelopeBody]);
+                var validBusyBody = JsonBridge.Encode(new { method = "connections.connect", @params = new { password = "BUSY_SECRET_VALUE" } }, Json);
+                _ = requestMethod.Invoke(protoHost, [new FrameHeader(FrameKind.Request, (uint)validBusyBody.Length, 2, 0), validBusyBody]);
+                var badIdBody = JsonBridge.Encode(new { method = "connections.connect", @params = new { password = "BADID_SECRET_VALUE" } }, Json);
+                _ = requestMethod.Invoke(protoHost, [new FrameHeader(FrameKind.Request, (uint)badIdBody.Length, 0, 0), badIdBody]);
+                check(badEnvelopeBody.All(b => b == 0) && validBusyBody.All(b => b == 0) && badIdBody.All(b => b == 0),
+                    "ProtocolHost.Request zeroes body bytes on malformed envelope, invalid id, and MaxInFlight BUSY early exits");
+            }
+
+            // #1791: RequestRegistry.Register must enforce Capacity atomically under concurrent bursts without overshoot.
+            {
+                const int cap = 8;
+                const int workers = 32;
+                var registry = new Varia.Backend.Common.RequestRegistry(cap, "test");
+                var startGate = new ManualResetEventSlim(false);
+                var succeeded = 0;
+                var busy = 0;
+                var peak = 0;
+                var sources = Enumerable.Range(0, workers).Select(_ => new CancellationTokenSource()).ToArray();
+                try
+                {
+                    var tasks = Enumerable.Range(0, workers).Select(idx => Task.Run(() =>
+                    {
+                        startGate.Wait();
+                        try
+                        {
+                            registry.Register($"req-{idx}", "conn-1", sources[idx]);
+                            Interlocked.Increment(ref succeeded);
+                            var c = registry.Count;
+                            int prev;
+                            while (c > (prev = Volatile.Read(ref peak))) Interlocked.CompareExchange(ref peak, c, prev);
+                        }
+                        catch (RequestException ex) when (ex.Code == "BUSY")
+                        {
+                            Interlocked.Increment(ref busy);
+                        }
+                    })).ToArray();
+                    startGate.Set();
+                    Task.WhenAll(tasks).GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    registry.ForgetAll();
+                    foreach (var cts in sources) cts.Dispose();
+                    startGate.Dispose();
+                }
+                check(succeeded == cap && busy == workers - cap && registry.Count == cap && peak <= cap,
+                    $"RequestRegistry enforces Capacity atomically under concurrent bursts (succeeded={succeeded}, busy={busy}, count={registry.Count}, peak={peak})");
+            }
+
             // The answer comes at the deadline while the handler is still running: test.park ends only when Release lets it, so
             // an answer that waited for the handler would never come. CancelAfter never fires early, so a deadline rounded to
             // whole seconds answers at 1000 ms or later every time, while a starved CI runner fires the 100 ms timer that late
