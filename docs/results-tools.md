@@ -561,11 +561,10 @@ fold in [narrow panes](#narrow-and-short-panes).
 
 ![The same in the Light theme](images/results-tabs-light.png)
 
-- A tab row of results then comparisons. When the selected result is a solo **Table** (or **Plan set**) with no Pivot
-  and no active filters, its row/column facts and **Save Results As** sit inline at the right end of that row so the
-  grid reclaims the second bar's height. Once a Pivot exists or filter chips are active, a view bar appears beneath with
-  the view tabs (**Table** / **Pivot**), facts, filter chips, Pivot status and **Save Results As**. A comparison never has
-  that bar: its facts and filter chips sit at the end of the tab row, and Save is in its own toolbar.
+- The top row holds the result tabs, then the comparisons. The row below shows **Table** (or **Plan set**), the row
+  and column counts, any filter chips and **Save Results As**. A **Pivot** and its status share this row. Adding the
+  first filter or removing the last keeps the grid in place. A comparison shows its counts and filters at the end of
+  the tab row and has Save in its own toolbar.
 - Numeric columns (`int`, `bigint`, `smallint`, `tinyint`, `decimal`, `numeric`, `money`, `smallmoney`, `float`, `real`,
   and BigQuery `INT64`, `NUMERIC`, `BIGNUMERIC`, `FLOAT64`) right-align their cells and column headers with tabular
   figures; column names are semibold ahead of their muted monospace SQL types. Transposed grids keep cells left-aligned
@@ -586,9 +585,10 @@ fold in [narrow panes](#narrow-and-short-panes).
 - Arrow keys, Home and End move and select; each row is one Tab stop. No scroll bar wraps the grid; the Messages strip
   opens itself when both tab rows, the grid's minimum height (or a small finished result's) and the strip fit.
 - An overfull row scrolls sideways (wheel too), keeps the selection in view and fades the hiding edge.
-- In a short pane rows fold so the grid keeps its header and two rows: first everything shares one row (counts move to the
-  status line), then in the shortest pane the grid shows alone. A comparison, whose toolbar and notices need room too,
-  first leaves out the line that sums up selected cells.
+- In a short pane the two rows of tabs share one row and the counts move to the status line. In the shortest pane
+  the tabs fold away. With two or more results, select the number beside **Results** to open **Go to Result…**.
+  Choose a result to focus its grid or press Escape to return to the number. A comparison first leaves out the line
+  that sums up selected cells to keep room for its toolbar and notices.
 - Peek's rows are never tabs.
 
 **Overflow picker.** With tabs hidden, a "+12" button at the row's end opens a themed list of every result (Pivots
@@ -696,9 +696,10 @@ Each toolbar folds to fit its own editor group. **Export All Results to Excel** 
 tools) first, already in a window of the default size, then **Results as Tabs**. The search box then loses its magnifier, Previous and Next buttons.
 Clear stays available. Enter, Shift+Enter, F3 and Shift+F3 still step through matches. **Choose Columns**,
 **Transposed**, **Headers** and **Compare Results** fold next, followed by **Sort text by**, **White space** and
-finally Column Profile, Row Size and Pivot Results. The search field narrows last. Below 400 px the tools move to a second
-row, while the outcome stays in the first between the view tabs and the output's buttons (in **Messages**, **Execution
-plan** and **Client Statistics**, which have no such tools, the summary has the second row), so search, **Cells**, **Columns**, **Both**, **⋯** and **Close Results** stay available.
+finally Column Profile, Row Size and Pivot Results. The search field narrows last. When the output pane is narrower
+than 730 px, the tools move to a second toolbar row, whether the pane is below or beside the editor. The outcome stays
+between the view tabs and the output buttons. In **Messages**, **Execution plan** and **Client Statistics**, the
+summary uses the second row.
 
 Use **⋯** to reach folded tools, including **Results as Tabs**, **Choose Columns…** and
 **Choose Headers…** while transposed. The menu also includes **Go to Result…**, the Cell Preview and

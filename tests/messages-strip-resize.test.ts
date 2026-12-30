@@ -5,6 +5,8 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MessageEntry } from '../src/shared/contracts'
+import { effectiveRules } from '../src/shared/commands/effective'
+import { emptyShortcutFile } from '../src/shared/commands/shortcut-schema'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { gridLimits as g } from '../src/renderer/src/grid/constants'
@@ -36,7 +38,7 @@ beforeEach(() => {
   const restore = (['clientHeight', 'offsetHeight'] as const).map(name => {
     const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)
     Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get(this: HTMLElement) {
-      if (name === 'clientHeight') return this.classList.contains('output-content') ? view : this.classList.contains('rs-stack') ? 400 : 0
+      if (name === 'clientHeight') return this.matches('.output-content, .rt-root') ? view : this.classList.contains('rs-stack') ? 400 : 0
       if (!this.classList.contains('messages-strip')) return 0
       return this.dataset.open === undefined ? g.messagesStripLine : Number.parseFloat(this.style.height) || automatic
     } })
@@ -214,6 +216,82 @@ describe('the Messages strip', () => {
     finish('q3', 'info', 3)
     expect(pane.strip()).toBeNull()
     await vi.waitFor(() => expect(document.activeElement).toBe(pane.host.querySelector('[data-output-tab="results"]')))
+  })
+  it('offers the picker beside Results only while multiple results have no row of tabs', async () => {
+    const f = fixture(), id = f.query('tabs.sql')
+    f.output.setGridSetting(id, 'layout', 'tabs')
+    view = 64
+    live(f, id, 'one', 'info')
+    const pane = f.mount(id)
+    const jump = () => pane.host.querySelector<HTMLButtonElement>('button[aria-label^="Go to Result,"]')
+    const tab = () => pane.host.querySelector<HTMLButtonElement>('[data-output-tab="results"]')!
+    expect(jump()).toBeNull()
+    live(f, id, 'two', 'info', 2)
+    const button = jump()!
+    expect(button.getAttribute('aria-label')).toBe('Go to Result, 2 results')
+    expect(button.closest('[role="tablist"], [role="tab"]')).toBeNull()
+    expect(button.textContent).toBe('2')
+    expect(button.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(button.title).toContain(f.keybindings.lookup('output.goToResult')!.text)
+    act(() => f.keybindings.setRules(effectiveRules('win32', { ...emptyShortcutFile, bindings: [
+      { command: 'output.goToResult', key: 'mod+shift+o', remove: true }, { command: 'output.goToResult', key: 'mod+shift+f9' }
+    ] }).rules))
+    expect(button.title).toContain('Ctrl+Shift+F9')
+    expect(button.getAttribute('aria-keyshortcuts')).toBe('Control+Shift+F9')
+    act(() => { tab().click() })
+    expect(document.querySelector('[data-results-picker]')).toBeNull()
+    act(() => { button.focus(); button.click() })
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    const press = (key: string) => act(() => { document.querySelector<HTMLInputElement>('[data-results-picker] input')!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key })) })
+    press('Escape')
+    expect(document.activeElement).toBe(button)
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    act(() => { button.click() })
+    press('ArrowDown')
+    press('Enter')
+    const second = f.results.getSnapshot()[id].sets[1].key
+    expect(f.results.getSnapshot()[id].focused).toBe(second)
+    expect(document.activeElement?.getAttribute('data-result-entry')).toBe(second)
+    button.focus()
+    view = g.resultTabsHeight + g.headerHeight + 2 * g.rowHeight + scrollbarSize() + g.selectionSummaryHeight + g.stackBorder
+    relayout()
+    expect(pane.host.querySelector('.rt-root')?.getAttribute('data-fold')).toBe('one')
+    expect(jump()).toBeNull()
+    await vi.waitFor(() => expect(document.activeElement).toBe(tab()))
+    view--
+    relayout()
+    expect(jump()?.textContent).toBe('2')
+    act(() => f.output.show(id, 'messages'))
+    view = 420
+    relayout()
+    expect(jump()).toBeNull()
+    view = 64
+    relayout()
+    expect(jump()?.textContent).toBe('2')
+    act(() => jump()!.click())
+    expect(pane.host.querySelector('[data-output-tab="results"]')?.getAttribute('aria-selected')).toBe('true')
+    press('Escape')
+    act(() => f.output.setGridSetting(id, 'layout', 'stacked'))
+    expect(jump()).toBeNull()
+  })
+  it('keeps the picker when an open Messages strip leaves zero grid height', () => {
+    const f = fixture(), id = f.query('tabs.sql')
+    f.output.setGridSetting(id, 'layout', 'tabs')
+    live(f, id, 'two', 'server', 2)
+    const pane = f.mount(id)
+    const root = pane.host.querySelector<HTMLElement>('.rt-root')!
+    Object.defineProperties(root, {
+      clientWidth: { value: 580 },
+      clientHeight: { get: () => pane.toggle().getAttribute('aria-expanded') === 'true' ? 0 : 320 }
+    })
+    act(() => pane.toggle().click())
+    relayout()
+    expect(root.dataset.fold).toBe('none')
+    expect(pane.host.querySelector('.rt-folded-picker')?.textContent).toBe('2')
+    act(() => pane.toggle().click())
+    relayout()
+    expect(root.dataset.fold).toBeUndefined()
+    expect(pane.host.querySelector('.rt-folded-picker')).toBeNull()
   })
   it('leaves room for one whole grid in either layout, even over empty results', () => {
     for (const layout of ['stacked', 'tabs'] as const) {

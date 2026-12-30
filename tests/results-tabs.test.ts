@@ -209,27 +209,24 @@ describe('results as tabs', () => {
     expect(tabWindow(1000, 999, 64)).toEqual([936, 999])
   })
 
-  it('need one tab row for a solo Table and two when the view bar shows, plus the grid floor, for the Messages strip', () => {
+  it('reserve both tab rows for every Table and the comparison toolbar instead of the view row for a comparison', () => {
     const { results, one, three, diff } = fixture()
     const tab = results.getSnapshot().t1, floor = minGridHeight(scrollbarSize())
-    // Result 1 is a solo Table without filters: Smart 2-Bar hides .rt-views and reclaims viewTabsHeight.
-    expect(tabsNeed(tab)).toBe(g.resultTabsHeight + floor)
+    const rows = g.resultTabsHeight + g.viewTabsHeight
+    expect(tabsNeed(tab)).toBe(rows + floor)
     const settled = new Map(tab.settled)
     settled.set(`${tab.sets[0].descriptor.generation}:${tab.sets[0].descriptor.resultId}`, { rows: 1, strip: false })
     const small = tabsNeed({ ...tab, settled })
-    expect(small).toBeLessThan(g.resultTabsHeight + floor)
-    expect(small).toBeGreaterThan(g.resultTabsHeight)
+    expect(small).toBeLessThan(rows + floor)
+    expect(small).toBeGreaterThan(rows)
     // A completed empty result now has as much room for its message as a one-row set has for its row and summary.
     settled.set(`${tab.sets[0].descriptor.generation}:${tab.sets[0].descriptor.resultId}`, { rows: 0, strip: false })
     expect(tabsNeed({ ...tab, settled })).toBe(small)
-    expect(tabsFold(tabsNeed({ ...tab, settled }), scrollbarSize(), false)).toBeUndefined()
+    expect(tabsFold(small)).toBeUndefined()
     const empty = tabsLeast({ ...tab, settled })
-    expect(tabsFold(empty, scrollbarSize(), false)).toBeUndefined()
-    // A comparison shows its toolbar over the same rows.
-    const compared = { ...tab.sets[0], descriptor: { ...tab.sets[0].descriptor, kind: 'diff' as const } }
-    expect(tabsLeast({ ...tab, sets: [compared, ...tab.sets.slice(1)], settled })).toBe(empty + g.comparisonBarHeight)
-    // Result 3 has a Pivot, so it renders .rt-views and needs both tab rows; a comparison has its toolbar instead.
-    expect(tabsNeed({ ...tab, focused: three })).toBe(g.resultTabsHeight + g.viewTabsHeight + floor)
+    expect(tabsFold(empty)).toBeUndefined()
+    expect(tabsLeast({ ...tab, focused: diff, settled })).toBe(empty - g.viewTabsHeight + g.comparisonBarHeight)
+    expect(tabsNeed({ ...tab, focused: three })).toBe(rows + floor)
     expect(tabsNeed({ ...tab, focused: diff })).toBe(g.resultTabsHeight + g.comparisonBarHeight + floor)
     expect(tabsNeed({ ...tab, focused: diff, comparisonNotices: new Map([[diff, 2]]) })).toBe(g.resultTabsHeight + g.comparisonBarHeight + floor + 2 * g.comparisonNoticeHeight)
     expect(tabsNeed({ ...tab, sets: [], focused: undefined })).toBe(0)
@@ -241,10 +238,10 @@ describe('results as tabs', () => {
     draw()
     expect(names(resultTabs())).toEqual(['Result 1', 'Result 2', 'Result 3', 'Result 1 → Result 2'])
     expect(chosen(resultTabs())).toBe('Result 1')
-    // Solo Table without filters collapses .rt-views and shows inline facts + Save in .rt-results.
-    expect(viewTabs()).toHaveLength(0)
-    expect(all('.rt-results .rt-inline-right .rt-facts')).toHaveLength(1)
-    expect(all('.rt-results .rt-inline-right .rt-save')).toHaveLength(1)
+    expect(names(viewTabs())).toEqual(['Table'])
+    expect(all('.rt-views .rt-facts')).toHaveLength(1)
+    expect(all('.rt-views .rt-save')).toHaveLength(1)
+    expect(all('.rt-results .rt-inline-right')).toHaveLength(0)
     expect(grids()).toEqual([one])
     expect([...mountedGrids]).toEqual([one])
     // Drawn again with the same selection, the grid is the same one, not built again.
@@ -252,10 +249,9 @@ describe('results as tabs', () => {
     draw()
     expect(all('[data-grid]')[0].dataset.instance).toBe(built)
     expect(all('[data-grid]')[0].dataset.focused).toBe('true')
-    // In Smart 2-Bar mode (solo Table), the tab panel is labelled by the active result tab.
     const panel = all('[role="tabpanel"]')[0]
-    expect(document.getElementById(panel.getAttribute('aria-labelledby')!)?.textContent).toBe('Result 1')
-    // Result 3 has a Pivot: .rt-views expands with Table and Pivot view tabs, and aria-labelledby points to the active view tab.
+    expect(document.getElementById(panel.getAttribute('aria-labelledby')!)).toBe(viewTabs()[0])
+    // Result 3 has a Pivot alongside its Table.
     act(() => { resultTabs()[2].click() })
     draw()
     expect(results.getSnapshot().t1.focused).toBe(three)
@@ -270,7 +266,7 @@ describe('results as tabs', () => {
     // Another group and back: Result 3's tab returns to the Pivot it showed.
     act(() => { resultTabs()[0].click() })
     draw()
-    expect(viewTabs()).toHaveLength(0)
+    expect(chosen(viewTabs())).toBe('Table')
     expect(grids()).toEqual([one])
     act(() => { resultTabs()[2].click() })
     draw()
@@ -485,7 +481,7 @@ describe('results as tabs', () => {
     draw()
     // A group's tab says what goes with it.
     expect(closer('Result 3').title).toBe('Close Result 3 and its Pivot')
-    // Closing the Pivot that shows selects its Table, collapses .rt-views (solo Table), and focuses Result 3's tab.
+    // Closing the Pivot that shows leaves the focus on its Table in the same row.
     act(() => { resultTabs()[2].click() })
     draw()
     act(() => { viewTabs()[1].click() })
@@ -493,9 +489,9 @@ describe('results as tabs', () => {
     closer('Pivot of Result 3').focus()
     act(() => { closer('Pivot of Result 3').click() })
     draw()
-    expect(viewTabs()).toHaveLength(0)
+    expect(names(viewTabs())).toEqual(['Table'])
     expect(grids()).toEqual([three])
-    expect(document.activeElement).toBe(resultTabs()[2])
+    expect(document.activeElement).toBe(viewTabs()[0])
     expect(client.released()).toEqual([803])
     // Closing the selected group selects the next item and focuses its tab.
     closer('Result 3').focus()
@@ -630,7 +626,7 @@ describe('the Tabs layout in a short pane', () => {
     expect(tabsFold(g.resultTabsHeight + need - 1, 10)).toBe('none')
     // The results pane at its 100 px minimum, under its toolbar: the grid alone.
     expect(tabsFold(64, 10)).toBe('none')
-    // Smart 2-Bar mode (solo Table, one tab row): skips 'one' and stays unfolded until a single row no longer fits.
+    // Comparisons have a single tab row and skip 'one'.
     expect(tabsFold(g.resultTabsHeight + need, 10, false)).toBeUndefined()
     expect(tabsFold(g.resultTabsHeight + need - 1, 10, false)).toBe('none')
   })
@@ -1001,11 +997,11 @@ describe('moving through the results as tabs', () => {
     draw()
     expect(document.activeElement).toBe(viewTabs()[1])
     expect(document.activeElement?.getAttribute('aria-selected')).toBe('true')
-    // From a view tab to a solo Table result (no view row): focus moves cleanly to its result tab.
+    // Moving from a Pivot to another result keeps the focus in the view row.
     act(() => { results.focusEntry('t1', results.getSnapshot().t1.sets[0].key) })
     draw()
-    expect(document.activeElement).toBe(resultTabs()[0])
-    expect(document.activeElement?.textContent).toBe('Result 1')
+    expect(document.activeElement).toBe(viewTabs()[0])
+    expect(document.activeElement?.textContent).toBe('Table')
     // To a comparison, which has no view tabs: the focus goes to its tab in the result row.
     act(() => { results.focusEntry('t1', results.getSnapshot().t1.comparisons[0].key) })
     draw()
@@ -1031,28 +1027,38 @@ describe('moving through the results as tabs', () => {
     expect(document.activeElement).toBe(resultTabs()[3])
   })
 
-  it('expand .rt-views when a solo Table has active filter chips and collapse back cleanly with focus rescue', () => {
+  it('keep the Table, facts, Save and grid in place through the first and last filter', () => {
     const { results, one, draw, resultTabs, viewTabs, all } = fixture()
     draw()
-    expect(all('.rt-views')).toHaveLength(0)
-    expect(all('.rt-results .rt-inline-right .rt-facts')).toHaveLength(1)
-    expect(document.getElementById(all('[role="tabpanel"]')[0].getAttribute('aria-labelledby')!)?.textContent).toBe('Result 1')
-    // Adding a filter chip expands .rt-views so FilterChips have room and wires aria-labelledby to the Table view tab.
     const tab = results.getSnapshot().t1
+    const height = tabsNeed(tab), least = tabsLeast(tab)
+    const row = all('.rt-views')[0], table = viewTabs()[0], first = resultTabs()[0]
+    const facts = all('.rt-views .rt-facts')[0], save = all('.rt-views .rt-save')[0], grid = all('[data-grid]')[0]
+    const stable = () => {
+      expect(all('.rt-views')[0]).toBe(row)
+      expect(viewTabs()[0]).toBe(table)
+      expect(resultTabs()[0]).toBe(first)
+      expect(all('.rt-views .rt-facts')[0]).toBe(facts)
+      expect(all('.rt-views .rt-save')[0]).toBe(save)
+      expect(all('[data-grid]')[0]).toBe(grid)
+      expect(tabsNeed(tab)).toBe(height)
+      expect(tabsLeast(tab)).toBe(least)
+      expect(document.getElementById(all('[role="tabpanel"]')[0].getAttribute('aria-labelledby')!)).toBe(table)
+    }
+    expect(viewTabs().map(t => t.textContent)).toEqual(['Table'])
+    expect(all('.rt-views .rs-filters')).toHaveLength(0)
+    stable()
     const sorts = tab.sorts as Map<string, NonNullable<ReturnType<typeof tab.sorts.get>>>
     sorts.set(one, {
       keys: [], filters: [{ filter: { op: 'keepRows', rows: [0] }, label: '1 selected row' }],
       applied: [], sorting: false, approximate: false, stale: false
     })
     draw()
-    expect(all('.rt-views')).toHaveLength(1)
+    stable()
     expect(all('.rt-results .rt-inline-right')).toHaveLength(0)
-    expect(viewTabs().map(t => t.textContent)).toEqual(['Table'])
     // The facts and filters share the part of the row that is cut off for want of room; Save comes after it.
     expect(all('.rt-views > .result-about > :is(.rt-facts, .rs-filters)')).toHaveLength(2)
     expect(all('.rt-views > .result-about ~ .rt-save')).toHaveLength(1)
-    expect(document.getElementById(all('[role="tabpanel"]')[0].getAttribute('aria-labelledby')!)?.textContent).toBe('Table')
-    // Removing the last filter chip collapses .rt-views back to 2-bar mode and rescues focus to Result 1 tab.
     const remove = all<HTMLButtonElement>('.rs-filter-remove')[0]
     remove.focus()
     const removeFilter = vi.spyOn(results, 'removeFilter').mockImplementation(() => {
@@ -1062,10 +1068,9 @@ describe('moving through the results as tabs', () => {
     act(() => { remove.click() })
     draw()
     expect(removeFilter).toHaveBeenCalled()
-    expect(all('.rt-views')).toHaveLength(0)
-    expect(all('.rt-results .rt-inline-right .rt-facts')).toHaveLength(1)
-    expect(document.activeElement).toBe(resultTabs()[0])
-    expect(document.getElementById(all('[role="tabpanel"]')[0].getAttribute('aria-labelledby')!)?.textContent).toBe('Result 1')
+    stable()
+    expect(all('.rt-views .rs-filters')).toHaveLength(0)
+    expect(document.activeElement).toBe(table)
   })
 })
 

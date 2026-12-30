@@ -1,5 +1,10 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type MouseEvent, type WheelEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { commandDescriptor } from '../../../shared/commands/catalog'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { useKeybindingLabel } from '../core/useCommand'
+import { useFocusLost } from '../kit/focus-lost'
+import { withKey } from '../query-context'
 import Icon from '../Icon'
 import MultiRunSummary, { targetPhaseInfo } from '../results/MultiRunSummary'
 import { distinctName, entryName, entrySecondary, hasMultiSummary, isSummaryActive, pivotOutOfDate, setKey, spokenName, summaryEntryKey, targetOfEntry, transposedView, type EntryKey, type GridSort, type GridViewState, type ResultGroup, type ResultSetEntry, type TabResults } from '../results/ResultsService'
@@ -122,16 +127,6 @@ function statementLabel(group: ResultGroup, index: number): string {
   return name || `Statement ${(group.table.entry.descriptor.statementSlot ?? index) + 1}`
 }
 
-/** Whether the Tabs layout renders the `.rt-views` sub-bar: hidden for Summary, for a comparison (its own toolbar names it,
- *  and a kind chip pressed there must not move that toolbar, so its filters show in the row of tabs) and for a solo Table
- *  view with no Pivot, no statement sub-tabs, and no active filters. */
-export function showsViewRow(group: ReturnType<typeof selectedGroup>, sort?: GridSort, statements = 1): boolean {
-  if (!group) return false
-  if (statements > 1) return true
-  if (group.pivot) return true
-  return (sort?.filters.length ?? 0) > 0
-}
-
 /** The room the Tabs layout needs before the Messages strip opens by itself: its tab row(s), any notice
  *  strips, a comparison's toolbar, and the selected grid at its minimum height (or its rows' height when settled and
  *  shorter). */
@@ -143,11 +138,9 @@ export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> &
   const content = settledContent(tab, undefined, turned, [entry])[0]
   const noticeHeight = entryNoticesHeight(tab, entry)
   // A grid's height counts a caption Tabs does not draw, which leaves room for its strip but not for a comparison's toolbar.
-  const minHeight = minGridHeight(scrollbarSize()) + noticeHeight + (entry.descriptor.kind === 'diff' ? g.comparisonBarHeight : 0)
-  const group = tab.groups ? selectedGroup({ ...tab, groups: tab.groups, comparisons: tab.comparisons ?? [] }) : undefined
-  const statements = tab.groups ? statementGroupsOf({ groups: tab.groups, multi: tab.multi }, group).length : 1
-  const viewBar = tab.groups ? (showsViewRow(group, tab.sorts?.get(entry.key), statements) ? g.viewTabsHeight : 0) : g.viewTabsHeight
-  return g.resultTabsHeight + viewBar + Math.min(minHeight, content ?? minHeight)
+  const comparison = entry.descriptor.kind === 'diff'
+  const minHeight = minGridHeight(scrollbarSize()) + noticeHeight + (comparison ? g.comparisonBarHeight : 0)
+  return g.resultTabsHeight + (comparison ? 0 : g.viewTabsHeight) + Math.min(minHeight, content ?? minHeight)
 }
 
 /** The least the Tabs layout stays usable in: its rows of tabs over a grid at its minimum height, however few rows it has (in
@@ -215,13 +208,23 @@ function spokenTopItem(item: TopItem): string {
   return item.number ? `${item.name}, ${item.number}` : item.name
 }
 
+/** A sibling of the output tablist, so the Results tab keeps its own action and arrow keys. */
+function FoldedResults({ count, open, toggle, onFocusLost }: { count: number; open: boolean; toggle(button: HTMLButtonElement): void; onFocusLost(): void }) {
+  const key = useKeybindingLabel('output.goToResult')
+  return <button ref={useFocusLost<HTMLButtonElement>(onFocusLost)} type="button" className="rt-folded-picker"
+    aria-haspopup="dialog" aria-expanded={open} aria-label={`Go to Result, ${formatCount(count)} results`} aria-keyshortcuts={key?.aria}
+    title={withKey(commandDescriptor('output.goToResult').title, key)} onClick={event => toggle(event.currentTarget)}>
+    {formatCount(count)}<Icon name="chevron-down" />
+  </button>
+}
+
 /**
  * A run's results one at a time: a row of tabs for its groups ("Result 3") and comparisons (or for multi-server runs:
  * Summary → Combined (k/N) → per-server tabs → Differences), the selected group's view/statement sub-bar beneath, and
  * the active Summary or grid panel.
  */
-export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: string; tab: TabResults; visible?: boolean }) {
-  const { results, resultsSearch, gestures } = useWorkbench()
+export default function ResultsTabs({ tabId, tab, visible = true, pickerHost }: { tabId: string; tab: TabResults; visible?: boolean; pickerHost?: HTMLElement | null }) {
+  const { results, resultsSearch, gestures, output } = useWorkbench()
   const rootRef = useRef<HTMLDivElement>(null)
   const id = useId()
   const sets = tab.sets, running = tab.status === 'running'
@@ -231,7 +234,8 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
   const group = selectedGroup(tab)
   const statementGroups = statementGroupsOf(tab, group)
   const sort = selected ? tab.sorts.get(selected.key) : undefined
-  const showViewRow = !summaryActive && showsViewRow(group, sort, statementGroups.length)
+  // Every Table keeps its view row, so a first filter or Pivot leaves the grid in place.
+  const showViewRow = !!group
   const comparisonNotices = useComparisonNotices(tab.sets)
   const noticeHeight = summaryActive ? 0 : entryNoticesHeight({ ...tab, comparisonNotices }, selected)
   const at = Math.max(0, selectedItem(tab, items))
@@ -447,12 +451,17 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
 
   useLayoutEffect(() => {
     const root = rootRef.current
-    if (!visible || !root) return
-    const measure = () => setFold(summaryActive ? undefined : tabsFold(root.clientHeight, undefined, showViewRow, noticeHeight))
+    if (!root) return
+    // The toolbar count stays visible over other output views. Their inert Results layer still has the same bounds.
+    // An open Messages strip can leave a measured grid with width but no height at all.
+    const measure = () => {
+      const height = root.clientHeight
+      setFold(summaryActive ? undefined : height === 0 && root.clientWidth > 0 ? 'none' : tabsFold(height, undefined, showViewRow, noticeHeight))
+    }
     measure()
     const observer = observeResize(root, measure)
     return () => observer.dispose()
-  }, [visible, !hasActiveView, summaryActive, showViewRow, noticeHeight])
+  }, [!hasActiveView, summaryActive, showViewRow, noticeHeight])
   useLayoutEffect(() => {
     const root = rootRef.current, active = root?.ownerDocument.activeElement
     if (effectiveFold !== 'none' || !root) return
@@ -482,7 +491,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
     const requests = pickerRequests.subscribe(requested => { if (requested === tabId && pickerRequests.take(tabId)) open() })
     return () => { requests.dispose(); root?.removeEventListener('varia-dismiss-output', dismiss) }
   }, [tabId, visible])
-  const pickerAnchor = () => foldRef.current === 'none' ? rootRef.current : overflowRef.current ?? rootRef.current?.querySelector<HTMLElement>('.rt-results')
+  const pickerAnchor = () => foldRef.current === 'none' ? pickerHost?.querySelector<HTMLElement>('.rt-folded-picker') ?? rootRef.current : overflowRef.current ?? rootRef.current?.querySelector<HTMLElement>('.rt-results')
   const closePicker = (restore: boolean) => {
     setPicking(false)
     const from = pickerFrom.current
@@ -535,15 +544,22 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
   const stale = !!group && pivotOutOfDate(tab, group)
   const labelledBy = summaryActive
     ? tabIdOf(summaryEntryKey, 'result')
-    : group && showViewRow && (views.length > 1 || statementGroups.length <= 1)
+    : group && (views.length > 1 || statementGroups.length <= 1)
       ? tabIdOf(selected!.key, 'view')
-      : group && showViewRow && statementGroups.length > 1 && !collapseStatements
+      : group && !collapseStatements
         ? `${tabIdOf(items[at]?.key ?? selected!.key, 'result')} ${tabIdOf(group.table.key, 'stmt')}`
         : tabIdOf(items[at]?.key ?? selected!.key, 'result')
   const cached = tab.summary?.job?.cacheHit === true || targetOfEntry(tab, selected)?.job?.cacheHit === true
   const budget = tab.summary?.budget ?? tab.multiSummary?.budget
 
   return <div ref={rootRef} className="rt-root" data-fold={effectiveFold} data-compact={!showViewRow || undefined} data-summary={summaryActive || undefined} onFocus={trackFocus} onBlur={trackBlur}>
+    {pickerHost && effectiveFold === 'none' && tab.groups.length > 1 && createPortal(
+      <FoldedResults count={tab.groups.length} open={picking} onFocusLost={() => pickerHost.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })}
+        toggle={button => {
+          if (!visible) output.show(tabId, 'results')
+          pickerFrom.current = picking ? undefined : button
+          setPicking(!picking)
+        }} />, pickerHost)}
     <div className="rt-results" data-tab-row="result" onKeyDown={resultKey}>
       <div className="rt-strip" ref={stripRef} role="tablist" aria-label="Results and comparisons" onScroll={onStripScroll} onWheel={wheel}>
         {shown.map((item, place) => {
@@ -582,21 +598,18 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
       {hidden > 0 && <button ref={overflowRef} type="button" className="rt-overflow" aria-haspopup="dialog" aria-expanded={picking}
         aria-label={`All results, views and comparisons; ${formatCount(hidden)} not shown as tabs`} title="All results, views and comparisons (Go to Result…)"
         onClick={() => { pickerFrom.current = undefined; setPicking(open => !open) }}>+{formatCount(hidden)}<Icon name="chevron-down" /></button>}
-      {!showViewRow && selected && <div className="rt-inline-right">
-        {group ? <>
-          <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
-          <SaveView tabId={tabId} entry={selected} name={spokenName(selected)} />
-        </> : <span className="result-about">
+      {!group && selected && <div className="rt-inline-right">
+        <span className="result-about">
           {/* A comparison: its toolbar has its Save Results As. */}
           <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
           <FilterChips tabId={tabId} entry={selected} name={spokenName(selected)} sort={sort} refocus={refocusView} />
-        </span>}
+        </span>
       </div>}
       {picking && visible && <ResultsPicker tabId={tabId} tab={tab} anchor={pickerAnchor} selected={summaryActive ? summaryEntryKey : selected?.key} onPick={pick} onClose={closePicker} />}
     </div>
-    {showViewRow && selected && <div className="rt-views">
+    {group && selected && <div className="rt-views">
       {statementGroups.length > 1 && (collapseStatements
-        ? <select className="rt-stmt-select" aria-label="Statement" value={group?.table.key ?? statementGroups[0].table.key}
+        ? <select className="rt-stmt-select" aria-label="Statement" value={group.table.key}
             onChange={event => { const target = statementGroups.find(item => item.table.key === event.target.value); if (target) select(groupView(target)) }}>
             {statementGroups.map((stmtGroup, index) => <option key={stmtGroup.table.key} value={stmtGroup.table.key}>{statementLabel(stmtGroup, index)}</option>)}
           </select>
@@ -608,7 +621,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
                 onClick={() => select(groupView(stmtGroup))}>{statementLabel(stmtGroup, index)}</button>
             })}
           </div>)}
-      {group && (statementGroups.length <= 1 || views.length > 1) && <div className="rt-view-tabs" role="tablist" aria-label={`Views of ${distinctName(group.table.entry, tab.sets)}`} data-tab-row="view" onKeyDown={viewKey}>
+      {(statementGroups.length <= 1 || views.length > 1) && <div className="rt-view-tabs" role="tablist" aria-label={`Views of ${distinctName(group.table.entry, tab.sets)}`} data-tab-row="view" onKeyDown={viewKey}>
         {views.map(view => {
           const on = view.key === selected.key, pivot = view.view === 'pivot', marked = pivot && stale
           return <div key={view.key} className="rt-view" data-tab-entry={view.key} data-selected={on || undefined}>
@@ -625,7 +638,7 @@ export default function ResultsTabs({ tabId, tab, visible = true }: { tabId: str
         <ViewFacts key={selected.key} entry={selected} sort={sort} totalBatches={entryTotalBatches(tab, selected)} cached={cached} />
         <FilterChips tabId={tabId} entry={selected} name={spokenName(selected)} sort={sort} refocus={refocusView} />
       </span>
-      {group?.pivot && selected.key === group.pivot.key && !tab.bare && <PivotMark key={`mark:${group.pivot.key}`} tabId={tabId} entry={selected} name={selectedName} ordinal={group.ordinal} source={distinctName(group.table.entry, tab.sets)} stale={stale} running={running} refocus={refocusView} />}
+      {group.pivot && selected.key === group.pivot.key && !tab.bare && <PivotMark key={`mark:${group.pivot.key}`} tabId={tabId} entry={selected} name={selectedName} ordinal={group.ordinal} source={distinctName(group.table.entry, tab.sets)} stale={stale} running={running} refocus={refocusView} />}
       <SaveView tabId={tabId} entry={selected} name={spokenName(selected)} />
     </div>}
     <div className="rt-panel" role="tabpanel" id={id + 'panel'} aria-labelledby={labelledBy}>

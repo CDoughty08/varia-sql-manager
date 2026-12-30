@@ -53,7 +53,7 @@ export const timelineSeries: readonly ChartSeries[] = [
   { index: 1, label: 'Pending units', color: pendingColor, style: 'line' },
   { index: 2, label: 'Completed units', color: completedColor, style: 'line' }
 ]
-/** The line a statistic names: the header is the chart's key while the chart shows. */
+/** The statistics double as the chart's key while the chart shows. */
 const LineKey = ({ index }: { readonly index: number }) => <i className="bq-timeline-key" style={{ background: `var(${cssVariable(timelineSeries[index].color)})` }} aria-hidden="true" />
 
 /** Docked ChartView Slot Timeline rendering BigQuery's timeline[] samples over elapsed time. */
@@ -127,19 +127,22 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
 
   if (!timeline.length) return null
 
+  // In a short pane the wrapped key can fill the entire viewport above a manually opened chart.
+  const keyBelow = compact && !collapsed
+  const stats = <div className="bq-plan-timeline-stats">
+    <span>{!collapsed && <LineKey index={0} />}Peak active: <strong>{formatPlanCount(built.peakActive)}</strong></span>
+    <span>{!collapsed && <LineKey index={1} />}Peak pending: <strong>{formatPlanCount(built.peakPending)}</strong></span>
+    <span>{!collapsed && <LineKey index={2} />}Completed: <strong>{formatPlanCount(built.maxCompleted)}</strong></span>
+    <span>Slot time: <strong>{formatSlotTime(totalSlotMs ?? built.maxSlotMs)}</strong></span>
+    <span>Last sample: <strong>{formatPlanMs(built.lastSampleMs)}</strong></span>
+  </div>
   return <section ref={dockRef} className="bq-plan-timeline" aria-label="Slot timeline" data-collapsed={collapsed || undefined}>
     <div className="bq-plan-timeline-head">
       <button ref={toggleRef} type="button" className="bq-plan-timeline-toggle" aria-expanded={!collapsed} onClick={() => setOverride(!collapsed)}>
         <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
         <strong>Slot Timeline</strong>
       </button>
-      <div className="bq-plan-timeline-stats">
-        <span>{!collapsed && <LineKey index={0} />}Peak active: <strong>{formatPlanCount(built.peakActive)}</strong></span>
-        <span>{!collapsed && <LineKey index={1} />}Peak pending: <strong>{formatPlanCount(built.peakPending)}</strong></span>
-        <span>{!collapsed && <LineKey index={2} />}Completed: <strong>{formatPlanCount(built.maxCompleted)}</strong></span>
-        <span>Slot time: <strong>{formatSlotTime(totalSlotMs ?? built.maxSlotMs)}</strong></span>
-        <span>Last sample: <strong>{formatPlanMs(built.lastSampleMs)}</strong></span>
-      </div>
+      {!keyBelow && stats}
     </div>
     {!collapsed && <div className="bq-plan-timeline-chart" ref={rootRef}>
       <canvas ref={canvasRef} className="bq-plan-timeline-canvas" aria-label="Slot timeline chart" tabIndex={0}
@@ -147,6 +150,7 @@ function SlotTimelineDock({ timeline, totalSlotMs }: { readonly timeline: readon
           if (chartRef.current?.key(event.nativeEvent)) event.preventDefault()
         }} />
     </div>}
+    {keyBelow && stats}
   </section>
 }
 

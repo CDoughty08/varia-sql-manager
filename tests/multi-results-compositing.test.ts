@@ -3287,22 +3287,23 @@ describe('Round 7 adversarial regression checks (Domain 4: Results & CSS)', () =
     expect(entryTotalBatches(tab, eastEntry)).toBe(1)
     expect(entryTotalBatches(tab, combEntry)).toBe(0)
 
-    // ResultsTabs (inline ViewFacts without .rt-views): no "Batch 1 of 3".
+    // A single statement still has a view row for its facts and Save, without "Batch 1 of 3".
     f.results.focusEntry(doc.id, eastEntry.key)
     const tabsHost = mount(createElement(WorkbenchProvider, {
       workbench: f as unknown as Workbench,
       children: createElement(ResultsTabs, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] })
     }))
-    expect(tabsHost.querySelector('.rt-facts')?.textContent).not.toContain('Batch')
+    expect(tabsHost.querySelectorAll('.rt-views .rt-save')).toHaveLength(1)
+    expect(tabsHost.querySelector('.rt-views .rt-facts')!.textContent).not.toContain('Batch')
 
-    // ResultsTabs (expanded .rt-views ViewFacts with a Pivot): still no "Batch 1 of 3".
+    // Adding a Pivot keeps the Table's facts in that same row.
     f.results.addSet(doc.id, descriptor(801, { index: 0, kind: 'pivot', rowsRead: 1, rowsStored: 1, rowsAvailable: 1 }), 'Pivot of prod-sql-east-01', [`1:1`])
     f.results.focusEntry(doc.id, eastEntry.key)
-    const tabsExpandedHost = mount(createElement(WorkbenchProvider, {
+    const tabsWithPivot = mount(createElement(WorkbenchProvider, {
       workbench: f as unknown as Workbench,
       children: createElement(ResultsTabs, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] })
     }))
-    expect(tabsExpandedHost.querySelector('.rt-views .rt-facts')?.textContent).not.toContain('Batch')
+    expect(tabsWithPivot.querySelector('.rt-views .rt-facts')!.textContent).not.toContain('Batch')
 
     // ResultsStack: no .rs-caption-batch on any single-batch server or Combined.
     const stackHost = mount(createElement(WorkbenchProvider, {

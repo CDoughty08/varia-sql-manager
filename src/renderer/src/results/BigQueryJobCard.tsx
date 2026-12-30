@@ -107,6 +107,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
   const detailsId = useId()
   const childrenId = useId()
   const headRef = useRef<HTMLDivElement>(null)
+  const detailsButtonRef = useRef<HTMLButtonElement>(null)
   const detailsRef = useRef<HTMLDivElement>(null)
 
   // The header wraps in a narrow pane; one that would cover a short pane whole scrolls away with its card instead.
@@ -130,10 +131,21 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
       const box = details.getBoundingClientRect(), top = view.getBoundingClientRect().top + view.clientTop
       view.scrollTop += revealBy(box.top, box.bottom, top + covered, top + view.clientHeight)
     }
-    // Closed again, a header that scrolled with them comes back whole, with the button that closed them.
+    // Bring back the header, keeping its disclosure in view even if a wrapped header is taller than the dock.
     if (!expanded && toggled.current && head) {
       const card = head.closest<HTMLElement>('.bq-job-card'), body = head.closest<HTMLElement>(cardView)
-      if (card && body) body.scrollTop += Math.min(0, card.getBoundingClientRect().top - body.getBoundingClientRect().top)
+      const button = detailsButtonRef.current
+      if (card && body && button) {
+        const bounds = body.getBoundingClientRect(), top = bounds.top + body.clientTop
+        let delta = Math.min(0, card.getBoundingClientRect().top - top)
+        if (head.offsetHeight > body.clientHeight) {
+          // The split can end between pixels. clientHeight rounds up, which can clip the button's border.
+          const bottom = Math.min(bounds.bottom, top + body.clientHeight), box = button.getBoundingClientRect()
+          const inset = bottom - top >= box.height + 2 ? 1 : 0
+          delta = Math.max(delta, Math.ceil(box.bottom + inset - bottom))
+        }
+        body.scrollTop += delta
+      }
     }
     toggled.current = false
   }, [expanded, fitHeader])
@@ -310,7 +322,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, conne
           <Icon name={copiedId === 'job-console' ? 'check' : 'link-external'} />
           <span>{copiedId === 'job-console' ? 'Copied Link' : 'Console Link'}</span>
         </button>
-        <button type="button" className="bq-job-btn bq-job-btn-outline" aria-expanded={expanded} aria-controls={detailsId}
+        <button ref={detailsButtonRef} type="button" className="bq-job-btn bq-job-btn-outline" aria-expanded={expanded} aria-controls={detailsId}
           onClick={() => {
             if (state) state.expanded = !expanded
             toggled.current = true

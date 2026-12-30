@@ -23,7 +23,7 @@ const cardWidth = 320, margin = 8
 export default function ResultsPicker({ tabId, tab, anchor, selected, onPick, onClose }: {
   tabId?: string
   tab: Pick<TabResults, 'groups' | 'comparisons' | 'sorts'> & Partial<Pick<TabResults, 'multi'>>
-  /** What it is placed under: the overflow button, else the row of result tabs. */
+  /** The overflow or folded count button, else the row of result tabs or the grid. */
   anchor: () => HTMLElement | null | undefined
   selected?: EntryKey
   onPick: (key: EntryKey) => void
@@ -114,6 +114,7 @@ export default function ResultsPicker({ tabId, tab, anchor, selected, onPick, on
     if (!doc.hasFocus()) doc.defaultView?.focus()
     input.current?.focus({ preventScroll: true })
   }, [host, placed])
+  const isToggle = (target: Element | null) => !!target?.closest('.rt-overflow, .rt-folded-picker') && !!anchor()?.closest('.output-panel')?.contains(target)
   // A press outside or the window losing the focus closes it; so does its pane moving to another window.
   useEffect(() => {
     const doc = host?.ownerDocument, view = doc?.defaultView
@@ -125,7 +126,7 @@ export default function ResultsPicker({ tabId, tab, anchor, selected, onPick, on
       // Set aside while its query's BigQuery cost prompt asks: it comes back as it was once answered.
       if (waitingQueryOf(anchor())) return
       // The overflow button is a toggle: its own press closes the picker.
-      if (at?.closest('.rt-overflow') && anchor()?.closest('.rt-root')?.contains(at)) return
+      if (isToggle(at)) return
       onClose(false)
     }
     const blur = () => { if (!waitingQueryOf(anchor())) onClose(false) }
@@ -140,7 +141,7 @@ export default function ResultsPicker({ tabId, tab, anchor, selected, onPick, on
     const to = event.relatedTarget as Element | null
     // Not its overflow button, a toggle that closes it itself; not another dialog (the palette) or a context menu, which
     // give the focus back.
-    const toggle = !!to?.closest('.rt-overflow') && !!anchor()?.closest('.rt-root')?.contains(to)
+    const toggle = isToggle(to)
     // Nor its query's cost prompt taking the focus as it sets this aside; another query's, which stays, is elsewhere.
     if (to && !event.currentTarget.contains(to) && !toggle && (!to.closest('[role="dialog"], .menu-layer') || !!to.closest('.document-prompt-layer')) && !waitingQueryOf(anchor())) onClose(false)
   }

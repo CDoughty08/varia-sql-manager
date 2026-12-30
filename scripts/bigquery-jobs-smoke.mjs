@@ -662,6 +662,8 @@ try {
   await timelineToggle.click()
   const chart = timeline.getByRole('img', { name: /^BigQuery Slot Timeline/ })
   await expect(chart).toBeInViewport()
+  await expect(timelineToggle).toBeInViewport({ ratio: 1 })
+  await expect(timeline).toContainText('Last sample: 200 ms')
   await timelineToggle.press('Tab')
   await expect(chart).toBeFocused()
   const sample = timeline.getByRole('status')

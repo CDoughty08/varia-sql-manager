@@ -302,6 +302,13 @@ describe('QOL-24 BigQuery Query Plan layout, badges, slot timeline & viewer', ()
     reopened.focus()
     await resize(260)
     expect(document.activeElement).toBe(reopened)
+    // Wrapping the statistics above the chart can push it entirely out of a short output pane.
+    expect(reopened.parentElement!.previousElementSibling).toBe(toggle.parentElement)
+    expect(reopened.parentElement!.nextElementSibling?.className).toBe('bq-plan-timeline-stats')
+    expect(reopened.parentElement!.nextElementSibling?.querySelectorAll('.bq-timeline-key')).toHaveLength(3)
+    await resize(420)
+    expect(toggle.parentElement!.querySelector('.bq-plan-timeline-stats')).not.toBeNull()
+    expect(document.activeElement).toBe(reopened)
   })
 
   it.each(['light', 'dark'] as const)('shares four distinct stage colors with the legend and inspector in %s', async mode => {

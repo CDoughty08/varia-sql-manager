@@ -94,9 +94,16 @@ describe('results toolbar in a narrow pane', () => {
     expect(tabs.filter(rule => rule.selector.includes('data-fold')).map(rule => rule.selector)).toEqual([])
     expect(tabs.find(rule => rule.selector === '.output-views button')?.declarations.find(item => item.property === 'padding')?.value).toBe('0 6px')
   })
-  it('keeps the outcome beside the views once a pane under 400 px puts the tools on a second row', () => {
-    const rules = stylesheetRules().filter(rule => rule.at.some(at => at.includes('results-panel') && at.includes('400px')))
+  it('reserves the second toolbar row below 730 px and keeps the outcome beside the views', () => {
+    const sheet = stylesheetRules()
+    const rules = sheet.filter(rule => rule.at.includes('@container results-panel (width < 730px)'))
     const value = (selector: string, property: string) => rules.filter(rule => rule.selector === selector).flatMap(rule => rule.declarations).findLast(item => item.property === property)?.value
+    // A right-hand pane can be narrower than its document. Only a split below the editor divides the height.
+    const split = sheet.find(rule => rule.at.includes('@container query-document (width < 730px)') && rule.selector === '.query-split')
+    const height = value('.output-panel > .output-toolbar', 'height')
+    expect(height).toBe('calc(2 * var(--varia-bar))')
+    expect(split?.declarations).toContainEqual({ property: '--output-min', value: height })
+    expect(value('.output-toolbar > .results-toolbar', 'grid-area')).toBe('2 / 1 / auto / -1')
     const status = '.output-panel > .output-toolbar:has(> .results-toolbar) > .output-status'
     expect([value('.output-toolbar > .output-views', 'grid-area'), value(status, 'grid-area'), value('.output-toolbar > .output-tools', 'grid-area')]).toEqual(['1 / 1', '1 / 2', '1 / 3'])
     // The views take what their names need; the outcome never gets less than its icon.
@@ -107,7 +114,7 @@ describe('results toolbar in a narrow pane', () => {
     const views = rules.filter(rule => rule.selector.includes('.output-views'))
     expect(views.filter(rule => /results-toolbar|aria-selected|\.active/.test(rule.selector)).map(rule => rule.selector)).toEqual([])
     expect(views.filter(rule => rule.declarations.some(item => item.property === 'grid-area')).map(rule => rule.selector)).toEqual(['.output-toolbar > .output-views'])
-    expect(value('.output-toolbar > .output-views > [data-output-tab="results"]', 'flex-shrink')).toBe('0')
+    expect(value('.output-toolbar > .output-views [data-output-tab="results"]', 'flex-shrink')).toBe('0')
     // Nor do the tight tools add a gap between the rows, which would lift the tabs.
     expect(stylesheetRules().filter(rule => rule.selector.startsWith('.output-toolbar:has(> .results-toolbar')).flatMap(rule => rule.declarations).filter(item => item.property === 'gap' || item.property === 'row-gap')).toEqual([])
     expect(rules.filter(rule => rule.selector.includes('.output-status') && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))).toEqual([])

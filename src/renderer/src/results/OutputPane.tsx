@@ -604,6 +604,7 @@ function OutputPane(props: Props) {
   const shown = !!tab && tab.status !== 'closed' && (tab.sets.length > 0 || multiSummary)
   // One view at a time under tabs, or every view stacked (queryResults.grid.layout). Peek's bare runs are never drawn here.
   const tabs = layoutTabs && !tab?.bare
+  const [pickerHost, setPickerHost] = useState<HTMLDivElement | null>(null)
   const summaryActive = isSummaryActive(tab)
   const layoutFocus = useLayoutFocus(tabs, () => tabId ? results.focusedEntry(tabId)?.key : undefined)
   const plans = plansOf(tab)
@@ -703,7 +704,7 @@ function OutputPane(props: Props) {
     shown={shownKey} pivotOpen={pivotOpen} previewOpen={previewOpen} paneVisible={resultsVisible} /> : null
   const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
     shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={resultsVisible} /> : null
-  const grids = !tab ? null : shown ? tabs ? <ResultsTabs visible={resultsVisible} key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack visible={resultsVisible} key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} onSummaryOpen={setSummaryOpen} />
+  const grids = !tab ? null : shown ? tabs ? <ResultsTabs visible={resultsVisible} key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} pickerHost={pickerHost} /> : <ResultsStack visible={resultsVisible} key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} onSummaryOpen={setSummaryOpen} />
     : discardNotice(tab, true) ? <DiscardNotice key={tab.queryId} tabId={tabId} tab={tab} />
     : <EmptyState className={waiting ? 'output-empty output-waiting' : 'output-empty'} {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
   const title = 'Query output — ' + name
@@ -711,11 +712,13 @@ function OutputPane(props: Props) {
   return <section className="output-panel" ref={root} tabIndex={-1} aria-label={title} data-output-panel={pane} data-output-owner={tabId}
     data-tab-id={tabId} data-query-id={tab?.queryId} onFocusCapture={activate} onPointerDownCapture={activate}>
     <div className="output-toolbar" role="toolbar" aria-label={title}>
-      {views.length > 0 && <div className="output-views" role="tablist" aria-label={'Query output views — ' + name} onKeyDown={tabKey}>
-        {/* The badges are drawn; the names say what they mean ("!" alone is not spoken). */}
-        {views.filter(view => view !== 'statistics').map(viewTab)}
-        {planRoom && <button type="button" className="output-tab-room" disabled aria-hidden="true"><span className="output-tab-label tab-label" data-label={viewNames.plan}>{viewNames.plan}</span>{planBadge.current && <span className="badge" />}</button>}
-        {views.includes('statistics') && viewTab('statistics')}
+      {views.length > 0 && <div className="output-views" ref={setPickerHost}>
+        <div role="tablist" aria-label={'Query output views — ' + name} onKeyDown={tabKey}>
+          {/* The badges are drawn; the names say what they mean ("!" alone is not spoken). */}
+          {views.filter(view => view !== 'statistics').map(viewTab)}
+          {planRoom && <button type="button" className="output-tab-room" disabled aria-hidden="true"><span className="output-tab-label tab-label" data-label={viewNames.plan}>{viewNames.plan}</span>{planBadge.current && <span className="badge" />}</button>}
+          {views.includes('statistics') && viewTab('statistics')}
+        </div>
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} onFocusLost={toolsFocusLost} />}
       {pane === 'plan' && estimated ? <EstimatedPlanChip state={estimated} tabId={tabId} />

@@ -54,6 +54,7 @@
 - Empty results say **No rows**. When filters hide every row, **Clear Filters** brings the rows back. The grid disables both highlight removal commands when there are no highlights to clear.
 - In a column filter, **Between** places the lowest and highest values side by side. The lists match the search box height and the resize grip sits inside the corner. Hovering highlights the whole result tab, and the overflow button disappears as soon as the tabs fit.
 - **Hide Column** and **Show All Columns** have distinct icons. The Messages strip opens on a whole line when it scrolls to an error.
+- **Results as Tabs** keeps the grid in place when you add or remove filters. In short panes, the number beside Results opens the list when the tabs fold away. Below 730 px the output toolbar uses two rows, both beside and below the editor.
 - **Column names cut off by the sort arrow in live grids:** Narrow columns in Activity Monitor and similar pages now have room for it.
 - **Columns jumping when a grid first opens:** The columns are now at their final widths when the first rows appear, also when Query Store changes its view.
 - **The close button of a result cut off in a narrow pane:** The selected result's tab is now shown whole, and the button beside it counts only the other results.
