@@ -260,7 +260,8 @@ try {
   expect(await windowCount()).toBe(2)
 
   // Verify Undo & Redo inside popA act across the pre-popout edit boundary (proving Monaco model + undo stack survived popout).
-  await editorTextbox(popA).focus()
+  await documentTab(popA, 'SQLQuery1.sql').click()
+  await expect(editorTextbox(popA)).toBeFocused()
   await popA.keyboard.press(`${mod}+z`)
   await expect.poll(() => editorText(popA)).not.toContain('SELECT 102 AS undo_boundary')
   await expect.poll(() => editorText(popA)).toContain('SELECT 101 AS popout_undo_check')
@@ -512,6 +513,9 @@ try {
   const bResult = await resultIdOf(resultGrid(bOutput))
   expect(bResult).not.toBe(initialId)
   await visible(initialId, bResult)
+  // The tabs have the same title. A click in the other group focuses that group's editor.
+  await documentTab(a, 'SQLQuery2.sql').click()
+  await expect(editorTextbox(a)).toBeFocused()
   for (const output of [aOutput, bOutput]) {
     await expect(output).toHaveAccessibleName(/SQLQuery2/)
     await expect(outputToolbar(output)).toHaveAccessibleName(/SQLQuery2/)
@@ -739,6 +743,8 @@ try {
   await expect(costPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   // Each is named for its query, so the two can be told apart.
   expect(await queryCostPromptName(costPrompt(page))).not.toBe(await queryCostPromptName(costPrompt(bqPop)))
+  await documentTab(page, local.name).click()
+  await expect(costPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
 
   // Cancel each in its own window: main's by Escape (the keyboard goes back to its editor), the popout's by a click. Both
   // close, neither query runs, and each can execute again.
@@ -753,13 +759,14 @@ try {
     await expect(executingMark(documentTab(target, name))).toHaveCount(0)
     await expect(queryBarButton(group, 'Execute')).toBeEnabled()
   }
-  // A click on its tab leaves the keyboard on the tab; the prompt that Execute, pressed with the mouse, opens takes it.
+  // With keyboard focus on a query tab, pressing Execute with the mouse gives focus to its prompt.
   const localTab = documentTab(page, local.name)
   // The keyboard shows the tab beside it first: a narrow window's strip has room for one tab, and the others can share a name.
   await localTab.focus()
   await page.keyboard.press('ArrowLeft')
   await expect(localTab).toHaveAttribute('aria-selected', 'false')
   await selectOpenDocument(page, local.name)
+  await localTab.focus()
   await expect(localTab).toBeFocused()
   await queryBarButton(localGroup, 'Execute').click()
   await expect(costPrompt(page).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
