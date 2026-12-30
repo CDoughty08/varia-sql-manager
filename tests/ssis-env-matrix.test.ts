@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { act, createElement } from 'react'
+import { deferred } from './fixtures/documents'
 import { EnvMatrixSessionStore } from '../src/renderer/src/ssis-studio/env-matrix/EnvMatrixSessionStore'
 import { createRoot } from 'react-dom/client'
 import {
@@ -955,7 +956,11 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       return refreshQueuedSyncs({ k: item }, matrix).queued.k?.actionKind
     }
     expect(after(missing, missing)).toBe('createVariable')
-    expect(after(missing, unbound)).toBe('bindParameterToEnvVar')
+    expect(after(missing, unbound)).toBeUndefined()
+    const createOnly = load({ status: 'OverrideActive', hasVariable: false, needsBinding: false, displayValue: null })
+    expect(after(createOnly, unbound)).toBeUndefined()
+    expect(after(createOnly, missing)).toBeUndefined()
+    expect(after(missing, createOnly)).toBeUndefined()
     expect(after(bound, bound)).toBe('setVariableValue')
     // Bound elsewhere meanwhile, or no longer syncable: the queue must not go on to overwrite the variable.
     expect(after(unbound, bound)).toBeUndefined()
@@ -963,6 +968,113 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     expect(after(bound, mismatch)).toBeUndefined()
     // Rebound to another variable meanwhile: the draft was typed for the first one.
     expect(after(bound, load({ status: 'OverrideActive', hasVariable: true, needsBinding: false, variableName: 'AnotherVariable' }))).toBeUndefined()
+  })
+
+  function regionMatrix(needsBinding: boolean, value?: string, dataType = 'String'): SsisEnvMatrixLoadView {
+    const existing = value !== undefined
+    return {
+      ...sampleMatrix, columns: [sampleMatrix.columns[0]!],
+      rows: [{
+        ...sampleMatrix.rows[0]!, rowId: '20:SalesEtl:Region', parameterName: 'Region', dataType,
+        localDisplayValue: dataType === 'String' ? 'North' : '1', referencedVariableName: null, remoteValueType: 'V',
+        cells: [{
+          ...sampleMatrix.rows[0]!.cells[0]!, status: 'OverrideActive', variableName: existing ? 'Region' : null,
+          variableDataType: existing ? dataType : null, variableSensitive: existing ? false : null,
+          displayValue: value ?? null, isBoundReference: false, hasVariable: existing, needsBinding
+        }]
+      }]
+    }
+  }
+
+  function queueRegion(needsBinding: boolean, dataType = 'String') {
+    const connection = { id: connUuid, server: 'SQL-DEV', database: 'SSISDB', serverVersion: '17.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } }
+    const store = new EnvMatrixSessionStore()
+    matrixCleanups.push(() => store.dispose())
+    const reload = deferred<SsisEnvMatrixLoadView>()
+    const script = vi.fn().mockResolvedValue({ script: '-- sync', operationCount: 1, sensitivePlaceholderCount: 0, warnings: [], refusals: [] })
+    const apply = vi.fn().mockResolvedValue({ ok: false, appliedCount: 0, steps: [] })
+    const { host } = mountMatrix(createElement(EnvMatrixTab, {
+      projectId: 'proj-1', projectName: 'SalesEtl', trusted: true, connections: [connection],
+      cachedMatrix: regionMatrix(needsBinding, undefined, dataType), sessionStore: store, onLoadMatrix: () => reload.promise,
+      onGenerateSyncScript: script, onApplySync: apply, onOpenSqlScript: vi.fn(), onTrustWorkspace: vi.fn(), onPinEnvPreview: vi.fn()
+    }))
+    const session = store.get('proj-1')!
+    const button = (name: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.startsWith(name))!
+    const press = (name: string) => act(async () => { button(name).click() })
+    const check = () => host.querySelector<HTMLInputElement>('input[aria-label="Sync Region on SQL-DEV Dev"]')!
+    const type = (value: string) => act(() => {
+      const input = host.querySelector<HTMLInputElement>('.ssis-env-draft-input')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => { check().click() })
+    return { session, button, press, check, type, apply, script, reload, host }
+  }
+
+  it('drops a Create and its live draft when another session creates the variable during reload', async () => {
+    const { session, button, press, check, type, apply, script, reload, host } = queueRegion(false)
+    type('South')
+    await press('Generate Sync T-SQL')
+    expect(script.mock.calls[0][0].operations).toEqual([expect.objectContaining({ kind: 'createVariable', value: 'South' })])
+    await press('Apply Sync')
+    await press('Cancel')
+    act(() => { host.querySelector<HTMLInputElement>('.ssis-sys-toggle input')!.click() })
+    type('South East')
+    expect(session.draftOverrides.size).toBe(1)
+    expect(button('Generate Sync T-SQL').disabled).toBe(true)
+    expect(button('Apply Sync').disabled).toBe(true)
+    await act(async () => { reload.resolve(regionMatrix(true, 'West')) })
+    expect(check().checked).toBe(false)
+    expect(session.queuedMap).toEqual({})
+    expect(session.draftOverrides.size).toBe(0)
+    expect(session.error).toContain('Region')
+    expect(session.error).not.toContain('South')
+    expect(button('Generate Sync T-SQL').disabled).toBe(true)
+    expect(button('Apply Sync').disabled).toBe(true)
+    expect(script).toHaveBeenCalledTimes(1)
+    expect(apply).not.toHaveBeenCalled()
+    act(() => { check().click() })
+    await press('Generate Sync T-SQL')
+    await press('Apply Sync')
+    await press('Apply Ready')
+    for (const input of [script.mock.calls[1][0], apply.mock.calls[0][0]]) {
+      expect(input.operations).toEqual([expect.objectContaining({ kind: 'bindParameterToEnvVar', referencedVariableName: 'Region' })])
+      expect(JSON.stringify(input)).not.toContain('South')
+    }
+  })
+
+  it.each([
+    ['confirmed Create', 'CreateVariable', 0, 'String', 'South', true],
+    ['unrelated success', 'SetVariableValue', 0, 'String', 'South', false],
+    ['another index', 'CreateVariable', 2, 'String', 'South', false],
+    ['changed value', 'CreateVariable', 0, 'String', 'West', false],
+    ['changed number', 'CreateVariable', 0, 'Int32', '99', false],
+    ['concurrent deletion', 'CreateVariable', 0, 'String', undefined, false]
+  ] as const)('retains only the failed Bind of this request after a partial sync (%s)', async (_case, kind, index, dataType, current, retry) => {
+    const { session, press, check, type, apply, reload, button } = queueRegion(true, dataType)
+    const value = dataType === 'String' ? 'South' : '42'
+    type(value)
+    apply.mockResolvedValueOnce({ ok: false, appliedCount: 1, steps: [
+      { operationIndex: index, kind, ok: true }, { operationIndex: 1, kind: 'BindParameterToEnvVar', ok: false }
+    ] })
+    reload.resolve(regionMatrix(true, current, dataType))
+    await press('Apply Sync')
+    await press('Apply Ready')
+    expect(apply.mock.calls[0][0].operations).toEqual([
+      expect.objectContaining({ kind: 'createVariable', value }),
+      expect.objectContaining({ kind: 'bindParameterToEnvVar', referencedVariableName: 'Region' })
+    ])
+    expect(check().checked).toBe(retry)
+    expect(session.draftOverrides.size).toBe(0)
+    if (retry) {
+      expect(Object.values(session.queuedMap)).toEqual([expect.objectContaining({ actionKind: 'bindParameterToEnvVar', draftValue: '' })])
+      await press('Apply Ready')
+      expect(apply.mock.calls[1][0].operations).toEqual([expect.objectContaining({ kind: 'bindParameterToEnvVar' })])
+    } else {
+      expect(session.queuedMap).toEqual({})
+      expect(session.applyModalError).toContain('Region')
+      expect(button('Apply Ready').title).toContain('No operations')
+    }
   })
 
   it('treats a plain parameter\'s masked variable as write-only, never syncing the placeholder', () => {

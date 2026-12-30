@@ -120,10 +120,14 @@ export function syncVariableName(row: SsisMultiServerRowView, cell: SsisMultiSer
   return cell.variableName || row.parameterName
 }
 
+/** A Create may include a second operation even though the queue shows a single checkbox. */
+export const createIncludesBind = (cell: SsisMultiServerCellView): boolean => cell.projectDeployed && cell.needsBinding
+
 /**
  * Gives queued syncs the reloaded matrix's rows and cells. A draft typed for a value that is masked now, or was, is dropped.
- * An entry stays only while it still does what was queued to the same variable, or the binding that is left of a created variable; anything else
- * would write a value nobody chose. `resetKeys` names the entries whose draft or place in the queue is gone.
+ * Only the immediate reload after a confirmed Create followed by a failed Bind can keep the Bind.
+ * The confirmation is keyed by the original queue object so reselecting the same cell cannot inherit it.
+ * `resetKeys` names the entries whose draft or place in the queue is gone.
  */
 export function refreshQueuedSyncs<T extends {
   readonly row: SsisMultiServerRowView
@@ -132,7 +136,8 @@ export function refreshQueuedSyncs<T extends {
   readonly draftValue: string
 }>(
   queued: Readonly<Record<string, T>>,
-  matrix: SsisMultiServerMatrixView
+  matrix: SsisMultiServerMatrixView,
+  pendingBinds?: ReadonlyMap<T, string>
 ): { readonly queued: Readonly<Record<string, T>>; readonly resetKeys: readonly string[] } {
   const rows = new Map(matrix.rows.map(row => [row.rowId, row]))
   const next: Record<string, T> = {}
@@ -141,18 +146,35 @@ export function refreshQueuedSyncs<T extends {
     const row = rows.get(item.row.rowId)
     const cell = row?.cells.find(c => c.columnKey === item.cell.columnKey)
     if (!row || !cell || cell.unavailableReason) {
-      next[key] = item
+      if (pendingBinds?.has(item)) resetKeys.push(key)
+      else next[key] = item
       continue
     }
     const actionKind = defaultActionForCell(row, cell)
-    const sameAction = actionKind === item.actionKind || (item.actionKind === 'createVariable' && actionKind === 'bindParameterToEnvVar')
-    if (!actionKind || !sameAction || syncVariableName(row, cell).toLowerCase() !== syncVariableName(item.row, item.cell).toLowerCase()) {
+    const before = item.cell
+    const sameTarget = cell.connectionId === before.connectionId && cell.catalogDatabase === before.catalogDatabase
+      && cell.folderName === before.folderName && cell.environmentName === before.environmentName
+      && cell.projectFolderName === before.projectFolderName && cell.projectName === before.projectName
+      && row.objectType === item.row.objectType && row.objectName === item.row.objectName
+      && row.parameterName === item.row.parameterName && row.dataType === item.row.dataType
+      && syncVariableName(row, cell) === syncVariableName(item.row, before)
+    const sameAction = actionKind === item.actionKind
+      && (actionKind !== 'createVariable' || createIncludesBind(cell) === createIncludesBind(before))
+      && (actionKind !== 'bindParameterToEnvVar' || cell.projectDeployed === before.projectDeployed)
+    const created = pendingBinds?.get(item)
+    const retryBind = created !== undefined && item.actionKind === 'createVariable' && createIncludesBind(before)
+      && actionKind === 'bindParameterToEnvVar' && cell.projectDeployed
+      && cell.variableDataType === row.dataType && cell.variableSensitive === isCellSensitive(before)
+      && cell.parameterSensitive === before.parameterSensitive && isCellSensitive(cell) === isCellSensitive(before)
+      // If SQL formatted the value differently, require a new decision rather than assume equivalence.
+      && (isCellSensitive(cell) || cell.displayValue === created)
+    if (!actionKind || !sameTarget || (created !== undefined ? !retryBind : !sameAction)) {
       resetKeys.push(key)
       continue
     }
-    const reset = isCellSensitive(cell) !== isCellSensitive(item.cell)
+    const reset = retryBind || isCellSensitive(cell) !== isCellSensitive(before)
     if (reset) resetKeys.push(key)
-    next[key] = { ...item, row, cell, actionKind, ...(reset ? { draftValue: initialSyncDraft(cell) } : {}) }
+    next[key] = { ...item, row, cell, actionKind, ...(reset ? { draftValue: retryBind ? '' : initialSyncDraft(cell) } : {}) }
   }
   return { queued: next, resetKeys }
 }
