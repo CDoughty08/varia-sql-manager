@@ -720,6 +720,18 @@ internal static class SsisExpressionChecks
                 && nullCondDivZeroMismatch.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.TypeMismatch),
                 "UI-561: NULL(DT_BOOL) ? (1 / 0) : \"no\" still rejects incompatible branch types");
 
+            var nullCondSquare = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? SQUARE(2) : 1");
+            check(nullCondSquare.Valid && nullCondSquare.Value is { IsNull: true } && nullCondSquare.ResultType.Kind == SsisDataTypeKind.R8,
+                $"UI-561: NULL(DT_BOOL) ? SQUARE(2) : 1 yields DT_R8 (got {nullCondSquare.ResultType.ToSsisString()})");
+
+            var nullCondCeiling = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? CEILING(2) : 1");
+            check(nullCondCeiling.Valid && nullCondCeiling.Value is { IsNull: true } && nullCondCeiling.ResultType.Kind == SsisDataTypeKind.R8,
+                $"UI-561: NULL(DT_BOOL) ? CEILING(2) : 1 yields DT_R8 (got {nullCondCeiling.ResultType.ToSsisString()})");
+
+            var nullCondFloorDec = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? FLOOR((DT_NUMERIC, 10, 2)1.50) : (DT_NUMERIC, 10, 0)1");
+            check(nullCondFloorDec.Valid && nullCondFloorDec.Value is { IsNull: true } && nullCondFloorDec.ResultType.Kind == SsisDataTypeKind.Numeric && nullCondFloorDec.ResultType.Scale == 0,
+                $"UI-561: NULL(DT_BOOL) ? FLOOR(DT_NUMERIC) yields DT_NUMERIC scale 0 (got {nullCondFloorDec.ResultType.ToSsisString()})");
+
             var i4Overflow = SsisExpressionEngine.Evaluate("2147483647 + 1");
             check(!i4Overflow.Valid && i4Overflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),
                 "DT_I4 + DT_I4 overflow reports EXPR_OVERFLOW instead of widening to DT_I8");

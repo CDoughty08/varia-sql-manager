@@ -623,10 +623,6 @@ public static class SsisExpressionEngine
             var fn = call.FunctionName.ToUpperInvariant();
             switch (fn)
             {
-                case "NULL":
-                    // NULL(DT_*) is parsed as a cast/type-spec function; evaluate safely (no side effects or errors for valid type).
-                    return SsisExpressionFunctions.Invoke(call, this)?.DataType;
-
                 case "ISNULL":
                     return SsisDataType.Bool;
 
@@ -665,23 +661,24 @@ public static class SsisExpressionEngine
                     return SsisDataType.Wstr(4000);
 
                 case "SQRT":
+                case "SQUARE":
                 case "POWER":
                 case "EXP":
                 case "LN":
                 case "LOG":
-                case "SIN":
-                case "COS":
-                case "TAN":
-                case "ASIN":
-                case "ACOS":
-                case "ATAN":
                     return SsisDataType.R8;
 
-                case "ABS":
                 case "CEILING":
                 case "FLOOR":
+                {
+                    if (call.Arguments.Count == 0) return SsisDataType.R8;
+                    var argType = InferStaticType(call.Arguments[0]);
+                    if (argType is null) return null;
+                    return argType.Value.IsDecimalLike ? argType.Value with { Scale = 0 } : SsisDataType.R8;
+                }
+
+                case "ABS":
                 case "ROUND":
-                case "SQUARE":
                     return call.Arguments.Count > 0 ? InferStaticType(call.Arguments[0]) : SsisDataType.R8;
 
                 case "REPLACENULL":

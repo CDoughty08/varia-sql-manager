@@ -74,6 +74,38 @@ internal static class SsisCoreChecks
             && decAllModel.ConnectionManagers.Count == 1,
             "UI-539: Round-tripped EncryptAllWithPassword .dtproj decrypts back to full package & connection manifest");
 
+        // Direct <Manifest><EncryptedData ...>...</EncryptedData></Manifest> round-trip
+        const string directEncDtproj = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <Project xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+              <DeploymentModel>Project</DeploymentModel>
+              <ProductVersion>16.0.5035.3</ProductVersion>
+              <SchemaVersion>9.0.1.0</SchemaVersion>
+              <Configurations>
+                <Configuration>
+                  <Name>Development</Name>
+                  <Options>
+                    <TargetServerVersion>SQLServer2022</TargetServerVersion>
+                    <ProtectionLevel>EncryptAllWithPassword</ProtectionLevel>
+                  </Options>
+                </Configuration>
+              </Configurations>
+              <DeploymentModelSpecificContent>
+                <Manifest>
+                  <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#" Salt="AAAA" IV="BBBB">
+                    <CipherData><CipherValue>DIRECT_MANIFEST_CIPHERTEXT</CipherValue></CipherData>
+                  </EncryptedData>
+                </Manifest>
+              </DeploymentModelSpecificContent>
+            </Project>
+            """;
+        var parsedDirectEnc = SsisProjectSerializer.Parse(directEncDtproj, "DirectEnc");
+        var writtenDirectEnc = SsisProjectSerializer.Write(parsedDirectEnc);
+        check(parsedDirectEnc.EncryptedSsisProjectElement is not null
+            && writtenDirectEnc.Contains("DIRECT_MANIFEST_CIPHERTEXT", StringComparison.Ordinal)
+            && !writtenDirectEnc.Contains("<SSIS:Project", StringComparison.Ordinal),
+            "UI-539: Direct <Manifest><EncryptedData/></Manifest> round-trips verbatim without overwriting with empty <SSIS:Project>");
+
         // 2. UI-542 (#1770): DtsxDataFlow.StripSensitive & Write(stripSensitive: true) scrub Algorithm attribute
         //    and ServerPassword/ProxyPassword/FtpPassword/SmtpPassword elements consistently with ConnectionManagerDocument.
         const string dfSecretDtsx = """

@@ -667,10 +667,10 @@ internal static class RemoteAppSessionChecks
 
             var thumb = new string('9', 64);
 
-            static async Task WaitForActiveTimerAsync(TestTimeProvider testClock)
+            static async Task WaitForTimerDueAtAsync(TestTimeProvider testClock, DateTimeOffset expectedDueAt)
             {
                 var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-                while (testClock.ActiveTimerCount == 0 && DateTime.UtcNow < deadline)
+                while (!testClock.HasActiveTimerDueAt(expectedDueAt) && DateTime.UtcNow < deadline)
                 {
                     await Task.Yield();
                 }
@@ -681,9 +681,10 @@ internal static class RemoteAppSessionChecks
                 var c2s = new Pipe();
                 var s2c = new Pipe();
                 using var serverStream = new DuplexPipeStream(c2s.Reader.AsStream(), s2c.Writer.AsStream());
+                var expectedHandshakeDue = clock.GetUtcNow().Add(TimeSpan.FromSeconds(10));
                 var handleTask = service.HandlePipeClientStreamAsync(serverStream, ValidUserSidA, CancellationToken.None);
 
-                await WaitForActiveTimerAsync(clock).ConfigureAwait(false);
+                await WaitForTimerDueAtAsync(clock, expectedHandshakeDue).ConfigureAwait(false);
                 clock.Advance(TimeSpan.FromSeconds(11));
 
                 var claimRes = await handleTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
@@ -729,13 +730,16 @@ internal static class RemoteAppSessionChecks
                 var s2c = new Pipe();
                 using var serverStream = new DuplexPipeStream(c2s.Reader.AsStream(), s2c.Writer.AsStream());
                 using var clientStream = new DuplexPipeStream(s2c.Reader.AsStream(), c2s.Writer.AsStream());
+                var expectedResultDue = clock.GetUtcNow().Add(TimeSpan.FromSeconds(30));
                 var handleTask = service.HandlePipeClientStreamAsync(serverStream, ValidUserSidA, CancellationToken.None);
 
                 var claimBytes = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?> { ["sessionId"] = created.SessionId! });
                 await RemoteAppSessionService.WriteLengthPrefixedAsync(clientStream, claimBytes, CancellationToken.None).ConfigureAwait(false);
                 _ = await RemoteAppSessionService.ReadLengthPrefixedAsync(clientStream, 16 * 1024 * 1024, CancellationToken.None).ConfigureAwait(false);
 
-                await WaitForActiveTimerAsync(clock).ConfigureAwait(false);
+                await WaitForTimerDueAtAsync(clock, expectedResultDue).ConfigureAwait(false);
+                check(clock.ActiveTimerCount == 1,
+                    $"UI-541: Handshake and write timers are disposed before Phase 3 result wait (activeTimers={clock.ActiveTimerCount})");
                 clock.Advance(TimeSpan.FromSeconds(31));
 
                 var pipeRes = await handleTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
@@ -872,6 +876,11 @@ internal static class RemoteAppSessionChecks
             {
                 lock (gate) return timers.Count(t => !t.Disposed);
             }
+        }
+
+        public bool HasActiveTimerDueAt(DateTimeOffset expectedDueAt)
+        {
+            lock (gate) return timers.Any(t => !t.Disposed && t.DueAt == expectedDueAt);
         }
 
         public override DateTimeOffset GetUtcNow()

@@ -98,12 +98,14 @@ public static class RunnerSubsetMutator
                     throw new RunnerRequestException(
                         RunnerErrorCodes.PasswordRequired,
                         hasExplicitProt
-                            ? $"Package declares ProtectionLevel '{prot}' but contains encrypted content. Provide the package password or re-save the package cleanly."
-                            : "Package contains encrypted content and requires a password to unlock.");
+                            ? $"Package declares ProtectionLevel '{prot}' but contains unexpected encrypted content. Re-save the package cleanly with EncryptSensitiveWithPassword or DontSaveSensitive."
+                            : "Package omits ProtectionLevel and contains encrypted content. Provide the package password or re-save with an explicit ProtectionLevel.");
                 }
                 throw new RunnerRequestException(
                     RunnerErrorCodes.UnsupportedProtectionLevel,
-                    $"Package declares ProtectionLevel '{prot}' but contains unexpected encrypted elements. Re-save with EncryptSensitiveWithPassword or DontSaveSensitive.");
+                    hasExplicitProt
+                        ? $"Package declares ProtectionLevel '{prot}' but contains unexpected encrypted elements. Re-save with EncryptSensitiveWithPassword or DontSaveSensitive."
+                        : "Package omits ProtectionLevel but contains encrypted elements. Re-save with EncryptSensitiveWithPassword or DontSaveSensitive.");
             }
 
             if (string.IsNullOrEmpty(packagePassword))

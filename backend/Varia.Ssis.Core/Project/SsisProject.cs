@@ -385,7 +385,16 @@ public static class SsisProjectSerializer
         var manifest = modelSpecific is not null ? FindLocalElement(modelSpecific, "Manifest") : null;
         var ssisProject = manifest?.Elements().FirstOrDefault(e => e.Name.LocalName == "Project");
 
-        if (ssisProject is not null)
+        if (ssisProject is null)
+        {
+            var directEncryptedManifest = manifest?.Elements()
+                .FirstOrDefault(e => e.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase));
+            if (directEncryptedManifest is not null)
+            {
+                project.EncryptedSsisProjectElement = new XElement(directEncryptedManifest);
+            }
+        }
+        else
         {
             var protAttr = FindLocalAttribute(ssisProject, "ProtectionLevel");
             if (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var manifestProt))

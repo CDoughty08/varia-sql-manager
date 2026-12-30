@@ -437,72 +437,82 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         RemoteAppSessionEntry? claimedEntry = null;
         try
         {
-            // Phase 1: Bound the initial claim frame read and any early error replies with pipeHandshakeTimeout.
-            using var handshakeScope = CreateTimeoutScope(ct, pipeHandshakeTimeout);
-            var handshakeCt = handshakeScope.Token;
+            RemoteAppSessionEntry entry;
+            string packageXml;
+            string? packagePassword;
 
-            claimBytes = await ReadLengthPrefixedAsync(pipeStream, 16 * 1024, handshakeCt).ConfigureAwait(false);
-            if (claimBytes is null)
-                return new RemoteAppPipeClaimResult(false, "EMPTY_CLAIM", "Client closed pipe before sending sessionId.");
-
-            var claimMap = RemoteProtocolV2.TryDecodeControlMap(claimBytes);
-            CryptographicOperations.ZeroMemory(claimBytes);
-            claimBytes = null;
-
-            var sessionId = claimMap is not null && claimMap.TryGetValue("sessionId", out var sidObj)
-                ? sidObj as string
-                : null;
-            if (string.IsNullOrWhiteSpace(sessionId))
+            // Phase 1: Bound the initial claim frame read and any early error replies with pipeHandshakeTimeout,
+            // disposing handshakeScope before entering Phases 2-3 so its timer/CTS never live for the 30-min dialog wait.
+            using (var handshakeScope = CreateTimeoutScope(ct, pipeHandshakeTimeout))
             {
-                await WritePipeErrorAsync(pipeStream, "INVALID_CLAIM", "Missing sessionId.", handshakeCt).ConfigureAwait(false);
-                return new RemoteAppPipeClaimResult(false, "INVALID_CLAIM", "Missing sessionId.");
-            }
+                var handshakeCt = handshakeScope.Token;
 
-            if (!sessions.TryGetValue(sessionId, out var entry))
-            {
-                await WritePipeErrorAsync(pipeStream, "SESSION_NOT_FOUND", "Session was not found.", handshakeCt).ConfigureAwait(false);
-                return new RemoteAppPipeClaimResult(false, "SESSION_NOT_FOUND", "Session was not found.");
-            }
+                claimBytes = await ReadLengthPrefixedAsync(pipeStream, 16 * 1024, handshakeCt).ConfigureAwait(false);
+                if (claimBytes is null)
+                    return new RemoteAppPipeClaimResult(false, "EMPTY_CLAIM", "Client closed pipe before sending sessionId.");
 
-            // CRITICAL SECURITY CHECK: Peer Windows SID MUST strictly match the exact user SID bound to the paired client cert!
-            if (string.IsNullOrWhiteSpace(authenticatedPeerUserSid)
-                || !string.Equals(authenticatedPeerUserSid.Trim(), entry.ExpectedUserSid, StringComparison.OrdinalIgnoreCase))
-            {
-                audit.Record(
-                    "remoteapp.pipe.sid_mismatch",
-                    "denied",
-                    clientThumbprint: entry.ClientThumbprint,
-                    reason: "Named Pipe peer Windows SID did not match the session's bound user SID.");
-                await WritePipeErrorAsync(pipeStream, "SID_MISMATCH", "Peer Windows user SID does not match this RemoteApp session.", handshakeCt).ConfigureAwait(false);
-                return new RemoteAppPipeClaimResult(false, "SID_MISMATCH", "Peer Windows user SID mismatch.");
-            }
+                var claimMap = RemoteProtocolV2.TryDecodeControlMap(claimBytes);
+                CryptographicOperations.ZeroMemory(claimBytes);
+                claimBytes = null;
 
-            // Enforce 60 s expiry BEFORE atomic claim!
-            if (timeProvider.GetUtcNow() >= entry.ExpiresAtUtc)
-            {
-                Interlocked.CompareExchange(ref entry.State, StateExpiredOrCancelled, StatePending);
-                entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 410, "SESSION_EXPIRED", "RemoteApp session expired before claim."));
-                RemoveAndDispose(sessionId, entry);
-                await WritePipeErrorAsync(pipeStream, "SESSION_EXPIRED", "RemoteApp session has expired.", handshakeCt).ConfigureAwait(false);
-                return new RemoteAppPipeClaimResult(false, "SESSION_EXPIRED", "Session expired.");
-            }
+                var sessionId = claimMap is not null && claimMap.TryGetValue("sessionId", out var sidObj)
+                    ? sidObj as string
+                    : null;
+                if (string.IsNullOrWhiteSpace(sessionId))
+                {
+                    await WritePipeErrorAsync(pipeStream, "INVALID_CLAIM", "Missing sessionId.", handshakeCt).ConfigureAwait(false);
+                    return new RemoteAppPipeClaimResult(false, "INVALID_CLAIM", "Missing sessionId.");
+                }
 
-            // Atomically single-use claim: Pending -> Claimed.
-            if (Interlocked.CompareExchange(ref entry.State, StateClaimed, StatePending) != StatePending)
-            {
-                audit.Record("remoteapp.pipe.replay", "denied", clientThumbprint: entry.ClientThumbprint, reason: "Attempted replay of already-claimed RemoteApp sessionId.");
-                await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "RemoteApp sessionId has already been claimed.", handshakeCt).ConfigureAwait(false);
-                return new RemoteAppPipeClaimResult(false, "SESSION_ALREADY_CLAIMED", "Session already claimed.");
-            }
+                if (!sessions.TryGetValue(sessionId, out var foundEntry))
+                {
+                    await WritePipeErrorAsync(pipeStream, "SESSION_NOT_FOUND", "Session was not found.", handshakeCt).ConfigureAwait(false);
+                    return new RemoteAppPipeClaimResult(false, "SESSION_NOT_FOUND", "Session was not found.");
+                }
+                entry = foundEntry;
 
-            entry.CancelExpiryTimer();
-            entry.ClaimedAtUtc = timeProvider.GetUtcNow();
-            claimedEntry = entry;
-            var (packageXml, packagePassword) = entry.TakeAndZeroSensitivePayload();
-            if (packageXml is null)
-            {
-                await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "Session payload was already consumed.", handshakeCt).ConfigureAwait(false);
-                return new RemoteAppPipeClaimResult(false, "SESSION_ALREADY_CLAIMED", "Session payload already consumed.");
+                // CRITICAL SECURITY CHECK: Peer Windows SID MUST strictly match the exact user SID bound to the paired client cert!
+                if (string.IsNullOrWhiteSpace(authenticatedPeerUserSid)
+                    || !string.Equals(authenticatedPeerUserSid.Trim(), entry.ExpectedUserSid, StringComparison.OrdinalIgnoreCase))
+                {
+                    audit.Record(
+                        "remoteapp.pipe.sid_mismatch",
+                        "denied",
+                        clientThumbprint: entry.ClientThumbprint,
+                        reason: "Named Pipe peer Windows SID did not match the session's bound user SID.");
+                    await WritePipeErrorAsync(pipeStream, "SID_MISMATCH", "Peer Windows user SID does not match this RemoteApp session.", handshakeCt).ConfigureAwait(false);
+                    return new RemoteAppPipeClaimResult(false, "SID_MISMATCH", "Peer Windows user SID mismatch.");
+                }
+
+                // Enforce 60 s expiry BEFORE atomic claim!
+                if (timeProvider.GetUtcNow() >= entry.ExpiresAtUtc)
+                {
+                    Interlocked.CompareExchange(ref entry.State, StateExpiredOrCancelled, StatePending);
+                    entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 410, "SESSION_EXPIRED", "RemoteApp session expired before claim."));
+                    RemoveAndDispose(sessionId, entry);
+                    await WritePipeErrorAsync(pipeStream, "SESSION_EXPIRED", "RemoteApp session has expired.", handshakeCt).ConfigureAwait(false);
+                    return new RemoteAppPipeClaimResult(false, "SESSION_EXPIRED", "Session expired.");
+                }
+
+                // Atomically single-use claim: Pending -> Claimed.
+                if (Interlocked.CompareExchange(ref entry.State, StateClaimed, StatePending) != StatePending)
+                {
+                    audit.Record("remoteapp.pipe.replay", "denied", clientThumbprint: entry.ClientThumbprint, reason: "Attempted replay of already-claimed RemoteApp sessionId.");
+                    await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "RemoteApp sessionId has already been claimed.", handshakeCt).ConfigureAwait(false);
+                    return new RemoteAppPipeClaimResult(false, "SESSION_ALREADY_CLAIMED", "Session already claimed.");
+                }
+
+                entry.CancelExpiryTimer();
+                entry.ClaimedAtUtc = timeProvider.GetUtcNow();
+                claimedEntry = entry;
+                var (takenXml, takenPassword) = entry.TakeAndZeroSensitivePayload();
+                if (takenXml is null)
+                {
+                    await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "Session payload was already consumed.", handshakeCt).ConfigureAwait(false);
+                    return new RemoteAppPipeClaimResult(false, "SESSION_ALREADY_CLAIMED", "Session payload already consumed.");
+                }
+                packageXml = takenXml;
+                packagePassword = takenPassword;
             }
 
             using var sessionLinkedCts = entry.TryCreateLinkedPipeCts(ct);
@@ -2506,17 +2516,24 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     {
         var cts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
         ITimer? timer = null;
-        if (timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+        if (timeout != Timeout.InfiniteTimeSpan)
         {
-            timer = timeProvider.CreateTimer(
-                static state =>
-                {
-                    var target = (CancellationTokenSource)state!;
-                    try { target.Cancel(); } catch (ObjectDisposedException) { }
-                },
-                cts,
-                timeout,
-                Timeout.InfiniteTimeSpan);
+            if (timeout <= TimeSpan.Zero)
+            {
+                cts.Cancel();
+            }
+            else
+            {
+                timer = timeProvider.CreateTimer(
+                    static state =>
+                    {
+                        var target = (CancellationTokenSource)state!;
+                        try { target.Cancel(); } catch (ObjectDisposedException) { }
+                    },
+                    cts,
+                    timeout,
+                    Timeout.InfiniteTimeSpan);
+            }
         }
         return new PipeTimeoutScope(cts, timer);
     }
