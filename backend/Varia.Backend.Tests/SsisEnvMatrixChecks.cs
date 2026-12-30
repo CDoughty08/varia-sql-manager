@@ -301,5 +301,177 @@ internal static partial class SsisEnvMatrixChecks
                 CatalogDatabase: "SSISDB"), json), json);
         check(scriptRpc.SensitivePlaceholderCount == 1 && !scriptRpc.Script.Contains("DO_NOT_LEAK_RPC", StringComparison.Ordinal),
             "ssisStudio.envMatrix.generateSyncScript strips sensitive values and emits -- TODO placeholder");
+
+        // 7. Sensitive value redaction in TryFormatSqlVariantCast, ConvertToSqlVariant, and FormatApplySqlError (#1748)
+        const string secretVal = "SUPER_SECRET_TOKEN_XYZ_987654321";
+        var sensitiveCases = new (string Type, string BadValue)[]
+        {
+            ("String", secretVal + new string('z', 4_001)),
+            ("Boolean", secretVal),
+            ("Byte", secretVal),
+            ("SByte", secretVal),
+            ("Int16", secretVal),
+            ("Int32", secretVal),
+            ("Int64", secretVal),
+            ("UInt32", secretVal),
+            ("UInt64", secretVal),
+            ("UInt64", "9999999999999999999"),
+            ("Single", secretVal),
+            ("Double", secretVal),
+            ("Decimal", secretVal),
+            ("Decimal", "9876543210987654321098765432109876543210"),
+            ("DateTime", secretVal),
+        };
+        var leakedTypes = new List<string>();
+        foreach (var (type, badValue) in sensitiveCases)
+        {
+            var ok = SsisEnvSyncScriptGenerator.TryFormatSqlVariantCast(type, badValue, out _, out _, out var errMsg, sensitive: true);
+            if (ok || errMsg is null || errMsg.Contains(secretVal, StringComparison.Ordinal) || errMsg.Contains("9999999999999999999", StringComparison.Ordinal) || errMsg.Contains("98765432109876543210", StringComparison.Ordinal))
+                leakedTypes.Add(type + ":" + errMsg);
+        }
+        check(leakedTypes.Count == 0,
+            "TryFormatSqlVariantCast with sensitive=true never echoes secret values across all SSISDB types: " + string.Join(", ", leakedTypes));
+
+        var convertLeaked = false;
+        var convertCode = "";
+        try { SsisEnvMatrixService.ConvertToSqlVariant("Int32", secretVal, "ApiSecret", 0, sensitive: true); }
+        catch (RequestException ex)
+        {
+            convertCode = ex.Code;
+            convertLeaked = ex.Message.Contains(secretVal, StringComparison.Ordinal);
+        }
+        check(convertCode == "INVALID_PARAMS" && !convertLeaked,
+            "ConvertToSqlVariant(sensitive: true) throws INVALID_PARAMS without echoing the secret");
+
+        var applyValidationLeaked = false;
+        var applyValidationCode = "";
+        var fakeHost = new FakeEnvMatrixHost();
+        var envState = new SsisStudioWorkspaceState();
+        var matrixService = new SsisEnvMatrixService(envState, fakeHost);
+        try
+        {
+            await matrixService.ApplySyncAsync(new SsisStudioEnvApplySyncArgs(
+                ConnectionId: Guid.NewGuid().ToString("D"),
+                Trusted: true,
+                Operations: [new SsisStudioEnvSyncOperationDto("createVariable", "Finance", EnvironmentName: "Prod", VariableName: "ApiSecret", DataType: "Int32", Sensitive: true, Value: secretVal)]),
+                CancellationToken.None);
+        }
+        catch (RequestException ex)
+        {
+            applyValidationCode = ex.Code;
+            applyValidationLeaked = ex.Message.Contains(secretVal, StringComparison.Ordinal);
+        }
+        check(applyValidationCode == "INVALID_PARAMS" && !applyValidationLeaked,
+            "ApplySyncAsync validation redacts sensitive write-only values from INVALID_PARAMS errors");
+
+        // FormatApplySqlError uses SsisErrors.FromSql formatting and redacts Msg 245, exact, quoted, and truncated secrets.
+        var catalog = Varia.Backend.Ssis.SsisCatalog.Current;
+        var blockedSql = ConnectionFailureChecks.Sql(1222, 0, 16, "SQL1", "Lock request time out period exceeded.");
+        var (blockedCode, blockedMsg) = SsisEnvMatrixService.FormatApplySqlError(catalog, blockedSql, null, "SSISDB", "Update variable F/E.V", sent: true, sensitive: false, []);
+        check(blockedCode == "BLOCKED" && blockedMsg.Contains("Another session holds a lock in SSISDB", StringComparison.Ordinal),
+            "FormatApplySqlError uses SsisErrors.FromSql message rather than raw SqlException.Message");
+
+        var msg245 = ConnectionFailureChecks.Sql(245, 1, 16, "SQL1", $"Conversion failed when converting the nvarchar value '{secretVal}' to data type int.");
+        var (m245Code, m245Msg) = SsisEnvMatrixService.FormatApplySqlError(catalog, msg245, null, "SSISDB", "Update variable F/E.Secret", sent: true, sensitive: true, [secretVal]);
+        check(m245Code == "SQL_ERROR" && !m245Msg.Contains(secretVal, StringComparison.Ordinal) && !m245Msg.Contains("SUPER_SECRET", StringComparison.Ordinal),
+            "FormatApplySqlError redacts Msg 245 sensitive conversion errors completely");
+
+        var truncatedEchoSql = ConnectionFailureChecks.Sql(50000, 1, 16, "SQL1", $"Rejected value 'SUPER_SECRET_TOKEN...' and bare {secretVal} and 'O''Brien'.");
+        var (_, truncatedMsg) = SsisEnvMatrixService.FormatApplySqlError(catalog, truncatedEchoSql, null, "SSISDB", "Update variable F/E.Secret", sent: true, sensitive: true, [secretVal, "O'Brien"]);
+        check(!truncatedMsg.Contains("SUPER_SECRET", StringComparison.Ordinal) && !truncatedMsg.Contains("O''Brien", StringComparison.Ordinal) && !truncatedMsg.Contains("O'Brien", StringComparison.Ordinal),
+            "FormatApplySqlError redacts exact, quote-escaped, bare, and truncated sensitive values in SQL errors");
+
+        // 8. Cancellation in LoadAsync and ApplySyncAsync maps OperationCanceledException and cancelled SqlException to CANCELLED (#1748)
+        using (var preCancelled = new CancellationTokenSource())
+        {
+            preCancelled.Cancel();
+            var loadCancelledCode = "";
+            try
+            {
+                await matrixService.LoadAsync(new SsisStudioEnvMatrixLoadArgs(
+                    Guid.NewGuid().ToString("D"), "sess", "/tmp", "/tmp/p.dtproj", "p"), preCancelled.Token);
+            }
+            catch (RequestException ex) { loadCancelledCode = ex.Code; }
+
+            var applyCancelledCode = "";
+            try
+            {
+                await matrixService.ApplySyncAsync(new SsisStudioEnvApplySyncArgs(
+                    Guid.NewGuid().ToString("D"), Trusted: true,
+                    Operations: [new SsisStudioEnvSyncOperationDto("createEnvironment", "Finance", EnvironmentName: "Prod")]), preCancelled.Token);
+            }
+            catch (RequestException ex) { applyCancelledCode = ex.Code; }
+
+            check(loadCancelledCode == "CANCELLED" && applyCancelledCode == "CANCELLED",
+                $"pre-cancelled LoadAsync and ApplySyncAsync throw RequestException(CANCELLED) (load={loadCancelledCode}, apply={applyCancelledCode})");
+        }
+
+        // Cancelled SqlException during OpenAsync in ApplySyncAsync must map to CANCELLED, not escape as raw SqlException (BACKEND_ERROR).
+        using (var openCts = new CancellationTokenSource())
+        {
+            fakeHost.OnOpenAsync = (_, tok) =>
+            {
+                openCts.Cancel();
+                throw ConnectionFailureChecks.Sql(0, 0, 11, "SQL1", "Operation cancelled by user.");
+            };
+            var cancelledSqlCode = "";
+            try
+            {
+                await matrixService.ApplySyncAsync(new SsisStudioEnvApplySyncArgs(
+                    Guid.NewGuid().ToString("D"), Trusted: true,
+                    Operations: [new SsisStudioEnvSyncOperationDto("createEnvironment", "Finance", EnvironmentName: "Prod")]), openCts.Token);
+            }
+            catch (RequestException ex) { cancelledSqlCode = ex.Code; }
+            check(cancelledSqlCode == "CANCELLED",
+                $"ApplySyncAsync maps cancelled SqlException during OpenAsync to CANCELLED (got={cancelledSqlCode})");
+        }
+
+        // ApplySyncAsync cancelled while unpooled Open() is blocked must defer connection disposal via UnpooledConnectionLease (#1745).
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var openCts = new CancellationTokenSource())
+        {
+            Microsoft.Data.SqlClient.SqlConnection? capturedConn = null;
+            fakeHost.OnOpenAsync = (conn, tok) =>
+            {
+                capturedConn = conn;
+                return ConnectionFailures.OpenUnpooledAsync(conn, tok, syncOpen: _ => { entered.Set(); release.Wait(15000); });
+            };
+            var applyTask = matrixService.ApplySyncAsync(new SsisStudioEnvApplySyncArgs(
+                Guid.NewGuid().ToString("D"), Trusted: true,
+                Operations: [new SsisStudioEnvSyncOperationDto("createEnvironment", "Finance", EnvironmentName: "Prod")]), openCts.Token);
+            check(entered.Wait(15000), "ApplySyncAsync enters unpooled Open()");
+            openCts.Cancel();
+            var cancelledCode = "";
+            try { await applyTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (RequestException ex) { cancelledCode = ex.Code; }
+            var deferredBeforeRelease = capturedConn is not null && ConnectionFailures.HasPendingAbandonedOpen(capturedConn) && capturedConn.ConnectionString.Length > 0;
+            release.Set();
+            var disposedAfterRelease = capturedConn is not null && SpinWait.SpinUntil(() => capturedConn.ConnectionString.Length == 0 && !ConnectionFailures.HasPendingAbandonedOpen(capturedConn), 15000);
+            check(cancelledCode == "CANCELLED" && deferredBeforeRelease && disposedAfterRelease,
+                $"ApplySyncAsync maps abandoned unpooled open cancel to CANCELLED without concurrent DisposeAsync (code={cancelledCode}, deferred={deferredBeforeRelease}, disposed={disposedAfterRelease})");
+        }
+    }
+
+    private sealed class FakeEnvMatrixHost : Varia.Backend.Ssis.ISsisHost
+    {
+        public Func<Microsoft.Data.SqlClient.SqlConnection, CancellationToken, Task>? OnOpenAsync { get; set; }
+
+        public Varia.Backend.Explorer.ServerProfile Profile(string connectionId) =>
+            Varia.Backend.Explorer.ServerProfile.Fallback("16.00.1000");
+
+        public Microsoft.Data.SqlClient.SqlConnection SsisConnection(string connectionId, string catalogDatabase) =>
+            new("Data Source=offline;Pooling=true");
+
+        public Microsoft.Data.SqlClient.SqlConnection SsisServerConnection(string connectionId) =>
+            new("Data Source=offline;Pooling=true");
+
+        public Microsoft.Data.SqlClient.SqlConnection SsisActionConnection(string connectionId, string catalogDatabase) =>
+            new("Data Source=offline;Pooling=false");
+
+        public string Authentication(string connectionId) => "integrated";
+
+        public Task OpenAsync(Microsoft.Data.SqlClient.SqlConnection connection, CancellationToken token) =>
+            OnOpenAsync is not null ? OnOpenAsync(connection, token) : Task.CompletedTask;
     }
 }

@@ -363,6 +363,41 @@ internal static class ActionProgressChecks
                     "a StatementStop with no message yet cancels immediately once (" + Volatile.Read(ref earlyCancels) + ")");
             }
             finally { earlyStop.Detach(connection); }
+
+            // Detach() before the fallback timer fires disarms the late cancel so it never hits a disposed command or reused session (#1746).
+            var detachedCancels = 0;
+            using var detachCts = new CancellationTokenSource();
+            var detachStop = new ActionService.StatementStop(() => Interlocked.Increment(ref detachedCancels), detachCts.Token);
+            detachStop.Attach(connection);
+            using (var registration = detachCts.Token.UnsafeRegister(static state => ((ActionService.StatementStop)state!).FromOtherThread(), detachStop))
+            {
+                ActionService.StatementStop.NoteMessage(connection);
+                await Task.Run(() => detachCts.Cancel());
+                detachStop.Detach(connection);
+            }
+            await Task.Delay(150);
+            check(Volatile.Read(ref detachedCancels) == 0,
+                "StatementStop.Detach disarms a pending fallback cancel so it never fires after statement completion (" + Volatile.Read(ref detachedCancels) + ")");
+
+            // Detach() before FromOtherThread() prevents any cancel from firing.
+            var postDetachCancels = 0;
+            using var postDetachCts = new CancellationTokenSource();
+            var postDetachStop = new ActionService.StatementStop(() => Interlocked.Increment(ref postDetachCancels), postDetachCts.Token);
+            postDetachStop.Attach(connection);
+            postDetachStop.Detach(connection);
+            postDetachStop.FromOtherThread();
+            check(Volatile.Read(ref postDetachCancels) == 0,
+                "StatementStop.FromOtherThread after Detach never fires cancel (" + Volatile.Read(ref postDetachCancels) + ")");
+
+            // StatementStop wrapping a disposed SqlCommand never throws ObjectDisposedException (#1731).
+            var disposedCommand = new SqlCommand();
+            disposedCommand.Dispose();
+            using var disposedCts = new CancellationTokenSource();
+            var disposedStop = new ActionService.StatementStop(disposedCommand, disposedCts.Token);
+            var disposedThrew = false;
+            try { disposedStop.FromOtherThread(); }
+            catch (Exception) { disposedThrew = true; }
+            check(!disposedThrew, "StatementStop.Cancel swallows ObjectDisposedException on a disposed SqlCommand");
         }
         finally { ActionService.StatementStop.Fallback = previous; }
     }

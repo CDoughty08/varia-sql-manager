@@ -255,7 +255,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal int SessionLimit { get; set; } = 1000;
     /// <summary>Follows the SET prologue in the same command, so opening a session costs no extra round trip. The login
     /// is the session's as it opened, as SSMS shows it from the connection.</summary>
-    internal const string LoginSql = "SELECT SUSER_SNAME(), (SELECT connection_id FROM sys.dm_exec_requests WHERE session_id=@@SPID);";
+    internal const string LoginSql = "SELECT SUSER_SNAME(), COALESCE((SELECT TOP (1) ISNULL(parent_connection_id, connection_id) FROM sys.dm_exec_connections WHERE session_id=@@SPID), (SELECT TOP (1) connection_id FROM sys.dm_exec_requests WHERE session_id=@@SPID));";
     /// <summary>Confirms a query session's catalog after a database change SqlClient saw no notice for. It reads no row (or
     /// a plan) when SET NOEXEC, PARSEONLY, FMTONLY or SHOWPLAN_* is on, which also kept the USE from running.</summary>
     internal const string InDatabaseSql = "SELECT CONVERT(bit, CASE WHEN DB_ID() = DB_ID(@database) THEN 1 ELSE 0 END);";
@@ -1726,7 +1726,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (!connections.TryGetValue(connectionId, out var connectionString)) throw new RequestException("NOT_CONNECTED", "Connect to a SQL Server first.");
         var builder = new SqlConnectionStringBuilder(connectionString) { Pooling = false, ConnectRetryCount = 0, CommandTimeout = 0, InitialCatalog = catalogDatabase };
         builder.ApplicationName = Program(builder.ApplicationName, SsisActionsProgram);
-        return Owned(new SqlConnection(builder.ConnectionString), connectionId, own: false);
+        return Owned(new SqlConnection(builder.ConnectionString), connectionId, own: true);
     }
 
     /// <summary>How a connection signed in, from its settings: Windows (Kerberos off Windows), Microsoft Entra ID, or SQL Server authentication.</summary>

@@ -32,6 +32,15 @@ static class TransactionObserverChecks
             && TxnObserverSql.For(null, null) == TxnObserverSql.Server,
             "TxnObserverSql.For routes Azure SQL DB (EngineEdition=5), SQL 2022+ (major>=16), and legacy SQL Server correctly");
 
+        parser.Parse(new StringReader(SqlService.LoginSql), out var loginParseErrors);
+        check(loginParseErrors.Count == 0
+            && SqlService.LoginSql.Contains("sys.dm_exec_connections", StringComparison.Ordinal)
+            && SqlService.LoginSql.Contains("ISNULL(parent_connection_id, connection_id)", StringComparison.Ordinal)
+            && SqlService.LoginSql.Contains("TOP (1)", StringComparison.Ordinal)
+            && SqlService.LoginSql.Contains("sys.dm_exec_requests", StringComparison.Ordinal)
+            && TxnObserverSql.All.All(sql => sql.Contains("ISNULL(c.parent_connection_id, c.connection_id) = @client", StringComparison.Ordinal)),
+            "SqlService.LoginSql and TxnObserverSql resolve physical root parent_connection_id safely under MARS without Msg 512");
+
         using var service = new SqlService();
         // 2. Provider & IPC registration.
         check(Providers.BothMethods.Contains("query.transactionAction", StringComparer.Ordinal),

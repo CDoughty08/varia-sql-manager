@@ -29,7 +29,7 @@ internal static class LivePlanSql
         SELECT CONVERT(nvarchar(max),q.query_plan)
         FROM sys.dm_exec_requests r JOIN sys.dm_exec_connections c ON r.connection_id=c.connection_id
         CROSS APPLY sys.dm_exec_query_statistics_xml(r.session_id) q
-        WHERE r.session_id=@spid AND c.connection_id=@client AND q.request_id=r.request_id;
+        WHERE r.session_id=@spid AND ISNULL(c.parent_connection_id,c.connection_id)=@client AND q.request_id=r.request_id;
         END;
         """;
 

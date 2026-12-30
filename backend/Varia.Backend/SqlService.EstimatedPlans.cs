@@ -34,7 +34,8 @@ internal sealed partial class SqlService
             else
             {
                 // CreateConnection installs the identity guard; promote that same owner for the estimated-plan ledger.
-                await using var connection = Owned(CreateConnection(args.ConnectionId, args.Database, stateful: true), args.ConnectionId);
+                await using var lease = ConnectionFailures.Lease(Owned(CreateConnection(args.ConnectionId, args.Database, stateful: true), args.ConnectionId));
+                var connection = lease.Connection;
                 await Open(connection, cancellation.Token);
                 result = await EstimatedPlanCapture.ReadAsync(connection, batches, args.StartLine, cancellation.Token);
             }

@@ -541,7 +541,8 @@ internal sealed class SsisActionService : IDisposable
                     // A cancelled start can leave prepare's transaction open. Dispose this unpooled connection
                     // before returning the steps so rollback precedes any StartSettled reply and Created check.
                     // Create Catalog runs in master, where SSMS runs it: its catalog does not exist yet.
-                    await using var connection = host.SsisActionConnection(args.ConnectionId, spec.Server ? "master" : name);
+                    await using var lease = ConnectionFailures.Lease(host.SsisActionConnection(args.ConnectionId, spec.Server ? "master" : name));
+                    var connection = lease.Connection;
                     try { await host.OpenAsync(connection, token); }
                     catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY") { return Failed(Error(error.Code, error.Message)); }
                     // Nothing ran yet, so the outcome is known: the action did not start.

@@ -691,7 +691,8 @@ internal sealed partial class ActionService : IDisposable
                 if (total is not null && !await total.WaitAsync(Options.GateWait, token)) throw Busy(kind, total: true);
                 try
                 {
-                    await using var connection = database is null ? host.Connection(connectionId) : host.DatabaseConnection(connectionId, database);
+                    await using var lease = ConnectionFailures.Lease(database is null ? host.Connection(connectionId) : host.DatabaseConnection(connectionId, database));
+                    var connection = lease.Connection;
                     try { await host.OpenAsync(connection, token); }
                     catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY") { return failed(ActionErrors.Create(catalog, error.Code, error.Message)); }
                     // Nothing ran yet, so the outcome is known: the action did not start.
@@ -2036,6 +2037,7 @@ internal sealed partial class ActionService : IDisposable
         private readonly CancellationToken token;
         private readonly object gate = new();
         private bool streaming, sent;
+        private Timer? fallbackTimer;
 
         internal StatementStop(SqlCommand command, CancellationToken token) : this(() => Cancel(command), token) { }
 
@@ -2055,6 +2057,14 @@ internal sealed partial class ActionService : IDisposable
         {
             if (Active.TryGetValue(connection, out var current) && ReferenceEquals(current, this)) Active.Remove(connection);
             connection.InfoMessage -= OnMessage;
+            Timer? timer;
+            lock (gate)
+            {
+                sent = true;
+                timer = fallbackTimer;
+                fallbackTimer = null;
+            }
+            timer?.Dispose();
         }
 
         /// <summary>Called at the start of any InfoMessage listener subscribed before <see cref="Attach"/> (CollectMessages,
@@ -2074,12 +2084,16 @@ internal sealed partial class ActionService : IDisposable
 
         internal void OnMessage()
         {
+            Timer? timer;
             lock (gate)
             {
                 streaming = true;
                 if (!token.IsCancellationRequested || sent) return;
                 sent = true;
+                timer = fallbackTimer;
+                fallbackTimer = null;
             }
+            timer?.Dispose();
             cancel();
         }
 
@@ -2090,7 +2104,8 @@ internal sealed partial class ActionService : IDisposable
                 if (sent) return;
                 if (streaming)
                 {
-                    _ = Task.Delay(Fallback).ContinueWith(static (_, state) => ((StatementStop)state!).Late(), this, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                    if (fallbackTimer is not null) return;
+                    fallbackTimer = new Timer(static state => ((StatementStop)state!).Late(), this, Fallback, Timeout.InfiniteTimeSpan);
                     return;
                 }
                 sent = true;
@@ -2100,18 +2115,26 @@ internal sealed partial class ActionService : IDisposable
 
         private void Late()
         {
+            Timer? timer;
+            var shouldCancel = false;
             lock (gate)
             {
-                if (sent) return;
-                sent = true;
+                timer = fallbackTimer;
+                fallbackTimer = null;
+                if (!sent)
+                {
+                    sent = true;
+                    shouldCancel = true;
+                }
             }
-            cancel();
+            timer?.Dispose();
+            if (shouldCancel) cancel();
         }
 
         private static void Cancel(SqlCommand command)
         {
             try { command.Cancel(); }
-            catch (Exception error) when (error is InvalidOperationException or SqlException) { /* Best effort: the statement may have ended. */ }
+            catch (Exception error) when (error is InvalidOperationException or SqlException or ObjectDisposedException) { /* Best effort: the statement may have ended. */ }
         }
     }
 

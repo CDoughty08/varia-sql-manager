@@ -53,7 +53,8 @@ internal sealed class SsisEnvMatrixService
 
     public async Task<SsisStudioEnvMatrixLoadResult> LoadAsync(SsisStudioEnvMatrixLoadArgs args, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
+        if (token.IsCancellationRequested)
+            throw new RequestException("CANCELLED", "Loading the SSIS environment matrix was canceled.");
 
         SsisStudioLimits.RequireBounded(args.ConnectionId, "connectionId", SsisStudioLimits.MaxNameChars);
         if (!Guid.TryParse(args.ConnectionId, out _))
@@ -108,7 +109,8 @@ internal sealed class SsisEnvMatrixService
             {
                 foreach (var pkgEntry in project.Packages)
                 {
-                    token.ThrowIfCancellationRequested();
+                    if (token.IsCancellationRequested)
+                        throw new RequestException("CANCELLED", "Loading the SSIS environment matrix was canceled.");
                     try
                     {
                         var pkgPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, pkgEntry.RelativePath);
@@ -166,6 +168,14 @@ internal sealed class SsisEnvMatrixService
         {
             await host.OpenAsync(connection, token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", "Loading the SSIS environment matrix was canceled.");
+        }
+        catch (SqlException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", "Loading the SSIS environment matrix was canceled.");
+        }
         catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
         {
             return CatalogFailure(project.Name, locked, catalogDb, authMode, server.EngineEdition, windowsAuthBlocked, windowsAuthMessage,
@@ -173,9 +183,7 @@ internal sealed class SsisEnvMatrixService
         }
         catch (SqlException error) when (!token.IsCancellationRequested && SsisErrors.CodeOf(error, null) is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE")
         {
-            var err = ssisService is not null
-                ? await ssisService.OpenFailureAsync(args.ConnectionId, catalogDb, token).ConfigureAwait(false)
-                : new SsisError("NO_CATALOG", $"Could not access '{catalogDb}': {error.Message}", Retryable: false);
+            var err = await OpenFailureOrCancelAsync(args.ConnectionId, catalogDb, error, "Loading the SSIS environment matrix was canceled.", token).ConfigureAwait(false);
             return CatalogFailure(project.Name, locked, catalogDb, authMode, server.EngineEdition, windowsAuthBlocked, windowsAuthMessage,
                 err.Code, err.Message, warnings);
         }
@@ -337,6 +345,14 @@ internal sealed class SsisEnvMatrixService
                     comparison.Summary.OrphanEnvVariableCells),
                 Warnings: warnings);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", "Loading the SSIS environment matrix was canceled.");
+        }
+        catch (SqlException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", "Loading the SSIS environment matrix was canceled.");
+        }
         catch (SqlException error) when (!token.IsCancellationRequested)
         {
             var err = SsisErrors.FromSql(Catalog, error, connection, catalogDb, "the SSIS Catalog", "load the environment matrix", sent: false);
@@ -347,7 +363,8 @@ internal sealed class SsisEnvMatrixService
 
     public Task<SsisStudioEnvSyncScriptResult> GenerateSyncScriptAsync(SsisStudioEnvSyncScriptArgs args, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
+        if (token.IsCancellationRequested)
+            throw new RequestException("CANCELLED", "SSIS environment sync script generation was canceled.");
 
         if (args.Operations is null || args.Operations.Count == 0)
             throw new RequestException("INVALID_PARAMS", "At least one sync operation is required.");
@@ -372,7 +389,8 @@ internal sealed class SsisEnvMatrixService
 
     public async Task<SsisStudioEnvApplySyncResult> ApplySyncAsync(SsisStudioEnvApplySyncArgs args, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
+        if (token.IsCancellationRequested)
+            throw new RequestException("CANCELLED", "SSIS environment sync was canceled.");
         var watch = Stopwatch.StartNew();
 
         if (!args.Trusted)
@@ -416,10 +434,19 @@ internal sealed class SsisEnvMatrixService
             return ApplyFailure(watch.ElapsedMilliseconds, [], "WINDOWS_AUTH_REQUIRED", SsisErrors.WindowsAuthRequired);
 
         var catalogDb = Options.CatalogDatabase;
-        await using var connection = host.SsisActionConnection(args.ConnectionId, catalogDb);
+        await using var lease = ConnectionFailures.Lease(host.SsisActionConnection(args.ConnectionId, catalogDb));
+        var connection = lease.Connection;
         try
         {
             await host.OpenAsync(connection, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", "SSIS environment sync was canceled.");
+        }
+        catch (SqlException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", "SSIS environment sync was canceled.");
         }
         catch (RequestException error) when (error.Code is "AUTH_KERBEROS" or "AUTH_UNSUPPORTED" or "AUTH_ENTRA" or "AUTH_IDENTITY")
         {
@@ -427,9 +454,7 @@ internal sealed class SsisEnvMatrixService
         }
         catch (SqlException error) when (!token.IsCancellationRequested && SsisErrors.CodeOf(error, null) is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE")
         {
-            var err = ssisService is not null
-                ? await ssisService.OpenFailureAsync(args.ConnectionId, catalogDb, token).ConfigureAwait(false)
-                : new SsisError("NO_CATALOG", $"Could not access '{catalogDb}': {error.Message}", Retryable: false);
+            var err = await OpenFailureOrCancelAsync(args.ConnectionId, catalogDb, error, "SSIS environment sync was canceled.", token).ConfigureAwait(false);
             return ApplyFailure(watch.ElapsedMilliseconds, [], err.Code, err.Message);
         }
         catch (SqlException error) when (!token.IsCancellationRequested)
@@ -438,6 +463,7 @@ internal sealed class SsisEnvMatrixService
         }
 
         var stepResults = new List<SsisStudioEnvApplyStepResultDto>(preparedSteps.Count);
+        var allSensitiveValues = preparedSteps.Where(static s => s.Op.Sensitive).Select(static s => s.Op.Value).ToList();
         try
         {
             await using (var prologueCmd = connection.CreateCommand())
@@ -449,7 +475,8 @@ internal sealed class SsisEnvMatrixService
 
             for (var i = 0; i < preparedSteps.Count; i++)
             {
-                token.ThrowIfCancellationRequested();
+                if (token.IsCancellationRequested)
+                    throw new RequestException("CANCELLED", "SSIS environment sync was canceled.");
                 var (op, variantValue, canonicalType) = preparedSteps[i];
                 var label = DescribeOperation(op);
                 try
@@ -459,11 +486,15 @@ internal sealed class SsisEnvMatrixService
                 }
                 catch (SqlException error) when (!token.IsCancellationRequested)
                 {
-                    var is27123 = error.Errors.Cast<SqlError>().Any(e => e.Number == 27123);
-                    var errCode = is27123
-                        ? "WINDOWS_AUTH_REQUIRED"
-                        : SsisErrors.FromSql(Catalog, error, connection, catalogDb, "the SSIS Catalog", label, sent: true).Code;
-                    var errMsg = is27123 ? SsisErrors.WindowsAuthRequired : error.Message;
+                    var (errCode, errMsg) = FormatApplySqlError(
+                        Catalog,
+                        error,
+                        connection,
+                        catalogDb,
+                        label,
+                        sent: true,
+                        sensitive: op.Sensitive,
+                        sensitiveValues: op.Sensitive ? [op.Value] : []);
                     stepResults.Add(new SsisStudioEnvApplyStepResultDto(i, op.Kind.ToString(), label, Ok: false, ErrorCode: errCode, ErrorMessage: errMsg));
                     return ApplyFailure(watch.ElapsedMilliseconds, stepResults, errCode, errMsg);
                 }
@@ -475,14 +506,44 @@ internal sealed class SsisEnvMatrixService
                 ElapsedMs: watch.ElapsedMilliseconds,
                 Steps: stepResults);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", "SSIS environment sync was canceled.");
+        }
+        catch (SqlException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", "SSIS environment sync was canceled.");
+        }
         catch (SqlException error) when (!token.IsCancellationRequested)
         {
-            var is27123 = error.Errors.Cast<SqlError>().Any(e => e.Number == 27123);
-            var errCode = is27123
-                ? "WINDOWS_AUTH_REQUIRED"
-                : SsisErrors.FromSql(Catalog, error, connection, catalogDb, "the SSIS Catalog", "apply environment sync", sent: stepResults.Count > 0).Code;
-            var errMsg = is27123 ? SsisErrors.WindowsAuthRequired : error.Message;
+            var (errCode, errMsg) = FormatApplySqlError(
+                Catalog,
+                error,
+                connection,
+                catalogDb,
+                "apply environment sync",
+                sent: stepResults.Count > 0,
+                sensitive: allSensitiveValues.Count > 0,
+                sensitiveValues: allSensitiveValues);
             return ApplyFailure(watch.ElapsedMilliseconds, stepResults, errCode, errMsg);
+        }
+    }
+
+    private async Task<SsisError> OpenFailureOrCancelAsync(string connectionId, string catalogDb, SqlException error, string cancelMessage, CancellationToken token)
+    {
+        if (ssisService is null)
+            return new SsisError("NO_CATALOG", $"Could not access '{catalogDb}': {error.Message}", Retryable: false);
+        try
+        {
+            return await ssisService.OpenFailureAsync(connectionId, catalogDb, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", cancelMessage);
+        }
+        catch (SqlException) when (token.IsCancellationRequested)
+        {
+            throw new RequestException("CANCELLED", cancelMessage);
         }
     }
 
@@ -667,7 +728,7 @@ internal sealed class SsisEnvMatrixService
                 canonicalType = createType;
                 if (op.Sensitive && op.Value is null)
                     throw new RequestException("INVALID_PARAMS", $"Operation #{index}: sensitive variable '{op.VariableName}' requires a write-only value.");
-                variantValue = ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, op.VariableName!, index);
+                variantValue = ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, op.VariableName!, index, op.Sensitive);
                 break;
 
             case SsisEnvSyncOpKind.SetVariableValue:
@@ -678,7 +739,7 @@ internal sealed class SsisEnvMatrixService
                 canonicalType = setType;
                 if (op.Sensitive && op.Value is null)
                     throw new RequestException("INVALID_PARAMS", $"Operation #{index}: sensitive variable '{op.VariableName}' requires a write-only value.");
-                variantValue = ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, op.VariableName!, index);
+                variantValue = ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, op.VariableName!, index, op.Sensitive);
                 break;
 
             case SsisEnvSyncOpKind.BindParameterToEnvVar:
@@ -705,18 +766,129 @@ internal sealed class SsisEnvMatrixService
                 canonicalType = paramType;
                 if (op.Sensitive && op.Value is null)
                     throw new RequestException("INVALID_PARAMS", $"Operation #{index}: sensitive parameter '{op.ParameterName}' requires a write-only value.");
-                variantValue = ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, op.ParameterName!, index);
+                variantValue = ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, op.ParameterName!, index, op.Sensitive);
                 break;
         }
     }
 
-    internal static object ConvertToSqlVariant(string canonicalType, string rawValue, string targetName, int index)
+    private const string RedactedToken = "<redacted>";
+    private const int BareSecretLength = 8;
+
+    internal static (string Code, string Message) FormatApplySqlError(
+        SsisCatalog catalog,
+        SqlException error,
+        SqlConnection? connection,
+        string catalogDb,
+        string action,
+        bool sent,
+        bool sensitive,
+        IEnumerable<string?> sensitiveValues)
+    {
+        if (error.Errors.Cast<SqlError>().Any(e => e.Number == 27123))
+            return ("WINDOWS_AUTH_REQUIRED", SsisErrors.WindowsAuthRequired);
+
+        var mapped = SsisErrors.FromSql(catalog, error, connection, catalogDb, "the SSIS Catalog", action, sent);
+        if (!sensitive)
+            return (mapped.Code, mapped.Message);
+
+        // Conversion / overflow errors (e.g. Msg 245) echo the converted value, sometimes truncated by SQL Server.
+        if (mapped.Code == "SQL_ERROR" && error.Errors.Cast<SqlError>().Any(e => e.Number is 241 or 242 or 245 or 295 or 8114 or 8115))
+        {
+            var redacted = $"Msg {error.Number.ToString(CultureInfo.InvariantCulture)}: Failed to apply sensitive value for {action} (details redacted to protect sensitive value).";
+            return (mapped.Code, SsisErrors.Create(catalog, mapped.Code, redacted).Message);
+        }
+
+        var scrubbed = RedactSensitiveValues(mapped.Message, sensitiveValues);
+        return (mapped.Code, SsisErrors.Create(catalog, mapped.Code, scrubbed).Message);
+    }
+
+    internal static string RedactSensitiveValues(string text, IEnumerable<string?> sensitiveValues)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        var secrets = sensitiveValues
+            .Where(static value => !string.IsNullOrEmpty(value))
+            .Select(static value => value!)
+            .Distinct(StringComparer.Ordinal)
+            .OrderByDescending(static value => value.Length)
+            .ToList();
+        if (secrets.Count == 0) return text;
+
+        foreach (var secret in secrets)
+        {
+            var trimmed = secret.Trim();
+            foreach (var candidate in new[] { secret.Replace("'", "''", StringComparison.Ordinal), secret, trimmed }
+                .Where(static item => item.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .OrderByDescending(static item => item.Length))
+            {
+                text = text
+                    .Replace("N'" + candidate + "'", "N'" + RedactedToken + "'", StringComparison.Ordinal)
+                    .Replace("'" + candidate + "'", "'" + RedactedToken + "'", StringComparison.Ordinal)
+                    .Replace("\"" + candidate + "\"", "\"" + RedactedToken + "\"", StringComparison.Ordinal);
+                if (candidate.Length >= BareSecretLength)
+                    text = text.Replace(candidate, RedactedToken, StringComparison.Ordinal);
+            }
+        }
+
+        return RedactQuotedSecretPrefixes(text, secrets);
+    }
+
+    private static string RedactQuotedSecretPrefixes(string text, List<string> secrets)
+    {
+        var result = new System.Text.StringBuilder(text.Length);
+        var i = 0;
+        while (i < text.Length)
+        {
+            if (text[i] != '\'')
+            {
+                result.Append(text[i++]);
+                continue;
+            }
+            var start = i;
+            i++;
+            var content = new System.Text.StringBuilder();
+            var closed = false;
+            while (i < text.Length)
+            {
+                if (text[i] == '\'')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == '\'')
+                    {
+                        content.Append('\'');
+                        i += 2;
+                        continue;
+                    }
+                    closed = true;
+                    i++;
+                    break;
+                }
+                content.Append(text[i++]);
+            }
+            if (!closed)
+            {
+                result.Append(text, start, text.Length - start);
+                break;
+            }
+            var inner = content.ToString();
+            var probe = inner.EndsWith("...", StringComparison.Ordinal) ? inner[..^3] : inner;
+            var matchesSecret = probe.Length >= 3 && secrets.Any(secret =>
+                secret.StartsWith(probe, StringComparison.Ordinal)
+                || secret.Trim().StartsWith(probe, StringComparison.Ordinal));
+            if (matchesSecret)
+                result.Append('\'').Append(RedactedToken).Append('\'');
+            else
+                result.Append(text, start, i - start);
+        }
+        return result.ToString();
+    }
+
+    internal static object ConvertToSqlVariant(string canonicalType, string rawValue, string targetName, int index, bool sensitive = false)
     {
         if (rawValue.Contains('\0'))
             throw new RequestException("INVALID_PARAMS", $"Operation #{index} ({targetName}): value must not contain NUL.");
 
         // Reuse the exact generator validation for every type (including >4000 char string, UInt64 > Int64.MaxValue, Decimal > 38 digits).
-        if (!SsisEnvSyncScriptGenerator.TryFormatSqlVariantCast(canonicalType, rawValue, out _, out _, out var errMsg))
+        if (!SsisEnvSyncScriptGenerator.TryFormatSqlVariantCast(canonicalType, rawValue, out _, out _, out var errMsg, sensitive))
             throw new RequestException("INVALID_PARAMS", $"Operation #{index} ({targetName}): {errMsg}");
 
         var trimmed = rawValue.Trim();
@@ -733,7 +905,7 @@ internal sealed class SsisEnvMatrixService
             "UInt64" => (long)ulong.Parse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture),
             "Single" => float.Parse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture),
             "Double" => double.Parse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture),
-            "Decimal" => SsisEnvSyncScriptGenerator.TryParseDecimalLiteral(rawValue, out var decLit, out _, out _, out _)
+            "Decimal" => SsisEnvSyncScriptGenerator.TryParseDecimalLiteral(rawValue, out var decLit, out _, out _, out _, sensitive)
                 ? SqlDecimal.Parse(decLit)
                 : throw new RequestException("INVALID_PARAMS", $"Operation #{index} ({targetName}): invalid Decimal."),
             "DateTime" => DateTime.Parse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
