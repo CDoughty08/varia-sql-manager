@@ -179,7 +179,7 @@ function RunAs({ step, model, editable, problems, update, id }: { readonly step:
   const text = problemText(problems, step.key, 'runAs')
   const known = !proxies || step.proxyId === 0 || proxies.some(proxy => proxy.id === step.proxyId)
   return <div className="agent-step-row">
-    <label htmlFor={id}>Run as</label>
+    <label htmlFor={id}>Run As</label>
     <div>
       <select id={id} className="property-input" value={step.proxyId} disabled={!editable} aria-invalid={text.error ? true : undefined}
         onChange={event => update({ proxyId: Number(event.target.value) })}>
@@ -208,7 +208,7 @@ function Target({ state, step, which, editable, problems, update, id }: { readon
   return <div className="agent-step-row">
     <label htmlFor={id} className={which === 'onSuccess' ? 'agent-step-foot-ok' : 'agent-step-foot-bad'}>
       <Icon name={which === 'onSuccess' ? 'check' : 'close'} />
-      <span>{which === 'onSuccess' ? 'On success' : 'On failure'}</span>
+      <span>{which === 'onSuccess' ? 'On Success' : 'On Failure'}</span>
     </label>
     <div>
       <select id={id} className="property-input" value={value} disabled={!editable} aria-invalid={text.error ? true : undefined} aria-describedby={messageIds(text, id)}
@@ -238,7 +238,7 @@ function MoreOptions({ step, model, editable, problems, update, id }: { readonly
     </button>
     {open && <div id={`${id}-panel`} className="agent-step-grid">
       <div className="agent-step-row">
-        <label htmlFor={`${id}-retries`}>Retry attempts</label>
+        <label htmlFor={`${id}-retries`}>Retry Attempts</label>
         <span className="agent-step-inline">
           <input id={`${id}-retries`} className="property-input agent-step-short" type="number" min={0} max={9999} value={step.retryAttempts} disabled={!editable}
             onChange={event => update({ retryAttempts: Math.max(0, Math.min(9999, Math.trunc(Number(event.target.value) || 0))) })} />
@@ -249,7 +249,7 @@ function MoreOptions({ step, model, editable, problems, update, id }: { readonly
         </span>
       </div>
       {stepOutputSubsystems.has(step.subsystem) && <><div className="agent-step-row">
-        <label htmlFor={`${id}-output`}>Output file</label>
+        <label htmlFor={`${id}-output`}>Output File</label>
         <div>
           <span className="agent-step-inline">
             <input id={`${id}-output`} className="property-input agent-step-path" type="text" maxLength={201} spellCheck={false} value={step.outputFileName} disabled={!editable}
@@ -268,18 +268,18 @@ function MoreOptions({ step, model, editable, problems, update, id }: { readonly
       </div></>}
       {!stepOutputSubsystems.has(step.subsystem) && output.error && <FieldMessages text={output} id={`${id}-output`} />}
       <div className="agent-step-row">
-        <span>Step output</span>
+        <span>Step Output</span>
         <label><input type="checkbox" checked={choices.includeOutput} disabled={!editable} onChange={event => flags({ includeOutput: event.target.checked })} />Include step output in history</label>
       </div>
       {tsql && <div className="agent-step-row">
-        <label htmlFor={`${id}-user`}>Run as user</label>
+        <label htmlFor={`${id}-user`}>Run as User</label>
         <div>
           <input id={`${id}-user`} className="property-input" type="text" maxLength={128} spellCheck={false} value={step.databaseUserName} disabled={!editable || !model.sysadmin}
             onChange={event => update({ databaseUserName: event.target.value })} />
           <FieldMessages text={user} id={`${id}-user`} />
         </div>
       </div>}
-      {!tsql && <p className="field-note">Run as user applies only to T-SQL steps, so it is not shown here.</p>}
+      {!tsql && <p className="field-note">Run as User applies only to T-SQL steps, so it is not shown here.</p>}
     </div>}
   </div>
 }
@@ -327,13 +327,13 @@ function SsisSection({ state, step, editable, update, service, id }: { readonly 
       {!rows ? picker?.error && !picker.loading ? <p className="field-note">The parameters could not be read.</p> : <p className="field-note"><Icon name="loading" spin />Reading the package's parameters…</p>
         : rows.length === 0 ? <p className="field-note">The package and its project have no parameters.</p>
           : <table className="agent-table" aria-label="Parameters">
-            <thead><tr><th scope="col">Parameter</th><th scope="col">Value</th><th scope="col">Comes from</th></tr></thead>
+            <thead><tr><th scope="col">Parameter</th><th scope="col">Value</th><th scope="col">Comes From</th></tr></thead>
             <tbody>{rows.map(row => {
               const missing = row.required && row.source === 'none'
               return <tr key={`${row.scope}:${row.name}`} data-default={row.source === 'default' || undefined} data-missing={missing || undefined}>
                 <th scope="row">{row.name}{row.required && <span className="agent-step-tag" data-tone={missing ? 'warning' : undefined}>required</span>}<span className="field-note"> · {row.scope === 'project' ? 'Project' : 'Package'}</span></th>
                 <td>{row.sensitive ? <span className="field-note">sensitive</span>
-                  : <input className="property-input" type="text" spellCheck={false} aria-label={`${row.name} value`} disabled={!editable} value={row.source === 'step' ? row.value ?? '' : ''} placeholder={row.value ?? (missing ? 'no value' : '')}
+                  : <input className="property-input" type="text" spellCheck={false} aria-label={`${row.name} Value`} disabled={!editable} value={row.source === 'step' ? row.value ?? '' : ''} placeholder={row.value ?? (missing ? 'no value' : '')}
                     onChange={event => write(withSsisParameter(parsed, row.scope, row.name, event.target.value === '' ? undefined : event.target.value, row.dataType))} />}</td>
                 <td>{ssisSourceLabel[row.source]}{row.source === 'environment' && row.value ? ` ${row.value}` : ''}</td>
               </tr>
@@ -345,7 +345,7 @@ function SsisSection({ state, step, editable, update, service, id }: { readonly 
         <Icon name={advanced ? 'chevron-down' : 'chevron-right'} />Advanced{!advanced && <span className="agent-step-summary">{ssisAdvancedSummary(parsed)}</span>}
       </button>
       {advanced && <div id={`${id}-advanced`} className="agent-step-grid">
-        <div className="agent-step-row"><label htmlFor={`${id}-logging`}>Logging level</label>
+        <div className="agent-step-row"><label htmlFor={`${id}-logging`}>Logging Level</label>
           <select id={`${id}-logging`} className="property-input" value={parsed.loggingLevel ?? ''} disabled={!editable} onChange={event => write({ ...parsed, loggingLevel: event.target.value === '' ? undefined : Number(event.target.value) })}>
             <option value="">The catalog's default</option>
             {ssisLoggingLevels.map(level => <option key={level.code} value={level.code}>{level.label}</option>)}
@@ -402,15 +402,15 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
   }
   return <div className="agent-step-edit" role="group" tabIndex={-1} aria-label={`Step ${position + 1}: ${step.name || 'unnamed'}`}>
     <div className="agent-step-tools">
-      <button type="button" disabled={!editable || position === 0} title={withKey('Move up', upKey)} onClick={() => service.moveStepBy(state.id, step.key, -1)}><Icon name="arrow-up" /><span className="agent-step-tool-label">Move up</span></button>
-      <button type="button" disabled={!editable || position === count - 1} title={withKey('Move down', downKey)} onClick={() => service.moveStepBy(state.id, step.key, 1)}><Icon name="arrow-down" /><span className="agent-step-tool-label">Move down</span></button>
-      <button type="button" disabled={!editable || state.draft!.steps.startKey === step.key} title="Make Start step" onClick={() => service.setStartStep(state.id, step.key)}><Icon name="pin" /><span className="agent-step-tool-label">Make Start step</span></button>
-      <button type="button" className="danger" disabled={!editable} title="Delete step" onClick={event => remove(event.currentTarget)}><Icon name="trash" /><span className="agent-step-tool-label">Delete</span></button>
+      <button type="button" disabled={!editable || position === 0} title={withKey('Move Up', upKey)} onClick={() => service.moveStepBy(state.id, step.key, -1)}><Icon name="arrow-up" /><span className="agent-step-tool-label">Move Up</span></button>
+      <button type="button" disabled={!editable || position === count - 1} title={withKey('Move Down', downKey)} onClick={() => service.moveStepBy(state.id, step.key, 1)}><Icon name="arrow-down" /><span className="agent-step-tool-label">Move Down</span></button>
+      <button type="button" disabled={!editable || state.draft!.steps.startKey === step.key} title="Make Start Step" onClick={() => service.setStartStep(state.id, step.key)}><Icon name="pin" /><span className="agent-step-tool-label">Make Start Step</span></button>
+      <button type="button" className="danger" disabled={!editable} title="Delete Step" onClick={event => remove(event.currentTarget)}><Icon name="trash" /><span className="agent-step-tool-label">Delete</span></button>
     </div>
     <FieldMessages text={flowNote} id={`${id}-flow`} />
     <div className="agent-step-grid">
       <div className="agent-step-row">
-        <label htmlFor={`${id}-name`}>Step name</label>
+        <label htmlFor={`${id}-name`}>Step Name</label>
         <div>
           <input id={`${id}-name`} className="property-input" type="text" maxLength={129} spellCheck={false} value={step.name} disabled={!editable} aria-invalid={name.error ? true : undefined}
             onChange={event => update({ name: event.target.value })} />
@@ -426,7 +426,7 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
               return <button key={type} type="button" role="radio" className="segmented-option" data-label={label} aria-checked={step.subsystem === type} disabled={!editable} onClick={() => update({ subsystem: type })}>{label}</button>
             })}
           </span>
-          {(more.length > 0 || !(mainTypes as readonly string[]).includes(step.subsystem)) && <select className="property-input" aria-label="More step types" disabled={!editable}
+          {(more.length > 0 || !(mainTypes as readonly string[]).includes(step.subsystem)) && <select className="property-input" aria-label="More Step Types" disabled={!editable}
             value={(mainTypes as readonly string[]).includes(step.subsystem) ? '' : step.subsystem} onChange={event => { if (event.target.value) update({ subsystem: event.target.value }) }}>
             <option value="">More…</option>
             {[...new Set([...more, ...(mainTypes as readonly string[]).includes(step.subsystem) ? [] : [step.subsystem]])].map(type => <option key={type} value={type}>{stepTypeLabel(type)}</option>)}
@@ -449,7 +449,7 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
         </div>
       </div>}
       {step.subsystem === 'CmdExec' && <div className="agent-step-row">
-        <label htmlFor={`${id}-exit`}>Success exit code</label>
+        <label htmlFor={`${id}-exit`}>Success Exit Code</label>
         <span className="agent-step-inline">
           <input id={`${id}-exit`} className="property-input agent-step-short" type="number" value={step.cmdexecSuccessCode} disabled={!editable}
             onChange={event => update({ cmdexecSuccessCode: Math.max(-2_147_483_648, Math.min(2_147_483_647, Math.trunc(Number(event.target.value) || 0))) })} />
@@ -472,12 +472,12 @@ function StepEditor(props: StepsProps & { readonly step: AgentStepDraft; readonl
         </span>}
         <span className="agent-step-inline">
           {step.subsystem === 'TSQL' && <button type="button" onClick={() => void service.parseStep(state.id, step.key)} disabled={parse?.running}><Icon name="parse" />Parse</button>}
-          {step.subsystem === 'TSQL' && <button type="button" onClick={() => service.openStepInQuery(state.id, step.key)}><Icon name="link-external" />Open in query window</button>}
+          {step.subsystem === 'TSQL' && <button type="button" onClick={() => service.openStepInQuery(state.id, step.key)}><Icon name="link-external" />Open in Query Window</button>}
           {isStepScriptSubsystem(step.subsystem) && <button type="button" disabled={!editable || state.stepFile?.running} onClick={() => void loadFile()}><Icon name="file" />{stepScriptText.load}</button>}
         </span>
       </div>
       <StepCommandEditor owner={state.id} epoch={`${model.job?.jobId ?? 'new'} ${model.job?.version ?? 0} ${model.job?.modified ?? ''}`} stepKey={step.key} value={step.command} subsystem={step.subsystem} connectionId={service.connectionId(state.id)} {...step.subsystem === 'TSQL' && step.databaseName ? { database: step.databaseName } : {}}
-        readOnly={!editable} label={`Step ${position + 1} command`} onChange={value => update({ command: value })} handle={commandEditor} />
+        readOnly={!editable} label={`Step ${position + 1} Command`} onChange={value => update({ command: value })} handle={commandEditor} />
       <FieldMessages text={command} id={`${id}-command`} />
       {stepFile?.failure && <p className="property-field-error" role="alert"><Icon name="error" />{stepFile.failure}</p>}
       {parse && (parse.failure || !!parse.errors?.length) && <div className="agent-step-parse" role="status" aria-busy={parse.running || undefined}>
@@ -522,7 +522,7 @@ function ViewSwitch({ state, service, forced }: { readonly state: JobDocumentSta
     switchFocus = state.id
     service.setStepsView(state.id, next === 1 ? 'flow' : 'list')
   }
-  return <span ref={group} className="segmented agent-steps-view" role="radiogroup" aria-label="Steps view" onKeyDown={keyDown}>
+  return <span ref={group} className="segmented agent-steps-view" role="radiogroup" aria-label="Steps View" onKeyDown={keyDown}>
     <button type="button" role="radio" className="segmented-option" aria-checked={!flow} tabIndex={flow ? -1 : 0} onClick={() => service.setStepsView(state.id, 'list')}><Icon name="list-flat" /><TabLabel text="List" /></button>
     <button type="button" role="radio" className="segmented-option" aria-checked={flow} tabIndex={flow ? 0 : -1} disabled={forced} title={forced ? 'Flow draws in colors that forced colors replace; List shows the same steps.' : undefined}
       onClick={() => service.setStepsView(state.id, 'flow')}><Icon name="type-hierarchy" /><TabLabel text="Flow" /></button>
@@ -610,8 +610,8 @@ export default function JobSteps(outer: StepsProps) {
           </div>
           <div className="agent-step-list-foot">
             <div className="agent-step-add">
-              <button type="button" disabled={!editable || steps.length >= agentLimits.stepsPerJob} title={steps.length >= agentLimits.stepsPerJob ? stepText.tooMany : undefined} data-add-step="" onClick={() => service.addStepOf(state.id, adding)}><Icon name="add" />Add step</button>
-              <select className="property-input" aria-label="Type of the step to add" value={adding} disabled={!editable} onChange={event => setAdding(event.target.value)}>
+              <button type="button" disabled={!editable || steps.length >= agentLimits.stepsPerJob} title={steps.length >= agentLimits.stepsPerJob ? stepText.tooMany : undefined} data-add-step="" onClick={() => service.addStepOf(state.id, adding)}><Icon name="add" />Add Step</button>
+              <select className="property-input" aria-label="Type of the Step to Add" value={adding} disabled={!editable} onChange={event => setAdding(event.target.value)}>
                 {types.map(type => <option key={type} value={type}>{stepTypeShort(type)}</option>)}
               </select>
             </div>

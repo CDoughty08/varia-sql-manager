@@ -179,11 +179,11 @@ export interface SqlAdvancedNumericRule {
 }
 /** Validation rules for SQL Server Advanced numeric fields, matching `advancedConnectionSchema`. */
 export const sqlAdvancedNumericRules: Readonly<Partial<Record<keyof AdvancedConnectionOptions, SqlAdvancedNumericRule>>> = {
-  commandTimeout: { key: 'commandTimeout', label: 'Command timeout (seconds)', min: 0, max: 86400, optional: true },
-  connectTimeout: { key: 'connectTimeout', label: 'Connect timeout (seconds)', min: 0, max: 3600 },
-  packetSize: { key: 'packetSize', label: 'Packet size', min: 512, max: 32767 },
-  connectRetryCount: { key: 'connectRetryCount', label: 'Connect retry count', min: 0, max: 255 },
-  connectRetryInterval: { key: 'connectRetryInterval', label: 'Connect retry interval (seconds)', min: 1, max: 60 }
+  commandTimeout: { key: 'commandTimeout', label: 'Command Timeout (seconds)', min: 0, max: 86400, optional: true },
+  connectTimeout: { key: 'connectTimeout', label: 'Connect Timeout (seconds)', min: 0, max: 3600 },
+  packetSize: { key: 'packetSize', label: 'Packet Size', min: 512, max: 32767 },
+  connectRetryCount: { key: 'connectRetryCount', label: 'Connect Retry Count', min: 0, max: 255 },
+  connectRetryInterval: { key: 'connectRetryInterval', label: 'Connect Retry Interval (seconds)', min: 1, max: 60 }
 }
 /** Validates a raw numeric Advanced input before it can enter `options.advanced`. */
 export function validateSqlAdvancedNumber(key: keyof AdvancedConnectionOptions, raw: string, badInput = false): { ok: true; value: number | undefined } | { ok: false; error: string } {

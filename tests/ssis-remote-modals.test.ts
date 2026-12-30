@@ -311,7 +311,7 @@ describe('RemoteExtensionEditorModal fixes (P2-01 & P2-19)', () => {
       }))
 
       // 1. Default focus is on safe filter input, NOT destructive Save & Validate button
-      const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter extension properties"]')!
+      const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter Extension Properties"]')!
       const saveBtn = host.querySelector<HTMLButtonElement>('[data-testid="ssis-ext-save-btn"]')!
       expect(document.activeElement).toBe(filterInput)
       expect(document.activeElement).not.toBe(saveBtn)

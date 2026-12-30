@@ -15,7 +15,7 @@ export type AuthenticationMode = typeof authenticationModes[number]
 export interface AuthenticationInfo {
   readonly label: string
   readonly user: 'identity' | 'required' | 'optional'
-  readonly userLabel: 'Login' | 'User name' | 'User assigned identity'
+  readonly userLabel: 'Login' | 'User Name' | 'User Assigned Identity'
   readonly password: boolean
   readonly entra: boolean
   readonly interactive: boolean
@@ -23,17 +23,17 @@ export interface AuthenticationInfo {
 }
 const entra = { entra: true, interactive: false, windowsOnly: false } as const
 export const authenticationCatalog: { readonly [M in AuthenticationMode]: AuthenticationInfo } = {
-  windows: { label: 'Windows Authentication', user: 'identity', userLabel: 'User name', password: false, entra: false, interactive: false, windowsOnly: false },
+  windows: { label: 'Windows Authentication', user: 'identity', userLabel: 'User Name', password: false, entra: false, interactive: false, windowsOnly: false },
   // Learn calls SQL Server Authentication's field Login.
   sql: { label: 'SQL Server Authentication', user: 'required', userLabel: 'Login', password: true, entra: false, interactive: false, windowsOnly: false },
   // SqlClient lets MFA and Default go without a user name (the browser's account picker, the credential chain's first
   // identity); Learn asks for one, so the dialog shows it as optional.
-  entraMfa: { ...entra, label: 'Microsoft Entra MFA', user: 'optional', userLabel: 'User name', password: false, interactive: true },
-  entraPassword: { ...entra, label: 'Microsoft Entra Password', user: 'required', userLabel: 'User name', password: true },
-  entraIntegrated: { ...entra, label: 'Microsoft Entra Integrated', user: 'identity', userLabel: 'User name', password: false, windowsOnly: true },
-  entraServicePrincipal: { ...entra, label: 'Microsoft Entra Service Principal', user: 'required', userLabel: 'User name', password: true },
-  entraManagedIdentity: { ...entra, label: 'Microsoft Entra Managed Identity', user: 'optional', userLabel: 'User assigned identity', password: false },
-  entraDefault: { ...entra, label: 'Microsoft Entra Default', user: 'optional', userLabel: 'User name', password: false }
+  entraMfa: { ...entra, label: 'Microsoft Entra MFA', user: 'optional', userLabel: 'User Name', password: false, interactive: true },
+  entraPassword: { ...entra, label: 'Microsoft Entra Password', user: 'required', userLabel: 'User Name', password: true },
+  entraIntegrated: { ...entra, label: 'Microsoft Entra Integrated', user: 'identity', userLabel: 'User Name', password: false, windowsOnly: true },
+  entraServicePrincipal: { ...entra, label: 'Microsoft Entra Service Principal', user: 'required', userLabel: 'User Name', password: true },
+  entraManagedIdentity: { ...entra, label: 'Microsoft Entra Managed Identity', user: 'optional', userLabel: 'User Assigned Identity', password: false },
+  entraDefault: { ...entra, label: 'Microsoft Entra Default', user: 'optional', userLabel: 'User Name', password: false }
 }
 
 /** Password is editable, so it can be remembered (SQL Server Authentication, Entra Password and Service Principal). */

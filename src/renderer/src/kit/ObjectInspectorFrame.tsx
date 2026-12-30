@@ -442,7 +442,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
   }
   const vitalsToggle = vitals && (onVitalsOpenChange || overlayMode) && !narrow ? (
     <button ref={vitalsToggleRef} type="button" className="document-verb inspector-vitals-toggle" aria-pressed={vitalsVisible}
-      aria-controls={`${id}-vitals`} aria-label={vitalsVisible ? `Hide ${vitalsTitle} panel` : `Show ${vitalsTitle} panel`}
+      aria-controls={`${id}-vitals`} aria-label={vitalsVisible ? `Hide ${vitalsTitle} Panel` : `Show ${vitalsTitle} Panel`}
       title={vitalsVisible ? `Hide ${vitalsTitle}` : `Show ${vitalsTitle}`}
       onClick={toggleVitals}>
       <Icon name="layout" /><span className="document-verb-label">{vitalsTitle}</span>
@@ -506,17 +506,17 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
         </div>
       </div>
       {clip.overflow && <div className="inspector-tab-overflow">
-        <button type="button" className="inspector-tab-nav" aria-label="Scroll tabs left" title="Scroll tabs left"
+        <button type="button" className="inspector-tab-nav" aria-label="Scroll Tabs Left" title="Scroll Tabs Left"
           disabled={!clip.start} onClick={() => stepScroll(-1)}>
           <Icon name="chevron-left" />
         </button>
-        <button type="button" className="inspector-tab-nav" aria-label="Scroll tabs right" title="Scroll tabs right"
+        <button type="button" className="inspector-tab-nav" aria-label="Scroll Tabs Right" title="Scroll Tabs Right"
           disabled={!clip.end} onClick={() => stepScroll(1)}>
           <Icon name="chevron-right" />
         </button>
         <button ref={moreButtonRef} type="button" className="inspector-tab-more"
           aria-haspopup="menu" aria-expanded={menuOpen} data-holds-selected={selectedHidden !== undefined || undefined}
-          aria-label={hiddenCount > 0 ? `More tabs (${formatCount(hiddenCount)} hidden${selectedHidden ? `, with the current one, ${selectedHidden}` : ''})` : 'All tabs'}
+          aria-label={hiddenCount > 0 ? `More Tabs (${formatCount(hiddenCount)} hidden${selectedHidden ? `, with the current one, ${selectedHidden}` : ''})` : 'All Tabs'}
           title={hiddenCount > 0 ? `All sections (${formatCount(hiddenCount)} hidden${selectedHidden ? `, with the current one, ${selectedHidden}` : ''})` : 'All sections'}
           onClick={() => setMenuOpen(open => !open)}>
           <span>{hiddenCount > 0 ? `+${formatCount(hiddenCount)}` : 'All'}</span>
@@ -572,7 +572,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
           <span className="inspector-vitals-title">{vitalsTitle}</span>
           {/* Peek's own Close is right above it, and the header's toggle hides the rail there. */}
           {surface === 'full' && onVitalsOpenChange && <button type="button" className="icon-button inspector-vitals-close"
-            aria-label={`Hide ${vitalsTitle} panel`} title={`Hide ${vitalsTitle}`}
+            aria-label={`Hide ${vitalsTitle} Panel`} title={`Hide ${vitalsTitle}`}
             onClick={() => onVitalsOpenChange(false)}>
             <Icon name="close" />
           </button>}
@@ -595,7 +595,7 @@ export function ObjectInspectorFrameView(props: ObjectInspectorFrameViewProps) {
         onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); hideOverlay() } }}>
         <div className="inspector-vitals-head">
           <span className="inspector-vitals-title">{vitalsTitle}</span>
-          <button type="button" className="icon-button inspector-vitals-close" aria-label={`Hide ${vitalsTitle} panel`} title={`Hide ${vitalsTitle}`} onClick={hideOverlay}>
+          <button type="button" className="icon-button inspector-vitals-close" aria-label={`Hide ${vitalsTitle} Panel`} title={`Hide ${vitalsTitle}`} onClick={hideOverlay}>
             <Icon name="close" />
           </button>
         </div>

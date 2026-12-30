@@ -680,7 +680,7 @@ export function DialogHeading({
         {platform !== 'darwin' && maximizable && <button
           type="button"
           className="dialog-window-control"
-          aria-label={maximized ? 'Restore window' : 'Maximize window'}
+          aria-label={maximized ? 'Restore Window' : 'Maximize Window'}
           title={maximized ? 'Restore' : 'Maximize'}
           disabled={disabled}
           onClick={toggleMaximize}
@@ -716,7 +716,7 @@ export function DialogHeading({
       {maximizable && <button
         type="button"
         className="icon-button"
-        aria-label={maximized ? 'Restore dialog' : 'Maximize dialog'}
+        aria-label={maximized ? 'Restore Dialog' : 'Maximize Dialog'}
         title={maximized ? 'Restore' : 'Maximize'}
         disabled={disabled}
         onClick={toggleMaximize}

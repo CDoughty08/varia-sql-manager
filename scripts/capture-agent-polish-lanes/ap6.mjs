@@ -182,8 +182,8 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
     await documentTab(page, 'Job Activity Monitor - server-a').click()
     const jam = documentFrame(page, 'Job Activity Monitor')
     await jobCell('Nightly').click()
-    await jamToolbar(jam).getByRole('button', { name: 'Last run', exact: true }).click()
-    const lastRun = jam.getByRole('region', { name: 'Last run of Nightly', exact: true })
+    await jamToolbar(jam).getByRole('button', { name: 'Last Run', exact: true }).click()
+    const lastRun = jam.getByRole('region', { name: 'Last Run of Nightly', exact: true })
     await expect(lastRun.getByRole('region', { name: 'Step message preview', exact: true })).toContainText('Executed as user: sa.')
     const jamSash = lastRun.getByRole('separator', { name: 'Resize last run message', exact: true })
     await jamSash.focus()
@@ -193,8 +193,8 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
     await captureMatrix(app, page, outDir, '04-jam-last-run')
 
     // Reopen JAM tab / toggle Last run to verify persisted sash restores.
-    await jamToolbar(jam).getByRole('button', { name: 'Last run', exact: true }).click()
-    await jamToolbar(jam).getByRole('button', { name: 'Last run', exact: true }).click()
+    await jamToolbar(jam).getByRole('button', { name: 'Last Run', exact: true }).click()
+    await jamToolbar(jam).getByRole('button', { name: 'Last Run', exact: true }).click()
     await expect(jam.getByRole('separator', { name: 'Resize last run message', exact: true })).toHaveAttribute('aria-valuenow', '476')
 
     // 3. Agent Overview.
@@ -311,11 +311,11 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
     await expect(retention.getByRole('row', { name: /Nightly/ })).toContainText('a day')
 
     // Trigger inline purge confirmation via Enter, verify Cancel focused, execute purge, verify calls.jsonl.
-    await dialog.getByRole('textbox', { name: 'Older than', exact: true }).press('Enter')
+    await dialog.getByRole('textbox', { name: 'Older Than', exact: true }).press('Enter')
     const purgeConfirm = dialog.getByRole('group', { name: 'Confirm Delete old history now', exact: true })
     await expect(purgeConfirm).toBeVisible()
     await expect(purgeConfirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
-    await purgeConfirm.getByRole('button', { name: 'Delete history', exact: true }).click()
+    await purgeConfirm.getByRole('button', { name: 'Delete History', exact: true }).click()
     await expect(dialog.getByRole('status').filter({ hasText: 'Deleted the history.' })).toContainText('400 history entries purged.')
     expect((await calls('actions.execute')).at(-1)).toMatchObject({ action: 'agentProperties', target: { kind: 'agent' }, agentPurge: { count: 4, unit: 2 } })
 
@@ -342,15 +342,15 @@ export async function captureAp6(outDir, profile, { launchMainApp, connectFakeSe
     await jobCell('Nightly').click()
     await expect(jamToolbar(documentFrame(page, 'Job Activity Monitor'))).toContainText('1 job selected')
     await chooseJamMoreAction(page, documentFrame(page, 'Job Activity Monitor'), 'Create Job Like This…')
-    await documentFrame(page, 'Copy of Nightly').getByRole('button', { name: 'Create several…', exact: true }).click()
-    const several = documentFrame(page, 'Create several jobs')
-    await expect(documentTab(page, 'Create several jobs')).toHaveAttribute('aria-selected', 'true')
+    await documentFrame(page, 'Copy of Nightly').getByRole('button', { name: 'Create Several…', exact: true }).click()
+    const several = documentFrame(page, 'Create Several Jobs')
+    await expect(documentTab(page, 'Create Several Jobs')).toHaveAttribute('aria-selected', 'true')
     await probeBothViewports(app, page, several, 'probe-create-several')
-    await several.getByRole('toolbar', { name: 'Create several', exact: true }).getByRole('button', { name: 'Review and create 1 job', exact: true }).click()
-    await several.getByRole('button', { name: 'Create 1 job', exact: true }).click()
+    await several.getByRole('toolbar', { name: 'Create several', exact: true }).getByRole('button', { name: 'Review and Create 1 Job', exact: true }).click()
+    await several.getByRole('button', { name: 'Create 1 Job', exact: true }).click()
     await expect(several.getByRole('status').filter({ hasText: /Done: 1 job created/ })).toBeVisible()
-    await closeDocumentButton(page, 'Create several jobs').click()
-    await expect(documentTab(page, 'Create several jobs')).toHaveCount(0)
+    await closeDocumentButton(page, 'Create Several Jobs').click()
+    await expect(documentTab(page, 'Create Several Jobs')).toHaveCount(0)
   } finally {
     await app.close().catch(() => {})
     await rm(control, { recursive: true, force: true }).catch(() => {})

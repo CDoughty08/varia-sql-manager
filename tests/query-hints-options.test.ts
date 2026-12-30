@@ -95,11 +95,11 @@ it('registers the working projection and inspection controls and no future setti
     expect(setting.description).toContain('trace Revenue back to Orders.Total')
     expect(setting.description).not.toContain('The editor can show')
   }
-  expect(queryHintSample('starPreview')).toBe('Preview columns')
-  expect(queryHintSample('viewPlan', 'sqlserver')).toBe('View actual plan · Batch 1, iteration 1')
-  expect(queryHintSample('viewPlan', 'bigquery')).toBe('Check BigQuery plan')
+  expect(queryHintSample('starPreview')).toBe('Preview Columns')
+  expect(queryHintSample('viewPlan', 'sqlserver')).toBe('View Actual Plan · Batch 1, iteration 1')
+  expect(queryHintSample('viewPlan', 'bigquery')).toBe('Check BigQuery Plan')
   expect(activeHintSettings.definitions.find(def => def.key === 'textEditor.queryHints.viewPlan.showJobId')?.description)
-    .toContain('Check BigQuery plan · job_123')
+    .toContain('Check BigQuery Plan · job_123')
 })
 
 it('guards all keys in a mixed save from first touch, including unfinished numbers, and skips session fallbacks', () => {
@@ -146,7 +146,7 @@ describe('Query Hints in Tools › Options', () => {
     })
   }
   const search = (value: string) => enter(host.querySelector<HTMLInputElement>('[data-options-search]')!, value)
-  const picker = () => host.querySelector<HTMLInputElement>('[aria-label="Hint to customize"]')!
+  const picker = () => host.querySelector<HTMLInputElement>('[aria-label="Hint to Customize"]')!
   const sample = (type: 'dark' | 'light') => host.querySelector<HTMLElement>(`[data-hint-preview="${type}"]`)!
   const style = hintAppearanceKey('outputType', 'style')
   const font = hintAppearanceKey('outputType', 'fontSize')
@@ -190,9 +190,11 @@ describe('Query Hints in Tools › Options', () => {
     const label = () => host.querySelector('label[for="setting-' + output.replaceAll('.', '-') + '"]')!
     const all = headings()
     expect(all.length).toBeGreaterThan(5)
+    expect(all).toContain('Output type')
+    expect(label().closest('.options-group')?.getAttribute('aria-label')).toBe('Output type')
     // The hidden part keeps the whole name for screen readers.
-    expect(label().textContent).toBe('Output type · Visibility')
-    expect(label().querySelector('.visually-hidden')?.textContent).toBe('Output type · ')
+    expect(label().textContent).toBe('Output Type · Visibility')
+    expect(label().querySelector('.visually-hidden')?.textContent).toBe('Output Type · ')
     await enter(filter()!, 'Nullability')
     expect(headings()).toEqual(['Nullability'])
     expect(host.querySelector('.options-description strong')?.textContent).toBe('Nullability · Visibility')
@@ -203,9 +205,9 @@ describe('Query Hints in Tools › Options', () => {
     await page('statement')
     expect(filter()!.value).toBe('all')
     expect(headings().length).toBeGreaterThan(5)
-    await search('Output type')
+    await search('Output Type')
     expect(label().querySelector('.visually-hidden')).toBeNull()
-    expect(label().textContent).toBe('Output type · Visibility')
+    expect(label().textContent).toBe('Output Type · Visibility')
     await search('')
     await page('trace')
     expect(filter()).toBeNull()
@@ -217,7 +219,7 @@ describe('Query Hints in Tools › Options', () => {
     const row = () => field(key)!.closest('.options-form-row')!
     const label = () => row().querySelector('.options-label')!
     const summary = () => row().querySelector('.options-hint-effective')!.textContent
-    expect(label().textContent).toBe('Output type · Visibility')
+    expect(label().textContent).toBe('Output Type · Visibility')
     expect(label().querySelector('.visually-hidden')?.textContent).toBe(' · Visibility')
     await enter(field(key)!, 'off')
     expect(summary()).toBe('Off (provider override)')
@@ -225,7 +227,7 @@ describe('Query Hints in Tools › Options', () => {
     await click(modified())
     const checkFull = () => {
       expect(label().querySelector('.visually-hidden')).toBeNull()
-      expect(label().textContent).toBe('Output type · Visibility')
+      expect(label().textContent).toBe('Output Type · Visibility')
       expect(summary()).toBe(title + ' · Off (provider override)')
     }
     checkFull()
@@ -239,24 +241,24 @@ describe('Query Hints in Tools › Options', () => {
     const preview = () => host.querySelector('[aria-label="Preset preview"]')
     const target = host.querySelector('[aria-label="Visibility presets"] option[value=""]')
     expect(target?.textContent).toBe('Per-hint settings')
-    const trace = [...preview()!.querySelectorAll('tr')].find(row => row.textContent?.includes('Trace column references'))
+    const trace = [...preview()!.querySelectorAll('tr')].find(row => row.textContent?.includes('Trace Column References'))
     expect(trace?.textContent).toContain('On demand (per-hint setting)')
     expect(preview()?.textContent).toContain('Always (provider override)')
-    expect(preview()?.textContent).not.toContain('Ordinal column references')
-    await click(button('Use preset'))
-    expect(document.activeElement).toBe(button('Undo preset'))
+    expect(preview()?.textContent).not.toContain('Ordinal Column References')
+    await click(button('Use Preset'))
+    expect(document.activeElement).toBe(button('Undo Preset'))
     const modes = activeHintIds.map(id => `textEditor.queryHints.${id}.mode` as const).filter(key => defaultSettings[key] !== 'onDemand')
     expect(button(`Modified ${modes.length - 1}`)).toBeDefined()
-    await click(button('Undo preset'))
-    expect(document.activeElement).toBe(button('Use preset'))
+    await click(button('Undo Preset'))
+    expect(document.activeElement).toBe(button('Use Preset'))
     expect(button('Modified 0')).toBeDefined()
     expect(update).not.toHaveBeenCalled()
     await click(host.querySelector<HTMLInputElement>('#hint-customized')!)
-    await click(button('Use preset'))
+    await click(button('Use Preset'))
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith(Object.fromEntries(modes.map(key => [key, 'onDemand'])),
       Object.fromEntries(modes.map(key => [key, key === ordinal ? 'off' : defaultSettings[key]])))
-    expect(button('Undo preset').disabled).toBe(true)
+    expect(button('Undo Preset').disabled).toBe(true)
     expect(button('Modified 0')).toBeDefined()
   })
 
@@ -282,7 +284,7 @@ describe('Query Hints in Tools › Options', () => {
     const { update } = await mount('inline', { [output]: 'always', [engine]: 'off', [nulls]: 'smart', [ordinal]: 'off' }, output)
     expect(document.activeElement).toBe(field(output))
     expect(host.textContent).toContain('BigQuery · Off (provider override)')
-    await click(button('Reset Output type including provider overrides'))
+    await click(button('Reset Hint for Output Type including provider overrides'))
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [output]: null, [engine]: null }, { [output]: 'always', [engine]: 'off' })
     await page('bigquery')
@@ -298,7 +300,7 @@ describe('Query Hints in Tools › Options', () => {
     const [preset, target] = host.querySelectorAll<HTMLInputElement>('[aria-label="Visibility presets"] select')
     await enter(preset, 'exploreSchema')
     await enter(target, 'bigquery')
-    await click(button('Use preset'))
+    await click(button('Use Preset'))
     await page('bigquery')
     expect(field(engine)?.value).toBe('off')
     expect(field(engine)?.getAttribute('aria-description')).toContain('Inherit follows each hint setting')
@@ -356,7 +358,7 @@ describe('Query Hints in Tools › Options', () => {
     await enter(field(align)!, 'off')
     expect(field(gap)).toBeNull()
     expect(button('Modified 1')).toBeDefined()
-    expect(host.textContent).toContain('Maximum alignment gap · 12 (pending while hidden)')
+    expect(host.textContent).toContain('Maximum Alignment Gap · 12 (pending while hidden)')
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [gap]: 12 }, { [gap]: 20 })
   })
@@ -391,26 +393,26 @@ describe('Query Hints in Tools › Options', () => {
     }
     await enter(picker(), 'viewResults')
     expect(field(style)).toBeNull()
-    expect(sample('dark').textContent).toBe('· View retained results')
+    expect(sample('dark').textContent).toBe('· View Retained Results')
     expect(sample('light').style.fontSize).toBe('17px')
     await enter(picker(), 'outputType')
     expect(field(opacity)?.value).toBe('70')
-    expect(button('Reset Output type appearance').disabled).toBe(false)
+    expect(button('Reset Appearance for Output Type').disabled).toBe(false)
     expect(update).not.toHaveBeenCalled()
   })
 
   it('previews named actions and metadata with the same wording as the editor', async () => {
     await mount('appearance')
     for (const [id, label] of Object.entries({
-      describeSchema: 'Describe schema…', ctePreview: 'Preview CTE sales · up to 100 rows', cteSchema: 'sales · View schema',
-      tempSchema: '#stage · View schema', tempWrites: '#stage · 1 write statement', objectKind: 'Orders AS o · table',
+      describeSchema: 'Describe Schema…', ctePreview: 'Preview CTE sales · up to 100 rows', cteSchema: 'sales · View Schema',
+      tempSchema: '#stage · View Schema', tempWrites: '#stage · 1 write statement', objectKind: 'Orders AS o · table',
       objectPeek: 'Peek Orders AS o', scanBytes: 'Estimated 5.00 GiB scanned'
     })) {
       await enter(picker(), id)
       expect(sample('dark').textContent).toBe(label)
       expect(sample('light').textContent).toBe(label)
     }
-    expect(queryHintSample('tempSchema', 'bigquery')).toBe('stage · View schema')
+    expect(queryHintSample('tempSchema', 'bigquery')).toBe('stage · View Schema')
     expect(queryHintSample('relationship', 'bigquery')).toBe('Unenforced FK · FK_Sales · o → c')
     expect(queryHintSample('partialKey', 'bigquery')).toBe('Unenforced FK also uses TenantId')
   })
@@ -434,7 +436,7 @@ describe('Query Hints in Tools › Options', () => {
     await enter(field(dark)!, '#123456')
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [dark]: '#123456', [resultsLight]: '#123456' }, { [dark]: '#aabbcc', [resultsLight]: '' })
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Output type · Dark theme color')
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Output Type · Dark Theme Color')
     expect(await press(button('Keep my changes'))).toBe(button('OK'))
     await click(button('Apply'))
     expect(update).toHaveBeenLastCalledWith({ [dark]: '#123456', [resultsLight]: '#123456' }, { [dark]: '#8899aa', [resultsLight]: '' })
@@ -442,7 +444,7 @@ describe('Query Hints in Tools › Options', () => {
 
   it('warns on low contrast without blocking save, supports keyboard swatches and resets only the chosen appearance', async () => {
     const { update, settings } = await mount('appearance', { [output]: 'off', [font]: '22', [resultsLight]: '#334455' })
-    const swatch = host.querySelector<HTMLInputElement>('[aria-label="Pick Dark theme color"]')!
+    const swatch = host.querySelector<HTMLInputElement>('[aria-label="Pick Dark Theme Color"]')!
     await act(async () => { swatch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
     expect(settings.dialog.getSnapshot().open).toBe(true)
     const background = resolveBuiltin('dark').colors['editor.background']
@@ -452,10 +454,10 @@ describe('Query Hints in Tools › Options', () => {
     expect(field(light)?.value).toBe('')
     await click(button('Apply'))
     expect(update).toHaveBeenCalledExactlyOnceWith({ [dark]: background }, { [dark]: '' })
-    expect(await press(button('Reset Dark theme color'))).toBe(field(dark))
+    expect(await press(button('Reset Dark Theme Color'))).toBe(field(dark))
     expect(swatch.value).toBe(queryHintColors.outputType.dark.toLowerCase())
     expect(field(font)?.value).toBe('22')
-    expect(await press(button('Reset Output type appearance'))).toBe(picker())
+    expect(await press(button('Reset Appearance for Output Type'))).toBe(picker())
     expect(field(font)?.value).toBe('inherit')
     await click(button('Apply'))
     expect(update).toHaveBeenLastCalledWith({ [dark]: null, [font]: null }, { [dark]: background, [font]: '22' })
@@ -497,7 +499,7 @@ describe('Query Hints in Tools › Options', () => {
     expect(field(resultsLight)?.value).toBe('#abc123')
     await search('')
     await click(button('Modified 1'))
-    await click(button('Revert View results · Light theme color'))
+    await click(button('Revert View Results · Light Theme Color'))
     expect(button('Apply').disabled).toBe(true)
     expect(update).not.toHaveBeenCalled()
   })
@@ -510,8 +512,8 @@ describe('Query Hints in Tools › Options', () => {
     await click(button('Reset Page'))
     await click(button('Modified 1'))
     expect(field(length)).toBeNull()
-    expect(host.textContent).toContain('Ordinal column references · Maximum expression length · 48 (pending while hidden)')
-    expect(await press(button('Revert Ordinal column references · Maximum expression length'))).toBe(button('Modified 0'))
+    expect(host.textContent).toContain('Ordinal Column References · Maximum Expression Length · 48 (pending while hidden)')
+    expect(await press(button('Revert Ordinal Column References · Maximum Expression Length'))).toBe(button('Modified 0'))
     expect(button('Apply').disabled).toBe(true)
     expect(update).not.toHaveBeenCalled()
   })
@@ -547,7 +549,7 @@ describe('Query Hints in Tools › Options', () => {
     await press(pause, 'Enter')
     expect(document.activeElement).toBe(form)
     expect(pause.closest('[inert]')).not.toBeNull()
-    expect(button('Use preset').closest('[inert]')).not.toBeNull()
+    expect(button('Use Preset').closest('[inert]')).not.toBeNull()
     expect(button('Reset Page').disabled).toBe(true)
     await press(form, 'Enter')
     await press(form, 'Escape')
@@ -568,20 +570,20 @@ describe('Query Hints in Tools › Options', () => {
   it('retains an ordinary conflict through reverting the last hint until the user explicitly resolves it', async () => {
     const { update, push } = await mount('inline')
     await enter(field(output)!, 'always')
-    await search('Tab size')
+    await search('Tab Size')
     await enter(field(size)!, '3')
     await search('')
     await push({ [size]: 8 })
     await click(button('Apply'))
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Tab size')
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Tab Size')
     await enter(field(output)!, 'inherit')
     await click(button('Apply'))
     expect(update).toHaveBeenLastCalledWith({ [size]: 3 }, { [size]: defaultSettings[size] })
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Tab size')
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Tab Size')
     await click(button('Keep my changes'))
     await click(button('Apply'))
     expect(update).toHaveBeenLastCalledWith({ [size]: 3 }, { [size]: 8 })
-    await search('Tab size')
+    await search('Tab Size')
     await enter(field(size)!, '5')
     await click(button('Apply'))
     expect(update).toHaveBeenLastCalledWith({ [size]: 5 })
@@ -594,10 +596,10 @@ describe('Query Hints in Tools › Options', () => {
     await push({ [output]: 'statement', [ordinal]: 'onDemand' })
     await click(button('Apply'))
     const alert = () => host.querySelector('[role="alert"]')
-    expect(alert()?.textContent).toContain('Output type · Visibility')
+    expect(alert()?.textContent).toContain('Output Type · Visibility')
     await enter(field(output)!, 'statement')
-    expect(alert()?.textContent).not.toContain('Output type · Visibility')
-    expect(alert()?.textContent).toContain('Ordinal column references · Visibility')
+    expect(alert()?.textContent).not.toContain('Output Type · Visibility')
+    expect(alert()?.textContent).toContain('Ordinal Column References · Visibility')
     await enter(field(output)!, 'smart')
     expect(await press(button('Use saved values'))).toBe(button('OK'))
     expect(field(output)?.value).toBe('smart')
@@ -613,7 +615,7 @@ describe('Query Hints in Tools › Options', () => {
     await push({ [output]: 'statement', [nulls]: 'smart' })
     expect(field(nulls)?.value).toBe('smart')
     await click(button('Apply'))
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Output type · Visibility')
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Output Type · Visibility')
     expect(field(output)?.value).toBe('always')
     expect(update).toHaveBeenCalledExactlyOnceWith({ [output]: 'always', [ordinal]: 'off' }, { [output]: 'inherit', [ordinal]: 'inherit' })
     await click(button(keep ? 'Keep my changes' : 'Use saved values'))

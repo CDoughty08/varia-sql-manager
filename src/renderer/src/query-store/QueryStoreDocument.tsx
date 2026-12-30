@@ -345,7 +345,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
           <label className="qs-control">
             <span className="qs-control-label">View</span>
             <select
-              aria-label="Query Store view"
+              aria-label="Query Store View"
               value={doc.view}
               onChange={e => queryStore.setView(documentId, e.target.value as QueryStoreView)}
             >
@@ -360,7 +360,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
               <label className="qs-control">
                 <span className="qs-control-label">Window</span>
                 <select
-                  aria-label="Time window"
+                  aria-label="Time Window"
                   value={doc.window}
                   onChange={e => queryStore.setWindow(documentId, e.target.value as QueryStoreWindow)}
                 >
@@ -504,8 +504,8 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                     >
                       <SearchField
                         className="qs-search-field"
-                        label="Query ID or SQL text"
-                        placeholder="Query ID or SQL text"
+                        label="Query ID or SQL Text"
+                        placeholder="Query ID or SQL Text"
                         maxLength={queryStoreLimits.maxSearchChars}
                         value={doc.searchText}
                         onChange={text => queryStore.setSearchText(documentId, text)}
@@ -639,7 +639,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         <label className="qs-compare-picker">
                           <span className="qs-control-label">Plan</span>
                           <select
-                            aria-label="Selected plan"
+                            aria-label="Selected Plan"
                             value={shown.selectedPlanId ?? ''}
                             disabled={noDetail}
                             onChange={e => { if (e.target.value) queryStore.selectPlan(documentId, Number(e.target.value)) }}
@@ -657,7 +657,7 @@ export default function QueryStoreDocument({ documentId }: { readonly documentId
                         <label className="qs-compare-picker">
                           <span className="qs-control-label">vs</span>
                           <select
-                            aria-label="Plan to compare against"
+                            aria-label="Plan to Compare Against"
                             value={shown.comparePlanId ?? ''}
                             disabled={noDetail}
                             onChange={e => queryStore.setComparePlan(documentId, e.target.value ? Number(e.target.value) : undefined)}

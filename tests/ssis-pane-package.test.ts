@@ -178,11 +178,11 @@ it('keeps the keyboard in Variables and Column Lineage as they turn to another p
   act(() => { follow('sales'); bind('sales') })
   const vars = mount('variables', SsisVariablesPane as never, { mounted: true, onRequestClose: vi.fn() }), lineage = mount('columnLineage', SsisColumnLineagePane)
   try {
-    const filter = () => vars.host.querySelector<HTMLElement>('[aria-label="Filter package variables"]')!, first = filter()
+    const filter = () => vars.host.querySelector<HTMLElement>('[aria-label="Filter Package Variables"]')!, first = filter()
     // Both go as they are used, which only the dock in the pane knows of: a row's Delete with its row, and Save by being disabled.
     await act(async () => { await variables.load('p', 'sales', 'sales') })
     act(() => { variables.addVariable('sales') })
-    for (const name of ['Delete variable', 'Save variables']) {
+    for (const name of ['Delete Variable', 'Save Variables']) {
       const button = [...vars.host.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.title).startsWith(name))!
       button.focus()
       expect(document.activeElement).toBe(button)
@@ -197,7 +197,7 @@ it('keeps the keyboard in Variables and Column Lineage as they turn to another p
     expect(document.activeElement).toBe(filter())
     // Its tabs go with the Data Flow, not the pane.
     // A search with no match: Clear search goes as it is used, which only the panel in the pane knows of.
-    const search = lineage.host.querySelector<HTMLInputElement>('[aria-label="Filter pipeline columns"]')!
+    const search = lineage.host.querySelector<HTMLInputElement>('[aria-label="Filter Pipeline Columns"]')!
     act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'zz'); search.dispatchEvent(new Event('input', { bubbles: true })) })
     const clear = [...lineage.host.querySelectorAll('button')].find(button => button.textContent === 'Clear search')!
     clear.focus()

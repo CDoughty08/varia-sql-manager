@@ -30,12 +30,12 @@ function harness(overrides: Partial<LayoutManagerDialogProps<object>>) {
 describe('the layout dialog', () => {
   it('keeps the focus on the button of a running action, which acts once', async () => {
     const pending = deferred<boolean>(), onExport = vi.fn(() => pending.promise), onReset = vi.fn(async () => true), onClose = vi.fn()
-    const { button } = harness({ onExport, onReset, onClose }), start = button('Export current layout…')
+    const { button } = harness({ onExport, onReset, onClose }), start = button('Export Current Layout…')
     start.focus()
     await act(async () => { start.click() })
     expect(start.getAttribute('aria-disabled')).toBe('true')
     expect(start.disabled).toBe(false)
-    await act(async () => { start.click(); button('Reset window layout').click(); button('Done').click() })
+    await act(async () => { start.click(); button('Reset Window Layout').click(); button('Done').click() })
     expect(onExport).toHaveBeenCalledOnce()
     expect(onReset).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
@@ -83,7 +83,7 @@ describe('the layout dialog', () => {
     // Starting another action clears Undo from the footer.
     await act(async () => { button('Delete').click() })
     expect(button('Undo')).toBeDefined()
-    await act(async () => { button('Reset window layout').click() })
+    await act(async () => { button('Reset Window Layout').click() })
     expect(button('Undo')).toBeUndefined()
   })
   it('keeps Undo mounted and focused while an async restore runs or fails', async () => {

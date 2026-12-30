@@ -377,7 +377,7 @@ try {
   await menu.getByRole('menuitem', { name: 'Cancel Job…', exact: true }).click()
   const question = page.getByRole('alertdialog', { name: 'Cancel Job', exact: true })
   await expect(question).toContainText(/^Cancel job varia_running, started .*ago\?/)
-  await expect(question.getByRole('button', { name: 'Keep running', exact: true })).toBeFocused()
+  await expect(question.getByRole('button', { name: 'Keep Running', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(question).toHaveCount(0)
   expect(requests.filter(request => request.method === 'POST')).toEqual([])
@@ -402,7 +402,7 @@ try {
   await expect(details).toContainText('Statements (2)')
   await expect(frame().getByRole('button', { name: 'Details', exact: true })).toHaveAttribute('aria-pressed', 'true')
   // The rarer actions are under More, each greyed where it does not apply; Escape gives More the focus back.
-  const moreActions = details.getByRole('button', { name: 'More job actions', exact: true })
+  const moreActions = details.getByRole('button', { name: 'More Job Actions', exact: true })
   await moreActions.click()
   await expect(menu.getByRole('menuitem', { name: 'Re-run…', exact: true })).toBeEnabled()
   await expect(menu.getByRole('menuitem', { name: 'Cancel Job…', exact: true })).toBeDisabled()
@@ -421,12 +421,12 @@ try {
   await expect.poll(sqlBelowType).toBe(false)
   await details.evaluate(pane => { pane.style.flex = pane.style.width = '' })
   await resizeContent(app, page, ...detailsSize)
-  await details.getByRole('button', { name: 'Show statements in grid', exact: true }).click()
+  await details.getByRole('button', { name: 'Show Statements in Grid', exact: true }).click()
   await expect.poll(async () => (await rows()).map(row => row.job)).toEqual(['varia_running', '▾ script_1', '↳ script_1_a', '↳ script_1_b', 'failed_1', 'cancelled_1'])
   const childListings = listings().filter(request => request.query.get('parentJobId') === 'script_1')
   expect(childListings.length).toBeGreaterThan(0)
   expect(childListings.map(request => request.query.get('projection'))).toEqual(childListings.map(() => 'full'))
-  await details.getByRole('button', { name: 'Close details', exact: true }).click()
+  await details.getByRole('button', { name: 'Close Details', exact: true }).click()
   await expect(details).toHaveCount(0)
   await expect(frame().getByRole('grid', { name: /^Jobs/ })).toBeFocused()
   console.log('Details passed: Enter shows the script\'s SQL and statements, which then show under it.')
@@ -563,7 +563,7 @@ try {
 
   step = 'output execution plan'
   // 1. Run a windowed BigQuery query, open Execution plan in OutputPane, and assert the plan toolbar renders.
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   await editorTextbox(page).focus()
   await page.keyboard.insertText('SELECT order_id, region FROM sales.orders')
   // At minimum size the scope label's room gives way before the estimate beside it does.
@@ -677,9 +677,9 @@ try {
   await expect(sample).toBeEmpty()
   await timelineToggle.click()
   await resizeContent(app, page, ...initialSize)
-  const zoomReset = planToolbar.getByRole('button', { name: 'Reset zoom to 100%', exact: true })
+  const zoomReset = planToolbar.getByRole('button', { name: 'Reset Zoom to 100%', exact: true })
   await expect(zoomReset).toBeVisible()
-  expect((await zoomReset.boundingBox()).height).toBe((await planToolbar.getByRole('button', { name: 'Zoom in', exact: true }).boundingBox()).height)
+  expect((await zoomReset.boundingBox()).height).toBe((await planToolbar.getByRole('button', { name: 'Zoom In', exact: true }).boundingBox()).height)
   // In the smallest window Job details show under the jobs' own bar, which stays, and closing them brings the card's header back.
   await resizeContent(app, page, 1024, 700)
   await outputView(page, /^Messages/).click()
@@ -738,7 +738,7 @@ try {
   await saveDialog.getByLabel('Project', { exact: true }).fill(billing)
   await saveDialog.getByLabel('Dataset', { exact: true }).fill('sales')
   await saveDialog.getByLabel('Table', { exact: true }).fill('saved_orders')
-  await saveDialog.getByLabel('Write mode', { exact: true }).selectOption('WRITE_TRUNCATE')
+  await saveDialog.getByLabel('Write Mode', { exact: true }).selectOption('WRITE_TRUNCATE')
   const overwriteBtn = saveDialog.getByRole('button', { name: 'Overwrite Table', exact: true })
   await expect(overwriteBtn).toBeDisabled()
   const longName = 'saved_orders_'.repeat(28) + 'verified_suffix'

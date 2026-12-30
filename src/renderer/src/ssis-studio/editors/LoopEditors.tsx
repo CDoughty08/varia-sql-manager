@@ -120,7 +120,7 @@ export function ForLoopEditor({
         </div>
 
         <div className="ssis-ed-card">
-          <div className="ssis-ed-card-title">Loop Expressions</div>
+          <div className="ssis-ed-card-title">Loop expressions</div>
           <label className="ssis-ed-field">
             <span className="ssis-ed-label-row">
               <span className="ssis-ed-label">InitExpression (optional initializer)</span>
@@ -398,18 +398,18 @@ export function ForEachLoopEditor({
         </label>
 
         {config.enumeratorKind === 'File' && <div className="ssis-ed-card">
-          <div className="ssis-ed-card-title">File Enumerator Configuration</div>
+          <div className="ssis-ed-card-title">File enumerator configuration</div>
           <label className="ssis-ed-field">
             <span className="ssis-ed-label-row">
               <span className="ssis-ed-label">Folder / Directory</span>
-              <button type="button" className={`ssis-ed-fx-btn${enumExprFor('Directory') ? ' has-expr' : ''}`} aria-label="Edit Directory expression" title="Edit Directory enumerator expression" disabled={xmlReadOnly} onClick={() => { void handleOpenEnumFx('Directory') }}>
+              <button type="button" className={`ssis-ed-fx-btn${enumExprFor('Directory') ? ' has-expr' : ''}`} aria-label="Edit Directory Expression" title="Edit Directory Enumerator Expression" disabled={xmlReadOnly} onClick={() => { void handleOpenEnumFx('Directory') }}>
                 <Icon name="ssis-expression" />
               </button>
             </span>
             <input
               type="text"
               className="ui-field ssis-ed-mono"
-              aria-label="File enumerator directory"
+              aria-label="Folder / Directory"
               disabled={xmlReadOnly}
               placeholder="C:\ETL\Inbound"
               value={config.directory}
@@ -421,14 +421,14 @@ export function ForEachLoopEditor({
             <label className="ssis-ed-field">
               <span className="ssis-ed-label-row">
                 <span className="ssis-ed-label">Files Wildcard (FileSpec)</span>
-                <button type="button" className={`ssis-ed-fx-btn${enumExprFor('FileSpec') ? ' has-expr' : ''}`} aria-label="Edit FileSpec expression" title="Edit FileSpec enumerator expression" disabled={xmlReadOnly} onClick={() => { void handleOpenEnumFx('FileSpec') }}>
+                <button type="button" className={`ssis-ed-fx-btn${enumExprFor('FileSpec') ? ' has-expr' : ''}`} aria-label="Edit FileSpec Expression" title="Edit FileSpec Enumerator Expression" disabled={xmlReadOnly} onClick={() => { void handleOpenEnumFx('FileSpec') }}>
                   <Icon name="ssis-expression" />
                 </button>
               </span>
               <input
                 type="text"
                 className="ui-field ssis-ed-mono"
-                aria-label="File wildcard"
+                aria-label="Files Wildcard (FileSpec)"
                 disabled={xmlReadOnly}
                 placeholder="*.csv"
                 value={config.fileSpec}
@@ -439,7 +439,7 @@ export function ForEachLoopEditor({
               <span className="ssis-ed-label">Retrieve File Name</span>
               <select
                 className="ui-field"
-                aria-label="Retrieve file name mode"
+                aria-label="Retrieve File Name Mode"
                 disabled={xmlReadOnly}
                 value={config.retrieveFileName}
                 onChange={event => setConfig(prev => ({ ...prev, retrieveFileName: event.target.value as ForEachFileRetrieveMode }))}
@@ -465,14 +465,13 @@ export function ForEachLoopEditor({
         </div>}
 
         {config.enumeratorKind === 'ADO' && <div className="ssis-ed-card">
-          <div className="ssis-ed-card-title">ADO Enumerator Configuration</div>
+          <div className="ssis-ed-card-title">ADO enumerator configuration</div>
           <div className="ssis-ed-grid-2">
             <label className="ssis-ed-field">
               <span className="ssis-ed-label">ADO Object Source Variable</span>
               <input
                 type="text"
                 className="ui-field ssis-ed-mono"
-                aria-label="ADO source variable"
                 disabled={xmlReadOnly}
                 placeholder="User::BatchRows"
                 value={config.adoSourceVariable}
@@ -483,7 +482,7 @@ export function ForEachLoopEditor({
               <span className="ssis-ed-label">Enumeration Mode</span>
               <select
                 className="ui-field"
-                aria-label="ADO enumeration mode"
+                aria-label="ADO Enumeration Mode"
                 disabled={xmlReadOnly}
                 value={config.adoEnumerationMode}
                 onChange={event => setConfig(prev => ({ ...prev, adoEnumerationMode: event.target.value as ForEachLoopConfig['adoEnumerationMode'] }))}
@@ -497,13 +496,13 @@ export function ForEachLoopEditor({
         </div>}
 
         {config.enumeratorKind === 'Variable' && <div className="ssis-ed-card">
-          <div className="ssis-ed-card-title">From Variable Enumerator</div>
+          <div className="ssis-ed-card-title">From Variable enumerator</div>
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Enumerable Variable</span>
             <input
               type="text"
               className="ui-field ssis-ed-mono"
-              aria-label="Enumerable variable name"
+              aria-label="Enumerable Variable Name"
               disabled={xmlReadOnly}
               placeholder="User::WorkItems"
               value={config.fromVariableName}
@@ -513,14 +512,13 @@ export function ForEachLoopEditor({
         </div>}
 
         {config.enumeratorKind === 'Nodelist' && <div className="ssis-ed-card">
-          <div className="ssis-ed-card-title">XML Nodelist Enumerator</div>
+          <div className="ssis-ed-card-title">XML Nodelist enumerator</div>
           <div className="ssis-ed-grid-2">
             <label className="ssis-ed-field">
               <span className="ssis-ed-label">Source Variable / XML</span>
               <input
                 type="text"
                 className="ui-field ssis-ed-mono"
-                aria-label="Nodelist source variable"
                 disabled={xmlReadOnly}
                 placeholder="User::XmlPayload"
                 value={config.nodelistSourceVariable}
@@ -532,7 +530,6 @@ export function ForEachLoopEditor({
               <input
                 type="text"
                 className="ui-field ssis-ed-mono"
-                aria-label="Outer XPath expression"
                 disabled={xmlReadOnly}
                 placeholder="//Orders/Order"
                 value={config.nodelistXPath}
@@ -543,12 +540,12 @@ export function ForEachLoopEditor({
         </div>}
 
         {config.enumeratorKind === 'Item' && <div className="ssis-ed-card">
-          <div className="ssis-ed-card-title">Item Enumerator</div>
+          <div className="ssis-ed-card-title">Item enumerator</div>
           <p className="ssis-ed-hint">Existing Item Enumerator XML definitions are preserved losslessly on save. Use Variable Mappings to bind columns by index.</p>
         </div>}
 
         {config.enumeratorKind === 'Custom' && <div className="ssis-ed-card">
-          <div className="ssis-ed-card-title">Custom / Non-Standard Enumerator</div>
+          <div className="ssis-ed-card-title">Custom / non-standard enumerator</div>
           <p className="ssis-ed-hint">
             Enumerator <code>{config.creationName || 'Custom'}</code> and its XML configuration are preserved losslessly on save. Switch the Enumerator selector above only if you intend to replace it with a standard enumerator.
           </p>
@@ -570,7 +567,7 @@ export function ForEachLoopEditor({
       {tab === 'mappings' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Variable Mappings</strong>
+            <strong>Variable mappings</strong>
             <span className="ssis-ed-hint">Map enumerated values by 0-based index into SSIS variables.</span>
           </div>
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={xmlReadOnly} onClick={addMapping}>
@@ -596,7 +593,7 @@ export function ForEachLoopEditor({
                 <td>
                   <VariableNameField
                     {...mappedVariables.fieldOf(row.id)}
-                    label="Mapped variable"
+                    label="Mapped Variable"
                     listId={variableListId}
                     options={availableVariables}
                     disabled={xmlReadOnly}
@@ -612,7 +609,7 @@ export function ForEachLoopEditor({
                     type="text"
                     inputMode="numeric"
                     className="ui-field ssis-ed-mono ssis-ed-num-sm"
-                    aria-label="Mapping index"
+                    aria-label="Mapping Index"
                     disabled={xmlReadOnly}
                     value={indexDrafts[row.id] ?? String(row.valueIndex)}
                     onChange={event => {
@@ -637,7 +634,7 @@ export function ForEachLoopEditor({
                   />
                 </td>
                 <td className="ssis-ed-actions-cell">
-                  <button type="button" className="ui-button icon-button" aria-label="Remove variable mapping" disabled={xmlReadOnly} onClick={() => removeMapping(row.id)}>
+                  <button type="button" className="ui-button icon-button" aria-label="Remove Variable Mapping" disabled={xmlReadOnly} onClick={() => removeMapping(row.id)}>
                     <Icon name="trash" />
                   </button>
                 </td>
@@ -650,7 +647,7 @@ export function ForEachLoopEditor({
       {tab === 'expressions' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Enumerator Property Expressions (&lt;DTS:ForEachEnumerator&gt;)</strong>
+            <strong>Enumerator property expressions (&lt;DTS:ForEachEnumerator&gt;)</strong>
             <span className="ssis-ed-hint">Bind Directory, FileSpec, or enumerator properties dynamically on the Foreach enumerator.</span>
           </div>
           <div className="ssis-ed-row-actions">
@@ -682,10 +679,10 @@ export function ForEachLoopEditor({
                 <td className="ssis-ed-mono">{pe.expression}</td>
                 <td className="ssis-ed-actions-cell">
                   <div className="ssis-ed-row-actions">
-                    <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} enumerator expression`} title={`Edit ${pe.name} enumerator expression`} disabled={xmlReadOnly} onClick={() => { void handleOpenEnumFx(pe.name) }}>
+                    <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} Enumerator Expression`} title={`Edit ${pe.name} Enumerator Expression`} disabled={xmlReadOnly} onClick={() => { void handleOpenEnumFx(pe.name) }}>
                       <Icon name="ssis-expression" />
                     </button>
-                    <button type="button" className="ui-button icon-button" aria-label={`Remove ${pe.name} enumerator expression`} disabled={xmlReadOnly} onClick={() => setEnumExprFor(pe.name, '')}>
+                    <button type="button" className="ui-button icon-button" aria-label={`Remove ${pe.name} Enumerator Expression`} disabled={xmlReadOnly} onClick={() => setEnumExprFor(pe.name, '')}>
                       <Icon name="trash" />
                     </button>
                   </div>
@@ -697,7 +694,7 @@ export function ForEachLoopEditor({
 
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Container Property Expressions (&lt;DTS:Executable&gt;)</strong>
+            <strong>Container property expressions (&lt;DTS:Executable&gt;)</strong>
             <span className="ssis-ed-hint">Bind container-level properties such as Disable or Description to dynamic expressions.</span>
           </div>
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void handleOpenFx('Disable') }}>
@@ -723,10 +720,10 @@ export function ForEachLoopEditor({
                 <td className="ssis-ed-mono">{pe.expression}</td>
                 <td className="ssis-ed-actions-cell">
                   <div className="ssis-ed-row-actions">
-                    <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} expression`} title={`Edit ${pe.name} expression`} onClick={() => { void handleOpenFx(pe.name) }}>
+                    <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} Expression`} title={`Edit ${pe.name} Expression`} onClick={() => { void handleOpenFx(pe.name) }}>
                       <Icon name="ssis-expression" />
                     </button>
-                    <button type="button" className="ui-button icon-button" aria-label={`Remove ${pe.name} expression`} onClick={() => setExprFor(pe.name, '')}>
+                    <button type="button" className="ui-button icon-button" aria-label={`Remove ${pe.name} Expression`} onClick={() => setExprFor(pe.name, '')}>
                       <Icon name="trash" />
                     </button>
                   </div>

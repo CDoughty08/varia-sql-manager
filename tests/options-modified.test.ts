@@ -122,7 +122,7 @@ describe('Options Modified filter', () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, 'Environment')
       searchInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    expect(host.querySelector('[aria-label="Color theme mode"]')).not.toBeNull()
+    expect(host.querySelector('[aria-label="Color Theme Mode"]')).not.toBeNull()
     expect(button('Open Shortcuts…')).toBeDefined()
 
     // Stage 2 shortcut changes (remove Ctrl+N and remove Ctrl+O) and verify Modified 2 matches tree badges and footer.
@@ -142,7 +142,7 @@ describe('Options Modified filter', () => {
     expect(host.querySelector('[data-page="environment.shortcuts"]')?.getAttribute('data-count')).toBe('2')
 
     // Clear search while Modified stays active: tree badge for Shortcuts still matches Modified 2.
-    await act(async () => { button('Clear search').click() })
+    await act(async () => { button('Clear Search').click() })
     expect(host.querySelector('[data-page="environment.shortcuts"]')?.getAttribute('data-count')).toBe('2')
     expect(modified().textContent).toBe('Modified 2')
   })

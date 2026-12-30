@@ -58,9 +58,9 @@ try {
   await expect(bigQueryType).toBeChecked()
   await expect(connect.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
   await connect.getByLabel('Project', { exact: true }).fill(fake.project)
-  await connect.getByLabel('Default dataset', { exact: true }).fill(fake.dataset)
+  await connect.getByLabel('Default Dataset', { exact: true }).fill(fake.dataset)
   await submitConnect(connectWindow, connect, { timeout: 30000 })
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   await editorTextbox(page).focus()
   await page.keyboard.insertText('SELECT n, s FROM t')
   await page.keyboard.press('F5')
@@ -275,7 +275,7 @@ try {
   const jobsBeforeParams = fake.inserted.length
   const paramsDialog = page.getByRole('dialog', { name: 'BigQuery Query Parameters', exact: true })
   const expectTarget = async () => {
-    for (const name of ['Query server', 'Query dataset']) {
+    for (const name of ['Query Server', 'Query Dataset']) {
       await expect(queryBar(page).getByRole('combobox', { name, exact: true })).toBeInViewport({ ratio: 1 })
     }
   }
@@ -331,7 +331,7 @@ try {
   await sixParams.click()
   await paramsDialog.getByLabel('Type for @f', { exact: true }).selectOption('INT64')
   await paramsDialog.getByLabel('ARRAY for @f', { exact: true }).check()
-  const addItem = paramsDialog.getByLabel('Add item to @f', { exact: true })
+  const addItem = paramsDialog.getByLabel('Add Item to @f', { exact: true })
   for (let i = 1; i <= 15; i++) {
     await addItem.fill(i === 1 ? 'oops' : String(i))
     await addItem.press('Enter')

@@ -45,7 +45,7 @@ const connectProject = async () => {
   await bigQueryType.click()
   await expect(connect.getByText(/^Emulator account /)).toBeVisible({ timeout: 20000 })
   await connect.getByLabel('Project', { exact: true }).fill(project)
-  await connect.getByLabel('Default dataset', { exact: true }).fill(dataset)
+  await connect.getByLabel('Default Dataset', { exact: true }).fill(dataset)
   await submitConnect(connectWindow, connect, { timeout: 30000 })
 }
 
@@ -132,7 +132,7 @@ try {
   await properties.getByRole('tab', { name: 'Storage & Layout', exact: true }).click()
   await expect(properties.getByRole('tabpanel')).toContainText('customer')
   await properties.getByRole('tab', { name: /^Columns/ }).click()
-  await expect(properties.getByRole('button', { name: 'Expand all', exact: true })).toBeVisible()
+  await expect(properties.getByRole('button', { name: 'Expand All', exact: true })).toBeVisible()
 
   // At the smallest window the header of a table with an ordinary name is full, and in a wider one its path is cut short: a failed
   // refresh's chip fits in it whole, and neither it nor its going moves the tabs under it or the name after the path.
@@ -215,7 +215,7 @@ try {
   // Ctrl+N from a BigQuery Search Objects tab starts in the connection's default dataset (never SQL Server's "master")
   // and sends that dataset when the query executes.
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+n' : 'Control+n')
-  await expect(page.getByLabel('Query dataset', { exact: true })).toHaveValue(dataset, { timeout: 10000 })
+  await expect(page.getByLabel('Query Dataset', { exact: true })).toHaveValue(dataset, { timeout: 10000 })
   await expect(queryStatus(page)).toContainText(`Dataset: ${dataset}`)
   await editorTextbox(page).focus()
   await expect(editorTextbox(page)).toBeFocused()

@@ -182,7 +182,7 @@ describe('Unified LogFileViewer (SQL Server, Agent, Job History & Express)', () 
     await act(async () => host.querySelector<HTMLButtonElement>('.document-header button[aria-label="Recycle"]')!.click())
     const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Recycle"] [role="menuitem"]')]
     expect(items.map(item => [item.textContent, item.disabled, item.title])).toEqual([
-      ['Agent log…', true, 'SQL Server Agent does not run on this server.'], ['SQL Server log…', false, serverRecycleText.title]])
+      ['Agent Log…', true, 'SQL Server Agent does not run on this server.'], ['SQL Server Log…', false, serverRecycleText.title]])
     await act(async () => items[1]!.click())
     expect(fixture.logViewer.get(id)?.serverRecycle).toEqual({ running: false })
     await act(async () => fixture.logViewer.cancelServerRecycle(id))
@@ -677,7 +677,7 @@ describe('SQL Server Error Log command handlers, double-click, and Explorer reli
         connectionId,
         engine,
         lost: false,
-        label: kind === 'serverErrorLog' ? `Archive #${archive}` : 'SQL Server Logs',
+        label: kind === 'serverErrorLog' ? `Archive #${archive}` : 'SQL Server logs',
         ...kind === 'serverErrorLog' ? { kind: 'serverErrorLog' as const } : { kind: 'folder' as const, folder: 'sqlServerLogs' as const },
         ref: kind === 'serverErrorLog'
           ? { type: 'object' as const, object: { kind: 'serverErrorLog' as const, name: archive } }
@@ -792,7 +792,7 @@ describe('SQL Server Error Log command handlers, double-click, and Explorer reli
         }
       }
       if (node.type === 'folder' && node.folder === 'management') {
-        return { ok: true, value: { nodes: [{ ref: { type: 'folder', owner: { kind: 'server' }, folder: 'sqlServerLogs' }, label: 'SQL Server Logs', icon: 'folder', hasChildren: true }], total: 1, elapsedMs: 1 } }
+        return { ok: true, value: { nodes: [{ ref: { type: 'folder', owner: { kind: 'server' }, folder: 'sqlServerLogs' }, label: 'SQL Server logs', icon: 'folder', hasChildren: true }], total: 1, elapsedMs: 1 } }
       }
       if (node.type === 'folder' && node.folder === 'sqlServerLogs') {
         return { ok: true, value: { nodes: [{ ref: { type: 'object', object: { kind: 'serverErrorLog', name: '1' } }, label: 'Archive #1 - 2026-11-10 08:00', icon: 'output', hasChildren: false }], total: 1, elapsedMs: 1 } }
@@ -816,7 +816,7 @@ describe('SQL Server Error Log command handlers, double-click, and Explorer reli
       await settled()
     }
     await expandByLabel('Management')
-    await expandByLabel('SQL Server Logs')
+    await expandByLabel('SQL Server logs')
     await expandByLabel('SQL Server Agent')
     await expandByLabel('Error Logs')
 

@@ -134,7 +134,7 @@ describe('Create Job Like This: the copy', () => {
     expect(rows).toContainEqual({ group: "Step 3 'Merge facts'", field: 'Step', source: 'T-SQL · EXEC dbo.MergeFactSales;', copy: createFromText.removed })
     expect(rows).toContainEqual({ group: "Step 1 'Truncate Sales staging'", field: 'Database', source: 'StagingDW', copy: 'HRDW' })
     // Step 2 went to step 3, which is gone: its flow quits instead.
-    expect(rows).toContainEqual(expect.objectContaining({ group: "Step 2 'Load Sales package'", field: 'On success', source: "Go to step 3 'Merge facts'" }))
+    expect(rows).toContainEqual(expect.objectContaining({ group: "Step 2 'Load Sales package'", field: 'On Success', source: "Go to step 3 'Merge facts'" }))
     expect(rows).toContainEqual(expect.objectContaining({ group: "Schedule 'Nightly 02:30'", copy: 'Left out' }))
   })
   it('refuses to save a copy of a job whose steps were not all read', () => {

@@ -107,8 +107,8 @@ export function overviewRows(overview: SsisExecutionOverview, usual?: number): r
   return [
     ['Execution', String(overview.id)], ['Status', statusLabel(overview.status)], ['Folder', overview.folder], ['Project', overview.project], ['Package', overview.package],
     ['Environment', environment], ['Created', ssisTime(overview.created)], ['Started', ssisTime(overview.started)], ['Ended', ssisTime(overview.ended)],
-    ['Duration', duration && usual !== undefined ? `${duration} (usual ${durationText(usual)})` : duration], ['Executed as', overview.executedAs], ['Caller', overview.caller],
-    ['Stopped by', overview.stoppedBy ?? ''], ['32-bit runtime', overview.use32bit ? 'Yes' : 'No'], ['Server', overview.server ?? ''], ['Machine', overview.machine ?? '']
+    ['Duration', duration && usual !== undefined ? `${duration} (usual ${durationText(usual)})` : duration], ['Executed As', overview.executedAs], ['Caller', overview.caller],
+    ['Stopped By', overview.stoppedBy ?? ''], ['32-bit Runtime', overview.use32bit ? 'Yes' : 'No'], ['Server', overview.server ?? ''], ['Machine', overview.machine ?? '']
   ]
 }
 

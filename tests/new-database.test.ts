@@ -227,16 +227,16 @@ describe('New Database as a document', () => {
     act(() => newDatabase.setName(id, 'Sales'))
     expect([shown(), room()]).toEqual([[], 'Enter a database name.'])
     await press('Add Filegroup to Rows')
-    expect(document.activeElement).toBe(field('Name of filegroup 2'))
+    expect(document.activeElement).toBe(field('Name of Filegroup 2'))
     expect([shown(), marks(), newDatabase.canCreate(id)]).toEqual([[], [], true])
     // The line's room is there already, in the words it will have, so the click that leaves the field finds everything in place.
     const rows = () => page.querySelector(`[aria-labelledby="${id}-new-filegroups-rows"][role="group"]`)!
     expect(rows().querySelector('.property-field-reserve')?.getAttribute('data-reserve')).toBe('Enter a name for the filegroup.')
-    act(() => field('Name of filegroup 2').blur())
+    act(() => field('Name of Filegroup 2').blur())
     expect(shown()).toEqual(['Enter a name for the filegroup.'])
     expect(rows().textContent).toContain('Enter a name for the filegroup.')
     expect(rows().querySelector('.property-field-reserve')).toBeNull()
-    const described = field('Name of filegroup 2').getAttribute('aria-describedby')!
+    const described = field('Name of Filegroup 2').getAttribute('aria-describedby')!
     expect(document.getElementById(described)?.textContent).toBe('Enter a name for the filegroup.')
     // A press on OK leaves the field first, so OK stays for it, and goes to what is wrong.
     expect([marks(), newDatabase.canCreate(id)]).toEqual([['filegroups'], true])
@@ -244,7 +244,7 @@ describe('New Database as a document', () => {
     expect(ok().disabled).toBe(false)
     act(() => ok().focus())
     await act(async () => { ok().click(); await new Promise(resolve => requestAnimationFrame(resolve)) })
-    expect(document.activeElement).toBe(field('Name of filegroup 2'))
+    expect(document.activeElement).toBe(field('Name of Filegroup 2'))
     act(() => newDatabase.removeFilegroup(id, state().filegroups[1].key))
     // An added file alike; OK, pressed with the caret still in the row, says it too.
     await press('Add')

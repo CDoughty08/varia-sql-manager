@@ -92,18 +92,18 @@ export function ChangeAutogrowth({ file, onOk, onCancel }: { readonly file: NewF
   const fitsOk = !enabled || !limited || unit !== 'mb' || !growthOk || !maxOk || Number(by) <= Number(max)
   const growth = (): Growth => enabled ? { enabled: true, unit, by: Number(by), ...limited ? { maxMb: Number(max) } : {} } : { enabled: false }
   return <SubDialog title={`Change Autogrowth for ${file.name || 'the file'}`} okDisabled={!growthOk || !maxOk || !fitsOk} onOk={() => onOk(growth())} onCancel={onCancel} className="new-database-autogrowth">
-    <label className="new-database-check"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />Enable Autogrowth</label>
+    <label className="new-database-check"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />Enable autogrowth</label>
     <fieldset className="new-database-fieldset" disabled={!enabled}>
-      <legend>File Growth</legend>
+      <legend>File growth</legend>
       <label className="new-database-check"><input type="radio" name="growth-unit" checked={unit === 'percent'} onChange={() => setUnit('percent')} />In Percent</label>
       <label className="new-database-check"><input type="radio" name="growth-unit" checked={unit === 'mb'} onChange={() => setUnit('mb')} />In Megabytes</label>
-      <input className="property-input" type="number" step={1} min={1} max={unit === 'mb' ? actionLimits.growthMb : actionLimits.growthPercent} aria-label={unit === 'mb' ? 'File growth in megabytes' : 'File growth in percent'}
+      <input className="property-input" type="number" step={1} min={1} max={unit === 'mb' ? actionLimits.growthMb : actionLimits.growthPercent} aria-label={unit === 'mb' ? 'File Growth in Megabytes' : 'File Growth in Percent'}
         aria-invalid={!growthOk || undefined} value={by} onChange={event => setBy(event.target.value)} />
     </fieldset>
     <fieldset className="new-database-fieldset" disabled={!enabled}>
-      <legend>Maximum File Size</legend>
+      <legend>Maximum file size</legend>
       <label className="new-database-check"><input type="radio" name="growth-max" checked={limited} onChange={() => setLimited(true)} />Limited to (MB)</label>
-      <input className="property-input" type="number" step={1} min={file.sizeMb ?? 1} max={ceiling} aria-label="Maximum file size in megabytes" disabled={!limited} aria-invalid={!maxOk || undefined}
+      <input className="property-input" type="number" step={1} min={file.sizeMb ?? 1} max={ceiling} aria-label="Maximum File Size in Megabytes" disabled={!limited} aria-invalid={!maxOk || undefined}
         value={max} onChange={event => setMax(event.target.value)} />
       <label className="new-database-check"><input type="radio" name="growth-max" checked={!limited} onChange={() => setLimited(false)} />Unlimited</label>
     </fieldset>
@@ -143,7 +143,7 @@ function GeneralSection({ state, editable, problems, waiting, service }: Section
   }
   return <div className="new-database-general" ref={root}>
     <div className="properties-fields">
-      <PropertyField id={nameId} label="Database name" error={nameError} reserve={databaseNameNeeded} onLeave={() => service.leaveName(state.id, 'name')}>
+      <PropertyField id={nameId} label="Database Name" error={nameError} reserve={databaseNameNeeded} onLeave={() => service.leaveName(state.id, 'name')}>
         <input id={nameId} className="property-input" type="text" maxLength={128} spellCheck={false} autoComplete="off" value={state.name} disabled={!editable} data-new-database-focus
           {...fieldAria(nameId, { error: nameError })} onChange={event => service.setName(state.id, event.target.value)} />
       </PropertyField>
@@ -152,7 +152,7 @@ function GeneralSection({ state, editable, problems, waiting, service }: Section
           <input id={ownerId} className="property-input" type="text" list={`${ownerId}-logins`} maxLength={128} spellCheck={false} placeholder="<default>" value={state.owner} disabled={!editable}
             {...fieldAria(ownerId, { error: ownerError, description: 'The login that owns the database. <default> is the login that creates it.' })} onChange={event => service.setOwner(state.id, event.target.value)} />
           <datalist id={`${ownerId}-logins`}>{model.model.logins.map(login => <option key={login} value={login} />)}</datalist>
-          <button type="button" className="property-browse" aria-label="Browse for the owner" title="Browse for the owner" disabled={!editable || model.model.logins.length === 0} onClick={() => setChoosing(true)}>…</button>
+          <button type="button" className="property-browse" aria-label="Browse for the Owner" title="Browse for the Owner" disabled={!editable || model.model.logins.length === 0} onClick={() => setChoosing(true)}>…</button>
         </span>
       </PropertyField>
     </div>
@@ -191,7 +191,7 @@ function GeneralSection({ state, editable, problems, waiting, service }: Section
             <td data-wrap="anywhere"><span className="new-database-browse">
               <EndInput className="new-database-cell new-database-path" type="text" spellCheck={false} maxLength={actionLimits.serverPath} aria-label={`Path of ${label}`} value={row.path} title={row.path || undefined} disabled={!editable}
                 aria-invalid={cellError(index, 'path')} onChange={event => service.setFile(state.id, row.key, { path: event.target.value })} />
-              <button type="button" className="property-browse" aria-label={`Browse for the path of ${label}`} title="Browse the server's folders" disabled={!editable} onClick={() => void service.choosePath(state.id, row.key)}>…</button>
+              <button type="button" className="property-browse" aria-label={`Browse for the Path of ${label}`} title="Browse the server's folders" disabled={!editable} onClick={() => void service.choosePath(state.id, row.key)}>…</button>
             </span></td>
             <td><EndInput className="new-database-cell new-database-file-name" type="text" spellCheck={false} maxLength={actionLimits.serverPath} aria-label={`File Name of ${label}`} placeholder={defaultName}
               title={row.fileName ?? defaultName} value={row.fileName ?? ''} disabled={!editable} aria-invalid={cellError(index, 'fileName')} onChange={event => service.setFile(state.id, row.key, { fileName: event.target.value })} /></td>
@@ -242,7 +242,7 @@ function OptionsSection({ state, editable, problems, service, baseline }: Sectio
         </select>
       </PropertyField>
       {headerOptionKeys.map(key => optionDef(key)!).map(def => <OptionField key={def.key} def={def} {...fields} />)}
-      <PropertyField id={containmentId} label="Containment type" labelFor={false} changed={state.containment !== (server.model.options.containmentType === 'PARTIAL' ? 'PARTIAL' : 'NONE')}
+      <PropertyField id={containmentId} label="Containment Type" labelFor={false} changed={state.containment !== (server.model.options.containmentType === 'PARTIAL' ? 'PARTIAL' : 'NONE')}
         note={containmentGrey ? greyNotes.containment : undefined} error={containmentError}>
         <Segmented id={containmentId} labelledBy={`${containmentId}-label`} segments={[{ value: 'NONE', label: 'None' }, { value: 'PARTIAL', label: 'Partial' }]} value={state.containment}
           disabled={!editable || containmentGrey} {...fieldAria(containmentId, { error: containmentError, note: containmentGrey ? greyNotes.containment : undefined })}
@@ -309,7 +309,7 @@ function FilegroupsSection({ state, editable, problems, waiting, service }: Sect
           <tbody>{rows.map(({ group, index }) => {
             const primary = index === 0
             return <tr key={group.key} data-row-key={group.key} data-selected={selected === group.key || undefined} onFocus={() => setSelected(group.key)} onClick={() => setSelected(group.key)}>
-              <td>{primary ? primaryFilegroup : <input className="new-database-cell new-database-name" type="text" maxLength={128} spellCheck={false} aria-label={`Name of filegroup ${index + 1}`} value={group.name}
+              <td>{primary ? primaryFilegroup : <input className="new-database-cell new-database-name" type="text" maxLength={128} spellCheck={false} aria-label={`Name of Filegroup ${index + 1}`} value={group.name}
                 title={group.name || undefined} disabled={!editable} {...problemAria(problemsId, own.findIndex(problem => problem.filegroup === index))}
                 onChange={event => service.setFilegroup(state.id, group.key, { name: event.target.value })} onBlur={event => { if (leftField(event)) service.leaveName(state.id, group.key) }} />}</td>
               <td data-wrap="never">{filesIn(group)}</td>
@@ -324,7 +324,7 @@ function FilegroupsSection({ state, editable, problems, waiting, service }: Sect
       <div className="new-database-grid-bar">
         <button ref={button => { adds.current.set(type, button) }} type="button" disabled={!canAdd} aria-label={`Add Filegroup to ${title}`}
           onClick={() => { const key = service.addFilegroup(state.id, type); setSelected(key); focusAfter(key) }}>Add Filegroup</button>
-        <button type="button" disabled={!editable || !chosen} aria-label={chosen ? `Remove filegroup ${chosen.group.name || chosen.index + 1}` : `Remove from ${title}`} onClick={remove}>Remove</button>
+        <button type="button" disabled={!editable || !chosen} aria-label={chosen ? `Remove Filegroup ${chosen.group.name || chosen.index + 1}` : `Remove from ${title}`} onClick={remove}>Remove</button>
       </div>
     </div>
   }

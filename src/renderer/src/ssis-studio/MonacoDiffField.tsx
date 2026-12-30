@@ -67,10 +67,10 @@ export default function MonacoDiffField({
   beforeLabel,
   afterLabel,
   height = 280,
-  ariaLabel = 'Semantic property diff',
+  ariaLabel = 'Semantic Property Diff',
   visible = true,
   onClose,
-  closeLabel = 'Close Monaco diff'
+  closeLabel = 'Close Monaco Diff'
 }: MonacoDiffFieldProps) {
   const workbench = useOptionalWorkbench()
   const monacoApi = workbench?.monaco
@@ -229,7 +229,7 @@ export default function MonacoDiffField({
     <div className="ssis-diff-monaco-bar">
       <div className="ssis-diff-monaco-meta">
         <Icon name="code" />
-        <strong className="ssis-diff-monaco-title" title={title || 'Property Diff'}>{title || 'Property Diff'}</strong>
+        <strong className="ssis-diff-monaco-title" title={title || 'Property diff'}>{title || 'Property diff'}</strong>
         {(beforeLabel || afterLabel) && <span className="ssis-diff-monaco-sides" title={`${beforeLabel || 'Before'} -> ${afterLabel || 'After'}`}>
           <span className="ssis-diff-monaco-side">{beforeLabel || 'Before'}</span>
           <Icon name="arrow-right" />
@@ -241,7 +241,7 @@ export default function MonacoDiffField({
           <span className="ssis-diff-lang-tag">{effectiveOverride ? 'Override' : 'Auto'}</span>
           <select
             className="ssis-diff-lang-select"
-            aria-label="Diff syntax language"
+            aria-label="Diff Syntax Language"
             data-testid="ssis-diff-language-select"
             value={activeLanguage}
             onChange={event => setLanguage(event.target.value as SsisDiffLanguage)}
@@ -255,7 +255,7 @@ export default function MonacoDiffField({
           type="button"
           className={`ui-button ssis-diff-mode-toggle${sideBySide ? ' is-active' : ''}`}
           data-control-variant="secondary"
-          title={sideBySide ? 'Switch to inline diff' : 'Switch to side-by-side diff'}
+          title={sideBySide ? 'Switch to Inline Diff' : 'Switch to Side-by-Side Diff'}
           onClick={() => (onSideBySideChoice ?? setLocalChoice)(!sideBySide)}
         >
           <Icon name="split-horizontal" />

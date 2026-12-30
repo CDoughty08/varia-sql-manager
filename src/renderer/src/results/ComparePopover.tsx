@@ -215,7 +215,7 @@ function PinBaselinePopover({ tabId, tab, picker }: { tabId: string; tab: TabRes
       </div>
       <div className="pin-baseline-body">
         <label className="pin-baseline-field">
-          <span>Baseline name</span>
+          <span>Baseline Name</span>
           <input ref={input} type="text" className="pin-baseline-input" maxLength={128} value={label} readOnly={pinning} placeholder="Baseline name…"
             spellCheck={false} autoComplete="off" onChange={event => { setLabel(event.target.value); if (error) setError(undefined) }} />
         </label>
@@ -506,14 +506,14 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
       <div className="compare-head">
         <h2 {...active && entrySecondary(active) ? { title: `Compare ${name}` } : {}}>Compare {name}{(totalTargets > 0 || remoteOtherTabs.length > 0) && <span> with</span>}</h2>
         <span className="compare-head-actions">
-          {canPinActive && active && <button type="button" className="icon-button" aria-label="Pin as baseline" title="Pin as Baseline… (keep snapshot for cross-tab comparison)"
+          {canPinActive && active && <button type="button" className="icon-button" aria-label="Pin as Baseline" title="Pin as Baseline… (keep snapshot for cross-tab comparison)"
             onClick={() => compare.openPinPicker(tabId, active.key, picker.anchor)}><Icon name="pin" /></button>}
           <button ref={closeButton} type="button" className="icon-button" aria-label="Close Compare" title="Close (Escape)" onClick={dismiss}><Icon name="close" /></button>
         </span>
       </div>
       <div className="compare-body">
         {totalTargets === 0 && remoteOtherTabs.length === 0 && <p className="compare-note">No other result of this run shares a column with {name}.</p>}
-        {list && showSearch && <SearchField className="compare-search" value={filter} placeholder="Filter results" label="Filter results to compare"
+        {list && showSearch && <SearchField className="compare-search" value={filter} placeholder="Filter results" label="Filter Results to Compare"
           spellCheck={false} autoComplete="off" onChange={setFilter} />}
         {list && <fieldset className="compare-targets">
           <legend className="visually-hidden">Compare {name} with</legend>
@@ -538,7 +538,7 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
               })}
             </div>}
             {shownBaselines.length > 0 && <div className="compare-group">
-              <div className="compare-group-head"><Icon name="pin" /><span>Pinned Baselines ({baselineTargets.length})</span></div>
+              <div className="compare-group-head"><Icon name="pin" /><span>Pinned baselines ({baselineTargets.length})</span></div>
               {shownBaselines.map(target => {
                 const { baseline } = target
                 const paired = target.pairing.pairs.length, all = paired + target.pairing.oldOnly.length + target.pairing.newOnly.length
@@ -547,7 +547,7 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
                   {isRenaming ? <div className="compare-target-radio">
                     <input type="radio" name={ids + 'target'} checked={picker.target === target.id} onChange={() => compare.pick(tabId, target.id)} />
                     <span className="compare-target-body">
-                      <input type="text" className="compare-baseline-rename" value={renameDraft} maxLength={128} aria-label={`Rename baseline ${baseline.label}`} autoFocus
+                      <input type="text" className="compare-baseline-rename" value={renameDraft} maxLength={128} aria-label={`Rename Baseline ${baseline.label}`} autoFocus
                         onClick={event => event.stopPropagation()}
                         onChange={event => setRenameDraft(event.target.value)}
                         onBlur={() => { void commitBaselineRename(baseline.resultId, false) }} />
@@ -561,9 +561,9 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
                   </label>}
                   <span className="compare-target-actions">
                     <button type="button" ref={node => { if (node) baselineRenameButtonsRef.current.set(baseline.resultId, node); else baselineRenameButtonsRef.current.delete(baseline.resultId) }}
-                      className="icon-button" aria-label={`Rename baseline ${baseline.label}`} title="Rename baseline"
+                      className="icon-button" aria-label={`Rename Baseline ${baseline.label}`} title="Rename Baseline"
                       onClick={event => { event.stopPropagation(); renameCommittedRef.current = false; setStatusError(undefined); setRenamingId(baseline.resultId); setRenameDraft(baseline.label) }}><Icon name="edit" /></button>
-                    <button type="button" className="icon-button" aria-label={`Unpin baseline ${baseline.label}`} title="Unpin baseline"
+                    <button type="button" className="icon-button" aria-label={`Unpin Baseline ${baseline.label}`} title="Unpin Baseline"
                       onClick={event => {
                         event.stopPropagation()
                         setStatusError(undefined)
@@ -580,7 +580,7 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
               })}
             </div>}
             {(shownOtherTabs.length > 0 || shownRemoteOtherTabs.length > 0) && <div className="compare-group">
-              <div className="compare-group-head">Open Results from Other Tabs</div>
+              <div className="compare-group-head">Open results from other tabs</div>
               {shownOtherTabs.map(target => {
                 const paired = target.pairing.pairs.length, all = paired + target.pairing.oldOnly.length + target.pairing.newOnly.length
                 const cleanTab = target.tabName.replace(/\.sql$/i, '')
@@ -624,7 +624,7 @@ function CompareResultsPopover({ tabId, tab, picker }: { tabId: string; tab: Tab
         </fieldset>}
         {sides && <div className="compare-sides">
           {side(sides.oldSide, true)}
-          <button type="button" className="icon-button" aria-label="Swap old and new" title="Swap old and new" onClick={() => compare.swap(tabId)}><Icon name="arrow-swap" /></button>
+          <button type="button" className="icon-button" aria-label="Swap Old and New" title="Swap Old and New" onClick={() => compare.swap(tabId)}><Icon name="arrow-swap" /></button>
           {side(sides.newSide, false)}
         </div>}
         {crossEngine && <p className="compare-note compare-cross-collation">

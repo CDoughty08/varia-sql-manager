@@ -957,7 +957,7 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
     expect(container.textContent).not.toContain('Basic, Performance')
   })
 
-  it('caps task delta rows at compareTaskRows with Show all toggle, displays tasksTruncated notice, and labels truncated unmatched side as Truncated rather than Absent', () => {
+  it('caps task delta rows at compareTaskRows with Show All toggle, displays tasksTruncated notice, and labels truncated unmatched side as Truncated rather than Absent', () => {
     const tasks = Array.from({ length: 40 }, (_, i): SsisExecutionTask => ({
       path: `\\Pkg\\Task_${i}`, name: `Task_${i}`, durationMs: 1000 + i * 100, runs: 1, failed: false
     }))
@@ -981,13 +981,13 @@ describe('SsisExecutionCompare component & SsisPlacesService compare reads', () 
 
     expect(container.querySelectorAll('tr.ssis-cmp-task-row')).toHaveLength(compareTaskRows)
     expect(container.textContent).toContain('Showing the first 41 baseline tasks and 40 target tasks')
-    const showAllBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Show all 41 tasks'))!
+    const showAllBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Show All 41 Tasks'))!
     act(() => showAllBtn.click())
     expect(container.querySelectorAll('tr.ssis-cmp-task-row')).toHaveLength(41)
     const truncRow = [...container.querySelectorAll('tr.ssis-cmp-task-row')].find(tr => tr.textContent?.includes('OnlyLeftTrunc'))!
     expect(truncRow.textContent).toContain('Truncated')
     expect(truncRow.textContent).not.toContain('Absent')
-    const showFewerBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Show fewer tasks'))!
+    const showFewerBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Show Fewer Tasks'))!
     act(() => showFewerBtn.click())
     expect(container.querySelectorAll('tr.ssis-cmp-task-row')).toHaveLength(compareTaskRows)
   })

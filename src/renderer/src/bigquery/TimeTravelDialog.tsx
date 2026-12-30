@@ -158,7 +158,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
     status={disconnected ? 'Connection lost — reconnect before opening Time Travel SQL.' : `Time-travel window: up to ${windowDays} days (${windowHours} hr)`}>
     <div className="property-grid">
       <div className="property-row">
-        <span className="load-sample-label">Source table</span>
+        <span className="load-sample-label">Source Table</span>
         <span className="load-sample-source"><code>{`${request.project}.${request.dataset}.${request.table}`}</code></span>
       </div>
       <div className="property-row">
@@ -166,7 +166,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
         <Segmented id={modeId} labelledBy={modeLabelId} segments={modeChoices} value={mode} onChange={next => { setMode(next as TimeTravelMode); setSubmitError(undefined) }} />
       </div>
       <div className="property-row">
-        <span className="load-sample-label">Point in time</span>
+        <span className="load-sample-label">Point in Time</span>
         <div className="bq-tt-presets" role="group" aria-label="Time travel presets">
           {timeTravelPresets.map(p => (
             <button key={p.id} type="button" className={'bq-tt-preset' + (preset === p.id ? ' active' : '')} aria-pressed={preset === p.id}
@@ -189,7 +189,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
 
       {preset === 'custom' && (
         <div className="property-row">
-          <label htmlFor={customTsId}>UTC timestamp</label>
+          <label htmlFor={customTsId}>UTC Timestamp</label>
           <input id={customTsId} className="ui-field" type="text" spellCheck={false} maxLength={64}
             placeholder="YYYY-MM-DD HH:MM:SS" value={customUtc} onChange={e => { setCustomUtc(e.target.value); setSubmitError(undefined) }}
             aria-invalid={!!tsError || undefined} aria-describedby={tsErrorId} />
@@ -201,17 +201,17 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
 
       {mode === 'clone' && <>
         <div className="property-row">
-          <label htmlFor={destProjId}>Clone project</label>
+          <label htmlFor={destProjId}>Clone Project</label>
           <input id={destProjId} className="ui-field" type="text" spellCheck={false} maxLength={128}
             value={destProject} onChange={e => setDestProject(e.target.value)} aria-invalid={invalidDestProj || undefined} aria-describedby={invalidDestProj ? destErrorId : undefined} />
         </div>
         <div className="property-row">
-          <label htmlFor={destDsId}>Clone dataset</label>
+          <label htmlFor={destDsId}>Clone Dataset</label>
           <input id={destDsId} className="ui-field" type="text" spellCheck={false} maxLength={1024}
             value={destDataset} onChange={e => setDestDataset(e.target.value)} aria-invalid={invalidDestDs || undefined} aria-describedby={invalidDestDs ? destErrorId : undefined} />
         </div>
         <div className="property-row">
-          <label htmlFor={destTblId}>Clone table</label>
+          <label htmlFor={destTblId}>Clone Table</label>
           <input id={destTblId} className="ui-field" type="text" spellCheck={false} maxLength={1024}
             value={destTable} onChange={e => setDestTable(e.target.value)} aria-invalid={invalidDestTbl || undefined} aria-describedby={invalidDestTbl ? destErrorId : undefined} />
         </div>

@@ -274,16 +274,16 @@ export default function EditorTabOptionsPreview({
 
   const activeDenseTab = densePreviewTabs[selectedDenseIdx] ?? densePreviewTabs[0]
   const barLabel = presentation.styleId === 'leftBar'
-    ? 'Left accent bar width'
+    ? 'Left Accent Bar Width'
     : presentation.styleId === 'contrastSplit'
-      ? 'Top focus bar thickness'
-      : 'Bottom indicator bar thickness'
+      ? 'Top Focus Bar Thickness'
+      : 'Bottom Indicator Bar Thickness'
   const frameLabel = presentation.styleId === 'floatingPill'
-    ? 'Pill outline ring opacity'
-    : 'Active side hairline opacity'
+    ? 'Pill Outline Ring Opacity'
+    : 'Active Side Hairline Opacity'
   const stripeLabel = presentation.styleId === 'contrastSplit'
-    ? 'Inactive bottom connection stripe'
-    : 'Inactive top connection stripe'
+    ? 'Inactive Bottom Connection Stripe'
+    : 'Inactive Top Connection Stripe'
 
   const groupState = (group: 1 | 2) => <span className="status-pill" data-tone={focusedGroup === group ? 'info' : 'neutral'}>
     {focusedGroup === group ? 'Focused' : 'Unfocused'}
@@ -413,9 +413,9 @@ export default function EditorTabOptionsPreview({
     </div></div>
 
     {/* 7-Style Gallery */}
-    <div className="options-group" role="group" aria-label="Active Tab Emphasis">
+    <div className="options-group" role="group" aria-label="Active tab emphasis">
       <div className="options-section-head">
-        <h4 className="options-category">Active Tab Emphasis</h4>
+        <h4 className="options-category">Active tab emphasis</h4>
         <div className="tab-studio-sec-actions">
           <span className="status-pill" data-tone={isStyleDefaults ? 'neutral' : 'info'}>
             {isStyleDefaults ? 'Defaults' : 'Customized'}
@@ -432,7 +432,7 @@ export default function EditorTabOptionsPreview({
         </div>
       </div>
       <RadioCards
-        label="Active tab emphasis style"
+        label="Active Tab Emphasis Style"
         className="tab-style-gallery"
         value={presentation.styleId}
         // A style brings its own opacities, so the arrow keys must not choose one on the way past.
@@ -466,7 +466,7 @@ export default function EditorTabOptionsPreview({
         {spec.controls.includes('color') && colorModeDef.type === 'enum' && (
           <div className="tab-studio-ctrl-row" {...rowHover('textEditor.editorTab.indicatorColorMode')}>
             <div className="tab-studio-ctrl-head">
-              <label id={`${controlId('textEditor.editorTab.indicatorColorMode')}-label`}>Focus indicator color</label>
+              <label id={`${controlId('textEditor.editorTab.indicatorColorMode')}-label`}>Focus Indicator Color</label>
             </div>
             <Segmented
               id={controlId('textEditor.editorTab.indicatorColorMode')}
@@ -496,7 +496,7 @@ export default function EditorTabOptionsPreview({
                 <input
                   type="color"
                   className="tab-studio-color-picker"
-                  aria-label="Pick custom indicator color"
+                  aria-label="Pick Custom Indicator Color"
                   value={presentation.customColor}
                   onChange={event => onChange('textEditor.editorTab.indicatorCustomColor', event.target.value)}
                   onFocus={() => onFocusKey('textEditor.editorTab.indicatorCustomColor')}
@@ -506,7 +506,7 @@ export default function EditorTabOptionsPreview({
                   type="text"
                   className="ui-field tab-studio-hex-input"
                   data-control-size="dense"
-                  aria-label="Custom indicator color hex"
+                  aria-label="Custom Indicator Color Hex"
                   data-setting="textEditor.editorTab.indicatorCustomColor"
                   maxLength={7}
                   value={rawCustomColor}
@@ -546,7 +546,7 @@ export default function EditorTabOptionsPreview({
           <div className="tab-studio-ctrl-row" {...rowHover('textEditor.editorTab.activeWashOpacity')}>
             <div className="tab-studio-ctrl-head">
               <label htmlFor={controlId('textEditor.editorTab.activeWashOpacity')}>
-                Active tab wash opacity <span className="tab-studio-hint">(max 30% for contrast)</span>
+                Active Tab Wash Opacity <span className="tab-studio-hint">(max 30% for contrast)</span>
               </label>
               <span className="tab-studio-ctrl-val">{presentation.washPct}%</span>
             </div>
@@ -585,7 +585,7 @@ export default function EditorTabOptionsPreview({
         {spec.controls.includes('inactiveOp') && (
           <div className="tab-studio-ctrl-row" {...rowHover('textEditor.editorTab.inactiveTabOpacity')}>
             <div className="tab-studio-ctrl-head">
-              <label htmlFor={controlId('textEditor.editorTab.inactiveTabOpacity')}>Inactive tab opacity</label>
+              <label htmlFor={controlId('textEditor.editorTab.inactiveTabOpacity')}>Inactive Tab Opacity</label>
               <span className="tab-studio-ctrl-val">{presentation.inactiveOp}%</span>
             </div>
             <input
@@ -623,9 +623,9 @@ export default function EditorTabOptionsPreview({
     </div>
 
     {/* Query Tab Icons & Split Groups */}
-    <div className="options-group" role="group" aria-label="Editor Tab Icons and Split Groups">
+    <div className="options-group" role="group" aria-label="Query tab icons &amp; split groups">
       <div className="options-section-head">
-        <h4 className="options-category">Query Tab Icons &amp; Split Groups</h4>
+        <h4 className="options-category">Query tab icons &amp; split groups</h4>
       </div>
       <div className="tab-studio-controls">
         <div className="options-form-row" {...rowHover('textEditor.editorTab.showDialectIcons')}>
@@ -641,7 +641,7 @@ export default function EditorTabOptionsPreview({
 
         {iconTintDef.type === 'enum' && (
           <div className="options-form-row" data-disabled={!presentation.showDialectIcons || undefined} {...rowHover('textEditor.editorTab.dialectIconColoring')}>
-            <div className="options-row-meta"><span className="options-label" id={`${controlId('textEditor.editorTab.dialectIconColoring')}-label`}>Dialect icon coloring</span></div>
+            <div className="options-row-meta"><span className="options-label" id={`${controlId('textEditor.editorTab.dialectIconColoring')}-label`}>{iconTintDef.label}</span></div>
             <div className="options-row-controls"><Segmented
               id={controlId('textEditor.editorTab.dialectIconColoring')}
               labelledBy={`${controlId('textEditor.editorTab.dialectIconColoring')}-label`}
@@ -657,7 +657,7 @@ export default function EditorTabOptionsPreview({
 
         {unfocusedDef.type === 'enum' && (
           <div className="options-form-row" {...rowHover('textEditor.editorTab.unfocusedSplitEmphasis')}>
-            <div className="options-row-meta"><span className="options-label" id={`${controlId('textEditor.editorTab.unfocusedSplitEmphasis')}-label`}>Unfocused split group emphasis</span></div>
+            <div className="options-row-meta"><span className="options-label" id={`${controlId('textEditor.editorTab.unfocusedSplitEmphasis')}-label`}>{unfocusedDef.label}</span></div>
             <div className="options-row-controls"><Segmented
               id={controlId('textEditor.editorTab.unfocusedSplitEmphasis')}
               labelledBy={`${controlId('textEditor.editorTab.unfocusedSplitEmphasis')}-label`}

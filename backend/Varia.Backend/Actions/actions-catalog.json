@@ -33,9 +33,9 @@
   "compatibilityLevels": [100,110,120,130,140,150,160,170],
   "databaseOptions": [
     {"control":"choice","key":"collation","label":"Collation","notOn":["master","model","msdb","tempdb"],"refusedReadOnly":true,"settable":true,"smoOrder":3,"sql":{"kind":"collate"}},
-    {"control":"choice","key":"recoveryModel","label":"Recovery model","notOn":["tempdb"],"settable":true,"smoOrder":29,"sql":{"eq":false,"keyword":"RECOVERY","kind":"set","termination":true,"tokens":{"BULK_LOGGED":"BULK_LOGGED","FULL":"FULL","SIMPLE":"SIMPLE"}},"tokens":["FULL","BULK_LOGGED","SIMPLE"]},
-    {"control":"choice","key":"compatibilityLevel","label":"Compatibility level","refusedReadOnly":true,"settable":true,"smoOrder":2,"sql":{"kind":"compat"},"tokens":["100","110","120","130","140","150","160","170"]},
-    {"control":"choice","key":"containmentType","label":"Containment type","notOn":["tempdb"],"settable":true,"smoOrder":1,"sql":{"eq":true,"keyword":"CONTAINMENT","kind":"set","termination":true,"tokens":{"NONE":"NONE","PARTIAL":"PARTIAL"}},"tokens":["NONE","PARTIAL"]},
+    {"control":"choice","key":"recoveryModel","label":"Recovery Model","notOn":["tempdb"],"settable":true,"smoOrder":29,"sql":{"eq":false,"keyword":"RECOVERY","kind":"set","termination":true,"tokens":{"BULK_LOGGED":"BULK_LOGGED","FULL":"FULL","SIMPLE":"SIMPLE"}},"tokens":["FULL","BULK_LOGGED","SIMPLE"]},
+    {"control":"choice","key":"compatibilityLevel","label":"Compatibility Level","refusedReadOnly":true,"settable":true,"smoOrder":2,"sql":{"kind":"compat"},"tokens":["100","110","120","130","140","150","160","170"]},
+    {"control":"choice","key":"containmentType","label":"Containment Type","notOn":["tempdb"],"settable":true,"smoOrder":1,"sql":{"eq":true,"keyword":"CONTAINMENT","kind":"set","termination":true,"tokens":{"NONE":"NONE","PARTIAL":"PARTIAL"}},"tokens":["NONE","PARTIAL"]},
     {"control":"bool","key":"autoClose","label":"Auto Close","notOn":["master","tempdb"],"settable":true,"smoOrder":9,"sql":{"eq":false,"keyword":"AUTO_CLOSE","kind":"set","termination":true,"tokens":{"false":"OFF","true":"ON"}},"tokens":["true","false"]},
     {"control":"bool","key":"autoCreateIncrementalStatistics","label":"Auto Create Incremental Statistics","settable":true,"smoOrder":12,"sql":{"kind":"autoCreateStats"},"tokens":["true","false"]},
     {"control":"bool","key":"autoCreateStatistics","label":"Auto Create Statistics","settable":true,"smoOrder":11,"sql":{"kind":"autoCreateStats"},"tokens":["true","false"]},

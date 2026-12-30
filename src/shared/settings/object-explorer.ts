@@ -29,12 +29,12 @@ export function scriptingSettingEntries(): readonly ScriptingEntry<ScriptingDef>
 /** Object Explorer navigation, commands and scripting settings. */
 export const objectExplorerSettings = [
   {
-    key: 'objectExplorer.selectTopRows', page: 'objectExplorer.commands', group: 'Table and View Options', label: 'Value for Select Top <n> Rows command', type: 'integer',
+    key: 'objectExplorer.selectTopRows', page: 'objectExplorer.commands', group: 'Table and view options', label: 'Value for Select Top <n> Rows Command', type: 'integer',
     min: 1, max: 2_147_483_647, default: 1000, keywords: ['select top', 'rows'],
     description: 'How many rows Select Top Rows reads, and the number its menu item shows.'
   },
   {
-    key: 'objectExplorer.groupBySchema', page: 'objectExplorer.commands', group: 'Object Explorer', label: 'Group by Schema', type: 'boolean', default: false,
+    key: 'objectExplorer.groupBySchema', page: 'objectExplorer.commands', group: 'Object Explorer', label: 'Group by schema', type: 'boolean', default: false,
     keywords: ['schema', 'group', 'tree', 'folders'],
     description: 'Lists each database\'s schemas after its own folders, with the Tables, Views, Synonyms and Programmability folders of each schema below it; Database Triggers, Assemblies and Plan Guides stay in the database\'s Programmability folder. A filter below a schema applies to that schema\'s folder only. The Object Explorer toolbar\'s Group by Schema button turns it on and off.'
   },
@@ -49,12 +49,12 @@ export const objectExplorerSettings = [
     description: 'When you expand a node whose only child can expand too, keep expanding down to the first node with more than one child, and select it. Each level loads as it goes; selecting another row stops it.'
   },
   {
-    key: 'objectExplorer.pinnedServerHeadersTop', page: 'environment.objectExplorer', label: 'Pinned server headers at top',
+    key: 'objectExplorer.pinnedServerHeadersTop', page: 'environment.objectExplorer', label: 'Pinned Server Headers at Top',
     type: 'integer', min: 0, max: 10, default: 2, keywords: ['sticky', 'servers', 'scroll'],
     description: 'Maximum number of off-screen server headers to show at the top of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers.'
   },
   {
-    key: 'objectExplorer.pinnedServerHeadersBottom', page: 'environment.objectExplorer', label: 'Pinned server headers at bottom',
+    key: 'objectExplorer.pinnedServerHeadersBottom', page: 'environment.objectExplorer', label: 'Pinned Server Headers at Bottom',
     type: 'integer', min: 0, max: 10, default: 2, keywords: ['sticky', 'servers', 'scroll'],
     description: 'Maximum number of off-screen server headers to show at the bottom of the tree. Choose 0 to hide this edge. A short pane may fit fewer headers.'
   },
@@ -66,7 +66,7 @@ export const objectExplorerSettings = [
   {
     key: 'objectExplorer.search.indexOnConnect', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index objects when a server connects', type: 'boolean', default: true,
     keywords: ['search', 'index', 'objects', 'find', 'definitions'],
-    description: 'Reads the names of every object Object Explorer lists that you may see, from logins and databases down to columns and parameters, two databases at a time on a session of their own, so Search Objects finds them whether or not Object Explorer has loaded them. The index is held in memory and dropped when the server disconnects (Save index between sessions keeps a copy on disk). While it is off, a server is indexed only when you ask: Build index in Search Objects, or Rebuild Search Index.'
+    description: 'Reads the names of every object Object Explorer lists that you may see, from logins and databases down to columns and parameters, two databases at a time on a session of their own, so Search Objects finds them whether or not Object Explorer has loaded them. The index is held in memory and dropped when the server disconnects (Save index between sessions keeps a copy on disk). While it is off, a server is indexed only when you ask: Build Index in Search Objects, or Rebuild Search Index.'
   },
   {
     key: 'objectExplorer.search.definitions', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index module definitions', type: 'boolean', default: true,
@@ -74,7 +74,7 @@ export const objectExplorerSettings = [
     description: 'Also keeps the text of procedures, functions, views and triggers you may VIEW DEFINITION of, so Search Objects can find text inside them (up to 1,000,000 characters of each). When saving is on, definitions stay on disk and are searched there when evicted from memory; otherwise they stay within the index memory limit. Applies to the next build.'
   },
   {
-    key: 'objectExplorer.search.memoryLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index memory limit',
+    key: 'objectExplorer.search.memoryLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Index Memory Limit',
     type: 'integer', min: objectSearchLimits.memoryMiB.min, max: objectSearchLimits.memoryMiB.max, default: objectSearchLimits.memoryMiB.default, unit: 'MiB', applies: 'immediately',
     keywords: ['search', 'index', 'memory', 'limit', 'definitions', 'bigquery', 'ram'],
     description: 'The most memory the Search Objects indexes of all connections hold together. Applies at once to the backend. With saving on, memory works as a hot cache while the rest stays on disk: object names stay hot up to half the limit, and columns, details, definitions and listings load on demand and evict least recently used; lowering the limit evicts at once. With saving off or no key store, memory holds the whole index (definitions stop being kept once less than a quarter is free, and BigQuery leaves room for SQL Server’s definitions), and lowering it drops nothing until a server disconnects.'
@@ -85,7 +85,7 @@ export const objectExplorerSettings = [
     description: 'Saves each Search Objects index (databases, a server’s own objects, BigQuery datasets) into an encrypted SQLite database in your Varia profile, keyed from the operating system’s key store, so the disk holds the complete index and restarts skip re-reading unchanged units. Turning it off deletes the store and rebuilds units that had parts on disk from the server under memory-only rules. Clear Saved Search Indexes deletes it at any time.'
   },
   {
-    key: 'objectExplorer.search.diskLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Saved index disk limit',
+    key: 'objectExplorer.search.diskLimitMiB', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Saved Index Disk Limit',
     type: 'integer', min: objectSearchLimits.store.diskMiB.min, max: objectSearchLimits.store.diskMiB.max, default: objectSearchLimits.store.diskMiB.default, unit: 'MiB',
     enabledBy: 'objectExplorer.search.saveIndex', keywords: ['search', 'index', 'save', 'disk', 'limit', 'space', 'cache'],
     description: 'Bounds the SQLite pages in use by the saved Search Objects index (its -wal file sits outside the limit and truncates when idle). When a save needs space, Varia removes unheld units unused for 30 days, then least recently used unheld units, then held units idle for 10 minutes. A save is refused—staying in memory, evictable, with the index line suggesting raising this limit—only when everything on disk was used in the last 10 minutes or one unit exceeds the limit. Clear Saved Search Indexes frees the space at any time.'
@@ -101,7 +101,7 @@ export const objectExplorerSettings = [
     description: 'A BigQuery connection’s Search Objects index discovers and indexes every accessible BigQuery project (up to the configured project limit, including tables, views, routines, models, columns and definitions) in addition to the billing project and starred projects. When off, only the billing project and starred projects are indexed. Applies to the next build.'
   },
   {
-    key: 'objectExplorer.search.bigQueryMaxProjects', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Maximum accessible BigQuery projects',
+    key: 'objectExplorer.search.bigQueryMaxProjects', page: 'objectExplorer.commands', group: 'Search Objects', label: 'Maximum Accessible BigQuery Projects',
     type: 'integer', min: 1, max: objectSearchLimits.bigQuery.maxProjectsCap, default: objectSearchLimits.bigQuery.maxProjects,
     enabledBy: 'objectExplorer.search.bigQueryAccessibleProjects', keywords: ['search', 'index', 'bigquery', 'projects', 'limit', 'maximum', 'cap'],
     description: 'The maximum number of accessible BigQuery projects discovered via projects.list during a Search Objects index build. Starred projects and the billing project are always indexed even when this cap is reached. Applies to the next build.'

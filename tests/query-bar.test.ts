@@ -149,7 +149,7 @@ describe('query bar', () => {
     expect(html).toContain(`<option value="remembered:${targetId}" disabled="" title="Reporting (server.example) Disconnected" selected="">Reporting Disconnected</option>`)
     expect(html).toContain('title="Server: Reporting (server.example) Disconnected"')
     expect(html).toContain('<option value="Unavailable" selected="">Unavailable</option>')
-    expect(html).toContain('aria-label="Query database" title="Database: Unavailable" disabled=""')
+    expect(html).toContain('aria-label="Query Database" title="Database: Unavailable" disabled=""')
     expect(api.execute).not.toHaveBeenCalled()
   })
   it('formats live elapsed durations and computes unified Plan trigger states cleanly', () => {
@@ -173,7 +173,7 @@ describe('query bar', () => {
     expect(html).toContain('<span class="query-scope" title="Execution scope: Entire query"><span class="query-scope-text">All</span></span>')
     expect(html).not.toContain('aria-label="Cancel"')
     // One unified Plan ▾ trigger replaces the three separate plan buttons on the modern QueryBar.
-    expect(html).toMatch(/<button type="button" class="ui-button query-bar-action plan-menu-trigger" aria-label="Plan" aria-haspopup="menu" aria-expanded="false" title="Execution plan options">/)
+    expect(html).toMatch(/<button type="button" class="ui-button query-bar-action plan-menu-trigger" aria-label="Plan" aria-haspopup="menu" aria-expanded="false" title="Execution Plan Options">/)
     expect(html).not.toContain('aria-label="Include Actual Execution Plan"')
     expect(html).not.toContain('aria-label="Include Live Execution Plan"')
     expect(html).not.toContain('aria-label="Display Estimated Execution Plan"')
@@ -182,8 +182,8 @@ describe('query bar', () => {
     expect(pill).toContain('<span class="query-bar-environment"><span class="visually-hidden">Environment: </span><span class="environment-tag" data-place="query" data-tone="critical">')
     expect(pill).toContain('title="Orders (prod.example): Production environment"')
     // The collapsed selected option shows the friendly alias while other options and the tooltip keep the full host.
-    expect(pill).toMatch(/<select id="query-server" class="ui-field" aria-label="Query server" aria-description="Production environment" title="Server: Orders \(prod.example\)">.*<option value="prod" title="Orders \(prod.example\)" selected="">Orders<\/option><option value="stg">Staging ERP \(stg.example\)<\/option><\/select>/)
-    expect(pill).toMatch(/<select id="query-database" class="ui-field" aria-label="Query database" title="Database: AppData"><option value="AppData" selected="">AppData<\/option><\/select>/)
+    expect(pill).toMatch(/<select id="query-server" class="ui-field" aria-label="Query Server" aria-description="Production environment" title="Server: Orders \(prod.example\)">.*<option value="prod" title="Orders \(prod.example\)" selected="">Orders<\/option><option value="stg">Staging ERP \(stg.example\)<\/option><\/select>/)
+    expect(pill).toMatch(/<select id="query-database" class="ui-field" aria-label="Query Database" title="Database: AppData"><option value="AppData" selected="">AppData<\/option><\/select>/)
   })
   it('gives Execute, Run Selection and Cancel with its time the same room, whichever shows', () => {
     const { connections, documents, editorSelections, queries, render } = fixture()
@@ -323,7 +323,8 @@ describe('query bar', () => {
     const plain = render(createElement(QueryBar, { tabId: tab.id }))
     expect(plain).toContain('class="ui-button state-button-trigger bigquery-session-chip"')
     expect(plain).toContain('aria-label="Session"')
-    expect(plain).toContain('aria-label="Query dataset"')
+    expect(plain).toContain('aria-label="Query Dataset"')
+    expect(plain).toContain('data-query-dataset="true"')
     expect(plain).not.toContain('aria-label="Plan"')
     expect(plain).not.toContain('aria-label="Include Client Statistics"')
     expect(plain).not.toContain('query-session-override')
@@ -339,11 +340,12 @@ describe('query bar', () => {
     const count = stylesheetRules().find(rule => rule.selector === '.bigquery-session-chip-count' && !rule.at.length)!.declarations
     expect(['box-sizing', 'min-width'].map(name => count.find(item => item.property === name)?.value)).toEqual(['border-box', 'var(--varia-glyph-md)'])
     expect(changed).toContain('aria-label="Session default: acme-analytics.&lt;no default dataset&gt;"')
-    expect(changed).toContain('aria-label="Reset session default project and dataset (acme-analytics.&lt;no default dataset&gt;)"')
-    expect(changed).not.toContain('aria-label="Query dataset"')
+    expect(changed).toContain('aria-label="Reset Session Default Project and Dataset (acme-analytics.&lt;no default dataset&gt;)"')
+    expect(changed).not.toContain('aria-label="Query Dataset"')
+    expect(changed).not.toContain('data-query-dataset')
     // A session reported on another connection is not this tab's.
     vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { bigQuerySession: { connectionId: 'other', info } } })
-    expect(render(createElement(QueryBar, { tabId: tab.id }))).toContain('aria-label="Query dataset"')
+    expect(render(createElement(QueryBar, { tabId: tab.id }))).toContain('aria-label="Query Dataset"')
     // Fresh each run: a dashed chip, and the Dataset box as it is.
     settings.choose('queryExecution.bigQuery.queryMode', 'fresh')
     const fresh = render(createElement(QueryBar, { tabId: tab.id }))
@@ -352,7 +354,7 @@ describe('query bar', () => {
     // A session state left over from before the switch never overrides a Fresh tab's Dataset box: its jobs carry no session.
     vi.spyOn(queries, 'getSnapshot').mockReturnValue({ [tab.id]: { bigQuerySession: { connectionId: 'bq', info } } })
     const stale = render(createElement(QueryBar, { tabId: tab.id }))
-    expect(stale).toContain('aria-label="Query dataset"')
+    expect(stale).toContain('aria-label="Query Dataset"')
     expect(stale).not.toContain('query-session-override')
     expect(stale).toContain('aria-label="Fresh each run"')
     // The palette does not offer Reset on a Fresh tab: there is no session to reset.
@@ -430,7 +432,7 @@ describe('query bar', () => {
     const disconnected = render(createElement(QueryBar))
     expect(disconnected).not.toContain('connection-swatch')
     expect(disconnected).not.toContain('environment-tag')
-    expect(disconnected).toMatch(/<select id="query-database" class="ui-field" aria-label="Query database" title="Database: master" disabled="">/)
+    expect(disconnected).toMatch(/<select id="query-database" class="ui-field" aria-label="Query Database" title="Database: master" disabled="">/)
     expect(disconnected).toContain('title="This query is not connected"')
   })
   it('leaves the header\'s Standard toolbar the file commands grouped by dividers, and marks Save from the main window\'s shown tab', () => {
@@ -438,7 +440,7 @@ describe('query bar', () => {
     connections.add(connectionInfo('a'), connectionOptions)
     const doc = documents.create('a.sql', '', 'master', 'a')
     const clean = render(createElement(StandardToolbar))
-    expect([...clean.matchAll(/aria-label="([^"]+)"/g)].map(match => match[1])).toEqual(['Standard', 'Connect', 'New query', 'Open', 'Save', 'Save All', 'Activity Monitor'])
+    expect([...clean.matchAll(/aria-label="([^"]+)"/g)].map(match => match[1])).toEqual(['Standard', 'Connect', 'New Query', 'Open', 'Save', 'Save All', 'Activity Monitor'])
     expect(clean.match(/class="toolbar-divider"/g)).toHaveLength(2)
     expect(clean).not.toContain('save-dirty-dot')
     expect(clean).not.toContain('<select')

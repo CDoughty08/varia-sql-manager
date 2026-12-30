@@ -70,11 +70,11 @@ When parts of an index have been evicted to the encrypted SQLite store (definiti
   a SQL Server connection's first build reads back each database whose fingerprint still matches
   ([Reloading a SQL Server index](#reloading-a-sql-server-index)). While connected it is kept current by checks rather than
   rebuilt ([Freshness](#freshness)). With the setting off nothing else builds one: the search says "This server has no
-  index yet." with **Build index** (**Build indexes** on All servers).
+  index yet." with **Build Index** (**Build Indexes** on All servers).
 - **Progress.** The status bar shows "Indexing objects N / M" and Stop (a BigQuery build names its pass instead; see
   BigQuery below). A newer build of the same connection stops the older one.
 - **Stopped builds.** What a stopped build read stays searchable: the index line reports it with "· build stopped" and
-  offers **Build index** until a full build finishes (the window reads the status with `explorer.indexStatus`). A new build
+  offers **Build Index** until a full build finishes (the window reads the status with `explorer.indexStatus`). A new build
   lists everything again, so drops and additions are seen, but on BigQuery it reuses the details already held of objects
   whose creation and modification times are unchanged, so only the names are listed again for them; a dataset whose details
   were still being read when the build stopped is read again.
@@ -179,7 +179,7 @@ markers), a project's datasets, a dataset's objects (a sharded group as its newe
 and optional table summary facts `rows`, `bytes`, `partitioning`, `clustering`, and clipped `description` when detailed;
 a dataset kept without its columns has no descriptions),
 an object's facts and columns by field path in schema order, and a bounded cross-project fuzzy table jump
-(`mode: 'jump'`, up to 50 hits across RAM-indexed datasets ranked **Default dataset → Billing → ★ Starred → Recently
+(`mode: 'jump'`, up to 50 hits across RAM-indexed datasets ranked **Default Dataset → Billing → ★ Starred → Recently
 Queried → Discovered**). Referenced objects whose details are not yet in RAM (Wave 3 pending, memory-capped `namesOnly`,
 or explicitly requested external/public tables) can be hydrated individually via `language.hydrate` using free REST
 `tables.get` / `routines.get` calls, cached into `DatabaseIndex` under the shared memory budget (with a short negative
@@ -206,7 +206,7 @@ States come from the build's skip list, which keeps the first 255 skips and the 
 
 ### Memory
 
-- All connections share one budget, Options › SQL Server Object Explorer › Commands › Index memory limit
+- All connections share one budget, Options › SQL Server Object Explorer › Commands › Index Memory Limit
   (`objectExplorer.search.memoryLimitMiB`, 512 MiB by default, 512 to 16,384; stored integers in the old 64–511 MiB range are
   clamped to 512 MiB before validation, while 0, negatives, fractions and non-numbers still follow the invalid-value salvage
   path). Each object is a packed 24-byte entry in
@@ -493,7 +493,7 @@ index](#reloading-a-sql-server-index)).
   still does the deletions queued. What an index already holds when saving starts
   (a connection restored at startup may build before the app has told the backend where the saved index lives; saving
   turned on again; a new key) is saved then, without a rebuild.
-- **Bounds and the disk cache.** **Saved index disk limit** (`objectExplorer.search.diskLimitMiB`, 2,048 MiB by default,
+- **Bounds and the disk cache.** **Saved Index Disk Limit** (`objectExplorer.search.diskLimitMiB`, 2,048 MiB by default,
   64 to 262,144) bounds both the sealed payload (stored bytes of current generations plus writes in flight and blocks
   waiting for deferred delete) and the database's pages in use (`(page_count − freelist_count) × page_size`, which
   includes B-tree slack and fragmentation from random 32-byte unit ids; the `-wal` file sits outside the limit and is
@@ -525,7 +525,7 @@ index](#reloading-a-sql-server-index)).
     automatic scoped BigQuery read, such as a project just starred, does not (an explicit refresh's `explorer.index` request
     carries `refresh`). Both flags clear on a successful
     save, 30-day removal, or a new file (Clear, key reset, mode change, damaged-file replacement); `too_large` also clears
-    when **Saved index disk limit** grows, while `names_too_large` does not. Lowering the limit deletes nothing already
+    when **Saved Index Disk Limit** grows, while `names_too_large` does not. Lowering the limit deletes nothing already
     saved until the next save sweeps.
   - **Measured cache behavior (`--index-cache-bench`, 16 KiB pages):** On a 2 GiB store (`512` random 32-byte units,
     `2,056.06 MiB` stored, `2,062.25 MiB` pages in use / file size, `128` held units), removing `128` expired and `128`
@@ -800,7 +800,7 @@ and BigQuery's background re-read is scheduled by the backend.
   verified" (a SQL Server read with no fingerprint while the saved index is on, or a unit flagged `too_large` /
   `names_too_large` on disk on either SQL Server or BigQuery; BigQuery datasets loaded from disk and not yet listed still
   say "saved … ago, not checked"). When any unit hit the disk limit (`diskSpace` or `diskLimit`), a note below the line
-  (and in the band's Search and index details popover) suggests raising **Saved index disk limit** with a link straight
+  (and in the band's Search and index details popover) suggests raising **Saved Index Disk Limit** with a link straight
   to that setting in Options. The line's tooltip gives the times on your clock. Ages are worked out when the line is
   drawn. The band keeps the line in view while checking, while something may have changed, while something is not
   verified, when any unit has parts left out or was refused for disk space, when the store is in a problem state, and,

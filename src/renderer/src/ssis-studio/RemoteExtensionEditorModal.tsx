@@ -195,7 +195,7 @@ function MonacoExtensionCodePane({
           <span>Language</span>
           <select
             className="ui-field"
-            aria-label={`Code language for ${property.displayName}`}
+            aria-label={`Code Language for ${property.displayName}`}
             value={language}
             onChange={e => onLanguageChange(e.target.value as SsisExtensionCodeLanguage)}
           >
@@ -206,10 +206,10 @@ function MonacoExtensionCodePane({
     </div>
     {property.description && <p className="ssis-ext-code-desc">{property.description}</p>}
     {hasMonaco
-      ? <div ref={hostRef} className="ssis-ext-monaco-host" aria-label={`Monaco editor for ${property.displayName}`} />
+      ? <div ref={hostRef} className="ssis-ext-monaco-host" aria-label={`Monaco Editor for ${property.displayName}`} />
       : <textarea
           className="ui-field ssis-ext-code-fallback"
-          aria-label={`Code editor for ${property.displayName}`}
+          aria-label={`Code Editor for ${property.displayName}`}
           value={value}
           readOnly={property.readOnly}
           rows={10}
@@ -497,11 +497,11 @@ export default function RemoteExtensionEditorModal({
       <div className="ssis-ext-banner">
         <div className="ssis-ext-banner-meta">
           <span className="ssis-rhost-pill is-ok">{data.targetLabel}</span>
-          <span className="options-badge">{inspect.reflectionMode === 'managedDts' ? 'ManagedDTS Reflection' : 'XML Reflection'}</span>
+          <span className="options-badge">{inspect.reflectionMode === 'managedDts' ? 'ManagedDTS reflection' : 'XML reflection'}</span>
           {inspect.usesAceCodeEditor && <span className="options-badge">Ace.CodeEditor in Monaco</span>}
           {inspect.creationName && <code className="ssis-ext-creation">{inspect.creationName}</code>}
         </div>
-        <SearchField className="ssis-ext-banner-search" label="Filter extension properties" placeholder="Filter properties" value={filterText} onChange={setFilterText} inputRef={setFilterInputEl} />
+        <SearchField className="ssis-ext-banner-search" label="Filter Extension Properties" placeholder="Filter properties" value={filterText} onChange={setFilterText} inputRef={setFilterInputEl} />
       </div>
 
       <div className="ssis-rhosts-tabs" role="tablist" aria-label="Extension property tabs">

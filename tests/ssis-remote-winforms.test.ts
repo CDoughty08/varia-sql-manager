@@ -820,9 +820,9 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
     expect(tier2AHtml).toContain('ssis-rwf-canvas')
     expect(tier2AHtml).not.toMatch(/<canvas[^>]*\bwidth=/)
     expect(tier2AHtml).not.toMatch(/<canvas[^>]*\bheight=/)
-    expect(tier2AHtml).toContain('Explicit Clipboard Bridge')
+    expect(tier2AHtml).toContain('Explicit clipboard bridge')
     expect(tier2AHtml).toContain('interactive Windows host desktop')
-    expect(tier2AHtml).toContain('Tier 2A · PNG Tiles ≤ 192 KiB')
+    expect(tier2AHtml).toContain('Tier 2A · PNG tiles ≤ 192 KiB')
     expect(tier2AHtml).toContain('150% DPI')
 
     const tier2BHtml = renderToStaticMarkup(createElement(RemoteWinFormsModal, {
@@ -855,7 +855,7 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
       onCancel: async () => {},
       onClose: () => {}
     }))
-    expect(tier2BHtml).toContain('Verified Windows Server RDS RemoteApp Handoff')
+    expect(tier2BHtml).toContain('Verified Windows Server RDS RemoteApp handoff')
     expect(tier2BHtml).toContain('rds-sql-01.corp.local:3389')
     expect(tier2BHtml).toContain('VariaSsisHost')
     expect(tier2BHtml).toContain('Drives, Printers, Clipboard, COM ports')

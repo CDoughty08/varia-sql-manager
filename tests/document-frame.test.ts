@@ -290,7 +290,7 @@ describe('document frame markup', () => {
       + '<div class="document-script-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize Script" tabindex="0" aria-valuenow="40" aria-valuemin="15" aria-valuemax="70"></div>')
     expect(open).toContain('aria-expanded="true"')
     expect(open).toContain('<span class="document-script-notice" role="status">Script copied to the clipboard.</span>')
-    expect(open).toContain('<div class="document-script-body" id="doc-3-script"><textarea class="document-script-text" readOnly="" aria-label="Script text" spellCheck="false" wrap="off">ALTER DATABASE [x] SET READ_ONLY\nGO\n</textarea></div>')
+    expect(open).toContain('<div class="document-script-body" id="doc-3-script"><textarea class="document-script-text" readOnly="" aria-label="Script Text" spellCheck="false" wrap="off">ALTER DATABASE [x] SET READ_ONLY\nGO\n</textarea></div>')
     // Nothing to deliver yet: the actions wait for a script, and their tooltips say why.
     for (const content of [{ state: 'idle', message: 'No changes to script.' }, { state: 'loading' }, { state: 'ready', text: '' }, { state: 'failed', error: { message: 'Could not script.', code: 'SCRIPT_FAILED' } }] as ScriptContent[]) {
       const markup = drawer(true, content)

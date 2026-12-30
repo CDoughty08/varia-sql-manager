@@ -653,7 +653,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
         workbench: wb,
         children: createElement(PeekBody, { view: peek, open: fk, idPrefix: 'fk-vis' })
       }))
-      expect(fkEl.querySelector('[data-fk-relationship]')).not.toBeNull()
+      expect(fkEl.querySelector('[data-fk-relationship]')?.getAttribute('aria-label')).toBe('Foreign key relationship')
       expect(fkEl.textContent).toContain('ON DELETE: Cascade')
       expect(fkEl.textContent).toContain('ON UPDATE: No action')
       expect(fkEl.textContent).toContain('CustomerId')
@@ -671,6 +671,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
         children: createElement(PeekBody, { view: peek, open: peek.getSnapshot().open!, idPrefix: 'ck-vis' })
       }))
       expect(ckEl.querySelector('[data-constraint-expression]')?.textContent).toContain('([TotalAmount] >= 0)')
+      expect(ckEl.querySelector('button[aria-label="Copy Expression"]')).not.toBeNull()
 
       act(() => { peek.selectTab('definition') })
       const ckDefEl = mount(createElement(WorkbenchProvider, {
@@ -822,7 +823,7 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
 
       // Open as Tab promotes BigQuery Peek directly into unified BigQueryPropertiesTab on the matching tab (no duplicate Peek tab).
       act(() => { peek.selectTab('columns') })
-      const filterInput = card.querySelector<HTMLInputElement>('input[aria-label="Filter columns"]')!
+      const filterInput = card.querySelector<HTMLInputElement>('input[aria-label="Filter Columns"]')!
       expect(filterInput).not.toBeNull()
       expect(cardStops(card)).toContain(filterInput)
       const promotedId = peekTabs.open(peek.getSnapshot().open!.node, peek.getSnapshot().open!.tab)!

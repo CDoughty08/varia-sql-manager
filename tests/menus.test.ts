@@ -180,7 +180,7 @@ describe('mnemonics', () => {
   it('underline the first occurrence that starts a word, else the first occurrence', () => {
     expect(mnemonicIndex('Save As…', 'a')).toBe(5)
     expect(mnemonicIndex('Save As…', 'S')).toBe(0)
-    expect(mnemonicIndex('Connect to Server…', 'e')).toBe(4)
+    expect(mnemonicIndex('Connect to server…', 'e')).toBe(4)
     expect(mnemonicIndex('Toggle Line Comment', 'l')).toBe(7)
     expect(mnemonicIndex('Create Custom Theme…', 't')).toBe(14)
     expect(mnemonicIndex('Cut', 't')).toBe(2)
@@ -188,7 +188,7 @@ describe('mnemonics', () => {
     expect(mnemonicIndex('Execute', 'q')).toBe(-1)
   })
   it('assign explicit letters first, then free letters that start words, then any free letter', () => {
-    const items = [{ title: 'Connect to Server…', mnemonic: 'e' }, { title: 'Exit' }, null, { title: 'Quit' }, { title: 'New Query', mnemonic: 'n' }, { title: 'Next Query' }]
+    const items = [{ title: 'Connect to server…', mnemonic: 'e' }, { title: 'Exit' }, null, { title: 'Quit' }, { title: 'New Query', mnemonic: 'n' }, { title: 'Next Query' }]
     expect(assignMnemonics(items)).toEqual([4, 1, -1, 0, 0, 3])
     // Explicit duplicates both keep their letter; theme names (null) and titles without a free letter get none.
     expect(assignMnemonics([{ title: 'Copy', mnemonic: 'c' }, { title: 'Cut', mnemonic: 'c' }, { title: 'Dark Theme Ünïcode', mnemonic: null }, { title: 'C' }, { title: '…' }])).toEqual([0, 0, -1, -1, -1])

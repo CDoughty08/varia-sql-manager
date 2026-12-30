@@ -46,9 +46,9 @@ const sortTextChoices: readonly Choice<ViewSortMode>[] = [
 
 /** What the search box searches: cell values (in the backend), column names, or both. */
 const searchModes: readonly { readonly mode: SearchMode; readonly label: string; readonly title: string; readonly icon: 'search-cells' | 'search-columns' | 'table'; readonly placeholder: string; readonly ariaLabel: string }[] = [
-  { mode: 'values', label: 'Cells', title: 'Cells: search cell values, comparing text by each column collation', icon: 'search-cells', placeholder: 'Search cells', ariaLabel: 'Search results' },
-  { mode: 'columns', label: 'Columns', title: 'Columns: search column names only', icon: 'search-columns', placeholder: 'Search column names', ariaLabel: 'Search column names' },
-  { mode: 'both', label: 'Both', title: 'Both: search column names and cell values', icon: 'table', placeholder: 'Search cells & columns', ariaLabel: 'Search cells and columns' }
+  { mode: 'values', label: 'Cells', title: 'Cells: search cell values, comparing text by each column collation', icon: 'search-cells', placeholder: 'Search cells', ariaLabel: 'Search Results' },
+  { mode: 'columns', label: 'Columns', title: 'Columns: search column names only', icon: 'search-columns', placeholder: 'Search Column Names', ariaLabel: 'Search Column Names' },
+  { mode: 'both', label: 'Both', title: 'Both: search column names and cell values', icon: 'table', placeholder: 'Search cells & columns', ariaLabel: 'Search Cells and Columns' }
 ]
 
 /**
@@ -101,15 +101,15 @@ function ResultsSearchBox({ tabId, disabled = false, waiting = false }: { tabId:
           onChange={event => resultsSearch.setText(tabId, event.target.value)} onKeyDown={keyDown} />
         {/* The count follows each keystroke and grid; the live region says only the settled count (TabSearch.announcement). */}
         <span className="results-search-count" data-pending={pending || undefined} title={countTitle}>{count}</span>
-        {!off && search.text && <button type="button" className="icon-button search-field-clear" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)"
+        {!off && search.text && <button type="button" className="icon-button search-field-clear" tabIndex={-1} aria-label="Clear Search" title="Clear Search (Escape)"
         onClick={() => { resultsSearch.clear(tabId); inputRef.current?.focus() }}><Icon name="close" /></button>}
       </span>
     </span>
     <span className="visually-hidden" role="status" aria-live="polite">{search.announcement}</span>
-    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={off || search.total === 0} onClick={() => resultsSearch.step(tabId, -1)}><Icon name="arrow-up" /></button>
-    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Next match" title="Next match (Enter)" disabled={off || search.total === 0} onClick={() => resultsSearch.step(tabId, 1)}><Icon name="arrow-down" /></button>
+    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Previous Match" title="Previous Match (Shift+Enter)" disabled={off || search.total === 0} onClick={() => resultsSearch.step(tabId, -1)}><Icon name="arrow-up" /></button>
+    <button type="button" className="results-search-nav" tabIndex={-1} aria-label="Next Match" title="Next Match (Enter)" disabled={off || search.total === 0} onClick={() => resultsSearch.step(tabId, 1)}><Icon name="arrow-down" /></button>
     <span className="results-search-sep" aria-hidden="true" />
-    <div className="results-segments" role="group" aria-label="Search in">
+    <div className="results-segments" role="group" aria-label="Search In">
       {/* Icons only, as the Show toggles: the toolbar must still fit the output pane of a 1024 px window. */}
       {searchModes.map(choice => <button key={choice.mode} type="button" className="results-icon-toggle" tabIndex={-1} disabled={off} aria-label={choice.label} aria-pressed={choice.mode === search.mode} title={choice.title}
         onClick={() => { resultsSearch.setMode(tabId, choice.mode); inputRef.current?.focus() }}><Icon name={choice.icon} /></button>)}
@@ -647,7 +647,7 @@ function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
   })
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
-  return <button type="button" ref={ref} className="results-icon-toggle results-more" data-panel-tools="" aria-label="More results tools" aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current}
+  return <button type="button" ref={ref} className="results-icon-toggle results-more" data-panel-tools="" aria-label="More Results Tools" aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current}
     tabIndex={-1} title="More results tools: every tool of this toolbar, with those a narrow pane folds away"
     // Enter and Space click with no detail: the menu then opens as the keyboard opens menus, its first item active.
     onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>
@@ -793,9 +793,9 @@ export default function ResultsToolbar({ tabId, onFocusLost }: { tabId: string; 
   })
   return <div ref={mounted} className="results-toolbar" role="toolbar" aria-label="Results tools" data-run-starting={starting ? '' : undefined} onKeyDown={keyDown} {...keepFocus}>
     <ResultsSearchBox tabId={tabId} disabled={gridDisabled && !waiting} waiting={waiting} />
-    <ToolbarChoiceMenu tabId={tabId} label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled} unavailable={unavailable}
+    <ToolbarChoiceMenu tabId={tabId} label="White Space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled} unavailable={unavailable}
       open={openMenu === 'space'} onOpenChange={next => setOpenMenu(next ? 'space' : null)} onChoose={mode => choose(whitespaceChoices, whitespace, mode)} />
-    <ToolbarChoiceMenu tabId={tabId} label="Sort text by" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled} unavailable={unavailable}
+    <ToolbarChoiceMenu tabId={tabId} label="Sort Text By" icon="symbol-ruler" choices={sortTextChoices} current={sortText} defaultMode="value" first={false} foldClass="results-sort" held={sortHeld} disabled={gridDisabled} unavailable={unavailable}
       open={openMenu === 'sort'} onOpenChange={next => setOpenMenu(next ? 'sort' : null)} onChoose={mode => choose(sortTextChoices, sortText, mode)} />
     <span className="results-divider results-show" aria-hidden="true" />
     {/* Icons only, so the toolbar folds as little as it can in a narrow pane (the Show group folds last). */}

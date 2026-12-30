@@ -140,7 +140,7 @@ try {
       return { ...await window.webContents.executeJavaScript(code), failure, buttons: await window.webContents.executeJavaScript("[...document.querySelectorAll('main button')].map(button => button.textContent)") }
     } finally { window.destroy(); probe.protocol.unhandle('app') }
   }, policyProbe)
-  expect(metaOnly).toMatchObject({ ...refused, meta: workbenchPolicy.meta, failure: 'Varia SQL Manager could not start.', buttons: ['Reload', 'Copy details'] })
+  expect(metaOnly).toMatchObject({ ...refused, meta: workbenchPolicy.meta, failure: 'Varia SQL Manager could not start.', buttons: ['Reload', 'Copy Details'] })
   // The page's own script loads the workbench as a separate chunk, so a chunk that cannot load (or a module that throws
   // while it loads) still gets the failure screen, styled: the stylesheet does not come with that chunk.
   const chunkLost = await application.evaluate(async ({ app, BrowserWindow, net, session }) => {
@@ -165,7 +165,7 @@ try {
       })`) }
     } finally { window.destroy(); probe.protocol.unhandle('app') }
   })
-  expect(chunkLost).toMatchObject({ failure: 'Varia SQL Manager could not start.', blocked: 1, buttons: ['Reload', 'Copy details'], headingSize: '20px' })
+  expect(chunkLost).toMatchObject({ failure: 'Varia SQL Manager could not start.', blocked: 1, buttons: ['Reload', 'Copy Details'], headingSize: '20px' })
   expect(chunkLost.details).toMatch(/dynamically imported module/)
   // A rendering fault anywhere in the workbench shows the failure screen instead of a blank window, and still reaches
   // this suite as a page error. Copy details copies the error with where it happened; Reload starts a new workbench.
@@ -177,7 +177,7 @@ try {
   await expect.poll(() => failures).toEqual(['Workbench test fault.'])
   failures.length = 0
   expect(await page.evaluate(() => window.__variaFailures)).toEqual(['Workbench test fault.'])
-  await shellFailure.getByRole('button', { name: 'Copy details', exact: true }).click()
+  await shellFailure.getByRole('button', { name: 'Copy Details', exact: true }).click()
   await expect(shellFailure.getByRole('status')).toHaveText('Details copied.')
   expect(await application.evaluate(({ clipboard }) => clipboard.readText())).toMatch(/Error: Workbench test fault\.[\s\S]*Component stack:/)
   await shellFailure.getByRole('button', { name: 'Reload', exact: true }).click()
@@ -210,12 +210,12 @@ try {
   expect(titleBar.height).toBe(40)
   // The header keeps the file commands. The active query's bar sits above the editor groups' tab strips, with Execute
   // (the filled button), Cancel, Actual Plan, Estimated Plan and Client Statistics, then its server and database lists in the connection pill.
-  expect(await toolbar(page).getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(['Connect', 'New query', 'Open', 'Save', 'Save All', 'Activity Monitor'])
+  expect(await toolbar(page).getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')))).toEqual(['Connect', 'New Query', 'Open', 'Save', 'Save All', 'Activity Monitor'])
   await expect(toolbar(page).getByRole('combobox')).toHaveCount(0)
-  await expect(toolbarButton(page, 'New query')).toHaveCSS('height', '26px')
+  await expect(toolbarButton(page, 'New Query')).toHaveCSS('height', '26px')
   await expect(page.getByRole('button', { name: 'Search', exact: true })).toHaveCSS('height', '26px')
-  await expect(queryConnection(page).getByLabel('Query server', { exact: true })).toBeVisible()
-  await expect(queryConnection(page).getByLabel('Query database', { exact: true })).toBeDisabled()
+  await expect(queryConnection(page).getByLabel('Query Server', { exact: true })).toBeVisible()
+  await expect(queryConnection(page).getByLabel('Query Database', { exact: true })).toBeDisabled()
   expect(await page.evaluate(part => {
     const bar = document.querySelector(part.queryBar), box = bar.getBoundingClientRect()
     return { belowTabs: box.top >= document.querySelector(part.documentTabs).getBoundingClientRect().bottom - 0.5, above: box.bottom <= document.querySelector(part.editorPane).getBoundingClientRect().top + 0.5,
@@ -292,8 +292,8 @@ try {
   })).toEqual([0, 0, 0, 0])
   await expect(queryServer(page)).toHaveValue('')
   expect(await queryBar(page).evaluate(bar => [...bar.querySelectorAll('button, select')].map(control => control.tabIndex))).toEqual([-1, -1, -1, -1, -1, 0, -1])
-  await expect(toolbarButton(page, 'New query')).toBeVisible()
-  await expect(queryConnection(page).getByLabel('Query server', { exact: true })).toBeVisible()
+  await expect(toolbarButton(page, 'New Query')).toBeVisible()
+  await expect(queryConnection(page).getByLabel('Query Server', { exact: true })).toBeVisible()
   // The renderer draws the title-bar menus: no native popup or menu-focus channel is left to call.
   expect(await page.evaluate(() => ({ showMenu: typeof window.varia.showMenu, onMenuFocus: typeof window.varia.onMenuFocus }))).toEqual({ showMenu: 'undefined', onMenuFocus: 'undefined' })
   const editorText = () => editorTextOf(page)
@@ -457,7 +457,7 @@ try {
   await expect(documentTabs(page).getByRole('tab', { name: 'saved-as.sql', exact: true })).toBeVisible()
   expect(await readFile(copyPath, 'utf8')).toBe('SELECT 43 AS answer;')
   // Close an inactive document, then change activation while its confirmation is pending.
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   await typeSql('SELECT 88 AS close_me;')
   const closeTarget = await activeDocument(page).getAttribute('aria-label')
   await selectOpenDocument(page, 'saved-as.sql')
@@ -525,7 +525,7 @@ try {
     await dialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
     if (environment) {
       await dialog.getByLabel('Environment', { exact: true }).selectOption('custom')
-      await dialog.getByLabel('Custom environment label', { exact: true }).fill(environment)
+      await dialog.getByLabel('Custom Environment Label', { exact: true }).fill(environment)
     }
     await submitConnect(connectWin, dialog)
     await expect(await explorerRow(page, server)).toBeVisible()
@@ -1118,7 +1118,7 @@ try {
   // Located errors reveal their source without adding link labels to copied SQL messages, and edits invalidate them.
   await typeSql('ERROR_NAV_FIXTURE')
   await queryBarButton(page, /Execute/).click()
-  const errorSource = messages(page).getByRole('button', { name: 'Go to line 1', exact: true })
+  const errorSource = messages(page).getByRole('button', { name: 'Go to Line 1', exact: true })
   await expect(errorSource).toBeEnabled()
   await errorSource.click()
   await expect(page.locator('.monaco-editor[role=code]').filter({ has: page.locator('[role="textbox"]:focus') })).toBeVisible()
@@ -1127,7 +1127,7 @@ try {
   await page.keyboard.press('Control+a')
   await page.keyboard.press('Control+c')
   await expect.poll(() => application.evaluate(({ clipboard }) => clipboard.readText())).toContain('Invalid column name.')
-  expect(await application.evaluate(({ clipboard }) => clipboard.readText())).not.toContain('Go to line')
+  expect(await application.evaluate(({ clipboard }) => clipboard.readText())).not.toContain('Go to Line')
   await typeSql('ERROR_NAV_FIXTURE -- edited')
   await expect(errorSource).toBeDisabled()
   expect(failures).toEqual([])

@@ -153,7 +153,7 @@ function TextBox({ id, value, placeholder, clearSeq, onCommit, onDraft }: {
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
   }
-  return <SearchField id={`lfv-${id}-text`} className="activity-filter-box" label="Job, step or message contains" spellCheck={false} placeholder={placeholder} title="Keeps runs whose job name, a step name or a message contains this text. Error logs match their messages."
+  return <SearchField id={`lfv-${id}-text`} className="activity-filter-box" label="Job, Step or Message Contains" spellCheck={false} placeholder={placeholder} title="Keeps runs whose job name, a step name or a message contains this text. Error logs match their messages."
     value={draft} maxLength={agentLimits.searchChars} onChange={change} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
 }
 
@@ -235,7 +235,7 @@ function Sources({ documentId, state, jobsAwaited, railRef, onFocusCapture, onBl
     : undefined
   return <div ref={railRef} className="lfv-sources-inner" onFocusCapture={onFocusCapture} onBlurCapture={onBlurCapture}>
     <div className="lfv-rail-top">
-      <SearchField id={searchId} className="lfv-rail-search" label="Filter jobs and logs" spellCheck={false} placeholder="Filter jobs and logs" maxLength={agentLimits.searchChars}
+      <SearchField id={searchId} className="lfv-rail-search" label="Filter Jobs and Logs" spellCheck={false} placeholder="Filter Jobs and Logs" maxLength={agentLimits.searchChars}
         value={sourceQuery} onChange={setSourceQuery} />
     </div>
     <div className="lfv-rail-scroll">
@@ -250,7 +250,7 @@ function Sources({ documentId, state, jobsAwaited, railRef, onFocusCapture, onBl
         </label>
         <label className="lfv-source-kind" title={!state.hasAgent ? 'SQL Server Agent is not available on this server edition.' : 'Include SQL Server Agent job history'}>
           <input type="checkbox" checked={state.hasAgent && all !== false} disabled={!state.hasAgent} onChange={() => service.toggleSourceCategory(documentId, 'jobs')} />
-          <span>Job History</span>
+          <span>Job history</span>
         </label>
       </div>
       {state.hasAgent && <>
@@ -296,7 +296,7 @@ function ErrorLogSources({ documentId, state, query }: { readonly documentId: st
   const unavailable = service.errorLogsUnavailable(documentId)
   // The role could not be read: logs View Agent Log checked stay checked, so say so and offer Retry and a way to uncheck them.
   if (unavailable && state.profile.status === 'failed' && state.logs.length) return <>
-    <div className="lfv-group-hdr"><h3 className="agent-eyebrow">Agent Error Logs</h3></div>
+    <div className="lfv-group-hdr"><h3 className="agent-eyebrow">Agent error logs</h3></div>
     <InlineError role="status" message="The SQL Server Agent error logs could not be listed: this login's role could not be read."
       actions={[{ label: 'Retry', run: () => service.refresh(documentId) }, { label: 'Uncheck the logs', run: () => service.clearLogs(documentId) }]} />
   </>
@@ -312,7 +312,7 @@ function ErrorLogSources({ documentId, state, query }: { readonly documentId: st
   const filteredLogs = useMemo(() => list?.state === 'ready' ? (query ? list.logs.filter(log => errorLogLabel(log).toLowerCase().includes(query)) : list.logs) : [], [list, query])
   return <>
     <div className="lfv-group-hdr">
-      <h3 className="agent-eyebrow">Agent Error Logs</h3>
+      <h3 className="agent-eyebrow">Agent error logs</h3>
       {list?.state === 'ready' && <span className="agent-mono lfv-sources-count">{`${formatCount(checkedLogCount)} / ${formatCount(list.logs.length)}`}</span>}
     </div>
     {list?.state === 'failed' ? <InlineError role="status" message={list.error ?? 'The error logs could not be listed.'} actions={[{ label: 'Retry', run: () => service.retryErrorLogs(documentId) }]} />
@@ -349,7 +349,7 @@ function ServerLogSources({ documentId, state, query }: { readonly documentId: s
   if (state.hasAgent && !list && !state.serverLogs.length && service.role(documentId) !== 'sysadmin') return null
   return <>
     <div className="lfv-group-hdr">
-      <h3 className="agent-eyebrow">SQL Server Logs</h3>
+      <h3 className="agent-eyebrow">SQL Server logs</h3>
       {list?.state === 'ready' && <span className="agent-mono lfv-sources-count">{`${formatCount(checkedLogCount)} / ${formatCount(list.logs.length)}`}</span>}
     </div>
     {list?.state === 'failed' ? <InlineError role="status" message={list.error ?? 'The SQL Server error logs could not be listed.'} actions={[{ label: 'Retry', run: () => service.retryServerErrorLogs(documentId) }]} />
@@ -431,7 +431,7 @@ function ServerLogPane({ documentId, state }: { readonly documentId: string; rea
       <div className="lfv-details-head">
         <strong>{entry.processInfo || 'Server'}</strong>
         <span className="lfv-details-meta agent-mono">{[entry.source, entry.date].filter(Boolean).join(' · ')}</span>
-        <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} onClick={copy} aria-label="Copy the SQL Server log message" title="Copy the SQL Server log message">
+        <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} onClick={copy} aria-label="Copy the SQL Server Log Message" title="Copy the SQL Server Log Message">
           <Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied' : 'Copy'}
         </button>
       </div>
@@ -504,7 +504,7 @@ function ErrorLogPane({ documentId, state }: { readonly documentId: string; read
       <div className="lfv-details-head">
         <strong>{entry.type || 'Message'}</strong>
         <span className="lfv-details-meta agent-mono">{[entry.source, entry.date].filter(Boolean).join(' · ')}</span>
-        <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} onClick={copy} aria-label="Copy the log message" title="Copy the log message">
+        <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} onClick={copy} aria-label="Copy the Log Message" title="Copy the Log Message">
           <Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied' : 'Copy'}
         </button>
       </div>
@@ -662,7 +662,7 @@ function MergedLogPane({ documentId, state }: { readonly documentId: string; rea
       <div className="lfv-details-head">
         <strong>{entry.source || 'Message'}</strong>
         <span className="lfv-details-meta agent-mono">{[entry.log, entry.date].filter(Boolean).join(' · ')}</span>
-        <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} onClick={copy} aria-label="Copy the log message" title="Copy the log message">
+        <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} onClick={copy} aria-label="Copy the Log Message" title="Copy the Log Message">
           <Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied' : 'Copy'}
         </button>
       </div>
@@ -692,7 +692,7 @@ function DeleteDialog({ documentId, state }: { readonly documentId: string; read
       <label><input type="radio" name={`${textId}-scope`} checked={confirm.scope === 'all'} onChange={() => service.setConfirm(documentId, { scope: 'all' })} /> {jobs.length === 1 ? 'All of its history' : 'All of their history'}</label>
       <label><input type="radio" name={`${textId}-scope`} checked={confirm.scope === 'older'} onChange={() => service.setConfirm(documentId, { scope: 'older' })} /> Only history older than</label>
       <span className="lfv-delete-older">
-        <input type="number" aria-label="Older than" min={1} max={agentLimits.purgeCount} value={confirm.count} disabled={confirm.scope !== 'older'}
+        <input type="number" aria-label="Older Than" min={1} max={agentLimits.purgeCount} value={confirm.count} disabled={confirm.scope !== 'older'}
           onChange={event => service.setConfirm(documentId, { count: Number(event.target.value) })} />
         <select aria-label="Unit" value={confirm.unit} disabled={confirm.scope !== 'older'} onChange={event => service.setConfirm(documentId, { unit: Number(event.target.value) as AgentPurgeUnit })}>
           {([1, 2, 3] as const).map(unit => <option key={unit} value={unit}>{historyUnitLabels[unit]}</option>)}
@@ -797,8 +797,8 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
   const recycleAgentWhy = state.hasAgent ? service.recycleUnavailable(documentId) : 'SQL Server Agent does not run on this server.'
   const recycleServerWhy = service.serverRecycleUnavailable(documentId)
   const recycleItems: readonly JobMenuItem[] = [
-    { id: 'agent', label: 'Agent log…', icon: 'archive', disabled: !!recycleAgentWhy, title: recycleAgentWhy ?? recycleText.title, onSelect: () => service.askRecycle(documentId) },
-    { id: 'server', label: 'SQL Server log…', icon: 'archive', disabled: !!recycleServerWhy, title: recycleServerWhy ?? serverRecycleText.title, onSelect: () => service.askServerRecycle(documentId) }
+    { id: 'agent', label: 'Agent Log…', icon: 'archive', disabled: !!recycleAgentWhy, title: recycleAgentWhy ?? recycleText.title, onSelect: () => service.askRecycle(documentId) },
+    { id: 'server', label: 'SQL Server Log…', icon: 'archive', disabled: !!recycleServerWhy, title: recycleServerWhy ?? serverRecycleText.title, onSelect: () => service.askServerRecycle(documentId) }
   ]
   const copy = () => {
     if (message?.state !== 'ready') return
@@ -879,13 +879,13 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
           <option value="">Outcome: All</option>
           {historyOutcomes.map(outcome => <option key={outcome} value={outcome}>{historyOutcomeLabels[outcome]}</option>)}
         </select>
-        <TextBox id={documentId} value={state.text} placeholder={none ? 'Filter logs' : anyErrorLogs ? 'Filter text' : 'Filter runs'}
+        <TextBox id={documentId} value={state.text} placeholder={none ? 'Filter Logs' : anyErrorLogs ? 'Filter Text' : 'Filter Runs'}
           clearSeq={clearSeq} onCommit={text => service.setText(documentId, text)} onDraft={setTextDrafting} />
         <StepBox value={state.step} clearSeq={clearSeq} disabled={none} onCommit={step => service.setStep(documentId, step)} onDraft={setStepDrafting} />
         <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0 && !drafting}
           onMouseDown={event => event.preventDefault()}
           onClick={() => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }}
-          aria-label="Clear filters" title="Clear filters: the window, the outcome, the text and the step"><Icon name="clear-all" /></button>
+          aria-label="Clear Filters" title="Clear Filters: the window, the outcome, the text and the step"><Icon name="clear-all" /></button>
       </div>
       {removed && runsShown && <div className="lfv-removed" role="note" aria-label="Runs with deleted history">
         <Icon name="warning" />
@@ -937,7 +937,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
                 {detailStep.outcome}
                 {(detailStep.started || detailStep.duration) && <span className="agent-mono">{` · ${[detailStep.started, detailStep.duration].filter(Boolean).join(' · ')}`}</span>}
               </span>}
-              <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} disabled={message?.state !== 'ready'} onClick={copy} aria-label="Copy the message" title="Copy the message">
+              <button type="button" className="lfv-copy-btn" data-copied={copied || undefined} disabled={message?.state !== 'ready'} onClick={copy} aria-label="Copy the Message" title="Copy the Message">
                 <Icon name={copied ? 'check' : 'copy'} />{copied ? 'Copied' : 'Copy'}
               </button>
             </div>

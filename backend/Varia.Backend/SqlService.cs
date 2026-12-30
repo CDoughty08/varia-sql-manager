@@ -1996,6 +1996,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         QuerySession? observedSession = null;
         var observedAlive = false;
         long observedTrackerSeq = 0;
+        var preObserved = false;
+        (int? TranCount, string? TranState, string? XactState, long? TranOpenedAt) preObservedTxn = default;
         var completed = 0;
         var batchNumber = 0;
         var iteration = 0;
@@ -2098,6 +2100,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             session = Session(args);
             entered = session.TryEnter();
             if (!entered) throw new RequestException("SESSION_BUSY", "A query is already running in this tab.");
+            if (!args.NoSession) TrackerFor(session).AdvanceSequence();
             // This query now owns the session, so the session's earlier results are released before any new row is stored.
             // Any unobserved command can affect the following run (SET, USE, temporary objects).
             observedEpoch = QueryRunEvidence.Begin(args, session.HasOpened, session.ObservedEpoch);
@@ -2593,6 +2596,16 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                             if (session.HasOpened)
                                 messages.Add("The SQL session closed. The next execution opens a new session; previous SET options and temporary objects will be lost.");
                         }
+                        else if (!args.NoSession && observedSession is not null && observedAlive && args.ProbeTransactionFallback)
+                        {
+                            // Complete opt-in fallback observation while still holding session.gate so concurrent tab
+                            // operations cannot interleave between batch completion and probeFallback or hit spurious SESSION_BUSY.
+                            preObservedTxn = await ObserveTransactionAfterExecutionCoreAsync(
+                                args.ConnectionId, database, observedSession, observedAlive,
+                                ContainsError3930(messages.Snapshot(), failure), probeFallback: true,
+                                observedTrackerSeq, CancellationToken.None, sessionHeld: true);
+                            preObserved = true;
+                        }
                     }
                     finally { session.Exit(); }
                 }
@@ -2628,9 +2641,11 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // DDL the script may have run marks the databases it ran in stale: the index checks them at its next use (docs/object-search.md, Freshness).
         if (completed > 0 || batchNumber > 0) MarkIndexStale(args.ConnectionId, args.Sql, args.Database, database);
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
-        var txn = observedSession is not null && !args.NoSession
-            ? await ObserveTransactionAfterExecutionAsync(args.ConnectionId, database, observedSession, observedAlive, ContainsError3930(output, failure), args.ProbeTransactionFallback, observedTrackerSeq, CancellationToken.None)
-            : default;
+        var txn = preObserved
+            ? preObservedTxn
+            : observedSession is not null && !args.NoSession
+                ? await ObserveTransactionAfterExecutionAsync(args.ConnectionId, database, observedSession, observedAlive, ContainsError3930(output, failure), args.ProbeTransactionFallback, observedTrackerSeq, CancellationToken.None)
+                : default;
         return new(descriptors, tally.Discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, completed,
             totalBatches, database, messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, spid, login, plans.Count > 0 ? plans : null, planOrder,
             statisticsSample ?? (args.IncludeClientStatistics ? new([], null, "Execution ended before statistics collection could start.") : null),
@@ -4409,13 +4424,21 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// deadline (see ExecuteAsync).</summary>
     private async Task<int?> CountAsync(SqlConnection connection, string sql, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (SessionFault?.Invoke(sql) is { } fault) throw fault;
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         command.CommandTimeout = 0;
         using var stop = token.Register(Attention, command);
-        await using var reader = await command.ExecuteReaderAsync(token);
-        return await reader.ReadAsync(token) && reader.FieldCount == 1 && reader.GetFieldType(0) == typeof(int) ? reader.GetInt32(0) : null;
+        try
+        {
+            await using var reader = await command.ExecuteReaderAsync(CancellationToken.None);
+            return await reader.ReadAsync(CancellationToken.None) && reader.FieldCount == 1 && reader.GetFieldType(0) == typeof(int) ? reader.GetInt32(0) : null;
+        }
+        catch (SqlException) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
+        }
     }
 
     private async Task<object> CloseSessionAsync(SessionArgs args, CancellationToken token)
@@ -4459,6 +4482,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     {
         if (!session.TryEnter()) throw new RequestException("SESSION_BUSY", "A query is running in this tab. Cancel it before committing its transaction.");
         var committing = false;
+        var tracker = TrackerFor(session);
+        tracker.AdvanceSequence();
         try
         {
             var connection = session.Connection;
@@ -4471,12 +4496,21 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             // The token alone carries the deadline (see ExecuteAsync).
             async Task Run(string sql)
             {
+                token.ThrowIfCancellationRequested();
                 if (SessionFault?.Invoke(sql) is { } fault) throw fault;
                 await using var command = connection.CreateCommand();
                 command.CommandText = sql;
                 command.CommandTimeout = 0;
                 using var stop = token.Register(Attention, command);
-                await command.ExecuteNonQueryAsync(token);
+                try
+                {
+                    await command.ExecuteNonQueryAsync(CancellationToken.None);
+                    token.ThrowIfCancellationRequested();
+                }
+                catch (SqlException) when (token.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(token);
+                }
             }
             Task<int?> Count(string sql) => CountAsync(connection, sql, token);
             try
@@ -4489,11 +4523,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     open = await Count(TransactionCountSql);
                 }
                 if (open is null) throw new RequestException("SQL_ERROR", "The transaction was not committed, and the query stays open. The session's SET options keep a COMMIT from executing.");
-                if (open == 0) return;
+                if (open == 0) { tracker.ForceClear(); return; }
                 committing = true;
                 var remaining = await Count(CommitSql);
                 committing = false;
                 if (remaining is not 0) throw new RequestException("SQL_ERROR", "The transaction was not committed, and the query stays open. @@TRANCOUNT is " + (remaining?.ToString(CultureInfo.InvariantCulture) ?? "unknown") + " after COMMIT.");
+                tracker.ForceClear();
             }
             catch (Exception error) when (error is SqlException or InvalidOperationException && !token.IsCancellationRequested)
             {
@@ -4519,6 +4554,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     {
         foreach (var query in queries.Values.Where(query => query.SessionId == sessionId)) query.Cancel();
         var removed = sessions.TryRemove(sessionId, out var session);
+        if (session is not null) TrackerFor(session).ForceClear();
         session?.Close();
         // The session's results stay until the renderer closes them (results.close) or its next query replaces them.
         return new SessionCloseResult(removed);

@@ -148,7 +148,7 @@ export default function UnlockModal({
         </p>
 
         <div className="ssis-form-field">
-          <label htmlFor="ssis-unlock-password">Project password</label>
+          <label htmlFor="ssis-unlock-password">Project Password</label>
           <div className="ssis-password-row">
             <input
               ref={setPasswordInput}
@@ -169,7 +169,7 @@ export default function UnlockModal({
               className="ui-button ssis-password-toggle"
               data-control-variant="secondary"
               aria-pressed={showPassword}
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              aria-label={showPassword ? 'Hide Password' : 'Show Password'}
               disabled={busy}
               onClick={() => setShowPassword(value => !value)}
             >

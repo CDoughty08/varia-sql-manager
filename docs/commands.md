@@ -530,8 +530,8 @@ keys it uses are listed below.
 | Copy Operations | `ssis.copyOperations` | — | — | — | `activeDocumentIsSsisOperations` | Integration Services Operations context menu › Copy |
 | Copy Operations with Headers | `ssis.copyOperationsWithHeaders` | — | — | — | `activeDocumentIsSsisOperations` | Integration Services Operations context menu › Copy with Headers |
 | Open Execution | `ssis.openExecution` | Enter (`activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsJobHistory && ssisPlace == 'list' && liveGridFocus`) | Enter (`activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsJobHistory && ssisPlace == 'list' && liveGridFocus`) | ↩ (`activeDocumentIsSsisOperations && !activeDocumentIsJobActivity && !activeDocumentIsJobHistory && ssisPlace == 'list' && liveGridFocus`) | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open |
-| Open Execution in Tab | `ssis.openRunTab` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open in tab |
-| Open Execution Beside | `ssis.openRunBeside` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open beside |
+| Open Execution in Tab | `ssis.openRunTab` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open in Tab |
+| Open Execution Beside | `ssis.openRunBeside` | — | — | — | `backendReady && activeDocumentIsSsisOperations` | Integration Services Operations context menu › Open Beside |
 | Compare Executions… | `ssis.compareExecutions` | — | — | — | `backendReady && hasConnection` | Integration Services Operations context menu › Compare With… |
 | Go Back | `ssis.goBack` | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Left (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘[ (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoBack` | — |
 | Go Forward | `ssis.goForward` | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘] (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoForward` | — |
@@ -706,17 +706,17 @@ keys it uses are listed below.
 | Start Job at Step… | `agentJob.startAtStep` | — | — | — | `backendReady && activeDocumentIsAgentJob` | — |
 | Stop Job | `agentJob.stop` | — | — | — | `backendReady && activeDocumentIsAgentJob` | — |
 | Reload Job | `agentJob.reload` | — | — | — | `backendReady && activeDocumentIsAgentJob` | — |
-| Move Step Up | `agentJob.moveStepUp` | Alt+Up (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | Alt+Up (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | ⌥↑ (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Move up |
-| Move Step Down | `agentJob.moveStepDown` | Alt+Down (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | Alt+Down (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | ⌥↓ (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Move down |
-| Edit Step (not in the palette) | `agentJob.editStep` | Enter (`activeDocumentIsAgentJob && agentFlowFocus`) | Enter (`activeDocumentIsAgentJob && agentFlowFocus`) | ↩ (`activeDocumentIsAgentJob && agentFlowFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Edit step |
-| Start Job at This Step (not in the palette) | `agentJob.startAtThisStep` | — | — | — | `backendReady && activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Start job at this step |
-| Make Start Step (not in the palette) | `agentJob.makeStartStep` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Make Start step |
+| Move Step Up | `agentJob.moveStepUp` | Alt+Up (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | Alt+Up (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | ⌥↑ (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Move Up |
+| Move Step Down | `agentJob.moveStepDown` | Alt+Down (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | Alt+Down (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | ⌥↓ (`activeDocumentIsAgentJob && agentStepsFocus && !textInputFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Move Down |
+| Edit Step (not in the palette) | `agentJob.editStep` | Enter (`activeDocumentIsAgentJob && agentFlowFocus`) | Enter (`activeDocumentIsAgentJob && agentFlowFocus`) | ↩ (`activeDocumentIsAgentJob && agentFlowFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Edit Step |
+| Start Job at This Step (not in the palette) | `agentJob.startAtThisStep` | — | — | — | `backendReady && activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Start Job at This Step |
+| Make Start Step (not in the palette) | `agentJob.makeStartStep` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Make Start Step |
 | Set Step Action (not in the palette) | `agentJob.setStepAction` | — | — | — | `activeDocumentIsAgentJob` | — |
-| On Success… (not in the palette) | `agentJob.pickStepOnSuccess` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › On success… (macOS only) |
-| On Failure… (not in the palette) | `agentJob.pickStepOnFailure` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › On failure… (macOS only) |
+| On Success… (not in the palette) | `agentJob.pickStepOnSuccess` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › On Success… (macOS only) |
+| On Failure… (not in the palette) | `agentJob.pickStepOnFailure` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › On Failure… (macOS only) |
 | Add Step After (not in the palette) | `agentJob.addStepAfter` | — | — | — | `activeDocumentIsAgentJob` | — |
-| Add Step After… (not in the palette) | `agentJob.pickStepToAdd` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Add step after… (macOS only) |
-| Delete Step (not in the palette) | `agentJob.deleteStep` | Delete (`activeDocumentIsAgentJob && agentFlowFocus`) | Delete (`activeDocumentIsAgentJob && agentFlowFocus`) | ⌘⌫ (`activeDocumentIsAgentJob && agentFlowFocus`), ⌦ (`activeDocumentIsAgentJob && agentFlowFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Delete step |
+| Add Step After… (not in the palette) | `agentJob.pickStepToAdd` | — | — | — | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Add Step After… (macOS only) |
+| Delete Step (not in the palette) | `agentJob.deleteStep` | Delete (`activeDocumentIsAgentJob && agentFlowFocus`) | Delete (`activeDocumentIsAgentJob && agentFlowFocus`) | ⌘⌫ (`activeDocumentIsAgentJob && agentFlowFocus`), ⌦ (`activeDocumentIsAgentJob && agentFlowFocus`) | `activeDocumentIsAgentJob` | Job step context menu (Steps › Flow) › Delete Step |
 | New Alert… | `agent.newAlert` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New Alert… |
 | Alert… (not in the palette) | `agent.newAlertOnAgent` | — | — | — | `backendReady && hasConnection` | Object Explorer context menu › New › Alert… |
 | Open Alert… | `agent.openAlert` | — | — | — | `backendReady && hasConnection` | — |
@@ -1569,9 +1569,9 @@ Right-click the Integration Services Operations grid (a right-click outside the 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
 | `1_operation` | **O**pen | `ssis.openExecution` | Always |
-| `1_operation` | Open in **t**ab | `ssis.openRunTab` | Always |
+| `1_operation` | Open in **T**ab | `ssis.openRunTab` | Always |
 | `1_operation` | Co**m**pare With… | `ssis.compareExecutions` | Always |
-| `1_operation` | Open **b**eside | `ssis.openRunBeside` | Always |
+| `1_operation` | Open **B**eside | `ssis.openRunBeside` | Always |
 | `1_operation` | **S**top Operation | `ssis.stopOperation` | Always |
 | `5_copy` | **C**opy | `ssis.copyOperations` | Always |
 | `5_copy` | Copy with **H**eaders | `ssis.copyOperationsWithHeaders` | Always |
@@ -1819,40 +1819,40 @@ Right-click a job in the list of Job Activity Monitor or Fleet Job Activity Moni
 
 #### Job step context menu (Steps › Flow) (`agent.steps.context`)
 
-Right-click a step in a job document's Steps › Flow view, which selects it, or press Shift+F10 or the context-menu key with a step focused there. Items act on that step; On success, On failure and Add step after list their choices from the draft (on macOS, On success…, On failure… and Add step after… pick from the same lists).
+Right-click a step in a job document's Steps › Flow view, which selects it, or press Shift+F10 or the context-menu key with a step focused there. Items act on that step; On Success, On Failure and Add Step After list their choices from the draft (on macOS, On Success…, On Failure… and Add Step After… pick from the same lists).
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
-| `1_edit` | **E**dit step | `agentJob.editStep` | Always |
-| `1_edit` | **S**tart job at this step | `agentJob.startAtThisStep` | Always |
-| `1_edit` | Ma**k**e Start step | `agentJob.makeStartStep` | Always |
-| `2_actions` | **O**n success › | Submenu: Job step context menu › On success | Windows, Linux only |
-| `2_actions` | On success… | `agentJob.pickStepOnSuccess` | macOS only |
-| `2_actions` | On **f**ailure › | Submenu: Job step context menu › On failure | Windows, Linux only |
-| `2_actions` | On failure… | `agentJob.pickStepOnFailure` | macOS only |
-| `3_order` | **A**dd step after › | Submenu: Job step context menu › Add step after | Windows, Linux only |
-| `3_order` | Add step after… | `agentJob.pickStepToAdd` | macOS only |
-| `3_order` | Move **u**p | `agentJob.moveStepUp` | Always |
-| `3_order` | Move do**w**n | `agentJob.moveStepDown` | Always |
-| `4_delete` | **D**elete step | `agentJob.deleteStep` | Always |
+| `1_edit` | **E**dit Step | `agentJob.editStep` | Always |
+| `1_edit` | **S**tart Job at This Step | `agentJob.startAtThisStep` | Always |
+| `1_edit` | Ma**k**e Start Step | `agentJob.makeStartStep` | Always |
+| `2_actions` | **O**n Success › | Submenu: Job step context menu › On Success | Windows, Linux only |
+| `2_actions` | On Success… | `agentJob.pickStepOnSuccess` | macOS only |
+| `2_actions` | On **F**ailure › | Submenu: Job step context menu › On Failure | Windows, Linux only |
+| `2_actions` | On Failure… | `agentJob.pickStepOnFailure` | macOS only |
+| `3_order` | **A**dd Step After › | Submenu: Job step context menu › Add Step After | Windows, Linux only |
+| `3_order` | Add Step After… | `agentJob.pickStepToAdd` | macOS only |
+| `3_order` | Move **U**p | `agentJob.moveStepUp` | Always |
+| `3_order` | Move Do**w**n | `agentJob.moveStepDown` | Always |
+| `4_delete` | **D**elete Step | `agentJob.deleteStep` | Always |
 
-#### Job step context menu › On success
-
-| Group | Item | Command | Shown |
-| --- | --- | --- | --- |
-| step actions | Go to the next step (N · name, or none: the job fails) | `agentJob.setStepAction` | Always |
-| step actions | Go to step N: name, one item per other step; the current choice checked | `agentJob.setStepAction` | Always |
-| step actions | Quit the job reporting success, Quit the job reporting failure | `agentJob.setStepAction` | Always |
-
-#### Job step context menu › On failure
+#### Job step context menu › On Success
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
-| step actions | Go to the next step (N · name, or none: the job fails) | `agentJob.setStepAction` | Always |
-| step actions | Go to step N: name, one item per other step; the current choice checked | `agentJob.setStepAction` | Always |
-| step actions | Quit the job reporting success, Quit the job reporting failure | `agentJob.setStepAction` | Always |
+| step actions | Go to the Next Step (N · name, or none: the job fails) | `agentJob.setStepAction` | Always |
+| step actions | Go to Step N: name, one item per other step; the current choice checked | `agentJob.setStepAction` | Always |
+| step actions | Quit the Job Reporting Success, Quit the Job Reporting Failure | `agentJob.setStepAction` | Always |
 
-#### Job step context menu › Add step after
+#### Job step context menu › On Failure
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| step actions | Go to the Next Step (N · name, or none: the job fails) | `agentJob.setStepAction` | Always |
+| step actions | Go to Step N: name, one item per other step; the current choice checked | `agentJob.setStepAction` | Always |
+| step actions | Quit the Job Reporting Success, Quit the Job Reporting Failure | `agentJob.setStepAction` | Always |
+
+#### Job step context menu › Add Step After
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -2150,7 +2150,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
 | `outputToolsBigQuery` | boolean | target | The results toolbar's menu is for a query that can return BigQuery results: a BigQuery query, one that also runs on a BigQuery connection, or one whose selected result is windowed in BigQuery. |
-| `outputGridHeader` | boolean | target | The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, Update Pivot, and the commands for the whole result that More results tools also has. |
+| `outputGridHeader` | boolean | target | The menu was opened on a column's header in a query's results grid: it leaves out Preview Cell, Update Pivot, and the commands for the whole result that More Results Tools also has. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |
 | `comparisonExactText` | boolean | state | That comparison compares text exactly: values that differ only by case or trailing spaces count as changed (its Exact text toggle). |
 | `comparisonOneRow` | boolean | state | That comparison shows one row per entry (its Layout is One row). |

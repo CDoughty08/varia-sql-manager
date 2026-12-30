@@ -83,7 +83,44 @@ describe('the parts of the interface', () => {
     return words.replace(/\s+/g, ' ').trim()
   }
 
-  const backsOut = /^(?:Cancel|Close|Back|Go back|Keep Editing)+$/
+  it('capitalizes main words in toolbar, header, dialog footer and field names', () => {
+    const minor = /^(?:a|an|and|as|at|but|by|for|from|in|into|nor|of|on|or|per|the|to|via|with)$/
+    const attribute = (node: Node, key: string) => {
+      const attributes = (node.openingElement as Node).attributes as Node[]
+      return (attributes.find(item => (item.name as Node | undefined)?.name === key)?.value as Node | undefined)?.value
+    }
+    const checked = new Set<string>()
+    const wrong: string[] = []
+    for (const source of sources.filter(({ file }) => file.endsWith('.tsx'))) {
+      const check = (node: Node, value: unknown) => {
+        // Only whole, plain labels. Code, placeholders, user text and explanatory sentences have their own spelling.
+        if (typeof value !== 'string' || !/^[A-Za-z]+(?: [A-Za-z]+)+[:…]?$/.test(value)) return
+        const words = value.match(/[A-Za-z]+/g)!
+        checked.add(value)
+        const incorrect = words.some((word, i) => {
+          if (word === 'gcloud' || /^[A-Z]+$/.test(word)) return false
+          const small = i > 0 && i < words.length - 1 && minor.test(word.toLowerCase())
+          return small ? word !== word.toLowerCase() : /^[a-z]/.test(word)
+        })
+        if (incorrect) wrong.push(at(source, node.start) + ' ' + value)
+      }
+      visit(source.program, group => {
+        if (group.type !== 'JSXElement') return
+        const kind = tag(group)
+        if (kind === 'select' || kind === 'textarea' || kind === 'input' && attribute(group, 'type') !== 'checkbox') check(group, attribute(group, 'aria-label'))
+        if (!/^(?:DialogFooter|DocumentHeader|PageHeader|Toolbar|header)$/.test(kind ?? '') && attribute(group, 'role') !== 'toolbar') return
+        visit(group, node => {
+          if (node.type !== 'JSXElement' || tag(node) !== 'button') return
+          check(node, attribute(node, 'aria-label'))
+          if ((node.children as Node[]).every(child => child.type === 'JSXText' || tag(child) === 'Icon')) check(node, label(node))
+        })
+      })
+    }
+    expect(checked.size).toBeGreaterThan(100)
+    expect(wrong).toEqual([])
+  })
+
+  const backsOut = /^(?:Cancel|Close|Back|Go Back|Keep Editing)+$/
 
   it('ends every group of actions with the button that backs out, after every one that acts', () => {
     let groups = 0

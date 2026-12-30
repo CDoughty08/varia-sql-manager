@@ -138,7 +138,7 @@ function PickPreview(props: DetailProps & { readonly record: AgentScheduleRecord
       </section>
     </div>
     <p>
-      <button type="button" className="primary" disabled={!editable || full || record.version === undefined || !record.modified} onClick={() => swap(() => service.attachSchedule(state.id, record))}><Icon name="add" />Attach to this job</button>
+      <button type="button" className="primary" disabled={!editable || full || record.version === undefined || !record.modified} onClick={() => swap(() => service.attachSchedule(state.id, record))}><Icon name="add" />Attach to This Job</button>
       {full && <span className="field-note"> {jobScheduleText.tooMany}</span>}
     </p>
     <p className="field-note">{jobScheduleText.attachHint}</p>
@@ -202,7 +202,7 @@ function EntryEditor(props: DetailProps & { readonly entry: JobScheduleEntry; re
     <ScheduleEditor idPrefix={`agent-schedule-${state.id}-${entry.key.replace(/[^\w-]/g, '_')}`} fields={entry.fields} base={record ? scheduleFieldsOf(record) : undefined}
       disabled={!editable || !changeable} problems={problems} now={now} freeSlot={freeSlot(state, model, entry, now)} aside={aside} platform={model.platform} anchor={savedAnchor(state, model, entry)}
       {...fresh ? { onLeaveName: () => service.leaveField(state.id, scheduleNameField(entry.key)) } : {}} onChange={fields => service.updateSchedule(state.id, entry.key, fields)} />
-    <p><button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.removeSchedule(state.id, entry.key))}><Icon name="trash" />Remove from this job</button></p>
+    <p><button type="button" disabled={!editable || !detachable} onClick={() => swap(() => service.removeSchedule(state.id, entry.key))}><Icon name="trash" />Remove from This Job</button></p>
     {!detachable && <p className="field-note"><Icon name="lock" />{jobScheduleText.unseen}</p>}
   </div>
 }
@@ -249,14 +249,14 @@ export default function JobSchedules(props: Props) {
     rail={<>
       <div className="agent-job-schedules-head">
         <span id={`${searchId}-on`} className="agent-eyebrow">On this job</span>
-        <button type="button" ref={add} className="agent-schedule-add" disabled={!editable} onClick={() => service.newSchedule(state.id, search)}><Icon name="add" />{search.trim() ? `New schedule “${search.trim()}”` : 'New schedule'}</button>
+        <button type="button" ref={add} className="agent-schedule-add" disabled={!editable} onClick={() => service.newSchedule(state.id, search)}><Icon name="add" />{search.trim() ? `New Schedule “${search.trim()}”` : 'New Schedule'}</button>
       </div>
       <div className="agent-job-schedules-scroll" ref={list}>
         {draft.schedules.length ? <ul aria-labelledby={`${searchId}-on`}>
           {draft.schedules.map(item => <EntryRow key={item.key} entry={item} selected={item.key === selected} shared={otherCountOf(state, model, item, service.scheduleRecord(state.id, item))} {...entryErrors.has(item.key) ? { error: entryErrors.get(item.key)! } : {}} onSelect={() => service.selectSchedule(state.id, item.key)} />)}
         </ul> : <p className="field-note">{jobScheduleText.listNone}</p>}
         <div className="agent-eyebrow agent-job-schedules-add-head">Add shared schedule</div>
-        <SearchField id={searchId} label="Search shared schedules" placeholder="Search shared schedules" maxLength={agentLimits.nameChars} value={search}
+        <SearchField id={searchId} label="Search Shared Schedules" placeholder="Search Shared Schedules" maxLength={agentLimits.nameChars} value={search}
           disabled={!editable} onChange={text => service.setScheduleSearch(state.id, text)} />
         <p className="field-note">{sharedState?.state === 'failed' ? jobScheduleText.listFailed : sharedState?.state === 'loading' && search ? 'Reading the shared schedules…' : search ? jobScheduleText.pickHint : jobScheduleText.searchHint}</p>
         {search.trim() && sharedState?.state === 'ready' && (matches.length ? <ul aria-label="Shared schedules">

@@ -179,7 +179,7 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
       <span className="memory-baselines-title"><Icon name="pin" /><span>Pinned baselines</span></span>
       <span className="memory-group-aside">
         {usage && <span>{usage}</span>}
-        {onReleaseAll && <button ref={releaseAllRef} type="button" className="memory-close-all" tabIndex={tabIndex} onClick={handleReleaseAll}>Release all</button>}
+        {onReleaseAll && <button ref={releaseAllRef} type="button" className="memory-close-all" tabIndex={tabIndex} onClick={handleReleaseAll}>Release All</button>}
       </span>
     </h4>
     <ul className="memory-baselines" aria-label="Pinned baselines">
@@ -187,7 +187,7 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
         const editing = editingId === row.resultId
         return <li key={row.resultId} className="memory-baseline-row">
           {editing ? <form className="memory-baseline-edit" onSubmit={event => { event.preventDefault(); void commitEdit(row.resultId) }}>
-            <input type="text" className="memory-baseline-input" value={draft} maxLength={128} aria-label={`Rename baseline ${row.label}`} autoFocus
+            <input type="text" className="memory-baseline-input" value={draft} maxLength={128} aria-label={`Rename Baseline ${row.label}`} autoFocus
               onChange={event => setDraft(event.target.value)}
               onKeyDown={event => {
                 if (event.key === 'Escape') {
@@ -197,8 +197,8 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
                   restoreFocus(row.resultId)
                 }
               }} />
-            <button type="submit" className="memory-baseline-action" aria-label="Save baseline name" title="Save"><Icon name="check" /></button>
-            <button type="button" className="memory-baseline-action" aria-label="Cancel rename" title="Cancel" onClick={() => { setEditingId(null); restoreFocus(row.resultId) }}><Icon name="close" /></button>
+            <button type="submit" className="memory-baseline-action" aria-label="Save Baseline Name" title="Save"><Icon name="check" /></button>
+            <button type="button" className="memory-baseline-action" aria-label="Cancel Rename" title="Cancel" onClick={() => { setEditingId(null); restoreFocus(row.resultId) }}><Icon name="close" /></button>
           </form> : <>
             <div className="memory-baseline-info">
               <span className="memory-baseline-label" title={row.label}>{row.label}</span>
@@ -207,9 +207,9 @@ export function PinnedBaselinesSection({ baselines, usage, pinned = true, onRena
             <span className="memory-state" data-state={row.state}>{row.stateLabel}</span>
             <span className="memory-baseline-actions">
               {onRename && <button ref={node => { if (node) renameButtonsRef.current.set(row.resultId, node); else renameButtonsRef.current.delete(row.resultId) }}
-                type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Rename baseline ${row.label}`} title={`Rename ${row.label}`} onClick={() => startEdit(row)}><Icon name="edit" /></button>}
+                type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Rename Baseline ${row.label}`} title={`Rename ${row.label}`} onClick={() => startEdit(row)}><Icon name="edit" /></button>}
               {onRelease && <button ref={node => { if (node) releaseButtonsRef.current.set(row.resultId, node); else releaseButtonsRef.current.delete(row.resultId) }}
-                type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Release baseline ${row.label}`} title={`Release ${row.label} to free memory`} onClick={() => handleRelease(row.resultId)}><Icon name="close" /></button>}
+                type="button" className="memory-baseline-action" tabIndex={tabIndex} aria-label={`Release Baseline ${row.label}`} title={`Release ${row.label} to free memory`} onClick={() => handleRelease(row.resultId)}><Icon name="close" /></button>}
             </span>
           </>}
         </li>
@@ -299,7 +299,7 @@ export function NerdDetails({ model, pinned = true, targets, onRemove, canCloseA
         <span>Biggest results</span>
         <span className="memory-group-aside">
           rows <Icon name="arrow-right" /> stored
-          {canCloseAll && onCloseAll && <button ref={closeAllRef} type="button" className="memory-close-all" tabIndex={tabIndex} onClick={handleCloseAll}>Close all</button>}
+          {canCloseAll && onCloseAll && <button ref={closeAllRef} type="button" className="memory-close-all" tabIndex={tabIndex} onClick={handleCloseAll}>Close All</button>}
         </span>
       </h4>
       {model.biggest.length === 0 ? <p className="memory-nerd-empty">{model.biggestEmpty}</p> : <ul className={hasActions ? 'memory-biggest memory-biggest-actionable' : 'memory-biggest'} aria-label="Biggest results">

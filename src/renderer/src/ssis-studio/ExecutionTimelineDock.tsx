@@ -335,7 +335,7 @@ export default function ExecutionTimelineDock({
         icon="graph"
         title="No timeline yet"
         detail="Run this package, or import a past run from SSISDB, to see when each task ran and for how long."
-        actions={onOpenImportSsisDb ? [{ label: 'Import SSISDB Run', run: onOpenImportSsisDb }] : []}
+        actions={onOpenImportSsisDb ? [{ label: 'Import SSISDB run', run: onOpenImportSsisDb }] : []}
       />}
     </div>
   }
@@ -444,7 +444,7 @@ export default function ExecutionTimelineDock({
         title={`Captured ${snapshot.totalSpanCount.toLocaleString()} spans. The timeline draws only ${snapshot.spans.length.toLocaleString()} of them${snapshot.warnings.length > 0 ? '; the note below says what the counts cover' : ''}.`}
       >
         <Icon name="warning" />
-        <span>Spans Truncated</span>
+        <span>Spans truncated</span>
       </span>}
 
       <div className="ssis-bar-spacer" />
@@ -491,8 +491,8 @@ export default function ExecutionTimelineDock({
         type="button"
         {...overflowItem}
         className="ui-button icon-button"
-        title="Clear performance telemetry"
-        aria-label="Clear performance telemetry"
+        title="Clear Performance Telemetry"
+        aria-label="Clear Performance Telemetry"
         onClick={onClear}
       >
         <Icon name="clear-all" />

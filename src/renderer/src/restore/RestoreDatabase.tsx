@@ -88,7 +88,7 @@ function GeneralSection({ state, draft, facts, service, problems }: SectionProps
         <input id={destinationId} className="property-input" {...fieldAria(destinationId, { note, error: target })} type="text" list={`${destinationId}-list`} maxLength={128} spellCheck={false} value={draft.destination} onChange={event => update({ destination: event.target.value })} />
         <datalist id={`${destinationId}-list`}>{destinations.map(item => <option key={item.name} value={item.name} />)}</datalist>
       </PropertyField>
-      <PropertyField id={fieldId(state.id, 'restoreTo')} label="Restore to:" labelFor={false}>
+      <PropertyField id={fieldId(state.id, 'restoreTo')} label="Restore To:" labelFor={false}>
         <span className="property-input-action">
           <span id={fieldId(state.id, 'restoreTo')} className="property-value restore-to" role="textbox" aria-readonly="true" aria-labelledby={`${fieldId(state.id, 'restoreTo')}-label`} tabIndex={0}
             title={restoreToText(draft, facts, plan)}>{restoreToText(draft, facts, plan)}</span>
@@ -115,8 +115,8 @@ function GeneralSection({ state, draft, facts, service, problems }: SectionProps
       </div>}
     {facts.setsTruncated && <p className="field-note">Only the newest {restoreLimits.historySets} backup sets are listed.</p>}
     <div className="restore-plan-row">
-      <label className="checkbox-label"><input type="checkbox" checked={!!draft.manual} disabled={sets.length === 0} aria-describedby={planId} onChange={event => update(setManual(draft, facts, event.target.checked))} /><span>Manual Selection</span></label>
-      <span className="field-note" id={planId}>{plan.manual ? 'The checked backup sets restore in order.' : 'The plan restores to the point chosen in Restore to; check Manual Selection to choose the sets.'}</span>
+      <label className="checkbox-label"><input type="checkbox" checked={!!draft.manual} disabled={sets.length === 0} aria-describedby={planId} onChange={event => update(setManual(draft, facts, event.target.checked))} /><span>Manual selection</span></label>
+      <span className="field-note" id={planId}>{plan.manual ? 'The checked backup sets restore in order.' : 'The plan restores to the point chosen in Restore To; check Manual selection to choose the sets.'}</span>
       <button type="button" disabled title={restoreMessages.notYetAvailable}>Verify Backup Media</button>
     </div>
   </div>
@@ -131,8 +131,8 @@ function FilesSection({ state, draft, facts, service, problems, browse }: Sectio
     <Problems problems={problems} />
     <label className="checkbox-label"><input type="checkbox" checked={draft.relocate} onChange={event => update({ relocate: event.target.checked })} /><span>Relocate all files to folder</span></label>
     <div className="properties-fields">
-      <PathField id={fieldId(state.id, 'dataFolder')} label="Data file folder:" value={draft.dataFolder} disabled={!draft.relocate} purpose="folder" browse={browse} onChange={dataFolder => update({ dataFolder })} />
-      <PathField id={fieldId(state.id, 'logFolder')} label="Log file folder:" value={draft.logFolder} disabled={!draft.relocate} purpose="folder" browse={browse} onChange={logFolder => update({ logFolder })} />
+      <PathField id={fieldId(state.id, 'dataFolder')} label="Data File Folder:" value={draft.dataFolder} disabled={!draft.relocate} purpose="folder" browse={browse} onChange={dataFolder => update({ dataFolder })} />
+      <PathField id={fieldId(state.id, 'logFolder')} label="Log File Folder:" value={draft.logFolder} disabled={!draft.relocate} purpose="folder" browse={browse} onChange={logFolder => update({ logFolder })} />
     </div>
     <h3 className="properties-group-title" id={gridId}>Restore the database files as</h3>
     {state.files === 'loading' ? <Skeleton rows={2} label="Reading the backup's files" /> : <div className="properties-table restore-files-table">
@@ -164,18 +164,18 @@ function OptionsSection({ state, draft, facts, service, problems, browse }: Sect
     {check('Preserve the replication settings (WITH KEEP_REPLICATION)', draft.keepReplication, keepReplication => update({ keepReplication }), draft.recovery === 'norecovery')}
     {check('Restrict access to the restored database (WITH RESTRICTED_USER)', draft.restrictedUser, restrictedUser => update({ restrictedUser }))}
     <div className="properties-fields">
-      <PropertyField id={recoveryId} label="Recovery state:">
+      <PropertyField id={recoveryId} label="Recovery State:">
         <select id={recoveryId} className="property-input" value={draft.recovery} onChange={event => update({ recovery: event.target.value as RestoreRecovery })}>
           {restoreRecoveryStates.map(value => <option key={value} value={value}>{restoreRecoveryLabels[value]}</option>)}
         </select>
       </PropertyField>
-      <PathField id={fieldId(state.id, 'standby')} label="Standby file:" value={draft.standbyFile} disabled={draft.recovery !== 'standby'} purpose="backup" mustExist={false} browse={browse} onChange={standbyFile => update({ standbyFile })} />
+      <PathField id={fieldId(state.id, 'standby')} label="Standby File:" value={draft.standbyFile} disabled={draft.recovery !== 'standby'} purpose="backup" mustExist={false} browse={browse} onChange={standbyFile => update({ standbyFile })} />
     </div>
-    <h3 className="properties-group-title">Tail-Log backup</h3>
+    <h3 className="properties-group-title">Tail-log backup</h3>
     {check('Take tail-log backup before restore', draft.tailLog && tail, tailLog => update({ tailLog }), !tail, tail ? undefined : 'Only a database restored over itself, online, in the full or bulk-logged recovery model has a log to back up.')}
     {check('Leave source database in the restoring state (WITH NORECOVERY)', draft.leaveRestoring, leaveRestoring => update({ leaveRestoring }), !(draft.tailLog && tail))}
     <div className="properties-fields">
-      <PathField id={fieldId(state.id, 'tailFile')} label="Backup file:" value={draft.tailLogFile} disabled={!(draft.tailLog && tail)} purpose="backup" mustExist={false} browse={browse} onChange={tailLogFile => update({ tailLogFile })} />
+      <PathField id={fieldId(state.id, 'tailFile')} label="Backup File:" value={draft.tailLogFile} disabled={!(draft.tailLog && tail)} purpose="backup" mustExist={false} browse={browse} onChange={tailLogFile => update({ tailLogFile })} />
     </div>
     <h3 className="properties-group-title">Server connections</h3>
     {check('Close existing connections to destination database', draft.closeConnections && online, closeConnections => update({ closeConnections }), !online,
@@ -195,8 +195,8 @@ function SelectBackupDevices({ state, draft, service, browse }: Pick<SectionProp
   const add = () => void browse('backup').then(path => { if (path && !devices.includes(path)) { setDevices([...devices, path]); setChosen(path) } })
   return <SubDialog title={restoreDevicePickerTitles[state.mode]} okDisabled={devices.length === 0} onCancel={() => service.openDialog(state.id, undefined)}
     onOk={() => { service.openDialog(state.id, undefined); service.updateDraft(state.id, { source: 'device', devices }) }} initialFocus={listId} className="restore-devices">
-    <div className="property-row"><label htmlFor={typeId}>Backup media type:</label><select id={typeId} value="file" onChange={() => {}}><option value="file">File</option></select></div>
-    <span className="server-files-label" id={`${listId}-label`}>Backup media:</span>
+    <div className="property-row"><label htmlFor={typeId}>Backup Media Type:</label><select id={typeId} value="file" onChange={() => {}}><option value="file">File</option></select></div>
+    <span className="server-files-label" id={`${listId}-label`}>Backup Media:</span>
     <div className="restore-media">
       <ListBox id={listId} labelledBy={`${listId}-label`} rows={8} items={devices.map(device => ({ value: device, label: device, path: true }))} selected={chosen ? [chosen] : []} onChange={([device]) => setChosen(device ?? '')} />
       <div className="restore-media-buttons">

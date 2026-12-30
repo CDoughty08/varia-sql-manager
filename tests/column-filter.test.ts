@@ -206,16 +206,16 @@ describe('column filter', () => {
   })
   it('lists the checklist actions by context, each with how many values it touches', () => {
     const labels = (o: Parameters<typeof checklistActions>[0]) => checklistActions(o).map(group => [group.label, group.actions.map(item => item.count === undefined ? item.label : `${item.label} ${item.count}`)])
-    expect(labels({ selected: 1, matches: undefined, total: 36 })).toEqual([[undefined, ['Tick all 36', 'Untick all 36', 'Invert ticks']]])
+    expect(labels({ selected: 1, matches: undefined, total: 36 })).toEqual([[undefined, ['Tick All 36', 'Untick All 36', 'Invert Ticks']]])
     expect(labels({ selected: 1, matches: 'pending', total: 36 })).toEqual([
-      ['Matches', ['Tick the matches', 'Tick only the matches', 'Untick the matches']],
-      ['Every value', ['Tick all 36', 'Untick all 36']]
+      ['Matches', ['Tick the Matches', 'Tick Only the Matches', 'Untick the Matches']],
+      ['Every value', ['Tick All 36', 'Untick All 36']]
     ])
     expect(labels({ selected: 1, matches: 1, total: 36 })).toEqual([
-      ['1 match', ['Tick the matches 1', 'Tick only the matches 1', 'Untick the matches 1']],
-      ['Every value', ['Tick all 36', 'Untick all 36']]
+      ['1 match', ['Tick the Matches 1', 'Tick Only the Matches 1', 'Untick the Matches 1']],
+      ['Every value', ['Tick All 36', 'Untick All 36']]
     ])
-    expect(labels({ selected: 1200, matches: undefined, total: 5000 })[0]).toEqual(['1,200 selected', ['Tick the selected 1200', 'Untick the selected 1200', 'Tick only the selected 1200']])
+    expect(labels({ selected: 1200, matches: undefined, total: 5000 })[0]).toEqual(['1,200 selected', ['Tick the Selected 1200', 'Untick the Selected 1200', 'Tick Only the Selected 1200']])
     expect(checklistActions({ selected: 2, matches: 4, total: 9 }).flatMap(group => group.actions.map(item => item.action))).toEqual([
       { kind: 'selected', checked: true }, { kind: 'selected', checked: false }, { kind: 'selected', checked: true, only: true },
       { kind: 'matches', checked: true }, { kind: 'matches', checked: true, only: true }, { kind: 'matches', checked: false },

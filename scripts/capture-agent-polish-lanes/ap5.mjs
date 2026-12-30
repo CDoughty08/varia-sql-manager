@@ -21,7 +21,7 @@ export async function captureAp5(outDir, profile, { launchMainApp, connectFakeSe
     await opsFrame.getByRole('button', { name: 'Severity 017, On Call: not notified', exact: true }).click()
     await expect(opsFrame.getByRole('button', { name: 'Severity 017, On Call: E-mail', exact: true })).toBeVisible()
     await opsFrame.getByRole('button', { name: 'DBA Team', exact: true }).click()
-    await expect(opsFrame.getByRole('button', { name: 'Send test e-mail', exact: true })).toBeVisible()
+    await expect(opsFrame.getByRole('button', { name: 'Send Test E-mail', exact: true })).toBeVisible()
     await captureMatrix(app, page, outDir, '01-operators-matrix')
 
     // 2. OperatorsDocument — Jobs Notifying Operators tab.
@@ -42,7 +42,7 @@ export async function captureAp5(outDir, profile, { launchMainApp, connectFakeSe
     await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent', 'Operators', 'DBA Team'], 'Properties')
     await expect(documentTab(page, 'Operator Properties - DBA Team')).toHaveAttribute('aria-selected', 'true')
     const operatorFrame = documentFrame(page, 'DBA Team')
-    await expect(operatorFrame.getByRole('button', { name: 'Send test e-mail', exact: true })).toBeVisible()
+    await expect(operatorFrame.getByRole('button', { name: 'Send Test E-mail', exact: true })).toBeVisible()
     await captureMatrix(app, page, outDir, '04-operator-document')
 
     // 5. ProxyDocument — FileShareWriter.

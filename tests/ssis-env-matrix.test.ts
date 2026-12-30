@@ -246,6 +246,8 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     expect(matrixHtml).toContain('Prod')
     expect(matrixHtml).toContain('Missing Req')
     expect(matrixHtml).toContain('Sens. Mismatch')
+    expect(matrixHtml).toContain('Missing req')
+    expect(matrixHtml).toContain('Sens. mismatch')
     expect(matrixHtml).toContain('Generate Sync T-SQL')
     expect(matrixHtml).toContain('Apply Sync')
 
@@ -629,7 +631,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     // Adding a new column loads ONLY the newly added group and preserves queuedMap!
     const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Server / Environment'))!
     await act(async () => { addBtn.click(); await Promise.resolve() })
-    const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Target SQL Server connection"]')!
+    const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Target SQL Server Connection"]')!
     await act(async () => {
       connSelect.value = devConn
       connSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -638,7 +640,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     onLoadMatrix.mockClear()
     const projSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Target SSISDB Project"]')!
     // Change project folder/env via picker? Let's test Apply modal first with all 3 queued!
-    const closePickerBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close Add Column picker"]')!
+    const closePickerBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close Add Column Picker"]')!
     act(() => { closePickerBtn.click() })
     expect(projSelect).toBeTruthy()
 
@@ -649,13 +651,13 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     expect(applyDialog).toBeTruthy()
     expect(document.activeElement).toBe(applyDialog)
 
-    expect(document.querySelector('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')).toBeTruthy()
-    expect(document.querySelector('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')).toBeTruthy()
-    expect(document.querySelector('input[aria-label="Secret value for ApiSecret on SQL-PROD Prod"]')).toBeNull()
+    expect(document.querySelector('input[aria-label="Secret Value for ApiSecret on SQL-DEV Dev"]')).toBeTruthy()
+    expect(document.querySelector('input[aria-label="Secret Value for ApiSecret on SQL-QA QA"]')).toBeTruthy()
+    expect(document.querySelector('input[aria-label="Secret Value for ApiSecret on SQL-PROD Prod"]')).toBeNull()
 
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    const devSecretInput = document.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')!
-    const qaSecretInput = document.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')!
+    const devSecretInput = document.querySelector<HTMLInputElement>('input[aria-label="Secret Value for ApiSecret on SQL-DEV Dev"]')!
+    const qaSecretInput = document.querySelector<HTMLInputElement>('input[aria-label="Secret Value for ApiSecret on SQL-QA QA"]')!
     act(() => {
       setVal.call(devSecretInput, 'dev-secret-1')
       devSecretInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -674,13 +676,13 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     expect(onLoadMatrix).toHaveBeenCalledTimes(1)
     expect(onLoadMatrix).toHaveBeenCalledWith(expect.objectContaining({ connectionId: devConn }))
     // QA secret was NOT wiped when applying DEV only!
-    const qaSecretAfterDev = document.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')!
+    const qaSecretAfterDev = document.querySelector<HTMLInputElement>('input[aria-label="Secret Value for ApiSecret on SQL-QA QA"]')!
     expect(qaSecretAfterDev.value).toBe('qa-secret-2')
 
     // Partial failure on multi-server Apply Ready (DEV succeeds + QA fails): DEV still refreshes even though allSucceeded is false!
     const devCheckAgain = document.querySelector<HTMLInputElement>('input[aria-label="Sync ApiSecret on SQL-DEV Dev"]')!
     act(() => { devCheckAgain.click() })
-    const devSecretAgain = document.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')!
+    const devSecretAgain = document.querySelector<HTMLInputElement>('input[aria-label="Secret Value for ApiSecret on SQL-DEV Dev"]')!
     act(() => {
       setVal.call(devSecretAgain, 'dev-secret-partial')
       devSecretAgain.dispatchEvent(new Event('input', { bubbles: true }))
@@ -798,7 +800,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
 
     // Typing in draft input stays isolated without re-rendering full matrix on each keystroke,
     // AND clicking Generate Sync T-SQL immediately uses the latest draft value!
-    const draftInput = host.querySelector<HTMLInputElement>('input[aria-label="Sync value for BatchSize on SQL-DEV Dev"]')!
+    const draftInput = host.querySelector<HTMLInputElement>('input[aria-label="Sync Value for BatchSize on SQL-DEV Dev"]')!
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     vi.useFakeTimers()
     try {
@@ -826,7 +828,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     // Add a new server column (SQL-QA OpsFolder/BlueEnv): fetches ONLY SQL-QA group & keeps queued BatchSize!
     const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Server / Environment'))!
     await act(async () => { addBtn.click(); await Promise.resolve() })
-    const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Target SQL Server connection"]')!
+    const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Target SQL Server Connection"]')!
     await act(async () => {
       connSelect.value = qaConn
       connSelect.dispatchEvent(new Event('change', { bubbles: true }))
@@ -844,7 +846,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     expect(host.textContent).toContain('Clear (1)')
 
     // Search matches environment name, folder name, and variable name
-    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter environment matrix rows"]')!
+    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter Environment Matrix Rows"]')!
     act(() => {
       setVal.call(searchInput, 'SpecialVarName')
       searchInput.dispatchEvent(new Event('input', { bubbles: true }))

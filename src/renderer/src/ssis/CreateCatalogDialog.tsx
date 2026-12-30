@@ -82,13 +82,13 @@ function CreateCatalogForm({ open, close }: { open: OpenCreateCatalog; close(): 
           <legend>Options</legend>
           <p className="field-note">To create and use the catalog, CLR integration must be enabled on the current SQL Server instance.</p>
           <label className="checkbox-label"><input type="checkbox" checked={open.enableClr} disabled={open.setup.clrEnabled}
-            onChange={event => ssisCatalog.setEnableClr(event.target.checked)} /><span>Enable CLR Integration</span></label>
+            onChange={event => ssisCatalog.setEnableClr(event.target.checked)} /><span>Enable CLR integration</span></label>
           <label className="checkbox-label"><input type="checkbox" checked={open.startupProcedure} disabled={!fields}
             onChange={event => ssisCatalog.setStartupProcedure(event.target.checked)} /><span>Enable automatic execution of Integration Services stored procedure at SQL Server startup</span></label>
         </fieldset>
         <fieldset className="property-section property-grid" disabled={!fields}>
           <legend>Catalog</legend>
-          <div className="property-row"><label htmlFor="create-catalog-name">Name of the catalog database</label><input id="create-catalog-name" type="text" readOnly value={open.setup.catalog} /></div>
+          <div className="property-row"><label htmlFor="create-catalog-name">Name of the Catalog Database</label><input id="create-catalog-name" type="text" readOnly value={open.setup.catalog} /></div>
           <p className="field-note">The catalog protects data using encryption. A key is needed for this encryption. Enter a password to protect the encryption key, and save the password in a secure location.</p>
           <div className="property-row"><label htmlFor="create-catalog-password">Password</label>
             <input ref={passwordField} id="create-catalog-password" type="password" autoComplete="new-password" spellCheck={false} maxLength={ssisLimits.catalogPassword} value={password}
@@ -103,8 +103,8 @@ function CreateCatalogForm({ open, close }: { open: OpenCreateCatalog; close(): 
           <StepList labelledBy="create-catalog-plan" steps={steps.length ? steps.map(step => ({ state: step.status, text: step.message ?? step.title })) : plannedSteps(open).map(text => ({ state: 'pending', text }))} />
           <dl className="create-catalog-files">
             <dt>Backup</dt><dd className="create-catalog-path">{open.setup.backupFile}</dd>
-            <dt>Data file</dt><dd className="create-catalog-path">{open.setup.dataFile}</dd>
-            <dt>Log file</dt><dd className="create-catalog-path">{open.setup.logFile}</dd>
+            <dt>Data File</dt><dd className="create-catalog-path">{open.setup.dataFile}</dd>
+            <dt>Log File</dt><dd className="create-catalog-path">{open.setup.logFile}</dd>
           </dl>
         </section>
       </>}

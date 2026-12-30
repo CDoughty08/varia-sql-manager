@@ -53,11 +53,11 @@ export async function checkQueryHintEditor(page, mod) {
   const original = await snapshot(page)
   expect(original.text.replaceAll('\r\n', '\n')).toBe(sql)
   const items = [anchor(2, 8, 'tinyint'), anchor(3, 18, 'varchar(64)'), anchor(4, 10, 'decimal(12,2)')]
-  const action = { line: 1, column: 1, statement: true, label: 'View retained results', evidence: 'Retained result' }
+  const action = { line: 1, column: 1, statement: true, label: 'View Retained Results', evidence: 'Retained result' }
   expect(await mount(page, [...items, action], { align: 'projection' })).toBe(true)
   await expect(labels).toHaveCount(3)
   expect((await editorText(page)).replaceAll('\u00a0', ' ')).toBe(sql)
-  await expect(queryHintActions(page).filter({ hasText: 'View retained results' })).toBeVisible()
+  await expect(queryHintActions(page).filter({ hasText: 'View Retained Results' })).toBeVisible()
   await expect(editorLines(page).nth(2)).toHaveText(/customer_name,\s+varchar\(64\)\s+--\s+billing\s+contact/)
   await expect.poll(async () => {
     const xs = await positions(labels)
@@ -535,22 +535,22 @@ async function configureAppearance(ui, capture) {
   await expect(ui.dialog).toContainText('Changes applied')
   await ui.hintKind.selectOption('viewResults')
   await ui.control('viewResults.appearance.style').selectOption('middleDot')
-  await expect(ui.hintPreview('light')).toHaveText('· View retained results')
+  await expect(ui.hintPreview('light')).toHaveText('· View Retained Results')
   await ui.hintKind.selectOption('outputType')
   await expect(output('darkColor')).toHaveValue(accent.dark)
-  await ui.button('Reset Output type appearance').click()
+  await ui.button('Reset Appearance for Output Type').click()
   for (const field of ['style', 'fontSize', 'opacity']) await expect(output(field)).toHaveValue('inherit')
   for (const field of ['darkColor', 'lightColor']) await expect(output(field)).toHaveValue('')
   await expect(ui.hintPreview('dark')).toHaveAttribute('data-style', 'softFill')
   await ui.hintKind.selectOption('viewResults')
-  await expect(ui.hintPreview('dark')).toHaveText('· View retained results')
-  await ui.button('Reset View results appearance').click()
+  await expect(ui.hintPreview('dark')).toHaveText('· View Retained Results')
+  await ui.button('Reset Appearance for View Results').click()
   await ui.hintKind.selectOption('outputType')
 }
 
 async function configure(page, application, failures) {
   await palette(page, 'Configure Query Hint…')
-  await option(page, 'Output type').click()
+  await option(page, 'Output Type').click()
   const view = await dialogWindow(application, 'Options')
   if (view !== page) view.on('pageerror', error => failures.push(error.message))
   const ui = queryHintOptions(view)
@@ -570,7 +570,7 @@ async function configure(page, application, failures) {
     await expect(ui.control(control)).toBeInViewport()
     await capture(name)
   }
-  await ui.button('Reset Output type including provider overrides').click()
+  await ui.button('Reset Hint for Output Type including provider overrides').click()
   await expect(mode).toHaveValue('inherit')
   await expect(ui.control('nullability.origin')).toBeChecked()
   const states = ui.control('nullability.states')
@@ -604,7 +604,7 @@ async function configure(page, application, failures) {
   await ui.control('trace.sqlserver.mode').selectOption('always')
   await move('trace', 'Tracing')
   await ui.control('trace.trigger').selectOption('command')
-  await ui.button('Reset Trace column references including provider overrides').click()
+  await ui.button('Reset Hint for Trace Column References including provider overrides').click()
   await expect(ui.control('trace.trigger')).toHaveValue('caret')
   await capture('tracing')
   await ui.control('trace.navigation').focus()
@@ -711,13 +711,13 @@ async function configure(page, application, failures) {
   await expect(ui.preview).toContainText('Current statement')
   await ui.preview.scrollIntoViewIfNeeded()
   await capture('preset-preview')
-  await ui.button('Use preset').click()
-  await expect(ui.button('Undo preset')).toBeEnabled()
-  await ui.button('Undo preset').click()
+  await ui.button('Use Preset').click()
+  await expect(ui.button('Undo Preset')).toBeEnabled()
+  await ui.button('Undo Preset').click()
   await expect(ui.preview).toContainText('Current statement')
   await ui.preset.selectOption('quiet')
   await expect(ui.preview).toContainText('On demand')
-  await ui.button('Use preset').click()
+  await ui.button('Use Preset').click()
   await ui.search.fill('CodeLens')
   await expect(ui.heading).toContainText('Search')
   await capture('search')
@@ -734,7 +734,7 @@ async function configure(page, application, failures) {
   // Race a real write in the owning window against this draft. Preserve the other unsaved changes.
   await settings(page, { maxItems: 1600 })
   await ui.button('Apply').click()
-  await expect(ui.conflict).toContainText('Maximum items to display')
+  await expect(ui.conflict).toContainText('Maximum Items to Display')
   await capture('conflict')
   await ui.button('Use saved values').click()
   await expect(ui.control('maxItems')).toHaveValue('1600')
@@ -764,7 +764,7 @@ async function checkCtePreview(page, mod, languageCalls, provider, connectionId)
   const modal = name => page.getByRole('dialog', { name: 'Preview CTE ' + name, exact: true })
   await actions.filter({ hasText: 'Preview CTE remote_prices' }).click()
   await expect(modal('remote_prices').getByLabel('SQL preview')).toContainText('store_prices')
-  await expect(modal('remote_prices').getByRole('button', { name: 'Run preview' })).toHaveCount(0)
+  await expect(modal('remote_prices').getByRole('button', { name: 'Run Preview' })).toHaveCount(0)
   await modal('remote_prices').screenshot({ path: imagePath(provider + '-cte-inspect') })
   await modal('remote_prices').getByRole('button', { name: 'Close' }).click()
 
@@ -797,7 +797,7 @@ async function checkCtePreview(page, mod, languageCalls, provider, connectionId)
   await dialog.screenshot({ path: imagePath(provider + '-cte-expanded') })
   expect(await activity(languageCalls)).toEqual(before)
 
-  await dialog.getByRole('button', { name: 'Run preview' }).click()
+  await dialog.getByRole('button', { name: 'Run Preview' }).click()
   await expect(gridCell(resultGrid(page), 0, 0)).toHaveText('24')
   const calls = (await languageCalls('query.execute')).slice(before[0])
   expect(calls).toHaveLength(1)
@@ -829,9 +829,9 @@ async function checkCtePreview(page, mod, languageCalls, provider, connectionId)
   await actions.filter({ hasText: 'Preview CTE basis' }).click()
   const failure = modal('basis')
   await expect(failure.getByLabel('SQL to execute')).toHaveText(generated)
-  await failure.getByRole('button', { name: 'Run preview', exact: true }).click()
+  await failure.getByRole('button', { name: 'Run Preview', exact: true }).click()
   await expect(failure).toBeHidden()
-  const jump = messages(page).getByRole('button', { name: 'Go to line 5', exact: true })
+  const jump = messages(page).getByRole('button', { name: 'Go to Line 5', exact: true })
   await expect(jump).toBeEnabled()
   const retry = (await languageCalls('query.execute')).at(-1).params
   expect(retry.sql.replaceAll('\r\n', '\n')).toBe(generated)
@@ -846,7 +846,7 @@ async function checkCtePreview(page, mod, languageCalls, provider, connectionId)
   const highlighted = failure.getByLabel('SQL preview')
   await expect(highlighted).toHaveText(generated)
   await expect(highlighted.getByText(generated.split('\n')[4], { exact: true })).toBeVisible()
-  await expect(failure.getByRole('button', { name: 'Run preview' })).toHaveCount(0)
+  await expect(failure.getByRole('button', { name: 'Run Preview' })).toHaveCount(0)
   await failure.screenshot({ path: imagePath(provider + '-cte-line') })
   await failure.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(failure).toBeHidden()
@@ -1017,7 +1017,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     } finally {
       await history.evaluate((panel, width) => { panel.style.maxWidth = width }, before)
     }
-    await expect(history.getByRole('button', { name: 'Show all entries' })).toBeVisible()
+    await expect(history.getByRole('button', { name: 'Show All Entries' })).toBeVisible()
     const entries = history.getByRole('listbox', { name: 'Query history entries', exact: true })
     const selected = entries.getByRole('option', { selected: true })
     await expect(selected).toHaveCount(1)
@@ -1029,12 +1029,12 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await expect(shows('View in Query History')).toHaveCount(0)
   }
   const openPlan = async kind => {
-    const link = shows('View ' + kind + ' plan · Batch 1, iteration 1')
+    const link = shows((kind === 'estimated' ? 'View Estimated Plan' : 'View Actual Plan') + ' · Batch 1, iteration 1')
     await expect(link).toBeVisible()
     await captureEditor(page, 'sqlserver-' + kind + '-link', 170, 1200)
     await link.click()
     const plans = queryHintPlanHistory(page)
-    await expect(plans.getByRole('combobox', { name: 'Retained plan', exact: true })).toBeVisible()
+    await expect(plans.getByRole('combobox', { name: 'Snapshot (Retained Plan)', exact: true })).toBeVisible()
     await expect(plans).toContainText(kind === 'estimated' ? 'Estimated plan request' : 'Completed Extended Events capture')
     await expect(planCanvas(plans).locator('canvas')).toBeVisible({ timeout: 15_000 })
     await expect(plans.getByText('Preparing execution plans…', { exact: true })).toBeHidden()
@@ -1055,8 +1055,8 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   await expect(shows('Ran just now')).toBeVisible()
   await expect(shows('Elapsed 42 ms')).toBeVisible()
   await expect(shows('1 row returned')).toBeVisible()
-  await expect(shows('View retained results')).toBeVisible()
-  if (big) await expect(shows('View BigQuery job')).toBeVisible()
+  await expect(shows('View Retained Results')).toBeVisible()
+  if (big) await expect(shows('View BigQuery Job')).toBeVisible()
   expect((await languageCalls('query.execute')).at(-1).params.runHints).toMatchObject({ session: 'reuse', schema: true })
   await hide()
   await expect(shows('View in Query History')).toBeVisible()
@@ -1079,13 +1079,13 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     'viewResults.appearance.style': 'brackets', 'viewResults.appearance.fontSize': '13',
     'viewResults.appearance.opacity': '100', 'viewResults.appearance.darkColor': accent.dark
   }
-  const view = shows('View retained results')
+  const view = shows('View Retained Results')
   if (!big) {
     const analyzed = (await languageCalls('language.queryHints')).length
     await page.mouse.move(0, 0)
     await settings(page, resultStyle)
-    await expect(view).toHaveText('[View retained results]')
-    await expect(view).toHaveAccessibleName('View retained results')
+    await expect(view).toHaveText('[View Retained Results]')
+    await expect(view).toHaveAccessibleName('View Retained Results')
     await expect.poll(() => painted(view)).toEqual([{ size: 13, ink: [255, 205, 128], opacity: 100, fill: 0 }])
     await expect(shows('Elapsed 42 ms')).toHaveText('Elapsed 42 ms')
     await captureEditor(page, 'style-action', 170, 1200)
@@ -1097,12 +1097,12 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   await hide()
   if (!big) {
     await settings(page, resetKeys(resultStyle))
-    await expect(view).toHaveText('View retained results')
+    await expect(view).toHaveText('View Retained Results')
     await expect.poll(() => painted(view)).toMatchObject([{ size: 12, opacity: 85, fill: 9 }])
   }
   expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs)
   if (big) {
-    await shows('View BigQuery job').click()
+    await shows('View BigQuery Job').click()
     await expect(queryHintJobDetails(page)).toContainText(hintJob.jobId)
     await expect(queryHintJobDetails(page)).toContainText('orders')
     await expect(gridCell(liveGrid(page, 'Jobs'), 0, 1)).toHaveText(hintJob.jobId)
@@ -1112,21 +1112,21 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     expect(lookups[0].params).toMatchObject({ jobId: hintJob.jobId, location: hintJob.location })
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintJobDetails(page)).toBeHidden()
-    await expect(shows('View retained results')).toBeVisible()
-    await expect(shows('Check BigQuery plan')).toHaveCount(0)
+    await expect(shows('View Retained Results')).toBeVisible()
+    await expect(shows('Check BigQuery Plan')).toHaveCount(0)
 
     // The statement link uses its own settings and a single metadata read, independent of Job History.
     const saved = (await page.evaluate(() => window.varia.getSettings())).value.values
     await settings(page, { 'viewJob.mode': 'off', 'viewPlan.mode': 'always', 'viewPlan.priority': 100 })
-    await expect(shows('Check BigQuery plan')).toBeVisible()
-    await expect(shows('View BigQuery job')).toHaveCount(0)
-    await expect(shows('Check BigQuery plan')).not.toContainText(hintJob.jobId)
+    await expect(shows('Check BigQuery Plan')).toBeVisible()
+    await expect(shows('View BigQuery Job')).toHaveCount(0)
+    await expect(shows('Check BigQuery Plan')).not.toContainText(hintJob.jobId)
     await captureEditor(page, 'bigquery-check-plan', 170, 1200)
     await settings(page, { 'viewPlan.showJobId': true, 'appearance.maxWidth': 500 })
-    await expect(shows('Check BigQuery plan')).toContainText(hintJob.jobId)
+    await expect(shows('Check BigQuery Plan')).toContainText(hintJob.jobId)
     await captureEditor(page, 'bigquery-plan-id', 170, 1200)
     expect(await languageCalls('bigquery.jobs.plan')).toHaveLength(plans)
-    await shows('Check BigQuery plan').click()
+    await shows('Check BigQuery Plan').click()
     await expect(queryHintPlan(page)).toContainText(hintJob.jobId)
     await expect(queryHintPlan(page)).toContainText('S00: Input')
     await expect(queryHintPlan(page)).toContainText('varia-fake.sales.orders')
@@ -1138,7 +1138,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintPlan(page)).toBeHidden()
     // A second lookup has no stages. Never reopen the prior viewer from cache.
-    await shows('Check BigQuery plan').click()
+    await shows('Check BigQuery Plan').click()
     const unavailable = toasts(page).filter({ hasText: 'No execution plan is available for this BigQuery job.' })
     await expect(unavailable).toBeVisible()
     await expect(queryHintPlan(page)).toBeHidden()
@@ -1151,14 +1151,14 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
       'viewPlan.priority': saved['textEditor.queryHints.viewPlan.priority'],
       'appearance.maxWidth': saved['textEditor.queryHints.appearance.maxWidth']
     })
-    await expect(shows('Check BigQuery plan')).toHaveCount(0)
-    await expect(shows('View BigQuery job')).toBeVisible()
-    await expect(shows('View retained results')).toBeVisible()
+    await expect(shows('Check BigQuery Plan')).toHaveCount(0)
+    await expect(shows('View BigQuery Job')).toBeVisible()
+    await expect(shows('View Retained Results')).toBeVisible()
   }
   // Revoking just the schema permission must not discard independent run facts or resurrect metadata.
   await settings(page, { resultSchema: false })
   if (!big) await expect(labels(page).filter({ hasText: 'varchar(64)' })).toBeVisible()
-  await expect(shows('View retained results')).toBeVisible()
+  await expect(shows('View Retained Results')).toBeVisible()
   await settings(page, { resultSchema: true })
   if (!big) await expect(labels(page).filter({ hasText: 'varchar(64)' })).toBeVisible()
   await pasteScript(page, mod, original + ' ')
@@ -1172,16 +1172,16 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await pasteScript(page, mod, hintInsert)
     await execute()
     await expect(shows('1 row affected')).toBeVisible()
-    await expect(shows('View retained results')).toHaveCount(0)
+    await expect(shows('View Retained Results')).toHaveCount(0)
     await expect(shows('Elapsed 42 ms')).toBeVisible()
     await hide()
     await captureEditor(page, 'sqlserver-affected')
     await pasteScript(page, mod, original)
     const estimates = (await languageCalls('plans.estimate')).length
     await palette(page, 'Display Estimated Execution Plan')
-    await expect(shows('View estimated plan · Batch 1, iteration 1')).toBeVisible()
+    await expect(shows('View Estimated Plan · Batch 1, iteration 1')).toBeVisible()
     await expect(shows('Ran just now')).toHaveCount(0)
-    await expect(shows('View actual plan')).toHaveCount(0)
+    await expect(shows('View Actual Plan')).toHaveCount(0)
     expect((await languageCalls('plans.estimate')).at(-1).params.observeScope).toBe(true)
     await openPlan('estimated')
     expect(await languageCalls('plans.estimate')).toHaveLength(estimates + 1)
@@ -1190,7 +1190,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   // A script has a fourth whole-run action. On narrow desktops explicitly
   // exercise the brief duration and grid labels so no action is lost to overflow.
   const brief = big && narrow
-  const resultLink = brief ? 'View results' : 'View retained results'
+  const resultLink = brief ? 'View Results' : 'View Retained Results'
   const batch = {
     ...brief ? { 'appearance.fontSize': 11, 'duration.detail': 'brief', 'viewResults.detail': 'brief' } : {},
     'duration.includeBatch': true, 'viewResults.includeBatch': true, 'viewHistory.includeBatch': true, 'viewJob.children': false,
@@ -1207,17 +1207,17 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   await expect(shows('Ran just now')).toHaveCount(0)
   await hide()
   if (big) {
-    await expect(shows('Script · View BigQuery job')).toBeVisible()
+    await expect(shows('Script · View BigQuery Job')).toBeVisible()
     await expect(queryHintOverflow(page)).toHaveCount(0)
-    await expect(shows('Check BigQuery plan')).toHaveCount(0)
-    await expect(shows('Result 1 · View BigQuery job')).toHaveCount(0)
-    await expect(shows('Result 2 · View BigQuery job')).toHaveCount(0)
+    await expect(shows('Check BigQuery Plan')).toHaveCount(0)
+    await expect(shows('Result 1 · View BigQuery Job')).toHaveCount(0)
+    await expect(shows('Result 2 · View BigQuery Job')).toHaveCount(0)
     await settings(page, { 'viewJob.children': true })
-    await expect(shows('Result 1 · View BigQuery job')).toBeVisible()
-    await expect(shows('Result 2 · View BigQuery job')).toBeVisible()
+    await expect(shows('Result 1 · View BigQuery Job')).toBeVisible()
+    await expect(shows('Result 2 · View BigQuery Job')).toBeVisible()
     await expect(queryHintOverflow(page)).toHaveCount(0)
     // Neither the script nor its children have an independently verified plan statement.
-    await expect(shows('Check BigQuery plan')).toHaveCount(0)
+    await expect(shows('Check BigQuery Plan')).toHaveCount(0)
     expect(await languageCalls('bigquery.jobs.plan')).toHaveLength(plans + 2)
   }
   const historyLink = group + ' · View in Query History'
@@ -1238,7 +1238,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
   await hide()
   if (big) {
     expect(await languageCalls('bigquery.jobs.get')).toHaveLength(jobs + 1)
-    await shows('Result 2 · View BigQuery job').click()
+    await shows('Result 2 · View BigQuery Job').click()
     await expect(queryHintJobDetails(page)).toContainText(scriptJob.jobId + '_2')
     await expect(queryHintJobDetails(page)).toContainText('returns')
     await expect(gridCell(liveGrid(page, 'Jobs'), 0, 1)).toHaveText(scriptJob.jobId + '_2')
@@ -1246,7 +1246,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     expect((await languageCalls('bigquery.jobs.get')).at(-1).params).toMatchObject({ jobId: scriptJob.jobId + '_2', location: 'US' })
     await page.keyboard.press(mod === 'Meta' ? 'Meta+W' : 'Control+F4')
     await expect(queryHintJobDetails(page)).toBeHidden()
-    await shows('Script · View BigQuery job').click()
+    await shows('Script · View BigQuery Job').click()
     await expect(queryHintJobDetails(page)).toContainText(scriptJob.jobId)
     const grid = liveGrid(page, 'Jobs')
     await expect(gridCell(grid, 0, 1)).toHaveText('▸ ' + scriptJob.jobId)
@@ -1283,7 +1283,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await execute()
     await expect(resultGrid(page)).toBeVisible()
     await expect(shows('1 row returned · truncated')).toBeVisible()
-    const clipped = shows('View retained results · truncated')
+    const clipped = shows('View Retained Results · truncated')
     await expect(clipped).toHaveAttribute('aria-description', /columns omitted/)
     await hide()
     await captureEditor(page, 'bigquery-truncated', 150, 960)
@@ -1291,7 +1291,7 @@ async function checkRunHints(page, mod, languageCalls, provider, connectionId) {
     await expect(shows('1 row returned')).toHaveCount(0)
     await expect(clipped).toBeVisible()
     await palette(page, 'Inspect Query Hints')
-    await expect(option(page, 'View retained results · truncated')).toContainText('columns omitted')
+    await expect(option(page, 'View Retained Results · truncated')).toContainText('columns omitted')
     await quickInput(page).screenshot({ path: imagePath('bigquery-omitted-columns') })
     await page.keyboard.press('Escape')
     await expect(quickInput(page)).toBeHidden()
@@ -1324,9 +1324,9 @@ async function checkInspection(page, mod, languageCalls, provider) {
     }).toBe(true)
   }
   const cases = [
-    ['cteColumns', 'sales · 1 column'], ['cteReferences', 'sales · 1 reference'], ['cteSchema', 'sales · View schema'],
+    ['cteColumns', 'sales · 1 column'], ['cteReferences', 'sales · 1 reference'], ['cteSchema', 'sales · View Schema'],
     ['tempColumns', stage + ' · 1 column'], ['tempReads', stage + ' · 1 read statement'],
-    ['tempWrites', stage + ' · 1 write statement'], ['tempSchema', stage + ' · View schema'],
+    ['tempWrites', stage + ' · 1 write statement'], ['tempSchema', stage + ' · View Schema'],
     ['objectKind', table + ' · table'], ['objectColumns', table + ' · 4 columns'],
     ...sql ? [['objectIndexes', table + ' · 2 indexes']] : [], ['objectPeek', 'Peek ' + table]
   ]
@@ -1706,7 +1706,7 @@ async function checkWildcards(page, mod, languageCalls) {
   await captureEditor(page, 'star-count')
   await settings(page, { 'starPreview.mode': 'always', 'starCount.mode': 'off' })
   const actions = queryHintActions(page)
-  await expect(actions).toHaveText('Preview columns')
+  await expect(actions).toHaveText('Preview Columns')
   await expect(labels(page)).toHaveCount(0)
   await captureEditor(page, 'star-preview-action')
   await actions.click()
@@ -1803,9 +1803,9 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await settings(page, { enabled: true, defaultMode: 'off', typingPause: 100 })
   await checkMenu(page)
   await palette(page, 'Set Query Hint Visibility for This Tab…')
-  await expect(option(page, 'Output type')).toBeVisible()
+  await expect(option(page, 'Output Type')).toBeVisible()
   await quickInput(page).screenshot({ path: imagePath('kinds') })
-  await option(page, 'Output type').click()
+  await option(page, 'Output Type').click()
   await expect(option(page, 'Always')).toBeVisible()
   await quickInput(page).screenshot({ path: imagePath('tab-visibility') })
   // The startup and test-only UI ran disabled, then the entire picker flow ran with every family Off.
@@ -1837,9 +1837,9 @@ export async function checkSqlServerHints(page, mod, application, languageCalls,
   await page.keyboard.press('Enter')
   await expect.poll(async () => (await snapshot(page)).selections[0]).toMatchObject({ positionLineNumber: 3, positionColumn: 6 })
   await palette(page, 'Hide This Kind of Query Hint…')
-  await expect(option(page, 'Output type')).toBeVisible()
+  await expect(option(page, 'Output Type')).toBeVisible()
   await quickInput(page).screenshot({ path: imagePath('hide') })
-  await option(page, 'Output type').click()
+  await option(page, 'Output Type').click()
   await expect(labels(page)).toHaveCount(0)
   await palette(page, 'Restore Query Hint Defaults for This Tab')
   await expect(quickInput(page)).toBeHidden()
@@ -2008,7 +2008,7 @@ async function checkDescribeHints(page, mod, languageCalls, connectionId) {
     'appearance.statementDensity': 'full', 'appearance.icons': true
   })
   await expect(labels(page)).toHaveText(['tinyint'])
-  const action = queryHintActions(page).filter({ hasText: 'Describe output schema…' })
+  const action = queryHintActions(page).filter({ hasText: 'Describe Output Schema…' })
   await expect(action).toHaveCount(0)
   await palette(page, 'Show Query Hints Now')
   await expect(action).toBeVisible()
@@ -2025,7 +2025,7 @@ async function checkDescribeHints(page, mod, languageCalls, connectionId) {
   expect(await calls()).toHaveLength(0)
 
   await settings(page, { 'describeSchema.mode': 'always', 'appearance.statementDensity': 'compact', 'appearance.icons': false })
-  const compact = queryHintActions(page).filter({ hasText: 'Describe schema…' })
+  const compact = queryHintActions(page).filter({ hasText: 'Describe Schema…' })
   await expect(compact).toBeVisible()
   await captureEditor(page, 'describe-compact')
   await compact.click()
@@ -2256,7 +2256,7 @@ export async function checkBigQueryHints(page, mod, languageCalls, connectionId)
   const lookups = (await languageCalls('language.lookup')).length
   await settings(page, { enabled: true, defaultMode: 'off', 'starCount.mode': 'always', 'starPreview.mode': 'always' })
   await expect(labels(page)).toHaveText('4 columns')
-  await expect(queryHintActions(page)).toHaveText('Preview columns')
+  await expect(queryHintActions(page)).toHaveText('Preview Columns')
   await captureEditor(page, 'bigquery-star-count')
   await queryHintActions(page).click()
   await expect(quickInputRows(page)).toHaveCount(4)
@@ -2308,7 +2308,7 @@ async function checkEstimateHints(page, mod, languageCalls) {
   await page.keyboard.press(editorDocumentKeys.bottom)
   await page.keyboard.type(' ')
   await page.keyboard.press('Backspace')
-  await expect(actions).toHaveText(['Estimated 5.00 GiB scanned', 'Estimated $0.03 on demand', 'View estimate'])
+  await expect(actions).toHaveText(['Estimated 5.00 GiB scanned', 'Estimated $0.03 on demand', 'View Estimate'])
   await captureEditor(page, 'estimate')
   await palette(page, 'Inspect Query Hints')
   await expect(option(page, 'Type STRING')).toContainText('BigQuery estimate')
@@ -2316,7 +2316,7 @@ async function checkEstimateHints(page, mod, languageCalls) {
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toBeHidden()
   expect(await dryRuns()).toBe(requests + 1)
-  await actions.filter({ hasText: 'View estimate' }).click()
+  await actions.filter({ hasText: 'View Estimate' }).click()
   await expect(option(page, 'US on-demand pricing')).toBeVisible()
   await quickInput(page).screenshot({ path: imagePath('estimate-details') })
   await page.keyboard.press('Escape')
@@ -2329,7 +2329,7 @@ async function checkEstimateHints(page, mod, languageCalls) {
   await expect(actions).toHaveText('Estimated 5,120 MiB scanned')
   await captureEditor(page, 'estimate-bytes')
   await settings(page, { 'scanBytes.mode': 'off', 'estimateDetails.mode': 'always' })
-  await expect(actions).toHaveText('View estimate')
+  await expect(actions).toHaveText('View Estimate')
   await actions.click()
   await expect(quickInputRows(page)).toHaveCount(2)
   await expect(quickInput(page)).not.toContainText(/\$|GiB|MiB|on-demand pricing/)
@@ -2358,9 +2358,9 @@ async function checkEstimateHints(page, mod, languageCalls) {
   await settings(page, { 'scanBytes.mode': 'always', 'scanBytes.unit': 'auto' })
   await pasteScript(page, mod, groupedSample)
   await page.keyboard.press('Escape')
-  await expect(actions).toHaveText(['Lower bound ≈ 8.00 GiB scanned', 'View estimate'])
+  await expect(actions).toHaveText(['Lower bound ≈ 8.00 GiB scanned', 'View Estimate'])
   await captureEditor(page, 'estimate-lower-bound')
-  await actions.filter({ hasText: 'View estimate' }).click()
+  await actions.filter({ hasText: 'View Estimate' }).click()
   await expect(quickInputRows(page)).toHaveText([
     'Document dry run', 'Lower bound. The query may process more data.', 'Lower bound ≈ 8.00 GiB scanned'
   ])

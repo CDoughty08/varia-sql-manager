@@ -649,7 +649,7 @@ export function KindBadge({ kind }: { readonly kind: string }) {
 /** A visible, removable database scope so a database-menu search never silently narrows the server's results. */
 export function DatabaseScope({ database, onClear }: { readonly database: string; readonly onClear: () => void }) {
   return <div className="object-search-database-scope" role="group" aria-label="Database scope">
-    <span>Database</span><button type="button" className="chip" title="Search all databases" aria-label={`Clear database scope: ${displayText(database)}`} onClick={onClear}>
+    <span>Database</span><button type="button" className="chip" title="Search All Databases" aria-label={`Clear Database Scope: ${displayText(database)}`} onClick={onClear}>
       <Icon name="database" /><bdi>{displayText(database)}</bdi><Icon name="close" />
     </button>
   </div>
@@ -661,7 +661,7 @@ export function BigQueryScope({ project, dataset, onClear }: { readonly project:
   const label = hasDataset ? displayText(`${project}.${dataset}`) : displayText(project)
   return <div className="object-search-database-scope" role="group" aria-label={hasDataset ? 'Dataset scope' : 'Project scope'}>
     <span>{hasDataset ? 'Dataset' : 'Project'}</span>
-    <button type="button" className="chip" title={hasDataset ? 'Search all datasets and projects' : 'Search all projects'} aria-label={`Clear ${hasDataset ? 'dataset' : 'project'} scope: ${label}`} onClick={onClear}>
+    <button type="button" className="chip" title={hasDataset ? 'Search All Datasets and Projects' : 'Search All Projects'} aria-label={`Clear ${hasDataset ? 'dataset' : 'project'} scope: ${label}`} onClick={onClear}>
       <Icon name={hasDataset ? 'database' : 'project'} /><bdi>{label}</bdi><Icon name="close" />
     </button>
   </div>
@@ -1277,7 +1277,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const diskLimitButton = diskNote ? <> <button type="button" className="object-search-link" onClick={openDiskLimit}>Open {settingDef('objectExplorer.search.diskLimitMiB').label}</button></> : null
   const unbuilt = unindexedServers(spanning ? workbench.connections.live().map(connection => connection.id) : workbench.connections.isLive(state.connectionId) ? [state.connectionId] : [],
     indexes, spanning ? undefined : result?.index)
-  const buildIndex = unbuilt.length ? <> <button type="button" className="object-search-build" onClick={() => { for (const id of unbuilt) objectSearch.build(id) }}>{unbuilt.length > 1 ? 'Build indexes' : 'Build index'}</button></> : null
+  const buildIndex = unbuilt.length ? <> <button type="button" className="object-search-build" onClick={() => { for (const id of unbuilt) objectSearch.build(id) }}>{unbuilt.length > 1 ? 'Build Indexes' : 'Build Index'}</button></> : null
   const paneSummary = result && asked && !state.requestId && !state.error && !result.problem && !result.partial
     ? `${count(result.total, 'result')} · ${indexedCount(result.index)}` : summary
   // Object Explorer's band searches the server of the tree's selection, which it names once there is another it could be. What is
@@ -1444,7 +1444,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           </section>
         })}
       </div>
-      : <ul ref={setListRef} role="listbox" data-search-hits className="object-search-hits" aria-label={pane ? 'Search results' : 'Results'} {...listEvents}>
+      : <ul ref={setListRef} role="listbox" data-search-hits className="object-search-hits" aria-label={pane ? 'Search Results' : 'Results'} {...listEvents}>
         {renderItems(layoutModel.singleItems, layoutModel.totalHeight, 0, pinHitIndex !== undefined ? layoutModel.singleLocalByHit.get(pinHitIndex) : undefined)}
       </ul>
   const openPaneInTab = () => {
@@ -1459,17 +1459,17 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       if (!list.current?.contains(event.target as Node)) onChromeMouseDown?.(event)
     }}>
       <div className="object-search-bar">
-        <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
+        <SearchField inputRef={inputRef} className="object-search-field" landmark data-object-search-focus label={pane ? 'Search in Object Explorer' : 'Search Objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search Objects' : 'Object name or text in definitions'}
           maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} aria-invalid={invalid || undefined} onChange={text => set({ text })} onKeyDown={onInputKey}>
           {pane ? <SearchPopover label={`Search options${optionsActive ? ': active' : ''}`} title="Search options" icon="settings-gear" compact active={optionsActive}>
             {(['caseSensitive', 'wholeWord', 'regex'] as const).map((key, index) => <label key={key} className="object-search-check">
-              <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match Case', 'Match Whole Word', 'Use Regular Expression'][index]}</span>
+              <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match case', 'Match whole word', 'Use regular expression'][index]}</span>
             </label>)}
             <label className="object-search-check" title={fuzzyTitle}>
-              <input type="checkbox" checked={state.fuzzy && !state.regex} disabled={state.regex} onChange={() => set({ fuzzy: !state.fuzzy })} /><span>{fuzzyLabel}</span>
+              <input type="checkbox" checked={state.fuzzy && !state.regex} disabled={state.regex} onChange={() => set({ fuzzy: !state.fuzzy })} /><span>Fuzzy match</span>
             </label>
             <label className="object-search-check" title={ignoreDeclarationTitle}>
-              <input type="checkbox" checked={state.ignoreDeclaration && state.scope !== 'names'} disabled={state.scope === 'names'} onChange={() => set({ ignoreDeclaration: !state.ignoreDeclaration })} /><span>{ignoreDeclarationLabel}</span>
+              <input type="checkbox" checked={state.ignoreDeclaration && state.scope !== 'names'} disabled={state.scope === 'names'} onChange={() => set({ ignoreDeclaration: !state.ignoreDeclaration })} /><span>Ignore object declaration</span>
             </label>
           </SearchPopover> : <>{toggle('caseSensitive', 'Match Case', 'case-sensitive')}{toggle('wholeWord', 'Match Whole Word', 'whole-word')}{toggle('regex', 'Use Regular Expression', 'regex')}{toggle('fuzzy', fuzzyLabel, 'fuzzy-match', fuzzyTitle)}{toggle('ignoreDeclaration', ignoreDeclarationLabel, 'references', ignoreDeclarationTitle)}</>}
         </SearchField>
@@ -1498,7 +1498,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           {showHits && state.coldScanning && <> <button type="button" className="object-search-link" onClick={() => objectSearch.stopColdSearch(searchId)}>Stop</button></>}
           {showHits && state.exactOnDisk && <> · <button type="button" className="object-search-link" onClick={() => objectSearch.jumpToHitKey(searchId, state.exactOnDisk!.key)}>Exact match on disk: {displayText(state.exactOnDisk.label)}</button></>}
         </p>
-        <button type="button" className="icon-button" aria-pressed={!detailsHidden} aria-label="Details pane" title={detailsHidden ? 'Show the details pane' : 'Hide the details pane'}
+        <button type="button" className="icon-button" aria-pressed={!detailsHidden} aria-label="Details Pane" title={detailsHidden ? 'Show the details pane' : 'Hide the details pane'}
           onClick={() => searchDetails.setHidden(!detailsHidden)}><Icon name="split-horizontal" /></button>
       </div>}
       {pane && showHits && !state.requestId && !state.error && result?.onDisk && !result.problem && <p className="object-search-on-disk">

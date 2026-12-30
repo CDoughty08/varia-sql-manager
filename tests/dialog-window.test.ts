@@ -385,11 +385,11 @@ describe('DialogWindow', () => {
     const doc = fake.child.document
     expect(doc.title).toBe('Execute SQL Task')
 
-    const maxBtn = doc.querySelector<HTMLButtonElement>('.dialog-titlebar [aria-label="Maximize window"]')
+    const maxBtn = doc.querySelector<HTMLButtonElement>('.dialog-titlebar [aria-label="Maximize Window"]')
     expect(maxBtn).not.toBeNull()
     await act(async () => { maxBtn!.click() })
     expect(toggleDialogMaximize).toHaveBeenCalledWith(winName)
-    expect(doc.querySelector('.dialog-titlebar [aria-label="Restore window"]')).not.toBeNull()
+    expect(doc.querySelector('.dialog-titlebar [aria-label="Restore Window"]')).not.toBeNull()
 
     // Resizing while maximized does not overwrite saved normal bounds.
     rememberDialogWindowBounds('ssisEditor', { x: 120, y: 80, width: 1060, height: 760 })
@@ -403,7 +403,7 @@ describe('DialogWindow', () => {
     const titlebar = doc.querySelector<HTMLDivElement>('.dialog-titlebar')!
     await act(async () => { titlebar.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
     expect(toggleDialogMaximize).toHaveBeenCalledTimes(2)
-    expect(doc.querySelector('.dialog-titlebar [aria-label="Maximize window"]')).not.toBeNull()
+    expect(doc.querySelector('.dialog-titlebar [aria-label="Maximize Window"]')).not.toBeNull()
   })
   it('supports fallback maximize/restore toggle and renders synchronously without WorkbenchProvider', () => {
     const host = document.createElement('div')
@@ -424,11 +424,11 @@ describe('DialogWindow', () => {
     const backdrop = host.querySelector<HTMLDivElement>('.modal-backdrop')
     expect(backdrop).not.toBeNull()
     expect(backdrop?.dataset.maximized).toBeUndefined()
-    const maxBtn = host.querySelector<HTMLButtonElement>('[aria-label="Maximize dialog"]')
+    const maxBtn = host.querySelector<HTMLButtonElement>('[aria-label="Maximize Dialog"]')
     expect(maxBtn).not.toBeNull()
     act(() => { maxBtn!.click() })
     expect(backdrop?.dataset.maximized).toBe('true')
-    expect(host.querySelector('[aria-label="Restore dialog"]')).not.toBeNull()
+    expect(host.querySelector('[aria-label="Restore Dialog"]')).not.toBeNull()
   })
   it('returns focus to a parent dialog window when a nested child dialog closes', async () => {
     const parentDialog = { closed: false, focus: vi.fn() } as unknown as Window
@@ -481,7 +481,7 @@ describe('DialogWindow', () => {
     // Queue a pending resize save, then click Maximize: normal bounds are saved first and pending timer is canceled.
     Object.assign(fake.child, { innerWidth: 1080, innerHeight: 770, outerWidth: 1080, outerHeight: 770 })
     await act(async () => { fake.emit('resize') })
-    await act(async () => { doc.querySelector<HTMLButtonElement>('[aria-label="Maximize window"]')!.click() })
+    await act(async () => { doc.querySelector<HTMLButtonElement>('[aria-label="Maximize Window"]')!.click() })
 
     // OS fires a resize with DPI/multi-monitor mismatched outerWidth (< availWidth - 4) while IPC is in flight and after it resolves.
     Object.assign(fake.child, { innerWidth: 1536, innerHeight: 864, outerWidth: 1536, outerHeight: 864 })
@@ -490,14 +490,14 @@ describe('DialogWindow', () => {
     await act(async () => { fake.emit('resize'); vi.advanceTimersByTime(500) })
 
     // Button stays Restore window and saved normal bounds were NOT clobbered with 1536x864.
-    expect(doc.querySelector('[aria-label="Restore window"]')).not.toBeNull()
+    expect(doc.querySelector('[aria-label="Restore Window"]')).not.toBeNull()
     expect(JSON.parse(localStorage.getItem('varia.dialogWindow.ssisEditor') ?? '{}')).toEqual({ x: 120, y: 80, width: 1080, height: 770 })
 
     // Unmounting while a maximize toggle is in flight (after DPI-mismatched OS resize) must not overwrite saved normal bounds.
-    await act(async () => { doc.querySelector<HTMLButtonElement>('[aria-label="Restore window"]')!.click() })
+    await act(async () => { doc.querySelector<HTMLButtonElement>('[aria-label="Restore Window"]')!.click() })
     Object.assign(fake.child, { innerWidth: 1080, innerHeight: 770, outerWidth: 1080, outerHeight: 770 })
     await act(async () => { resolveToggle({ ok: true, value: { maximized: false } }); await Promise.resolve() })
-    await act(async () => { doc.querySelector<HTMLButtonElement>('[aria-label="Maximize window"]')!.click() })
+    await act(async () => { doc.querySelector<HTMLButtonElement>('[aria-label="Maximize Window"]')!.click() })
     Object.assign(fake.child, { innerWidth: 1600, innerHeight: 900, outerWidth: 1600, outerHeight: 900 })
     act(() => { root.unmount() })
     expect(JSON.parse(localStorage.getItem('varia.dialogWindow.ssisEditor') ?? '{}')).toEqual({ x: 120, y: 80, width: 1080, height: 770 })
@@ -641,10 +641,10 @@ describe('DialogWindow', () => {
       expect(fake.child.document.activeElement, testCase.name).toBe(expectedEl)
       if (testCase.name === 'DeployModal') {
         expect(openSpy.mock.calls[0]?.[1]).toMatch(/^varia-dialog-ssisDeploy-/)
-        expect(fake.child.document.querySelector('.dialog-titlebar [aria-label="Maximize window"]')).not.toBeNull()
+        expect(fake.child.document.querySelector('.dialog-titlebar [aria-label="Maximize Window"]')).not.toBeNull()
       } else if (testCase.name === 'ImportSsisdbModal') {
         expect(openSpy.mock.calls[0]?.[1]).toMatch(/^varia-dialog-ssisImport-/)
-        expect(fake.child.document.querySelector('.dialog-titlebar [aria-label="Maximize window"]')).not.toBeNull()
+        expect(fake.child.document.querySelector('.dialog-titlebar [aria-label="Maximize Window"]')).not.toBeNull()
       }
       act(() => { root.unmount() })
       host.remove()

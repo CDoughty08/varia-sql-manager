@@ -24,8 +24,8 @@ count top-level fields, including one for each record regardless of how many mem
 Choose **Peek** beside a table, view or routine to open its metadata. For example,
 `JOIN sales.orders AS o` can show `Peek orders AS o` on the JOIN line.
 
-After a script with several SELECTs, **Script · View BigQuery job** opens the parent in My jobs.
-**Include verified child jobs** under **View BigQuery job** adds a link for each matching SELECT.
+After a script with several SELECTs, **Script · View BigQuery Job** opens the parent in My jobs.
+**Include verified child jobs** under **View BigQuery Job** adds a link for each matching SELECT.
 If BigQuery returns only the final page or omits a child or its source position, Varia skips the
 per-statement links and combined row count. A script total **in BigQuery** requires a reported total
 for every SELECT. If one is missing, Varia can still sum rows returned or retained locally when every
@@ -34,7 +34,7 @@ See [query hints](language-services.md#query-hints) for result navigation and wh
 
 ## Connect dialog
 
-**Server type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to
+**Server Type** (SQL Server or BigQuery) sits above the details tabs on the right pane. A new dialog opens on the type connected to
 last (across both libraries; SQL Server when there is none). The arrow keys only move between the two types; Enter, Space or a
 click picks one, because picking BigQuery checks the sign-in. Switching keeps each type's fields, and a note above the
 footer offers **Undo** back to the previous type until the first edit, Reset, attempt or switch back. Choosing a history row switches to its type. BigQuery has no Connection String
@@ -44,17 +44,17 @@ tab, no Encrypt, TLS or SqlClient options and no Register server.
 | --- | --- |
 | Account line | `bigquery.account` for the chosen sign-in, 250 ms after it changes; **Check again** retries. It names the account (and the impersonated service account) or why sign-in failed. |
 | Authentication | gcloud credentials (ADC), Service account key file or Workload/workforce identity federation (below). Changing it forgets the picked file. |
-| Key file | Service account key and federation only. **Browse…** opens main's file picker (`connections-pick-key-file`); the renderer gets an opaque reference and the file's name, never its path. |
+| Key File or Configuration File | Service account key and federation only. **Browse…** opens main's file picker (`connections-pick-key-file`); the renderer gets an opaque reference and the file's name, never its path. |
 | Project | The billing project, typed or picked: the combo and **Browse** (in the sources pane) list `bigquery.projects`, up to 10 pages (10,000 projects). |
 | Location | Automatic (from the default dataset) or a BigQuery location. |
-| Default dataset | Typed or picked from the project's datasets (`connections.databases`, below), loaded when the box is focused or with its button; a dataset in another location is noted. |
-| Advanced tab | Inline properties with a modified-count badge: Maximum bytes billed (MiB, GiB or TiB, binary), Impersonate service account, Ask before running a query over the cost threshold (cleared by "Don't ask again"), and **Prompt above**, the connection's own threshold in whole GiB (empty, its placeholder naming Options' value, follows Options'; Cost, below). A value that cannot be used says why under its field, in the error color. |
+| Default Dataset | Typed or picked from the project's datasets (`connections.databases`, below), loaded when the box is focused or with its button; a dataset in another location is noted. |
+| Advanced tab | Inline properties with a modified-count badge: Maximum Bytes Billed (MiB, GiB or TiB, binary), Impersonate Service Account, Ask before running a query over the cost threshold (cleared by "Don't ask again"), and **Prompt Above**, the connection's own threshold in whole GiB (empty, its placeholder naming Options' value, follows Options'; Cost, below). A value that cannot be used says why under its field, in the error color. |
 
 **Test Connection** loads the datasets with the dialog's options (it proves sign-in and the project without creating a
 job); **Connect** opens the connection through main's connection owner like SQL Server's (receipts, reuse, the target's
-principal pin), with Labels & Custom Properties (name, colour, environment) and Auto reconnect as for SQL Server. Password fields
+principal pin), with Labels & custom properties (name, colour, environment) and Auto reconnect as for SQL Server. Password fields
 and Remember password do not exist for BigQuery: Varia keeps no BigQuery secret. Typing a saved connection's project,
-dataset and sign-in fills in its Location and Maximum bytes billed unless you set them in the form; settings that name no
+dataset and sign-in fills in its Location and Maximum Bytes Billed unless you set them in the form; settings that name no
 other saved connection show the ones the form began with. Connect and Test Connection always use the values shown. Save from a
 dialog opened for an existing connection keeps a saved Location or cap that connection lacks, and then shows it.
 
@@ -390,7 +390,7 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
 **Open Results** and **Re-attach** in Job History take you to the query for the requested project and job.
 When a query holds a detached job alongside a different result, Varia explains where the job is held and
 keeps the current result in place. Automatic recovery and reconnect update the owning query quietly.
-Use **Output hidden** to check new messages and results. Cancelling a cost prompt leaves output as it was.
+Use **Output Hidden** to check new messages and results. Cancelling a cost prompt leaves output as it was.
 
 Stopping or restarting the backend never cancels a BigQuery job; only Stop and a close that asks to cancel the job do. A
 Stop pressed while a restart waits for idle sessions to end reaches the backend being ended, if that backend holds the run. The backend and main:
@@ -441,7 +441,7 @@ In the workbench:
   sign-in, a busy session, a permission) or that ran in another project (kept for a connection to that project); another
   principal's job, one Stop cancelled or one whose results are gone is dropped. Each job is tried once per connection.
 - **The prompt.** Closing a tab, Change Connection, Disconnect, a location switch or quitting asks about a tab that
-  holds a job it runs, follows or left running, naming how long it ran and its estimate (with dollars unless Show cost as
+  holds a job it runs, follows or left running, naming how long it ran and its estimate (with dollars unless Show Cost As
   is Bytes only): Cancel the job, Leave it running, or Don't close (the default). Object Explorer's Disconnect asks about
   its query tabs first, and says there that this choice comes next, or what a remembered one does. It never
   asks about that tab's transaction: Cancel the job rolls it back, and Leave it running keeps it open in the session.
@@ -453,7 +453,7 @@ In the workbench:
   checkbox. Cancel the job waits for the job to stop, then ends the session; a commit before the cancel, an unknown
   outcome or a session that could not be ended is shown in the tab's Messages, or as a notification once the tab is
   gone. A tab not connected has its jobs cancelled through its saved connection's credentials
-  (`session.cancelRestoredJobs`). Leave it running drops the tab's records and shows the job ids with Copy Job IDs.
+  (`session.cancelRestoredJobs`). Leave it running drops the tab's records and shows the job IDs with Copy job IDs.
   Close All and Disconnect All keep tabs that hold jobs open without asking.
 - **Quitting Varia leaves jobs running.** Kept tabs that hold a job are not asked about, their records stay, and their
   sessions stay open while a transaction may be open. Tabs that will not be restored are always asked, even with a
@@ -520,9 +520,9 @@ which is free to read. So a result is either **in memory**, as SQL Server's are,
 backend keeps only the blocks the grid is showing, reads the rest as you scroll, and the caption says "windowed in
 BigQuery" (`RemoteResult.cs`, `SqlService.BigQueryResidence.cs`; the protocol is docs/ipc.md's Remote results).
 
-- **Setting.** Tools › Options › Query Results › BigQuery › Results: **Keep results** (`queryResults.bigQuery.residence`):
+- **Setting.** Tools › Options › Query Results › BigQuery › Results: **Keep Results** (`queryResults.bigQuery.residence`):
   Automatically, by size (the default), Always in memory (the budget truncates) or Always windowed in
-  BigQuery; and **Block cache per windowed result** (`queryResults.bigQuery.windowCacheMiB`, 16 – 4,096 MiB, default 64), the blocks each
+  BigQuery; and **Block Cache per Windowed Result** (`queryResults.bigQuery.windowCacheMiB`, 16 – 4,096 MiB, default 64), the blocks each
   windowed result keeps. Each query takes them as it starts; Preview Rows' 1,000 rows are always read into memory.
 - **Deciding.** After the first page and before the grid opens: a result stays in memory when the rows arrived whole,
   under Always in memory, when its destination table cannot be read, or when its rows (the first page's measured cost
@@ -681,7 +681,7 @@ them, and its note says what the sample costs and the result memory it needs (`L
 Bytes are written in binary units, as Google bills (`1.24 GiB`), and priced at the on-demand rate of $6.25 per TiB
 beside them, "< $0.01" below a cent. The price is an estimate: projects with capacity reservations do not pay per byte.
 `BigQueryCost` (C#) and `src/shared/bigquery/cost.ts` write the same text, pinned by `tests/fixtures/bigquery/cost.json`.
-Query Execution › BigQuery › Cost's **Show cost as: Bytes only** leaves the dollars out everywhere (`prices: false` for
+Query Execution › BigQuery › Cost's **Show Cost As: Bytes only** leaves the dollars out everywhere (`prices: false` for
 Messages).
 
 - **The estimate.** `bigquery.dryRun` (free) answers the bytes a query would process. A tab that holds a BigQuery session
@@ -709,12 +709,12 @@ Messages).
   **Cost settings…** link (where it shows and when it takes focus: [Where the prompt shows](#where-the-prompt-shows)):
   - **Above the threshold** (default 10 GiB): "This query will process 1.41 TiB (about $8.81 on demand), more than the
     10.00 GiB threshold.", with Run, Cancel and **Don't ask again** (Don't ask again in this tab, below). The threshold is
-    the connection's own when its Advanced Properties › Cost › **Prompt above** sets one (1 to 1,048,576 GiB, as Options'),
+    the connection's own when its Advanced Properties › Cost › **Prompt Above** sets one (1 to 1,048,576 GiB, as Options'),
     else Options'; the chip's amber follows the same one (read from the saved entry when the tab connects and before each
     prompt, and at once after a Connect or Save that changes it). Like the choice below, it is a preference of the saved entry,
     not part of the connection's identity or target, so changing it never opens a second connection: entries with the
     same settings share it, a connect that names none (a live connection's settings never carry it) keeps it, and the
-    dialog shows the saved one and names a value only when Prompt above changes (emptied, it sends 0, which clears it and
+    dialog shows the saved one and names a value only when Prompt Above changes (emptied, it sends 0, which clears it and
     is never stored). A connect that reuses a live connection saves it through main; one that cannot be saved holds for the session.
     A read that finds the saved connections unreadable keeps the threshold last read. When the threshold is the
     connection's own, the prompt says so. That choice is
@@ -745,7 +745,7 @@ Messages).
     row-level-security tables also report 0 bytes before they run), or an estimate BigQuery marks `LOWER_BOUND` or
     `UNKNOWN` (DDL that reads no table, such as DROP or TRUNCATE, never counts as 0-byte; DML and CREATE TABLE AS SELECT
     do). **Don't warn me about incomplete estimates
-    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`. The editor’s **Run** hint and **Run preview**
+    again** clears `queryExecution.bigQuery.incompleteEstimateWarning`. The editor’s **Run** hint and **Run Preview**
     for a CTE omit that checkbox because a settings change would cancel the reviewed query. You can still change
     the warning in Options.
 
@@ -790,7 +790,7 @@ Messages).
   from SSIS Studio, putting focus on this prompt as SQL Workbench returns; the toast goes when the prompt is answered, or
   has focus in the window the user is in with its query in view (focus it took quietly in another window counts once the
   user comes to that window). The query's safety confirmation and Run Mode prompt ([Multi-server queries](multi-server-query.md)) show,
-  take focus and are told the same way; the Run Mode prompt takes focus on its chosen mode. The prompt takes focus when something focuses the query (Ctrl+Tab, Go to Query, Show, the Query Bar's Output hidden, a
+  take focus and are told the same way; the Run Mode prompt takes focus on its chosen mode. The prompt takes focus when something focuses the query (Ctrl+Tab, Go to Query, Show, the Query Bar's Output Hidden, a
   dialog or toast over it closing), also when its tab or window is only coming into view. While a query has a prompt, its tab shows a warning mark, "Waiting for cost confirmation", in place of the
   running spinner. Moving the query to another window while it asks keeps the prompt (except a column value list's, which answers
   Cancel as the list closes with the output), its Don't ask again choice and its focus. Turning the prompt off elsewhere (Query › Ask Before Costly Queries in This Tab, a connection's Advanced
@@ -804,11 +804,11 @@ Messages).
   (or, waiting, is never shown); the incomplete-estimate warning it was hiding still asks.
 
   If the dry run fails due to a network or permission error, ordinary Execute runs the query and reports its own error.
-  The editor’s **Run** hint and **Run preview** for a CTE both require a verified estimate before submission. Cancel,
+  The editor’s **Run** hint and **Run Preview** for a CTE both require a verified estimate before submission. Cancel,
   closing the tab or disconnecting while the estimate is worked out or a prompt is open or waiting stops the run at once,
   closes the prompt and sends nothing; its Don't ask again is not kept. An edit with the diagnostics setting off clears
   the chip and the marker for the old text. Emulator mode's faked estimates never ask.
-- **The cap** is the hard guard: Cost's **Maximum bytes billed per query** (0, none, by default) goes out as the job's
+- **The cap** is the hard guard: Cost's **Maximum Bytes Billed per Query** (0, none, by default) goes out as the job's
   `maximumBytesBilled` when the connection's Advanced Properties set none; the connection's own cap wins. BigQuery fails a
   job past it at no charge (`COST_CAP`, which names the cap, in bytes alone under Bytes only). Varia's own session jobs
   (`COMMIT TRANSACTION` and `ABORT_SESSION`) bill nothing but still carry a 10 MiB cap, BigQuery's minimum for a billed query,
@@ -822,8 +822,8 @@ Messages).
   A colored frame draws attention to a cost warning or a parameter error. Check the message inside for details.
   Use Parameters to bind any of the 12 BigQuery scalar types (`STRING`,
   `INT64`, `FLOAT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP`, `BYTES`, `JSON`),
-  `ARRAY<T>` lists (requiring at least one item or an explicit **Empty array**), an explicit **Empty string**
-  (**Empty bytes** for `BYTES`), or `NULL`; pressing either again takes it back. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty
+  `ARRAY<T>` lists (requiring at least one item or an explicit **Empty Array**), an explicit **Empty String**
+  (**Empty Bytes** for `BYTES`), or `NULL`; pressing either again takes it back. Auto-discovered parameters start **Unset** and must be given a value (or `NULL`/empty string/empty
   array) before running; the chip's tooltip says how many still are, and none is an error yet. If a value is missing or invalid, Execute opens the popover, marks the first field
   that blocks the selection, statement or full query being run in the error color, and scrolls to it. The other fields remain available for editing.
   Mixing `@param` and `?` in the same query is blocked before any dry run or job is sent. Live
@@ -840,7 +840,7 @@ Messages).
   `SELECT @input AS example` can show its bound type. Changing a parameter’s type or value clears the cost
   chip, cached statement estimate and inline run links, even if you restore the original value. With dry runs enabled
   while editing, Varia checks the document after a pause once all required parameters are set.
-  **Run this statement** requires a fresh estimate using the same bindings as execution.
+  **Run This Statement** requires a fresh estimate using the same bindings as execution.
   If a binding changes during review, start again. Parameter-dependent hints cover up to 256 occurrences
   per query, counting repeated names. The usual execution limits still apply when hints are unavailable.
 - **Free cost-hygiene hints.** With **Tools › Options › Text Editor › GoogleSQL › Show free cost-hygiene hints**
@@ -866,7 +866,7 @@ Messages).
   know what ran in it before, and while the query still has a job to follow. The badge then stays, also
   while later queries run, and its tooltip and popover say so.
 - **Today's Spend Counter.** BigQuery query tabs show a clickable status-bar chip (`Today: 24.6 GiB · ~$0.15`, honoring
-  **Show cost as: Bytes only**; its icon alone in a narrow bar, with the amount in its
+  **Show Cost As: Bytes only**; its icon alone in a narrow bar, with the amount in its
   tooltip) tracking billed bytes and on-demand estimates **since Varia started today (resets on
   reload)** (and resets automatically at local midnight, or via **Reset Today** in the popover / **BigQuery: Reset
   Today's Spend** in the Command Palette, available once something has been counted). It counts only top-level BigQuery jobs started by Varia since startup/reload
@@ -1064,7 +1064,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   Keep and says why; one such project among others is named in a notification. The Messages link shows only while the tab is
   still on the job's project. A filtered document says so beside the filters, where × shows
   every job again.
-- **From the editor.** Choose **View BigQuery job** beside a completed statement to look up its verified job
+- **From the editor.** Choose **View BigQuery Job** beside a completed statement to look up its verified job
   and open the details in My jobs. This [query hint](language-services.md#revisit-a-completed-statement)
   replaces the current Job History filters with that one job, including when the document previously showed
   All users. The lookup checks the project, location and job ID on the original live connection. It never
@@ -1110,7 +1110,7 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
   shown and adds a **Jobs not read** chip with Retry to the header, whose buttons show only their icons in a narrower tab and take a row of their own in the narrowest; with no jobs yet, the list's own area says what failed.
 - **Columns.** State (Running, Pending, Done, Failed, Canceled, with row tones: failed and canceled are DONE jobs with an
   error, cancelled when its reason is `stopped` and it did not time out), Job ID, Type, Statement, User, Created, Duration,
-  Processed, Billed, Cost (on demand, from bytes billed; empty with Show cost as Bytes only), Slot time, Cache, Location,
+  Processed, Billed, Cost (on demand, from bytes billed; empty with Show Cost As Bytes only), Slot time, Cache, Location,
   Varia (jobs with the `varia_client` label), Destination, Error and SQL. Each row also carries the identity columns the
   actions read (the job's full reference, its parent script, whether it is the principal's, whether BigQuery hid its details
   and its children's count): hidden columns ([docs/live.md](live.md)), never shown, copied or saved, though Search still
@@ -1164,22 +1164,22 @@ without going to BigQuery Studio. Everything comes from BigQuery's free REST cal
 
 ## Query Plan Stages & Slot Timeline
 
-In the editor, choose **Check BigQuery plan** beside a completed single statement to open its stages. If
-another run hint kept the verified job, you can enable **View execution plan** in
+In the editor, choose **Check BigQuery Plan** beside a completed single statement to open its stages. If
+another run hint kept the verified job, you can enable **View Execution Plan** in
 [Query Hints](language-services.md#query-hints) after the run without repeating the query.
 The link uses the live connection that ran the job and reads metadata only when you choose it. Varia
 checks the returned project, location, job ID and statement type. It can reuse a plan tab for your own
 job, even if you opened it from **All users**. Known cache hits, attached jobs and scripts have no
 statement plan link. For scripts, use
 **View Query Plan** in Job History and select a child. The editor link opens a snapshot. To refresh
-it or recover a plan that has left the cache, choose **Check BigQuery plan** again on the unchanged query.
+it or recover a plan that has left the cache, choose **Check BigQuery Plan** again on the unchanged query.
 Moving the caret, switching tabs, closing the plan tab or disconnecting while the plan loads cancels navigation.
 
 - **On-demand plan fetch (`bigquery.jobs.plan`, metadata lane, free):** Reads a completed query job's `queryPlan` stages and `timeline` samples via `jobs.get` routed through `SendRawAsync` under the 8 MiB `BigQueryJobHistory.JobBytes` cap using the non-duplicated partial response mask `jobReference,status(state,errorResult),statistics(parentJobId,numChildJobs,query(statementType,queryPlan,timeline,totalSlotMs,totalBytesProcessed,totalBytesBilled,cacheHit))`. Enforces strict bounds (`maxStages: 1000`, `maxStepsPerStage: 64`, `maxSubstepsPerStep: 64`, `maxTimelineSamples: 2000`, `maxChildJobs: 200`). For multi-statement `SCRIPT` jobs whose top-level `queryPlan` is empty, lists bounded child jobs via `parentJobId` so you can pick any child statement's execution plan.
 - **Pixi Stage DAG & Inspector:** Renders each stage left-to-right on Varia's shared `PixiCanvasHost` with stacked **Wait / Read / Compute / Write** phase bars, slot time, input/output row counts, shuffle bytes, and automatic **Skew** (`max/avg > 4×`), **Shuffle Spill** (`shuffleOutputBytesSpilled > 0`), and **Wait Contention** badges. A docked `ChartView` **Slot Timeline** plots active, pending, and completed units over elapsed time (the statistics carry each line's color) alongside a right-hand `steps[]` inspector showing each step's `kind`, `substeps[]`, phase timings, and clickable `inputStages` links.
 - **Contrast themes.** While a Windows contrast theme or other forced colors are on, the stages show as a list instead of the graph, as they do where the graph cannot be drawn. The inspector and the timeline stay. The arrow keys select stages in the list as they do in the graph, and Home and End select the first and the last. Turning the theme on or off switches at once, keeps the selected stage and shows it.
-- **Slot timeline.** Short panes start with the timeline collapsed. Expand it to see the chart. In short panes, scroll below the chart for the sample statistics. Tab into the chart and use Left and Right to step through samples, Home and End to jump to the first or last, and Escape to hide the crosshair. **Last sample** is the time of the last reported point, even when the chart axis extends farther. The graph fits available space until you zoom or pan. After that, resizing keeps the same zoom level and center point. Use **Fit to view** to resume automatic fitting.
-- **Entry points** include the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History and **Check BigQuery plan** in the editor.
+- **Slot timeline.** Short panes start with the timeline collapsed. Expand it to see the chart. In short panes, scroll below the chart for the sample statistics. Tab into the chart and use Left and Right to step through samples, Home and End to jump to the first or last, and Escape to hide the crosshair. **Last sample** is the time of the last reported point, even when the chart axis extends farther. The graph fits available space until you zoom or pan. After that, resizing keeps the same zoom level and center point. Use **Fit to View** to resume automatic fitting.
+- **Entry points** include the **Execution plan** output tab of a completed query, **View Query Plan** in BigQuery Job History and **Check BigQuery Plan** in the editor.
 
 ## Save Results to BigQuery Table (Zero-Requery Copy)
 

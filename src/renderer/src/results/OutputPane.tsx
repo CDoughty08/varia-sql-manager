@@ -521,11 +521,11 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
   return <div className="output-tools" ref={tools} onKeyDown={event => {
     if (event.key === 'Escape' && open) { event.stopPropagation(); setOpened(false); trigger.current?.focus() }
   }}>
-    {notice && <button className="icon-button" title="Output progress" aria-label="Output progress" ref={trigger} data-output-progress="" {...pulse}
+    {notice && <button className="icon-button" title="Output Progress" aria-label="Output Progress" ref={trigger} data-output-progress="" {...pulse}
       aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpened(!open)}>
       <Icon name={busy ? 'loading' : comparison ? 'warning' : 'info'} spin={!!busy} />
     </button>}
-    {open && <div popover="manual" role="group" aria-label="Output progress" ref={popup} id={id} className="output-progress">
+    {open && <div popover="manual" role="group" aria-label="Output Progress" ref={popup} id={id} className="output-progress">
       {jobs.map(job => {
         const text = jobText(job)
         return <div key={job.jobId} className="job-strip"><span>{text.what}</span>{' '}<span className="job-done">{text.done}</span>
@@ -537,7 +537,7 @@ function OutputTools({ tabId, name, tab, axis, cross, pane }: Props & { tab?: Ta
     </div>}
     {!cross && <button className="icon-button output-position" data-axis={axis} aria-label={positionTitle} title={positionTitle}
       onClick={() => output.togglePosition(tabId)}><Icon name="split-horizontal" /></button>}
-    <button className="icon-button" data-output-hide="" aria-label={'Hide output for ' + name} title="Hide output"
+    <button className="icon-button" data-output-hide="" aria-label={'Hide Output for ' + name} title="Hide Output"
       onClick={() => { output.hide(tabId); focusQuery(workbench, tabId) }}><Icon name={axis === 'right' ? 'chevron-right' : 'chevron-down'} /></button>
   </div>
 }

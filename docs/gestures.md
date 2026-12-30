@@ -42,7 +42,7 @@ Chromium, or a library and cannot be remapped. "Choices" are the modifiers the S
 
 | Gesture | Id | What it does | Kind | Windows | Linux | macOS | Choices or lock | Keyboard |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Go to Error Line | `messages.revealError` | Reveals an SQL error's line in the query that produced it, while its text is unchanged. | Fixed | Double-click a query error | Double-click a query error | Double-click a query error | Locked: Double-clicking an error reveals its source; its Go to line button also works from the keyboard. | — |
+| Go to Error Line | `messages.revealError` | Reveals an SQL error's line in the query that produced it, while its text is unchanged. | Fixed | Double-click a query error | Double-click a query error | Double-click a query error | Locked: Double-clicking an error reveals its source; its Go to Line button also works from the keyboard. | — |
 
 ### Object Explorer
 

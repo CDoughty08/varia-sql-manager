@@ -34,25 +34,25 @@ export interface PluginManagerModalProps {
 
 function pinBadgeMeta(pinStatus: string): { readonly label: string; readonly tone: 'ok' | 'warn' | 'err' | 'neutral'; readonly icon: 'pinned' | 'pin' | 'error' } {
   if (pinStatus === 'pinned') return { label: 'Pinned (.varia/plugins.lock.json)', tone: 'ok', icon: 'pinned' }
-  if (pinStatus === 'tampered') return { label: 'Lockfile Digest Mismatch', tone: 'err', icon: 'error' }
+  if (pinStatus === 'tampered') return { label: 'Lockfile digest mismatch', tone: 'err', icon: 'error' }
   return { label: 'Unpinned', tone: 'warn', icon: 'pin' }
 }
 
 function signatureBadgeMeta(sigStatus: string, publisher?: string): { readonly label: string; readonly tone: 'ok' | 'warn' | 'err' | 'neutral' } {
-  if (sigStatus === 'verified') return { label: publisher ? `Ed25519 Verified · ${publisher}` : 'Ed25519 Verified', tone: 'ok' }
-  if (sigStatus === 'selfSigned') return { label: 'Self-Signed (Unverified Key)', tone: 'warn' }
-  if (sigStatus === 'invalid') return { label: 'Invalid Signature', tone: 'err' }
+  if (sigStatus === 'verified') return { label: publisher ? `Ed25519 verified · ${publisher}` : 'Ed25519 verified', tone: 'ok' }
+  if (sigStatus === 'selfSigned') return { label: 'Self-signed (unverified key)', tone: 'warn' }
+  if (sigStatus === 'invalid') return { label: 'Invalid signature', tone: 'err' }
   return { label: 'Unsigned', tone: 'neutral' }
 }
 
 function ilVerdictMeta(plugin: SsisPluginEntry): { readonly label: string; readonly tone: 'ok' | 'warn' | 'err' } {
   if (!plugin.ilPortability.isCrossPlatformCompatible) {
-    return { label: 'IL Scan Blocked', tone: 'err' }
+    return { label: 'IL scan blocked', tone: 'err' }
   }
   if (plugin.ilPortability.hasDynamicReflectionWarnings) {
-    return { label: 'Pure-IL · Reflection Warning', tone: 'warn' }
+    return { label: 'Pure-IL · reflection warning', tone: 'warn' }
   }
-  return { label: 'Pure-IL Verified', tone: 'ok' }
+  return { label: 'Pure-IL verified', tone: 'ok' }
 }
 
 function toolProbeBadgeMeta(
@@ -63,22 +63,22 @@ function toolProbeBadgeMeta(
     return { label: 'Blocked (Restricted Mode)', tone: 'warn' }
   }
   if (!probe) {
-    return { label: 'Not Probed', tone: 'neutral' }
+    return { label: 'Not probed', tone: 'neutral' }
   }
   if (probe.available) {
     return { label: probe.detectedVersion ? `Available v${probe.detectedVersion}` : 'Available', tone: 'ok' }
   }
   if (probe.status === 'versionTooOld') {
-    return { label: probe.detectedVersion ? `v${probe.detectedVersion} < ${probe.minVersion ?? ''}` : 'Version Too Old', tone: 'err' }
+    return { label: probe.detectedVersion ? `v${probe.detectedVersion} < ${probe.minVersion ?? ''}` : 'Version too old', tone: 'err' }
   }
   if (probe.status === 'timeout') {
-    return { label: 'Timed Out', tone: 'err' }
+    return { label: 'Timed out', tone: 'err' }
   }
   if (probe.status === 'blockedUntrusted') {
     return { label: 'Blocked (Restricted Mode)', tone: 'warn' }
   }
   if (probe.status === 'blockedUnverified') {
-    return { label: 'Blocked (Unverified)', tone: 'err' }
+    return { label: 'Blocked (unverified)', tone: 'err' }
   }
   return { label: 'Missing', tone: 'err' }
 }
@@ -249,7 +249,7 @@ export default function PluginManagerModal({
           role="alert"
           testId="ssis-plugins-restricted-banner"
           trustButtonTestId="ssis-plugins-trust-btn"
-          heading="Restricted Mode — Plugin Execution & Tool Probes Disabled"
+          heading="Restricted Mode — plugin execution & tool probes disabled"
           folderLabel={snapshot.hasWorkspace ? solutionName : undefined}
           message={snapshot.hasWorkspace
             ? 'Static SHA-256 verification and PEReader IL scans remain visible, but installing bundles, pinning .varia/plugins.lock.json, loading plugin DLLs, and probing externalTools are blocked.'
@@ -315,7 +315,7 @@ export default function PluginManagerModal({
         {snapshot.plugins.length === 0 ? <div className="ssis-plugins-empty" data-testid="ssis-plugins-empty">
           <EmptyState
             icon="package"
-            title="No Cross-Platform SSIS Plugins Installed"
+            title="No cross-platform SSIS plugins installed"
             detail={<>Install a hardened <code>.varia-ssis-pkg.zip</code> bundle to run pure-IL custom SSIS tasks natively on Windows, Linux, and macOS via the clean-room <code>ManagedDTS</code> facade.</>}
           />
         </div> : <div className="ssis-plugins-list" role="list" aria-label="Installed SSIS plugins">
@@ -345,7 +345,7 @@ export default function PluginManagerModal({
                     </span>
                     <span className={`ssis-pill ${integrityOk ? 'ok' : 'err'}`}>
                       <Icon name={integrityOk ? 'verified' : 'error'} />
-                      <span>{integrityOk ? 'SHA-256 Verified' : 'Integrity Tampered'}</span>
+                      <span>{integrityOk ? 'SHA-256 verified' : 'Integrity tampered'}</span>
                     </span>
                     <span className={`ssis-pill ${sigMeta.tone}`}>
                       <span>{sigMeta.label}</span>
@@ -458,7 +458,7 @@ export default function PluginManagerModal({
               </div>
 
               {plugin.ilPortability.findings.length > 0 && <div className="ssis-plugin-section">
-                <span className="ssis-plugin-meta-label">PEReader Static IL Findings</span>
+                <span className="ssis-plugin-meta-label">PEReader static IL findings</span>
                 <ul className="ssis-plugin-findings-list">
                   {plugin.ilPortability.findings.slice(0, 6).map((f, idx) => <li key={`${f.kind}-${f.symbol}-${idx}`} className={`ssis-plugin-finding severity-${f.severity}`}>
                     <Icon name={f.severity === 'blocker' ? 'error' : 'warning'} />
@@ -474,7 +474,7 @@ export default function PluginManagerModal({
               </div>}
 
               {plugin.externalTools.length > 0 && <div className="ssis-plugin-section" data-testid={`ssis-plugin-tools-${plugin.id}`}>
-                <span className="ssis-plugin-meta-label">External Tools</span>
+                <span className="ssis-plugin-meta-label">External tools</span>
                 <div className="ssis-plugin-tools-grid">
                   {plugin.externalTools.map(tool => {
                     const probe = plugin.externalToolProbes?.find(p => p.name.toLowerCase() === tool.name.toLowerCase())

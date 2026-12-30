@@ -804,7 +804,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     // during the debounce window (when scrollTop is already 0), and settles once after the debounce window.
     await act(async () => { tree.scrollTop = 0; tree.dispatchEvent(new Event('scroll', { bubbles: true })) })
     treeMenuRegistrations = 0
-    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Find plan operators"]')!
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Find Plan Operators"]')!
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => {
       for (const q of ['Op', 'Ope', 'Oper', 'Operator 199']) {

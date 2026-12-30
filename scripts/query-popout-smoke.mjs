@@ -311,8 +311,8 @@ try {
 
   // 2. Full Dockview splits, pinned shelf, F2 rename, and window-scoped Join All Editor Groups.
   // First create 2 split groups in Main so we prove Join inside popA never touches Main's split groups.
-  await toolbarButton(page, 'New query').click()
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
+  await toolbarButton(page, 'New Query').click()
   await selectOpenDocument(page, 'SQLQuery3.sql')
   await page.keyboard.press(`${mod}+\\`)
   await expect(editorGroups(page)).toHaveCount(2)
@@ -694,12 +694,12 @@ try {
   const costPrompt = target => queryCostPrompt(target)
   const waitingMark = (target, name) => documentTab(target, name).getByRole('img', { name: 'Waiting for cost confirmation', exact: true })
   const newBigQuery = async sql => {
-    await toolbarButton(page, 'New query').click()
+    await toolbarButton(page, 'New Query').click()
     const id = await documentTabId(activeDocument(page))
     const name = await activeDocumentName(page)
     const group = editorGroupForDocument(page, { id })
     await queryServer(group).selectOption({ label: 'bq-analytics-01' })
-    await expect(group.getByLabel('Query dataset', { exact: true })).toBeVisible()
+    await expect(group.getByLabel('Query Dataset', { exact: true })).toBeVisible()
     await editorTextbox(group).focus()
     await page.keyboard.press(`${mod}+a`)
     await page.keyboard.insertText(sql)
@@ -785,7 +785,7 @@ try {
   const safetyMark = (target, name) => documentTab(target, name).getByRole('img', { name: 'Waiting for safety confirmation', exact: true })
   const executesBeforeSafety = await application.evaluate(() => globalThis.__qpState.executeCalls)
   const newSqlQuery = async sql => {
-    await toolbarButton(page, 'New query').click()
+    await toolbarButton(page, 'New Query').click()
     const id = await documentTabId(activeDocument(page))
     const name = await activeDocumentName(page)
     const group = editorGroupForDocument(page, { id })
@@ -944,7 +944,7 @@ try {
   ui001Pop.on('pageerror', error => failures.push(error.message))
   const popSqlGroup = editorGroupForDocument(ui001Pop, { id: popSql.id })
   await focusQueryWindow(application, page)
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   const mainSqlId = await documentTabId(activeDocument(page))
   const mainSqlName = await activeDocumentName(page)
   const mainSqlGroup = editorGroupForDocument(page, { id: mainSqlId })

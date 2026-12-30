@@ -476,7 +476,7 @@ function SsisExecutionCompareInner({
     <section className="ssis-cmp-section" aria-label="Parameters and overrides diff">
       <div className="ssis-cmp-section-head">
         <div className="ssis-cmp-section-title-group">
-          <h3 className="ssis-cmp-section-title">Parameters &amp; Overrides Diff</h3>
+          <h3 className="ssis-cmp-section-title">Parameters &amp; overrides diff</h3>
           <span className="ssis-cmp-section-count">
             {comparison.changedParameterCount} changed of {comparison.parameters.length}
             {comparison.sensitiveParameterCount > 0 && ` · ${comparison.sensitiveParameterCount} sensitive protected`}
@@ -516,7 +516,7 @@ function SsisExecutionCompareInner({
     <section className="ssis-cmp-section" aria-label="Task duration deltas">
       <div className="ssis-cmp-section-head">
         <div className="ssis-cmp-section-title-group">
-          <h3 className="ssis-cmp-section-title">Task Duration Deltas</h3>
+          <h3 className="ssis-cmp-section-title">Task duration deltas</h3>
           <span className="ssis-cmp-section-count">
             {counted(comparison.tasks.length, 'task')}
             {comparison.failedTaskCount > 0 && ` · ${comparison.failedTaskCount} failed`}
@@ -528,14 +528,14 @@ function SsisExecutionCompareInner({
             <input type="checkbox" checked={tasksChangedOnly} onChange={e => setTasksChangedOnly(e.target.checked)} />
             <span>Changed only</span>
           </label>
-          <span id={`ssis-cmp-task-sort-label-${header.left.id}-${header.right.id}`} className="visually-hidden">Task sort order</span>
+          <span id={`ssis-cmp-task-sort-label-${header.left.id}-${header.right.id}`} className="visually-hidden">Task Sort Order</span>
           <Segmented
             id={`ssis-cmp-task-sort-${header.left.id}-${header.right.id}`}
             labelledBy={`ssis-cmp-task-sort-label-${header.left.id}-${header.right.id}`}
             segments={[
-              { value: 'absDelta', label: 'Largest delta' },
+              { value: 'absDelta', label: 'Largest Delta' },
               { value: 'regressionFirst', label: 'Regressions' },
-              { value: 'executionOrder', label: 'Execution order' }
+              { value: 'executionOrder', label: 'Execution Order' }
             ]}
             value={tasksSort}
             onChange={v => setTasksSort(v as TaskCompareSort)}
@@ -585,7 +585,7 @@ function SsisExecutionCompareInner({
               aria-expanded={tasksExpanded}
               onClick={() => setTasksExpanded(prev => !prev)}
             >
-              {tasksExpanded ? 'Show fewer tasks' : `Show all ${visibleTasks.length.toLocaleString('en-US')} tasks`}
+              {tasksExpanded ? 'Show Fewer Tasks' : `Show All ${visibleTasks.length.toLocaleString('en-US')} Tasks`}
             </button>
           )}
         </>
@@ -597,7 +597,7 @@ function SsisExecutionCompareInner({
     <section className="ssis-cmp-section" aria-label="Data flow row-count deltas">
       <div className="ssis-cmp-section-head">
         <div className="ssis-cmp-section-title-group">
-          <h3 className="ssis-cmp-section-title">Data Flow Row-Count Deltas</h3>
+          <h3 className="ssis-cmp-section-title">Data flow row-count deltas</h3>
           <span className="ssis-cmp-section-count">
             {counted(comparison.dataFlows.length, 'path')} · {comparison.changedDataFlowCount} changed
           </span>

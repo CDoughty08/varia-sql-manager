@@ -121,7 +121,7 @@ function PurgeSection({ open, model, draft, editable }: { readonly open: PagePro
   return <section className="agent-props-section agent-purge" role="group" aria-labelledby="agent-purge-caption">
     <h3 className="agent-eyebrow" id="agent-purge-caption">Delete old history now</h3>
     <div className="agent-purge-row">
-      <label htmlFor="agent-purge-count">Older than</label>
+      <label htmlFor="agent-purge-count">Older Than</label>
       <input id="agent-purge-count" type="text" inputMode="numeric" className="ui-field agent-purge-count" value={draft.purgeCount} disabled={!usable} aria-invalid={!valid} aria-describedby="agent-purge-hint"
         onChange={event => dialogs.updateDraft({ purgeCount: event.target.value, purgeConfirming: false })}
         // Enter here asks to delete, as Delete history… does, rather than pressing OK, which would save the settings instead.
@@ -129,7 +129,7 @@ function PurgeSection({ open, model, draft, editable }: { readonly open: PagePro
       <select className="ui-field" aria-label="Unit" value={draft.purgeUnit} disabled={!usable} onChange={event => dialogs.updateDraft({ purgeUnit: Number(event.target.value) as AgentPurgeUnit, purgeConfirming: false })}>
         {agentPurgeUnits.map(unit => <option key={unit} value={unit}>{agentPurgeUnitLabels[unit]}</option>)}
       </select>
-      <button ref={ask} type="button" disabled={!usable || !valid || draft.purgeConfirming} onClick={() => dialogs.updateDraft({ purgeConfirming: true })}>Delete history…</button>
+      <button ref={ask} type="button" disabled={!usable || !valid || draft.purgeConfirming} onClick={() => dialogs.updateDraft({ purgeConfirming: true })}>Delete History…</button>
     </div>
     <p className="field-note" id="agent-purge-hint">{valid ? [cutoff && `Before ${cutoff}${serverTime ? ', server time' : ''}`, estimate !== undefined && `about ${count(estimate)} ${estimate === 1 ? 'row' : 'rows'}`].filter(Boolean).join(' · ') : purge.problem}</p>
     <p className="field-note">{agentPropertiesText.purgeNote}</p>
@@ -138,7 +138,7 @@ function PurgeSection({ open, model, draft, editable }: { readonly open: PagePro
       onKeyDown={event => { if (event.key !== 'Escape') return; event.preventDefault(); event.stopPropagation(); dismiss() }}>
       <Icon name="warning" /><span className="agent-purge-question">{agentPropertiesText.purgeConfirm(displayText(open.server), cutoff ?? '', serverTime)}</span>
       <span className="agent-purge-actions">
-        <button type="button" className="danger" onClick={run}>Delete history</button>
+        <button type="button" className="danger" onClick={run}>Delete History</button>
         <button ref={cancel} type="button" onClick={dismiss}>Cancel</button>
       </span>
     </div>}

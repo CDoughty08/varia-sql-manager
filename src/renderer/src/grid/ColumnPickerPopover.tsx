@@ -442,7 +442,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
           ref={node => { if (node) rowRefs.current.set(colIndex, node); else rowRefs.current.delete(colIndex) }}
           type="button"
           className="column-picker-jump"
-          title={isHidden ? `Show and jump to ${name}` : `Jump to ${name}`}
+          title={isHidden ? `Show and Jump to ${name}` : `Jump to ${name}`}
           onClick={() => { onJump(colIndex); onClose(false) }}
         >
           <span className="column-picker-name">{name}</span>
@@ -453,7 +453,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
             type="button"
             className="icon-button column-picker-move"
             aria-label={`Move ${name} up`}
-            title={searching ? 'Clear filter to reorder' : 'Move up'}
+            title={searching ? 'Clear filter to reorder' : 'Move Up'}
             disabled={!canMoveUp}
             onClick={() => {
               setNotice(undefined)
@@ -470,7 +470,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
             type="button"
             className="icon-button column-picker-move"
             aria-label={`Move ${name} down`}
-            title={searching ? 'Clear filter to reorder' : 'Move down'}
+            title={searching ? 'Clear filter to reorder' : 'Move Down'}
             disabled={!canMoveDown}
             onClick={() => {
               setNotice(undefined)
@@ -519,7 +519,7 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
       <div className="column-picker-head">
         <span className="column-picker-title">Choose Columns</span>
         <span className="column-picker-count">{summary}</span>
-        <button type="button" className="icon-button column-picker-close" aria-label="Close columns picker" title="Close (Escape)" onClick={() => onClose(true)}>
+        <button type="button" className="icon-button column-picker-close" aria-label="Close Columns Picker" title="Close (Escape)" onClick={() => onClose(true)}>
           <Icon name="close" />
         </button>
       </div>
@@ -529,9 +529,9 @@ const ColumnPickerPopover = memo(function ColumnPickerPopover({
         inputRef={searchRef}
         spellCheck={false}
         maxLength={256}
-        label="Filter columns by name or type"
-        placeholder="Filter columns by name or type"
-        clearLabel="Clear column filter"
+        label="Filter Columns by Name or Type"
+        placeholder="Filter Columns by Name or Type"
+        clearLabel="Clear Column Filter"
         value={query}
         onChange={text => { if (!text) setNotice(undefined); updateQuery(text) }}
         onKeyDown={onSearchKeyDown}
