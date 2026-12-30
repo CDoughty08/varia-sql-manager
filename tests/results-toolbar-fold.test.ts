@@ -230,14 +230,22 @@ describe('results toolbar in a narrow pane', () => {
     expect(value('.column-filter-body', 'flex')).toMatch(/^0 1 \d+px$/)
     expect(value('.column-filter-empty', 'position')).toBe('absolute')
   })
-  it('keeps a dimmed header opaque over the rows under it, and marks a cut number or name', () => {
+  it('keeps a dimmed header opaque and marks clipped grid text, numbers and names only once', () => {
     const rules = stylesheetRules()
     const fades = rules.filter(rule => /\.(rg-ch|rg-rn)\.dim/.test(rule.selector) && rule.declarations.some(item => item.property === 'opacity')).flatMap(rule => rule.selector.split(/,\s*(?![^(]*\))/)).filter(selector => selector.includes('.dim') && !selector.includes('is-dim'))
     expect(fades.length).toBeGreaterThan(1)
     for (const selector of fades) expect(selector).toMatch(/\.dim > /)
-    for (const part of ['.rg-c.is-num', '.rg-ch', ".rg[data-orientation='transposed'] .rg-rn"]) {
+    for (const part of ['.rg-c', '.rg-old', '.rg-new', '.rg-ch', ".rg[data-orientation='transposed'] .rg-rn"]) {
       expect(rules.some(rule => rule.selector.split(/,\s*/).includes(part) && rule.declarations.some(item => item.property === 'text-overflow' && item.value === 'ellipsis')), part).toBe(true)
     }
+    const value = (selector: string, property: string) => rules.filter(rule => !rule.at.length && rule.selector.split(/,\s*/).includes(selector)).flatMap(rule => rule.declarations).find(item => item.property === property)?.value
+    expect(value('.rg-c.is-num', 'text-align')).toBe('right')
+    expect(value('.rg-c.is-trunc', 'text-overflow')).toBe('clip')
+    expect(value('.rg-c.is-trunc > .rg-new', 'text-overflow')).toBe('clip')
+    expect(value('.rg-row.tone-changed .rg-c.is-chg:has(.rg-old)', 'container')).toBe('grid-change / inline-size')
+    const narrow = rules.find(rule => rule.at.includes('@container grid-change (width < 3em)') && rule.selector === '.rg-old, .rg-arrow')
+    expect(narrow?.declarations).toContainEqual({ property: 'display', value: 'none' })
+    expect(value('.rg-c.is-trunc::after', 'content')).toContain('…')
   })
   it("keeps a job's progress apart from its name, so a long name never hides it", () => {
     const job = { jobId: 'j', kind: 'copy', entry: 'e', label: 'x'.repeat(128), rowsDone: 37, rowsTotal: 100, startedAt: 0, visible: true } as const

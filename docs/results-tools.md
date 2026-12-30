@@ -66,6 +66,9 @@ to column commands in Tools > Options > Environment > Shortcuts.
 - **Preview Cell**: opens the **Cell preview** side panel on the clicked or active cell.
 - **Fit Column**: fits the column to its header and widest measured value, as double-clicking its right border does
   (first 4,096 rows plus visible rows, within width limits). From the keyboard menu, the active column.
+  The initial width of a result column is capped at 400 px. An ellipsis marks text that does not fit.
+  Widen the column or open **Preview Cell** to see more. Copy reads the stored value. If a storage limit
+  truncated that value, its ellipsis stays visible even after you widen the column.
 - **Columns** (grid menu › **Columns**, results toolbar **Choose Columns** button, **More results tools**, or Command Palette):
   the grid context menu offers **Pin / Unpin Column**, **Pin Columns Up to Here**, **Hide Column**, **Unpin All Columns**,
   **Show All Columns**, and **Choose Columns…** on the clicked or active column; the Command Palette offers
@@ -430,7 +433,8 @@ never turns its Exact text off; its Exact Text form turns it on.
 The comparison is a diff after the results, laid out by **Options › Query Results › SQL Server › Results to Grid ›
 Comparisons › Layout** (`queryResults.compare.layout`). **One row** (the default) shows each entry once: a changed value
 as its old value struck through, an arrow and the new value in bold, the rest of a changed row dimmed, and the active cell
-named "Price, changed from 5120.00 to 4980.00" for screen readers. **Two rows** is a unified, git-style diff: each changed
+named "Price, changed from 5120.00 to 4980.00" for screen readers. Very narrow columns show only the new value
+or its ellipsis. Widen the column to see both values. **Two rows** is a unified, git-style diff: each changed
 row as its old row (−) and new row (+), the active cell named "Price, old value 5120.00" or "Price, new value 4980.00".
 A comparison with more than 2,046 compared columns cannot show one row per entry, so it shows two rows and says so. Both
 show added and removed rows; unchanged rows stay unless **Rows** is Changes only ([Rows](#rows-of-a-comparison)). Its columns

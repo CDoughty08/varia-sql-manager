@@ -1010,6 +1010,9 @@ try {
   for (let column = 0; column < 3; column++) await page.keyboard.press('ArrowRight')
   await expect.poll(async () => (await active()).label).toBe('truncated pre, truncated')
   await expect(matching(cell(1, 3), gridPart.truncatedCell)).toHaveCount(1)
+  // A stored prefix has its own persistent mark. Never draw a second ellipsis over it.
+  await expect(cell(1, 3)).toHaveCSS('text-overflow', 'clip')
+  expect(await cell(1, 3).evaluate(element => getComputedStyle(element, '::after').content)).toBe('"…"')
   await page.keyboard.press('ArrowLeft')
   await page.keyboard.press('ArrowLeft')
   // A NULL and a value that could not be read both show NULL; their labels tell them apart, and so does more than hue.
@@ -1135,9 +1138,21 @@ try {
   })
   const copied = (await clipboard()).split(eol)
   expect([copied[0], copied.at(-1)]).toEqual([w1(0).join('\t'), w1(199_999).join('\t')])
+  // Even with spare room, the last text column stops at 400 px. Only the displayed value is shortened.
+  await resize(1430, 700)
+  await run('-- varia-fake: sets=B1*9000')
+  const longTextCell = cell(0, 1)
+  await expect.poll(() => scroller().evaluate(element => element.clientWidth)).toBeGreaterThan(900)
+  await expect(longTextCell).toHaveCSS('width', '400px')
+  await expect.poll(() => longTextCell.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true)
+  await expect(longTextCell).toHaveCSS('text-overflow', 'ellipsis')
+  await longTextCell.click()
+  await expect(longTextCell).toHaveAttribute('aria-selected', 'true')
+  await expect(longTextCell).toHaveCSS('text-overflow', 'ellipsis')
+  await page.keyboard.press('Control+C')
+  await expect.poll(clipboard).toBe(shapes.B1.row(0)[1])
   // A copy over 64 MB is refused before any text is made: a banner says so and the clipboard keeps its text.
   await setClipboard('kept')
-  await run('-- varia-fake: sets=B1*9000')
   await cell(0, 0).click()
   await page.keyboard.press('Control+A')
   await page.keyboard.press('Control+C')
@@ -1145,6 +1160,7 @@ try {
   await expect(tooLarge).toBeVisible({ timeout: 60000 })
   expect(await clipboard()).toBe('kept')
   await tooLarge.getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+  await resize(...fullSize)
   console.log('Results checks: selection by clicks, Shift, drag, Ctrl and headers; copies by keys, Edit › Copy, with headers, long and too large.')
 
   // 7. Resize: a header's right border follows the pointer (its cells with it), Escape puts it back, a drag narrows the
@@ -1174,6 +1190,8 @@ try {
   await page.mouse.up()
   await expect.poll(() => widthOf(header('name'))).toBeLessThan(initial / 2)
   expect(await clipped()).toBe(true)
+  await expect(cell(0, 1)).toHaveCSS('text-overflow', 'ellipsis')
+  await expect(cell(0, 1)).toHaveText(w1(0)[1])
   // Only the current cell's column (the first) is marked, as before the drag.
   await expect(grid().locator(gridPart.selectedColumnHeader)).toHaveCount(1)
   await expect(grid().locator(gridPart.selectedColumnHeader)).toHaveAccessibleName('id')
@@ -1554,6 +1572,7 @@ try {
   await mountLocal({ columns: [{ name: 'Text' }], rows: [['x'.repeat(5000)], ['short']] }, { label: 'Local cut', preset: 'card' })
   // ...and the cut cell is read out as truncated, as a results grid's.
   await gridCell(localGrid(page, 'Local cut'), 0, 0).click()
+  await expect(gridCell(localGrid(page, 'Local cut'), 0, 0)).toHaveCSS('text-overflow', 'clip')
   await expect.poll(() => localGrid(page, 'Local cut').evaluate(root => document.getElementById(root.getAttribute('aria-activedescendant') ?? '')?.getAttribute('aria-label') ?? '')).toMatch(/, truncated$/)
   expect(await bottomOf(gridCell(localGrid(page, 'Local cut'), 1, 0))).toBeLessThanOrEqual(await localGridFrame(page, 'Local cut').locator(gridPart.strip).evaluate(element => element.getBoundingClientRect().top) + 0.5)
   // An owner's kept state keeps its sort across a remount, but only for the columns it was chosen for.
@@ -3700,6 +3719,25 @@ try {
   await cell(0, 2, diff).click()
   await expect(cell(0, 2, diff)).toHaveAttribute('aria-label', 'Price, changed from 1.50 to 1.75')
   await expect(outputAnnouncer(page)).toContainText('1 row, 1 column selected')
+  // At the minimum width, leave room for the new value or its ellipsis. Escape restores the full change.
+  const changedPrice = cell(0, 2, diff), priceHeader = diff.getByRole('columnheader', { name: /^Price/ })
+  const priceBox = await priceHeader.boundingBox(), priceY = priceBox.y + priceBox.height / 2
+  const arrow = changedPrice.locator(gridPart.changeArrow), newPrice = changedPrice.locator(gridPart.changedNewValue)
+  await expect(arrow).toBeVisible()
+  await page.mouse.move(priceBox.x + priceBox.width - 1, priceY)
+  await expect(matching(diff, gridPart.borderHover)).toHaveCount(1)
+  await page.mouse.down()
+  await page.mouse.move(priceBox.x, priceY, { steps: 5 })
+  await expect(changedPrice).toHaveCSS('width', '32px')
+  await expect(arrow).toBeHidden()
+  await expect(newPrice).toHaveText('1.75')
+  await expect(newPrice).toHaveCSS('text-overflow', 'ellipsis')
+  expect(await widthOf(newPrice)).toBeGreaterThanOrEqual(18)
+  await expect(changedPrice).toHaveAttribute('aria-label', 'Price, changed from 1.50 to 1.75')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect.poll(() => widthOf(priceHeader)).toBeCloseTo(priceBox.width, 0)
+  await expect(arrow).toBeVisible()
   // Changes only and back, each answer held: no control of the toolbar moves while the rows are compared again, or after.
   const controlPlaces = await comparisonControls(diffTools)
   for (const checked of ['true', 'false']) {
