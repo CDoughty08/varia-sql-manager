@@ -112,6 +112,11 @@ export interface SsisEditScriptRequest {
   readonly role?: SsisScriptComponentRole
 }
 
+export interface SsisOpenWinFormsHooks {
+  readonly onOpeningStarted?: () => void
+  readonly ignoreDirtyDocId?: string
+}
+
 export interface SsisEditorModalProps {
   readonly target: SsisEditorModalTarget
   readonly projectId?: string
@@ -119,8 +124,9 @@ export interface SsisEditorModalProps {
   readonly connections: readonly SsisConnectionManagerView[]
   readonly onClose: () => void
   readonly onOpenInSqlWorkbench?: (conn: SsisConnectionManagerView, initialSql?: string) => Promise<void>
-  readonly onOpenWinForms?: () => void
+  readonly onOpenWinForms?: (hooks?: SsisOpenWinFormsHooks) => Promise<void> | void
   readonly winFormsDisabledReason?: string
+  readonly winFormsOpening?: boolean
   readonly trusted?: boolean
   readonly availableVariables?: readonly SsisScriptVariableOption[]
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
@@ -164,6 +170,7 @@ export default function SsisEditorModal({
   onOpenInSqlWorkbench,
   onOpenWinForms,
   winFormsDisabledReason,
+  winFormsOpening = false,
   trusted = false,
   availableVariables,
   sharedScripts,
@@ -435,25 +442,68 @@ export default function SsisEditorModal({
     toggleView()
   }
 
+  const [openingWinFormsLocal, setOpeningWinFormsLocal] = useState(false)
+  const openingWinFormsRef = useRef(false)
+  const openingWinForms = winFormsOpening || openingWinFormsLocal
+  const effectiveWinFormsDisabledReason = openingWinForms
+    ? 'Opening the Windows SSIS editor…'
+    : winFormsDisabledReason
+
+  const launchWinForms = (discardOnOpen = false) => {
+    if (!onOpenWinForms || openingWinFormsRef.current) return
+    openingWinFormsRef.current = true
+    setOpeningWinFormsLocal(true)
+    let handshakeSignaled = false
+    const onOpeningStarted = () => {
+      handshakeSignaled = true
+      if (discardOnOpen) clearDirtyState()
+      if (mountedRef.current) forceCloseRef.current()
+    }
+    try {
+      const result = onOpenWinForms({
+        onOpeningStarted,
+        ...(discardOnOpen ? { ignoreDirtyDocId: editorDocId } : {})
+      })
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).finally(() => {
+          openingWinFormsRef.current = false
+          if (mountedRef.current) setOpeningWinFormsLocal(false)
+        })
+      } else {
+        openingWinFormsRef.current = false
+        if (mountedRef.current) {
+          setOpeningWinFormsLocal(false)
+          if (!handshakeSignaled) {
+            if (discardOnOpen) clearDirtyState()
+            forceCloseRef.current()
+          }
+        }
+      }
+    } catch {
+      openingWinFormsRef.current = false
+      if (mountedRef.current) setOpeningWinFormsLocal(false)
+    }
+  }
+
   const requestOpenWinForms = () => {
-    if (!onOpenWinForms || refuseEdit()) return
+    if (!onOpenWinForms || openingWinFormsRef.current || refuseEdit()) return
     if (dirty) {
       setPendingAction('openWinForms')
       return
     }
-    forceClose()
-    onOpenWinForms()
+    launchWinForms(false)
   }
 
   const confirmPendingAction = () => {
     const action = pendingAction
     setPendingAction(null)
+    if (action === 'openWinForms') {
+      launchWinForms(true)
+      return
+    }
     clearDirtyState()
     if (action === 'toggleView') {
       toggleView()
-    } else if (action === 'openWinForms') {
-      closeEditor()
-      onOpenWinForms?.()
     } else if (action === 'close' || action === 'gone' || action === 'notLoaded' || action === 'linking') {
       closeEditor()
     }
@@ -667,17 +717,34 @@ export default function SsisEditorModal({
         badges={<>
           {!showPropertyGrid && <span className="ssis-pill neutral">{route.subtitle}</span>}
           {dirty && <span className="ssis-pill warn">Unsaved</span>}
+          {openingWinForms && <span className="ssis-pill info">
+            <Icon name="loading" spin />
+            <span>Opening Windows SSIS Editor…</span>
+          </span>}
         </>}
-        actions={canToggleGeneric ? <button
-          type="button"
-          className="ui-button"
-          data-control-variant="secondary"
-          title={showPropertyGrid ? 'Return to dedicated Calm Pro editor' : 'Switch to universal Property Grid'}
-          onClick={requestToggleView}
-        >
-          <Icon name={showPropertyGrid ? route.icon : 'list-flat'} />
-          <span>{showPropertyGrid ? 'Editor View' : 'Properties Grid'}</span>
-        </button> : undefined}
+        actions={(canToggleGeneric || (target.kind === 'component' && !!onOpenWinForms)) ? <>
+          {target.kind === 'component' && onOpenWinForms && <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={!!effectiveWinFormsDisabledReason}
+            title={effectiveWinFormsDisabledReason ?? 'Open the Windows SSIS editor (IDtsComponentUI)'}
+            onClick={requestOpenWinForms}
+          >
+            <Icon name={openingWinForms ? 'loading' : 'ssis-host'} spin={openingWinForms} />
+            <span>{openingWinForms ? 'Opening Windows SSIS Editor…' : 'Open Windows SSIS Editor…'}</span>
+          </button>}
+          {canToggleGeneric && <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            title={showPropertyGrid ? 'Return to dedicated Calm Pro editor' : 'Switch to universal Property Grid'}
+            onClick={requestToggleView}
+          >
+            <Icon name={showPropertyGrid ? route.icon : 'list-flat'} />
+            <span>{showPropertyGrid ? 'Editor View' : 'Properties Grid'}</span>
+          </button>}
+        </> : undefined}
         closeLabel="Close Editor"
         onClose={requestClose}
       />
@@ -706,7 +773,7 @@ export default function SsisEditorModal({
         onApply={updated => applyEdited(() => target.onApply(updated, opened()))}
         onCancel={requestClose}
         onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
-        winFormsDisabledReason={winFormsDisabledReason}
+        winFormsDisabledReason={effectiveWinFormsDisabledReason}
       /> : route.editor === 'executeSql' ? <ExecuteSqlEditor
         key={formKey}
         executable={target.executable}
@@ -720,7 +787,7 @@ export default function SsisEditorModal({
         onCancel={requestClose}
         onOpenInSqlWorkbench={onOpenInSqlWorkbench}
         onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
-        winFormsDisabledReason={winFormsDisabledReason}
+        winFormsDisabledReason={effectiveWinFormsDisabledReason}
       /> : route.editor === 'scriptTask' ? <ScriptTaskEditor
         key={formKey}
         executable={target.executable}
@@ -743,7 +810,7 @@ export default function SsisEditorModal({
         onExtractProtectedScript={onExtractProtectedScript}
         onCancel={requestClose}
         onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
-        winFormsDisabledReason={winFormsDisabledReason}
+        winFormsDisabledReason={effectiveWinFormsDisabledReason}
       /> : route.editor === 'forLoop' ? <ForLoopEditor
         key={formKey}
         executable={target.executable}

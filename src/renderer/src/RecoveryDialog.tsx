@@ -1,4 +1,5 @@
-import { useEffect, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
+import { focusToReturn, returnFocusTo } from './core/focus'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import Icon from './Icon'
 import { savedAgo } from './services/recovery'
@@ -13,25 +14,35 @@ import PathText from './kit/PathText'
  * passes.
  */
 export default function RecoveryDialog() {
-  const { recovery, documents } = useWorkbench()
+  const { recovery, documents, workspace } = useWorkbench()
   const { entries } = useServiceSnapshot(recovery)
+  const [before] = useState(() => focusToReturn())
   const [unselected, setUnselected] = useState<ReadonlySet<string>>(() => new Set())
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const chosen = entries.filter(entry => !unselected.has(entry.id)).map(entry => entry.id)
   const all = chosen.length === entries.length, some = chosen.length > 0 && !all
+  const restoreFocus = useCallback(() => {
+    if (before?.isConnected && before !== before.ownerDocument.body && !before.closest('[data-workspace-hidden="true"]')) {
+      returnFocusTo(before)
+      return
+    }
+    if (!workspace || workspace.getSnapshot().active === 'sql') {
+      requestAnimationFrame(() => documents?.focusActive?.())
+    }
+  }, [before, workspace, documents])
   const close = () => {
     if (busy) return
     recovery.closeDialog()
-    requestAnimationFrame(() => documents.focusActive())
+    restoreFocus()
   }
   // Nothing left to offer (all discarded): the dialog has done its work.
   useEffect(() => {
     if (entries.length) return
     recovery.closeDialog()
-    requestAnimationFrame(() => documents.focusActive())
-  }, [entries.length, recovery, documents])
+    restoreFocus()
+  }, [entries.length, recovery, restoreFocus])
   const toggle = (id: string, checked: boolean) => {
     setConfirming(false)
     setUnselected(current => { const next = new Set(current); if (checked) next.delete(id); else next.add(id); return next })

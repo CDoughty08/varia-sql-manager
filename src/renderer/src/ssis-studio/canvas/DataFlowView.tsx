@@ -17,6 +17,8 @@ import {
 } from '../../../../shared/ssis-studio/dataflow'
 import { buildDataViewerId } from '../../../../shared/ssis-studio/execution'
 import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto } from '../../../../shared/ssis-studio/graph'
+import { ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
+import { hasRemoteWinFormsSupport } from '../../../../shared/ssis-studio/winforms'
 import {
   buildExtensionIconIndex,
   parseExtensionComponentDragPayload,
@@ -241,6 +243,7 @@ export default function DataFlowView({
   onDataFlowSaved,
   flushDirtySessionsRef,
   externalReloadSeq = 0,
+  onWinFormsPackageChanged,
   onRunPackage,
   onStopExecution,
   sessionStore,
@@ -276,6 +279,15 @@ export default function DataFlowView({
   const extensionsTargetKey = useServiceSelector(ssisStudio, s => s.extensionsTargetKey)
   const extensionsLoading = useServiceSelector(ssisStudio, s => s.extensionsLoading)
   const extensionsError = useServiceSelector(ssisStudio, s => s.extensionsError)
+  const winFormsSession = useServiceSelector(ssisStudio, s => s.winFormsSession)
+  const winFormsSessions = useServiceSelector(ssisStudio, s => s.winFormsSessions)
+  const executionTargets = useServiceSelector(ssisStudio, s => s.executionTargets)
+  const remoteHosts = useServiceSelector(ssisStudio, s => s.remoteHosts)
+  const [winFormsOpening, setWinFormsOpening] = useState(false)
+  const winFormsOpeningRef = useRef(false)
+  const openWinFormsComponentRef = useRef<((nodeId?: string) => void) | null>(null)
+  const onWinFormsPackageChangedRef = useRef(onWinFormsPackageChanged)
+  onWinFormsPackageChangedRef.current = onWinFormsPackageChanged
   const sharedScripts = useServiceSelector(ssisStudio, s => sharedScriptsForSolution(s, solutionId))
   const hasDirtyComponentEditor = useServiceSelector(
     ssisStudio,
@@ -2772,6 +2784,7 @@ export default function DataFlowView({
       linkSharedScript: nodeId => controllerActionsRef.current.handleOpenLinkSharedForComp(nodeId),
       promoteScriptToShared: nodeId => controllerActionsRef.current.handleOpenPromoteScriptComp(nodeId),
       editSelected: nodeId => controllerActionsRef.current.openComponentEditor(nodeId),
+      openWinFormsEditor: nodeId => openWinFormsComponentRef.current?.(nodeId),
       saveAsBlueprint: nodeId => controllerActionsRef.current.handleOpenSaveBlueprint(nodeId),
       insertBlueprint: bpName => controllerActionsRef.current.handleOpenInsertBlueprintByName(bpName),
       canDetachScript: nodeId => controllerActionsRef.current.handleCanDetachScript(nodeId),
@@ -3223,6 +3236,135 @@ export default function DataFlowView({
     }
   }, [taskMeta, flushAllDirtySessions, ssisStudio, packageGraph.packageId, refuseEdit, withoutLink])
 
+  const remoteWinFormsAvailable = useMemo(
+    () => hasRemoteWinFormsSupport(executionTargets, remoteHosts),
+    [executionTargets, remoteHosts]
+  )
+  const winFormsSupported = (platform === 'win32' && hostSupported) || remoteWinFormsAvailable
+  const activePackageWinFormsSession = useMemo(() => {
+    const list = winFormsSessions ?? (winFormsSession ? [winFormsSession] : [])
+    return list.find(s => s.packageId === packageGraph.packageId) ?? null
+  }, [winFormsSessions, winFormsSession, packageGraph.packageId])
+  const winFormsDisabledReason = !winFormsSupported
+    ? 'Windows SSIS editors (IDtsComponentUI) require Windows with Varia.SsisHost or a paired Remote Windows host.'
+    : !workspaceTrusted
+      ? 'This workspace is in Restricted Mode. Trust the folder before opening Windows SSIS editors.'
+      : winFormsOpening
+        ? 'Opening the Windows SSIS editor…'
+        : activePackageWinFormsSession
+          ? 'A Windows SSIS editor is already open for this package. Close it before opening another.'
+          : !taskMeta
+            ? 'Load the Data Flow task before opening the Windows SSIS editor.'
+            : undefined
+
+  const setWinFormsNotice = useCallback((message: string) => {
+    if (message) notifications?.notify({ key: `ssis:notice:${packageGraph.packageId}`, severity: 'info', message })
+    else notifications?.dismissByKey(`ssis:notice:${packageGraph.packageId}`, { silent: true })
+  }, [notifications, packageGraph.packageId])
+
+  const handleOpenWinFormsComponent = useCallback(async (
+    compOrId?: SsisDataFlowComponentDto | string,
+    hooks?: { readonly onOpeningStarted?: () => void; readonly ignoreDirtyDocId?: string }
+  ) => {
+    if (!taskMeta || refuseEdit() || winFormsOpeningRef.current) return
+    const liveComps = historyRef.current?.current.components ?? model?.components ?? []
+    const comp = typeof compOrId === 'string'
+      ? liveComps.find(c => c.id === compOrId)
+      : compOrId ?? (selectedComponents.size === 1 ? liveComps.find(c => c.id === [...selectedComponents][0]) : undefined)
+    if (!comp) return
+
+    setWinFormsNotice('')
+    setSaveError('')
+
+    if (!winFormsSupported) {
+      setWinFormsNotice('Windows SSIS editors (IDtsComponentUI) require Windows with Varia.SsisHost or a paired Remote Windows host.')
+      return
+    }
+    if (!workspaceTrusted) {
+      setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening Windows SSIS editors.')
+      return
+    }
+    if (activePackageWinFormsSession) {
+      setWinFormsNotice('A Windows SSIS editor is already open for this package. Close it before opening another.')
+      return
+    }
+
+    winFormsOpeningRef.current = true
+    setWinFormsOpening(true)
+    try {
+      const hasDirtyEditors = (ssisStudio.getSnapshot().dirtyDocuments ?? []).some(
+        doc => isSsisEditorDirtyDoc(doc.id, packageGraph.packageId) && doc.id !== hooks?.ignoreDirtyDocId
+      )
+      if (hasDirtyEditors) {
+        const editorsOk = await ssisStudio.confirmPackageEditorsDirty(packageGraph.packageId)
+        if (!editorsOk || !mountedRef.current) return
+      }
+      const task = () => taskSessionsRef.current.get(taskMeta.taskId)?.taskMeta ?? taskMeta
+      const inTask = (item: SsisDataFlowComponentDto, taskRefId: string) => rekeyDataFlowComponentForTaskRename(item, taskRefId, task().taskRefId)
+      const asked = inTask(comp, taskMeta.taskRefId), askedIn = task().taskRefId
+      const applied = historyRef.current?.current.components.find(item => item.id === asked.id) ?? asked
+      const allSaved = await withoutLink(async () => {
+        const pkgDirtyNow = packageDirtyRef.current || (ssisStudio.getSnapshot().dirtyDocuments?.some(doc => doc.id === `pkg:${packageGraph.packageId}`) ?? false)
+        if (pkgDirtyNow && onEnsurePackageSavedRef.current && (!await onEnsurePackageSavedRef.current() || !mountedRef.current)) return false
+        return flushAllDirtySessions()
+      })
+      if (!allSaved || !mountedRef.current) return
+      const before = inTask(applied, askedIn)
+      const saved = findSavedComponent(historyRef.current?.current.components ?? [], before) ?? before
+      const latestTask = task()
+      hooks?.onOpeningStarted?.()
+      const result = await ssisStudio.openWinFormsEditor({
+        packageId: packageGraph.packageId,
+        targetKind: 'component',
+        ...(latestTask.taskId ? { taskId: latestTask.taskId } : {}),
+        ...(latestTask.taskRefId ? { taskRefId: latestTask.taskRefId } : {}),
+        taskName: latestTask.taskName,
+        targetTypeLabel: saved.displayLabel || dataFlowToolboxItemForKind(saved.kind).label,
+        componentId: saved.id,
+        componentName: saved.name,
+        cleanGitMode: !(packageGraph.layout.seededFromDesignTime ?? false)
+      })
+      if (!mountedRef.current) return
+      if (!result.supported) {
+        setWinFormsNotice(result.message)
+        return
+      }
+      if (result.forced) {
+        setWinFormsNotice('Windows SSIS host was force-closed. Package XML was left unchanged.')
+        return
+      }
+      if (result.outsideChange?.answer === 'cancel') setWinFormsNotice(ssisNotSavedMessage)
+      if (result.changed) {
+        await onWinFormsPackageChangedRef.current?.()
+        if (!mountedRef.current) return
+        setWinFormsNotice(`Applied Windows SSIS editor changes for "${saved.name}" and saved canonical .dtsx XML.`)
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setSaveError(error instanceof Error ? error.message : 'Could not open the Windows SSIS editor.')
+      }
+    } finally {
+      winFormsOpeningRef.current = false
+      if (mountedRef.current) setWinFormsOpening(false)
+    }
+  }, [
+    taskMeta,
+    model,
+    selectedComponents,
+    winFormsSupported,
+    workspaceTrusted,
+    activePackageWinFormsSession,
+    flushAllDirtySessions,
+    ssisStudio,
+    packageGraph.packageId,
+    packageGraph.layout.seededFromDesignTime,
+    refuseEdit,
+    withoutLink,
+    setWinFormsNotice,
+    setSaveError
+  ])
+  openWinFormsComponentRef.current = nodeId => { void handleOpenWinFormsComponent(nodeId) }
+
   const selectedSingleComp: SsisDataFlowComponentDto | undefined = useMemo(() => {
     if (!model || selectedComponents.size !== 1) return undefined
     const id = [...selectedComponents][0]!
@@ -3489,6 +3631,9 @@ export default function DataFlowView({
     onPromoteScript={hasTasks && editorTarget.component.kind === 'ScriptComponent'
       ? () => promoteScript(editedComponent(editorTarget.component))
       : undefined}
+    onOpenWinForms={hooks => handleOpenWinFormsComponent(editedComponent(editorTarget.component), hooks)}
+    winFormsDisabledReason={winFormsDisabledReason}
+    winFormsOpening={winFormsOpening}
     onClose={() => setEditorTarget(null)}
   />
 
@@ -3940,6 +4085,14 @@ export default function DataFlowView({
                       disabled: !workspaceTrusted || studioBusy || !taskMeta,
                       title: workspaceTrusted ? 'Inspect and edit custom component properties with Monaco (Tier 1 headless reflection)' : 'Trust this workspace folder before inspecting extensions',
                       onSelect: () => { void handleOpenRemoteExtensionEditor(selectedSingleComp) }
+                    },
+                    {
+                      id: 'winforms',
+                      label: 'Open Windows SSIS Editor…',
+                      icon: 'ssis-host',
+                      disabled: !winFormsSupported || !workspaceTrusted || !!activePackageWinFormsSession || winFormsOpening || !taskMeta,
+                      title: winFormsDisabledReason ?? 'Open the Windows SSIS editor (IDtsComponentUI) in Varia.SsisHost',
+                      onSelect: () => { void handleOpenWinFormsComponent(selectedSingleComp) }
                     },
                     {
                       id: 'save-blueprint',

@@ -256,6 +256,7 @@ export interface SsisDataFlowSlotProps {
   readonly onDataFlowSaved?: (taskId: string, taskRefId: string | undefined, componentCount: number) => void
   readonly flushDirtySessionsRef?: { current: (() => Promise<boolean>) | null }
   readonly externalReloadSeq?: number
+  readonly onWinFormsPackageChanged?: () => Promise<void> | void
   readonly onRunPackage?: () => void
   readonly onStopExecution?: () => void
   readonly sessionStore?: PackageDesignerSessionStore

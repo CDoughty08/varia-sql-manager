@@ -41,7 +41,7 @@ import { trapFocus } from './trap-focus'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { IntegratedIdentityLookup } from './services/integrated-identity'
 import { authenticationCatalog, authenticationModes, requiresUser, showsIdentity, usesPassword, type AuthenticationMode } from '../../shared/auth'
-import { focusToReturn, isElement, returnFocusBeside } from './core/focus'
+import { focusToReturn, isElement, isNode, returnFocusBeside } from './core/focus'
 import { observeResize } from './core/windows'
 import SubDialog from './dialogs/SubDialog'
 import { useKeepFocus } from './dialogs/keep-focus'
@@ -2244,7 +2244,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               if (!event.defaultPrevented && folderDropTarget) setFolderDropTarget(undefined)
             }}
             onDrop={event => { if (tab === 'history' && belowRail(event)) belowFoldersDrop(event) }}
-            onDragLeave={event => { if (folderDropTarget && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFolderDropTarget(undefined) }}>
+            onDragLeave={event => { if (folderDropTarget && !(isNode(event.relatedTarget) && event.currentTarget.contains(event.relatedTarget))) setFolderDropTarget(undefined) }}>
             {!loaded && <p className="connection-empty">Loading saved connections…</p>}
             {tab === 'browse' && isBigQuery ? <>
               <div className="browse-toolbar"><span>Google Cloud projects</span><button className="ui-button" data-control-variant="secondary" type="button" disabled={bigQueryLists.projectsBusy || locked || !bigQueryReady(bigQuery) && !bigQueryCredentialReady(bigQuery)} onClick={() => void bigQueryLists.loadProjects()}>Refresh</button></div>

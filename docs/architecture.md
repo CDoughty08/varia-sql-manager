@@ -1297,9 +1297,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (`Varia.SsisHost.slnx`, CPM opt-out, zero compile-time `Microsoft.SqlServer.*` references, own method-policy table in
     `src/shared/ssis-host/methods.ts`). Loads installed `15.0`/`16.0`/`17.0` GAC/DTS assemblies dynamically via
     `Assembly.Load` and emits `IDTSEvents`/`IServiceProvider` proxies via `Reflection.Emit.TypeBuilder`. Protocol v2 I/O and
-    heartbeats run on non-STA threads separate from the `[STAThread]` WinForms pump; snapshots over 2 MiB transfer in memory
-    via zeroed chunked staging (`ssisHost.stage.*`, 256 MiB cap), and WinForms hosting uses an interactive in-page overlay
-    (never `BrowserWindow.setEnabled(false)`). `ComponentIconExtractor` reads registered component icons strictly at runtime
+    heartbeats run on non-STA threads separate from the per-session `[STAThread]` WinForms pumps (`StaDispatcher.AcquireSession`
+    + `WinFormsModalTracker` allow one writable native editor per package concurrently across distinct packages while caching
+    `probe()` per host generation); snapshots over 2 MiB transfer in memory via zeroed chunked staging (`ssisHost.stage.*`,
+    256 MiB cap), and WinForms hosting uses a non-blocking floating status chip and session popover (never
+    `BrowserWindow.setEnabled(false)` or `BrowserWindow.blur()`, granting focus cleanly via `AllowSetForegroundWindow` and
+    restoring focus on close only when the dialog was foreground). `ComponentIconExtractor` reads registered component icons strictly at runtime
     in memory from installed assemblies and native DLL resources (never bundled into Varia), normalizing them to bounded PNG
     data URIs with instant fallback to Calm Pro icons.
   - **Linked Shared Scripts, Blueprints & Schema Propagation.** `VariaLayoutSidecar` keeps `schemaVersion = 1` with

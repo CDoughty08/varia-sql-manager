@@ -205,7 +205,7 @@ interface OpenedBounds {
    *  alone keeps those bounds. */
   readonly refitted: boolean
 }
-interface Host { readonly child: Window; readonly name: string; readonly root: HTMLElement; readonly bounds: OpenedBounds; dispose(): void }
+interface Host { readonly child: Window; readonly name: string; readonly bounds: OpenedBounds; dispose(): void }
 function openWindowWithBounds(kind: DialogWindowKind, bounds: Size & { x: number; y: number }): { readonly child: Window; readonly name: string } | null {
   const name = `varia-dialog-${kind}-${crypto.randomUUID()}`
   try {
@@ -220,7 +220,9 @@ function openHost(
   kind: DialogWindowKind,
   attach: (target: Window) => { dispose(): void },
   title?: string,
-  anchor?: Window
+  anchor?: Window,
+  container?: HTMLDivElement | null,
+  rescueContainer?: (expectedDoc?: Document) => void
 ): Host | undefined {
   const hostAnchor = anchor && !anchor.closed ? anchor : (windows.active?.() ?? window)
   const screen = {
@@ -250,12 +252,20 @@ function openHost(
   let prepared: ReturnType<typeof preparePopoutDocument> | undefined, attached: { dispose(): void } | undefined
   try {
     prepared = preparePopoutDocument(child, document, title ?? dialogWindowKinds[kind].title)
-    prepared.root.className = 'dialog-window-root'
+    if (container) {
+      container.className = 'dialog-window-root'
+      delete container.dataset.maximized
+      container.removeAttribute('role')
+      prepared.root.replaceWith(container)
+    } else {
+      prepared.root.className = 'dialog-window-root'
+    }
     child.document.body.className = 'popout-body dialog-window-body'
     // `workbench.attachWindow(child, workspace)` registers the child window with Monaco's multi-window registry
     // (`registerMonacoWindow`), keybindings, menus, focus tracking, and reduced-motion observers, and disposes them all on close.
     attached = attach(child)
   } catch {
+    rescueContainer?.(child.document)
     prepared?.dispose(); attached?.dispose(); if (!child.closed) child.close()
     return undefined
   }
@@ -272,7 +282,7 @@ function openHost(
     zoom: left?.zoom ?? zoom,
     refitted: (left?.place && (at.x !== left.place.x || at.y !== left.place.y)) || at.width !== wanted.width || at.height !== wanted.height
   }
-  return { child, name, root: frame.root, bounds, dispose: () => { listeners.dispose(); frame.dispose() } }
+  return { child, name, bounds, dispose: () => { listeners.dispose(); frame.dispose() } }
 }
 
 /**
@@ -383,6 +393,11 @@ export default function DialogWindow({
   const [host, setHost] = useState<Host | null | undefined>(() => workbench?.dialogWindows ? undefined : null)
   const hostRef = useRef<Host | null | undefined>(host)
   hostRef.current = host
+  const [container] = useState<HTMLDivElement | null>(() => (
+    typeof document !== 'undefined' && workbench?.dialogWindows ? document.createElement('div') : null
+  ))
+  const anchorRef = useRef<HTMLSpanElement | null>(null)
+  const adoptedFromChildRef = useRef(false)
   const [maximized, setMaximized] = useState(false)
   const maximizedRef = useRef(false)
   const maximizedSizeRef = useRef<Size | undefined>(undefined)
@@ -393,10 +408,73 @@ export default function DialogWindow({
   const closeRef = useRef(onClose)
   const fellBack = useRef(false)
   closeRef.current = onClose
+  const backdropMouseDownRef = useRef(onBackdropMouseDown)
+  backdropMouseDownRef.current = onBackdropMouseDown
   const returnsFocusRef = useRef(returnsFocus)
   returnsFocusRef.current = returnsFocus
   const titleRef = useRef(title)
   titleRef.current = title
+  const backdropClasses = backdropClassName ? `modal-backdrop ${backdropClassName}` : 'modal-backdrop'
+  const hasBackdropMouseDown = !!onBackdropMouseDown
+  const fallbackAttrsRef = useRef({ backdropClasses, maximizable, maximized, hasBackdropMouseDown })
+  fallbackAttrsRef.current = { backdropClasses, maximizable, maximized, hasBackdropMouseDown }
+
+  const applyFallbackAttrs = useCallback((target: HTMLDivElement) => {
+    const attrs = fallbackAttrsRef.current
+    target.className = attrs.backdropClasses
+    if (attrs.maximizable && attrs.maximized) target.dataset.maximized = 'true'
+    else delete target.dataset.maximized
+    if (attrs.hasBackdropMouseDown) target.setAttribute('role', 'presentation')
+    else target.removeAttribute('role')
+  }, [])
+
+  const rescueContainer = useCallback((expectedDoc?: Document) => {
+    if (!container || typeof document === 'undefined') return
+    if (expectedDoc ? container.ownerDocument !== expectedDoc : container.ownerDocument === document) return
+    adoptedFromChildRef.current = true
+    try { document.adoptNode(container) } catch { container.remove() }
+  }, [container])
+
+  const attachAnchor = useCallback((node: HTMLSpanElement | null) => {
+    anchorRef.current = node
+    if (!node || !container || hostRef.current !== null || !node.parentNode) return
+    applyFallbackAttrs(container)
+    if (container.parentNode !== node.parentNode || container.previousSibling !== node) node.after(container)
+  }, [applyFallbackAttrs, container])
+
+  useLayoutEffect(() => () => { container?.remove() }, [container])
+
+  useLayoutEffect(() => {
+    if (!container) return
+    const onMouseDown = (event: globalThis.MouseEvent) => {
+      if (hostRef.current === null && event.target === container) backdropMouseDownRef.current?.()
+    }
+    container.addEventListener('mousedown', onMouseDown)
+    return () => container.removeEventListener('mousedown', onMouseDown)
+  }, [container])
+
+  useLayoutEffect(() => {
+    if (!container || host === undefined) return
+    if (host) {
+      if (host.child.closed) return
+      container.className = 'dialog-window-root'
+      delete container.dataset.maximized
+      container.removeAttribute('role')
+      const before = container.ownerDocument
+      if (container.parentNode !== host.child.document.body) host.child.document.body.prepend(container)
+      if (container.ownerDocument !== before) windows.adopted()
+      return
+    }
+    applyFallbackAttrs(container)
+    const anchor = anchorRef.current
+    if (!anchor?.parentNode) return
+    const before = container.ownerDocument
+    if (container.parentNode !== anchor.parentNode || container.previousSibling !== anchor) anchor.after(container)
+    if (adoptedFromChildRef.current || container.ownerDocument !== before) {
+      adoptedFromChildRef.current = false
+      windows.adopted()
+    }
+  }, [applyFallbackAttrs, container, host, backdropClasses, maximizable, maximized, hasBackdropMouseDown])
 
   useLayoutEffect(() => {
     if (!workbench?.dialogWindows) {
@@ -415,14 +493,19 @@ export default function DialogWindow({
     // The window the user opened the dialog from: anchor bounds & workspace scope to it so Monitor 2 popouts stay on Monitor 2.
     const opener = windows.active?.() ?? window
     const openerWorkspace = windows.workspaceOf?.(opener) ?? 'sql'
+    const beforeDoc = container?.ownerDocument
     const opened = workbench?.dialogWindows
-      ? openHost(kind, target => workbench.attachWindow(target, openerWorkspace), titleRef.current, opener)
+      ? openHost(kind, target => workbench.attachWindow(target, openerWorkspace), titleRef.current, opener, container, rescueContainer)
       : undefined
     maximizeSeqRef.current++
     togglingMaximizeRef.current = false
     maximizedRef.current = false
     maximizedSizeRef.current = undefined
     setMaximized(false)
+    if (opened && container && hostRef.current !== undefined && (adoptedFromChildRef.current || container.ownerDocument !== beforeDoc)) {
+      adoptedFromChildRef.current = false
+      windows.adopted()
+    }
     hostRef.current = opened ?? null
     setHost(opened ?? null)
     if (!opened) return undefined
@@ -451,13 +534,14 @@ export default function DialogWindow({
     cancelSaveTimerRef.current = cancelPendingSave
     saveNowRef.current = saveNow
     // Once, whichever notices first (pagehide or the poll): a dialog still open after it (saving or confirming unsaved
-    // edits) moves over the main window.
+    // edits) moves over the main window without unmounting its React tree.
     const closed = () => {
       if (closing) return
       closing = true
       clearInterval(poll)
       cancelPendingSave()
       saveNow()
+      rescueContainer(child.document)
       disposeOpened()
       fellBack.current = true
       closeRef.current()
@@ -527,6 +611,7 @@ export default function DialogWindow({
       child.removeEventListener('pagehide', closed)
       child.removeEventListener('resize', resized)
       child.removeEventListener('blur', saveNow)
+      rescueContainer(child.document)
       disposeOpened()
       if (!child.closed) child.close()
       // The main window takes the keyboard back for the focus the dialog returns, when the dialog opened from it;
@@ -544,7 +629,11 @@ export default function DialogWindow({
     if (host !== null || !fellBack.current) return
     fellBack.current = false
     window.focus()
-  }, [host])
+    const active = document.activeElement
+    if (container && (!active || (!container.contains(active) && !active.closest?.('[aria-modal="true"]')))) {
+      container.querySelector<HTMLElement>('[aria-modal="true"], [role="dialog"]')?.focus({ preventScroll: true })
+    }
+  }, [container, host])
   useEffect(() => { if (raise !== undefined && host && !host.child.closed) host.child.focus() }, [raise, host])
 
   const toggleMaximize = useCallback(() => {
@@ -592,9 +681,9 @@ export default function DialogWindow({
     maximized,
     toggleMaximize
   }
-  const backdropClasses = backdropClassName ? `modal-backdrop ${backdropClassName}` : 'modal-backdrop'
   return <DialogWindowContext.Provider value={state}>
-    {host ? createPortal(children, host.root) : <div
+    {!host && container && <span ref={attachAnchor} hidden aria-hidden="true" />}
+    {container ? createPortal(children, container) : <div
       className={backdropClasses}
       data-maximized={maximizable && maximized ? 'true' : undefined}
       role={onBackdropMouseDown ? 'presentation' : undefined}

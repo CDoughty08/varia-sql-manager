@@ -799,8 +799,10 @@ function PeekCardView({ placement }: { readonly placement: PeekPlacement }) {
   }
   // Tab stays within the card, so Esc keeps reaching it; Esc or Close returns to the tree, or to the editor the name is in.
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); return }
-    if (event.key !== 'Tab' || !card.current) return
+    const composing = event.nativeEvent?.isComposing || (event as unknown as { isComposing?: boolean }).isComposing || event.key === 'Process'
+    if (composing) return
+    if (event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.metaKey) { event.preventDefault(); event.stopPropagation(); close(true); return }
+    if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey || !card.current) return
     const at = card.current.ownerDocument.activeElement
     const find = at?.closest('.find-widget')
     const next = nextStop(cardStops(card.current), at, event.shiftKey, at === card.current, !!find && !!at && leavesFind(find, at, event.shiftKey))

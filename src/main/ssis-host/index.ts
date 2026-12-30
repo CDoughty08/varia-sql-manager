@@ -25,6 +25,8 @@ export {
 } from './supervisor'
 export {
   WinFormsModalCoordinator,
+  grantWin32ForegroundPermission,
+  type LoadedWinFormsPackageXml,
   type SsisHostWinFormsClient,
   type WinFormsModalCoordinatorDeps,
   type WinFormsModalOpenParams

@@ -31,6 +31,7 @@ public static class WinFormsHostChecks
         CheckBringToFrontSafeWithoutHwndAndValidation(check, sta);
         CheckFocusClampingThreadDiscoveryAndLoadDiagnostics(check, sta);
         CheckStrictMatchingUiValidationDisposalAndCaps(check, sta);
+        CheckMultiPackageConcurrentStaAndFocusContracts(check, sta);
     }
 
     private static void CheckServiceProviderTypeBuilderProxies(Action<bool, string> check)
@@ -730,6 +731,209 @@ public static class WinFormsHostChecks
         }
     }
 
+    private static void CheckMultiPackageConcurrentStaAndFocusContracts(Action<bool, string> check, StaDispatcher sta)
+    {
+        // 1. Varia.SsisHost.Program.TryParseAllowForegroundArgs validates positive uint PIDs cleanly.
+        check(!Varia.SsisHost.Program.TryParseAllowForegroundArgs(Array.Empty<string>(), out _, out _), "TryParseAllowForegroundArgs ignores empty args");
+        check(!Varia.SsisHost.Program.TryParseAllowForegroundArgs(new[] { "--remote-winforms-session", "abc" }, out _, out _), "TryParseAllowForegroundArgs ignores unrelated flags");
+        check(Varia.SsisHost.Program.TryParseAllowForegroundArgs(new[] { "--allow-foreground", "4242" }, out var parsedPid, out var errOk) && parsedPid == 4242 && errOk is null,
+            "TryParseAllowForegroundArgs parses valid positive PID");
+        check(Varia.SsisHost.Program.TryParseAllowForegroundArgs(new[] { "--allow-foreground", "0" }, out _, out var errZero) && errZero is not null,
+            "TryParseAllowForegroundArgs rejects PID 0");
+        check(Varia.SsisHost.Program.TryParseAllowForegroundArgs(new[] { "--allow-foreground", "not-a-pid" }, out _, out var errNaN) && errNaN is not null,
+            "TryParseAllowForegroundArgs rejects non-numeric PID");
+
+        // 2. WinFormsModalTracker Option C: allows distinct packages concurrently, blocks same package and caps at MaxConcurrentSessions.
+        var tracker = new WinFormsModalTracker();
+        var spy = new SpyWin32WindowFocus();
+        check(tracker.TryBeginSession("s-pkg1", 101, "pkg-1", isStream: false) == WinFormsSessionBeginResult.Started, "Tracker starts pkg-1 session");
+        check(tracker.TryBeginSession("s-pkg1-dup", 102, "pkg-1", isStream: false) == WinFormsSessionBeginResult.PackageBusy, "Tracker blocks second concurrent session on same pkg-1");
+        check(tracker.TryBeginSession("s-pkg1", 103, "pkg-2", isStream: false) == WinFormsSessionBeginResult.DuplicateSession, "Tracker blocks duplicate sessionId");
+        check(tracker.TryBeginSession("s-pkg2", 104, "pkg-2", isStream: false) == WinFormsSessionBeginResult.Started, "Tracker allows concurrent session on distinct pkg-2");
+        check(tracker.ActiveCount == 2, $"Tracker tracks both concurrent sessions (got {tracker.ActiveCount})");
+
+        var hwnd1 = new IntPtr(0x1111);
+        var hwnd2 = new IntPtr(0x2222);
+        tracker.UpdateHandle("s-pkg1", hwnd1);
+        tracker.UpdateHandle("s-pkg2", hwnd2);
+
+        var btf1 = tracker.TryBringToFront(spy, "s-pkg1");
+        check(btf1.Focused && spy.LastBroughtToFront == hwnd1, "TryBringToFront targets exact s-pkg1 HWND");
+        var btf2 = tracker.TryBringToFront(spy, "s-pkg2");
+        check(btf2.Focused && spy.LastBroughtToFront == hwnd2, "TryBringToFront targets exact s-pkg2 HWND");
+
+        // Per-session close targets ONLY s-pkg1, leaving s-pkg2 untouched.
+        tracker.RequestCloseSession(spy, "s-pkg1");
+        check(spy.LastCloseRequested == hwnd1, "RequestCloseSession closes only targeted session HWND");
+        tracker.EndSession("s-pkg1");
+        check(tracker.ActiveCount == 1 && tracker.GetHandleForSession("s-pkg2") == hwnd2, "Ending s-pkg1 leaves s-pkg2 active");
+        tracker.EndSession("s-pkg2");
+        check(!tracker.IsActive, "Tracker returns to inactive after all sessions end");
+
+        // Untagged (null packageKey) sessions fail closed to HostBusy whenever another session is active.
+        check(tracker.TryBeginSession("untagged-1", 150, null, isStream: false) == WinFormsSessionBeginResult.Started, "Tracker starts single untagged session");
+        check(tracker.TryBeginSession("untagged-2", 151, null, isStream: false) == WinFormsSessionBeginResult.HostBusy, "Tracker blocks second untagged session with HostBusy");
+        check(tracker.TryBeginSession("tagged-after-untagged", 152, "pkg-z", isStream: false) == WinFormsSessionBeginResult.HostBusy, "Tracker blocks tagged session while untagged session is active");
+        tracker.EndSession("untagged-1");
+        check(tracker.TryBeginSession("tagged-first", 153, "pkg-z", isStream: false) == WinFormsSessionBeginResult.Started, "Tracker starts tagged session");
+        check(tracker.TryBeginSession("untagged-after-tagged", 154, null, isStream: false) == WinFormsSessionBeginResult.HostBusy, "Tracker blocks untagged session while tagged session is active");
+        tracker.EndSession("tagged-first");
+
+        // Bounded cap check (MaxConcurrentSessions)
+        for (var i = 0; i < WinFormsModalTracker.MaxConcurrentSessions; i++)
+            check(tracker.TryBeginSession($"cap-{i}", 200u + (uint)i, $"pkg-cap-{i}", isStream: false) == WinFormsSessionBeginResult.Started, $"Tracker starts session {i} within cap");
+        check(tracker.TryBeginSession("cap-overflow", 999u, "pkg-cap-overflow", isStream: false) == WinFormsSessionBeginResult.HostBusy,
+            "Tracker rejects session beyond MaxConcurrentSessions with HostBusy");
+        for (var i = 0; i < WinFormsModalTracker.MaxConcurrentSessions; i++)
+            tracker.EndSession($"cap-{i}");
+
+        // 3. Concurrent two-package WinForms open runs on two distinct STA threads, blocks same package with BUSY,
+        //    and per-session cancellation closes only session A while session B remains open!
+        var mockAsm = BuildMockManagedDtsRuntimeAssembly();
+        var locator = new SingleAssemblyLocator(mockAsm);
+        var multiSpy = new SpyWin32WindowFocus();
+        using var dispatcher = new SsisHostDispatcher(locator, sta, multiSpy);
+        var xmlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\" />"));
+
+        MockUiControlBoard.NextMode = MockUiMode.BlockUntilSignaled;
+        MockUiControlBoard.ReleaseDialog.Reset();
+        var readyA = new ManualResetEventSlim(false);
+        var readyB = new ManualResetEventSlim(false);
+        var threadIdA = 0;
+        var threadIdB = 0;
+        MockUiControlBoard.OnDialogShownHook = tid =>
+        {
+            if (Interlocked.CompareExchange(ref threadIdA, tid, 0) == 0) readyA.Set();
+            else if (Interlocked.CompareExchange(ref threadIdB, tid, 0) == 0) readyB.Set();
+        };
+
+        try
+        {
+            using var ctxA = new RequestContext(301, WinFormsOpenHandler.MethodName, 0);
+            using var ctxB = new RequestContext(302, WinFormsOpenHandler.MethodName, 0);
+
+            var taskA = dispatcher.DispatchAsync(
+                WinFormsOpenHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-multi-a",
+                    ["packageId"] = "pkg-multi-a",
+                    ["targetKind"] = "task",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = xmlB64,
+                    ["taskId"] = "{11111111-1111-1111-1111-111111111111}"
+                },
+                ctxA);
+
+            check(readyA.Wait(TimeSpan.FromSeconds(5)), "Package A blocking dialog started on STA thread A");
+
+            // Same-package second open must fail immediately with BUSY!
+            using (var ctxSamePkg = new RequestContext(303, WinFormsOpenHandler.MethodName, 0))
+            {
+                string? samePkgCode = null;
+                try
+                {
+                    dispatcher.DispatchAsync(
+                        WinFormsOpenHandler.MethodName,
+                        new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["sessionId"] = "sess-multi-a-second",
+                            ["packageId"] = "pkg-multi-a",
+                            ["targetKind"] = "task",
+                            ["targetBand"] = "16.0",
+                            ["packageXmlBase64"] = xmlB64,
+                            ["taskId"] = "{11111111-1111-1111-1111-111111111111}"
+                        },
+                        ctxSamePkg).GetAwaiter().GetResult();
+                }
+                catch (RequestException ex) { samePkgCode = ex.Code; }
+                check(samePkgCode == "BUSY", $"Second concurrent WinForms open on same package fails BUSY (got '{samePkgCode}')");
+            }
+
+            // Different package opens concurrently on a dedicated STA thread!
+            var taskB = dispatcher.DispatchAsync(
+                WinFormsOpenHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-multi-b",
+                    ["packageId"] = "pkg-multi-b",
+                    ["targetKind"] = "task",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = xmlB64,
+                    ["taskId"] = "{11111111-1111-1111-1111-111111111111}"
+                },
+                ctxB);
+
+            check(readyB.Wait(TimeSpan.FromSeconds(5)), "Package B blocking dialog started concurrently on dedicated STA thread B");
+            check(threadIdA != 0 && threadIdB != 0 && threadIdA != threadIdB,
+                $"Concurrent packages run on distinct STA threads (A={threadIdA}, B={threadIdB})");
+            check(dispatcher.ModalTracker.ActiveCount == 2, "ModalTracker reports 2 concurrent active package sessions");
+
+            // Cancel ONLY session A -> taskA cancels cleanly while taskB stays running!
+            ctxA.Cancel(CancelReason.User, offThread: true);
+            var aCancelled = false;
+            try
+            {
+                check(Task.WhenAny(taskA, Task.Delay(5000)).GetAwaiter().GetResult() == taskA, "Cancelled session A finished promptly");
+                taskA.GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) { aCancelled = true; }
+            check(aCancelled, "Cancelling session A throws OperationCanceledException cleanly");
+            check(!taskB.IsCompleted && dispatcher.ModalTracker.ActiveCount == 1, "Session B remains open after cancelling session A");
+
+            // Release session B cleanly.
+            MockUiControlBoard.ReleaseDialog.Set();
+            check(Task.WhenAny(taskB, Task.Delay(5000)).GetAwaiter().GetResult() == taskB, "Session B completed cleanly after release");
+            _ = taskB.GetAwaiter().GetResult();
+            check(dispatcher.ModalTracker.ActiveCount == 0, "ModalTracker empty after both concurrent sessions end");
+        }
+        finally
+        {
+            MockUiControlBoard.OnDialogShownHook = null;
+            MockUiControlBoard.ReleaseDialog.Set();
+            readyA.Dispose();
+            readyB.Dispose();
+        }
+
+        // 4. wasForegroundAtClose reflects IWin32WindowFocus.IsForegroundWindow accurately (true vs false).
+        MockUiControlBoard.NextMode = MockUiMode.AutoCancel;
+        multiSpy.ForegroundReturnValue = true;
+        using (var fgCtx = new RequestContext(310, WinFormsOpenHandler.MethodName, 0))
+        {
+            var fgRes = dispatcher.DispatchAsync(
+                WinFormsOpenHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-fg-true",
+                    ["packageId"] = "pkg-fg",
+                    ["targetKind"] = "task",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = xmlB64,
+                    ["taskId"] = "{11111111-1111-1111-1111-111111111111}"
+                },
+                fgCtx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+            check((bool?)fgRes?["wasForegroundAtClose"] == true, "wasForegroundAtClose=true when WinForms dialog was foreground at close");
+        }
+
+        multiSpy.ForegroundReturnValue = false;
+        using (var bgCtx = new RequestContext(311, WinFormsOpenHandler.MethodName, 0))
+        {
+            var bgRes = dispatcher.DispatchAsync(
+                WinFormsOpenHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-fg-false",
+                    ["packageId"] = "pkg-fg",
+                    ["targetKind"] = "task",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = xmlB64,
+                    ["taskId"] = "{11111111-1111-1111-1111-111111111111}"
+                },
+                bgCtx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+            check((bool?)bgRes?["wasForegroundAtClose"] == false, "wasForegroundAtClose=false when another app was foreground at close");
+        }
+    }
+
     private static Assembly BuildManyProbeInterfacesAssembly(int count)
     {
         var name = new AssemblyName("MockProbeCap_" + Guid.NewGuid().ToString("N"));
@@ -757,8 +961,11 @@ public static class WinFormsHostChecks
         public IntPtr FallbackThreadWindow { get; set; }
         public uint LastDiscoveredThreadId { get; private set; }
         public IntPtr LastExcludedOwnerHwnd { get; private set; }
+        public bool ForegroundReturnValue { get; set; } = true;
 
         public bool IsValidWindow(IntPtr hwnd) => hwnd != IntPtr.Zero;
+
+        public bool IsForegroundWindow(IntPtr hwnd) => hwnd != IntPtr.Zero && ForegroundReturnValue;
 
         public bool BringToFront(IntPtr hwnd)
         {
@@ -899,6 +1106,7 @@ public static class WinFormsHostChecks
         public static string? LastEditedTaskId;
         public static int LastEditedComponentId;
         public static IntPtr CapturedDialogHandle = IntPtr.Zero;
+        public static Action<int>? OnDialogShownHook;
         public static readonly ManualResetEventSlim DialogShown = new(false);
         public static readonly ManualResetEventSlim ReleaseDialog = new(false);
     }
@@ -1113,6 +1321,7 @@ public static class WinFormsHostChecks
                 else
                 {
                     MockUiControlBoard.DialogShown.Set();
+                    MockUiControlBoard.OnDialogShownHook?.Invoke(Thread.CurrentThread.ManagedThreadId);
                     var closePoll = new System.Windows.Forms.Timer { Interval = 15 };
                     closePoll.Tick += (_, _) =>
                     {

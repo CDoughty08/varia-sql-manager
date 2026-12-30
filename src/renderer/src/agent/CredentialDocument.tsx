@@ -1,6 +1,7 @@
 // The Credential document (docs/sql-server-agent.md › Proxies and credentials): the credential (name, identity, password behind "Change
 // identity and password", the provider for New Credential) and Used by (proxies, then their job steps). CredentialDocumentService keeps every
 // state; this only draws it. The password fields are uncontrolled and remount empty whenever the service empties the secret slot.
+import { useEffect } from 'react'
 import { credentialText, subsystemLabel, type CredentialDocumentModel, type CredentialDraft, type CredentialField, type CredentialProblem } from '../../../shared/actions/agent-proxy.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -16,6 +17,7 @@ import PropertyField, { FieldHints, FieldHintStrip, fieldAria } from '../kit/Pro
 import Skeleton from '../kit/Skeleton'
 import Switch from '../kit/Switch'
 import { dateText } from '../properties/fields'
+import { secretClearedOnTabSwitchNote } from './AgentObjectDocumentService'
 import { agentDocumentArgs } from './document-args'
 import { errorInDocument } from './document-feedback'
 import ReloadQuestion from './ReloadQuestion'
@@ -46,7 +48,12 @@ function CredentialSection(props: SectionProps) {
   const open = !credential || draft.change, roomy = !credential || state.created
   const name = { description: credential ? 'A credential\'s name cannot change.' : 'The credential\'s name, unique on this server.', ...fieldText('name', props) }
   const identity = { description: 'The account the credential holds: a Windows account (DOMAIN\\user) for proxies, or what the provider expects.', ...fieldText('identity', props) }
-  const secret = { description: 'Sent once when you save, never read back.', ...fieldText('secret', props) }
+  const secretField = fieldText('secret', props)
+  const secret = {
+    description: 'Sent once when you save, never read back.',
+    ...secretField,
+    ...state.secretClearedOnSwitch ? { note: [secretClearedOnTabSwitchNote, secretField.note].filter(Boolean).join(' ') } : {}
+  }
   const provider = { description: credentialText.providerHint, ...fieldText('provider', props) }
   const identityChanged = !!credential && draft.identity !== credential.identity
   const mismatch = props.problems.find(problem => problem.required === 'confirm')?.message
@@ -120,6 +127,7 @@ export default function CredentialDocument({ documentId }: { documentId: string 
   const live = useDocumentLive(credentialDocuments, documentId)
   const state = documents[documentId]
   useFocusWhenRead(openDocuments, documentId, !!state?.model)
+  useEffect(() => () => credentialDocuments.clearSecretOnTabSwitch(documentId), [credentialDocuments, documentId])
   if (!state) return <div className="credential-document" />
   const { model, draft } = state
   const saved = state.target.kind === 'credential'

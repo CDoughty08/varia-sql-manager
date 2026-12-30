@@ -10,8 +10,10 @@ import { useWorkbench } from '../core/WorkbenchContext'
 import type { QueryPlanState } from './QueryPlansService'
 import type { ExternalStore } from '../core/types'
 
+const noopSubscribe = () => () => {}
+
 function useOptionalSelector<T, R>(store: ExternalStore<T> | undefined, select: (snapshot: T) => R, fallback: R): R {
-  const subscribe = store?.subscribe ?? (() => () => {})
+  const subscribe = store?.subscribe ?? noopSubscribe
   const read = () => store?.getSnapshot ? select(store.getSnapshot()) : fallback
   return useSyncExternalStore(subscribe, read, read)
 }
@@ -48,7 +50,15 @@ export default function ResultPlans({ queryId, tabId, plans, order, live, visibl
   const database = provenance?.database || undefined
   const navigating = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => navigating.current?.abort(), [])
-  const key = plans.map(entry => `${entry.descriptor.generation}:${entry.descriptor.resultId}:${entry.key}:${entry.handle.getSnapshot().rowsAvailable}:${entry.handle.getSnapshot().state}`).join('|')
+  const subscribeHandles = useCallback((listener: () => void) => {
+    const unsubs = plans.flatMap(entry => typeof entry.handle?.subscribe === 'function' ? [entry.handle.subscribe(listener)] : [])
+    return () => { for (const unsub of unsubs) unsub() }
+  }, [plans])
+  const readHandlesKey = () => plans.map(entry => {
+    const snapshot = entry.handle.getSnapshot()
+    return `${entry.descriptor.generation}:${entry.descriptor.resultId}:${entry.key}:${snapshot.rowsAvailable}:${snapshot.state}`
+  }).join('|')
+  const key = useSyncExternalStore(subscribeHandles, readHandlesKey, readHandlesKey)
   const sources = useMemo(() => {
     const sources: (PlanSource & { entry: ResultSetEntry; row: number })[] = []
     for (const entry of orderPlanEntries(plans, order)) {
@@ -71,7 +81,7 @@ export default function ResultPlans({ queryId, tabId, plans, order, live, visibl
       if (sources.length === maxXmlSources) break
     }
     return sources
-  }, [key, order])
+  }, [key, order, plans])
   return <PlanViewer key={queryId} history sources={sources} identity={'query:' + queryId} scope={tabId} visible={visible} live={displayed} onPause={liveId ? pause : undefined}
     connectionId={connectionId} database={database}
     openQueryTab={openQueryTab ?? (documents?.newQuery ? (sql, target) => {

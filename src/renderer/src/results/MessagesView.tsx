@@ -261,6 +261,26 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
   useSyncExternalStore(subscribe, revision, revision)
   const tabDoc = useServiceSelector(documents, snapshot => snapshot.documents.find(doc => doc.id === tabId))
   const tabConnectionId = tabDoc?.connectionId
+  const provenanceSub = useCallback((listener: () => void) => typeof queries?.subscribe === 'function' ? queries.subscribe(listener) : () => {}, [queries])
+  const readProvenance = () => {
+    const run = typeof queries?.getSnapshot === 'function' ? queries.getSnapshot()[tabId]?.provenance : undefined
+    return run && run.queryId === tab.queryId ? run.connectionId : undefined
+  }
+  const provenanceConnectionId = useSyncExternalStore(provenanceSub, readProvenance, readProvenance)
+  const connectionsSub = useCallback((listener: () => void) => typeof workbench.connections?.subscribe === 'function' ? workbench.connections.subscribe(listener) : () => {}, [workbench.connections])
+  const readSingleConnectionId = () => {
+    const list = typeof workbench.connections?.getSnapshot === 'function' ? workbench.connections.getSnapshot() : undefined
+    const isLiveBigQuery = (id: string | undefined) => {
+      if (!id || !list) return false
+      const conn = list.find(item => item.id === id)
+      return !!conn && !conn.lost && (!conn.lifecycle || conn.lifecycle.state === 'connected') && conn.providerId === 'bigquery'
+    }
+    return (isLiveBigQuery(provenanceConnectionId) ? provenanceConnectionId : undefined)
+      ?? (isLiveBigQuery(tabConnectionId) ? tabConnectionId : undefined)
+      ?? provenanceConnectionId
+      ?? tabConnectionId
+  }
+  const singleConnectionId = useSyncExternalStore(connectionsSub, readSingleConnectionId, readSingleConnectionId)
   const liveTargetConnections = useMemo(
     () => new Map((tabDoc?.multiTargets ?? []).map(target => [target.targetId, target.connectionId])),
     [tabDoc?.multiTargets]
@@ -1091,7 +1111,7 @@ function MessageLog({ id, tabId, tab, name, firstError, visible = true }: Messag
   const singleCard = hasSingleJob ? cardProps(tab.summary!.job!) : undefined
   const jobCards = hasJobs ? <>
     {singleCard && <BigQueryJobCard key={singleCard.key} state={singleCard.state}
-      job={tab.summary!.job!} tabId={tabId} connectionId={tabConnectionId}
+      job={tab.summary!.job!} tabId={tabId} connectionId={singleConnectionId}
       status={resolvedStatus} elapsedMs={tab.summary!.elapsedMs} compact={!!firstError} />}
     {multiJobs.map(target => {
       const liveConnectionId = liveTargetConnections.has(target.targetKey)

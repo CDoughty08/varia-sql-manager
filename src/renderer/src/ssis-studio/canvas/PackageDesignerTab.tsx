@@ -14,6 +14,7 @@ import {
 import { ssisRunIsOver } from '../../../../shared/ssis-studio/execution'
 import { ssisNotSavedMessage } from '../../../../shared/ssis-studio/package-files'
 import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
+import { hasRemoteWinFormsSupport } from '../../../../shared/ssis-studio/winforms'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import { focusNowhere } from '../../core/focus'
 import { observeResize } from '../../core/windows'
@@ -370,11 +371,13 @@ export default function PackageDesignerTab({
   const extensionsLoading = useServiceSelector(ssisStudio, s => s.extensionsLoading)
   const extensionsError = useServiceSelector(ssisStudio, s => s.extensionsError)
   const winFormsSession = useServiceSelector(ssisStudio, s => s.winFormsSession)
+  const winFormsSessions = useServiceSelector(ssisStudio, s => s.winFormsSessions)
   const execState = useServiceSelector(ssisStudio, s => s.executionsByPackage[packageId])
   const attachedViewersSlice = useServiceSelector(ssisStudio, s => s.attachedViewersByPackage[packageId])
   const liveViewersSlice = useServiceSelector(ssisStudio, s => s.liveViewersByPackage[packageId])
   const diagState = useServiceSelector(ssisStudio, s => s.diagnosticsByPackage[packageId])
   const executionTargets = useServiceSelector(ssisStudio, s => s.executionTargets)
+  const remoteHosts = useServiceSelector(ssisStudio, s => s.remoteHosts)
   const perfSnapshot = useServiceSelector(ssisStudio, s => s.perfByPackage[packageId] ?? null)
   const heatMapEnabled = useServiceSelector(ssisStudio, s => s.heatMapEnabledByPackage[packageId] === true)
   const portabilityEntry = useServiceSelector(ssisStudio, s => s.portabilityByPackage[packageId])
@@ -1070,8 +1073,10 @@ export default function PackageDesignerTab({
     return ensureAllPackageChangesSaved()
   }, [ensureAllPackageChangesSaved, packageId, ssisStudio])
 
-  const confirmOpenEditors = useCallback(async (): Promise<boolean> => {
-    const hasDirtyEditors = (ssisStudio.getSnapshot().dirtyDocuments ?? []).some(doc => isSsisEditorDirtyDoc(doc.id, packageId))
+  const confirmOpenEditors = useCallback(async (ignoreDirtyDocId?: string): Promise<boolean> => {
+    const hasDirtyEditors = (ssisStudio.getSnapshot().dirtyDocuments ?? []).some(
+      doc => isSsisEditorDirtyDoc(doc.id, packageId) && doc.id !== ignoreDirtyDocId
+    )
     if (hasDirtyEditors) {
       const confirmed = await ssisStudio.confirmPackageEditorsDirty(packageId)
       if (!confirmed || !mountedRef.current) return false
@@ -1083,9 +1088,9 @@ export default function PackageDesignerTab({
     await confirmOpenEditors() && ensureAllPackageChangesSaved(), [confirmOpenEditors, ensureAllPackageChangesSaved])
 
   /** The same for another editor of a task, which gets it as the saved package has it: applying the open editor may have renamed it. */
-  const saveForEditorOf = useCallback(async (exec: SsisExecutableDto): Promise<SsisExecutableDto | null> => {
+  const saveForEditorOf = useCallback(async (exec: SsisExecutableDto, ignoreDirtyDocId?: string): Promise<SsisExecutableDto | null> => {
     const live = (item: SsisExecutableDto) => (historyRef.current && findExecutableAnywhere(historyRef.current.current, item.id)?.executable) ?? item
-    if (!await confirmOpenEditors()) return null
+    if (!await confirmOpenEditors(ignoreDirtyDocId)) return null
     // A task without a DTSID is known by its RefId, which a rename changes once it is saved.
     const applied = live(exec)
     if (!await ensureAllPackageChangesSaved() || !mountedRef.current) return null
@@ -2143,7 +2148,18 @@ export default function PackageDesignerTab({
   }, [])
 
   const projectTrusted = ownerProject ? ownerProject.trusted : workspaceTrusted
-  const winFormsSupported = platform === 'win32' && hostSupported
+  const localWinFormsSupported = platform === 'win32' && hostSupported
+  const remoteWinFormsAvailable = useMemo(
+    () => hasRemoteWinFormsSupport(executionTargets, remoteHosts),
+    [executionTargets, remoteHosts]
+  )
+  const winFormsSupported = localWinFormsSupported || remoteWinFormsAvailable
+  const activePackageWinFormsSession = useMemo(() => {
+    const list = winFormsSessions ?? (winFormsSession ? [winFormsSession] : [])
+    return list.find(s => s.packageId === packageId) ?? null
+  }, [winFormsSessions, winFormsSession, packageId])
+  const [winFormsOpening, setWinFormsOpening] = useState(false)
+  const winFormsOpeningRef = useRef(false)
 
   // Lazy non-blocking scan of installed SSIS extensions when opening a Package Designer on a Trusted Windows workspace
   // (honors 0 MB Standby idle guarantee when no package designer is open, stays manual in Restricted Mode,
@@ -2158,7 +2174,7 @@ export default function PackageDesignerTab({
   )
   const autoScannedTargetKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!winFormsSupported || !projectTrusted) return
+    if (!localWinFormsSupported || !projectTrusted) return
     if (autoScannedTargetKeyRef.current === expectedExtensionsTargetKey) return
     if (extensions !== null && extensionsTargetKey === expectedExtensionsTargetKey) {
       autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
@@ -2167,7 +2183,7 @@ export default function PackageDesignerTab({
     autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
     void ssisStudio.listExtensions(projectId ? { projectId } : undefined).catch(() => {})
   }, [
-    winFormsSupported,
+    localWinFormsSupported,
     projectTrusted,
     extensions,
     extensionsTargetKey,
@@ -2192,12 +2208,14 @@ export default function PackageDesignerTab({
     [extensionIconIndex]
   )
   const winFormsDisabledReason = !winFormsSupported
-    ? 'Windows SSIS editors (IDtsTaskUI) require Windows with Varia.SsisHost.'
+    ? 'Windows SSIS editors (IDtsTaskUI) require Windows with Varia.SsisHost or a paired Remote Windows host.'
     : !projectTrusted
       ? 'This workspace is in Restricted Mode. Trust the folder before opening Windows SSIS editors.'
-      : winFormsSession
-        ? 'Another Windows SSIS editor is currently open.'
-        : undefined
+      : winFormsOpening
+        ? 'Opening the Windows SSIS editor…'
+        : activePackageWinFormsSession
+          ? 'A Windows SSIS editor is already open for this package. Close it before opening another.'
+          : undefined
 
   const execStatus = execState?.status ?? 'idle'
   const attachedViewers = useMemo(() => attachedViewersSlice ?? [], [attachedViewersSlice])
@@ -2656,27 +2674,38 @@ export default function PackageDesignerTab({
     }
   }, [execState?.runId, ssisStudio])
 
-  const handleOpenWinFormsEditor = useCallback(async (nodeId?: string) => {
+  const handleOpenWinFormsEditor = useCallback(async (
+    nodeId?: string,
+    hooks?: { readonly onOpeningStarted?: () => void; readonly ignoreDirtyDocId?: string }
+  ) => {
     const id = nodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
     if (!id || !activeScope) return
     const exec = findExecutableById(activeScope.state.executables, id)
     if (!exec || exec.isContainer || refuseEdit()) return
+    if (winFormsOpeningRef.current) return
 
     setWinFormsNotice('')
     setSaveError('')
 
     if (!winFormsSupported) {
-      setWinFormsNotice('Windows SSIS editors (IDtsTaskUI) are available on Windows only.')
+      setWinFormsNotice('Windows SSIS editors (IDtsTaskUI) require Windows with Varia.SsisHost or a paired Remote Windows host.')
       return
     }
     if (!projectTrusted) {
       setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening Windows SSIS editors.')
       return
     }
+    if (activePackageWinFormsSession) {
+      setWinFormsNotice('A Windows SSIS editor is already open for this package. Close it before opening another.')
+      return
+    }
 
+    winFormsOpeningRef.current = true
+    setWinFormsOpening(true)
     try {
-      const live = await saveForEditorOf(exec)
+      const live = await saveForEditorOf(exec, hooks?.ignoreDirtyDocId)
       if (!live) return
+      hooks?.onOpeningStarted?.()
       const result = await ssisStudio.openWinFormsEditor({
         packageId,
         targetKind: 'task',
@@ -2706,18 +2735,27 @@ export default function PackageDesignerTab({
     } catch (error) {
       if (!mountedRef.current) return
       setSaveError(error instanceof Error ? error.message : 'Could not open the Windows SSIS editor.')
+    } finally {
+      winFormsOpeningRef.current = false
+      if (mountedRef.current) setWinFormsOpening(false)
     }
   }, [
     selectedNodes,
     activeScope,
     winFormsSupported,
     projectTrusted,
+    activePackageWinFormsSession,
     saveForEditorOf,
     ssisStudio,
     packageId,
     reloadPackageGraph,
     refuseEdit
   ])
+
+  const handleDataFlowWinFormsPackageChanged = useCallback(async () => {
+    await reloadPackageGraph()
+    if (mountedRef.current) setWinFormsReloadSeq(s => s + 1)
+  }, [reloadPackageGraph])
 
   const handleOpenRemoteExtensionEditor = useCallback(async (exec: SsisExecutableDto) => {
     if (refuseEdit()) return
@@ -3534,7 +3572,7 @@ export default function PackageDesignerTab({
       projectTrusted,
       studioBusy,
       winFormsSupported,
-      winFormsSessionActive: !!winFormsSession,
+      winFormsSessionActive: !!activePackageWinFormsSession || winFormsOpening,
       ...(winFormsDisabledReason ? { winFormsDisabledReason } : {}),
       onEditExtensionProperties: () => { void handleOpenRemoteExtensionEditor(selectedSingleExec) },
       onOpenWinForms: () => { void handleOpenWinFormsEditor(selectedSingleExec.id) },
@@ -4061,6 +4099,7 @@ export default function PackageDesignerTab({
             onDataFlowSaved: handleDataFlowSaved,
             flushDirtySessionsRef: flushDataFlowDirtyRef,
             externalReloadSeq: winFormsReloadSeq,
+            onWinFormsPackageChanged: handleDataFlowWinFormsPackageChanged,
             onRunPackage: () => { void handleStartExecution('package') },
             onStopExecution: () => { void handleStopExecution() },
             ...(durableStore ? { sessionStore: durableStore } : {}),
@@ -4370,9 +4409,10 @@ export default function PackageDesignerTab({
         }
       }}
       onOpenWinForms={editorTarget.kind === 'executable' && !editorTarget.executable.isContainer
-        ? () => { void handleOpenWinFormsEditor(editedTask(editorTarget.executable).id) }
+        ? hooks => handleOpenWinFormsEditor(editedTask(editorTarget.executable).id, hooks)
         : undefined}
       winFormsDisabledReason={winFormsDisabledReason}
+      winFormsOpening={winFormsOpening}
     />}
 
     {promoteScriptExec && <ModalPortal><PromoteSharedScriptModal

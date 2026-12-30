@@ -19,13 +19,18 @@ internal sealed class StaDispatcher : IDisposable
     private Exception? startupError;
     private int managedThreadId;
     private int nativeThreadId;
+    private int primaryLeaseState;
     private bool disposed;
 
-    public StaDispatcher()
+    public StaDispatcher() : this("varia-ssishost-sta")
+    {
+    }
+
+    public StaDispatcher(string threadName)
     {
         thread = new Thread(RunPump)
         {
-            Name = "varia-ssishost-sta",
+            Name = string.IsNullOrWhiteSpace(threadName) ? "varia-ssishost-sta" : threadName,
             IsBackground = true
         };
         thread.SetApartmentState(ApartmentState.STA);
@@ -47,6 +52,32 @@ internal sealed class StaDispatcher : IDisposable
         {
             lock (gate) return !disposed && marshalControl is not null && !marshalControl.IsDisposed;
         }
+    }
+
+    /// <summary>
+    /// Leases this STA dispatcher when idle, or creates a dedicated per-session [STAThread] StaDispatcher
+    /// when another WinForms dialog is already pumping messages on the primary STA thread.
+    /// </summary>
+    public StaSessionLease AcquireSession(string sessionId)
+    {
+        if (!IsReady)
+            throw new ObjectDisposedException(nameof(StaDispatcher));
+
+        if (Interlocked.CompareExchange(ref primaryLeaseState, 1, 0) == 0)
+        {
+            if (!IsReady)
+            {
+                Interlocked.Exchange(ref primaryLeaseState, 0);
+                throw new ObjectDisposedException(nameof(StaDispatcher));
+            }
+            return new StaSessionLease(this, ownsDispatcher: false, onRelease: () => Interlocked.Exchange(ref primaryLeaseState, 0));
+        }
+
+        var suffix = string.IsNullOrWhiteSpace(sessionId)
+            ? Guid.NewGuid().ToString("N").Substring(0, 8)
+            : (sessionId.Length > 12 ? sessionId.Substring(0, 12) : sessionId);
+        var dedicated = new StaDispatcher($"varia-ssishost-sta-{suffix}");
+        return new StaSessionLease(dedicated, ownsDispatcher: true, onRelease: null);
     }
 
     public Task<T> InvokeAsync<T>(Func<T> action, CancellationToken cancellationToken = default)
@@ -182,4 +213,34 @@ internal sealed class StaDispatcher : IDisposable
 
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
+}
+
+internal sealed class StaSessionLease : IDisposable
+{
+    private readonly bool ownsDispatcher;
+    private readonly Action? onRelease;
+    private int disposed;
+
+    public StaSessionLease(StaDispatcher dispatcher, bool ownsDispatcher, Action? onRelease)
+    {
+        Dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+        this.ownsDispatcher = ownsDispatcher;
+        this.onRelease = onRelease;
+    }
+
+    public StaDispatcher Dispatcher { get; }
+    public bool IsDedicated => ownsDispatcher;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        if (ownsDispatcher)
+        {
+            try { Dispatcher.Dispose(); } catch { }
+        }
+        else
+        {
+            onRelease?.Invoke();
+        }
+    }
 }

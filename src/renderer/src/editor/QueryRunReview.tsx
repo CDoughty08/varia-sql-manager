@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import { focusToReturn, focusWindowOf, isElement, returnFocusTo } from '../core/focus'
 import { modalOpen } from '../core/modal'
 import { SnapshotStore } from '../core/store'
+import { windows } from '../core/windows'
 import DialogFooter from '../kit/DialogFooter'
 import { trapFocus } from '../trap-focus'
 
@@ -14,6 +16,7 @@ export interface Review {
   readonly expanded: boolean
   readonly action?: string
   readonly line?: number
+  readonly tabId?: string
 }
 
 /** A single transient preview. Never publish its text to the document, recovery or history services. */
@@ -48,24 +51,45 @@ export class StatementReview extends SnapshotStore<Review | undefined> {
 
 export function QueryRunReview({ service }: { service: StatementReview }) {
   const review = useSyncExternalStore(service.subscribe, service.getSnapshot, service.getSnapshot)
-  return review ? <Preview review={review} answer={ok => service.answer(review, ok)} /> : null
+  return review ? <Preview key={service.generation} review={review} answer={ok => service.answer(review, ok)} /> : null
 }
 
 function Preview({ review, answer }: { review: Review, answer: (ok: boolean) => void }) {
+  const workbench = useOptionalWorkbench()
   const title = useId(), description = useId(), cancel = useRef<HTMLButtonElement>(null)
   const highlighted = useRef<HTMLElement>(null)
   const lines = review.line ? review.sql.split(/\r\n?|\n/) : undefined
-  const origin = useRef(focusToReturn())
+  const [targetDoc] = useState(() => {
+    const tabId = review.tabId ?? workbench?.documents.getSnapshot().activeId
+    return (tabId ? workbench?.documents.editorOf(tabId)?.getContainerDomNode?.()?.ownerDocument : undefined)
+      ?? windows.activeDocument()
+      ?? document
+  })
+  const [origin] = useState<HTMLElement | null>(() => {
+    const active = targetDoc.activeElement
+    return isElement(active) && active !== targetDoc.body ? active : focusToReturn()
+  })
+  const answerRef = useRef(answer)
+  answerRef.current = answer
   useEffect(() => {
+    const view = targetDoc.defaultView
+    if (targetDoc !== document && (!targetDoc.body || !view || view.closed)) { answerRef.current(false); return }
+    focusWindowOf(targetDoc)
     cancel.current?.focus()
     highlighted.current?.scrollIntoView({ block: 'center' })
-    return () => returnFocusTo(origin.current)
-  }, [])
+    const dismiss = () => answerRef.current(false)
+    if (view && view !== window) view.addEventListener('pagehide', dismiss)
+    return () => {
+      if (view && view !== window) view.removeEventListener('pagehide', dismiss)
+      returnFocusTo(origin)
+    }
+  }, [origin, targetDoc])
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     event.stopPropagation()
     trapFocus(event)
     if (event.key === 'Escape') { event.preventDefault(); answer(false) }
   }
+  if (targetDoc !== document && (!targetDoc.body || !targetDoc.defaultView || targetDoc.defaultView.closed)) return null
   return createPortal(<div className="modal-backdrop">
     <div className="connection-modal query-run-review" role="dialog" aria-modal="true" aria-labelledby={title}
       aria-describedby={description} tabIndex={-1} onKeyDown={keyDown}>
@@ -82,5 +106,5 @@ function Preview({ review, answer }: { review: Review, answer: (ok: boolean) => 
         <button type="button" ref={cancel} onClick={() => answer(false)}>{review.action ? 'Cancel' : 'Close'}</button>
       </>} />
     </div>
-  </div>, document.body)
+  </div>, targetDoc.body)
 }

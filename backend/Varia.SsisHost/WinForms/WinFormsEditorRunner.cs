@@ -42,7 +42,9 @@ internal sealed class WinFormsOpenRequest
         string? componentName,
         string? packagePassword = null,
         WinFormsOwnerBounds? ownerBounds = null,
-        Action<string>? onWindowReady = null)
+        Action<string>? onWindowReady = null,
+        string? packageId = null,
+        bool isStream = false)
     {
         SessionId = sessionId;
         TargetKind = targetKind;
@@ -56,6 +58,8 @@ internal sealed class WinFormsOpenRequest
         PackagePassword = packagePassword;
         OwnerBounds = ownerBounds;
         OnWindowReady = onWindowReady;
+        PackageId = packageId;
+        IsStream = isStream;
     }
 
     public string SessionId { get; }
@@ -70,6 +74,8 @@ internal sealed class WinFormsOpenRequest
     public string? PackagePassword { get; }
     public WinFormsOwnerBounds? OwnerBounds { get; }
     public Action<string>? OnWindowReady { get; }
+    public string? PackageId { get; }
+    public bool IsStream { get; }
 }
 
 internal sealed class WinFormsOpenOutcome
@@ -80,7 +86,8 @@ internal sealed class WinFormsOpenOutcome
         string dialogResult,
         string? updatedXml,
         IReadOnlyList<string> warnings,
-        IReadOnlyList<string> errors)
+        IReadOnlyList<string> errors,
+        bool wasForegroundAtClose = false)
     {
         Changed = changed;
         Cancelled = cancelled;
@@ -88,6 +95,7 @@ internal sealed class WinFormsOpenOutcome
         UpdatedXml = updatedXml;
         Warnings = warnings;
         Errors = errors;
+        WasForegroundAtClose = wasForegroundAtClose;
     }
 
     public bool Changed { get; }
@@ -96,12 +104,13 @@ internal sealed class WinFormsOpenOutcome
     public string? UpdatedXml { get; }
     public IReadOnlyList<string> Warnings { get; }
     public IReadOnlyList<string> Errors { get; }
+    public bool WasForegroundAtClose { get; }
 }
 
 /// <summary>
 /// Loads an SSIS package strictly in memory (Application.LoadFromXml), resolves the target TaskHost or Data Flow
 /// component UI via reflection (zero compile-time Microsoft.SqlServer.* refs), builds a dynamic TypeBuilder
-/// IServiceProvider, runs IDtsTaskUI / IDtsComponentUI on Varia.SsisHost's [STAThread] StaDispatcher while
+/// IServiceProvider, runs IDtsTaskUI / IDtsComponentUI on a per-session [STAThread] StaDispatcher while
 /// tracking its native HWND for background bringToFront, and serializes modified XML back in memory on OK.
 /// </summary>
 internal sealed class WinFormsEditorRunner
@@ -138,9 +147,20 @@ internal sealed class WinFormsEditorRunner
         if (request is null) throw new ArgumentNullException(nameof(request));
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!modalTracker.TryBeginSession(request.SessionId, staDispatcher.NativeThreadId))
-            throw new RequestException("BUSY", "Another Windows SSIS editor is already open.");
+        var beginResult = modalTracker.TryBeginSession(
+            request.SessionId,
+            staNativeThreadId: 0,
+            packageKey: request.PackageId,
+            isStream: request.IsStream);
+        if (beginResult != WinFormsSessionBeginResult.Started)
+        {
+            var busyMessage = beginResult == WinFormsSessionBeginResult.PackageBusy
+                ? "A Windows SSIS editor is already open for this package."
+                : "Another Windows SSIS editor is already open.";
+            throw new RequestException("BUSY", busyMessage);
+        }
 
+        StaSessionLease? staLease = null;
         try
         {
             Assembly managedDts;
@@ -161,14 +181,18 @@ internal sealed class WinFormsEditorRunner
             var designAssembly = TryLoadCompanionAssembly(DesignAssemblySimpleName, request.TargetBand);
             var pipelineWrapAssembly = TryLoadCompanionAssembly(PipelineWrapAssemblySimpleName, request.TargetBand);
 
-            using var cancelReg = cancellationToken.Register(() => modalTracker.RequestCloseActive(windowFocus));
+            staLease = staDispatcher.AcquireSession(request.SessionId);
+            var sessionSta = staLease.Dispatcher;
+            modalTracker.UpdateStaThreadId(request.SessionId, sessionSta.NativeThreadId);
 
-            return await staDispatcher.InvokeAsync(
+            using var cancelReg = cancellationToken.Register(() => modalTracker.RequestCloseSession(windowFocus, request.SessionId));
+
+            return await sessionSta.InvokeAsync(
                 () =>
                 {
                     try
                     {
-                        return RunOnStaThread(request, managedDts, designAssembly, pipelineWrapAssembly, cancellationToken);
+                        return RunOnStaThread(request, sessionSta.NativeThreadId, managedDts, designAssembly, pipelineWrapAssembly, cancellationToken);
                     }
                     catch (TargetInvocationException tie) when (tie.InnerException is not null)
                     {
@@ -197,11 +221,13 @@ internal sealed class WinFormsEditorRunner
         finally
         {
             modalTracker.EndSession(request.SessionId);
+            staLease?.Dispose();
         }
     }
 
     private WinFormsOpenOutcome RunOnStaThread(
         WinFormsOpenRequest request,
+        uint sessionStaThreadId,
         Assembly managedDts,
         Assembly? designAssembly,
         Assembly? pipelineWrapAssembly,
@@ -242,6 +268,7 @@ internal sealed class WinFormsEditorRunner
         var serviceProvider = new DtsDesignServiceProvider(adapterEmitter, package);
         bool accepted;
         string dialogResultName;
+        bool wasForegroundAtClose;
 
         using (DtsDesignServiceProvider.AttachTemporarySite(package, serviceProvider))
         {
@@ -258,7 +285,7 @@ internal sealed class WinFormsEditorRunner
                     throw new RequestException("NOT_FOUND", "This Data Flow component does not declare a Windows SSIS editor (IDtsComponentUI).");
 
                 var uiInstance = InstantiateUi(uiTypeName!, "component", request.TargetBand, managedDts, designAssembly, registeredUiTypes);
-                (accepted, dialogResultName) = RunComponentUiOnSta(request, uiInstance, component, package, serviceProvider, cancellationToken);
+                (accepted, dialogResultName, wasForegroundAtClose) = RunComponentUiOnSta(request, sessionStaThreadId, uiInstance, component, package, serviceProvider, cancellationToken);
             }
             else
             {
@@ -271,7 +298,7 @@ internal sealed class WinFormsEditorRunner
                     throw new RequestException("NOT_FOUND", "This task does not declare a Windows SSIS editor (IDtsTaskUI).");
 
                 var uiInstance = InstantiateUi(uiTypeName!, "task", request.TargetBand, managedDts, designAssembly, registeredUiTypes);
-                (accepted, dialogResultName) = RunTaskUiOnSta(request, uiInstance, taskHost, serviceProvider, cancellationToken);
+                (accepted, dialogResultName, wasForegroundAtClose) = RunTaskUiOnSta(request, uiInstance, taskHost, serviceProvider, cancellationToken);
             }
         }
 
@@ -288,7 +315,8 @@ internal sealed class WinFormsEditorRunner
                 dialogResult: dialogResultName,
                 updatedXml: null,
                 warnings: allWarnings,
-                errors: allErrors);
+                errors: allErrors,
+                wasForegroundAtClose: wasForegroundAtClose);
         }
 
         string updatedXml;
@@ -311,10 +339,11 @@ internal sealed class WinFormsEditorRunner
             dialogResult: dialogResultName,
             updatedXml: updatedXml,
             warnings: allWarnings,
-            errors: allErrors);
+            errors: allErrors,
+            wasForegroundAtClose: wasForegroundAtClose);
     }
 
-    private (bool Accepted, string DialogResultName) RunTaskUiOnSta(
+    private (bool Accepted, string DialogResultName, bool WasForegroundAtClose) RunTaskUiOnSta(
         WinFormsOpenRequest request,
         object uiInstance,
         object taskHost,
@@ -331,7 +360,7 @@ internal sealed class WinFormsEditorRunner
 
         var view = getView.Invoke(uiInstance, null);
         if (view is null)
-            return (false, "None");
+            return (false, "None", false);
 
         Form? ownedWrapper = null;
         Form dialogForm;
@@ -361,6 +390,7 @@ internal sealed class WinFormsEditorRunner
         PositionDialogOverOwnerIfAvailable(dialogForm, request.OwnerBounds);
 
         var windowReadyNotified = false;
+        var wasForegroundAtClose = false;
         void NotifyWindowReadyOnce(IntPtr hwnd)
         {
             if (windowReadyNotified || hwnd == IntPtr.Zero) return;
@@ -391,9 +421,15 @@ internal sealed class WinFormsEditorRunner
                 dialogForm.Close();
             }
         };
+        FormClosingEventHandler onFormClosing = (_, _) =>
+        {
+            if (dialogForm.IsHandleCreated)
+                wasForegroundAtClose = windowFocus.IsForegroundWindow(dialogForm.Handle);
+        };
 
         dialogForm.HandleCreated += onHandleCreated;
         dialogForm.Shown += onShown;
+        dialogForm.FormClosing += onFormClosing;
         // H-47: Marshal Form.Close() onto the STA dialog directly on cancel (in addition to WM_CLOSE via windowFocus)
         // so ShowDialog() always exits cleanly before StaDispatcher.InvokeAsync returns and releases modalTracker.
         using var closeFormReg = cancellationToken.Register(() =>
@@ -423,12 +459,13 @@ internal sealed class WinFormsEditorRunner
             var result = dialogForm.ShowDialog();
             if (cancellationToken.IsCancellationRequested)
                 throw new OperationCanceledException(cancellationToken);
-            return (result == DialogResult.OK, result.ToString());
+            return (result == DialogResult.OK, result.ToString(), wasForegroundAtClose);
         }
         finally
         {
             dialogForm.HandleCreated -= onHandleCreated;
             dialogForm.Shown -= onShown;
+            dialogForm.FormClosing -= onFormClosing;
             modalTracker.UpdateHandle(sessionId, IntPtr.Zero);
             try { dialogForm.Dispose(); } catch { }
             if (ownedWrapper is not null && !ReferenceEquals(ownedWrapper, dialogForm))
@@ -438,8 +475,9 @@ internal sealed class WinFormsEditorRunner
         }
     }
 
-    private (bool Accepted, string DialogResultName) RunComponentUiOnSta(
+    private (bool Accepted, string DialogResultName, bool WasForegroundAtClose) RunComponentUiOnSta(
         WinFormsOpenRequest request,
+        uint sessionStaThreadId,
         object uiInstance,
         object componentMetaData,
         object package,
@@ -471,29 +509,57 @@ internal sealed class WinFormsEditorRunner
         modalTracker.SetExcludedOwnerHandle(sessionId, ownerHwnd);
 
         var windowReadyNotified = false;
+        var wasForegroundAtClose = false;
+        var capturedExactFormClosing = false;
+        var lastTrackedHwnd = IntPtr.Zero;
+        var hookedForms = new List<(Form Form, FormClosingEventHandler Handler)>();
+        void EnsureFormClosingHook(Form form)
+        {
+            for (var h = 0; h < hookedForms.Count; h++)
+            {
+                if (ReferenceEquals(hookedForms[h].Form, form)) return;
+            }
+            FormClosingEventHandler handler = (_, _) =>
+            {
+                if (form.IsHandleCreated)
+                {
+                    wasForegroundAtClose = windowFocus.IsForegroundWindow(form.Handle);
+                    capturedExactFormClosing = true;
+                }
+            };
+            form.FormClosing += handler;
+            hookedForms.Add((form, handler));
+        }
+
         void NotifyWindowReadyOnce(IntPtr hwnd)
         {
             if (windowReadyNotified || hwnd == IntPtr.Zero) return;
             windowReadyNotified = true;
             try { request.OnWindowReady?.Invoke(sessionId); } catch { }
-            windowFocus.BringToFront(hwnd);
+            if (windowFocus.BringToFront(hwnd) && !capturedExactFormClosing)
+                wasForegroundAtClose = true;
         }
 
-        // Track whichever modal dialog (WinForms, Win32, COM, WPF, or MessageBox) IDtsComponentUI.Edit opens so
-        // Bring to Front / Cancel can always reach it.
+        // Track whichever modal dialog (WinForms, Win32, COM, WPF, or MessageBox) IDtsComponentUI.Edit opens on THIS
+        // session's STA thread so Bring to Front / Cancel can reach it without colliding with other concurrent packages.
         using var handleWatcher = new System.Windows.Forms.Timer { Interval = 50 };
         handleWatcher.Tick += (_, _) =>
         {
             for (var i = Application.OpenForms.Count - 1; i >= 0; i--)
             {
                 var open = Application.OpenForms[i];
-                if (open is not null && !ReferenceEquals(open, ownerHost) && !open.IsDisposed && open.IsHandleCreated && open.Visible)
+                if (open is not null && !ReferenceEquals(open, ownerHost) && !open.IsDisposed && open.IsHandleCreated && !open.InvokeRequired && open.Visible)
                 {
-                    modalTracker.UpdateHandle(sessionId, open.Handle);
-                    NotifyWindowReadyOnce(open.Handle);
+                    var hwnd = open.Handle;
+                    lastTrackedHwnd = hwnd;
+                    EnsureFormClosingHook(open);
+                    modalTracker.UpdateHandle(sessionId, hwnd);
+                    NotifyWindowReadyOnce(hwnd);
+                    if (!capturedExactFormClosing)
+                        wasForegroundAtClose = windowFocus.IsForegroundWindow(hwnd);
                     if (cancellationToken.IsCancellationRequested)
                     {
-                        windowFocus.RequestClose(open.Handle);
+                        windowFocus.RequestClose(hwnd);
                         try
                         {
                             open.DialogResult = DialogResult.Cancel;
@@ -505,12 +571,15 @@ internal sealed class WinFormsEditorRunner
                 }
             }
 
-            // Fallback for non-WinForms native dialogs (COM/Win32/WPF/MessageBox) on the STA thread.
-            var nativeHwnd = windowFocus.FindVisibleThreadWindow(staDispatcher.NativeThreadId, ownerHwnd);
+            // Fallback for non-WinForms native dialogs (COM/Win32/WPF/MessageBox) on this session's STA thread.
+            var nativeHwnd = windowFocus.FindVisibleThreadWindow(sessionStaThreadId, ownerHwnd);
             if (nativeHwnd != IntPtr.Zero)
             {
+                lastTrackedHwnd = nativeHwnd;
                 modalTracker.UpdateHandle(sessionId, nativeHwnd);
                 NotifyWindowReadyOnce(nativeHwnd);
+                if (!capturedExactFormClosing)
+                    wasForegroundAtClose = windowFocus.IsForegroundWindow(nativeHwnd);
                 if (cancellationToken.IsCancellationRequested)
                     windowFocus.RequestClose(nativeHwnd);
             }
@@ -532,12 +601,18 @@ internal sealed class WinFormsEditorRunner
                 invokeArgs = Array.Empty<object?>();
 
             var edited = editMethod.Invoke(uiInstance, invokeArgs);
+            if (!capturedExactFormClosing && lastTrackedHwnd != IntPtr.Zero && windowFocus.IsForegroundWindow(lastTrackedHwnd))
+                wasForegroundAtClose = true;
             var accepted = edited is true;
-            return (accepted, accepted ? "OK" : "Cancel");
+            return (accepted, accepted ? "OK" : "Cancel", wasForegroundAtClose);
         }
         finally
         {
             handleWatcher.Stop();
+            for (var h = 0; h < hookedForms.Count; h++)
+            {
+                try { hookedForms[h].Form.FormClosing -= hookedForms[h].Handler; } catch { }
+            }
             modalTracker.SetExcludedOwnerHandle(sessionId, IntPtr.Zero);
             modalTracker.UpdateHandle(sessionId, IntPtr.Zero);
         }

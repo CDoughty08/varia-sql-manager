@@ -42,19 +42,26 @@ export interface SsisStudioModalsProps {
 }
 
 /**
- * Renders `WinFormsOverlay` outside the hidden/inert `[data-workspace="ssis"]` layer into the active invoking
- * window's `document.body` (falling back to Main Window's `document.body` if that popout closes), so users always
- * retain Bring to Front / Force Close recovery controls even when Main Window switches to SQL Workbench.
+ * Renders the non-blocking `WinFormsOverlay` status chip & session popover outside the hidden/inert
+ * `[data-workspace="ssis"]` layer into the active invoking window's `document.body` (falling back to Main Window's
+ * `document.body` if that popout closes), so users retain per-session Bring to Front / Force-Close controls even when
+ * Main Window switches to SQL Workbench.
  */
 export function WinFormsOverlayPortal({
+  sessions,
   session,
   onBringToFront,
-  onForceClose
+  onForceClose,
+  defaultExpanded
 }: {
-  readonly session: SsisWinFormsActiveSession
-  readonly onBringToFront: () => ReturnType<ReturnType<typeof useWorkbench>['ssisStudio']['bringWinFormsToFront']>
-  readonly onForceClose: () => ReturnType<ReturnType<typeof useWorkbench>['ssisStudio']['forceCloseWinFormsHost']>
+  readonly sessions?: readonly SsisWinFormsActiveSession[]
+  readonly session?: SsisWinFormsActiveSession
+  readonly onBringToFront: (sessionId?: string) => ReturnType<ReturnType<typeof useWorkbench>['ssisStudio']['bringWinFormsToFront']>
+  readonly onForceClose: (sessionId?: string) => ReturnType<ReturnType<typeof useWorkbench>['ssisStudio']['forceCloseWinFormsHost']>
+  readonly defaultExpanded?: boolean
 }) {
+  const activeSessions = sessions && sessions.length > 0 ? sessions : session ? [session] : []
+  const sessionKey = activeSessions.map(s => s.sessionId).join(',')
   const resolveTargetWindow = (): Window | undefined => {
     const active = windows.active?.()
     if (active && !active.closed && active.document?.body) return active
@@ -64,7 +71,7 @@ export function WinFormsOverlayPortal({
 
   useEffect(() => {
     setTargetWindow(resolveTargetWindow())
-  }, [session.sessionId])
+  }, [sessionKey])
 
   useEffect(() => {
     if (!targetWindow || targetWindow === window) return
@@ -73,13 +80,16 @@ export function WinFormsOverlayPortal({
     return () => { targetWindow.removeEventListener('pagehide', fallback) }
   }, [targetWindow])
 
+  if (activeSessions.length === 0) return null
+
   const targetBody = (targetWindow && !targetWindow.closed ? targetWindow.document?.body : undefined)
     ?? (typeof document !== 'undefined' ? document.body : null)
 
   const overlay = <WinFormsOverlay
-    session={session}
+    sessions={activeSessions}
     onBringToFront={onBringToFront}
     onForceClose={onForceClose}
+    defaultExpanded={defaultExpanded}
   />
   return targetBody ? createPortal(overlay, targetBody) : overlay
 }
@@ -111,6 +121,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
   const error = useServiceSelector(ssisStudio, s => s.error)
   const connectionEditor = useServiceSelector(ssisStudio, s => s.connectionEditor)
   const winFormsSession = useServiceSelector(ssisStudio, s => s.winFormsSession)
+  const winFormsSessions = useServiceSelector(ssisStudio, s => s.winFormsSessions)
   const deployModalOpen = useServiceSelector(ssisStudio, s => s.deployModalOpen)
   const deployModalProjectId = useServiceSelector(ssisStudio, s => s.deployModalProjectId)
   const importModalOpen = useServiceSelector(ssisStudio, s => s.importModalOpen)
@@ -351,10 +362,10 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       onApply={closeExpression}
       onCancel={() => closeExpression()}
     />}
-    {winFormsSession && <WinFormsOverlayPortal
-      session={winFormsSession}
-      onBringToFront={() => ssisStudio.bringWinFormsToFront()}
-      onForceClose={() => ssisStudio.forceCloseWinFormsHost()}
+    {((winFormsSessions && winFormsSessions.length > 0) || winFormsSession) && <WinFormsOverlayPortal
+      sessions={winFormsSessions && winFormsSessions.length > 0 ? winFormsSessions : (winFormsSession ? [winFormsSession] : [])}
+      onBringToFront={sessionId => ssisStudio.bringWinFormsToFront(sessionId)}
+      onForceClose={sessionId => ssisStudio.forceCloseWinFormsHost(sessionId)}
     />}
     {deployModalOpen && <DeployModal
       projects={allProjects}

@@ -434,6 +434,12 @@ export default function SsisStudioShell({
   const importSsisLayout = useCallback(() => window.varia?.importSsisLayout ? window.varia.importSsisLayout() : Promise.resolve({ ok: true as const, value: null }), [])
   const exportSsisLayout = useCallback((layout: SsisWorkspaceLayout) => window.varia?.exportSsisLayout ? window.varia.exportSsisLayout(layout) : Promise.resolve({ ok: true as const, value: false }), [])
 
+  useEffect(() => () => {
+    const each = <T,>(value: T) => Object.fromEntries(ssisPaneIds.map(id => [id, value])) as Record<SsisPaneId, T>
+    ssisPanes.setOuterTabs?.(each(false))
+    ssisPanes.set?.(each(false), each('closed'))
+  }, [ssisPanes])
+
   return <SsisShellActionsContext.Provider value={shellActions}>
     <DockShell<SsisPaneId, SsisPopoutPaneId, SsisWorkspaceLayout, SsisLayoutState>
       ref={outerShellRef}

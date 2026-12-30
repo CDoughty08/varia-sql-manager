@@ -1801,7 +1801,10 @@ export const pageSelected = target => target.evaluate(() => {
 /** The accessible name of a query's BigQuery cost prompt (`queryCostPrompt`). */
 export const queryCostPromptName = prompt => prompt.evaluate(form => (form.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => form.ownerDocument.getElementById(id)?.textContent ?? '').join(' ').trim())
 /** A sheet over the page (Reset All, Import, a conflict): a dialog, or an alert dialog when it refuses. */
-export const shortcutsSheet = (dialog, title) => dialog.getByRole('dialog', { name: title, exact: true }).or(dialog.getByRole('alertdialog', { name: title, exact: true }))
+export const shortcutsSheet = (dialog, title) => {
+  const scope = typeof dialog.page === 'function' ? dialog.page() : dialog
+  return scope.getByRole('dialog', { name: title, exact: true }).or(scope.getByRole('alertdialog', { name: title, exact: true }))
+}
 /** Saved connections in the Connect dialog's history, by the text they show. */
 export const savedConnections = (dialog, text) => dialog.locator(part.connectionChoice, { hasText: text })
 /** A connection's environment tag (its pill) in a place: explorer, tab, query or status. */

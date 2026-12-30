@@ -1,3 +1,4 @@
+import { hasRemoteWinFormsSupport } from '../../../shared/ssis-studio/winforms'
 import type { CommandService } from '../core/commands'
 import type { CommandArgs, Disposable } from '../core/types'
 import { ssisCanvasOf, ssisExplorerOf } from '../menus/targets'
@@ -738,9 +739,14 @@ export function ssisStudioContribution({
     commands.register('ssisCanvas.openWinFormsEditor', {
       when: args => {
         const snap = ssisStudio.getSnapshot()
-        if (!snap.workspace.hostState.supported || snap.winFormsSession !== null) return false
+        const supported = snap.workspace.hostState.supported
+          || hasRemoteWinFormsSupport(snap.executionTargets, snap.remoteHosts)
+        if (!supported) return false
         const target = ssisCanvasOf(args)
-        const pkgId = target?.packageId
+        const rawPkgId = target?.packageId
+        const pkgId = rawPkgId?.startsWith('df:') ? rawPkgId.slice(3) : rawPkgId
+        const activeSessions = snap.winFormsSessions ?? (snap.winFormsSession ? [snap.winFormsSession] : [])
+        if (pkgId ? activeSessions.some(s => s.packageId === pkgId) : activeSessions.length > 0) return false
         if (pkgId) {
           const allProjects = allProjectsOf(activeWorkspacesFromSnapshot(snap))
           const ownerProject = allProjects.find(p => p.packages.some(pkg => pkg.id === pkgId))

@@ -87,7 +87,7 @@ export function useComparisonNotices(sets: readonly ResultSetEntry[]): ReadonlyM
   }, [sets, counts])
 }
 
-/** Renders the notice strip(s) above a multi-server result grid, including Rebuild / Close actions for stale Combined views. */
+/** Renders the notice strip(s) below a multi-server result grid, including Rebuild / Close actions for stale Combined views. */
 export const EntryNoticeBars = memo(function EntryNoticeBars({ tabId, tab, entry, running, onClose, onRebuiltFocus }: {
   readonly tabId: string
   readonly tab: TabResults
@@ -873,9 +873,9 @@ export default function ResultsStack({ tabId, tab, visible = true, revealFocused
     const plain = bare || captionless
     items.push(<div key={`item-${entry.key}`} className="rs-item" data-collapsed={shut || undefined} style={{ top: layout.offsets[index], height: layout.heights[index] }}>
       {!plain && <ResultCaption tabId={tabId} tab={tab} entry={entry} collapsed={shut} totalBatches={entryTotalBatches(tab, entry)} sort={sort} running={tab.status === 'running'} others={slot?.others ?? ''} named={!!slot?.named} {...slot?.view === 'pivot' && !tab.bare ? { pivotOf: slot.group, pivotSource: slot.source, stale: !!slot.stale } : {}} onToggle={toggle} onClose={closable ? close : undefined} />}
-      {!shut && <EntryNoticeBars tabId={tabId} tab={tab} entry={entry} running={tab.status === 'running'} onClose={closable ? close : undefined} onRebuiltFocus={() => focusRebuilt(entry.key)} />}
       {!shut && mounted.has(entry.key) && <ResultGrid visible={visible} key={setKey(entry.descriptor)} tabId={tabId} entry={entry} count={tab.numbered} focused={entry.key === focused} budget={budget} sort={sort}
         view={slot?.view} group={slot?.group} bare={tab.bare} incompleteNoted={incompleteNoted} onFocus={focus} onWide={wide} />}
+      {!shut && <EntryNoticeBars tabId={tabId} tab={tab} entry={entry} running={tab.status === 'running'} onClose={closable ? close : undefined} onRebuiltFocus={() => focusRebuilt(entry.key)} />}
     </div>)
     if (index < count - 1) {
       const top = layout.offsets[index] + layout.heights[index]

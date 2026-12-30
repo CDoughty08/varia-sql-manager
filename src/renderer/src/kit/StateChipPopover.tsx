@@ -133,6 +133,7 @@ export default function StateChipPopover({
 }: StateChipPopoverProps) {
   const workbench = useOptionalWorkbench()
   const menus = workbench?.menus
+  const quickInput = workbench?.quickInput
   const popoverId = useId()
   const triggerStyle = triggerButton === 'verb' ? undefined : triggerButton
   const triggerRef = useRef<HTMLElement | null>(null)
@@ -442,6 +443,16 @@ export default function StateChipPopover({
         if (menus.ownsKeyboard?.() || (menuView && (menuView.levels.length > 0 || menuView.menubar.open !== null))) close(false)
       })
       if (stopMenus) disposers.push(stopMenus)
+
+      const quickInputVis = quickInput?.visibility
+      if (quickInputVis?.getSnapshot?.().visible) {
+        close(false)
+      } else {
+        const stopQuickInput = quickInputVis?.subscribe?.(() => {
+          if (quickInputVis.getSnapshot?.().visible) close(false)
+        })
+        if (stopQuickInput) disposers.push(stopQuickInput)
+      }
     }
 
     if (dismissOnModal) {
@@ -464,7 +475,7 @@ export default function StateChipPopover({
       resizeObs?.dispose()
       for (const dispose of disposers) dispose()
     }
-  }, [canRenderPopover, portaled, target, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, positionPopover, close, buttonDialog])
+  }, [canRenderPopover, portaled, target, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, quickInput, positionPopover, close, buttonDialog])
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     // A pointer press released off the button has no click to clear its activation state.

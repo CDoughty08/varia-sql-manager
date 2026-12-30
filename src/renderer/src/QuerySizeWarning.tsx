@@ -55,37 +55,58 @@ export interface QuerySizeWarningProps {
   readonly status?: EditorStatusService
 }
 
+const seenWarningsByDocs = new WeakMap<object, Map<string, Set<string>>>()
+
+function sizeWarningSeenMap(documents: { subscribe?(listener: () => void): () => void; getSnapshot?(): { readonly documents?: readonly { readonly id: string }[] } }): Map<string, Set<string>> {
+  let map = seenWarningsByDocs.get(documents)
+  if (!map) {
+    map = new Map()
+    seenWarningsByDocs.set(documents, map)
+    documents.subscribe?.(() => {
+      if (map!.size === 0 || typeof documents.getSnapshot !== 'function') return
+      const docs = documents.getSnapshot()?.documents
+      if (!Array.isArray(docs)) return
+      const openIds = new Set(docs.map(doc => doc.id))
+      for (const id of [...map!.keys()]) {
+        if (!openIds.has(id)) map!.delete(id)
+      }
+    })
+  }
+  return map
+}
+
 /**
  * Zero-shift Tier 2 status-bar chip + transient anchored popover when a SQL query document or active selection exceeds
  * the 1,000,000-character execute limit or approaches/exceeds the 5,000,000-character save limit. Returns `null` when
  * healthy so no phantom flex gap appears in `EditorStatus`.
  */
 export default function QuerySizeWarning({ tabId, status }: QuerySizeWarningProps) {
+  const { documents } = useWorkbench()
   const warning = useQuerySizeWarning(tabId, status)
   const [open, setOpen] = useState(false)
-  const seenByTabRef = useRef<Map<string, Set<string>>>(new Map())
   const prevTabIdRef = useRef(tabId)
 
   useEffect(() => {
+    const seenByTab = sizeWarningSeenMap(documents)
     if (prevTabIdRef.current !== tabId) {
       prevTabIdRef.current = tabId
       setOpen(false)
     }
     if (!warning) {
-      seenByTabRef.current.delete(tabId)
+      seenByTab.delete(tabId)
       setOpen(false)
       return
     }
-    let seen = seenByTabRef.current.get(tabId)
+    let seen = seenByTab.get(tabId)
     if (!seen) {
       seen = new Set()
-      seenByTabRef.current.set(tabId, seen)
+      seenByTab.set(tabId, seen)
     }
     if (!seen.has(warning.kind)) {
       seen.add(warning.kind)
       setOpen(true)
     }
-  }, [tabId, warning?.kind])
+  }, [documents, tabId, warning?.kind])
 
   if (!warning) return null
 

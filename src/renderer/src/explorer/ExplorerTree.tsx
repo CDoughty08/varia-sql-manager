@@ -4,6 +4,7 @@ import { explorerLimits } from '../../../shared/explorer/catalog.ts'
 import { ssisDefaultVerb, ssisVerbSpecs } from '../../../shared/ssis/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { onUnexpectedError } from '../core/errors'
+import { isNode } from '../core/focus'
 import { observeResize, requestFrame } from '../core/windows'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import { explorerDragType, explorerFolderDragType, explorerPinDragType, explorerServerDragType, folderDragOf, maxDropText, pinDragOf, serverDragOf } from './drop'
@@ -725,7 +726,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
       aria-busy={explorerLoading} onKeyDown={onKeyDown} onCopy={onCopy}
       onDragOver={dragOverTree} onDrop={dropOnTree}
       // A server drag out of the tree leaves no drop line behind.
-      onDragLeave={(event: DragEvent) => { if (dropMark.current && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDropMark(undefined) }}>
+      onDragLeave={(event: DragEvent) => { if (dropMark.current && !(isNode(event.relatedTarget) && event.currentTarget.contains(event.relatedTarget))) setDropMark(undefined) }}>
       <div className="explorer-spacer" style={{ height: layout.total }}>
         {indices.map(index => {
           const rowId = rows.ids[index], kind = rows.kinds[index] as RowKind, node = rows.nodes[index]
