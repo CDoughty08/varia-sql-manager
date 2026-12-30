@@ -514,13 +514,14 @@ public static class SsisExpressionEngine
 
             if (cond.Value.IsNull)
             {
-                // Condition is NULL -> validate branch type compatibility and return typed NULL.
-                var whenTrue = Evaluate(node.WhenTrue);
-                if (whenTrue is null) return null;
-                var whenFalse = Evaluate(node.WhenFalse);
-                if (whenFalse is null) return null;
+                // Condition is NULL -> infer branch types statically without eagerly evaluating runtime
+                // operations (e.g. 1/0, out-of-range substring, side effects) on unevaluated branches.
+                var trueType = InferStaticType(node.WhenTrue);
+                if (trueType is null) return null;
+                var falseType = InferStaticType(node.WhenFalse);
+                if (falseType is null) return null;
 
-                var commonType = ResolveConditionalBranchType(whenTrue.Value.DataType, whenFalse.Value.DataType, node);
+                var commonType = ResolveConditionalBranchType(trueType.Value, falseType.Value, node);
                 if (commonType is null) return null;
                 return SsisValue.Null(commonType.Value);
             }
@@ -528,6 +529,171 @@ public static class SsisExpressionEngine
             return (bool)cond.Value.RawValue!
                 ? Evaluate(node.WhenTrue)
                 : Evaluate(node.WhenFalse);
+        }
+
+        private SsisDataType? InferStaticType(SsisExprNode node)
+        {
+            if (!ConsumeStep(node)) return null;
+
+            switch (node)
+            {
+                case SsisLiteralNode lit:
+                    return lit.Value.DataType;
+
+                case SsisVariableRefNode varRef:
+                    if (!context.TryResolve(varRef.Namespace, varRef.Name, varRef.IsColumn, out var binding) || binding is null)
+                    {
+                        AddError(
+                            SsisExpressionDiagnosticCodes.UnresolvedReference,
+                            varRef.IsColumn
+                                ? $"Column '{varRef.RawToken}' was not found in the current scope. Provide a test override value to preview."
+                                : $"Variable or parameter '{varRef.RawToken}' was not found in the current scope.",
+                            varRef);
+                        return null;
+                    }
+                    return binding.Value.DataType;
+
+                case SsisLineageRefNode linRef:
+                    if (!context.TryResolveLineage(linRef.LineageId, out var linBinding) || linBinding is null)
+                    {
+                        AddError(
+                            SsisExpressionDiagnosticCodes.UnresolvedReference,
+                            $"Lineage column '{linRef.RawToken}' was not found in the current Data Flow scope.",
+                            linRef);
+                        return null;
+                    }
+                    return linBinding.Value.DataType;
+
+                case SsisCastNode cast:
+                    return cast.TargetType;
+
+                case SsisUnaryNode unary:
+                    if (unary.Operator == "!") return SsisDataType.Bool;
+                    return InferStaticType(unary.Operand);
+
+                case SsisBinaryNode bin:
+                {
+                    if (bin.Operator is "==" or "!=" or "<" or "<=" or ">" or ">=" or "&&" or "||")
+                    {
+                        return SsisDataType.Bool;
+                    }
+                    var leftType = InferStaticType(bin.Left);
+                    if (leftType is null) return null;
+                    var rightType = InferStaticType(bin.Right);
+                    if (rightType is null) return null;
+                    if (bin.Operator == "+" && leftType.Value.IsString && rightType.Value.IsString)
+                    {
+                        var maxLen = Math.Max(leftType.Value.Length ?? 4000, rightType.Value.Length ?? 4000);
+                        return leftType.Value.Kind == SsisDataTypeKind.Str && rightType.Value.Kind == SsisDataTypeKind.Str
+                            ? SsisDataType.Str(maxLen, leftType.Value.CodePage ?? rightType.Value.CodePage ?? 1252)
+                            : SsisDataType.Wstr(maxLen);
+                    }
+                    if (leftType.Value.IsNumeric && rightType.Value.IsNumeric)
+                    {
+                        return PromoteNumeric(leftType.Value, rightType.Value);
+                    }
+                    return leftType.Value.Kind != SsisDataTypeKind.Unknown ? leftType.Value : rightType.Value;
+                }
+
+                case SsisConditionalNode cond:
+                {
+                    var t = InferStaticType(cond.WhenTrue);
+                    if (t is null) return null;
+                    var f = InferStaticType(cond.WhenFalse);
+                    if (f is null) return null;
+                    return ResolveConditionalBranchType(t.Value, f.Value, cond);
+                }
+
+                case SsisAssignmentNode assign:
+                    return InferStaticType(assign.Value);
+
+                case SsisFunctionCallNode call:
+                    return InferFunctionReturnType(call);
+
+                case SsisErrorNode:
+                    return null;
+
+                default:
+                    return SsisDataType.Unknown;
+            }
+        }
+
+        private SsisDataType? InferFunctionReturnType(SsisFunctionCallNode call)
+        {
+            var fn = call.FunctionName.ToUpperInvariant();
+            switch (fn)
+            {
+                case "ISNULL":
+                    return SsisDataType.Bool;
+
+                case "LEN":
+                case "FINDSTRING":
+                case "DATEPART":
+                case "DATEDIFF":
+                case "YEAR":
+                case "MONTH":
+                case "DAY":
+                case "SIGN":
+                case "TOKENCOUNT":
+                    return SsisDataType.I4;
+
+                case "CODEPOINT":
+                    return SsisDataType.UI2;
+
+                case "GETDATE":
+                case "GETUTCDATE":
+                case "DATEADD":
+                    return SsisDataType.DbTimestamp;
+
+                case "UPPER":
+                case "LOWER":
+                case "TRIM":
+                case "LTRIM":
+                case "RTRIM":
+                case "SUBSTRING":
+                case "REPLACE":
+                case "LEFT":
+                case "RIGHT":
+                case "REVERSE":
+                case "REPLICATE":
+                case "HEX":
+                case "TOKEN":
+                    return SsisDataType.Wstr(4000);
+
+                case "SQRT":
+                case "SQUARE":
+                case "POWER":
+                case "EXP":
+                case "LN":
+                case "LOG":
+                    return SsisDataType.R8;
+
+                case "CEILING":
+                case "FLOOR":
+                {
+                    if (call.Arguments.Count == 0) return SsisDataType.R8;
+                    var argType = InferStaticType(call.Arguments[0]);
+                    if (argType is null) return null;
+                    return argType.Value.IsDecimalLike ? argType.Value with { Scale = 0 } : SsisDataType.R8;
+                }
+
+                case "ABS":
+                case "ROUND":
+                    return call.Arguments.Count > 0 ? InferStaticType(call.Arguments[0]) : SsisDataType.R8;
+
+                case "REPLACENULL":
+                    if (call.Arguments.Count == 2)
+                    {
+                        var a = InferStaticType(call.Arguments[0]);
+                        var b = InferStaticType(call.Arguments[1]);
+                        if (a is null || b is null) return null;
+                        return a.Value.Kind != SsisDataTypeKind.Unknown ? a.Value : b.Value;
+                    }
+                    return SsisDataType.Unknown;
+
+                default:
+                    return SsisDataType.Unknown;
+            }
         }
 
         private SsisDataType? ResolveConditionalBranchType(SsisDataType left, SsisDataType right, SsisConditionalNode node)

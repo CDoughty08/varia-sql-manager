@@ -222,6 +222,6 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
     {
         var xml = await File.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
         var preparedXml = SsisEngineExecutor.PreparePackageXml(xml, password);
-        return DtsxSerializer.Parse(preparedXml);
+        return DtsxSerializer.Parse(preparedXml, SsisXmlLimits.LargePackage);
     }
 }

@@ -44,7 +44,7 @@ public sealed class SsisEngineExecutor
         ArgumentNullException.ThrowIfNull(packageXml);
         var effectiveOptions = options ?? new SsisExecutionOptions();
         var effectiveXml = PreparePackageXml(packageXml, effectiveOptions.PackagePassword);
-        var package = DtsxSerializer.Parse(effectiveXml);
+        var package = DtsxSerializer.Parse(effectiveXml, SsisXmlLimits.LargePackage);
         return ExecutePackageAsync(package, effectiveOptions, cancellationToken);
     }
 
@@ -61,13 +61,13 @@ public sealed class SsisEngineExecutor
         var decrypted = DecryptOrReadIspac(ispacStream, effectiveOptions.PackagePassword);
 
         var projectParams = !string.IsNullOrEmpty(decrypted.ProjectParamsXml)
-            ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml)
+            ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml, SsisXmlLimits.LargePackage)
             : effectiveOptions.ProjectParameters;
 
         var projectConns = new List<ConnectionManagerDocument>();
         foreach (var (_, conmgrXml) in decrypted.ConnectionManagers)
         {
-            projectConns.Add(ConnectionManagerSerializer.Parse(conmgrXml));
+            projectConns.Add(ConnectionManagerSerializer.Parse(conmgrXml, SsisXmlLimits.LargePackage));
         }
         if (effectiveOptions.ProjectConnections is not null)
         {
@@ -77,7 +77,7 @@ public sealed class SsisEngineExecutor
         var projectPackages = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase);
         foreach (var (entryName, pkgXml) in decrypted.Packages)
         {
-            projectPackages[entryName] = DtsxSerializer.Parse(pkgXml);
+            projectPackages[entryName] = DtsxSerializer.Parse(pkgXml, SsisXmlLimits.LargePackage);
         }
 
         if (!projectPackages.TryGetValue(packageEntryName, out var entryPackage))
@@ -519,7 +519,12 @@ public sealed class SsisEngineExecutor
         var nodeId = ResolveNodeId(exec.DtsId, exec.RefId, exec.ObjectName);
         var kind = ClassifyExecutableKind(exec);
 
-        if (exec.Disabled)
+        var disableExpressions = exec.PropertyExpressions
+            .Where(p => p.Name.Equals("Disable", StringComparison.OrdinalIgnoreCase)
+                || p.Name.Equals("Disabled", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (exec.Disabled && disableExpressions.Count == 0)
         {
             state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped", nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
             // In SSIS, a Disabled executable returns Success without running, satisfying downstream Success/Completion constraints.
@@ -549,7 +554,47 @@ public sealed class SsisEngineExecutor
         Dictionary<string, SsisValue> propOverrides;
         try
         {
-            propOverrides = state.EvaluatePropertyExpressions(exec.PropertyExpressions, nodeScope);
+            if (disableExpressions.Count > 0)
+            {
+                var disableOverrides = state.EvaluatePropertyExpressions(disableExpressions, nodeScope);
+                bool dynamicDisabled;
+                if (TryReadBoolPropertyOverride(disableOverrides, "Disable", out var dynDisable))
+                {
+                    dynamicDisabled = dynDisable;
+                }
+                else if (TryReadBoolPropertyOverride(disableOverrides, "Disabled", out var dynDisabled))
+                {
+                    dynamicDisabled = dynDisabled;
+                }
+                else
+                {
+                    dynamicDisabled = exec.Disabled
+                        || ReadBoolProperty(null, exec.UnknownAttributes, "Disable", defaultValue: false)
+                        || ReadBoolProperty(null, exec.UnknownAttributes, "Disabled", defaultValue: false);
+                }
+
+                if (dynamicDisabled)
+                {
+                    state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped", nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
+                    return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: false, Disabled: true, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
+                }
+
+                var remainingExpressions = exec.PropertyExpressions
+                    .Where(p => !p.Name.Equals("Disable", StringComparison.OrdinalIgnoreCase)
+                        && !p.Name.Equals("Disabled", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                propOverrides = remainingExpressions.Count > 0
+                    ? state.EvaluatePropertyExpressions(remainingExpressions, nodeScope)
+                    : new Dictionary<string, SsisValue>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (k, v) in disableOverrides)
+                {
+                    propOverrides[k] = v;
+                }
+            }
+            else
+            {
+                propOverrides = state.EvaluatePropertyExpressions(exec.PropertyExpressions, nodeScope);
+            }
         }
         catch (Exception ex)
         {
@@ -564,9 +609,9 @@ public sealed class SsisEngineExecutor
         var failParentOnFailure = ReadBoolProperty(propOverrides, exec.UnknownAttributes, "FailParentOnFailure", defaultValue: false);
         var failPackageOnFailure = ReadBoolProperty(propOverrides, exec.UnknownAttributes, "FailPackageOnFailure", defaultValue: false);
 
-        // Check dynamic Disabled property expression!
-        if (ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disable", defaultValue: false)
-            || ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disabled", defaultValue: false))
+        if (disableExpressions.Count == 0
+            && (ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disable", defaultValue: false)
+                || ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disabled", defaultValue: false)))
         {
             state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped", nodeId: nodeId, parentNodeId: parentNodeId, kind: kind);
             return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: false, Disabled: true, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
@@ -1622,7 +1667,7 @@ public sealed class SsisEngineExecutor
 
     internal static string PreparePackageXml(string xml, string? password)
     {
-        var doc = SsisXml.Parse(xml);
+        var doc = SsisXml.Parse(xml, SsisXmlLimits.LargePackage);
         var root = doc.Root ?? throw new SsisEngineException(SsisEngineErrorCodes.InvalidPackage, "Package XML is empty.");
 
         if (root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
@@ -2019,19 +2064,48 @@ public sealed class SsisEngineExecutor
         return defaultValue;
     }
 
+    private static bool TryReadBoolPropertyOverride(
+        IReadOnlyDictionary<string, SsisValue>? propOverrides,
+        string name,
+        out bool value)
+    {
+        if (propOverrides is not null && propOverrides.TryGetValue(name, out var sv) && !sv.IsNull)
+        {
+            if (sv.RawValue is bool b)
+            {
+                value = b;
+                return true;
+            }
+            var s = sv.FormatDisplay();
+            if (bool.TryParse(s, out var pb))
+            {
+                value = pb;
+                return true;
+            }
+            if (s is "1" or "-1")
+            {
+                value = true;
+                return true;
+            }
+            if (s == "0")
+            {
+                value = false;
+                return true;
+            }
+        }
+        value = false;
+        return false;
+    }
+
     private static bool ReadBoolProperty(
         IReadOnlyDictionary<string, SsisValue>? propOverrides,
         IReadOnlyDictionary<XName, string> unknownAttrs,
         string name,
         bool defaultValue)
     {
-        if (propOverrides is not null && propOverrides.TryGetValue(name, out var sv) && !sv.IsNull)
+        if (TryReadBoolPropertyOverride(propOverrides, name, out var overrideVal))
         {
-            if (sv.RawValue is bool b) return b;
-            var s = sv.FormatDisplay();
-            if (bool.TryParse(s, out var pb)) return pb;
-            if (s == "1" || s == "-1") return true;
-            if (s == "0") return false;
+            return overrideVal;
         }
         if (TryGetUnknownAttribute(unknownAttrs, name, out var raw))
         {

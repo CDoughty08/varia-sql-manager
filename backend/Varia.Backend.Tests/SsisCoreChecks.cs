@@ -22,6 +22,144 @@ internal static class SsisCoreChecks
         CheckProjectParamsAndConmgrAndDontSaveSensitive(check);
         CheckPasswordCryptoSeam(check);
         CheckSsdtNestedLayoutTranslationAndNegativeOneBooleans(check);
+        CheckUi539AndUi542Regressions(check);
+    }
+
+    private static void CheckUi539AndUi542Regressions(Action<bool, string> check)
+    {
+        // 1. UI-539 (#1767): SsisProjectSerializer preserves <SSIS:Property> crypto attributes (SSIS:Salt/IV/Algorithm/Sensitive)
+        //    and preserves root-encrypted <SSIS:Project> ciphertext for EncryptAllWithPassword .dtproj round-trips.
+        var crypto = new SsisPasswordCryptoProvider();
+        const string pw = "DtprojRoundTrip!2026";
+
+        var baseProject = new SsisProject
+        {
+            Name = "EncryptedRoundTripProj",
+            ProjectGuid = "{AABBCCDD-1111-2222-3333-444455556666}",
+            DeploymentModel = SsisDeploymentModel.Project,
+            TargetServerVersion = SsisTargetServerVersion.SqlServer2022,
+            ProtectionLevel = SsisProtectionLevel.DontSaveSensitive,
+            Packages = { new SsisProjectPackageEntry { Name = "Main.dtsx", RelativePath = "Main.dtsx", DtsId = "{11111111-1111-1111-1111-111111111111}", EntryPoint = true } },
+            ConnectionManagers = { new SsisProjectConnectionEntry { Name = "Db.conmgr", RelativePath = "Db.conmgr", DtsId = "{22222222-2222-2222-2222-222222222222}" } },
+        };
+        var plainDtproj = SsisProjectSerializer.Write(baseProject);
+
+        // EncryptSensitiveWithPassword .dtproj round-trip
+        var encSensDtproj = crypto.EncryptDtprojXml(plainDtproj, pw, SsisProtectionLevel.EncryptSensitiveWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        var parsedSens = SsisProjectSerializer.Parse(encSensDtproj);
+        var roundTrippedSens = SsisProjectSerializer.Write(parsedSens);
+        check(parsedSens.PropertyAttributes.ContainsKey("PasswordVerifier")
+            && roundTrippedSens.Contains("SSIS:Salt=", StringComparison.Ordinal)
+            && roundTrippedSens.Contains("SSIS:IV=", StringComparison.Ordinal)
+            && roundTrippedSens.Contains("SSIS:Algorithm=", StringComparison.Ordinal)
+            && crypto.TryVerifyProjectPassword(roundTrippedSens, pw)
+            && !crypto.TryVerifyProjectPassword(roundTrippedSens, "WrongPass!999"),
+            "UI-539: EncryptSensitiveWithPassword .dtproj round-trip preserves PasswordVerifier SSIS:Salt/IV/Algorithm attributes and verifies cleanly");
+        var decSensDtproj = crypto.DecryptDtprojXml(roundTrippedSens, pw);
+        check(SsisProjectSerializer.Parse(decSensDtproj).Packages.Count == 1,
+            "UI-539: Round-tripped EncryptSensitiveWithPassword .dtproj decrypts cleanly");
+
+        // EncryptAllWithPassword .dtproj round-trip
+        var encAllDtproj = crypto.EncryptDtprojXml(plainDtproj, pw, SsisProtectionLevel.EncryptAllWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        var parsedAll = SsisProjectSerializer.Parse(encAllDtproj);
+        var roundTrippedAll = SsisProjectSerializer.Write(parsedAll);
+        check(parsedAll.EncryptedSsisProjectElement is not null
+            && crypto.TryVerifyProjectPassword(roundTrippedAll, pw)
+            && !crypto.TryVerifyProjectPassword(roundTrippedAll, "WrongPass!999"),
+            "UI-539: EncryptAllWithPassword .dtproj round-trip preserves <SSIS:Project> ciphertext and verifies password cleanly");
+        var decAllDtproj = crypto.DecryptDtprojXml(roundTrippedAll, pw);
+        var decAllModel = SsisProjectSerializer.Parse(decAllDtproj);
+        check(decAllModel.Name == "EncryptedRoundTripProj"
+            && decAllModel.Packages.Count == 1
+            && decAllModel.ConnectionManagers.Count == 1,
+            "UI-539: Round-tripped EncryptAllWithPassword .dtproj decrypts back to full package & connection manifest");
+
+        // Direct <Manifest><EncryptedData ...>...</EncryptedData></Manifest> round-trip
+        const string directEncDtproj = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <Project xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+              <DeploymentModel>Project</DeploymentModel>
+              <ProductVersion>16.0.5035.3</ProductVersion>
+              <SchemaVersion>9.0.1.0</SchemaVersion>
+              <Configurations>
+                <Configuration>
+                  <Name>Development</Name>
+                  <Options>
+                    <TargetServerVersion>SQLServer2022</TargetServerVersion>
+                    <ProtectionLevel>EncryptAllWithPassword</ProtectionLevel>
+                  </Options>
+                </Configuration>
+              </Configurations>
+              <DeploymentModelSpecificContent>
+                <Manifest>
+                  <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#" Salt="AAAA" IV="BBBB">
+                    <CipherData><CipherValue>DIRECT_MANIFEST_CIPHERTEXT</CipherValue></CipherData>
+                  </EncryptedData>
+                </Manifest>
+              </DeploymentModelSpecificContent>
+            </Project>
+            """;
+        var parsedDirectEnc = SsisProjectSerializer.Parse(directEncDtproj, "DirectEnc");
+        var writtenDirectEnc = SsisProjectSerializer.Write(parsedDirectEnc);
+        check(parsedDirectEnc.EncryptedSsisProjectElement is not null
+            && writtenDirectEnc.Contains("DIRECT_MANIFEST_CIPHERTEXT", StringComparison.Ordinal)
+            && !writtenDirectEnc.Contains("<SSIS:Project", StringComparison.Ordinal),
+            "UI-539: Direct <Manifest><EncryptedData/></Manifest> round-trips verbatim without overwriting with empty <SSIS:Project>");
+
+        // 2. UI-542 (#1770): DtsxDataFlow.StripSensitive & Write(stripSensitive: true) scrub Algorithm attribute
+        //    and ServerPassword/ProxyPassword/FtpPassword/SmtpPassword elements consistently with ConnectionManagerDocument.
+        const string dfSecretDtsx = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" xmlns:SSIS="www.microsoft.com/SqlServer/SSIS" DTS:refId="Package" DTS:ObjectName="DfScrubPkg" DTS:ProtectionLevel="0">
+              <DTS:Executables>
+                <DTS:Executable DTS:refId="Package\DFT" DTS:CreationName="Microsoft.Pipeline" DTS:ObjectName="DFT">
+                  <DTS:ObjectData>
+                    <pipeline version="1">
+                      <components>
+                        <component id="1" componentClassID="Vendor.Custom" name="CustomComp">
+                          <properties>
+                            <property name="SecretProp" dataType="System.String" state="encrypted" Salt="c2FsdA==" IV="aXY=" Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc">prop-secret-val</property>
+                          </properties>
+                          <DTS:ServerPassword>comp-srv-pw</DTS:ServerPassword>
+                          <DTS:ProxyPassword>comp-proxy-pw</DTS:ProxyPassword>
+                          <DTS:FtpPassword>comp-ftp-pw</DTS:FtpPassword>
+                          <DTS:SmtpPassword>comp-smtp-pw</DTS:SmtpPassword>
+                          <SSIS:ServerPassword>ssis-srv-pw</SSIS:ServerPassword>
+                        </component>
+                      </components>
+                      <DTS:ServerPassword>pipe-srv-pw</DTS:ServerPassword>
+                      <DTS:ProxyPassword>pipe-proxy-pw</DTS:ProxyPassword>
+                      <DTS:FtpPassword>pipe-ftp-pw</DTS:FtpPassword>
+                      <DTS:SmtpPassword>pipe-smtp-pw</DTS:SmtpPassword>
+                    </pipeline>
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+
+        var dfPkgWrite = DtsxSerializer.Parse(dfSecretDtsx);
+        var strippedWriteXml = DtsxSerializer.Write(dfPkgWrite, DtsxSaveMode.CleanGit, stripSensitive: true);
+        var dfPkgInPlace = DtsxSerializer.Parse(dfSecretDtsx);
+        dfPkgInPlace.Executables[0].DataFlow!.StripSensitive();
+        var strippedInPlaceXml = DtsxSerializer.Write(dfPkgInPlace, DtsxSaveMode.CleanGit, stripSensitive: false);
+
+        foreach (var (modeName, xml) in new[] { ("Write(stripSensitive:true)", strippedWriteXml), ("StripSensitive()", strippedInPlaceXml) })
+        {
+            check(!xml.Contains("Algorithm=", StringComparison.OrdinalIgnoreCase)
+                && !xml.Contains("aes256-cbc", StringComparison.OrdinalIgnoreCase)
+                && !xml.Contains("prop-secret-val", StringComparison.Ordinal)
+                && !xml.Contains("comp-srv-pw", StringComparison.Ordinal)
+                && !xml.Contains("comp-proxy-pw", StringComparison.Ordinal)
+                && !xml.Contains("comp-ftp-pw", StringComparison.Ordinal)
+                && !xml.Contains("comp-smtp-pw", StringComparison.Ordinal)
+                && !xml.Contains("ssis-srv-pw", StringComparison.Ordinal)
+                && !xml.Contains("pipe-srv-pw", StringComparison.Ordinal)
+                && !xml.Contains("pipe-proxy-pw", StringComparison.Ordinal)
+                && !xml.Contains("pipe-ftp-pw", StringComparison.Ordinal)
+                && !xml.Contains("pipe-smtp-pw", StringComparison.Ordinal),
+                $"UI-542: DtsxDataFlow {modeName} strips Algorithm attribute and ServerPassword/ProxyPassword/FtpPassword/SmtpPassword elements");
+        }
     }
 
     private static void CheckDtsxRoundTripAndThirdPartyPreservation(Action<bool, string> check)
