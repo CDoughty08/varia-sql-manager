@@ -48,13 +48,13 @@ async function toggleFromPalette() {
 }
 
 // The first filter and the last removal leave the result tabs, the count and the grid header where they were.
-async function checkFilterRow() {
-  const tab = resultTab(page, 'Result 1'), grid = resultGrid(page, 'Result 1')
+async function checkFilterRow(name = 'Result 1', folded = false) {
+  const tab = resultTab(page, name), grid = resultGrid(page, name)
   const row = viewTabs(page).locator('xpath=..')
   const count = row.getByText(/^(?:2 of )?3 rows$/)
-  const save = row.getByRole('button', { name: 'Save Result 1 As…', exact: true })
-  const filters = row.getByRole('group', { name: 'Filters of Result 1', exact: true })
-  const positions = () => Promise.all([tab, count, grid.getByRole('columnheader').first(), save].map(async element => {
+  const save = row.getByRole('button', { name: `Save ${name} As…`, exact: true })
+  const filters = row.getByRole('group', { name: `Filters of ${name}`, exact: true })
+  const positions = () => Promise.all([tab, folded ? viewTab(page, 'Table') : count, grid.getByRole('columnheader').first(), save].map(async element => {
     const { x, y } = await element.boundingBox()
     return { x, y }
   }))
@@ -63,7 +63,8 @@ async function checkFilterRow() {
   await expect(save).toBeInViewport({ ratio: 1 })
   await expect(gridCell(grid, 0, 0)).toHaveText('0')
   const before = await positions()
-  expect(before[1].y).toBeGreaterThan(before[0].y)
+  if (folded) await expect(count).toBeHidden()
+  else expect(before[1].y).toBeGreaterThan(before[0].y)
   expect(before[1].y).toBeLessThan(before[2].y)
   await gridCell(grid, 0, 0).click()
   await gridCell(grid, 0, 0).click({ button: 'right' })
@@ -532,6 +533,12 @@ try {
   await expect.poll(() => resultTabsFold(page)).toBe('one')
   await expect(resultTab(page, 'Result 2')).toHaveAttribute('aria-selected', 'true')
   await expect(count).toHaveCount(0)
+  // A scrolled strip shares that row with the controls. The last tab must keep its x as chips come and go.
+  await run(`-- varia-fake: sets=${Array(30).fill('N1*3').join(',')}`)
+  await expect.poll(() => resultTabsFold(page)).toBe('one')
+  await resultTab(page, 'Result 1').press('End')
+  await expect(resultTab(page, 'Result 30')).toBeInViewport({ ratio: 1 })
+  await checkFilterRow('Result 30', true)
   // The Pivot builder at the output's default height (262 px): a Pivot built and then a build refused leave its fields their
   // room (the note and the reason are among them), the reason in view, and Build Pivot whole.
   expect(await sizeOutput(page, 420)).toBeGreaterThanOrEqual(400)

@@ -2493,7 +2493,9 @@ button.ui-button.query-bar-action[aria-pressed="true"], button.ui-button.query-b
 .rt-root[data-fold="one"] > .rt-views { grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; border-bottom-color: var(--varia-panel-border); background: var(--varia-panelTitle-background); }
 .rt-root[data-fold="one"] > .rt-panel { grid-column: 1 / -1; grid-row: 2; }
 .rt-root[data-fold="one"] .rt-facts { display: none; }
-/* This row is as wide as what it holds, so the filters ask for their whole width. */
+/* Reserve two chip widths even before filtering. The grid track can shrink, but adding a chip must not
+   push a scrolled result strip sideways when both rows share a line. */
+.rt-root[data-fold="one"] > .rt-views > .result-about { contain: inline-size; contain-intrinsic-inline-size: 24ch; }
 .rt-root[data-fold="one"] .rs-filters { --rs-rows-room: 0px; width: auto; }
 .rt-root[data-fold="none"] > .rt-results, .rt-root[data-fold="none"] > .rt-views { display: none; }
 @media (forced-colors: active) {
