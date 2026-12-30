@@ -196,6 +196,8 @@ export interface TrackerOptions {
   readonly platform: NodeJS.Platform
   readonly save: (state: SavedWindowState) => Promise<void>
   readonly delayMs?: number
+  /** False on Wayland where windows report synthetic (0, 0) positions: keep saved x/y intact while updating size/maximized. */
+  readonly canPosition?: boolean
 }
 
 /**
@@ -214,6 +216,7 @@ export class WindowStateTracker {
   /** `placed` is where the window was created, which a window opened maximized on Linux has no other record of. */
   track(window: TrackedWindow, placed?: Rect): void {
     const linux = this.options.platform === 'linux'
+    const canPosition = this.options.canPosition ?? true
     const isNormal = () => !window.isMaximized() && !window.isMinimized() && !window.isFullScreen()
     const same = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
     // The window's normal bounds, kept up to date because full screen reports none worth having (Windows gives the maximized
@@ -268,7 +271,14 @@ export class WindowStateTracker {
       if (isNormal()) bounds = window.getBounds()
       else if (fullScreen || linux) bounds = normal ?? window.getNormalBounds()
       else bounds = window.getNormalBounds()
-      return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, maximized }
+      const preserved = !canPosition ? (this.latest ?? this.stored) : undefined
+      return {
+        x: preserved ? preserved.x : bounds.x,
+        y: preserved ? preserved.y : bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        maximized
+      }
     }
     // What the window looked like at its last event, for a window destroyed (not closed) before its pending save ran.
     let seen: SavedWindowState | undefined

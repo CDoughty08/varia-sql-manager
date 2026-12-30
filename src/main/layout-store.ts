@@ -25,6 +25,7 @@ export class LayoutStore<TLayout, TState> {
   private readonly invalidStateWarning: string
   private readonly invalidFileError: string
   private readonly refused: boolean
+  private unreadable = false
 
   constructor(private path: string, private readonly options: LayoutStoreOptions<TLayout, TState>) {
     this.maxFileBytes = this.options.maxFileBytes ?? maxLayoutFileBytes
@@ -37,7 +38,14 @@ export class LayoutStore<TLayout, TState> {
   load(): Promise<GenericLayoutLoad<TState>> {
     const next = this.writes.then(async (): Promise<GenericLayoutLoad<TState>> => {
       if (this.refused) return { state: this.options.emptyState() }
-      const read = await readJsonFile(this.path, this.maxStateBytes)
+      let read: Awaited<ReturnType<typeof readJsonFile>>
+      try {
+        read = await readJsonFile(this.path, this.maxStateBytes)
+      } catch (error) {
+        this.unreadable = true
+        throw error
+      }
+      this.unreadable = false
       if (read.kind === 'missing') return { state: this.options.emptyState() }
       if (read.kind === 'ok') {
         try { return { state: this.options.parseState(read.value) } } catch { /* Quarantined below. */ }
@@ -52,7 +60,10 @@ export class LayoutStore<TLayout, TState> {
   save(value: unknown): Promise<void> {
     const state = this.options.parseState(value)
     if (this.refused) return this.writes
-    const next = this.writes.then(() => writeJsonAtomic(this.path, state, this.maxStateBytes, 'Layout file exceeds its size limit.'))
+    const next = this.writes.then(() => {
+      if (this.unreadable) throw new Error('Window layouts cannot be saved this session. Restart Varia to retry.')
+      return writeJsonAtomic(this.path, state, this.maxStateBytes, 'Layout file exceeds its size limit.')
+    })
     this.writes = next.catch(() => {})
     return next
   }

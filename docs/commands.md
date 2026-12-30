@@ -200,11 +200,11 @@ keys it uses are listed below.
 | Close Query Editor Panel (not in the palette) | `pane.closeEditor` | — | — | — | Always | Panel tab context menu › Close Query Editor Panel |
 | Close SSIS Editor Panel (not in the palette) | `pane.closeSsisEditor` | — | — | — | Always | Panel tab context menu › Close SSIS Editor Panel |
 | Toggle Panel Tabs | `window.togglePanelTabs` | — | — | — | Always; checked when `panelTabsVisible` | Window › Panel Tabs; Panel tab context menu › Show Panel Tabs; Object Explorer header › More actions › Show Panel Tabs |
-| Show Solution Explorer | `ssisWindow.solutionExplorer` | — | — | — | Always | Window › Solution Explorer |
-| Show Variables | `ssisWindow.variables` | — | — | — | Always | Window › Variables |
-| Show Find in Solution | `ssisWindow.search` | — | — | — | Always | Window › Find in Solution |
-| Show Properties | `ssisWindow.properties` | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, ⌥↩ (`!editorFocus && !textInputFocus`) | Always | Window › Properties |
-| Show Column Lineage | `ssisWindow.columnLineage` | — | — | — | Always | Window › Column Lineage |
+| Show Solution Explorer | `ssisWindow.solutionExplorer` | — | — | — | Always; checked when `ssisSolutionExplorerVisible` | Window › Solution Explorer |
+| Show Variables | `ssisWindow.variables` | — | — | — | Always; checked when `ssisVariablesVisible` | Window › Variables |
+| Show Find in Solution | `ssisWindow.search` | — | — | — | Always; checked when `ssisSearchVisible` | Window › Find in Solution |
+| Show Properties | `ssisWindow.properties` | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, ⌥↩ (`!editorFocus && !textInputFocus`) | Always; checked when `ssisPropertiesVisible` | Window › Properties |
+| Show Column Lineage | `ssisWindow.columnLineage` | — | — | — | Always; checked when `ssisColumnLineageVisible` | Window › Column Lineage |
 | Search… | `workbench.search` | Ctrl+Q | — | — | Always | View › Search… |
 | Query History | `view.queryHistory` | Shift+Alt+H | Shift+Alt+H | ⌃⇧H | Always | View › Query History |
 
@@ -1879,7 +1879,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (263)
+## Context keys (268)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -2013,6 +2013,11 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `hasClientStatistics` | boolean | state | The active query has at least one completed, partial or unavailable Client Statistics sample. |
 | `outputPaneVisible` | boolean | state | Output is shown in the active query, even when its document is off screen. |
 | `panelTabsVisible` | boolean | state | Window › Panel Tabs is on: a panel alone in its dock group shows its tab. |
+| `ssisSolutionExplorerVisible` | boolean | state | SSIS Studio Solution Explorer pane is currently visible. |
+| `ssisVariablesVisible` | boolean | state | SSIS Studio Variables pane is currently visible. |
+| `ssisSearchVisible` | boolean | state | SSIS Studio Find in Solution pane is currently visible. |
+| `ssisPropertiesVisible` | boolean | state | SSIS Studio Properties pane is currently visible. |
+| `ssisColumnLineageVisible` | boolean | state | SSIS Studio Column Lineage pane is currently visible. |
 | `editorWordWrap` | boolean | state | Word wrap is on in the query editor. |
 | `editorWhitespace` | boolean | state | View White Space is on in the query editor. |
 | `editorLineNumbers` | boolean | state | Line numbers show in the query editor. |

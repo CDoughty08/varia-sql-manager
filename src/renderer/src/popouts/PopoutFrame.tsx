@@ -112,7 +112,12 @@ export default function PopoutFrame<TPopoutPaneId extends string>({
         {view.panes.map(pane => <PopoutTab key={pane} view={view} pane={pane} commands={commands} workspace={workspace} titles={paneTitles} />)}
       </div>
       <button type="button" className="icon-button popout-dock" aria-label="Move back into main window" title="Move back into main window"
-        onClick={() => view.panes.forEach(pane => commands.moveToMain(pane))}><Icon name="window-return" /></button>
+        onClick={() => {
+          const ordered = view.panes.includes(view.active)
+            ? [...view.panes.filter(pane => pane !== view.active), view.active]
+            : [...view.panes]
+          ordered.forEach(pane => commands.moveToMain(pane))
+        }}><Icon name="window-return" /></button>
     </div>
     <div className="popout-content">
       {view.panes.map(pane => <PopoutSlot key={pane} host={hosts[pane]} parking={parking} hidden={pane !== view.active} />)}

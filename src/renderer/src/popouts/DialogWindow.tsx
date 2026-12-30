@@ -528,10 +528,12 @@ export default function DialogWindow({
       child.removeEventListener('resize', resized)
       child.removeEventListener('blur', saveNow)
       disposeOpened()
+      const hadFocus = !child.closed && typeof child.document?.hasFocus === 'function' && child.document.hasFocus()
       if (!child.closed) child.close()
       // The main window takes the keyboard back for the focus the dialog returns, when the dialog opened from it;
       // a parent dialog window (e.g. SsisEditorModal -> ExpressionEditorModal) regains focus directly.
-      if (returnsFocusRef.current?.() === false) return
+      // Never steal OS focus when the closing dialog window was unfocused (e.g. user switched to another app/window).
+      if (!hadFocus || returnsFocusRef.current?.() === false) return
       if (!opener || opener === window) window.focus()
       else if (!opener.closed && typeof opener.focus === 'function') opener.focus()
     }

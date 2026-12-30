@@ -1021,7 +1021,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }
     for (const id of current) liveBigQueryPlanConnections.add(id)
   })
-  const bigQuerySaveTable = new SaveToTableService({ api, notifications })
+  const bigQuerySaveTable = new SaveToTableService({ api, notifications, connections })
   const bigQueryTimeTravel = new TimeTravelService()
   const jobHistory = new JobHistoryService({
     output, notifications, results,
@@ -1278,6 +1278,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisStudio: ssisStudio.context,
     ssisDocuments,
     ssisEditorGroups,
+    ssisPanes,
     shell: shellOptions,
     quickInput: quickInput.visibility,
     explorer: explorer.context,
@@ -1775,6 +1776,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       inputMode.dispose()
       panes.dispose()
       ssisPanes.dispose()
+      bigQuerySaveTable.dispose()
       mainWorkspaceBinding.dispose()
       ssisDocuments.dispose()
       ssisStudio.dispose()

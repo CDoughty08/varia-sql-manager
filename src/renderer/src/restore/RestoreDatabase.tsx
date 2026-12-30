@@ -383,7 +383,7 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
   const disconnected = useDisconnected(documentId, restore)
   if (!state) return <div className="restore-database" />
   const connectionId = workbench.documents.get(state.id)?.connectionId
-  const browse: SectionProps['browse'] = (purpose, initialPath, options) => connectionId
+  const browse: SectionProps['browse'] = (purpose, initialPath, options) => !disconnected && connectionId
     ? workbench.serverFiles.pick({ connectionId, purpose, ...initialPath ? { initialPath } : {}, ...options?.mustExist !== undefined ? { mustExist: options.mustExist } : {} })
     : Promise.resolve(undefined)
   const { draft, facts, run } = state
@@ -406,8 +406,8 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
     }
   }
   const sections: FrameSection[] = (files ? restoreFilesSections : restoreSections).map(section => ({ id: section.id, title: section.title, problem: !summaries && (section.id === 'general' ? needed || listed.length > 0 : problems[section.id].length > 0),
-    // Locked as it stands while the server is read before the run, so the page keeps its height and its place.
-    content: <div data-restore-section={section.id} inert={checking}>{content(section.id)}</div> }))
+    // Locked as it stands while the server is read before the run or while disconnected, so the page keeps its height and its place.
+    content: <div data-restore-section={section.id} inert={checking || disconnected}>{content(section.id)}</div> }))
   const progress = state.phase === 'loading' ? 'Reading the backups…' : state.sets === 'loading' ? 'Reading the backup sets…' : checking ? 'Reading the server before the restore…' : undefined
   const source = draft ? sourceDatabase(draft, facts) : ''
   const args = { tabId: state.id }, reason = disconnected ? restoreServiceMessages.disconnected : undefined
@@ -433,9 +433,9 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
     state={<DocumentState progress={progress}><ServerState documentId={state.id} disconnected={disconnected} server={state.server} text={restoreServiceMessages.disconnected}>{pill}</ServerState></DocumentState>} verbs={verbs} banner={banner} outcome={said} sections={sections} brief={!!summaries} frame={state.frame}
     onFrame={frame => restore.setFrame(state.id, frame)} attributes={{ 'data-restore': state.id }}
     script={{ content: state.script, notice: state.scriptNotice, canDeliver: !scriptBlocked, disabledReason: scriptBlocked, onDeliver: destination => void restore.deliver(state.id, destination) }} />
-    {run?.phase === 'confirm' && run.confirm && <RunConfirm state={state} lines={run.confirm} service={restore} />}
+    {!disconnected && run?.phase === 'confirm' && run.confirm && <RunConfirm state={state} lines={run.confirm} service={restore} />}
     {run?.phase === 'running' && run.stopConfirm && <StopConfirm state={state} run={run} service={restore} />}
-    {state.dialog === 'devices' && draft && <SelectBackupDevices state={state} draft={draft} service={restore} browse={browse} />}
-    {state.dialog === 'timeline' && draft && <BackupTimeline state={state} draft={draft} facts={facts} service={restore} />}
+    {!disconnected && state.dialog === 'devices' && draft && <SelectBackupDevices state={state} draft={draft} service={restore} browse={browse} />}
+    {!disconnected && state.dialog === 'timeline' && draft && <BackupTimeline state={state} draft={draft} facts={facts} service={restore} />}
   </>
 }

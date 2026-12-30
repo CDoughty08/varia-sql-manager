@@ -322,8 +322,15 @@ export class EditorPopoutCoordinator {
     this.host.publish(active)
     this.adapter.activate(active)
     this.adapter.onPaneStateChanged?.()
+    if (!targetPane.windowId) this.ensureMainWorkspace()
     focusWindowOf(targetPane.root)
     this.host.focusLater(targetPane.root.ownerDocument)
+  }
+
+  private ensureMainWorkspace(): void {
+    if (this.workbench.workspace && this.workbench.workspace.active !== this.adapter.workspace) {
+      this.workbench.workspace.switchTo(this.adapter.workspace)
+    }
   }
 
   private dropStillThere<T extends { readonly group?: DockviewGroupPanel }>(pane: PaneRuntime, drop: T | undefined): T | undefined {
@@ -450,6 +457,7 @@ export class EditorPopoutCoordinator {
     this.host.publish(nextActive)
     if (nextActive) this.adapter.activate(nextActive)
     this.adapter.onPaneStateChanged?.()
+    if (!targetPane.windowId) this.ensureMainWorkspace()
     focusWindowOf(targetPane.root)
     this.host.focusLater(targetPane.root.ownerDocument)
   }

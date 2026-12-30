@@ -78,6 +78,8 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  padding-bottom: var(--varia-space-4);
+  scroll-padding-bottom: var(--varia-space-4);
 }
 
 .ssis-props-empty {

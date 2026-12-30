@@ -226,12 +226,19 @@ function DockShellInner<
     void confirmClosePanes([id]).then(ok => { if (ok) performClose(id) }).catch(err => reportLayoutError(errorText(err)))
   }
 
+  function ensureMainWorkspace() {
+    if (workbench.workspace && workbench.workspace.active !== workspace) {
+      workbench.workspace.switchTo(workspace)
+    }
+  }
+
   function moveToMainWindow(id: TPaneId, drop?: { group?: DockviewGroupPanel; position: Position }) {
     const record = popoutManager.recordOf(id)
     if (!record) return
     popoutManager.removeFromWindow(id)
     focusLeft(record.id)
-    reveal(id, hiddenRef.current ? undefined : { focus: true })
+    ensureMainWorkspace()
+    reveal(id, { focus: true })
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!drop || (!drop.group && drop.position === 'center') || !api || !panel) return
     try {
@@ -245,6 +252,7 @@ function DockShellInner<
 
   function dockAt(id: TPaneId, side: DockSide) {
     const fromWindow = !!popoutManager.recordOf(id)
+    ensureMainWorkspace()
     if (fromWindow) moveToMainWindow(id)
     const api = apiRef.current, panel = api?.getPanel(id)
     if (!api || !panel) return
@@ -262,6 +270,7 @@ function DockShellInner<
   function tabWith(id: TPaneId, other: TPaneId) {
     if (popoutManager.recordOf(other)) return
     const fromWindow = !!popoutManager.recordOf(id)
+    ensureMainWorkspace()
     if (fromWindow) moveToMainWindow(id)
     const panel = apiRef.current?.getPanel(id), target = apiRef.current?.getPanel(other)
     if (!panel || !target || id === other) return
@@ -427,6 +436,7 @@ function DockShellInner<
       return
     }
     if (!api || !ready.current) {
+      if (options?.focus || options?.raise) ensureMainWorkspace()
       const prev = pendingReveals.current.get(id)
       pendingReveals.current.set(id, {
         ...(prev?.focus || options?.focus ? { focus: true } : {}),
@@ -435,6 +445,7 @@ function DockShellInner<
       })
       return
     }
+    if (options?.focus || options?.raise) ensureMainWorkspace()
     const held = dockHolder()
     arrangePanels(() => revealPanel(api, id))
     publishVisibility(api)
@@ -605,7 +616,10 @@ function DockShellInner<
       fitDock(api)
     } catch (err) {
       api.fromJSON(previous, { reuseExistingPanels: true })
+      syncHeaders(api)
+      if (width > 0 && height > 0) api.layout(width, height)
       holdSavedWidths(api, previous)
+      fitDock(api)
       if (ready.current) focusRelaid(held)
       throw err
     } finally { restoring.current = false }

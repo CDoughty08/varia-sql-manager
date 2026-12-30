@@ -21,6 +21,8 @@ export class WindowRegistry {
   private last: Window | undefined
   private inputVersion = 0
   private focusVersion = 0
+  private focusOrder = 0
+  private readonly focusedAt = new WeakMap<Window, number>()
   private readonly adoptions = new Set<() => void>()
   private readonly windowListeners = new Set<() => void>()
   private readonly activeListeners = new Set<() => void>()
@@ -69,6 +71,7 @@ export class WindowRegistry {
     // there, and the windows' own focus is read from document.hasFocus().
     const used = (event?: Event) => {
       this.last = target
+      this.focusedAt.set(target, ++this.focusOrder)
       this.inputVersion++
       this.notifyActive()
       for (const listener of [...this.inputListeners]) {
@@ -76,7 +79,12 @@ export class WindowRegistry {
         try { listener(target, event) } catch (error) { onUnexpectedError(error) }
       }
     }
-    const focused = () => { this.focusVersion++; this.notifyActive(); for (const listener of [...this.focusListeners]) listener() }
+    const focused = () => {
+      this.focusedAt.set(target, ++this.focusOrder)
+      this.focusVersion++
+      this.notifyActive()
+      for (const listener of [...this.focusListeners]) listener()
+    }
     const events = ['pointerdown', 'keydown'] as const
     for (const event of events) target.addEventListener(event, used, true)
     target.addEventListener('focus', focused)
@@ -88,6 +96,7 @@ export class WindowRegistry {
       if (!this.windows.delete(target)) return
       this.workspaces.delete(target)
       this.popoutKinds.delete(target)
+      this.focusedAt.delete(target)
       if (this.last === target) this.last = undefined
       for (const listener of [...this.windowListeners]) listener()
       this.notifyActive()
@@ -118,9 +127,9 @@ export class WindowRegistry {
   /** Changes on every OS window focus transition across registered windows. */
   get focusRevision(): number { return this.focusVersion }
   /**
-   * The window the user is working in: of the windows with focus, the one used last (a test driver can give every window
-   * focus at once), else any focused popout; with none focused (a native dialog, another application), the window used
-   * last; else the main window.
+   * The window the user is working in: of the windows with focus, the one focused or used most recently (a test driver
+   * can give every window focus at once), else any focused popout; with none focused (a native dialog, another
+   * application), the window used last; else the main window.
    */
   active(): Window | undefined {
     const last = this.last && this.windows.has(this.last) && !this.last.closed ? this.last : undefined
@@ -128,8 +137,18 @@ export class WindowRegistry {
       const doc = target === this.main ? mainDocument() : target.document
       return typeof doc?.hasFocus === 'function' && doc.hasFocus()
     })
-    if (last && focused.includes(last)) return last
-    return focused.find(target => target !== this.main) ?? (focused.length ? this.main : last ?? this.main)
+    if (focused.length > 0) {
+      let best: Window | undefined
+      let bestSeq = 0
+      for (const target of focused) {
+        const seq = this.focusedAt.get(target) ?? 0
+        if (seq > bestSeq) { bestSeq = seq; best = target }
+      }
+      if (best) return best
+      if (last && focused.includes(last)) return last
+      return focused.find(target => target !== this.main) ?? this.main
+    }
+    return last ?? this.main
   }
   /** The active window's document; the main window's is this page's own `document`, since the page's code runs there. */
   activeDocument(): Document | undefined {
