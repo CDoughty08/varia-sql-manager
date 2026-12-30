@@ -381,6 +381,11 @@ internal static partial class SsisEnvMatrixChecks
         check(!truncatedMsg.Contains("SUPER_SECRET", StringComparison.Ordinal) && !truncatedMsg.Contains("O''Brien", StringComparison.Ordinal) && !truncatedMsg.Contains("O'Brien", StringComparison.Ordinal),
             "FormatApplySqlError redacts exact, quote-escaped, bare, and truncated sensitive values in SQL errors");
 
+        var msg2628 = ConnectionFailureChecks.Sql(2628, 1, 16, "SQL1", "String or binary data would be truncated in table 'SSISDB.internal.environment_variables', column 'value'. Truncated value: 'ab'.");
+        var (m2628Code, m2628Msg) = SsisEnvMatrixService.FormatApplySqlError(catalog, msg2628, null, "SSISDB", "Update variable F/E.Secret", sent: true, sensitive: true, ["ab_secret_value"]);
+        check(m2628Code == "SQL_ERROR" && !m2628Msg.Contains("'ab'", StringComparison.Ordinal) && !m2628Msg.Contains("Truncated value", StringComparison.Ordinal),
+            "FormatApplySqlError completely redacts Msg 2628 truncation errors including 1-2 char secret prefixes");
+
         // 8. Cancellation in LoadAsync and ApplySyncAsync maps OperationCanceledException and cancelled SqlException to CANCELLED (#1748)
         using (var preCancelled = new CancellationTokenSource())
         {
@@ -404,6 +409,63 @@ internal static partial class SsisEnvMatrixChecks
 
             check(loadCancelledCode == "CANCELLED" && applyCancelledCode == "CANCELLED",
                 $"pre-cancelled LoadAsync and ApplySyncAsync throw RequestException(CANCELLED) (load={loadCancelledCode}, apply={applyCancelledCode})");
+        }
+
+        // Runtime cancellation during LoadAsync's OpenAsync (both OperationCanceledException and cancelled SqlException) must map to CANCELLED.
+        var tempLoadDir = Path.Combine(Path.GetTempPath(), "varia-env-matrix-cancel-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempLoadDir);
+        try
+        {
+            var dtprojPath = Path.Combine(tempLoadDir, "CancelProj.dtproj");
+            File.WriteAllText(dtprojPath, """
+                <?xml version="1.0" encoding="utf-8"?>
+                <Project xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+                  <DeploymentModel>Project</DeploymentModel>
+                  <Configurations><Configuration><Name>Development</Name><Options><TargetServerVersion>SQLServer2022</TargetServerVersion><ProtectionLevel>DontSaveSensitive</ProtectionLevel></Options></Configuration></Configurations>
+                  <DeploymentModelSpecificContent><Manifest><SSIS:Project xmlns:SSIS="www.microsoft.com/SqlServer/SSIS" SSIS:ProtectionLevel="DontSaveSensitive"><SSIS:Properties><SSIS:Property SSIS:Name="Name">CancelProj</SSIS:Property></SSIS:Properties></SSIS:Project></Manifest></DeploymentModelSpecificContent>
+                </Project>
+                """);
+
+            using (var loadSqlCts = new CancellationTokenSource())
+            {
+                fakeHost.OnOpenAsync = (_, _) =>
+                {
+                    loadSqlCts.Cancel();
+                    throw ConnectionFailureChecks.Sql(0, 0, 11, "SQL1", "Operation cancelled by user.");
+                };
+                var loadSqlCancelCode = "";
+                try
+                {
+                    await matrixService.LoadAsync(new SsisStudioEnvMatrixLoadArgs(
+                        Guid.NewGuid().ToString("D"), "sess", tempLoadDir, dtprojPath, "CancelProj"), loadSqlCts.Token);
+                }
+                catch (RequestException ex) { loadSqlCancelCode = ex.Code; }
+                check(loadSqlCancelCode == "CANCELLED",
+                    $"LoadAsync maps cancelled SqlException during OpenAsync to CANCELLED (got={loadSqlCancelCode})");
+            }
+
+            using (var loadOceCts = new CancellationTokenSource())
+            {
+                fakeHost.OnOpenAsync = (_, tok) =>
+                {
+                    loadOceCts.Cancel();
+                    throw new OperationCanceledException(tok);
+                };
+                var loadOceCancelCode = "";
+                try
+                {
+                    await matrixService.LoadAsync(new SsisStudioEnvMatrixLoadArgs(
+                        Guid.NewGuid().ToString("D"), "sess", tempLoadDir, dtprojPath, "CancelProj"), loadOceCts.Token);
+                }
+                catch (RequestException ex) { loadOceCancelCode = ex.Code; }
+                check(loadOceCancelCode == "CANCELLED",
+                    $"LoadAsync maps OperationCanceledException during OpenAsync to CANCELLED (got={loadOceCancelCode})");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempLoadDir, recursive: true); }
+            catch (IOException) { }
         }
 
         // Cancelled SqlException during OpenAsync in ApplySyncAsync must map to CANCELLED, not escape as raw SqlException (BACKEND_ERROR).

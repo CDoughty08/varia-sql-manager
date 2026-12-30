@@ -364,20 +364,29 @@ internal static class ActionProgressChecks
             }
             finally { earlyStop.Detach(connection); }
 
-            // Detach() before the fallback timer fires disarms the late cancel so it never hits a disposed command or reused session (#1746).
+            // Detach() before the fallback timer fires disarms the late cancel deterministically so it never hits a disposed command or reused session (#1746).
             var detachedCancels = 0;
-            using var detachCts = new CancellationTokenSource();
-            var detachStop = new ActionService.StatementStop(() => Interlocked.Increment(ref detachedCancels), detachCts.Token);
-            detachStop.Attach(connection);
-            using (var registration = detachCts.Token.UnsafeRegister(static state => ((ActionService.StatementStop)state!).FromOtherThread(), detachStop))
+            ActionService.StatementStop.Fallback = TimeSpan.FromSeconds(30);
+            try
             {
-                ActionService.StatementStop.NoteMessage(connection);
-                await Task.Run(() => detachCts.Cancel());
-                detachStop.Detach(connection);
+                using var detachCts = new CancellationTokenSource();
+                var detachStop = new ActionService.StatementStop(() => Interlocked.Increment(ref detachedCancels), detachCts.Token);
+                detachStop.Attach(connection);
+                bool armedBeforeDetach, disarmedAfterDetach;
+                using (var registration = detachCts.Token.UnsafeRegister(static state => ((ActionService.StatementStop)state!).FromOtherThread(), detachStop))
+                {
+                    ActionService.StatementStop.NoteMessage(connection);
+                    detachCts.Cancel();
+                    armedBeforeDetach = detachStop.HasPendingFallbackTimer && Volatile.Read(ref detachedCancels) == 0;
+                    detachStop.Detach(connection);
+                    disarmedAfterDetach = !detachStop.HasPendingFallbackTimer;
+                }
+                // Even if an already-queued ThreadPool timer callback enters Late() after Detach(), it must not invoke cancel().
+                detachStop.TriggerLateForChecks();
+                check(armedBeforeDetach && disarmedAfterDetach && Volatile.Read(ref detachedCancels) == 0,
+                    $"StatementStop.Detach disarms a pending fallback cancel so it never fires after statement completion (armed={armedBeforeDetach}, disarmed={disarmedAfterDetach}, cancels={Volatile.Read(ref detachedCancels)})");
             }
-            await Task.Delay(150);
-            check(Volatile.Read(ref detachedCancels) == 0,
-                "StatementStop.Detach disarms a pending fallback cancel so it never fires after statement completion (" + Volatile.Read(ref detachedCancels) + ")");
+            finally { ActionService.StatementStop.Fallback = TimeSpan.FromMilliseconds(50); }
 
             // Detach() before FromOtherThread() prevents any cancel from firing.
             var postDetachCancels = 0;

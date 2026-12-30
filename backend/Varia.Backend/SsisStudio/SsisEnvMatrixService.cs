@@ -791,8 +791,8 @@ internal sealed class SsisEnvMatrixService
         if (!sensitive)
             return (mapped.Code, mapped.Message);
 
-        // Conversion / overflow errors (e.g. Msg 245) echo the converted value, sometimes truncated by SQL Server.
-        if (mapped.Code == "SQL_ERROR" && error.Errors.Cast<SqlError>().Any(e => e.Number is 241 or 242 or 245 or 295 or 8114 or 8115))
+        // Conversion, overflow, and truncation errors (e.g. Msg 245, 2628) echo the value, sometimes truncated by SQL Server.
+        if (mapped.Code == "SQL_ERROR" && error.Errors.Cast<SqlError>().Any(e => e.Number is 241 or 242 or 245 or 295 or 2628 or 8114 or 8115 or 8152))
         {
             var redacted = $"Msg {error.Number.ToString(CultureInfo.InvariantCulture)}: Failed to apply sensitive value for {action} (details redacted to protect sensitive value).";
             return (mapped.Code, SsisErrors.Create(catalog, mapped.Code, redacted).Message);

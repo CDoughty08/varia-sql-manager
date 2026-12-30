@@ -2047,6 +2047,9 @@ internal sealed partial class ActionService : IDisposable
             this.token = token;
         }
 
+        internal bool HasPendingFallbackTimer { get { lock (gate) return fallbackTimer is not null; } }
+        internal void TriggerLateForChecks() => Late();
+
         internal void Attach(SqlConnection connection)
         {
             connection.InfoMessage += OnMessage;
