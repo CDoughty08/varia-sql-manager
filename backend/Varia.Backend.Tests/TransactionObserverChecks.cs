@@ -32,14 +32,18 @@ static class TransactionObserverChecks
             && TxnObserverSql.For(null, null) == TxnObserverSql.Server,
             "TxnObserverSql.For routes Azure SQL DB (EngineEdition=5), SQL 2022+ (major>=16), and legacy SQL Server correctly");
 
-        parser.Parse(new StringReader(SqlService.LoginSql), out var loginParseErrors);
+        parser.Parse(new StringReader(SqlService.SessionPrologue + " " + SqlService.LoginSql), out var loginParseErrors);
         check(loginParseErrors.Count == 0
+            && SqlService.LoginSql.Contains("HAS_PERMS_BY_NAME", StringComparison.Ordinal)
+            && SqlService.LoginSql.Contains("VIEW SERVER PERFORMANCE STATE", StringComparison.Ordinal)
+            && SqlService.LoginSql.Contains("VIEW SERVER STATE", StringComparison.Ordinal)
+            && SqlService.LoginSql.Contains("VIEW DATABASE STATE", StringComparison.Ordinal)
             && SqlService.LoginSql.Contains("sys.dm_exec_connections", StringComparison.Ordinal)
             && SqlService.LoginSql.Contains("ISNULL(parent_connection_id, connection_id)", StringComparison.Ordinal)
             && SqlService.LoginSql.Contains("TOP (1)", StringComparison.Ordinal)
-            && SqlService.LoginSql.Contains("sys.dm_exec_requests", StringComparison.Ordinal)
+            && SqlService.LoginSql.Contains("ELSE SELECT SUSER_SNAME(), (SELECT TOP (1) connection_id FROM sys.dm_exec_requests WHERE session_id=@@SPID);", StringComparison.Ordinal)
             && TxnObserverSql.All.All(sql => sql.Contains("ISNULL(c.parent_connection_id, c.connection_id) = @client", StringComparison.Ordinal)),
-            "SqlService.LoginSql and TxnObserverSql resolve physical root parent_connection_id safely under MARS without Msg 512");
+            "SqlService.LoginSql gates sys.dm_exec_connections on server/database state permission (no Msg 297 for low-privilege logins) and resolves physical root parent_connection_id safely under MARS without Msg 512");
 
         using var service = new SqlService();
         // 2. Provider & IPC registration.
