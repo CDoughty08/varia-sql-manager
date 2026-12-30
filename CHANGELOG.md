@@ -10,6 +10,7 @@
 
 ### Fixes
 
+- **Typing after a query tab click** goes to that query, even when it was already selected. Backspace and Delete edit the text. To rename with the mouse, double-click the tab or use its menu. F2 still renames a tab reached with the keyboard.
 - **Clear all snapshots removed pinned plans without asking:** In Plan History it now asks first when a plan is pinned. The keyboard focus stays in the toolbar afterwards.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
 - **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.

@@ -191,6 +191,7 @@ try {
   await selectOpenDocument(page, 'Totals')
   for (let step = 0; step < 3; step++) await page.keyboard.press('Control+Shift+PageUp')
   await selectOpenDocument(page, 'Month end')
+  await documentTab(page, 'Month end').focus()
   await pinDocumentButton(page, 'Totals').click()
   await expect(documentTab(page, 'Totals')).toBeFocused()
   expect(await activeDocumentName(page)).toBe('Month end')
@@ -434,6 +435,7 @@ try {
   // Reuse two clean fixture tabs so the single group needs two pinned rows at the normal minimum window width.
   for (const name of ['Welcome', 'SQLQuery4.sql']) {
     await selectOpenDocument(page, name)
+    await documentTab(page, name).focus()
     await pinDocumentButton(page, name).click()
     await expect(pinDocumentButton(page, name, true)).toBeVisible()
     await expect(documentTab(page, name)).toBeFocused()

@@ -695,7 +695,7 @@ describe('QueryCostPrompt (a query tab\'s BigQuery cost prompt, over its own edi
       tab.appendChild(document.createElement('div')).dataset.tabId = id
       return tab
     }
-    // A click on a tab leaves focus on it; Execute, pressed with the mouse, does not move it.
+    // With keyboard focus on a tab, pressing Execute with the mouse does not move it.
     const own = tabOf('t1'), other = tabOf('t2')
     const ask = async (name: string) => { let answer!: Promise<CostPromptAnswer>; await act(async () => { answer = costPrompts.ask(request('t1', name)) }); return { answer } }
     own.focus()
