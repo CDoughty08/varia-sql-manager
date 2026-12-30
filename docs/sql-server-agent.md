@@ -243,9 +243,10 @@ handle and generation), so a job is not started twice by accident.
 
 ### Service control
 
-The Agent node's Start, Stop and Restart (`AgentServiceControl`) ask before they run ("Are you sure you want to stop the
-SQLAgent$SALES service on DB01?", with the state the Service Control Manager reports), then show their steps in place:
-Restart stops the service, waits for Stopped, starts it and waits for Running.
+The Agent node's Start, Stop and Restart (`AgentServiceControl`) ask before they run. A small dialog names the service
+and machine ("Are you sure you want to stop the SQLAgent$SALES service on DB01?") and shows the state the Service
+Control Manager reports. The buttons stay in place as the steps appear. In a small window, scroll inside the dialog
+to read all the steps and any error. Restart stops the service, waits for Stopped, starts it and waits for Running.
 
 - They go through Windows' Service Control Manager as the Windows user Varia runs as, so Windows decides, as in SSMS;
   the SQL login needs no role. `xp_servicecontrol` never starts or stops anything: under the default service accounts

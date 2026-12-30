@@ -4354,6 +4354,19 @@ label.checkbox-label:has(input:disabled) { color: var(--varia-disabledForeground
 .object-dialog.one-page .object-dialog-box dd:not(:last-child) { margin-right: calc(var(--varia-space-5) - 6px); }
 .object-dialog.one-page .object-dialog-box > #object-dialog-progress::after { content: ':' / ''; }
 .object-dialog.one-page .object-dialog-progress { padding: 0; }
+/* Agent service confirmations keep the question, four Restart steps and one error together. At high zoom or with
+   long names the whole body scrolls, leaving the title and actions in place. */
+.connection-modal.object-dialog.confirmation { width: min(560px, calc(100vw - 48px)); height: min(320px, calc(100vh - 48px)); }
+.object-dialog.confirmation .object-dialog-body { overflow: auto; }
+.object-dialog.confirmation .object-dialog-main { flex: 1 0 auto; }
+.object-dialog.confirmation .object-dialog-page { flex: none; overflow: visible; padding: var(--varia-space-2) var(--varia-space-4) 0; }
+.object-dialog.confirmation .object-dialog-steps { max-height: none; overflow: visible; margin-block: var(--varia-space-1); }
+.object-dialog.confirmation .object-dialog-steps > .object-dialog-caption { padding-bottom: var(--varia-space-0); }
+.object-dialog.confirmation .step-list { gap: 0; }
+.object-dialog.confirmation .object-dialog-message { margin-block: 0 var(--varia-space-1); padding-block: var(--varia-space-1); }
+.agent-service > p { margin: 0; line-height: var(--varia-line-sm); overflow-wrap: anywhere; }
+.agent-service .fact-grid { grid-template-columns: min(40%, calc(160px + var(--varia-space-3))) minmax(0, 1fr); }
+.agent-service .fact-grid-row { padding-block: var(--varia-space-0); }
 /* Forced colours paint every border, the transparent ones included: only the selected tab keeps its bar. */
 @media (forced-colors: active) {
   .object-dialog-tabs > button:not([aria-selected="true"]) { border-bottom-color: Canvas; transition: none; }
