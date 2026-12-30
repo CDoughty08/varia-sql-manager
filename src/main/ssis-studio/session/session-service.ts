@@ -71,6 +71,7 @@ export class SsisStudioSessionService {
   private replaceEpoch = 0
   private userOpenEpoch = 0
   private readonly solutionEpochs = new Map<string, number>()
+  private readonly projectEpochs = new Map<string, number>()
   private readonly inFlightOpens = new Map<string, InFlightOpenEntry>()
   private pendingUserOpens = 0
   private workspaceOpQueue: Promise<void> = Promise.resolve()
@@ -88,6 +89,8 @@ export class SsisStudioSessionService {
       secretStaging: this.secretStaging,
       hydrator: this.hydrator,
       getActiveSolutionId: () => this.activeSolutionId,
+      getProjectEpoch: id => this.getProjectEpoch(id),
+      bumpProjectEpoch: id => this.bumpProjectEpoch(id),
       emitWorkspaceChanged: () => this.emitWorkspaceChanged()
     })
     this.packageOps = new SsisPackageOps({
@@ -317,6 +320,7 @@ export class SsisStudioSessionService {
           return this.buildSnapshot()
         }
         this.sessions.delete(targetId)
+        for (const projectId of target.projects.keys()) this.projectEpochs.delete(projectId)
         if (this.activeSolutionId === targetId) {
           const keys = [...this.sessions.keys()]
           this.activeSolutionId = keys.length > 0 ? keys[keys.length - 1]! : null
@@ -332,6 +336,7 @@ export class SsisStudioSessionService {
       if (epoch !== this.replaceEpoch) return this.buildSnapshot()
       const priorSolutions = [...this.sessions.values()]
       this.sessions.clear()
+      this.projectEpochs.clear()
       this.activeSolutionId = null
       await teardownAllSolutions(priorSolutions, this.deps, this.secretStaging, this.requests.request.bind(this.requests))
       return this.emitWorkspaceChanged()
@@ -452,8 +457,9 @@ export class SsisStudioSessionService {
     const found = findProjectWithSolution(this.sessions, projectId)
     if (!found) return
     const { solution, record } = found
-    const isStillOpen = () => this.isSessionLive(solution.solutionId, solution.solutionSessionId)
-    if (await this.hydrator.refreshProjectSummary(solution, record, isStillOpen)) {
+    const epoch = this.bumpProjectEpoch(projectId)
+    const isStillCurrent = () => this.isSessionLive(solution.solutionId, solution.solutionSessionId) && this.getProjectEpoch(projectId) === epoch
+    if (await this.hydrator.refreshProjectSummary(solution, record, isStillCurrent)) {
       await this.emitWorkspaceChanged()
     }
   }
@@ -520,12 +526,23 @@ export class SsisStudioSessionService {
     this.sessions.clear()
     this.activeSolutionId = null
     this.solutionEpochs.clear()
+    this.projectEpochs.clear()
     resetAllSessions(priorSolutions, this.deps, this.secretStaging, this.requests)
   }
 
   dispose(): void {
     this.reset()
     for (const dispose of this.disposers.splice(0)) dispose()
+  }
+
+  private getProjectEpoch(projectId: string): number {
+    return this.projectEpochs.get(projectId) ?? 0
+  }
+
+  private bumpProjectEpoch(projectId: string): number {
+    const next = this.getProjectEpoch(projectId) + 1
+    this.projectEpochs.set(projectId, next)
+    return next
   }
 
   private isSessionLive(solutionId: string, solutionSessionId: string): boolean {

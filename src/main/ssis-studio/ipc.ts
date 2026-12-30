@@ -402,7 +402,9 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       return { sharedScripts: [], totalUsages: 0, truncated: false }
     }
     if (ws.kind === 'standalone') {
-      const rootPath = session.getActiveWorkspaceRoot()
+      const rootPath = typeof session.getWorkspaceRoot === 'function'
+        ? session.getWorkspaceRoot(solutionId)
+        : session.getActiveWorkspaceRoot()
       if (!rootPath) return { sharedScripts: [], totalUsages: 0, truncated: false }
       return session.invokeBackend('ssisStudio.scripts.indexShared', {
         rootPath,

@@ -558,7 +558,7 @@ export class BackendSupervisor {
     this.readySince = undefined
     this.setState({ status: 'starting', generation })
     connection.ready.then(() => {
-      if (this.connection !== connection || connection.lost) return
+      if (this.closing || this.connection !== connection || connection.lost) return
       this.readySince = this.clock.now()
       this.setState(this.readyState(connection))
       this.startWatchdog()
@@ -569,7 +569,7 @@ export class BackendSupervisor {
 
   private onLoss(connection: BackendConnection, loss: Loss): void {
     // A generation main replaced itself (restart, stop) was reported there.
-    if (this.connection !== connection) return
+    if (this.closing || this.connection !== connection) return
     this.connection = undefined
     this.stopWatchdog()
     const failure = failureMessage(loss, this.spec.packaged)
@@ -700,7 +700,7 @@ export class BackendSupervisor {
 
   private tick(): void {
     const connection = this.connection
-    if (!connection?.isReady) return
+    if (this.closing || !connection?.isReady) return
     const now = this.clock.now()
     // A late tick means main itself stalled (a synchronous dialog, a long GC): frames may be waiting in the pipe, so
     // the silence window starts again rather than counting time main could not read.
@@ -716,7 +716,7 @@ export class BackendSupervisor {
     if (this.snapshot.status !== 'ready' || silentMs() < this.unresponsiveMs) return
     // Timers run before I/O is polled, so a PONG already in the pipe gets one turn to arrive.
     this.yieldTurn(() => {
-      if (this.connection !== connection || this.snapshot.status !== 'ready' || this.suspended) return
+      if (this.closing || this.connection !== connection || this.snapshot.status !== 'ready' || this.suspended) return
       const silent = silentMs()
       if (silent >= this.unresponsiveMs) this.setState({ status: 'unresponsive', generation: connection.generation, silentMs: Math.round(silent) })
     })
