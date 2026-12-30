@@ -3698,7 +3698,8 @@ internal sealed record SsisStudioEnvSyncOperationDto(
     string? ParameterName = null,
     string? ReferencedVariableName = null,
     string? EnvironmentFolderName = null,
-    string? ReferenceType = null);
+    string? ReferenceType = null,
+    bool WriteOnly = false);
 internal sealed record SsisStudioEnvSyncScriptArgs(
     List<SsisStudioEnvSyncOperationDto> Operations,
     string? CatalogDatabase = null);

@@ -70,7 +70,7 @@ export async function generateSsisEnvSyncScript(
   input: SsisEnvGenerateSyncScriptInput
 ): Promise<SsisEnvGenerateSyncScriptView> {
   return deps.session.invokeBackend('ssisStudio.envMatrix.generateSyncScript', {
-    operations: input.operations.map(op => op.sensitive ? { ...op, value: undefined } : op),
+    operations: input.operations.map(op => op.sensitive || op.writeOnly ? { ...op, value: undefined } : op),
     ...(input.catalogDatabase ? { catalogDatabase: input.catalogDatabase } : {})
   }, input.requestId)
 }

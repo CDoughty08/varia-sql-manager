@@ -29,7 +29,12 @@ public sealed record SsisEnvSyncOperation(
     string? ParameterName = null,
     string? ReferencedVariableName = null,
     string? EnvironmentFolderName = null,
-    string? ReferenceType = null);
+    string? ReferenceType = null,
+    bool WriteOnly = false)
+{
+    // A masked server literal requires a fresh value even when the catalog parameter is public.
+    public bool IsWriteOnly => Sensitive || WriteOnly;
+}
 
 public sealed record SsisEnvSyncRefusal(
     int OperationIndex,
@@ -48,7 +53,7 @@ public sealed record SsisEnvSyncScriptResult(
 /// procedure parameter names, <c>QUOTENAME</c> strictly for identifiers, <c>N'...'</c> for string arguments,
 /// <c>DECLARE @v_N sql_variant = CAST(...);</c> local variables before every <c>EXEC</c> (avoiding Msg 156,
 /// Error 206, and Error 27159), dynamic <c>decimal(p, s)</c> precision/scale, and <c>-- TODO</c> placeholders
-/// for sensitive variables (never writing plaintext secrets).
+/// for write-only values (never writing plaintext secrets).
 /// </summary>
 public static class SsisEnvSyncScriptGenerator
 {
@@ -566,20 +571,19 @@ public static class SsisEnvSyncScriptGenerator
                     var varToken = $"@v_{variantIndex.ToString(CultureInfo.InvariantCulture)}";
                     var descArg = op.Description is null ? "NULL" : QuoteNString(op.Description);
 
-                    if (op.Sensitive)
+                    if (op.IsWriteOnly)
                     {
                         sensitivePlaceholders++;
-                        var safeName = SanitizeCommentToken(op.VariableName!);
-                        var placeholderCast = PlaceholderCastFor(canonicalType);
+                        var placeholderCast = PlaceholderCastFor(canonicalType, op.Sensitive);
                         var safeDescArg = op.Description is null ? "NULL" : QuoteNStringForComment(op.Description);
                         statements.Add(CommentBlock(
-                            $"TODO: supply sensitive value for {safeName}",
+                            PlaceholderInstruction(op.VariableName!, op.Sensitive),
                             $"DECLARE {varToken} sql_variant = {placeholderCast};",
                             $"EXEC [catalog].[create_environment_variable] @folder_name = {QuoteNStringForComment(op.FolderName)}, "
                             + $"@environment_name = {QuoteNStringForComment(op.EnvironmentName!)}, "
                             + $"@variable_name = {QuoteNStringForComment(op.VariableName!)}, "
                             + $"@data_type = {QuoteNStringForComment(canonicalType)}, "
-                            + "@sensitive = 1, "
+                            + $"@sensitive = {(op.Sensitive ? 1 : 0)}, "
                             + $"@value = {varToken}, "
                             + $"@description = {safeDescArg};"));
                         continue;
@@ -620,13 +624,12 @@ public static class SsisEnvSyncScriptGenerator
                     variantIndex++;
                     var varToken = $"@v_{variantIndex.ToString(CultureInfo.InvariantCulture)}";
 
-                    if (op.Sensitive)
+                    if (op.IsWriteOnly)
                     {
                         sensitivePlaceholders++;
-                        var safeName = SanitizeCommentToken(op.VariableName!);
-                        var placeholderCast = PlaceholderCastFor(canonicalType);
+                        var placeholderCast = PlaceholderCastFor(canonicalType, op.Sensitive);
                         statements.Add(CommentBlock(
-                            $"TODO: supply sensitive value for {safeName}",
+                            PlaceholderInstruction(op.VariableName!, op.Sensitive),
                             $"DECLARE {varToken} sql_variant = {placeholderCast};",
                             $"EXEC [catalog].[set_environment_variable_value] @folder_name = {QuoteNStringForComment(op.FolderName)}, "
                             + $"@environment_name = {QuoteNStringForComment(op.EnvironmentName!)}, "
@@ -718,14 +721,13 @@ public static class SsisEnvSyncScriptGenerator
                     var varToken = $"@v_{variantIndex.ToString(CultureInfo.InvariantCulture)}";
                     var objArg = op.ObjectType == 20 ? "NULL" : QuoteNString(op.ObjectName!);
 
-                    if (op.Sensitive)
+                    if (op.IsWriteOnly)
                     {
                         sensitivePlaceholders++;
-                        var safeName = SanitizeCommentToken(op.ParameterName!);
-                        var placeholderCast = PlaceholderCastFor(canonicalType);
+                        var placeholderCast = PlaceholderCastFor(canonicalType, op.Sensitive);
                         var safeObjArg = op.ObjectType == 20 ? "NULL" : QuoteNStringForComment(op.ObjectName!);
                         statements.Add(CommentBlock(
-                            $"TODO: supply sensitive value for {safeName}",
+                            PlaceholderInstruction(op.ParameterName!, op.Sensitive),
                             $"DECLARE {varToken} sql_variant = {placeholderCast};",
                             $"EXEC [catalog].[set_object_parameter_value] @object_type = {op.ObjectType.Value.ToString(CultureInfo.InvariantCulture)}, "
                             + $"@folder_name = {QuoteNStringForComment(op.FolderName)}, "
@@ -764,9 +766,9 @@ public static class SsisEnvSyncScriptGenerator
         if (sensitivePlaceholders > 0)
         {
             warnings.Add(
-                $"{sensitivePlaceholders.ToString(CultureInfo.InvariantCulture)} sensitive "
+                $"{sensitivePlaceholders.ToString(CultureInfo.InvariantCulture)} write-only "
                 + (sensitivePlaceholders == 1 ? "item was" : "items were")
-                + " emitted as commented -- TODO placeholders. Supply secret values manually before executing.");
+                + " emitted as commented -- TODO placeholders. Supply the requested values before executing.");
         }
 
         var sb = new StringBuilder();
@@ -796,9 +798,12 @@ public static class SsisEnvSyncScriptGenerator
     private static bool ValidateOptionalString(string? value, int maxLen) =>
         value is null || (value.Length <= maxLen && !value.Contains('\0'));
 
-    private static string PlaceholderCastFor(string canonicalType) => canonicalType switch
+    private static string PlaceholderInstruction(string name, bool sensitive) => sensitive
+        ? $"TODO: supply sensitive value for {SanitizeCommentToken(name)}"
+        : $"TODO: supply a public replacement value for {SanitizeCommentToken(name)}";
+
+    private static string PlaceholderCastFor(string canonicalType, bool sensitive) => canonicalType switch
     {
-        "String" => "CAST(N'<SUPPLY_SENSITIVE_VALUE>' AS nvarchar(4000))",
         "Boolean" => "CAST(0 AS bit)",
         "Byte" => "CAST(0 AS tinyint)",
         "SByte" or "Int16" => "CAST(0 AS smallint)",
@@ -808,6 +813,6 @@ public static class SsisEnvSyncScriptGenerator
         "Double" => "CAST(0 AS float)",
         "Decimal" => "CAST(0 AS decimal(1, 0))",
         "DateTime" => "CAST(N'2000-01-01T00:00:00.0000000' AS datetime2(7))",
-        _ => "CAST(N'<SUPPLY_SENSITIVE_VALUE>' AS nvarchar(4000))",
+        _ => sensitive ? "CAST(N'<SUPPLY_SENSITIVE_VALUE>' AS nvarchar(4000))" : "CAST(N'<SUPPLY_PUBLIC_VALUE>' AS nvarchar(4000))",
     };
 }

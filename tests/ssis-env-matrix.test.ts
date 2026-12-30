@@ -215,11 +215,16 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     await generateSsisEnvSyncScript({
       session: { resolveConnectionProject, invokeBackend: scriptInvoke } as never
     }, {
-      operations: [{ kind: 'createVariable', folderName: 'Finance', environmentName: 'Prod', variableName: 'ApiSecret', dataType: 'String', sensitive: true, value: 'MUST_BE_STRIPPED' }]
+      operations: [
+        { kind: 'createVariable', folderName: 'Finance', environmentName: 'Prod', variableName: 'ApiSecret', dataType: 'String', sensitive: true, value: 'MUST_BE_STRIPPED' },
+        { kind: 'createVariable', folderName: 'Finance', environmentName: 'Prod', variableName: 'Region', dataType: 'String', sensitive: false, writeOnly: true, value: 'STRIP_REPLACEMENT' }
+      ]
     })
     expect(scriptInvoke).toHaveBeenCalledOnce()
     const sentOps = (scriptInvoke.mock.calls[0]![1] as { operations: { value?: string }[] }).operations
     expect(sentOps[0]!.value).toBeUndefined()
+    expect(sentOps[1]).toMatchObject({ writeOnly: true, sensitive: false })
+    expect(sentOps[1]!.value).toBeUndefined()
   })
 
   it('renders EnvMatrixTab (Dev | QA | Prod) and ProjectParamsTab live SSISDB override badges cleanly', () => {
@@ -915,7 +920,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
         { key: cell.columnKey, row, cell, actionKind: 'setVariableValue' as const, draftValue: 'typed' }
       )), 'SalesEtl')
       expect(devOp).toMatchObject({ sensitive: false, value: 'typed' })
-      expect(prodOp).toMatchObject({ sensitive: true })
+      expect(prodOp).toMatchObject({ sensitive: false, writeOnly: true })
       expect(prodOp).not.toHaveProperty('value')
     }
   })
@@ -931,9 +936,10 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     const masked = load(true)
     const queue = (matrix: typeof plain, draftValue: string) => ({ k: { key: 'k', row: matrix.rows[0]!, cell: matrix.rows[0]!.cells[0]!, actionKind: 'setVariableValue' as const, draftValue } })
     const covered = refreshQueuedSyncs(queue(plain, 'typed secret'), masked)
+    expect(buildProjectEnvPreview(masked, spec.key)?.overrides).toEqual({ BatchSize: '[SSISDB Masked]' })
     expect(covered.resetKeys).toEqual(['k'])
     expect(covered.queued.k!.draftValue).toBe('')
-    expect(buildSyncOperationsForItems(Object.values(covered.queued), 'SalesEtl')[0]).toMatchObject({ sensitive: true })
+    expect(buildSyncOperationsForItems(Object.values(covered.queued), 'SalesEtl')[0]).toMatchObject({ sensitive: false, writeOnly: true })
     expect(JSON.stringify(buildSyncOperationsForItems(Object.values(covered.queued), 'SalesEtl'))).not.toContain('typed secret')
     expect(refreshQueuedSyncs(queue(masked, ''), plain).queued.k!.draftValue).toBe(initialSyncDraft(plain.rows[0]!.cells[0]!))
     expect(refreshQueuedSyncs(queue(plain, 'typed'), load(false))).toMatchObject({ resetKeys: [], queued: { k: { draftValue: 'typed' } } })
@@ -956,12 +962,23 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       return refreshQueuedSyncs({ k: item }, matrix).queued.k?.actionKind
     }
     expect(after(missing, missing)).toBe('createVariable')
+    const masked = load({ status: 'MissingRequired', hasVariable: false, needsBinding: true, valueMasked: true })
+    const sensitive = { ...masked, cells: [{ ...masked.cells[0]!, parameterSensitive: true }] }
+    expect(after(sensitive, masked)).toBeUndefined()
+    expect(after(masked, sensitive)).toBeUndefined()
+    const item = { key: 'k', row: masked, cell: masked.cells[0]!, actionKind: 'createVariable' as const, draftValue: '' }
+    const created = load({ status: 'OverrideActive', hasVariable: true, variableSensitive: false, needsBinding: true, valueMasked: true })
+    const reloaded = { ...mergeMultiServerEnvMatrices([spec], {}), rows: [created] }
+    expect(refreshQueuedSyncs({ k: item }, reloaded, new Map([[item, '']])).queued.k?.actionKind).toBe('bindParameterToEnvVar')
     expect(after(missing, unbound)).toBeUndefined()
     const createOnly = load({ status: 'OverrideActive', hasVariable: false, needsBinding: false, displayValue: null })
     expect(after(createOnly, unbound)).toBeUndefined()
     expect(after(createOnly, missing)).toBeUndefined()
     expect(after(missing, createOnly)).toBeUndefined()
     expect(after(bound, bound)).toBe('setVariableValue')
+    const publicSet = load({ status: 'OverrideActive', valueMasked: true, variableSensitive: false })
+    const secretSet = load({ status: 'OverrideActive', valueMasked: true, variableSensitive: true })
+    expect(after(secretSet, publicSet)).toBeUndefined()
     // Bound elsewhere meanwhile, or no longer syncable: the queue must not go on to overwrite the variable.
     expect(after(unbound, bound)).toBeUndefined()
     expect(after(missing, bound)).toBeUndefined()
@@ -986,7 +1003,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     }
   }
 
-  function queueRegion(needsBinding: boolean, dataType = 'String') {
+  function queueRegion(cachedMatrix = regionMatrix(false)) {
     const connection = { id: connUuid, server: 'SQL-DEV', database: 'SSISDB', serverVersion: '17.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } }
     const store = new EnvMatrixSessionStore()
     matrixCleanups.push(() => store.dispose())
@@ -995,7 +1012,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     const apply = vi.fn().mockResolvedValue({ ok: false, appliedCount: 0, steps: [] })
     const { host } = mountMatrix(createElement(EnvMatrixTab, {
       projectId: 'proj-1', projectName: 'SalesEtl', trusted: true, connections: [connection],
-      cachedMatrix: regionMatrix(needsBinding, undefined, dataType), sessionStore: store, onLoadMatrix: () => reload.promise,
+      cachedMatrix, sessionStore: store, onLoadMatrix: () => reload.promise,
       onGenerateSyncScript: script, onApplySync: apply, onOpenSqlScript: vi.fn(), onTrustWorkspace: vi.fn(), onPinEnvPreview: vi.fn()
     }))
     const session = store.get('proj-1')!
@@ -1011,8 +1028,81 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     return { session, button, press, check, type, apply, script, reload, host }
   }
 
+  it('does not infer the protection of a missing parameter from another server', () => {
+    const a = { key: 'a', connectionId: connUuid, serverLabel: 'A', folderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' }
+    const b = { ...a, key: 'b', serverLabel: 'B', connectionId: 'b' }
+    const present = regionMatrix(false)
+    const load = (rows: typeof present.rows) => mergeMultiServerEnvMatrices([a, b], {
+      [makeLoadGroupKey(a.connectionId, a.folderName, a.projectName)]: present,
+      [makeLoadGroupKey(b.connectionId, b.folderName, b.projectName)]: { ...present, rows }
+    })
+    const before = load(present.rows).rows[0]!
+    const queued = { key: 'k', row: before, cell: before.cells[1]!, actionKind: 'createVariable' as const, draftValue: 'West' }
+    const now = load([])
+    const row = now.rows[0]!
+    expect(defaultActionForCell(row, row.cells[0]!)).toBe('createVariable')
+    expect(defaultActionForCell(row, row.cells[1]!)).toBeNull()
+    expect(refreshQueuedSyncs({ k: queued }, now)).toMatchObject({ queued: {}, resetKeys: ['k'] })
+  })
+
+  it.each(['createVariable', 'setVariableValue'] as const)('keeps masked Region plain and Token sensitive for %s', async kind => {
+    const matrix = regionMatrix(false, kind === 'setVariableValue' ? 'masked' : undefined)
+    const region = matrix.rows[0]!
+    // An unreadable package hides both deployed literals. Sentinel values catch any accidental reuse.
+    const { host, session, press, script, apply } = queueRegion({
+      ...matrix, warnings: ['Encrypted package could not be read.'],
+      rows: ['Region', 'Token'].map(parameterName => ({
+        ...region, rowId: '20:SalesEtl:' + parameterName, parameterName, sensitive: parameterName === 'Token',
+        hasLocalDefinition: false, localDisplayValue: null,
+        cells: [{ ...region.cells[0]!, valueMasked: true, displayValue: 'masked-literal-' + parameterName,
+          variableName: kind === 'setVariableValue' ? parameterName : null, variableSensitive: kind === 'setVariableValue' ? parameterName === 'Token' : null }]
+      }))
+    })
+    act(() => { host.querySelector<HTMLInputElement>('input[aria-label="Sync Token on SQL-DEV Dev"]')!.click() })
+    expect(host.innerHTML).not.toContain('masked-literal-')
+    expect(host.querySelector('.ssis-env-draft-input')).toBeNull()
+    expect(Object.values(session.queuedMap).map(item => item.draftValue)).toEqual(['', ''])
+
+    await press('Generate Sync T-SQL')
+    const generated = ssisEnvGenerateSyncScriptSchema.parse(script.mock.calls[0][0]).operations
+    expect(generated.map(op => op.value)).toEqual([undefined, undefined])
+    expect.soft(generated).toMatchObject([
+      { kind, variableName: 'Region', sensitive: false, writeOnly: true },
+      { kind, variableName: 'Token', sensitive: true }
+    ])
+
+    await press('Apply Sync')
+    const dialog = document.querySelector<HTMLElement>('.ssis-env-apply-modal')!
+    expect(dialog.innerHTML).not.toContain('masked-literal-')
+    const plans = [...dialog.querySelectorAll('.ssis-env-op-item')]
+    expect(plans).toHaveLength(2)
+    const regionPreview = plans.find(item => item.textContent?.includes('Region'))!
+    expect.soft([...regionPreview.querySelectorAll('.ssis-pill')].map(pill => pill.textContent)).not.toContain('Sensitive')
+    expect.soft(dialog.textContent).toContain('stored without Sensitive')
+    expect(plans.find(item => item.textContent?.includes('Token'))?.textContent).toContain('Sensitive')
+    await press('Apply Ready')
+    expect(apply).not.toHaveBeenCalled()
+    for (const [name, value] of [['Region', 'West'], ['Token', 'fresh-token']]) {
+      const input = dialog.querySelector<HTMLInputElement>('input[type="password"][aria-label*="' + name + '"]')!
+      expect.soft(input.getAttribute('aria-label')).toBe((name === 'Region' ? 'Public' : 'Secret') + ' Value for ' + name + ' on SQL-DEV Dev')
+      expect(input.value).toBe('')
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    expect(Object.values(session.queuedMap).map(item => item.draftValue)).toEqual(['', ''])
+    await press('Apply Ready')
+    expect(apply).toHaveBeenCalledTimes(1)
+    const applied = ssisEnvApplySyncSchema.parse(apply.mock.calls[0][0]).operations
+    expect(applied).toMatchObject([
+      { kind, variableName: 'Region', dataType: 'String', sensitive: false, writeOnly: true, value: 'West' },
+      { kind, variableName: 'Token', dataType: 'String', sensitive: true, value: 'fresh-token' }
+    ])
+  })
+
   it('drops a Create and its live draft when another session creates the variable during reload', async () => {
-    const { session, button, press, check, type, apply, script, reload, host } = queueRegion(false)
+    const { session, button, press, check, type, apply, script, reload, host } = queueRegion()
     type('South')
     await press('Generate Sync T-SQL')
     expect(script.mock.calls[0][0].operations).toEqual([expect.objectContaining({ kind: 'createVariable', value: 'South' })])
@@ -1051,7 +1141,7 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     ['changed number', 'CreateVariable', 0, 'Int32', '99', false],
     ['concurrent deletion', 'CreateVariable', 0, 'String', undefined, false]
   ] as const)('retains only the failed Bind of this request after a partial sync (%s)', async (_case, kind, index, dataType, current, retry) => {
-    const { session, press, check, type, apply, reload, button } = queueRegion(true, dataType)
+    const { session, press, check, type, apply, reload, button } = queueRegion(regionMatrix(true, undefined, dataType))
     const value = dataType === 'String' ? 'South' : '42'
     type(value)
     apply.mockResolvedValueOnce({ ok: false, appliedCount: 1, steps: [

@@ -109,8 +109,9 @@ export function defaultActionForCell(
   if (cell.unavailableReason) return null
   if (row.rowKind !== 'parameter' || !row.isSupportedType) return null
   if (cell.status === 'TypeMismatch' || cell.status === 'SensitivityMismatch') return null
-  if (!cell.hasVariable) return 'createVariable'
+  if (!cell.hasVariable) return typeof cell.parameterSensitive === 'boolean' ? 'createVariable' : null
   if (cell.needsBinding) return 'bindParameterToEnvVar'
+  if (typeof cell.variableSensitive !== 'boolean') return null
   if (cell.status === 'OverrideActive' || cell.status === 'Matched') return 'setVariableValue'
   return null
 }
@@ -146,7 +147,8 @@ export function refreshQueuedSyncs<T extends {
     const row = rows.get(item.row.rowId)
     const cell = row?.cells.find(c => c.columnKey === item.cell.columnKey)
     if (!row || !cell || cell.unavailableReason) {
-      if (pendingBinds?.has(item)) resetKeys.push(key)
+      const loaded = matrix.columns.find(c => c.key === item.cell.columnKey)
+      if (pendingBinds?.has(item) || (loaded?.existsInCatalog && !loaded.catalogError)) resetKeys.push(key)
       else next[key] = item
       continue
     }
@@ -159,12 +161,14 @@ export function refreshQueuedSyncs<T extends {
       && row.parameterName === item.row.parameterName && row.dataType === item.row.dataType
       && syncVariableName(row, cell) === syncVariableName(item.row, before)
     const sameAction = actionKind === item.actionKind
-      && (actionKind !== 'createVariable' || createIncludesBind(cell) === createIncludesBind(before))
+      && (actionKind !== 'setVariableValue' || cell.variableSensitive === before.variableSensitive)
+      && (actionKind !== 'createVariable' || (createIncludesBind(cell) === createIncludesBind(before)
+        && cell.parameterSensitive === before.parameterSensitive))
       && (actionKind !== 'bindParameterToEnvVar' || cell.projectDeployed === before.projectDeployed)
     const created = pendingBinds?.get(item)
     const retryBind = created !== undefined && item.actionKind === 'createVariable' && createIncludesBind(before)
       && actionKind === 'bindParameterToEnvVar' && cell.projectDeployed
-      && cell.variableDataType === row.dataType && cell.variableSensitive === isCellSensitive(before)
+      && cell.variableDataType === row.dataType && cell.variableSensitive === before.parameterSensitive
       && cell.parameterSensitive === before.parameterSensitive && isCellSensitive(cell) === isCellSensitive(before)
       // If SQL formatted the value differently, require a new decision rather than assume equivalence.
       && (isCellSensitive(cell) || cell.displayValue === created)
@@ -202,7 +206,8 @@ export function envMatrixRowMatches(row: SsisMultiServerRowView, search: string)
 /** The value `Project.params` previews for a cell, or undefined when the environment has none. */
 export function envPreviewValue(cell: SsisEnvMatrixCellView, parameterSensitive: boolean): string | undefined {
   if (cell.displayValue === null || cell.displayValue === undefined) return undefined
-  return isCellSensitive({ ...cell, parameterSensitive }) ? '[SSISDB Sensitive]' : cell.displayValue
+  if (parameterSensitive || cell.variableSensitive) return '[SSISDB Sensitive]'
+  return cell.valueMasked ? '[SSISDB Masked]' : cell.displayValue
 }
 
 /** Strict unique key for a multi-server environment column: (connectionId, projectFolderName, projectName, folderName, environmentName). */
@@ -478,44 +483,11 @@ export function mergeMultiServerEnvMatrices(
         }
       }
 
+      // A row from another server cannot tell us this target’s parameter or its sensitivity.
       const unavailableReason = col.catalogError
         ?? (!col.existsInCatalog
           ? `Environment ${col.folderName}/${col.environmentName} is not available in ${col.serverLabel}.`
-          : null)
-
-      if (unavailableReason) {
-        return {
-          columnId: `${col.folderName}/${col.environmentName}`,
-          columnKey: col.key,
-          connectionId: col.connectionId,
-          serverLabel: col.serverLabel,
-          projectFolderName: col.projectFolderName,
-          projectName: col.projectName,
-          catalogDatabase: col.catalogDatabase,
-          projectDeployed: col.projectDeployed,
-          windowsAuthBlocked: col.windowsAuthBlocked,
-          windowsAuthMessage: col.windowsAuthMessage,
-          folderName: col.folderName,
-          environmentName: col.environmentName,
-          status: 'UnreferencedLocalParam',
-          variableName: null,
-          variableDataType: null,
-          variableSensitive: null,
-          displayValue: null,
-          valueMasked: false,
-          parameterSensitive: meta.sensitive,
-          localDisplayValue: meta.localDisplayValue,
-          isBoundReference: false,
-          hasVariable: false,
-          needsBinding: false,
-          detail: unavailableReason,
-          unavailableReason
-        }
-      }
-
-      const fallbackStatus = meta.required ? 'MissingRequired' : 'UnreferencedLocalParam'
-      if (fallbackStatus === 'MissingRequired') missingRequiredCells++
-      else unreferencedLocalParamCells++
+          : `Parameter ${meta.parameterName} is not available in ${col.serverLabel} (${col.folderName}/${col.environmentName}).`)
       return {
         columnId: `${col.folderName}/${col.environmentName}`,
         columnKey: col.key,
@@ -529,7 +501,7 @@ export function mergeMultiServerEnvMatrices(
         windowsAuthMessage: col.windowsAuthMessage,
         folderName: col.folderName,
         environmentName: col.environmentName,
-        status: fallbackStatus,
+        status: 'UnreferencedLocalParam',
         variableName: null,
         variableDataType: null,
         variableSensitive: null,
@@ -539,9 +511,9 @@ export function mergeMultiServerEnvMatrices(
         localDisplayValue: meta.localDisplayValue,
         isBoundReference: false,
         hasVariable: false,
-        needsBinding: true,
-        detail: `Not defined in ${col.serverLabel} (${col.folderName}/${col.environmentName}).`,
-        unavailableReason: null
+        needsBinding: false,
+        detail: unavailableReason,
+        unavailableReason
       }
     })
 

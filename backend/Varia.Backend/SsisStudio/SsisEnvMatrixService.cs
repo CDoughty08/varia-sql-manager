@@ -318,7 +318,7 @@ internal sealed class SsisEnvMatrixService
         if (db.Length > SsisEnvSyncScriptGenerator.MaxIdentifierChars || db.Contains('\0'))
             throw new RequestException("INVALID_PARAMS", "Invalid catalogDatabase.");
 
-        var ops = ParseOperations(args.Operations, allowSensitiveValues: false);
+        var ops = ParseOperations(args.Operations, allowWriteOnlyValues: false);
         var generated = SsisEnvSyncScriptGenerator.Generate(ops, db);
 
         return Task.FromResult(new SsisStudioEnvSyncScriptResult(
@@ -351,7 +351,7 @@ internal sealed class SsisEnvMatrixService
         if (args.Operations.Count > SsisEnvMatrixLimits.MaxSyncOperations)
             throw new RequestException("INVALID_PARAMS", $"At most {SsisEnvMatrixLimits.MaxSyncOperations} sync operations may be applied at once.");
 
-        var ops = ParseOperations(args.Operations, allowSensitiveValues: true);
+        var ops = ParseOperations(args.Operations, allowWriteOnlyValues: true);
 
         // Pre-validate every operation's parameters and variant conversions before touching the server.
         var preparedSteps = new List<(SsisEnvSyncOperation Op, object? VariantValue, string? CanonicalType)>(ops.Count);
@@ -406,7 +406,7 @@ internal sealed class SsisEnvMatrixService
         }
 
         var stepResults = new List<SsisStudioEnvApplyStepResultDto>(preparedSteps.Count);
-        var allSensitiveValues = preparedSteps.Where(static s => s.Op.Sensitive).Select(static s => s.Op.Value).ToList();
+        var allSensitiveValues = preparedSteps.Where(static s => s.Op.IsWriteOnly).Select(static s => s.Op.Value).ToList();
         try
         {
             await using (var prologueCmd = connection.CreateCommand())
@@ -436,8 +436,8 @@ internal sealed class SsisEnvMatrixService
                         catalogDb,
                         label,
                         sent: true,
-                        sensitive: op.Sensitive,
-                        sensitiveValues: op.Sensitive ? [op.Value] : []);
+                        sensitive: op.IsWriteOnly,
+                        sensitiveValues: op.IsWriteOnly ? [op.Value] : []);
                     stepResults.Add(new SsisStudioEnvApplyStepResultDto(i, op.Kind.ToString(), label, Ok: false, ErrorCode: errCode, ErrorMessage: errMsg));
                     return ApplyFailure(watch.ElapsedMilliseconds, stepResults, errCode, errMsg);
                 }
@@ -498,6 +498,12 @@ internal sealed class SsisEnvMatrixService
         CancellationToken token)
     {
         await using var cmd = connection.CreateCommand();
+        ConfigureStep(cmd, op, variantValue, canonicalType);
+        await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+    }
+
+    internal static void ConfigureStep(SqlCommand cmd, SsisEnvSyncOperation op, object? variantValue, string? canonicalType)
+    {
         cmd.CommandTimeout = SsisEnvMatrixLimits.WriteCommandTimeoutSeconds;
 
         switch (op.Kind)
@@ -567,8 +573,6 @@ internal sealed class SsisEnvMatrixService
             default:
                 throw new RequestException("INVALID_PARAMS", "Unsupported sync operation kind.");
         }
-
-        await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
     }
 
     private static void AddVariantParameter(SqlCommand cmd, string name, object value)
@@ -579,7 +583,7 @@ internal sealed class SsisEnvMatrixService
 
     private static List<SsisEnvSyncOperation> ParseOperations(
         List<SsisStudioEnvSyncOperationDto> dtos,
-        bool allowSensitiveValues)
+        bool allowWriteOnlyValues)
     {
         var result = new List<SsisEnvSyncOperation>(dtos.Count);
         for (var i = 0; i < dtos.Count; i++)
@@ -596,8 +600,8 @@ internal sealed class SsisEnvMatrixService
                 _ => throw new RequestException("INVALID_PARAMS", $"Unsupported sync operation kind '{dto.Kind}'."),
             };
 
-            // Never accept or forward sensitive plaintext values in generateSyncScript.
-            var value = dto.Sensitive && !allowSensitiveValues ? null : dto.Value;
+            // Script generation never receives a write-only value, even for a public catalog variable.
+            var value = !allowWriteOnlyValues && (dto.Sensitive || dto.WriteOnly) ? null : dto.Value;
 
             result.Add(new SsisEnvSyncOperation(
                 Kind: kind,
@@ -607,6 +611,7 @@ internal sealed class SsisEnvMatrixService
                 VariableName: dto.VariableName,
                 DataType: dto.DataType,
                 Sensitive: dto.Sensitive,
+                WriteOnly: dto.WriteOnly,
                 Value: value,
                 Description: dto.Description,
                 ObjectType: dto.ObjectType,
@@ -669,9 +674,7 @@ internal sealed class SsisEnvMatrixService
                 if (!SsisEnvDataTypes.TryNormalizeSsisdbType(op.DataType, out var createType))
                     throw new RequestException("INVALID_PARAMS", $"Operation #{index}: unsupported SSISDB data type '{op.DataType}'.");
                 canonicalType = createType;
-                if (op.Sensitive && op.Value is null)
-                    throw new RequestException("INVALID_PARAMS", $"Operation #{index}: sensitive variable '{op.VariableName}' requires a write-only value.");
-                variantValue = ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, op.VariableName!, index, op.Sensitive);
+                variantValue = PrepareValue(op, canonicalType, op.VariableName!, index);
                 break;
 
             case SsisEnvSyncOpKind.SetVariableValue:
@@ -680,9 +683,7 @@ internal sealed class SsisEnvMatrixService
                 if (!SsisEnvDataTypes.TryNormalizeSsisdbType(op.DataType, out var setType))
                     throw new RequestException("INVALID_PARAMS", $"Operation #{index}: unsupported SSISDB data type '{op.DataType}'.");
                 canonicalType = setType;
-                if (op.Sensitive && op.Value is null)
-                    throw new RequestException("INVALID_PARAMS", $"Operation #{index}: sensitive variable '{op.VariableName}' requires a write-only value.");
-                variantValue = ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, op.VariableName!, index, op.Sensitive);
+                variantValue = PrepareValue(op, canonicalType, op.VariableName!, index);
                 break;
 
             case SsisEnvSyncOpKind.BindParameterToEnvVar:
@@ -707,11 +708,18 @@ internal sealed class SsisEnvMatrixService
                 if (!SsisEnvDataTypes.TryNormalizeSsisdbType(op.DataType, out var paramType))
                     throw new RequestException("INVALID_PARAMS", $"Operation #{index}: unsupported SSISDB data type '{op.DataType}'.");
                 canonicalType = paramType;
-                if (op.Sensitive && op.Value is null)
-                    throw new RequestException("INVALID_PARAMS", $"Operation #{index}: sensitive parameter '{op.ParameterName}' requires a write-only value.");
-                variantValue = ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, op.ParameterName!, index, op.Sensitive);
+                variantValue = PrepareValue(op, canonicalType, op.ParameterName!, index);
                 break;
         }
+    }
+
+    private static object PrepareValue(SsisEnvSyncOperation op, string canonicalType, string name, int index)
+    {
+        // Existing callers may explicitly supply an empty sensitive String. A masked
+        // public replacement requires a new nonempty value.
+        if ((op.IsWriteOnly && op.Value is null) || (op.WriteOnly && op.Value == string.Empty))
+            throw new RequestException("INVALID_PARAMS", $"Operation #{index}: '{name}' requires a write-only value.");
+        return ConvertToSqlVariant(canonicalType, op.Value ?? string.Empty, name, index, op.IsWriteOnly);
     }
 
     private const string RedactedToken = "<redacted>";
