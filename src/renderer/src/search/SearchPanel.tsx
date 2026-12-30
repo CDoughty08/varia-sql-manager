@@ -1112,7 +1112,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   useEffect(() => {
     if (layout === 'tab' && state) searchDetails.show(searchId, selectedServer ?? state.connectionId, selectedHit)
   }, [layout, searchId, state?.connectionId, selectedServer, selectedHit, detailsHidden])
-  // Object Explorer's band opens with the first answer, so the tree below moves once; a slow one opens it to say it is searching.
+  // Object Explorer's band opens with the first answer or, for a slow search, with the progress message.
   // Once open, it can grow for taller answers but never gives room back to the tree until cleared or resized by hand.
   const searching = pane && !!state?.text.trim(), unanswered = searching && !state.result && !state.error
   const [open, setOpen] = useState(false)

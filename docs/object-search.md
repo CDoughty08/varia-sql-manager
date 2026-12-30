@@ -25,12 +25,13 @@ Enter while it has focus to fit the current results and let the band grow again.
   the first hit, or Escape, returns to the box. A child shows its own name, with its table or module in the path below
   (`Sales › dbo.Orders › Columns`), so columns of one table can be told apart in the narrow pane; a match that reaches into
   the table's name shows the full label.
-- Scope (All, Names, Definitions) stays visible. Object types opens a checkbox popover (stacked below the scope in narrow
+- Scope (All, Names, Definitions) appears above the hits. Object types opens a checkbox popover (stacked below the scope in narrow
   sidebars, following the pane's width); chosen types show as a summary with Clear. Search options holds Match Case,
   Match Whole Word, Use Regular Expression, Fuzzy Match and Ignore Object Declaration (on by default when searching
   definitions), its button marked when any non-default option is active. Search and index details
-  has index counts, limits and timing; progress, errors and incomplete indexes stay visible. Escape or a click outside
-  dismisses a popover (Escape returns focus to its button).
+  shows index counts, limits and timing. Progress, errors and incomplete indexes appear above the hits. In a very short
+  pane, scroll back up to see them and the search controls. Escape or a click outside dismisses a popover. Escape
+  returns focus to its button.
 
 **The Search Objects tab** (View › Search Objects…, a server or database node's menu, or the palette). A server picker
 appears when more than one server is connected and can also search *All servers* (below). Opened from a database's menu,
