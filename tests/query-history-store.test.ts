@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const fsHook = vi.hoisted(() => ({
   beforeOpen: undefined as ((path: string) => NodeJS.ErrnoException | undefined) | undefined,
-  beforeLstat: undefined as ((path: string) => NodeJS.ErrnoException | undefined) | undefined
+  beforeLstat: undefined as ((path: string) => NodeJS.ErrnoException | undefined) | undefined,
+  beforeRm: undefined as ((path: string) => NodeJS.ErrnoException | undefined) | undefined
 }))
 
 vi.mock('node:fs/promises', async original => {
@@ -22,7 +23,12 @@ vi.mock('node:fs/promises', async original => {
       const injected = fsHook.beforeLstat?.(String(path))
       if (injected) return Promise.reject(injected)
       return (fs.lstat as (...args: unknown[]) => ReturnType<typeof fs.lstat>)(path, ...rest)
-    }) as typeof fs.lstat
+    }) as typeof fs.lstat,
+    rm: ((path: Parameters<typeof fs.rm>[0], ...rest: unknown[]) => {
+      const injected = fsHook.beforeRm?.(String(path))
+      if (injected) return Promise.reject(injected)
+      return (fs.rm as (...args: unknown[]) => ReturnType<typeof fs.rm>)(path, ...rest)
+    }) as typeof fs.rm
   }
 })
 
@@ -58,6 +64,7 @@ class QueryHistoryStore extends HistoryStore {
 afterEach(async () => {
   fsHook.beforeOpen = undefined
   fsHook.beforeLstat = undefined
+  fsHook.beforeRm = undefined
   const ended = tempDirs.splice(0)
   await Promise.all(openStores.splice(0).map(store => store.idle()))
   await Promise.all(ended.map(dir => rm(dir, { recursive: true, force: true })))
@@ -1229,5 +1236,109 @@ describe('QueryHistoryStore encrypted persistence & security', () => {
     const restarted = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
     expect((await restarted.list()).entries).toEqual([])
     expect(await readdir(join(historyDir, 'entries'))).toContain(`${saved.id}.bin`)
+  })
+
+  it('does not truncate full-text search when a background record() triggers retention eviction mid-scan (UI-564)', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    let clock = 1_700_000_000_000
+
+    // Fill store to maxEntries = 20 with uncached long queries (> preview length) containing needle past chunk 1 (>8 entries).
+    const writer = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      maxEntries: 20,
+      now: () => (clock += 1000)
+    })
+    const pad = ' '.repeat(320)
+    const ids: string[] = []
+    for (let i = 0; i < 20; i++) {
+      // Every entry except the very oldest (index 0, which will be evicted) contains the deep needle beyond preview.
+      const suffix = i === 0 ? 'OLDEST_EVICT_TARGET' : `DEEP_UI564_NEEDLE_${i}`
+      const rec = (await writer.record({
+        sqlText: `SELECT ${i} AS idx;${pad}/* ${suffix} */`,
+        dialect: 'sqlserver',
+        server: 'SRV-SEARCH',
+        status: 'succeeded',
+        durationMs: 5
+      }))!
+      ids.push(rec.id)
+    }
+    await writer.flush()
+
+    // Reopen fresh store so searchTextCache is empty and list({ search }) must scan payloads from disk across multiple chunks.
+    const reader = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      maxEntries: 20,
+      now: () => (clock += 1000)
+    })
+
+    let triggeredEviction = false
+    let bgRecordPromise: Promise<unknown> | undefined
+    fsHook.beforeOpen = path => {
+      if (!triggeredEviction && path.includes('entries') && path.endsWith('.bin')) {
+        triggeredEviction = true
+        // Trigger a background record() that evicts the oldest entry (ids[0]) while list() is mid-scan!
+        bgRecordPromise = reader.record({
+          sqlText: `SELECT 999;${pad}/* UNRELATED_BG */`,
+          dialect: 'sqlserver',
+          server: 'SRV-SEARCH',
+          status: 'succeeded',
+          durationMs: 5
+        })
+      }
+      return undefined
+    }
+
+    const res = await reader.list({ search: 'deep_ui564_needle_' })
+    await bgRecordPromise
+    expect(triggeredEviction).toBe(true)
+    // All 19 matching entries across all scan chunks must be returned (not truncated after chunk 1!).
+    expect(res.total).toBe(19)
+    expect(res.entries).toHaveLength(19)
+  })
+
+  it('retries removing a temporarily locked journal.bin instead of resetting journalFrames to 0 (UI-564)', async () => {
+    const root = await makeTempDir()
+    const keyPath = join(root, queryHistoryKeyFile)
+    const historyDir = join(root, 'query-history')
+    const journalPath = join(historyDir, 'journal.bin')
+    let clock = 1_700_000_000_000
+
+    const store = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()), {
+      now: () => (clock += 1000)
+    })
+    const first = (await store.record({ sqlText: "SELECT 'FIRST_FLUSH';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 5 }))!
+    await store.flush()
+    const second = (await store.record({ sqlText: "SELECT 'LOCKED_JOURNAL';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 5 }))!
+    expect(await readdir(historyDir)).toContain('journal.bin')
+
+    // Inject EBUSY on rm(journal.bin) during flush(): index.bin updates, but journal.bin stays locked.
+    let lockJournal = true
+    fsHook.beforeRm = path => {
+      if (lockJournal && path === journalPath) {
+        return Object.assign(new Error('EBUSY: journal locked by scanner'), { code: 'EBUSY' })
+      }
+      return undefined
+    }
+
+    await store.flush()
+    // journal.bin still exists on disk because rm failed.
+    expect(await readdir(historyDir)).toContain('journal.bin')
+
+    // Release the lock: a subsequent flush() MUST retry removal (not short-circuit because journalFrames was wrongly reset to 0).
+    lockJournal = false
+    await store.flush()
+    expect(await readdir(historyDir)).not.toContain('journal.bin')
+
+    // Also verify a record() after a locked flush removes the stale journal.bin before appending new frames.
+    const third = (await store.record({ sqlText: "SELECT 'THIRD_LOCKED';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 5 }))!
+    lockJournal = true
+    await store.flush()
+    expect(await readdir(historyDir)).toContain('journal.bin')
+
+    lockJournal = false
+    const fourth = (await store.record({ sqlText: "SELECT 'FOURTH_CLEAN';", dialect: 'sqlserver', server: 'SRV-1', status: 'succeeded', durationMs: 5 }))!
+    const reopened = new QueryHistoryStore(historyDir, new QueryHistoryKeyStore(keyPath, testCipher()))
+    const listed = await reopened.list()
+    expect(listed.entries.map(e => e.id)).toEqual([fourth.id, third.id, second.id, first.id])
   })
 })

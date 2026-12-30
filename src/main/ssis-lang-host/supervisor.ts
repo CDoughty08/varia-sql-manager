@@ -235,15 +235,19 @@ export class ScriptLangSupervisor {
   async restart(): Promise<void> {
     if (this.closing) return
     this.losses = []
+    const genBefore = this.generation
     await this.retireActive('manual')
-    if (!this.closing) this.setState({ status: 'standby' })
+    if (!this.closing && !this.connection && this.generation === genBefore) this.setState({ status: 'standby' })
   }
 
   /** Tears down any running language host on renderer reload/crash and returns to Standby (0 MB). */
   async reset(): Promise<void> {
     if (this.closing) return
+    const genBefore = this.generation
     await this.retireActive('reload')
-    if (!this.closing && this.snapshot.status !== 'failed') this.setState({ status: 'standby' })
+    if (!this.closing && !this.connection && this.generation === genBefore && this.snapshot.status !== 'failed') {
+      this.setState({ status: 'standby' })
+    }
   }
 
   /** Permanently stops Varia.Ssis.ScriptLangHost (idempotent; safe when Standby/never spawned). */

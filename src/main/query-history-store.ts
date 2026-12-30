@@ -52,17 +52,18 @@ const maxJournalEvictedIds = 64
 const maxJournalFrameBytes = 65_536
 const retryableFsCodes = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
-async function removeFileWithRetry(filePath: string): Promise<void> {
+async function removeFileWithRetry(filePath: string): Promise<boolean> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await rm(filePath, { force: true })
-      return
+      return true
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (!code || !retryableFsCodes.has(code) || attempt === 2) return
+      if (!code || !retryableFsCodes.has(code) || attempt === 2) return false
       await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)))
     }
   }
+  return false
 }
 /** Bounded in-memory LRU cache of lower-cased SQL payloads for fast repeated searches (24 MiB UTF-16 budget). */
 const maxSearchCacheBytes = 24 * 1024 * 1024
@@ -270,6 +271,7 @@ export class QueryHistoryStore {
   private indexWritten = false
   private indexEpoch = 0
   private journalFrames = 0
+  private journalPendingRemoval = false
   private key: Buffer | undefined
   private persistenceMode: QueryHistoryPersistenceMode = 'memory-only'
   private persistenceReason: QueryHistoryPersistenceReason | undefined
@@ -472,7 +474,7 @@ export class QueryHistoryStore {
     this.indexEpoch = 0
     this.journalFrames = 0
     await removeFileWithRetry(this.indexPath())
-    await removeFileWithRetry(this.journalPath())
+    this.journalPendingRemoval = !(await removeFileWithRetry(this.journalPath()))
     try {
       await assertRealDirectory(this.entriesDir())
       const names = await readdir(this.entriesDir())
@@ -700,8 +702,9 @@ export class QueryHistoryStore {
       await writeBytesAtomic(this.indexPath(), envelope, { mode: 0o600 })
       this.indexEpoch = nextEpoch
       this.indexWritten = true
-      this.journalFrames = 0
-      await removeFileWithRetry(this.journalPath())
+      const removedJournal = await removeFileWithRetry(this.journalPath())
+      this.journalPendingRemoval = !removedJournal
+      this.journalFrames = removedJournal ? 0 : Math.max(1, this.journalFrames)
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('Query history')) throw error
       throw new Error('Could not write query history.')
@@ -713,6 +716,15 @@ export class QueryHistoryStore {
     if (!this.indexWritten || ('evicted' in op && (op.evicted?.length ?? 0) > maxJournalEvictedIds)) {
       await this.persistIndexNow()
       return
+    }
+    if (this.journalPendingRemoval) {
+      const removed = await removeFileWithRetry(this.journalPath())
+      if (!removed) {
+        await this.persistIndexNow()
+        return
+      }
+      this.journalPendingRemoval = false
+      this.journalFrames = 0
     }
     await this.ensureDirs()
     try {
@@ -888,7 +900,6 @@ export class QueryHistoryStore {
           this.entries = prevEntries
           throw error
         }
-        this.searchSeq++
         await mapBounded(evicted, 16, id => this.deleteEntryPayload(id))
       }
       return this.buildStatus()
@@ -898,7 +909,7 @@ export class QueryHistoryStore {
   /** Compacts any pending encrypted journal frames into `index.bin`. Safe to call on shutdown or tests. */
   flush(): Promise<void> {
     return this.serial(async () => {
-      if (!this.initialized || this.persistenceMode !== 'encrypted' || this.journalFrames === 0) return
+      if (!this.initialized || this.persistenceMode !== 'encrypted' || (this.journalFrames === 0 && !this.journalPendingRemoval)) return
       await this.persistIndexNow()
     })
   }
@@ -977,7 +988,6 @@ export class QueryHistoryStore {
       }
       this.cacheSearchText(id, sqlText)
       if (evicted.length) {
-        this.searchSeq++
         await mapBounded(evicted, 16, evictedId => this.deleteEntryPayload(evictedId))
       }
       return this.entries.some(item => item.id === id) ? entry : null
@@ -1052,7 +1062,8 @@ export class QueryHistoryStore {
             const sql = await this.readEntryPayloadWith(entry.id, snapshot.mode, snapshot.key, true).catch(() => null)
             if (this.searchSeq !== mySearch) return
             if (sql !== null) {
-              const lower = this.cacheSearchText(entry.id, sql)
+              const stillLive = this.entries.some(item => item.id === entry.id)
+              const lower = stillLive ? this.cacheSearchText(entry.id, sql) : sql.toLowerCase()
               if (lower.includes(needle)) matched.add(entry.id)
             }
           })
@@ -1109,7 +1120,6 @@ export class QueryHistoryStore {
         throw error
       }
       if (evicted.length) {
-        this.searchSeq++
         await mapBounded(evicted, 16, evictedId => this.deleteEntryPayload(evictedId))
       }
       return this.entries.find(item => item.id === entryId) ?? next
@@ -1133,7 +1143,6 @@ export class QueryHistoryStore {
         this.entries = prevEntries
         throw error
       }
-      this.searchSeq++
       await this.deleteEntryPayload(entryId)
       return true
     })
