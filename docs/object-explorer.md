@@ -543,7 +543,9 @@ Constraints** show a **Key Summary** block with clustered/nonclustered pills and
 chips, and expression fallback on **Definition** when no script is available. **Storage & Layout** (tables) shows a Data vs. Index space `RatioBar` and storage
 facts; **Usage Telemetry** (indexes) shows a Seeks/Scans vs. Updates `RatioBar` and usage facts. The collapsible, resizable
 right **Vitals** rail shows compact key facts, flat meters and notable flags, remembers width and open state separately for
-Peek Card and Full Tab, is shown and hidden with the header's **Vitals** button, and hides below 680 px container width instead of stacking a second vertical scroller. Fact text can
+Peek Card and Full Tab, is shown and hidden with the header's **Vitals** button, and hides at container widths of 680 px or less.
+On **Storage & Layout**, Vitals leaves the space allocation chart and storage facts to the tab. It keeps **Last modified** and
+notable flags when available. Switching tabs preserves the width and visibility you chose. Fact text can
 be selected, and the pane's menu **Copy** puts the selected facts, or all of them when none is selected, on the clipboard as
 `Name<TAB>Value` lines.
 
