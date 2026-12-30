@@ -377,29 +377,17 @@ it('gives up a project card\'s version and the Variables filters before a name o
   expect(valueOf('.ssis-project-card-top', 'height')).toBeDefined()
   expect(valueOf('.ssis-project-card-name', 'max-width')).toBe('100%')
 
-  const hidesTitle = rules.filter(rule => /\.ssis-dock-title$/.test(rule.selector) && rule.declarations.some(item => item.property === 'display' && item.value === 'none'))
-  // Only beside a package name, so a pane without a package never comes down to its icon, or under a tab that names the panel.
-  const tabbed = ':is(.popout-window, .dock-pane[data-pane-tabbed])'
-  expect(hidesTitle.map(rule => [rule.at, rule.selector])).toEqual([
-    [['@container ssis-variables (width >= 960px)'], `${tabbed} .ssis-dock-title-group > .ssis-dock-title`],
-    [['@container ssis-variables (width < 630px)'], '.ssis-dock-title-group:has(> .ssis-dock-pkg-name) > .ssis-dock-title']
+  // At every width the pane has exactly one title. Only the package name gets an ellipsis beside the count.
+  const hidden = rules.filter(rule => rule.declarations.some(item => item.property === 'display' && item.value === 'none' || item.property === 'visibility' && item.value === 'hidden'))
+  const hidesLabel = hidden.filter(rule => /\.ssis-dock-title$|\.ssis-dock-pkg-name$|\.ssis-dock-title-group > \.ssis-pill/.test(rule.selector))
+  expect(hidesLabel.map(rule => [rule.at, rule.selector])).toEqual([
+    [[], ':is(.popout-window, .dock-pane[data-pane-tabbed]) .ssis-dock-title-group > .ssis-dock-title']
   ])
-  expect(valueOf(`${tabbed} .ssis-dock-title-group > .ssis-dock-title`, 'visibility')).toBe('hidden')
-  // Above that, the package goes unnamed only while its own tab is in front. Otherwise its name takes the title's room, not
-  // the filters', and no more than that.
-  const name = '.ssis-variables-dock .ssis-dock-title-group > .ssis-dock-pkg-name'
-  expect(rules.filter(rule => rule.selector.includes('.ssis-dock-pkg-name') && rule.declarations.some(item => item.property === 'display' && item.value === 'none')).map(rule => rule.selector)).toEqual([
-    `${name}.is-front`, hidesTitle[1]!.selector, '.ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > [data-icon], .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > .ssis-pill.neutral'
-  ])
-  const placed = rules.filter(rule => rule.at[0] === '@container ssis-variables (630px <= width < 960px)')
-  expect(placed.find(rule => rule.selector === name)?.declarations).toEqual(expect.arrayContaining([expect.objectContaining({ property: 'width', value: '0' }), expect.objectContaining({ property: 'min-width', value: '100%' })]))
-  expect(placed.find(rule => rule.selector.endsWith(' > [data-icon], .ssis-dock-title-group:has(> .ssis-dock-pkg-name:not(.is-front)) > .ssis-dock-title'))?.selector).toContain('.ssis-dock-pkg-name:not(.is-front)')
-  // Under a tab, the room the title keeps there is the package name's also while the package is in front: no gap before the count.
-  expect(placed.find(rule => rule.selector === `${tabbed} .ssis-dock-title-group > .ssis-dock-pkg-name.is-front`)?.declarations).toEqual([{ property: 'display', value: 'block' }])
-  expect(placed.find(rule => rule.selector === `${tabbed} .ssis-dock-title-group:has(> .ssis-dock-pkg-name) > [data-icon]`)?.declarations).toEqual([{ property: 'visibility', value: 'hidden' }])
+  const name = '.ssis-dock-title-group > .ssis-dock-pkg-name'
+  expect([valueOf(name, 'overflow'), valueOf(name, 'text-overflow')]).toEqual(['hidden', 'ellipsis'])
   // Then Save is an icon, and in a pane docked at the side the filters have their own row, reached after the buttons above it.
   expect(rules.find(rule => rule.at[0] === '@container ssis-variables (width < 630px)' && rule.selector.endsWith('.reserved-label'))?.declarations).toContainEqual({ property: 'position', value: 'absolute' })
-  const narrow = rules.filter(rule => rule.at[0] === '@container ssis-variables (width < 480px)')
+  const narrow = rules.filter(rule => rule.at[0] === '@container ssis-variables (width < 520px)')
   expect(narrow.find(rule => rule.selector.startsWith('.ssis-dock-bar'))?.declarations).toEqual(expect.arrayContaining([{ property: 'flex-wrap', value: 'wrap' }, { property: 'reading-flow', value: 'flex-visual' }]))
   expect(narrow.find(rule => rule.selector === '.ssis-vars-filters')?.declarations).toEqual(expect.arrayContaining([{ property: 'order', value: '1' }, { property: 'flex', value: '1 0 100%' }]))
 })
