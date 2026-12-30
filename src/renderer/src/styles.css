@@ -10199,7 +10199,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* In a narrow panel the filters need the room of the chip's text to stay readable. */
 .ssis-problems-panel { container: ssis-problems / inline-size; }
 @container ssis-problems (max-width: 560px) { .ssis-problem-status [data-overflow-label] { display: none; } }
-@container ssis-problems (max-width: 320px) { .ssis-problem-status > span { gap: 0; } .ssis-problem-status :is(.ssis-problem-status-chip, .ssis-problem-status-room) { padding: 0 var(--varia-space-1); } }
+@container ssis-problems (max-width: 320px) { .ssis-problem-status > span { gap: 0; } .ssis-problem-status .ssis-problem-status-chip, .ssis-problem-status .ssis-problem-status-room { padding: 0 var(--varia-space-1); } }
 .ssis-problem-status-chip, .ssis-problem-status-room { display: inline-flex; align-items: center; gap: var(--varia-space-1); flex: none; height: 20px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; white-space: nowrap; }
 .ssis-problem-status-room .codicon { font-size: var(--varia-glyph-sm); }
 .state-chip-trigger.ssis-problem-status-chip[data-tone="success"],
