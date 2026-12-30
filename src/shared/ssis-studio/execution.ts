@@ -205,7 +205,7 @@ export interface SsisDataViewerExportInput {
   readonly transposed?: boolean
   readonly headerColumn?: number
   readonly suggestedName?: string
-  /** Optional display row order (indices into the Main-held buffer) matching active sort/filter. */
+  /** Optional display order of source row indices after sorting and filtering. Main may hold only a prefix. */
   readonly rowOrder?: readonly number[]
 }
 
