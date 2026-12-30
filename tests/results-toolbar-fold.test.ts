@@ -235,6 +235,9 @@ describe('results toolbar in a narrow pane', () => {
     expect(value('.rg-c.is-num', 'text-align')).toBe('right')
     expect(value('.rg-c.is-trunc', 'text-overflow')).toBe('clip')
     expect(value('.rg-c.is-trunc > .rg-new', 'text-overflow')).toBe('clip')
+    expect(value('.rg-row.tone-changed .rg-c.is-chg:has(.rg-old)', 'container')).toBe('grid-change / inline-size')
+    const narrow = rules.find(rule => rule.at.includes('@container grid-change (width < 3em)') && rule.selector === '.rg-old, .rg-arrow')
+    expect(narrow?.declarations).toContainEqual({ property: 'display', value: 'none' })
     expect(value('.rg-c.is-trunc::after', 'content')).toContain('…')
   })
   it("keeps a job's progress apart from its name, so a long name never hides it", () => {

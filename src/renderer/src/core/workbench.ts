@@ -266,7 +266,7 @@ export interface Workbench extends Disposable {
   readonly safetyGuard: SafetyGuardService
   /** Per-principal BigQuery Starred Projects shown in Object Explorer. */
   readonly bigQueryStarred: BigQueryStarredService
-  /** Per-server Object Explorer ★ Pinned Objects. */
+  /** Per-server pinned objects in Object Explorer. */
   readonly explorerPins: ExplorerPinsService
   /** User-named Connection Folders shared by Connect Dialog and Object Explorer. */
   readonly connectionFolders: ConnectionFoldersService

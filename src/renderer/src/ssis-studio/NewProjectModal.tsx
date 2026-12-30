@@ -216,7 +216,7 @@ export default function NewProjectModal({
       <DialogHeading
         id="ssis-new-project-title"
         title="New SSIS Project"
-        icon="ssis-package"
+        icon="ssis-project"
         closeLabel="Close New SSIS Project"
         disabled={busy}
         onClose={close}
@@ -231,23 +231,7 @@ export default function NewProjectModal({
           segments={[{ value: 'newSolution', label: 'New Solution' }, { value: 'addToSolution', label: `Add to ${openSolutionName || 'Open Solution'}` }]} />}
 
         <div className="ssis-form-grid">
-          {mode === 'newSolution' && <div className="ssis-form-field">
-            <label htmlFor="ssis-new-solution-name">Solution name</label>
-            <input
-              id="ssis-new-solution-name"
-              type="text"
-              value={solutionName}
-              disabled={busy}
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={errors.solution ? true : undefined}
-              aria-describedby={errors.solution ? 'ssis-new-solution-error' : undefined}
-              onChange={event => { setSolutionName(event.target.value); recheck('solution', ssisProjectNameProblem(event.target.value.trim())) }}
-            />
-            {errors.solution && <span id="ssis-new-solution-error" className="ssis-field-hint is-error" role="alert">{errors.solution}</span>}
-          </div>}
-
-          <div className="ssis-form-field">
+          <div className="ssis-form-field ssis-form-span">
             <label htmlFor="ssis-new-project-name">Project name</label>
             <input
               ref={setNameInput}
@@ -263,33 +247,6 @@ export default function NewProjectModal({
             />
             {errors.project && <span id="ssis-new-project-error" className="ssis-field-hint is-error" role="alert">{errors.project}</span>}
           </div>
-
-          {mode === 'newSolution' && <div className="ssis-form-field ssis-form-span">
-            <label htmlFor="ssis-new-location">Location</label>
-            <div className="ssis-folder-row">
-              <input
-                id="ssis-new-location"
-                type="text"
-                readOnly
-                value={folder?.displayPath ?? ''}
-                placeholder="Choose a destination folder…"
-                aria-invalid={errors.location ? true : undefined}
-              />
-              <button
-                id="ssis-new-location-browse"
-                type="button"
-                aria-describedby={errors.location ? 'ssis-new-location-error' : undefined}
-                className="ui-button"
-                data-control-variant="secondary"
-                disabled={busy}
-                onClick={() => void pickFolder()}
-              >
-                <Icon name="folder-opened" />
-                <span>Browse…</span>
-              </button>
-            </div>
-            {errors.location && <span id="ssis-new-location-error" className="ssis-field-hint is-error" role="alert">{errors.location}</span>}
-          </div>}
 
           <div className="ssis-form-field">
             <label htmlFor="ssis-new-model">Deployment model</label>
@@ -367,20 +324,66 @@ export default function NewProjectModal({
               <span>Remember password in Varia encrypted storage (OS credential store)</span>
             </label>
           </div>}
-        </div>
 
-        <div className="ssis-ed-options-strip" role="group" aria-label="Project defaults">
-          <label className="ssis-checkbox-row">
-            <input
-              type="checkbox"
-              checked={cleanGitMode}
-              disabled={busy}
-              onChange={event => setCleanGitMode(event.target.checked)}
-            />
-            <span>
-              Enable Clean-Git defaults (<code>.varia/</code> sidecar layouts, <code>.gitignore</code>, deterministic XML)
-            </span>
-          </label>
+          {/* The fields of a new solution come last, so choosing the other destination moves none of the project's. */}
+          <div className="ssis-ed-options-strip ssis-form-span" role="group" aria-label="Project defaults">
+            <label className="ssis-checkbox-row">
+              <input
+                type="checkbox"
+                checked={cleanGitMode}
+                disabled={busy}
+                onChange={event => setCleanGitMode(event.target.checked)}
+              />
+              <span>
+                Enable Clean-Git defaults (<code>.varia/</code> sidecar layouts, <code>.gitignore</code>, deterministic XML)
+              </span>
+            </label>
+          </div>
+
+          {mode === 'newSolution' && <>
+            <div className="ssis-form-field ssis-form-span">
+              <label htmlFor="ssis-new-solution-name">Solution name</label>
+              <input
+                id="ssis-new-solution-name"
+                type="text"
+                value={solutionName}
+                disabled={busy}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={errors.solution ? true : undefined}
+                aria-describedby={errors.solution ? 'ssis-new-solution-error' : undefined}
+                onChange={event => { setSolutionName(event.target.value); recheck('solution', ssisProjectNameProblem(event.target.value.trim())) }}
+              />
+              {errors.solution && <span id="ssis-new-solution-error" className="ssis-field-hint is-error" role="alert">{errors.solution}</span>}
+            </div>
+
+            <div className="ssis-form-field ssis-form-span">
+              <label htmlFor="ssis-new-location">Location</label>
+              <div className="ssis-folder-row">
+                <input
+                  id="ssis-new-location"
+                  type="text"
+                  readOnly
+                  value={folder?.displayPath ?? ''}
+                  placeholder="Choose a destination folder…"
+                  aria-invalid={errors.location ? true : undefined}
+                />
+                <button
+                  id="ssis-new-location-browse"
+                  type="button"
+                  aria-describedby={errors.location ? 'ssis-new-location-error' : undefined}
+                  className="ui-button"
+                  data-control-variant="secondary"
+                  disabled={busy}
+                  onClick={() => void pickFolder()}
+                >
+                  <Icon name="folder-opened" />
+                  <span>Browse…</span>
+                </button>
+              </div>
+              {errors.location && <span id="ssis-new-location-error" className="ssis-field-hint is-error" role="alert">{errors.location}</span>}
+            </div>
+          </>}
         </div>
 
         {error && <p ref={errorRef} className="connect-error" role="alert">{error}</p>}

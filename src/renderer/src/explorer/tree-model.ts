@@ -91,11 +91,11 @@ export interface TreeNode {
   connectDenied?: boolean
   /** A BigQuery project row's role: billing project, persisted starred project, or session-only. */
   bigQueryProjectRole?: 'billing' | 'starred' | 'session'
-  /** Synthetic local folder nodes: per-server `★ Pinned (N)` or Connection Folder root headers. */
+  /** Synthetic local folder nodes: per-server Pinned or Connection Folder root headers. */
   syntheticKind?: 'pinnedFolder' | 'connectionFolder'
-  /** True when this node is a pinned object entry rendered inside `★ Pinned (N)`. */
+  /** True when this node is a pinned object entry rendered inside Pinned. */
   pinnedItem?: true
-  /** True when this node lives inside `★ Pinned (N)` (either a pinned entry or a descendant expanded beneath one). */
+  /** True when this node lives inside Pinned (either a pinned entry or a descendant expanded beneath one). */
   underPinned?: true
   /** Durable connection-free object path key (`pinObjectPathKey`) for a `pinnedItem` row. */
   pinKey?: string

@@ -1,16 +1,10 @@
 import { useMemo, useState } from 'react'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
-import type { IconId } from '../../../../shared/icons'
 import Icon from '../../Icon'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import type { SsisSolutionAppearanceTarget } from '../services/types'
+import { solutionIcon } from '../solution-icon'
 import { useOptionalConnectionAccent } from './solution-accent'
-
-function recentIcon(kind: SsisRecentView['kind']): IconId {
-  if (kind === 'sln' || kind === 'slnx') return 'ssis-solution'
-  if (kind === 'dtproj') return 'ssis-package'
-  return 'file-code'
-}
 
 function FavoriteRow({
   entry,
@@ -70,7 +64,7 @@ function FavoriteRow({
     >
       {accent
         ? <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />
-        : <span className="ssis-favorite-ico" aria-hidden="true"><Icon name={recentIcon(entry.kind)} /></span>}
+        : <span className="ssis-favorite-ico" aria-hidden="true"><Icon name={solutionIcon(entry.kind)} /></span>}
       <span className="ssis-favorite-name">{displayName}</span>
       {isOpen && <span className="ssis-favorite-open-dot" title="Currently open" aria-hidden="true" />}
     </button>

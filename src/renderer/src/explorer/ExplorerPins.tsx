@@ -1,4 +1,5 @@
 import type { MouseEvent } from 'react'
+import { commandDescriptor } from '../../../shared/commands/catalog'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import Icon from '../Icon'
 
@@ -7,12 +8,7 @@ const stop = (event: MouseEvent) => {
   event.stopPropagation()
 }
 
-/** Label formatting for the collapsible synthetic `★ Pinned (N)` folder under each connected server root. */
-export function pinnedFolderLabel(count: number): string {
-  return `★ Pinned (${count})`
-}
-
-/** Inline unpin action button rendered on pinned rows inside `★ Pinned (N)` (keeps the tree's single ARIA tab stop). */
+/** Inline unpin action on rows inside Pinned (keeps the tree's single ARIA tab stop). */
 export function PinnedItemActions({ rowId, label, onUnpin }: {
   readonly rowId: number
   readonly label: string
@@ -23,7 +19,7 @@ export function PinnedItemActions({ rowId, label, onUnpin }: {
   return <span className="oe-actions oe-pin-actions">
     <button type="button" tabIndex={-1} className="oe-pin-button"
       aria-label={`Unpin ${shown}`}
-      title="Unpin from Server Favorites"
+      title={commandDescriptor('explorer.unpinObject').title}
       onMouseDown={event => event.preventDefault()}
       onDoubleClick={stop}
       onClick={event => { event.stopPropagation(); onUnpin(rowId) }}>

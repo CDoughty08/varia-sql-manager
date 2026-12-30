@@ -94,7 +94,7 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
   const pinnableNode = (pinnableTable as { node: { id: number } }).node
   const pinnedTable: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: customers }, label: 'dbo.Customers', kind: 'table', pinnable: true, pinned: true, pinnedItem: true } }
   const pinnedNode = (pinnedTable as { node: { id: number } }).node
-  const pinnedFolderTarget: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: server }, label: '★ Pinned (1)', kind: 'folder', pinnedFolder: true } }
+  const pinnedFolderTarget: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: 'server-a', ref: { type: 'object', object: server }, label: 'Pinned', kind: 'folder', pinnedFolder: true } }
   const pinnedFolderNode = (pinnedFolderTarget as { node: { id: number } }).node
   const connectionFolderTarget: MenuTarget = { kind: 'explorer', node: { id: ++ids, lost: false, connectionId: '', ref: { type: 'object', object: server }, label: 'Production', kind: 'folder', connectionFolder: true, connectionFolderId: folderId } }
   const field = (facts: Partial<InputTarget>): MenuTarget => ({ kind: 'input', element: {} as HTMLElement, readOnly: false, secret: false, hasSelection: true, empty: false, canUndo: true, canRedo: false, ...facts })

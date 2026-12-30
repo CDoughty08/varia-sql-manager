@@ -16,7 +16,7 @@ export interface ExplorerPinsServiceOptions {
 }
 
 /**
- * Renderer store for per-server Object Explorer ★ Pinned Objects.
+ * Renderer store for per-server pinned objects in Object Explorer.
  * Optimistically updates UI immediately, queues pre-load mutations to replay onto loaded state (zero startup data loss),
  * and serializes persistence through `window.varia.saveExplorerPins`.
  */

@@ -430,7 +430,8 @@ never turns its Exact text off; its Exact Text form turns it on.
 The comparison is a diff after the results, laid out by **Options › Query Results › SQL Server › Results to Grid ›
 Comparisons › Layout** (`queryResults.compare.layout`). **One row** (the default) shows each entry once: a changed value
 as its old value struck through, an arrow and the new value in bold, the rest of a changed row dimmed, and the active cell
-named "Price, changed from 5120.00 to 4980.00" for screen readers. **Two rows** is a unified, git-style diff: each changed
+named "Price, changed from 5120.00 to 4980.00" for screen readers. Very narrow columns show only the new value
+or its ellipsis. Widen the column to see both values. **Two rows** is a unified, git-style diff: each changed
 row as its old row (−) and new row (+), the active cell named "Price, old value 5120.00" or "Price, new value 4980.00".
 A comparison with more than 2,046 compared columns cannot show one row per entry, so it shows two rows and says so. Both
 show added and removed rows; unchanged rows stay unless **Rows** is Changes only ([Rows](#rows-of-a-comparison)). Its columns
