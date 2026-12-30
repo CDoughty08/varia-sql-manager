@@ -30,11 +30,17 @@ import { useSsisDocumentToasts } from './use-document-toasts'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
 import {
   buildProjectEnvPreview,
+  defaultActionForCell,
+  envMatrixRowMatches,
   groupServerColumnSpecs,
+  initialSyncDraft,
+  isCellSensitive,
   makeLoadGroupKey,
   makeServerColumnKey,
   makeUnavailableEnvMatrixView,
   mergeMultiServerEnvMatrices,
+  refreshQueuedSyncs,
+  syncVariableName,
   type SsisEnvServerColumnSpec,
   type SsisMultiServerCellView,
   type SsisMultiServerMatrixView,
@@ -113,19 +119,6 @@ function cellSyncKey(rowId: string, columnKey: string): string {
   return `${rowId}::${columnKey}`
 }
 
-function defaultActionForCell(
-  row: SsisMultiServerRowView,
-  cell: SsisMultiServerCellView
-): 'createVariable' | 'setVariableValue' | 'bindParameterToEnvVar' | null {
-  if (cell.unavailableReason) return null
-  if (row.rowKind !== 'parameter' || !row.isSupportedType) return null
-  if (cell.status === 'TypeMismatch' || cell.status === 'SensitivityMismatch') return null
-  if (!cell.hasVariable) return 'createVariable'
-  if (cell.needsBinding) return 'bindParameterToEnvVar'
-  if (cell.status === 'OverrideActive' || cell.status === 'Matched') return 'setVariableValue'
-  return null
-}
-
 function actionLabel(kind: SsisEnvSyncOperationInput['kind']): string {
   switch (kind) {
     case 'createEnvironment': return 'create_environment'
@@ -159,9 +152,9 @@ export function buildSyncOperationsForItems(
 
   for (const item of queued) {
     const { row, cell, actionKind } = item
-    // Strictly per-cell variable name: never inherit another server's `row.referencedVariableName`.
-    const varName = cell.variableName || row.parameterName
-    const effectiveValue = row.sensitive
+    const varName = syncVariableName(row, cell)
+    const sensitive = isCellSensitive(cell)
+    const effectiveValue = sensitive
       ? sensitiveValues?.[item.key]
       : item.draftValue
 
@@ -172,7 +165,7 @@ export function buildSyncOperationsForItems(
         environmentName: cell.environmentName,
         variableName: varName,
         dataType: row.dataType,
-        sensitive: row.sensitive,
+        sensitive,
         ...(effectiveValue !== undefined ? { value: effectiveValue } : {}),
         description: `Synced from ${localProjectName}`
       })
@@ -198,7 +191,7 @@ export function buildSyncOperationsForItems(
         environmentName: cell.environmentName,
         variableName: varName,
         dataType: row.dataType,
-        sensitive: row.sensitive,
+        sensitive,
         ...(effectiveValue !== undefined ? { value: effectiveValue } : {})
       })
     } else if (actionKind === 'bindParameterToEnvVar' && cell.projectDeployed) {
@@ -614,8 +607,13 @@ export default function EnvMatrixTab({
         sess.draftOverrides.clear()
         setQueuedMap({})
         setApplyResultsByConn({})
-      } else if (!includePkg) {
+      } else {
         setQueuedMap(prev => {
+          const refreshed = refreshQueuedSyncs(prev, mergeMultiServerEnvMatrices(sess.columnSpecs, sess.resultsByGroup))
+          for (const key of refreshed.resetKeys) sess.draftOverrides.delete(key)
+          return refreshed.queued
+        })
+        if (!includePkg) setQueuedMap(prev => {
           const next: Record<string, QueuedCellSync> = {}
           let changed = false
           for (const [k, v] of Object.entries(prev)) {
@@ -988,10 +986,9 @@ export default function EnvMatrixTab({
         delete next[key]
         return next
       }
-      const initialDraft = row.sensitive ? '' : (row.localDisplayValue ?? cell.displayValue ?? '')
       return {
         ...prev,
-        [key]: { key, row, cell, actionKind, draftValue: initialDraft }
+        [key]: { key, row, cell, actionKind, draftValue: initialSyncDraft(cell) }
       }
     })
   }
@@ -1039,7 +1036,7 @@ export default function EnvMatrixTab({
             row,
             cell,
             actionKind,
-            draftValue: row.sensitive ? '' : (row.localDisplayValue ?? cell.displayValue ?? '')
+            draftValue: initialSyncDraft(cell)
           }
         }
       }
@@ -1059,7 +1056,7 @@ export default function EnvMatrixTab({
   const sensitiveQueuedItems = useMemo(
     () => targetSyncPlans
       .filter(p => !p.windowsAuthBlocked)
-      .flatMap(p => p.queuedItems.filter(item => item.row.sensitive && item.actionKind !== 'bindParameterToEnvVar')),
+      .flatMap(p => p.queuedItems.filter(item => isCellSensitive(item.cell) && item.actionKind !== 'bindParameterToEnvVar')),
     [targetSyncPlans]
   )
 
@@ -1162,7 +1159,7 @@ export default function EnvMatrixTab({
     if (plansToRun.length === 0) return
 
     const neededSensitive = plansToRun.flatMap(p =>
-      p.queuedItems.filter(item => item.row.sensitive && item.actionKind !== 'bindParameterToEnvVar')
+      p.queuedItems.filter(item => isCellSensitive(item.cell) && item.actionKind !== 'bindParameterToEnvVar')
     )
     const missingSensitive = neededSensitive.filter(item => !(sensitiveDrafts[item.key]?.length))
     if (missingSensitive.length > 0) {
@@ -1300,27 +1297,11 @@ export default function EnvMatrixTab({
 
   const filteredRows = useMemo(() => {
     if (!mergedMatrix) return []
-    const q = searchFilter.trim().toLowerCase()
     return mergedMatrix.rows.filter(row => {
       if (statusFilter !== 'all' && !row.cells.some(c => !c.unavailableReason && c.status === statusFilter && (row.rowKind !== 'orphanEnvVariable' || c.hasVariable))) {
         return false
       }
-      if (!q) return true
-      return row.parameterName.toLowerCase().includes(q)
-        || row.objectName.toLowerCase().includes(q)
-        || row.dataType.toLowerCase().includes(q)
-        || (row.referencedVariableName?.toLowerCase().includes(q) ?? false)
-        || (row.localDisplayValue?.toLowerCase().includes(q) ?? false)
-        || row.cells.some(c =>
-          c.serverLabel.toLowerCase().includes(q)
-          || c.folderName.toLowerCase().includes(q)
-          || c.environmentName.toLowerCase().includes(q)
-          || `${c.folderName}/${c.environmentName}`.toLowerCase().includes(q)
-          || c.projectFolderName.toLowerCase().includes(q)
-          || (c.variableName?.toLowerCase().includes(q) ?? false)
-          || (c.displayValue?.toLowerCase().includes(q) ?? false)
-          || c.detail.toLowerCase().includes(q)
-        )
+      return envMatrixRowMatches(row, searchFilter)
     })
   }, [mergedMatrix, searchFilter, statusFilter])
 
@@ -1717,11 +1698,11 @@ export default function EnvMatrixTab({
                     </label>}
                   </div>
                   {cell.displayValue !== null && cell.displayValue !== undefined && <div className="ssis-env-cell-val">
-                    {cell.variableSensitive || row.sensitive
+                    {isCellSensitive(cell)
                       ? <span className="ssis-muted-cell"><Icon name="lock" /> Masked</span>
                       : <span className="ssis-env-value-text">{cell.displayValue || '(empty)'}</span>}
                   </div>}
-                  {queued && !row.sensitive && queued.actionKind !== 'bindParameterToEnvVar' && <EnvDraftInput
+                  {queued && !isCellSensitive(cell) && queued.actionKind !== 'bindParameterToEnvVar' && <EnvDraftInput
                     cellKey={key}
                     committedValue={queued.draftValue}
                     ariaLabel={`Sync Value for ${row.parameterName} on ${cell.serverLabel} ${cell.environmentName}`}

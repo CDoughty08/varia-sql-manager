@@ -58,8 +58,8 @@ const sampleModel = (): SsisPackageExecuteModel => ({
     { id: 11, type: 'A', folder: 'Shared', environment: 'QA', validationStatus: 'N' }
   ],
   environmentVariables: [
-    { environmentFolder: 'Finance', environment: 'Prod', name: 'EnvName', type: 'String', sensitive: false, value: 'Production' },
-    { environmentFolder: 'Shared', environment: 'QA', name: 'EnvName', type: 'String', sensitive: false, value: 'Staging' }
+    { environmentFolder: 'Finance', environment: 'Prod', name: 'EnvName', type: 'String', sensitive: false, masked: false, value: 'Production' },
+    { environmentFolder: 'Shared', environment: 'QA', name: 'EnvName', type: 'String', sensitive: false, masked: false, value: 'Staging' }
   ],
   customizedLoggingLevels: [{ name: 'AuditOnly', description: 'Errors and counts only' }],
   defaultLoggingLevel: 1,
@@ -111,6 +111,18 @@ describe('Execute Package script & parameter helpers', () => {
       model.environmentVariables
     )
     expect(missingEnvVar).toEqual({ source: 'none', displayValue: '', sourceLabel: 'Missing "DoesNotExist" in Prod', missingRequired: true })
+  })
+
+  it('shows a withheld environment value as masked, not as empty or missing, for sensitive and plain parameters', () => {
+    const reference = { environment: 'Prod' }
+    const variables = [{ environmentFolder: 'Finance', environment: 'Prod', name: 'Token', type: 'String', sensitive: false, masked: true }]
+    for (const sensitive of [true, false]) {
+      const bound = param({ name: 'Bound', sensitive, valueSet: true, valueType: 'R', variable: 'token', required: true })
+      expect(resolveExecuteParameter(bound, undefined, reference, 'Finance', variables))
+        .toEqual({ source: 'environment', displayValue: '********', sourceLabel: 'Env: token', missingRequired: false, masked: true })
+      // The mask belongs to the environment's value, not to what the user types for this run.
+      expect(resolveExecuteParameter(bound, 'typed', reference, 'Finance', variables).masked).toBeUndefined()
+    }
   })
 
   it('generates valid SSMS-style T-SQL with DECLARE variables, commented SYNCHRONIZED and redacted sensitive values', () => {

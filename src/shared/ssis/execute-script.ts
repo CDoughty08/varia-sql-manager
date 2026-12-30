@@ -61,6 +61,8 @@ export interface ResolvedParameterValue {
   readonly displayValue: string
   readonly sourceLabel: string
   readonly missingRequired: boolean
+  /** The environment has a value that is not shown: `displayValue` is a mask, never text to edit or run with. */
+  readonly masked?: true
 }
 
 export const parameterOverrideKey = (objectType: 20 | 30, name: string): string => `${objectType}:${name.toLowerCase()}`
@@ -96,8 +98,14 @@ export function resolveExecuteParameter(
           missingRequired: parameter.required
         }
       }
-      const val = parameter.sensitive || found.sensitive ? '********' : found.value ?? ''
-      return { source: 'environment', displayValue: val, sourceLabel: parameter.variable ? `Env: ${parameter.variable}` : 'Environment variable', missingRequired: false }
+      const masked = parameter.sensitive || found.sensitive || found.masked
+      return {
+        source: 'environment',
+        displayValue: masked ? '********' : found.value ?? '',
+        sourceLabel: parameter.variable ? `Env: ${parameter.variable}` : 'Environment variable',
+        missingRequired: false,
+        ...masked ? { masked } : {}
+      }
     }
     return { source: 'none', displayValue: '', sourceLabel: parameter.variable ? `Needs environment (${parameter.variable})` : 'No environment selected', missingRequired: parameter.required }
   }

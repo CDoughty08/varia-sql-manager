@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Varia.Backend.Protocol;
 using Varia.Backend.Results;
 using Varia.Backend.SsisStudio;
+using Varia.Ssis.Core;
 using Varia.Ssis.Core.Deployment;
 
 namespace Varia.Backend.Tests;
@@ -25,6 +26,153 @@ internal static partial class SsisEnvMatrixChecks
 
     [GeneratedRegex(@"\b(\w+)\.\[(\w+)\]")]
     private static partial Regex AliasBracketColumn();
+
+    /// <summary>Which local parameters are sensitive is read whatever the matrix shows; what cannot be read masks everything.</summary>
+    private static void CheckLocalSensitivity(Action<bool, string> check, SsisEnvMatrixService service)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "varia-env-matrix-local-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var prms = new ProjectParamsDocument();
+            prms.Parameters.Add(new SsisProjectParameter { Name = "ApiKey", Id = "{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}", DataType = 18, Sensitive = true, Value = "x" });
+            prms.Parameters.Add(new SsisProjectParameter { Name = "Plain", Id = "{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}", DataType = 18, Value = "y" });
+            File.WriteAllText(Path.Combine(dir, "Project.params"), ProjectParamsSerializer.Write(prms));
+            var pkg = new DtsxPackage { ObjectName = "Main", DtsId = "{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}" };
+            pkg.PackageParameters.Add(new DtsxPackageParameter { ObjectName = "Token", DtsId = "{11111111-1111-1111-1111-111111111111}", DataType = 8, Sensitive = true });
+            File.WriteAllText(Path.Combine(dir, "Main.dtsx"), DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit));
+            var project = new SsisProject { Name = "P", Packages = { new SsisProjectPackageEntry { Name = "Main.dtsx", RelativePath = "Main.dtsx" } } };
+            (int Shown, bool Both, bool Unreadable, int Warnings) Read(bool locked, bool packages)
+            {
+                var warnings = new List<string>();
+                var read = service.ReadLocalParameters(project, SsisPathGuard.CanonicalizeRoot(dir), locked, null, locked, packages, warnings, CancellationToken.None);
+                return (read.Shown.Count, read.Sensitive.SetEquals([new(20, "P", "ApiKey"), new(30, "Main.dtsx", "Token")]), read.Unreadable, warnings.Count);
+            }
+            var all = Read(false, true);
+            var withoutPackages = Read(false, false);
+            var locked = Read(true, true);
+            check(all == (3, true, false, 0) && withoutPackages == (2, true, false, 0) && locked == (0, true, false, 1),
+                $"the local sensitive parameters are read with package parameters left out and with the project locked ({all}; {withoutPackages}; {locked})");
+
+            project.ProtectionLevel = SsisProtectionLevel.EncryptAllWithPassword;
+            var encryptedProject = Read(true, false);
+            project.ProtectionLevel = SsisProtectionLevel.DontSaveSensitive;
+            const string Encrypted = "<EncryptedData Salt=\"AA==\" IV=\"AA==\">AA==</EncryptedData>";
+            File.WriteAllText(Path.Combine(dir, "Main.dtsx"), Encrypted);
+            var encryptedPackage = Read(false, false);
+            File.WriteAllText(Path.Combine(dir, "Main.dtsx"), "<broken");
+            var brokenPackage = Read(false, false);
+            // A user key leaves only the Encrypted mark: on the root it hides everything, on a value it hides that value alone.
+            File.WriteAllText(Path.Combine(dir, "Main.dtsx"), """<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="4" Encrypted="1">AA==</DTS:Executable>""");
+            var userKeyPackage = Read(false, false);
+            File.WriteAllText(Path.Combine(dir, "Main.dtsx"), DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit).Replace("</DTS:Executable>",
+                "<DTS:Property DTS:Name=\"Sealed\" Encrypted=\"1\">AA==</DTS:Property></DTS:Executable>", StringComparison.Ordinal));
+            var userKeyValue = Read(false, false);
+            File.Delete(Path.Combine(dir, "Main.dtsx"));
+            File.WriteAllText(Path.Combine(dir, "Project.params"), """<SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS" Encrypted="1">AA==</SSIS:Parameters>""");
+            var userKeyParams = Read(false, false);
+            project.ProtectionLevel = SsisProtectionLevel.EncryptAllWithUserKey;
+            File.Delete(Path.Combine(dir, "Project.params"));
+            var userKeyProject = Read(false, false);
+            project.ProtectionLevel = SsisProtectionLevel.DontSaveSensitive;
+            check(userKeyPackage.Unreadable && userKeyParams.Unreadable && userKeyProject.Unreadable && userKeyValue == (2, true, false, 0),
+                $"files encrypted as a whole with a user key are unreadable, a file with one encrypted value is not ({userKeyPackage}; {userKeyParams}; {userKeyProject}; {userKeyValue})");
+            File.WriteAllText(Path.Combine(dir, "Project.params"), Encrypted);
+            var encryptedParams = Read(false, false);
+            check(encryptedProject.Unreadable && encryptedPackage.Unreadable && brokenPackage.Unreadable && encryptedParams.Unreadable && encryptedParams.Warnings == 1,
+                $"an encrypted project, package or Project.params and a package that cannot be read are reported as unreadable ({encryptedProject}; {encryptedPackage}; {brokenPackage}; {encryptedParams})");
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    /// <summary>
+    /// A plain environment variable that a sensitive parameter uses is masked in every branch of the comparer, whichever
+    /// side (local or deployed) says sensitive, and the comparison still gets its status.
+    /// </summary>
+    private static void CheckSensitiveMasking(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        const string Secret = "PLAIN_VARIABLE_VALUE";
+        static SsisEnvLocalParam Local(string name, bool sensitive, string type = "String", bool supported = true, string? value = "local-default") =>
+            new(20, "Etl", name, type, supported, sensitive, false, true, value);
+        static SsisEnvRemoteParam Remote(string name, bool sensitive, string? variable, string type = "String", string? literal = null) =>
+            new(20, "Etl", name, type, sensitive, false, null, literal, variable is null ? "V" : "R", variable is not null || literal is not null, variable);
+        SsisEnvMatrixComparison Compare(List<SsisEnvLocalParam> local, List<SsisEnvRemoteParam> remote, params SsisEnvVariable[] variables) =>
+            SsisEnvMatrixComparer.Compare("Fin", local, remote, [], [new("Fin", "Dev"), new("Fin", "Prod")], variables);
+        static SsisEnvVariable Var(string name, bool sensitive = false, string type = "String", string value = Secret, string environment = "Dev") =>
+            new("Fin", environment, name, type, sensitive, value);
+
+        (string Name, SsisEnvMatrixComparison Result, SsisEnvCellStatus Status)[] cases =
+        [
+            ("unsupported type, local sensitive", Compare([Local("P", true, "UInt16", supported: false)], [], Var("P")), SsisEnvCellStatus.TypeMismatch),
+            ("unsupported type, deployed sensitive", Compare([Local("P", false, "UInt16", supported: false)], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.TypeMismatch),
+            ("local and deployed types differ, local sensitive", Compare([Local("P", true, "Int32")], [Remote("P", false, "V")], Var("V")), SsisEnvCellStatus.TypeMismatch),
+            ("local and deployed types differ, deployed sensitive", Compare([Local("P", false, "Int32")], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.TypeMismatch),
+            ("only the local parameter sensitive", Compare([Local("P", true)], [Remote("P", false, "V")], Var("V")), SsisEnvCellStatus.SensitivityMismatch),
+            ("only the deployed parameter sensitive", Compare([Local("P", false)], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.SensitivityMismatch),
+            ("variable type differs", Compare([Local("P", true, "Int32")], [], Var("P")), SsisEnvCellStatus.TypeMismatch),
+            ("matched by name, not deployed", Compare([Local("P", true)], [], Var("P")), SsisEnvCellStatus.SensitivityMismatch),
+            ("bound, both sides sensitive", Compare([Local("P", true)], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.SensitivityMismatch),
+            ("only deployed, bound", Compare([], [Remote("P", true, "V")], Var("V")), SsisEnvCellStatus.SensitivityMismatch),
+            ("bound to a sensitive variable", Compare([Local("P", true)], [Remote("P", true, "V")], Var("V", sensitive: true)), SsisEnvCellStatus.OverrideActive),
+            ("plain parameter, sensitive variable", Compare([Local("P", false)], [Remote("P", false, "V")], Var("V", sensitive: true)), SsisEnvCellStatus.SensitivityMismatch),
+        ];
+        foreach (var (name, result, status) in cases)
+        {
+            var cell = result.Rows.Single(r => r.ParameterName == "P").Cells[0];
+            check(cell.Status == status && cell is { DisplayValue: "[Sensitive]", ValueMasked: true, HasVariable: true }
+                && !JsonSerializer.Serialize(result, json).Contains(Secret, StringComparison.Ordinal),
+                $"environment matrix masks a sensitive parameter's variable and keeps its status: {name} ({cell.Status}, {cell.DisplayValue})");
+        }
+
+        var deployedOnly = Compare([Local("P", false, value: "LOCAL_PLAIN")], [Remote("P", true, "V")], Var("V")).Rows.Single();
+        check(deployedOnly is { Sensitive: true, LocalDisplayValue: "[Sensitive]" },
+            "a parameter that is sensitive only on the server is a sensitive row, its local value masked too");
+
+        // Another parameter that uses the same variable must not show, or confirm through Matched, what the sensitive one hides.
+        var shared = Compare(
+            [Local("Secret", true), Local("Bound", false, value: Secret), Local("V", false, value: Secret)],
+            [Remote("Secret", true, "V"), Remote("Bound", false, "v")],
+            Var("V"));
+        var bound = shared.Rows.Single(r => r.ParameterName == "Bound").Cells[0];
+        var named = shared.Rows.Single(r => r.ParameterName == "V").Cells[0];
+        check(bound is { Status: SsisEnvCellStatus.OverrideActive, DisplayValue: "[Sensitive]", ValueMasked: true, NeedsBinding: false }
+            && named is { Status: SsisEnvCellStatus.OverrideActive, DisplayValue: "[Sensitive]", ValueMasked: true, NeedsBinding: true },
+            "a variable of a sensitive parameter stays masked for the plain parameters that use it, and is never reported as matched");
+
+        // A sensitive parameter that is not a row of its own still hides its variable: in the parameters that share it, and as an orphan.
+        SsisEnvMatrixComparison Hidden(IReadOnlySet<SsisEnvParamKey>? keys, bool all, params SsisEnvVariable[] variables) => SsisEnvMatrixComparer.Compare(
+            "Fin", [], [new(30, "Main.dtsx", "Token", "String", false, false, null, null, "R", true, "V"), Remote("Bound", false, "V")], [], [new("Fin", "Dev")], variables, keys, all);
+        var tokenKeys = new HashSet<SsisEnvParamKey> { new(30, "main.dtsx", "token"), new(30, "Main.dtsx", "Undeployed") };
+        var hidden = Hidden(tokenKeys, false, Var("V"), Var("Undeployed"), Var("Other", value: "shown"));
+        check(!JsonSerializer.Serialize(hidden, json).Contains(Secret, StringComparison.Ordinal)
+            && hidden.Rows.Single(r => r.ParameterName == "Token") is { Sensitive: true, HasLocalDefinition: false }
+            && hidden.Rows.Single(r => r.ParameterName == "Bound").Cells[0].ValueMasked
+            && hidden.Rows.Single(r => r.ParameterName == "Undeployed").Cells[0].ValueMasked
+            && hidden.Rows.Single(r => r.ParameterName == "Other").Cells[0] is { DisplayValue: "shown", ValueMasked: false },
+            "a local sensitive parameter that is left out of the comparison still masks its variable everywhere");
+        var cut = Hidden(null, false, Var("Cut") with { UsedBySensitive = true }, Var("V") with { UsedBySensitive = true });
+        check(!JsonSerializer.Serialize(cut, json).Contains(Secret, StringComparison.Ordinal) && cut.Rows.SelectMany(r => r.Cells).All(c => c.ValueMasked),
+            "a variable the server says a sensitive parameter uses is masked when that parameter was not read");
+        var literalOfUnknown = SsisEnvMatrixComparer.Compare("Fin", [], [Remote("P", false, null, literal: Secret)], [], [new("Fin", "Dev")], [], maskAllValues: true);
+        check(!JsonSerializer.Serialize(Hidden(null, true, Var("V"), Var("O")), json).Contains(Secret, StringComparison.Ordinal)
+            && !JsonSerializer.Serialize(literalOfUnknown, json).Contains(Secret, StringComparison.Ordinal) && literalOfUnknown.Rows.Single().Cells[0].ValueMasked,
+            "every variable and server literal is masked when the local sensitivity could not be read");
+
+        var literal = Compare([Local("P", true)], [Remote("P", false, null, literal: Secret)]).Rows.Single();
+        var literalJson = JsonSerializer.Serialize(literal, json);
+        check(!literalJson.Contains(Secret, StringComparison.Ordinal) && literal.Cells[0].DisplayValue is null,
+            "a server literal of a parameter that is sensitive only locally is not sent");
+
+        var orphan = Compare([], [], Var("O", sensitive: true), Var("O", environment: "Prod")).Rows.Single();
+        check(orphan.Sensitive && orphan.Cells.All(c => c is { DisplayValue: "[Sensitive]", ValueMasked: true }),
+            "an orphan variable that is sensitive in one environment masks its whole row");
+
+        var plain = Compare([Local("P", false, value: Secret), Local("Q", false)], [Remote("P", false, "V"), Remote("Q", false, "W")], Var("V"), Var("W", value: "other"), Var("O", value: "orphan"));
+        check(plain.Rows.Single(r => r.ParameterName == "P").Cells[0] is { Status: SsisEnvCellStatus.Matched, DisplayValue: Secret, ValueMasked: false }
+            && plain.Rows.Single(r => r.ParameterName == "Q").Cells[0] is { Status: SsisEnvCellStatus.OverrideActive, DisplayValue: "other", ValueMasked: false }
+            && plain.Rows.Single(r => r.ParameterName == "O").Cells[0] is { DisplayValue: "orphan", ValueMasked: false },
+            "values that nothing marks sensitive are still shown and compared");
+    }
 
     public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
     {
@@ -158,6 +306,8 @@ internal static partial class SsisEnvMatrixChecks
             && !serializedCmp.Contains("MUST_NEVER_LEAK_REMOTE", StringComparison.Ordinal)
             && !serializedCmp.Contains("MUST_NEVER_LEAK_ENV", StringComparison.Ordinal),
             "comparer output never leaks sensitive plaintext values from local, remote, or environment sources");
+
+        CheckSensitiveMasking(check, json);
 
         // 4. SsisEnvSyncScriptGenerator — all 13 legal types, dynamic decimal(p, s), DECLARE @v_N sql_variant, QUOTENAME vs N'...'
         var all13Ops = new List<SsisEnvSyncOperation>
@@ -410,6 +560,8 @@ internal static partial class SsisEnvMatrixChecks
             check(loadCancelledCode == "CANCELLED" && applyCancelledCode == "CANCELLED",
                 $"pre-cancelled LoadAsync and ApplySyncAsync throw RequestException(CANCELLED) (load={loadCancelledCode}, apply={applyCancelledCode})");
         }
+
+        CheckLocalSensitivity(check, matrixService);
 
         // Runtime cancellation during LoadAsync's OpenAsync (both OperationCanceledException and cancelled SqlException) must map to CANCELLED.
         var tempLoadDir = Path.Combine(Path.GetTempPath(), "varia-env-matrix-cancel-" + Guid.NewGuid().ToString("N"));

@@ -14,6 +14,7 @@ import Icon from '../Icon'
 import PaneMenuButton from '../PaneMenuButton'
 import ConnectionManagersTab from './ConnectionManagersTab'
 import EnvMatrixTab from './EnvMatrixTab'
+import { envPreviewValue } from './env-matrix-merge'
 import PackageDesignerTab from './canvas/PackageDesignerTab'
 import ProjectParamsTab from './ProjectParamsTab'
 import ScriptEditorTab from './ScriptEditorTab'
@@ -228,9 +229,8 @@ function SsisProjectParamsPanel({ doc, visible }: { readonly doc: SsisDocument; 
       const cell = row.cells.find(c => c.columnId === col.columnId)
       if (!cell) continue
       statuses[row.parameterName] = { status: cell.status, detail: cell.detail }
-      if (cell.displayValue !== null && cell.displayValue !== undefined) {
-        overrides[row.parameterName] = row.sensitive ? '[SSISDB Sensitive]' : cell.displayValue
-      }
+      const value = envPreviewValue(cell, row.sensitive)
+      if (value !== undefined) overrides[row.parameterName] = value
     }
     return { envName: col.displayLabel, overrides, statuses }
   }, [liveMatrix, livePreviewFromPin, previewColumnId])

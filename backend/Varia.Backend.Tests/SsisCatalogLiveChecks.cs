@@ -216,6 +216,17 @@ internal static class SsisCatalogLiveChecks
         var package = await Describe("package", packageRef);
         check(package is { Error: null, Model: SsisPackageModel { Name: "Daily.dtsx", Folder: Hostile, Project: Project, EntryPoint: true, Version: "1.0.1", FormatVersion: 8, Parameters: [{ Name: "Rows", DesignDefault: "9000000000" }] } },
             "the package view reads the package and only its own parameters: " + Dump(package));
+        // Execute Package previews variables: a plain one that a sensitive parameter uses, here in another package and in another
+        // case, comes without its value. The parameter goes again, so the checks below read the seeded rows.
+        var preview = await Describe("packageExecute", packageRef);
+        await exec("INSERT [catalog].[object_parameters] (project_id, object_type, object_name, parameter_name, data_type, required, sensitive, description, design_default_value, default_value, value_type, value_set, referenced_variable_name, validation_status) "
+            + "SELECT p.project_id, 30, N'Child.dtsx', N'Token', N'Int32', 0, 1, NULL, NULL, NULL, 'R', 1, N'PORT', 'N' FROM [catalog].[projects] AS p JOIN [catalog].[folders] AS f ON f.folder_id = p.folder_id "
+            + "WHERE f.name = " + Literal(Hostile) + " AND p.name = " + Literal(Project) + ";", null);
+        var withheld = await Describe("packageExecute", packageRef);
+        await exec("DELETE FROM [catalog].[object_parameters] WHERE parameter_name = N'Token' AND object_name = N'Child.dtsx';", null);
+        check(preview.Model is SsisPackageExecuteModel { EnvironmentVariables: [{ Name: "Port", Value: "42", Masked: false }, { Name: "Secret", Sensitive: true, Value: null }] }
+                && withheld.Model is SsisPackageExecuteModel { EnvironmentVariables: [{ Name: "Port", Sensitive: false, Value: null, Masked: true }, { Name: "Secret", Sensitive: true, Value: null }] },
+            "Execute Package reads a variable's value only while no sensitive parameter of the project uses it: " + Dump(preview.Model ?? preview.Error) + " " + Dump(withheld.Model ?? withheld.Error));
         var index = await Describe("packages", catalogRef);
         var listed = (index.Model as SsisPackagesModel)?.Packages ?? [];
         check(index is { Error: null, Revision: null, Model: SsisPackagesModel { Truncated: false } } && listed.Any(item => item is { Folder: Hostile, Project: Project, Name: "Daily.dtsx", EntryPoint: true })

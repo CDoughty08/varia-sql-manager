@@ -205,6 +205,16 @@ internal static class SsisEnvMatrixLiveChecks
                 && orphan.Cells[1].Status == "OrphanEnvVariable",
                 "live envMatrix.load computes Matched, OverrideActive, MissingRequired, and OrphanEnvVariable accurately");
 
+            // A deployed sensitive parameter masks its plain variable, matched without case; the query says so, so the row limit does not matter.
+            await Exec("UPDATE op SET [sensitive] = 1, [referenced_variable_name] = N'BATCHSIZE' FROM [catalog].[object_parameters] AS op WHERE op.[parameter_name] = N'PkgTimeout';");
+            var masked = (SsisStudioEnvMatrixLoadResult)await service.DispatchAsync("ssisStudio.envMatrix.load", JsonSerializer.SerializeToElement(
+                new SsisStudioEnvMatrixLoadArgs(info.Id, Guid.NewGuid().ToString("D"), tempRoot, dtprojPath, "matrixproj", "Finance", "MatrixProj",
+                    [new("Finance", "Prod")], IncludePackageParameters: false), json), json);
+            var maskedBatch = masked.Rows.Single(r => r.ObjectType == 20 && r.ParameterName == "BatchSize").Cells[0];
+            check(maskedBatch is { DisplayValue: "[Sensitive]", ValueMasked: true } && !JsonSerializer.Serialize(masked, json).Contains("50000", StringComparison.Ordinal)
+                && masked.Rows.Single(r => r.ParameterName == "OrphanVar").Cells[0] is { DisplayValue: "legacy", ValueMasked: false },
+                "live envMatrix.load withholds a plain variable that a deployed sensitive parameter uses, and only that one");
+
             // 4. Generate T-SQL script and execute it directly against SQL Server to prove real T-SQL validity (zero Msg 156 / Error 206)!
             var scriptRes = (SsisStudioEnvSyncScriptResult)await service.DispatchAsync("ssisStudio.envMatrix.generateSyncScript", JsonSerializer.SerializeToElement(
                 new SsisStudioEnvSyncScriptArgs(
