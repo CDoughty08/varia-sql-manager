@@ -498,6 +498,7 @@ static class SsisScriptLangChecks
 
         // 18. M-39: Ancestor symlink/junction rejection + MetadataReference cache invalidation on update/removal
         await RunPathGuardAndReferenceCacheChecksAsync(check);
+        await RunUi543CloseRaceAndDisposalChecksAsync(check);
     }
 
     private static async Task RunProtocolV2RoundTripChecksAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -1549,6 +1550,109 @@ static class SsisScriptLangChecks
             throw new InvalidOperationException("Failed to emit clean-room SDK stub: " + string.Join("; ", emit.Diagnostics));
         }
         return ms.ToArray();
+    }
+
+    private static async Task RunUi543CloseRaceAndDisposalChecksAsync(Action<bool, string> check)
+    {
+        // 1. UI-543 (#1771): Concurrent CloseSession vs GetDiagnostics/Complete/Hover/GoToDefinition MUST never throw unhandled ObjectDisposedException.
+        using var engine = new ScriptLangWorkspaceEngine(defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
+        const string code = """
+            public sealed class RaceSample
+            {
+                public int Value => 42;
+                public int Compute() => Value + 1;
+            }
+            """;
+
+        var unhandledDisposedCount = 0;
+        for (var i = 0; i < 12; i++)
+        {
+            var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                ProjectName: $"CloseRace_{i}",
+                Files: [new ScriptLangFileInput("ScriptMain.cs", code)]));
+            var sid = opened.SessionId;
+            var posReq = new ScriptLangPositionRequest(sid, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs", Line: 4, Column: 30);
+
+            async Task RunSafe(Func<Task> op)
+            {
+                try
+                {
+                    await op().ConfigureAwait(false);
+                }
+                catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.NotFound)
+                {
+                    // Expected clean close error.
+                }
+                catch (ObjectDisposedException)
+                {
+                    Interlocked.Increment(ref unhandledDisposedCount);
+                }
+            }
+
+            var tasks = new[]
+            {
+                Task.Run(() => RunSafe(() => engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(sid)))),
+                Task.Run(() => RunSafe(() => engine.CompleteAsync(posReq))),
+                Task.Run(() => RunSafe(() => engine.HoverAsync(posReq))),
+                Task.Run(() => RunSafe(() => engine.GoToDefinitionAsync(posReq))),
+                Task.Run(() => engine.CloseSession(new ScriptLangCloseSessionRequest(sid))),
+            };
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        check(unhandledDisposedCount == 0,
+            $"UI-543: Concurrent CloseSession vs Diagnostics/Complete/Hover/Definition threw 0 unhandled ObjectDisposedExceptions (got {unhandledDisposedCount})");
+
+        // 2. UI-543 (#1771): Rejected OpenSessionAsync (maxSessions cap and disposed engine) cleans up cleanly without leaking sessions or throwing unexpected errors.
+        using var cappedEngine = new ScriptLangWorkspaceEngine(maxSessions: 1, defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
+        var first = await cappedEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+            ProjectName: "CapFirst",
+            Files: [new ScriptLangFileInput("ScriptMain.cs", code)]));
+        var busyRejected = false;
+        try
+        {
+            _ = await cappedEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                ProjectName: "CapSecond",
+                Files: [new ScriptLangFileInput("ScriptMain.cs", code)]));
+        }
+        catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.Busy)
+        {
+            busyRejected = true;
+        }
+        check(busyRejected && cappedEngine.GetHealth().ActiveSessions == 1,
+            "UI-543: OpenSessionAsync hitting maxSessions cap rejects with BUSY and leaves active session count clean");
+        cappedEngine.CloseSession(new ScriptLangCloseSessionRequest(first.SessionId));
+
+        // OpenSessionAsync while engine is disposed mid-open deterministically hits ThrowIfDisposed() AFTER SessionState construction and disposes it cleanly.
+        ScriptLangWorkspaceEngine? engineToDispose = null;
+        var callbackProvider = new CallbackScriptReferenceProvider(() => engineToDispose?.Dispose());
+        engineToDispose = new ScriptLangWorkspaceEngine(
+            referenceProvider: callbackProvider,
+            defaultOperationTimeout: ScriptLangTestLimits.ColdCompile);
+        var disposedMidOpen = false;
+        try
+        {
+            _ = await engineToDispose.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                ProjectName: "DisposeMidOpen",
+                Files: [new ScriptLangFileInput("ScriptMain.cs", code)]));
+        }
+        catch (ObjectDisposedException)
+        {
+            disposedMidOpen = true;
+        }
+        check(disposedMidOpen, "UI-543: OpenSessionAsync rejected cleanly with ObjectDisposedException when engine is disposed mid-open");
+    }
+
+    private sealed class CallbackScriptReferenceProvider(Action onResolve) : IScriptReferenceProvider
+    {
+        private readonly DefaultScriptReferenceProvider inner = new();
+        public string ProviderName => "CallbackTestProvider";
+
+        public ScriptReferenceResolution ResolveReferences(ScriptReferenceRequest request, CancellationToken cancellationToken = default)
+        {
+            var resolved = inner.ResolveReferences(request, cancellationToken);
+            onResolve();
+            return resolved;
+        }
     }
 
     private sealed class DelayedScriptReferenceProvider(TimeSpan delay, bool requireCancellableToken = false) : IScriptReferenceProvider

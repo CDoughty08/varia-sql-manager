@@ -43,6 +43,216 @@ internal static class SsisEngineControlFlowChecks
         await CheckTelemetrySecretScrubbingAndProtectionFailClosedAsync(check);
         await CheckAdversarialRegressionsAsync(check);
         await CheckWave6ControlFlowAndConnectionFixesAsync(check);
+        await CheckUi133EngineRegressionsAsync(check);
+    }
+
+    private static async Task CheckUi133EngineRegressionsAsync(Action<bool, string> check)
+    {
+        // 1. UI-514 (#1742): Brace-quoted OLE DB provider names and passwords (with ';' and '}}' escapes) unquote cleanly.
+        var translatedBrace = SsisOleDbToSqlClientTranslator.Translate(
+            "Provider={MSOLEDBSQL.1};Data Source=sql.example.test;Initial Catalog=Sales;User ID=etl;Password={p;a}}s;s};");
+        var sqlBuilder = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(translatedBrace.ConnectionString);
+        check(translatedBrace.IsSqlServerOleDb
+            && translatedBrace.OriginalProvider == "MSOLEDBSQL.1"
+            && sqlBuilder.Password == "p;a}s;s"
+            && sqlBuilder.DataSource == "sql.example.test"
+            && sqlBuilder.InitialCatalog == "Sales",
+            $"UI-514: SsisOleDbToSqlClientTranslator unquotes {{MSOLEDBSQL.1}} and brace-quoted password with '}}' escape (pw='{sqlBuilder.Password}')");
+
+        check(SsisOleDbToSqlClientTranslator.UnquoteValue("{}") == string.Empty
+            && SsisOleDbToSqlClientTranslator.UnquoteValue("{a}}b}") == "a}b"
+            && SsisOleDbToSqlClientTranslator.UnquoteValue("{a}extra{b}") == "{a}extra{b}",
+            "UI-514: UnquoteValue handles empty braces, escaped '}}', and leaves non-single-brace values untouched");
+
+        // 2. UI-540 (#1768): Static DTS:Disabled="True" MUST NOT short-circuit before evaluating dynamic Disable / Disabled PropertyExpression.
+        var executor = new SsisEngineExecutor();
+        var dynEnablePkg = new DtsxPackage
+        {
+            ObjectName = "DynamicDisableParityPkg",
+            DtsId = "{91000000-0000-0000-0000-000000000001}",
+            Variables =
+            {
+                MakeVar("RanDisableFalse", 3, "0"),
+                MakeVar("RanDisabledFalse", 3, "0"),
+                MakeVar("RanStaticDisabled", 3, "0"),
+                MakeVar("RanDynamicDisabled", 3, "0"),
+                MakeVar("EnableFlag", 11, "False"),
+            },
+            Executables =
+            {
+                new DtsxExecutable
+                {
+                    ObjectName = "EnabledByDisableExpr",
+                    RefId = "Package\\EnabledByDisableExpr",
+                    DtsId = "{91000000-0000-0000-0000-000000000002}",
+                    CreationName = "Microsoft.ExpressionTask",
+                    Disabled = true,
+                    PropertyExpressions = { new SsisPropertyExpression("Disable", "@[User::EnableFlag]") },
+                    RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                        new XElement(XName.Get("ExpressionTask", "www.microsoft.com/sqlserver/dts/tasks/expressiontask"),
+                            new XAttribute("Expression", "@[User::RanDisableFalse] = 1"))),
+                },
+                new DtsxExecutable
+                {
+                    ObjectName = "EnabledByDisabledExpr",
+                    RefId = "Package\\EnabledByDisabledExpr",
+                    DtsId = "{91000000-0000-0000-0000-000000000003}",
+                    CreationName = "Microsoft.ExpressionTask",
+                    Disabled = true,
+                    PropertyExpressions = { new SsisPropertyExpression("Disabled", "FALSE") },
+                    RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                        new XElement(XName.Get("ExpressionTask", "www.microsoft.com/sqlserver/dts/tasks/expressiontask"),
+                            new XAttribute("Expression", "@[User::RanDisabledFalse] = 1"))),
+                },
+                new DtsxExecutable
+                {
+                    ObjectName = "StaticDisabledNoExpr",
+                    RefId = "Package\\StaticDisabledNoExpr",
+                    DtsId = "{91000000-0000-0000-0000-000000000004}",
+                    CreationName = "Microsoft.ExpressionTask",
+                    Disabled = true,
+                    RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                        new XElement(XName.Get("ExpressionTask", "www.microsoft.com/sqlserver/dts/tasks/expressiontask"),
+                            new XAttribute("Expression", "@[User::RanStaticDisabled] = 1"))),
+                },
+                new DtsxExecutable
+                {
+                    ObjectName = "DynamicDisabledSkipsOtherExprs",
+                    RefId = "Package\\DynamicDisabledSkipsOtherExprs",
+                    DtsId = "{91000000-0000-0000-0000-000000000005}",
+                    CreationName = "Microsoft.ExpressionTask",
+                    Disabled = false,
+                    PropertyExpressions =
+                    {
+                        new SsisPropertyExpression("Disable", "TRUE"),
+                        new SsisPropertyExpression("Description", "(DT_WSTR, 20)(1 / 0)"),
+                    },
+                    RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                        new XElement(XName.Get("ExpressionTask", "www.microsoft.com/sqlserver/dts/tasks/expressiontask"),
+                            new XAttribute("Expression", "@[User::RanDynamicDisabled] = 1"))),
+                },
+            },
+        };
+
+        var dynRes = await executor.ExecutePackageAsync(dynEnablePkg, new SsisExecutionOptions { MaxConcurrentExecutablesOverride = 1 });
+        check(dynRes.Succeeded
+            && Equals(dynRes.FinalVariables["User::RanDisableFalse"], 1)
+            && Equals(dynRes.FinalVariables["User::RanDisabledFalse"], 1)
+            && Equals(dynRes.FinalVariables["User::RanStaticDisabled"], 0)
+            && Equals(dynRes.FinalVariables["User::RanDynamicDisabled"], 0),
+            "UI-540: Dynamic Disable/Disabled=FALSE overrides static DTS:Disabled=True while static/dynamic disabled tasks skip cleanly");
+
+        // 3. UI-561 (#1789 Part B): Cancelled Tier B script exceeding grace period observes post-timeout fault without UnobservedTaskException.
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-ui561-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var unobservedExceptions = new List<Exception>();
+        EventHandler<UnobservedTaskExceptionEventArgs> unobservedHandler = (_, e) =>
+        {
+            if (e.Exception.ToString().Contains("UI561_LATE_FAULT", StringComparison.Ordinal))
+            {
+                lock (unobservedExceptions) unobservedExceptions.Add(e.Exception);
+                e.SetObserved();
+            }
+        };
+        TaskScheduler.UnobservedTaskException += unobservedHandler;
+        try
+        {
+            var startedFlag = Path.Combine(tempDir, "started.flag");
+            var releaseFlag = Path.Combine(tempDir, "release.flag");
+            var throwingFlag = Path.Combine(tempDir, "throwing.flag");
+            var faultDllPath = Path.Combine(tempDir, "LateFaultTierB.dll");
+            var escStarted = startedFlag.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            var escRelease = releaseFlag.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            var escThrowing = throwingFlag.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            CompileTierBScriptAssembly(faultDllPath, "LateFaultTierB", $$"""
+                using System;
+                using System.IO;
+                using System.Threading;
+                using Varia.Ssis.ScriptSdk;
+
+                namespace LateFaultTierB;
+
+                public sealed class SlowFaultTask : VariaScriptTask
+                {
+                    public override ScriptTaskResult Execute(SsisTaskContext context)
+                    {
+                        File.WriteAllText("{{escStarted}}", "1");
+                        var deadline = Environment.TickCount64 + 10_000;
+                        while (!File.Exists("{{escRelease}}") && Environment.TickCount64 < deadline)
+                        {
+                            Thread.Sleep(5);
+                        }
+                        File.WriteAllText("{{escThrowing}}", "1");
+                        throw new InvalidOperationException("UI561_LATE_FAULT");
+                    }
+                }
+                """);
+
+            var faultPkg = new DtsxPackage
+            {
+                ObjectName = "TierBLateFaultPkg",
+                DtsId = "{92000000-0000-0000-0000-000000000001}",
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "LateFaultScript",
+                        RefId = "Package\\LateFaultScript",
+                        DtsId = "{92000000-0000-0000-0000-000000000002}",
+                        CreationName = "Microsoft.ScriptTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ScriptProject",
+                                new XAttribute("Name", "ST_LateFault"),
+                                new XAttribute("VSTAMajorVersion", "17"),
+                                new XAttribute("VSTAMinorVersion", "0"),
+                                new XAttribute("Language", "CSharp"))),
+                    },
+                },
+            };
+
+            var customExecutor = new SsisEngineExecutor();
+            using var cts = new CancellationTokenSource();
+            var runTask = customExecutor.ExecutePackageAsync(
+                faultPkg,
+                new SsisExecutionOptions
+                {
+                    WorkspaceTrusted = true,
+                    TierBScriptAssemblyResolver = _ => faultDllPath,
+                },
+                cancellationToken: cts.Token);
+
+            var startDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (!File.Exists(startedFlag) && DateTime.UtcNow < startDeadline)
+            {
+                await Task.Delay(5);
+            }
+            check(File.Exists(startedFlag), "UI-561: Tier B script entered Execute before cancellation");
+            cts.Cancel();
+
+            var faultRes = await runTask.WaitAsync(TimeSpan.FromSeconds(10));
+            check(!faultRes.Succeeded && faultRes.Events.Any(e => e.Message.Contains("did not stop within grace period", StringComparison.Ordinal)),
+                "UI-561: Cancelled Tier B script deterministically hit stop grace period timeout");
+
+            // Now let the background script throw AFTER ExecutePackageAsync already returned, then force GC finalization.
+            File.WriteAllText(releaseFlag, "1");
+            var throwDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (!File.Exists(throwingFlag) && DateTime.UtcNow < throwDeadline)
+            {
+                await Task.Delay(5);
+            }
+            await Task.Delay(50);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            check(unobservedExceptions.Count == 0,
+                $"UI-561: Cancelled Tier B script faulting after grace period triggers zero UnobservedTaskException (count={unobservedExceptions.Count})");
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= unobservedHandler;
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 
     private static async Task CheckParameterTypesAsync(Action<bool, string> check)

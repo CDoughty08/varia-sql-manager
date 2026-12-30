@@ -551,15 +551,7 @@ public sealed class ConnectionManagerDocument
         // Remove <DTS:Password>, <DTS:ServerPassword>, <DTS:ProxyPassword>, <DTS:FtpPassword>, <DTS:SmtpPassword>,
         // <SSIS:Password>, <EncryptedData>, and any element explicitly marked sensitive/encrypted.
         var toRemove = element.Descendants()
-            .Where(d =>
-                d.Name == SsisNamespaces.Dts + "Password"
-                || d.Name == SsisNamespaces.Dts + "ServerPassword"
-                || d.Name == SsisNamespaces.Dts + "ProxyPassword"
-                || d.Name == SsisNamespaces.Dts + "FtpPassword"
-                || d.Name == SsisNamespaces.Dts + "SmtpPassword"
-                || d.Name == SsisNamespaces.Ssis + "Password"
-                || d.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
-                || IsSensitiveMarked(d))
+            .Where(IsSensitiveElement)
             .ToList();
 
         foreach (var node in toRemove)
@@ -570,6 +562,20 @@ public sealed class ConnectionManagerDocument
             }
         }
     }
+
+    internal static bool IsSensitiveElement(XElement element) =>
+        element.Name == SsisNamespaces.Dts + "Password"
+        || element.Name == SsisNamespaces.Dts + "ServerPassword"
+        || element.Name == SsisNamespaces.Dts + "ProxyPassword"
+        || element.Name == SsisNamespaces.Dts + "FtpPassword"
+        || element.Name == SsisNamespaces.Dts + "SmtpPassword"
+        || element.Name == SsisNamespaces.Ssis + "Password"
+        || element.Name == SsisNamespaces.Ssis + "ServerPassword"
+        || element.Name == SsisNamespaces.Ssis + "ProxyPassword"
+        || element.Name == SsisNamespaces.Ssis + "FtpPassword"
+        || element.Name == SsisNamespaces.Ssis + "SmtpPassword"
+        || element.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
+        || IsSensitiveMarked(element);
 
     internal static bool IsSensitiveMarked(XElement element) =>
         element.Attributes().Any(attr =>
