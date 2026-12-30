@@ -1313,4 +1313,15 @@ describe('a dialog window left open, zoomed, resized and reopened', () => {
     expect(fallbackDialog).not.toBeNull()
     expect(fallbackDialog!.ownerDocument).toBe(document)
   })
+
+  it('renders fallback markup cleanly under renderToStaticMarkup when dialogWindows is disabled', async () => {
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const html = renderToStaticMarkup(createElement(DialogWindow, {
+      kind: 'options',
+      onClose: vi.fn(),
+      children: createElement('form', { role: 'dialog', 'aria-modal': 'true' }, 'SSR body')
+    }))
+    expect(html).toContain('class="modal-backdrop"')
+    expect(html).toContain('SSR body')
+  })
 })

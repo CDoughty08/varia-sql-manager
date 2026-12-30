@@ -393,7 +393,9 @@ export default function DialogWindow({
   const [host, setHost] = useState<Host | null | undefined>(() => workbench?.dialogWindows ? undefined : null)
   const hostRef = useRef<Host | null | undefined>(host)
   hostRef.current = host
-  const [container] = useState<HTMLDivElement | null>(() => typeof document !== 'undefined' ? document.createElement('div') : null)
+  const [container] = useState<HTMLDivElement | null>(() => (
+    typeof document !== 'undefined' && workbench?.dialogWindows ? document.createElement('div') : null
+  ))
   const anchorRef = useRef<HTMLSpanElement | null>(null)
   const adoptedFromChildRef = useRef(false)
   const [maximized, setMaximized] = useState(false)
