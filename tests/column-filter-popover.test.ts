@@ -164,7 +164,7 @@ describe('column filter popover', () => {
     act(() => { condition.value = 'between'; condition.dispatchEvent(new Event('change', { bubbles: true })) })
     await view.settle()
     const selects = Array.from(dialog.querySelectorAll('select'))
-    expect(selects.map(field => field.getAttribute('aria-label'))).toEqual(['Order values by', 'Condition', 'Lowest value', 'Highest value'])
+    expect(selects.map(field => field.getAttribute('aria-label'))).toEqual(['Order Values By', 'Condition', 'Lowest value', 'Highest value'])
     expect.soft(selects.every(field => field.classList.contains('ui-field'))).toBe(true)
     expect(selects.slice(2).map(field => field.options[0]!.textContent)).toEqual(['Lowest value…', 'Highest value…'])
   })
@@ -512,10 +512,10 @@ describe('column filter popover', () => {
       const view = fixture()
       await view.settle()
       // No search: every value's actions, and Invert.
-      expect(actionNames(view)).toEqual(['Tick all (10,000)', 'Untick all (10,000)', 'Invert ticks'])
-      runAction(view, 'Untick all (10,000)')
+      expect(actionNames(view)).toEqual(['Tick All (10,000)', 'Untick All (10,000)', 'Invert Ticks'])
+      runAction(view, 'Untick All (10,000)')
       expect(view.checkboxes()[0]!.getAttribute('aria-checked')).toBe('false')
-      runAction(view, 'Invert ticks')
+      runAction(view, 'Invert Ticks')
       expect(view.checkboxes()[0]!.getAttribute('aria-checked')).toBe('true')
       await answerTicks(view)
       expect(tickCalls(view)).toEqual([{ checked: false, all: true }, { checked: true, invert: true }])
@@ -527,9 +527,9 @@ describe('column filter popover', () => {
       expect([document.activeElement === search, search.value]).toEqual([true, 'v'])
       await act(async () => { vi.advanceTimersByTime(250) })
       await view.settle()
-      expect(actionNames(view)).toEqual(['Tick the matches (10,000)', 'Tick only the matches (10,000)', 'Untick the matches (10,000)', 'Tick all (10,000)', 'Untick all (10,000)'])
-      runAction(view, 'Untick the matches (10,000)')
-      runAction(view, 'Tick only the matches (10,000)')
+      expect(actionNames(view)).toEqual(['Tick the Matches (10,000)', 'Tick Only the Matches (10,000)', 'Untick the Matches (10,000)', 'Tick All (10,000)', 'Untick All (10,000)'])
+      runAction(view, 'Untick the Matches (10,000)')
+      runAction(view, 'Tick Only the Matches (10,000)')
       // Only the matches are ticked now, before any answer.
       expect(view.dialog().textContent).toContain('10,000 ticked.')
       await answerTicks(view)
@@ -549,13 +549,13 @@ describe('column filter popover', () => {
     view.key(values, 'ArrowLeft')
     expect(document.activeElement).toBe(actions)
     const current = () => document.getElementById(actions.getAttribute('aria-activedescendant') ?? '')?.getAttribute('aria-label')
-    expect(current()).toBe('Tick all (10,000)')
+    expect(current()).toBe('Tick All (10,000)')
     view.key(actions, 'ArrowDown')
     view.key(actions, 'Enter')
     await answerTicks(view)
     // The action ran and the focus stayed for the next.
     expect(tickCalls(view)).toEqual([{ checked: false, all: true }])
-    expect([document.activeElement === actions, current()]).toEqual([true, 'Untick all (10,000)'])
+    expect([document.activeElement === actions, current()]).toEqual([true, 'Untick All (10,000)'])
     view.key(actions, 'ArrowRight')
     expect(document.activeElement).toBe(values)
     // Up from the first row, or from the first action, returns to the search.
@@ -577,7 +577,7 @@ describe('column filter popover', () => {
     press(values, 'ArrowDown', { shiftKey: true })
     press(values, 'ArrowDown', { shiftKey: true })
     expect(selectedRows(view)).toEqual(['1', '2', '3'])
-    expect(actionNames(view).slice(0, 3)).toEqual(['Tick the selected (3)', 'Untick the selected (3)', 'Tick only the selected (3)'])
+    expect(actionNames(view).slice(0, 3)).toEqual(['Tick the Selected (3)', 'Untick the Selected (3)', 'Tick Only the Selected (3)'])
     expect(view.dialog().textContent).toContain('3 selected.')
     // Every selected row is ticked: Space unticks them all.
     press(values, ' ')
@@ -591,7 +591,7 @@ describe('column filter popover', () => {
     expect(selectedRows(view)).toEqual(['1', '2', '3', '5'])
     // Ctrl+A selects every row; some are unticked, so Space ticks them all, rows not read included.
     press(values, 'a', { ctrlKey: true })
-    expect(actionNames(view)[0]).toBe('Tick the selected (10,000)')
+    expect(actionNames(view)[0]).toBe('Tick the Selected (10,000)')
     press(values, ' ')
     await answerTicks(view)
     expect(tickCalls(view).at(-1)).toEqual({ checked: true, order: 'count', ranges: [[0, distinct]] })
@@ -622,7 +622,7 @@ describe('column filter popover', () => {
     click(row(8), { ctrlKey: true })
     expect(selectedRows(view)).toEqual(['2', '3', '4', '5', '8'])
     expect(view.list.tick).not.toHaveBeenCalled()
-    runAction(view, 'Tick only the selected (5)')
+    runAction(view, 'Tick Only the Selected (5)')
     await answerTicks(view)
     expect(tickCalls(view)).toEqual([{ checked: false, all: true }, { checked: true, order: 'count', ranges: [[1, 4], [7, 1]] }])
     expect(view.checkboxes().slice(0, 9).map(option => option.getAttribute('aria-checked'))).toEqual(['false', 'true', 'true', 'true', 'true', 'false', 'false', 'true', 'false'])
@@ -683,14 +683,14 @@ describe('column filter popover', () => {
       act(() => view.valueList().focus())
       view.key(view.valueList(), 'ArrowLeft')
       // Arriving shows the highlighted action; the arrows keep it shown.
-      expect(shown.at(-1)).toBe('Tick all (10,000)')
+      expect(shown.at(-1)).toBe('Tick All (10,000)')
       view.key(actionsOf(view), 'End')
-      expect(shown.at(-1)).toBe('Invert ticks')
+      expect(shown.at(-1)).toBe('Invert Ticks')
       // A press from elsewhere scrolls nowhere but to the pressed action, so the list never moves under the pointer.
       act(() => view.valueList().focus())
       shown.length = 0
-      runAction(view, 'Tick all (10,000)')
-      expect(shown).toEqual(['Tick all (10,000)'])
+      runAction(view, 'Tick All (10,000)')
+      expect(shown).toEqual(['Tick All (10,000)'])
       await answerTicks(view)
       expect(tickCalls(view).at(-1)).toEqual({ checked: true, all: true })
     } finally { Element.prototype.scrollIntoView = own }
@@ -742,8 +742,8 @@ describe('column filter popover', () => {
       const fresh = fixture()
       await fresh.settle()
       setSearchOn(fresh, '  v00')
-      expect(actionNames(fresh)).toEqual(['Tick the matches', 'Tick only the matches', 'Untick the matches', 'Tick all (10,000)', 'Untick all (10,000)'])
-      runAction(fresh, 'Tick only the matches')
+      expect(actionNames(fresh)).toEqual(['Tick the Matches', 'Tick Only the Matches', 'Untick the Matches', 'Tick All (10,000)', 'Untick All (10,000)'])
+      runAction(fresh, 'Tick Only the Matches')
       await fresh.settle()
       expect(tickCalls(fresh)).toEqual([{ checked: false, all: true }])
       // Resolve Tick #1 with checked: 0 — the UI must NOT flash "0 ticked" while Tick #2 is queued behind it.
@@ -766,11 +766,11 @@ describe('column filter popover', () => {
       await act(async () => { vi.advanceTimersByTime(200) })
       await view.settle()
       expect(view.reads.at(-1)?.o.search).toBe('  v0')
-      expect(actionNames(view)[1]).toBe('Tick only the matches (10,000)')
+      expect(actionNames(view)[1]).toBe('Tick Only the Matches (10,000)')
       setSearchOn(view, '  v00')
       // Stale (10,000) count must disappear immediately before the 200 ms debounce fires.
-      expect(actionNames(view)[1]).toBe('Tick only the matches')
-      runAction(view, 'Tick only the matches')
+      expect(actionNames(view)[1]).toBe('Tick Only the Matches')
+      runAction(view, 'Tick Only the Matches')
       await view.settle()
       await act(async () => { view.tickRequests.shift()!.resolve({ checked: 0, nullsChecked: true }); await Promise.resolve() })
       await view.settle()
@@ -797,7 +797,7 @@ describe('column filter popover', () => {
       })
       await view.settle()
       const foot = () => view.dialog().querySelector('.column-filter-body + .column-filter-note')?.textContent
-      expect(actionNames(view)).toEqual(['Tick all (68)', 'Untick all (68)', 'Invert ticks'])
+      expect(actionNames(view)).toEqual(['Tick All (68)', 'Untick All (68)', 'Invert Ticks'])
       expect(foot()).toBe('67 values and NULL in 100 rows. 68 ticked.')
       // Searching "null" matches NULL (1 match) and agrees with Tick the matches (1).
       const search = view.dialog().querySelector('input[type="search"]') as HTMLInputElement
@@ -819,7 +819,7 @@ describe('column filter popover', () => {
       withU = 11
       await type('u')
       expect(foot()).toBe('11 of 67 values and NULL match. 68 ticked.')
-      expect(actionNames(view)).toContain('Tick the matches (12)')
+      expect(actionNames(view)).toContain('Tick the Matches (12)')
       await type('')
       // Unticking NULL reduces the ticked count by 1 so both counts stay in agreement.
       const nullRow = view.checkboxes()[0]

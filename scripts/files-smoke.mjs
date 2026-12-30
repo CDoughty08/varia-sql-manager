@@ -234,7 +234,7 @@ try {
   // 7b. Save files with a specific encoding: a new query says, and is saved in, the Save encoding; a legacy file is
   // converted to it without Save as Unicode. A file already open keeps showing what it was read as until it is saved.
   expect(await page.evaluate(() => window.varia.updateSettings({ 'environment.documents.saveWithSpecificEncoding': true, 'environment.documents.saveEncoding': 'utf16be' }))).toMatchObject({ ok: true })
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   await expect(encodingStatus(page)).toHaveText('UTF-16 BE')
   await textbox().focus()
   await page.keyboard.insertText('SELECT 5')
@@ -255,7 +255,7 @@ try {
   await expect(encodingStatus(page)).toHaveText('UTF-16 BE')
   expect(await prompts()).toEqual([])
   expect(await page.evaluate(() => window.varia.updateSettings({ 'environment.documents.saveWithSpecificEncoding': null, 'environment.documents.saveEncoding': null }))).toMatchObject({ ok: true })
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   await expect(encodingStatus(page)).toHaveText('UTF-8')
   await page.keyboard.press(mac ? 'Meta+W' : 'Control+W')
   await expect(activeTab()).toHaveAttribute('aria-label', 'converted.sql')
@@ -265,7 +265,7 @@ try {
   // and the last, untitled one asks in turn; all end clean.
   await selectOpenDocument(page, 'mixed.sql')
   await typeAtEnd('\nSELECT 3')
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   await textbox().focus()
   await page.keyboard.insertText('SELECT 4')
   await expect(unsavedMark(activeTab())).toHaveCount(1)
@@ -336,7 +336,7 @@ try {
   await expect(queryBar().locator(part.queryStatusText)).toHaveText('Query executed successfully.')
   // The results head's icon for the same outcome.
   await expect(queryBar().locator(part.queryState).locator('[data-icon="pass"]')).toHaveCount(1)
-  await expect(queryFact(page, 'time')).toHaveText(/^Elapsed time: \d\d:\d\d:\d\d$/)
+  await expect(queryFact(page, 'time')).toHaveText(/^Elapsed Time: \d\d:\d\d:\d\d$/)
   await expect(queryFact(page, 'rows')).toHaveText('Rows: 10 rows')
   expect(await page.evaluate(() => window.varia.updateSettings({ 'textEditor.statusBar.location': 'top', 'textEditor.statusBar.showRowCount': false, 'textEditor.statusBar.showLogin': false }))).toMatchObject({ ok: true })
   await expect(queryBar()).toHaveAttribute('data-location', 'top')
@@ -527,7 +527,7 @@ try {
   /** How many of the kept copies hold `text`. */
   const keptWith = async text => (await Promise.all((await readdir(recoveryFolder)).map(name => readFile(join(recoveryFolder, name), 'utf8')))).filter(content => content.includes(text)).length
   await typeAtEnd(' -- recover by filename')
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   await textbox().focus()
   await page.keyboard.insertText('SELECT 15 AS recovered')
   await expect(unsavedMark(activeTab())).toHaveCount(1)
@@ -607,7 +607,7 @@ try {
   expect(await readdir(recoveryFolder)).toEqual([])
   console.log('Files checks: a copy written as a reload replaces the page is offered by the reloaded workbench.')
   // A normal exit (Don't Save) deletes the window's copies before the app quits.
-  await toolbarButton(page, 'New query').click()
+  await toolbarButton(page, 'New Query').click()
   await textbox().focus()
   await page.keyboard.insertText('SELECT 16')
   await page.evaluate(() => window.__variaRecovery.flush())

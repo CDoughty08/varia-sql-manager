@@ -101,7 +101,7 @@ export function LastRunPanel({ state, model, run, selected: at, service, pick }:
       <dl className="agent-flow-facts">
         <div className="agent-flow-fact"><dt>Started</dt><dd>{selected.started || '—'} (server time)</dd></div>
         <div className="agent-flow-fact"><dt>Duration</dt><dd>{selected.duration || (runIsInProgress(selected) ? 'In progress' : '—')}{usual !== undefined && ` · usual ${durationText(usual)}`}</dd></div>
-        {by && <div className="agent-flow-fact"><dt>Invoked by</dt><dd>{by}</dd></div>}
+        {by && <div className="agent-flow-fact"><dt>Invoked By</dt><dd>{by}</dd></div>}
         <div className="agent-flow-fact"><dt>Outcome</dt><dd data-tone={selected.tone || undefined}>
           {selected.tone === 'error' && failed ? <span className="agent-step-bad">{`Failed at step ${placed(run.passes.find(pass => pass.rows.includes(failed))?.at ?? -1, failed.stepId)} (${failed.name})`}</span> : runSummary(selected)}
           {(outcomeRow?.message || selected.message) && <span className="field-note agent-flow-agent-message">{`Agent: ${outcomeRow?.message || selected.message}`}</span>}
@@ -163,14 +163,14 @@ export function LiveRunPanel({ state, model, run, flow, service }: { readonly st
         <dl className="agent-flow-facts">
           <div className="agent-flow-fact"><dt>State</dt><dd className="agent-flow-running">{`${current!.retrying ? 'Between retries' : 'Executing'}${current!.seconds !== undefined ? ` · ${durationText(current!.seconds)}` : ''}${current!.usual !== undefined ? ` of usual ${durationText(current!.usual)}` : ''}`}
             {current!.seconds !== undefined && current!.usual !== undefined && current!.seconds > current!.usual && <span className="agent-step-tag" data-tone="warning">Longer than usual</span>}</dd></div>
-          <div className="agent-flow-fact"><dt>On success</dt><dd><span className="agent-step-ok"><Icon name="check" /></span>{` ${nextWords(flow, step, 'success')}`}</dd></div>
-          <div className="agent-flow-fact"><dt>On failure</dt><dd><span className="agent-step-bad"><Icon name="close" /></span>{` ${nextWords(flow, step, 'fail')}`}</dd></div>
+          <div className="agent-flow-fact"><dt>On Success</dt><dd><span className="agent-step-ok"><Icon name="check" /></span>{` ${nextWords(flow, step, 'success')}`}</dd></div>
+          <div className="agent-flow-fact"><dt>On Failure</dt><dd><span className="agent-step-bad"><Icon name="close" /></span>{` ${nextWords(flow, step, 'fail')}`}</dd></div>
         </dl>
       </>}
       {run.reading ? <Reading service={service} id={state.id} words="Reading the run's steps…" /> : !run.known && <p className="field-note">{jobHistoryCopy.runningUnknown}</p>}
     </section>
     <p className="agent-job-history-actions">
-      <button type="button" className="danger" disabled={!service.canStop(state.id)} onClick={() => void commands.execute('agentJob.stop', { tabId: state.id }, 'toolbar')}><Icon name="debug-stop" />Stop job</button>
+      <button type="button" className="danger" disabled={!service.canStop(state.id)} onClick={() => void commands.execute('agentJob.stop', { tabId: state.id }, 'toolbar')}><Icon name="debug-stop" />Stop Job</button>
       <span className="field-note">Stop sends sp_stop_job; the run is recorded as Canceled.</span>
     </p>
     <p className="field-note">{`Live run turns on when the job starts and goes back to the view you had when it ends.${view?.usual?.job !== undefined ? ` The job usually takes ${durationText(view.usual.job)}.` : ''}`}</p>
@@ -182,7 +182,7 @@ function RunPicker({ state, service }: { readonly state: JobDocumentState; reado
   const view = service.history.get(state.id)
   const runs = view?.runs ?? []
   const selected = view?.selected ? historyRunKeyText(view.selected) : ''
-  return <select className="property-input agent-flow-run" aria-label="Run to draw" value={selected} disabled={!runs.length}
+  return <select className="property-input agent-flow-run" aria-label="Run to Draw" value={selected} disabled={!runs.length}
     onChange={event => { const run = runs.find(item => historyRunKeyText(item.key) === event.target.value); if (run) service.history.selectRun(state.id, run.key) }}>
     {!runs.length && <option value="">{view?.loaded ? view.failedOnly ? 'No failed runs' : 'No runs yet' : 'Reading runs…'}</option>}
     {runs.map(run => <option key={historyRunKeyText(run.key)} value={historyRunKeyText(run.key)}>{`${run.started} · ${runIsInProgress(run) ? 'In progress' : run.outcome}${run.duration ? ` · ${run.duration}` : ''}`}</option>)}

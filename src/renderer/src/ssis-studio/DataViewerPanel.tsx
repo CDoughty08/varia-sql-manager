@@ -149,14 +149,14 @@ function ExportQuestion({ anchor, pathName, format, transposed, onFormat, onExpo
     if (windows.activeElement()?.closest(`.${exportPopoverClass}`)) focusLost.current()
   }, [])
   return <StateChipPopover open anchor={anchor} tone="warning" placement="above" align="end" autoFocusPopover onOpenChange={next => { if (!next) onCancel() }}
-    popoverClassName={exportPopoverClass} popoverRole="alertdialog" popoverAriaLabel="Export Data Viewer rows" popoverAriaDescribedBy={`${id}-notice`}>
+    popoverClassName={exportPopoverClass} popoverRole="alertdialog" popoverAriaLabel="Export Data Viewer Rows" popoverAriaDescribedBy={`${id}-notice`}>
     {dismiss => <div className="ssis-dv-export">
       <Icon name="warning" className="state-chip-popover-icon" />
       <p id={`${id}-notice`}>
-        <strong>Sensitive Data Notice:</strong> Buffered Data Viewer rows from <code>{pathName}</code> may contain sensitive pipeline data (PII, tokens, or business secrets). Export writes plaintext {format.toUpperCase()}{transposed ? ' (transposed)' : ''} to disk.
+        <strong>Sensitive data notice:</strong> Buffered Data Viewer rows from <code>{pathName}</code> may contain sensitive pipeline data (PII, tokens, or business secrets). Export writes plaintext {format.toUpperCase()}{transposed ? ' (transposed)' : ''} to disk.
       </p>
       <div className="ssis-dv-export-actions">
-        <Segmented id={`${id}-format`} label="Data Viewer export format" value={format} segments={exportFormats} onChange={next => onFormat(next as SsisDataViewerExportFormat)} />
+        <Segmented id={`${id}-format`} label="Data Viewer Export Format" value={format} segments={exportFormats} onChange={next => onFormat(next as SsisDataViewerExportFormat)} />
         <button type="button" className="ui-button primary" onClick={onExport}>
           <Icon name="export" />
           <span>Choose File &amp; Export</span>
@@ -556,7 +556,7 @@ export default function DataViewerPanel({
       {findOpen && activeEntry && <div className="ssis-dv-find-bar" role="search" aria-label="Find in Data Viewer">
         <SearchField
           inputRef={findInputRef}
-          label="Find in Data Viewer rows"
+          label="Find in Data Viewer Rows"
           placeholder="Find in buffered rows"
           value={findQuery}
           onChange={setFindQuery}

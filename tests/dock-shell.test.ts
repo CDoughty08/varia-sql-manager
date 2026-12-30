@@ -211,7 +211,7 @@ describe('DockShell shared outer dock', () => {
       const { saveLayouts } = await open('save')
       expect(document.activeElement).toBe(field())
       expect(field().value).toBe('')
-      expect(primary()).toEqual(['Save layout'])
+      expect(primary()).toEqual(['Save Layout'])
       type('First')
       expect(document.body.querySelector('#layout-replaces')?.textContent).toContain('replaces')
       type('Third')
@@ -231,7 +231,7 @@ describe('DockShell shared outer dock', () => {
       await open('load')
       expect(document.activeElement).toBe(list())
       expect(list().value).toBe(saved[0].id)
-      expect(primary()).toEqual(['Load layout'])
+      expect(primary()).toEqual(['Load Layout'])
       choose(saved[1].id)
       expect(field().value).toBe('')
       const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
@@ -258,7 +258,7 @@ describe('DockShell shared outer dock', () => {
 
     it('starts at Import when there is nothing to load, and says how panels move', async () => {
       await open('load', [])
-      expect(document.activeElement?.textContent).toBe('Import layout…')
+      expect(document.activeElement?.textContent).toBe('Import Layout…')
       expect(document.body.querySelector('.layout-dialog')?.textContent).toContain('Panel Tabs')
       expect(document.body.querySelector('.layout-dialog')?.textContent).not.toContain('headers')
     })
@@ -480,7 +480,7 @@ describe('DockShell shared outer dock', () => {
     // From the dialog, which has the focus until Done: the layout loaded closes the panel that had it before.
     const press = (name: string) => run(() => [...document.querySelectorAll<HTMLButtonElement>('.layout-dialog button')].find(button => button.textContent === name)!.click())
     await run(() => handle.manage('load'))
-    await press('Load layout')
+    await press('Load Layout')
     expect(handle.location('solutionExplorer')).toBe('closed')
     expect(document.activeElement?.closest('.layout-dialog')).toBeTruthy()
     await press('Done')
@@ -667,7 +667,7 @@ describe('DockShell shared outer dock', () => {
     const come = async (there: boolean) => { main.mockReturnValue(!there); child.state.front = there; if (there) child.fire('focus'); else window.dispatchEvent(new Event('focus')); await drawFrames() }
     const press = async (name: string) => { window.dispatchEvent(new Event('pointerdown')); act(() => [...document.querySelectorAll<HTMLButtonElement>('.layout-dialog button')].find(button => button.textContent === name)!.click()); await flushMicrotasks() }
     act(() => handleRef.current!.manage('load'))
-    await press('Load layout')
+    await press('Load Layout')
     child.page.querySelector('[data-testid="search"]')!.append(child.page.createElement('button'))
     await drawFrames()
     if (opensInFront) {
@@ -817,7 +817,7 @@ describe('DockShell shared outer dock', () => {
     // Its window always draws a tab with its name and Close, for Properties and Column Lineage to show none of their own.
     expect(f.ssisPanes.hasOuterTab('variables')).toBe(true)
     expect(handleRef.current?.location('variables')).toBe('window')
-    expect(childDoc.querySelector('button[aria-label="Move back into main window"] [data-icon]')?.getAttribute('data-icon')).toBe('window-return')
+    expect(childDoc.querySelector('button[aria-label="Move Back into Main Window"] [data-icon]')?.getAttribute('data-icon')).toBe('window-return')
 
     const popoutCloseBtn = childDoc.querySelector<HTMLButtonElement>('.popout-tab-close')
     expect(popoutCloseBtn).not.toBeNull()
@@ -978,11 +978,11 @@ describe('DockShell shared outer dock', () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'AllFour')
       nameInput.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    const saveBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent === 'Save layout')!
+    const saveBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent === 'Save Layout')!
     await act(async () => { saveBtn.click(); await Promise.resolve() })
     expect(document.body.querySelector('.layout-notice')?.textContent).toContain('Layout saved.')
 
-    const loadBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent === 'Load layout')!
+    const loadBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent === 'Load Layout')!
     expect(loadBtn.disabled).toBe(false)
     await act(async () => { loadBtn.click(); await Promise.resolve() })
     // Concurrent zero-drop applyAsync returns false while first reset is still in flight (no 'Layout loaded.' notice).

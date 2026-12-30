@@ -194,28 +194,37 @@ internal sealed class ProtocolHost
 
     private int? Request(FrameHeader header, byte[] body)
     {
-        string method;
-        int start, length;
-        long? credit;
-        try { (method, start, length, credit) = Envelope(body); }
-        catch (ProtocolException error) { return Fatal("PROTOCOL_ERROR", "Invalid request envelope (" + error.Code + ").", ExitProtocolError, "envelope " + error.Code); }
-        if (header.Id == 0 || contexts.ContainsKey(header.Id)) return Fatal("PROTOCOL_ERROR", "Invalid request id.", ExitProtocolError, "request id");
-        if (start < 0)
+        var handedOff = false;
+        try
         {
-            Respond(Error(header.Id, "INVALID_PARAMS", "Invalid request parameters."), stream: false);
+            string method;
+            int start, length;
+            long? credit;
+            try { (method, start, length, credit) = Envelope(body); }
+            catch (ProtocolException error) { return Fatal("PROTOCOL_ERROR", "Invalid request envelope (" + error.Code + ").", ExitProtocolError, "envelope " + error.Code); }
+            if (header.Id == 0 || contexts.ContainsKey(header.Id)) return Fatal("PROTOCOL_ERROR", "Invalid request id.", ExitProtocolError, "request id");
+            if (start < 0)
+            {
+                Respond(Error(header.Id, "INVALID_PARAMS", "Invalid request parameters."), stream: false);
+                return null;
+            }
+            if (contexts.Count >= options.MaxInFlight)
+            {
+                Respond(Error(header.Id, "BUSY", "The backend is busy. Retry after a running operation finishes."), stream: credit is not null);
+                return null;
+            }
+            var context = new RequestContext(header.Id, method, dispatcher!.LaneOf(method), header.Arg, credit, Cancelled, SendData, SendEvent, SendCreditedEvent);
+            contexts[header.Id] = context;
+            var task = Task.Run(() => HandleAsync(context, body, start, length));
+            handedOff = true;
+            work[task] = 0;
+            _ = task.ContinueWith(done => work.TryRemove(done, out _), TaskScheduler.Default);
             return null;
         }
-        if (contexts.Count >= options.MaxInFlight)
+        finally
         {
-            Respond(Error(header.Id, "BUSY", "The backend is busy. Retry after a running operation finishes."), stream: credit is not null);
-            return null;
+            if (!handedOff) CryptographicOperations.ZeroMemory(body);
         }
-        var context = new RequestContext(header.Id, method, dispatcher!.LaneOf(method), header.Arg, credit, Cancelled, SendData, SendEvent, SendCreditedEvent);
-        contexts[header.Id] = context;
-        var task = Task.Run(() => HandleAsync(context, body, start, length));
-        work[task] = 0;
-        _ = task.ContinueWith(done => work.TryRemove(done, out _), TaskScheduler.Default);
-        return null;
     }
 
     /// <summary>The envelope { method: str ≤ 64 bytes, params: map, credit?: uint }. Only its structure is checked here;
@@ -271,7 +280,7 @@ internal sealed class ProtocolHost
             try { parameters = JsonBridge.ParseControl(body.AsSpan(start, length), sensitive); }
             catch (ProtocolException) { throw new RequestException("INVALID_PARAMS", "Invalid request parameters."); }
             // The frame body holds the secret in clear text; managed strings made from it cannot be zeroed.
-            finally { if (sensitive) Array.Clear(body); }
+            finally { if (sensitive) CryptographicOperations.ZeroMemory(body); }
             var lane = context.Lane switch { RequestLane.Metadata => metadataSlots, RequestLane.Results => resultSlots, _ => null };
             if (lane is not null)
             {
@@ -301,8 +310,17 @@ internal sealed class ProtocolHost
             }
             if (won)
             {
-                context.Committed?.Invoke();
-                Respond(answer, context.IsStream, sensitiveResponse);
+                var queued = false;
+                try
+                {
+                    context.Committed?.Invoke();
+                    Respond(answer, context.IsStream, sensitiveResponse);
+                    queued = true;
+                }
+                finally
+                {
+                    if (!queued && sensitiveResponse) CryptographicOperations.ZeroMemory(answer);
+                }
             }
             else
             {

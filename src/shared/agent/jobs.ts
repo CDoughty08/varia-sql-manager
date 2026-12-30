@@ -69,8 +69,8 @@ export interface AgentJobTile {
 const statusLabel = (code: number) => executionStatuses.find(status => status.code === code)!.label
 export const agentJobTiles: readonly AgentJobTile[] = [
   { id: 'running', label: 'Running', series: 0, tone: 'accent', applies: { view: 'running' }, live: true },
-  { id: 'failed', label: 'Last run failed', series: 1, tone: 'error', applies: { view: 'failed' }, live: false },
-  { id: 'betweenRetries', label: 'Between retries', series: 2, tone: 'warning', applies: { status: statusLabel(3) }, live: true },
+  { id: 'failed', label: 'Last Run Failed', series: 1, tone: 'error', applies: { view: 'failed' }, live: false },
+  { id: 'betweenRetries', label: 'Between Retries', series: 2, tone: 'warning', applies: { status: statusLabel(3) }, live: true },
   { id: 'disabled', label: 'Disabled', series: 3, applies: { view: 'disabled' }, live: false }
 ]
 
@@ -151,9 +151,9 @@ export const agentBulkTitles: { readonly [V in AgentBulkVerb | AgentBulkFormVerb
   stopJob: { button: 'Stop', dialog: 'Stop Jobs', line: 'Stop' },
   enable: { button: 'Enable', dialog: 'Enable Jobs', line: 'Enable' },
   disable: { button: 'Disable', dialog: 'Disable Jobs', line: 'Disable' },
-  changeOwner: { button: 'Change Owner…', dialog: 'Change Job Owner', line: 'Change owner' },
-  attachSchedule: { button: 'Attach Schedule…', dialog: 'Attach Schedule', line: 'Attach schedule' },
-  changeCategory: { button: 'Change Category…', dialog: 'Change Job Category', line: 'Change category' }
+  changeOwner: { button: 'Change Owner…', dialog: 'Change Job Owner', line: 'Change Owner' },
+  attachSchedule: { button: 'Attach Schedule…', dialog: 'Attach Schedule', line: 'Attach Schedule' },
+  changeCategory: { button: 'Change Category…', dialog: 'Change Job Category', line: 'Change Category' }
 }
 /** The most jobs one bulk verb may name: Change category takes every job the list can hold (agentLimits.listRows); the others
  *  agentLimits.startJobs, as they start, stop or rewrite jobs. */

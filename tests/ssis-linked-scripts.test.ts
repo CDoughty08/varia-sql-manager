@@ -1000,7 +1000,7 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
     expect(inspector?.textContent).toContain('1 missing or invalid')
 
     // Bind missing AuditSummary output slot and click Save Bindings
-    const outputInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind output variable AuditSummary"]')
+    const outputInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind Output Variable AuditSummary"]')
     expect(outputInput).not.toBeNull()
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -1048,7 +1048,7 @@ describe('PR 6A UI — SolutionExplorer, ScriptBindingInspector & ScriptEditorTa
         onSaveBindings: onSaveFails
       })
     )
-    const retryInput = retryHost.querySelector<HTMLInputElement>('input[aria-label="Bind output variable AuditSummary"]')!
+    const retryInput = retryHost.querySelector<HTMLInputElement>('input[aria-label="Bind Output Variable AuditSummary"]')!
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
       setter.call(retryInput, 'User::RetryVar')

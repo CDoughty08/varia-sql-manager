@@ -119,7 +119,7 @@ export default function SsisStudioLinkDialog() {
               onClick={() => { returnFocusRef.current = null; void ssisDbBridge.useCandidateForPrompt() }}
             >
               <Icon name="ssis-package" />
-              <span>Use {prompt.candidate.packageName} ({prompt.candidate.projectName ?? 'open'}) anyway</span>
+              <span>Use {prompt.candidate.packageName} ({prompt.candidate.projectName ?? 'open'}) Anyway</span>
             </button>}
             <button
               type="button"

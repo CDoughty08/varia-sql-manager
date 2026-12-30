@@ -45,7 +45,7 @@ describe('Filter Settings form', () => {
     const host = document.body.appendChild(document.createElement('div')), root = createRoot(host)
     try {
       await act(async () => { root.render(createElement(WorkbenchProvider, { workbench: { explorer } as unknown as Workbench, children: createElement(FilterDialog, { folderId: 1 }) })) })
-      const line = host.querySelector('.filter-problem')!, second = host.querySelector<HTMLInputElement>('[aria-label$=", second date"]')!
+      const line = host.querySelector('.filter-problem')!, second = host.querySelector<HTMLInputElement>('[aria-label$=", Second Date"]')!
       expect([line.getAttribute('role'), line.textContent]).toEqual(['status', ''])
       second.focus()
       await act(async () => { host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })

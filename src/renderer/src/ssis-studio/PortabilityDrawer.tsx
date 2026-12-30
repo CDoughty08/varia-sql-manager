@@ -349,7 +349,7 @@ export default function PortabilityDrawer({
             className="ui-button icon-button"
             disabled={loading}
             title="Re-analyze package portability"
-            aria-label="Re-analyze portability"
+            aria-label="Re-analyze Portability"
             onClick={onReanalyze}
           >
             <Icon name={loading ? 'loading' : 'refresh'} spin={loading} />
@@ -406,7 +406,7 @@ export default function PortabilityDrawer({
                 : (summary.hybridBlockedReasons.join(' | ') || 'Hybrid split execution is not applicable for this package.')}
             >
               <Icon name={summary.hybridEligible ? 'zap' : 'info'} />
-              <span>{summary.hybridEligible ? 'Hybrid Split Eligible' : 'Hybrid Split N/A'}</span>
+              <span>{summary.hybridEligible ? 'Hybrid Split eligible' : 'Hybrid Split N/A'}</span>
             </span>
           </div>
 
@@ -474,7 +474,7 @@ export default function PortabilityDrawer({
           <div className="ssis-port-verdict-top">
             <Icon name={verdict.canExecute ? 'pass' : 'error'} />
             <div className="ssis-port-verdict-text">
-              <strong>{verdict.canExecute ? 'Ready on Selected Target' : 'Blocked on Selected Target'}</strong>
+              <strong>{verdict.canExecute ? 'Ready on selected target' : 'Blocked on selected target'}</strong>
               <p>{verdict.summary}</p>
             </div>
           </div>
@@ -507,10 +507,10 @@ export default function PortabilityDrawer({
         </div>}
 
         <div className="ssis-port-filters">
-          <SearchField className="ssis-port-search" label="Filter portability findings" placeholder="Filter rule, node, or component" value={searchQuery} onChange={setSearchQuery} />
+          <SearchField className="ssis-port-search" label="Filter Portability Findings" placeholder="Filter rule, node, or component" value={searchQuery} onChange={setSearchQuery} />
           <select
             className="ssis-port-category-select"
-            aria-label="Filter by portability category"
+            aria-label="Filter by Portability Category"
             value={effectiveCategoryFilter}
             onChange={e => setCategoryFilter(e.target.value)}
           >
@@ -645,13 +645,13 @@ export default function PortabilityDrawer({
           <div className="ssis-port-mig-hdr-right">
             <span className={`ssis-port-tier-pill ${migrationPreview.canMigrate ? 'is-native' : 'is-blocker'}`}>
               <Icon name={migrationPreview.canMigrate ? 'pass' : 'error'} />
-              <span>{migrationPreview.canMigrate ? 'Ready to Migrate' : 'Migration Blocked'}</span>
+              <span>{migrationPreview.canMigrate ? 'Ready to migrate' : 'Migration blocked'}</span>
             </span>
             <button
               type="button"
               className="ui-button icon-button"
               disabled={migrationApplying}
-              aria-label="Close migration preview"
+              aria-label="Close Migration Preview"
               onClick={() => setMigrationPreview(null)}
             >
               <Icon name="close" />
@@ -663,7 +663,7 @@ export default function PortabilityDrawer({
           {migrationPreview.blockers.length > 0 && <div className="ssis-port-mig-callout is-blocker" role="alert">
             <div className="ssis-port-mig-callout-hdr">
               <Icon name="error" />
-              <strong>{migrationPreview.blockers.length} Windows-Only API Blocker{migrationPreview.blockers.length === 1 ? '' : 's'}</strong>
+              <strong>{migrationPreview.blockers.length} Windows-only API blocker{migrationPreview.blockers.length === 1 ? '' : 's'}</strong>
             </div>
             <ul>
               {migrationPreview.blockers.map((b, idx) => (
@@ -675,7 +675,7 @@ export default function PortabilityDrawer({
           {migrationPreview.warnings.length > 0 && <div className="ssis-port-mig-callout is-warn">
             <div className="ssis-port-mig-callout-hdr">
               <Icon name="warning" />
-              <strong>{migrationPreview.warnings.length} Review Note{migrationPreview.warnings.length === 1 ? '' : 's'}</strong>
+              <strong>{migrationPreview.warnings.length} Review note{migrationPreview.warnings.length === 1 ? '' : 's'}</strong>
             </div>
             <ul>
               {migrationPreview.warnings.map((w, idx) => (
@@ -685,7 +685,7 @@ export default function PortabilityDrawer({
           </div>}
 
           {migrationPreview.changes.length > 0 && <div className="ssis-port-mig-changes">
-            <strong>Roslyn Rewrites:</strong>
+            <strong>Roslyn rewrites:</strong>
             <ul>
               {migrationPreview.changes.map((ch, idx) => (
                 <li key={idx}>{ch}</li>
@@ -719,7 +719,7 @@ export default function PortabilityDrawer({
               beforeLabel="Tier A (net472)"
               afterLabel="Tier B (.NET)"
               height={320}
-              ariaLabel={`Tier A to Tier B C# migration diff for ${activeMigrationFile.relativePath}`}
+              ariaLabel={`Tier A to Tier B C# Migration Diff for ${activeMigrationFile.relativePath}`}
             />
           </div>}
         </div>

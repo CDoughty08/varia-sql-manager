@@ -330,8 +330,8 @@ export default function ExecuteSqlEditor({
               <button
                 type="button"
                 className={`ssis-ed-fx-btn${exprFor('Connection') ? ' has-expr' : ''}`}
-                aria-label="Edit Connection property expression"
-                title="Edit Connection property expression"
+                aria-label="Edit Connection Property Expression"
+                title="Edit Connection Property Expression"
                 onClick={() => { void handleOpenFx('Connection') }}
               >
                 <Icon name="ssis-expression" />
@@ -413,8 +413,8 @@ export default function ExecuteSqlEditor({
               <button
                 type="button"
                 className={`ssis-ed-fx-btn${exprFor('TimeOut') ? ' has-expr' : ''}`}
-                aria-label="Edit TimeOut property expression"
-                title="Edit TimeOut property expression"
+                aria-label="Edit TimeOut Property Expression"
+                title="Edit TimeOut Property Expression"
                 onClick={() => { void handleOpenFx('TimeOut') }}
               >
                 <Icon name="ssis-expression" />
@@ -534,7 +534,7 @@ export default function ExecuteSqlEditor({
       {tab === 'parameters' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Parameter Mappings</strong>
+            <strong>Parameter mappings</strong>
             <span className="ssis-ed-hint">Bind SSIS variables to positional (?) or named (@Param) query parameters.</span>
           </div>
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={xmlReadOnly} onClick={addParameterRow}>
@@ -562,7 +562,7 @@ export default function ExecuteSqlEditor({
                 <td>
                   <VariableNameField
                     {...parameterVariables.fieldOf(row.id)}
-                    label="Parameter variable name"
+                    label="Parameter Variable Name"
                     listId={row.direction === 'Input' ? variableListId : `${variableListId}-writable`}
                     options={availableVariables}
                     disabled={xmlReadOnly}
@@ -573,7 +573,7 @@ export default function ExecuteSqlEditor({
                 <td>
                   <select
                     className="ui-field ssis-ed-dir-select"
-                    aria-label="Parameter direction"
+                    aria-label="Parameter Direction"
                     disabled={xmlReadOnly}
                     value={row.direction}
                     onChange={event => updateParameterRow(row.id, { direction: event.target.value as SqlParameterDirection })}
@@ -584,7 +584,7 @@ export default function ExecuteSqlEditor({
                 <td>
                   <select
                     className="ui-field ssis-ed-type-select"
-                    aria-label="Parameter data type"
+                    aria-label="Parameter Data Type"
                     disabled={xmlReadOnly}
                     value={row.dataType}
                     onChange={event => updateParameterRow(row.id, { dataType: event.target.value })}
@@ -597,7 +597,7 @@ export default function ExecuteSqlEditor({
                   <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Parameter ordinal or name"
+                    aria-label="Parameter Ordinal or Name"
                     disabled={xmlReadOnly}
                     value={row.parameterName}
                     onChange={event => updateParameterRow(row.id, { parameterName: event.target.value })}
@@ -607,7 +607,7 @@ export default function ExecuteSqlEditor({
                   <input
                     type="text"
                     className="ui-field ssis-ed-mono ssis-ed-num-sm"
-                    aria-label="Parameter size"
+                    aria-label="Parameter Size"
                     disabled={xmlReadOnly}
                     value={row.parameterSize}
                     onChange={event => updateParameterRow(row.id, { parameterSize: event.target.value })}
@@ -617,7 +617,7 @@ export default function ExecuteSqlEditor({
                   <button
                     type="button"
                     className="ui-button icon-button"
-                    aria-label="Remove parameter mapping"
+                    aria-label="Remove Parameter Mapping"
                     disabled={xmlReadOnly}
                     onClick={() => removeParameterRow(row.id)}
                   >
@@ -633,7 +633,7 @@ export default function ExecuteSqlEditor({
       {tab === 'resultSet' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Result Set Mappings</strong>
+            <strong>Result set mappings</strong>
             <span className="ssis-ed-hint">
               {config.resultSet === 'None'
                 ? 'Set ResultSet mode to SingleRow, FullResultSet, or XML on the General tab to populate variables.'
@@ -664,7 +664,7 @@ export default function ExecuteSqlEditor({
                   <input
                     type="text"
                     className="ui-field ssis-ed-mono"
-                    aria-label="Result name"
+                    aria-label="Result Name"
                     disabled={xmlReadOnly}
                     value={row.resultName}
                     onChange={event => updateResultRow(row.id, { resultName: event.target.value })}
@@ -676,7 +676,7 @@ export default function ExecuteSqlEditor({
                 <td>
                   <VariableNameField
                     {...resultVariables.fieldOf(row.id)}
-                    label="Result target variable"
+                    label="Result Target Variable"
                     listId={`${variableListId}-writable`}
                     options={availableVariables}
                     disabled={xmlReadOnly}
@@ -688,7 +688,7 @@ export default function ExecuteSqlEditor({
                   <button
                     type="button"
                     className="ui-button icon-button"
-                    aria-label="Remove result mapping"
+                    aria-label="Remove Result Mapping"
                     disabled={xmlReadOnly}
                     onClick={() => removeResultRow(row.id)}
                   >
@@ -704,13 +704,13 @@ export default function ExecuteSqlEditor({
       {tab === 'expressions' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Property Expressions (&lt;DTS:PropertyExpression&gt;)</strong>
+            <strong>Property expressions (&lt;DTS:PropertyExpression&gt;)</strong>
             <span className="ssis-ed-hint">Dynamically override task properties at runtime via SSIS expressions.</span>
           </div>
           <div className="ssis-ed-inline-add">
             <select
               className="ui-field"
-              aria-label="Property to add expression for"
+              aria-label="Property to Add Expression For"
               data-ssis-non-dirty="true"
               value={newExprProp}
               onChange={event => setNewExprProp(event.target.value)}
@@ -741,13 +741,13 @@ export default function ExecuteSqlEditor({
                 <td className="ssis-ed-mono">{pe.expression}</td>
                 <td className="ssis-ed-actions-cell">
                   <div className="ssis-ed-row-actions">
-                    <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} expression`} title={`Edit ${pe.name} expression`} onClick={() => { void handleOpenFx(pe.name) }}>
+                    <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} Expression`} title={`Edit ${pe.name} Expression`} onClick={() => { void handleOpenFx(pe.name) }}>
                       <Icon name="ssis-expression" />
                     </button>
                     <button
                       type="button"
                       className="ui-button icon-button"
-                      aria-label={`Remove ${pe.name} expression`}
+                      aria-label={`Remove ${pe.name} Expression`}
                       onClick={() => setExprFor(pe.name, '')}
                     >
                       <Icon name="trash" />

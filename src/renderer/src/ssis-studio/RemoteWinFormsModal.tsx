@@ -686,13 +686,13 @@ export default function RemoteWinFormsModal({
       ? 'is-err'
       : 'is-warn'
   const statusPillLabel = session.status === 'streaming'
-    ? 'Live Stream'
+    ? 'Live stream'
     : session.status === 'remoteapp-waiting'
-      ? 'RemoteApp Active'
+      ? 'RemoteApp active'
       : session.status === 'connecting'
         ? 'Connecting…'
         : session.status === 'locked'
-          ? 'Host Desktop Locked'
+          ? 'Host desktop locked'
           : session.status === 'completed'
             ? 'Completed'
             : 'Error'
@@ -725,7 +725,7 @@ export default function RemoteWinFormsModal({
           <span className={`ssis-rhost-pill ${statusPillClass}`} data-testid="ssis-rwf-status-pill">{statusPillLabel}</span>
           <span className="options-badge">{session.targetLabel}</span>
           <span className="options-badge">
-            {session.mode === 'embedded-stream' ? 'Tier 2A · PNG Tiles ≤ 192 KiB' : 'Tier 2B · Verified RDS RemoteApp'}
+            {session.mode === 'embedded-stream' ? 'Tier 2A · PNG tiles ≤ 192 KiB' : 'Tier 2B · verified RDS RemoteApp'}
           </span>
           {session.mode === 'embedded-stream' && <span className="options-badge">
             {session.width}×{session.height} · {Math.round(session.dpiScale * 100)}% DPI
@@ -734,7 +734,7 @@ export default function RemoteWinFormsModal({
             {session.frameCount} {session.frameCount === 1 ? 'frame' : 'frames'}
           </span>}
         </div>
-        {session.availableModes.length > 1 && onSwitchMode && <Segmented id={modeId} label="Remote Windows SSIS editor transport mode" manual value={session.mode} busy={cancelling} onChange={next => onSwitchMode(next as typeof session.mode)}
+        {session.availableModes.length > 1 && onSwitchMode && <Segmented id={modeId} label="Remote Windows SSIS Editor Transport Mode" manual value={session.mode} busy={cancelling} onChange={next => onSwitchMode(next as typeof session.mode)}
           segments={session.availableModes.map(mode => ({ value: mode, label: mode === 'embedded-stream' ? 'Embedded Stream' : 'RDS RemoteApp' }))} />}
       </div>
 
@@ -752,12 +752,12 @@ export default function RemoteWinFormsModal({
         <div className="ssis-rwf-clipboard-bar" data-testid="ssis-rwf-clipboard-bar">
           <div className="ssis-rwf-clipboard-label">
             <Icon name="shield" />
-            <span>Explicit Clipboard Bridge</span>
+            <span>Explicit clipboard bridge</span>
           </div>
           <input
             type="text"
             className="ui-field ssis-rwf-clipboard-input"
-            aria-label="Explicit remote clipboard buffer"
+            aria-label="Explicit Remote Clipboard Buffer"
             placeholder="Paste text here to send to remote host, or click Copy from Host…"
             value={clipboardDraft}
             disabled={clipboardBusy || session.status !== 'streaming'}
@@ -814,7 +814,7 @@ export default function RemoteWinFormsModal({
           <div className="ssis-rwf-remoteapp-head">
             <Icon name="remote" />
             <div>
-              <h3>Verified Windows Server RDS RemoteApp Handoff</h3>
+              <h3>Verified Windows Server RDS RemoteApp handoff</h3>
               <p>
                 An atomically single-use RemoteApp session was allocated over pinned TLS 1.3 mTLS and bound to your
                 mapped Windows user SID over an ACL&apos;d local Named Pipe.

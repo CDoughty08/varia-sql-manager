@@ -276,44 +276,57 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
                 ref totalChars,
                 ct);
 
-            var session = new SessionState(
-                sessionId,
-                workspace,
-                projectMap,
-                docLookup,
-                reverseDocLookup,
-                readOnlyDocs,
-                docCharLengths,
-                totalChars);
-
-            SessionState? previous = null;
-            lock (sessionsGate)
+            SessionState? createdSession = null;
+            try
             {
-                if (reserved)
-                {
-                    openingSessions.Remove(sessionId);
-                    reserved = false;
-                }
-                ThrowIfDisposed();
-                if (!sessions.ContainsKey(sessionId) && sessions.Count >= maxSessions)
-                {
-                    throw new ScriptLangException(
-                        ScriptLangErrorCodes.Busy,
-                        $"Active script language sessions reached maximum of {maxSessions}. Close an open script tab first.");
-                }
-                sessions.TryRemove(sessionId, out previous);
-                sessions[sessionId] = session;
+                createdSession = new SessionState(
+                    sessionId,
+                    workspace,
+                    projectMap,
+                    docLookup,
+                    reverseDocLookup,
+                    readOnlyDocs,
+                    docCharLengths,
+                    totalChars);
+                // Ownership of workspace transfers to createdSession; avoid double-disposal in catch blocks.
                 workspace = null;
-            }
-            previous?.Dispose();
 
-            return Task.FromResult(new ScriptLangOpenSessionResponse(
-                SessionId: sessionId,
-                Version: session.Version,
-                FileCount: totalFiles,
-                SharedLibraryCount: sharedLibs.Count,
-                ReferenceCount: resolvedRefs.References.Count,
-                ReferenceNames: resolvedRefs.ReferenceNames));
+                SessionState? previous = null;
+                SessionState registered;
+                lock (sessionsGate)
+                {
+                    if (reserved)
+                    {
+                        openingSessions.Remove(sessionId);
+                        reserved = false;
+                    }
+                    ThrowIfDisposed();
+                    if (!sessions.ContainsKey(sessionId) && sessions.Count >= maxSessions)
+                    {
+                        throw new ScriptLangException(
+                            ScriptLangErrorCodes.Busy,
+                            $"Active script language sessions reached maximum of {maxSessions}. Close an open script tab first.");
+                    }
+                    sessions.TryRemove(sessionId, out previous);
+                    sessions[sessionId] = createdSession;
+                    registered = createdSession;
+                    createdSession = null;
+                }
+                previous?.Dispose();
+
+                return Task.FromResult(new ScriptLangOpenSessionResponse(
+                    SessionId: sessionId,
+                    Version: registered.Version,
+                    FileCount: totalFiles,
+                    SharedLibraryCount: sharedLibs.Count,
+                    ReferenceCount: resolvedRefs.References.Count,
+                    ReferenceNames: resolvedRefs.ReferenceNames));
+            }
+            catch
+            {
+                createdSession?.Dispose();
+                throw;
+            }
         }
         catch (OperationCanceledException) when (scope.UsesInternalTimeout && !cancellationToken.IsCancellationRequested)
         {
@@ -476,7 +489,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         int version;
         Dictionary<string, ProjectId> projectsSnapshot;
         Dictionary<DocumentId, DocumentKey> reverseSnapshot;
-        CancellationToken sessionLifetimeToken;
+        CancellationTokenSource linked;
 
         lock (session.Gate)
         {
@@ -485,10 +498,10 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
             version = session.Version;
             projectsSnapshot = new Dictionary<string, ProjectId>(session.Projects, StringComparer.OrdinalIgnoreCase);
             reverseSnapshot = new Dictionary<DocumentId, DocumentKey>(session.ReverseDocLookup);
-            sessionLifetimeToken = session.LifetimeToken;
+            linked = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, session.LifetimeToken);
         }
 
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, sessionLifetimeToken);
+        using var linkedGuard = linked;
         var ct = linked.Token;
 
         try
@@ -621,8 +634,8 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         ThrowIfDisposed();
 
         using var scope = CreateOperationScope(cancellationToken);
-        var (session, _, document, version, _, sessionLifetimeToken) = ResolveDocumentSnapshot(request);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, sessionLifetimeToken);
+        var (session, _, document, version, _, linked) = ResolveDocumentSnapshot(request, scope.Token);
+        using var linkedGuard = linked;
         var ct = linked.Token;
 
         try
@@ -762,8 +775,8 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         ThrowIfDisposed();
 
         using var scope = CreateOperationScope(cancellationToken);
-        var (session, _, document, version, _, sessionLifetimeToken) = ResolveDocumentSnapshot(request);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, sessionLifetimeToken);
+        var (session, _, document, version, _, linked) = ResolveDocumentSnapshot(request, scope.Token);
+        using var linkedGuard = linked;
         var ct = linked.Token;
 
         try
@@ -819,8 +832,8 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         ThrowIfDisposed();
 
         using var scope = CreateOperationScope(cancellationToken);
-        var (session, solution, document, version, reverseLookup, sessionLifetimeToken) = ResolveDocumentSnapshot(request);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(scope.Token, sessionLifetimeToken);
+        var (session, solution, document, version, reverseLookup, linked) = ResolveDocumentSnapshot(request, scope.Token);
+        using var linkedGuard = linked;
         var ct = linked.Token;
 
         try
@@ -1312,8 +1325,9 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         return !(char.IsLetterOrDigit(next) || next == '_');
     }
 
-    private (SessionState Session, Solution Solution, Document Document, int Version, Dictionary<DocumentId, DocumentKey> ReverseLookup, CancellationToken SessionLifetimeToken) ResolveDocumentSnapshot(
-        ScriptLangPositionRequest request)
+    private (SessionState Session, Solution Solution, Document Document, int Version, Dictionary<DocumentId, DocumentKey> ReverseLookup, CancellationTokenSource LinkedCts) ResolveDocumentSnapshot(
+        ScriptLangPositionRequest request,
+        CancellationToken scopeToken)
     {
         var session = GetSession(request.SessionId);
         var projectIdKey = ScriptLangPathGuard.ValidateProjectId(request.ProjectId);
@@ -1330,7 +1344,9 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
             var solution = session.Workspace.CurrentSolution;
             var document = solution.GetDocument(docId)
                 ?? throw new ScriptLangException(ScriptLangErrorCodes.NotFound, $"Document '{relativePath}' is no longer in workspace.");
-            return (session, solution, document, session.Version, new Dictionary<DocumentId, DocumentKey>(session.ReverseDocLookup), session.LifetimeToken);
+            var reverseSnapshot = new Dictionary<DocumentId, DocumentKey>(session.ReverseDocLookup);
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(scopeToken, session.LifetimeToken);
+            return (session, solution, document, session.Version, reverseSnapshot, linked);
         }
     }
 

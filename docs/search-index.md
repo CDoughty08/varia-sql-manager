@@ -478,7 +478,7 @@ one unit at a time.
 
 ## What the limit covers
 
-**Index memory limit** runs from 512 MiB, its default, to its maximum of 16 GiB. Everything the index holds in memory is
+**Index Memory Limit** runs from 512 MiB, its default, to its maximum of 16 GiB. Everything the index holds in memory is
 charged to the one budget:
 
 - stubs, names, and hot children, definitions and listings;
@@ -1081,7 +1081,7 @@ Most units' Names fit one block, so 5,000 small datasets are a few keyset-paged 
   coordinator holding the source captured at `IndexBigQueryAsync`, as the background sweep's `StartSweep` does;
   before a build has run, a use answers `partial`. The index line says how many units are left out, and why. Disk
   churn therefore follows what the user does, never a loop between background saves.
-- **Size.** **Saved index disk limit** bounds the database file's pages in use, not only the payload:
+- **Size.** **Saved Index Disk Limit** bounds the database file's pages in use, not only the payload:
   - admission counts the stored bytes of current generations, plus writes in flight and blocks waiting for a deferred
     delete. A save adds its new generation's bytes; what it replaces counts until its deferred delete finishes;
   - the sweep also reads `(page_count − freelist_count) × page_size` when it runs, which includes B-tree slack and

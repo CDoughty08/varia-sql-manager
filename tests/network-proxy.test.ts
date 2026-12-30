@@ -407,6 +407,40 @@ describe('proxy sign-in store', () => {
     expect(await store.current()).toEqual({ user: 'ana', password: 'secret' })
     expect(changed).toBe(1)
   })
+  it('leaves proxy-credentials.json intact and retryable on transient Keychain/DPAPI decrypt denial even when cipher.state().available is true (UI-547)', async () => {
+    const dir = await folder(), path = join(dir, 'proxy-credentials.json')
+    const baseCipher = testCipher()
+    await new ProxyCredentialStore(path, baseCipher).save('CORP\\ana', 's3cr3t', 'http://proxy.corp:3128')
+
+    let denyDecrypt = true
+    const flakyKeychainCipher = {
+      state: async () => ({ available: true as const, backend: 'keychain' }),
+      encrypt: (text: string) => baseCipher.encrypt(text),
+      decrypt: async (buf: Buffer) => {
+        if (denyDecrypt) throw new Error('User canceled macOS Keychain authorization prompt')
+        return baseCipher.decrypt(buf)
+      }
+    }
+
+    const store = new ProxyCredentialStore(path, flakyKeychainCipher)
+    // Transient denial must NOT quarantine the file; it surfaces locked: true and keeps proxy-credentials.json untouched.
+    expect(await store.state()).toMatchObject({ kept: 'none', locked: true, canSave: true })
+    expect(await readdir(dir)).toEqual(['proxy-credentials.json'])
+    await expect(store.save('CORP\\ana', undefined, 'http://proxy.corp:3128')).rejects.toThrow(proxySignInMessages.lockedSave)
+
+    // Once the user allows Keychain access, the next read recovers the original saved credentials cleanly.
+    denyDecrypt = false
+    expect(await store.current()).toEqual({ user: 'CORP\\ana', password: 's3cr3t', proxy: 'http://proxy.corp:3128' })
+    expect(await store.state()).toMatchObject({ kept: 'saved', user: 'CORP\\ana', hasPassword: true, proxy: 'http://proxy.corp:3128' })
+    expect(await readdir(dir)).toEqual(['proxy-credentials.json'])
+
+    // Genuinely malformed JSON is still quarantined and reports invalid.
+    const badPath = join(dir, 'bad-proxy-credentials.json')
+    await writeFile(badPath, '{ not valid json', 'utf8')
+    const badStore = new ProxyCredentialStore(badPath, flakyKeychainCipher)
+    expect(await badStore.state()).toMatchObject({ kept: 'none', warning: proxySignInMessages.invalid })
+    expect((await readdir(dir)).some(name => name.startsWith('bad-proxy-credentials.json.invalid-'))).toBe(true)
+  })
   it('validates what the renderer sends', () => {
     expect(proxySignInSaveSchema.safeParse({ user: 'ana', password: 'x' }).success).toBe(true)
     expect(proxySignInSaveSchema.safeParse({ user: '  ' }).success).toBe(false)

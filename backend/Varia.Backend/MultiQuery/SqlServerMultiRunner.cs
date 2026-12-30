@@ -508,12 +508,14 @@ internal sealed class SqlServerMultiRunner(
             {
                 prologue.CommandText = service.Prologue + " " + SqlService.LoginSql;
                 prologue.CommandTimeout = 0;
+                token.ThrowIfCancellationRequested();
                 using var stop = token.Register(SqlService.Attention, prologue);
-                await using var reader = await prologue.ExecuteReaderAsync(token).ConfigureAwait(false);
-                if (await reader.ReadAsync(token).ConfigureAwait(false))
+                await using var reader = await prologue.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+                if (await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
                 {
                     login = reader.FieldCount >= 1 && !reader.IsDBNull(0) ? reader.GetString(0) : null;
                 }
+                token.ThrowIfCancellationRequested();
                 spid = connection.ServerProcessId;
             }
 
@@ -524,11 +526,13 @@ internal sealed class SqlServerMultiRunner(
                 await using var beginCmd = connection.CreateCommand();
                 beginCmd.CommandText = supportsTxId ? BeginTransactionWithIdSql : BeginTransactionLegacySql;
                 beginCmd.CommandTimeout = 0;
+                token.ThrowIfCancellationRequested();
                 using var stop = token.Register(SqlService.Attention, beginCmd);
-                await using var beginReader = await beginCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                await using var beginReader = await beginCmd.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
                 if (supportsTxId)
                 {
-                    startTxId = await ReadScalarInt64Async(beginReader, token).ConfigureAwait(false);
+                    startTxId = await ReadScalarInt64Async(beginReader, CancellationToken.None).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
                     if (startTxId is null)
                     {
                         status = "failed";
@@ -539,7 +543,8 @@ internal sealed class SqlServerMultiRunner(
                 }
                 else
                 {
-                    var tranCount = await ReadScalarInt32Async(beginReader, token).ConfigureAwait(false);
+                    var tranCount = await ReadScalarInt32Async(beginReader, CancellationToken.None).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
                     if (tranCount is not >= 1)
                     {
                         status = "failed";
@@ -891,9 +896,11 @@ internal sealed class SqlServerMultiRunner(
                                 await using var probeCmd = connection.CreateCommand();
                                 probeCmd.CommandText = supportsTxId ? ProbeTransactionWithIdSql : ProbeTransactionLegacySql;
                                 probeCmd.CommandTimeout = 0;
+                                token.ThrowIfCancellationRequested();
                                 using var probeStop = token.Register(SqlService.Attention, probeCmd);
-                                await using var probeReader = await probeCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
-                                probe = await ReadTransactionProbeAsync(probeReader, supportsTxId, token).ConfigureAwait(false);
+                                await using var probeReader = await probeCmd.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+                                probe = await ReadTransactionProbeAsync(probeReader, supportsTxId, CancellationToken.None).ConfigureAwait(false);
+                                token.ThrowIfCancellationRequested();
                             }
                             finally
                             {
@@ -983,32 +990,40 @@ internal sealed class SqlServerMultiRunner(
                             await using var resetCmd = connection.CreateCommand();
                             resetCmd.CommandText = resetSql;
                             resetCmd.CommandTimeout = 0;
+                            checkCts.Token.ThrowIfCancellationRequested();
                             using var resetStop = checkCts.Token.Register(SqlService.Attention, resetCmd);
-                            await resetCmd.ExecuteNonQueryAsync(checkCts.Token).ConfigureAwait(false);
+                            await resetCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                            checkCts.Token.ThrowIfCancellationRequested();
                         }
                         await using (var statsCmd = connection.CreateCommand())
                         {
                             statsCmd.CommandText = StatisticsOffSql;
                             statsCmd.CommandTimeout = 0;
+                            checkCts.Token.ThrowIfCancellationRequested();
                             using var statsStop = checkCts.Token.Register(SqlService.Attention, statsCmd);
-                            await statsCmd.ExecuteNonQueryAsync(checkCts.Token).ConfigureAwait(false);
+                            await statsCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                            checkCts.Token.ThrowIfCancellationRequested();
                         }
                         int? openTranCount;
                         await using (var checkCmd = connection.CreateCommand())
                         {
                             checkCmd.CommandText = SqlService.TransactionCountSql;
                             checkCmd.CommandTimeout = 0;
+                            checkCts.Token.ThrowIfCancellationRequested();
                             using var checkStop = checkCts.Token.Register(SqlService.Attention, checkCmd);
-                            await using var checkReader = await checkCmd.ExecuteReaderAsync(checkCts.Token).ConfigureAwait(false);
-                            openTranCount = await ReadScalarInt32Async(checkReader, checkCts.Token).ConfigureAwait(false);
+                            await using var checkReader = await checkCmd.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+                            openTranCount = await ReadScalarInt32Async(checkReader, CancellationToken.None).ConfigureAwait(false);
+                            checkCts.Token.ThrowIfCancellationRequested();
                         }
                         if (openTranCount is > 0)
                         {
                             await using var rbCmd = connection.CreateCommand();
                             rbCmd.CommandText = RollbackTransactionSql;
                             rbCmd.CommandTimeout = 0;
+                            checkCts.Token.ThrowIfCancellationRequested();
                             using var rbStop = checkCts.Token.Register(SqlService.Attention, rbCmd);
-                            await rbCmd.ExecuteNonQueryAsync(checkCts.Token).ConfigureAwait(false);
+                            await rbCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                            checkCts.Token.ThrowIfCancellationRequested();
                             target.Messages.Add(
                                 "An open transaction remained at the end of the Fire-and-Forget run and was rolled back before closing the ephemeral session.",
                                 MessageKind.Info, targetKey: targetKey, dialect: dialect);
@@ -1321,10 +1336,12 @@ internal sealed class SqlServerMultiRunner(
             await using var probeCmd = connection.CreateCommand();
             probeCmd.CommandText = supportsTxId ? ProbeFailedBatchWithIdSql : ProbeFailedBatchLegacySql;
             probeCmd.CommandTimeout = 0;
+            probeCts.Token.ThrowIfCancellationRequested();
             using var probeStop = probeCts.Token.Register(SqlService.Attention, probeCmd);
-            await using var reader = await probeCmd.ExecuteReaderAsync(probeCts.Token).ConfigureAwait(false);
-            if (!await reader.ReadAsync(probeCts.Token).ConfigureAwait(false))
+            await using var reader = await probeCmd.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+            if (!await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
                 return (new TransactionProbeResult(false), true, connection.State != ConnectionState.Open);
+            probeCts.Token.ThrowIfCancellationRequested();
             var expectedCols = supportsTxId ? 4 : 3;
             if (reader.FieldCount != expectedCols || reader.GetFieldType(0) != typeof(short) || reader.GetFieldType(1) != typeof(int)
                 || (supportsTxId && reader.GetFieldType(2) != typeof(long)) || reader.GetFieldType(expectedCols - 1) != typeof(int))
@@ -1364,22 +1381,29 @@ internal sealed class SqlServerMultiRunner(
                 await using var resetCmd = connection.CreateCommand();
                 resetCmd.CommandText = resetSql;
                 resetCmd.CommandTimeout = 0;
+                cts.Token.ThrowIfCancellationRequested();
                 using var stop = cts.Token.Register(SqlService.Attention, resetCmd);
-                await resetCmd.ExecuteNonQueryAsync(cts.Token).ConfigureAwait(false);
+                await resetCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                cts.Token.ThrowIfCancellationRequested();
             }
             await using (var statsCmd = connection.CreateCommand())
             {
                 statsCmd.CommandText = StatisticsOffSql;
                 statsCmd.CommandTimeout = 0;
+                cts.Token.ThrowIfCancellationRequested();
                 using var statsStop = cts.Token.Register(SqlService.Attention, statsCmd);
-                await statsCmd.ExecuteNonQueryAsync(cts.Token).ConfigureAwait(false);
+                await statsCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                cts.Token.ThrowIfCancellationRequested();
             }
             await using var probeCmd = connection.CreateCommand();
             probeCmd.CommandText = supportsTxId ? ProbeTransactionWithIdSql : ProbeTransactionLegacySql;
             probeCmd.CommandTimeout = 0;
+            cts.Token.ThrowIfCancellationRequested();
             using var probeStop = cts.Token.Register(SqlService.Attention, probeCmd);
-            await using var reader = await probeCmd.ExecuteReaderAsync(cts.Token).ConfigureAwait(false);
-            return (await ReadTransactionProbeAsync(reader, supportsTxId, cts.Token).ConfigureAwait(false), connection.State != ConnectionState.Open);
+            await using var reader = await probeCmd.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+            var result = await ReadTransactionProbeAsync(reader, supportsTxId, CancellationToken.None).ConfigureAwait(false);
+            cts.Token.ThrowIfCancellationRequested();
+            return (result, connection.State != ConnectionState.Open);
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException or ObjectDisposedException or IOException)
         {
@@ -1526,14 +1550,18 @@ internal sealed class SqlServerMultiRunner(
                     await using var resetCmd = connection.CreateCommand();
                     resetCmd.CommandText = sql;
                     resetCmd.CommandTimeout = 0;
+                    rbToken.ThrowIfCancellationRequested();
                     using var stop = rbToken.Register(SqlService.Attention, resetCmd);
-                    await resetCmd.ExecuteNonQueryAsync(rbToken).ConfigureAwait(false);
+                    await resetCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    rbToken.ThrowIfCancellationRequested();
                 }
                 await using var rollbackCmd = connection.CreateCommand();
                 rollbackCmd.CommandText = RollbackTransactionSql;
                 rollbackCmd.CommandTimeout = 0;
+                rbToken.ThrowIfCancellationRequested();
                 using var rbStop = rbToken.Register(SqlService.Attention, rollbackCmd);
-                await rollbackCmd.ExecuteNonQueryAsync(rbToken).ConfigureAwait(false);
+                await rollbackCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                rbToken.ThrowIfCancellationRequested();
             }
         }
         catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException or ObjectDisposedException or IOException)
@@ -1673,8 +1701,10 @@ internal sealed class SqlServerMultiRunner(
                 {
                     statsCmd.CommandText = StatisticsOffSql;
                     statsCmd.CommandTimeout = 0;
+                    token.ThrowIfCancellationRequested();
                     using var statsStop = token.Register(SqlService.Attention, statsCmd);
-                    await statsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    await statsCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
                 }
 
                 // Verify the parked barrier session is alive with its original open transaction (XACT_STATE() = 1 AND @@TRANCOUNT > 0).
@@ -1685,9 +1715,11 @@ internal sealed class SqlServerMultiRunner(
                 {
                     probeCmd.CommandText = probeSql;
                     probeCmd.CommandTimeout = 0;
+                    token.ThrowIfCancellationRequested();
                     using var probeStop = token.Register(SqlService.Attention, probeCmd);
-                    await using var probeReader = await probeCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
-                    probe = await ReadTransactionProbeAsync(probeReader, supportsTxId, token).ConfigureAwait(false);
+                    await using var probeReader = await probeCmd.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+                    probe = await ReadTransactionProbeAsync(probeReader, supportsTxId, CancellationToken.None).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
                 }
 
                 return EvaluatePrepareProbe(probe, supportsTxId, startTxId);
@@ -1741,11 +1773,13 @@ internal sealed class SqlServerMultiRunner(
                 await using var command = connection.CreateCommand();
                 command.CommandText = commitSql;
                 command.CommandTimeout = 0;
+                token.ThrowIfCancellationRequested();
                 using var stop = token.Register(SqlService.Attention, command);
-                await using var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
-                var remaining = await ReadScalarInt32Async(reader, token).ConfigureAwait(false);
+                await using var reader = await command.ExecuteReaderAsync(CancellationToken.None).ConfigureAwait(false);
+                var remaining = await ReadScalarInt32Async(reader, CancellationToken.None).ConfigureAwait(false);
                 if (remaining is 0)
                     return new MultiCommitResult(MultiCommitOutcome.Committed);
+                token.ThrowIfCancellationRequested();
 
                 var msg = "The transaction commit outcome could not be confirmed (@@TRANCOUNT is "
                     + (remaining?.ToString(CultureInfo.InvariantCulture) ?? "unknown") + " after COMMIT). Check the data before retrying.";

@@ -742,9 +742,9 @@ export default function ScriptComponentEditor({
             <div className="ssis-script-ed-cta-head">
               <strong>
                 {isLinked
-                  ? 'Linked Shared Component Script'
+                  ? 'Linked shared component script'
                   : isExternalized
-                    ? 'Externalized Component Script'
+                    ? 'Externalized component script'
                     : 'Data Flow Script Component'}
               </strong>
               <span className="ssis-script-ed-path" title={displayFolder}>{displayFolder}</span>
@@ -851,13 +851,13 @@ export default function ScriptComponentEditor({
               <span className="ssis-ed-label">ReadOnlyVariables</span>
               {availableVariables.length > 0 && <select
                 className="ui-field ssis-ed-mono"
-                aria-label="Insert ReadOnly variable"
+                aria-label="Insert ReadOnly Variable"
                 data-ssis-non-dirty="true"
                 style={{ width: '140px', height: '22px', minHeight: '22px' }}
                 value=""
                 onChange={event => appendVarSuggestion('ro', event.target.value)}
               >
-                <option value="">+ Insert var…</option>
+                <option value="">+ Insert Var…</option>
                 {availableVariables.map(v => <option key={v.name} value={v.name}>{v.name}</option>)}
               </select>}
             </span>
@@ -876,13 +876,13 @@ export default function ScriptComponentEditor({
               <span className="ssis-ed-label">ReadWriteVariables</span>
               {availableVariables.some(v => !v.readOnly && !v.name.startsWith('$') && !/^System::/i.test(v.name)) && <select
                 className="ui-field ssis-ed-mono"
-                aria-label="Insert ReadWrite variable"
+                aria-label="Insert ReadWrite Variable"
                 data-ssis-non-dirty="true"
                 style={{ width: '140px', height: '22px', minHeight: '22px' }}
                 value=""
                 onChange={event => appendVarSuggestion('rw', event.target.value)}
               >
-                <option value="">+ Insert var…</option>
+                <option value="">+ Insert Var…</option>
                 {availableVariables
                   .filter(v => !v.readOnly && !v.name.startsWith('$') && !/^System::/i.test(v.name))
                   .map(v => <option key={v.name} value={v.name}>{v.name}</option>)}
@@ -958,7 +958,7 @@ export default function ScriptComponentEditor({
                   <td>
                     <select
                       className="ui-field"
-                      aria-label={`Usage type for ${row.name}`}
+                      aria-label={`Usage Type for ${row.name}`}
                       disabled={!checked}
                       value={selected?.usageType ?? 'readOnly'}
                       onChange={event => setInputColumnUsage(row.lineageId, event.target.value as ScriptComponentInputUsage)}
@@ -996,14 +996,14 @@ export default function ScriptComponentEditor({
               {activeOutput && config.role === 'Transform' && <label className="ssis-ed-check">
                 <input
                   type="checkbox"
-                  aria-label="Synchronous Output"
+                  aria-label="Synchronous (input 0)"
                   checked={activeOutput.isSynchronous}
                   onChange={event => updateOutputAt(selectedOutputIdx, o => ({
                     ...o,
                     isSynchronous: event.target.checked
                   }))}
                 />
-                <span>Synchronous (Input 0)</span>
+                <span>Synchronous (input 0)</span>
               </label>}
               {activeOutput && config.role === 'Source' && <span className="ssis-pill info">Asynchronous · Source</span>}
             </div>
@@ -1019,8 +1019,8 @@ export default function ScriptComponentEditor({
               {config.outputs.length > 1 && <button
                 type="button"
                 className="ui-button icon-button"
-                aria-label="Remove selected output"
-                title="Remove selected output"
+                aria-label="Remove Selected Output"
+                title="Remove Selected Output"
                 onClick={() => removeOutputAt(selectedOutputIdx)}
               >
                 <Icon name="trash" />
@@ -1052,7 +1052,7 @@ export default function ScriptComponentEditor({
                       <input
                         type="text"
                         className="ui-field ssis-ed-mono ssis-ed-col-name"
-                        aria-label="Output column name"
+                        aria-label="Output Column Name"
                         value={col.name}
                         onChange={event => updateOutputColumn(col.id, { name: event.target.value })}
                       />
@@ -1060,7 +1060,7 @@ export default function ScriptComponentEditor({
                     <td>
                       <select
                         className="ui-field ssis-ed-type-select"
-                        aria-label="Output column data type"
+                        aria-label="Output Column Data Type"
                         value={col.dataType}
                         onChange={event => {
                           const nextType = event.target.value
@@ -1088,7 +1088,7 @@ export default function ScriptComponentEditor({
                           type="text"
                           inputMode="numeric"
                           className="ui-field ssis-ed-num-sm"
-                          aria-label="Output column length"
+                          aria-label="Output Column Length"
                           placeholder="Len"
                           value={getFacetText(col, 'length')}
                           onChange={e => handleFacetChange(col, 'length', e.target.value, 0, maxLen)}
@@ -1098,7 +1098,7 @@ export default function ScriptComponentEditor({
                           type="text"
                           inputMode="numeric"
                           className="ui-field ssis-ed-num-sm"
-                          aria-label="Output column precision"
+                          aria-label="Output Column Precision"
                           placeholder="Prec"
                           value={getFacetText(col, 'precision')}
                           onChange={e => handleFacetChange(col, 'precision', e.target.value, 1, 38)}
@@ -1108,7 +1108,7 @@ export default function ScriptComponentEditor({
                           type="text"
                           inputMode="numeric"
                           className="ui-field ssis-ed-num-sm"
-                          aria-label="Output column scale"
+                          aria-label="Output Column Scale"
                           placeholder="Scale"
                           value={getFacetText(col, 'scale')}
                           onChange={e => handleFacetChange(col, 'scale', e.target.value, 0, 38)}
@@ -1118,7 +1118,7 @@ export default function ScriptComponentEditor({
                           type="text"
                           inputMode="numeric"
                           className="ui-field ssis-ed-num-sm"
-                          aria-label="Output column code page"
+                          aria-label="Output Column Code Page"
                           placeholder="1252"
                           value={getFacetText(col, 'codePage')}
                           onChange={e => handleFacetChange(col, 'codePage', e.target.value, 0, 65001)}
@@ -1133,7 +1133,7 @@ export default function ScriptComponentEditor({
                       <button
                         type="button"
                         className="ui-button icon-button"
-                        aria-label={`Remove output column ${col.name}`}
+                        aria-label={`Remove Output Column ${col.name}`}
                         onClick={() => removeOutputColumn(col.id)}
                       >
                         <Icon name="trash" />
@@ -1150,7 +1150,7 @@ export default function ScriptComponentEditor({
       {tab === 'connections' && <div className="ssis-ed-stack">
         <div className="ssis-ed-section-head">
           <div>
-            <strong>Script Connection Managers</strong>
+            <strong>Script connection managers</strong>
             <span className="ssis-ed-hint">
               Expose package or project Connection Managers via <code className="ssis-ed-mono">this.Connections.&lt;Name&gt;</code>.
             </span>
@@ -1194,7 +1194,7 @@ export default function ScriptComponentEditor({
                     <input
                       type="text"
                       className="ui-field ssis-ed-mono"
-                      aria-label="Script connection name"
+                      aria-label="Script Connection Name"
                       value={row.name}
                       onChange={event => updateConnectionRow(idx, { name: event.target.value })}
                     />
@@ -1202,7 +1202,7 @@ export default function ScriptComponentEditor({
                   <td>
                     <select
                       className="ui-field"
-                      aria-label={`Connection manager for ${row.name || 'connection'}`}
+                      aria-label={`Connection Manager for ${row.name || 'connection'}`}
                       value={matchedRef}
                       onChange={event => {
                         const val = event.target.value
@@ -1231,7 +1231,7 @@ export default function ScriptComponentEditor({
                     <button
                       type="button"
                       className="ui-button icon-button"
-                      aria-label={`Remove connection ${row.name}`}
+                      aria-label={`Remove Connection ${row.name}`}
                       onClick={() => removeConnectionRow(idx)}
                     >
                       <Icon name="trash" />

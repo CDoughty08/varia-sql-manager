@@ -221,7 +221,7 @@ describe('File Open dialog preferred kind for deadlocks', () => {
       planHost.className = 'document-view'
       planHost.innerHTML = `
         <div class="plan-canvas" hidden tabindex="0"></div>
-        <section class="plan-sql-view"><button type="button" class="back-btn">Back to graph</button><pre tabindex="0" class="plan-sql-pre">SELECT 1</pre></section>
+        <section class="plan-sql-view"><button type="button" class="back-btn">Back to Graph</button><pre tabindex="0" class="plan-sql-pre">SELECT 1</pre></section>
         <div class="editor-container" hidden><div class="editor-host"></div></div>`
       document.body.append(planHost)
       const planEditorDom = planHost.querySelector<HTMLElement>('.editor-host')!
@@ -570,7 +570,7 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
       }))
     })
 
-    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Select deadlock graph"]')
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Select Deadlock Graph"]')
     expect(select).not.toBeNull()
     expect(select!.options).toHaveLength(2)
     expect(container.textContent).toContain('FirstApp')
@@ -595,7 +595,7 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
         children: createElement(DeadlockDocument, { documentId: doc.id, source: false, onSource: () => {} })
       }))
     })
-    const selectAfter = container.querySelector<HTMLSelectElement>('select[aria-label="Select deadlock graph"]')
+    const selectAfter = container.querySelector<HTMLSelectElement>('select[aria-label="Select Deadlock Graph"]')
     expect(selectAfter?.value).toBe('1')
     expect(container.textContent).toContain('SecondApp')
 

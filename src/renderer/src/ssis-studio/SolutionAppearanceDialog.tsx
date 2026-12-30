@@ -186,7 +186,7 @@ export default function SolutionAppearanceDialog({
                   key={label}
                   type="button"
                   className={`connect-swatch-btn${!swatchBg ? ' is-default' : ''}`}
-                  aria-label={`${label} solution color`}
+                  aria-label={`${label} Solution Color`}
                   aria-pressed={selected}
                   title={label}
                   disabled={disabled}
@@ -196,8 +196,8 @@ export default function SolutionAppearanceDialog({
               })}
               <CustomConnectionColor
                 id="ssis-solution-color-custom"
-                label="Custom solution color"
-                title="Custom solution color (WCAG contrast adjusted)"
+                label="Custom Solution Color"
+                title="Custom Solution Color (WCAG contrast adjusted)"
                 stored={color.trim()}
                 active={activeTheme}
                 disabled={disabled}

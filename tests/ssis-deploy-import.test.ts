@@ -256,7 +256,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     expect(setLongRuns).toHaveBeenLastCalledWith(expect.objectContaining({ total: 0, serverTotal: 0 }))
   })
 
-  it('shows Error 27123 preflight banner on SQL-Auth box server, Pre-Deploy Diff, Tier B warnings, and Deploy & Watch jump', async () => {
+  it('shows Error 27123 preflight banner on SQL-Auth box server, Pre-deploy diff, Tier B warnings, and Deploy & Watch jump', async () => {
     const listCatalog = vi.fn().mockImplementation(async ({ connectionId }: { connectionId: string }): Promise<SsisDiffDeployView> => ({
       catalogAvailable: true,
       authMode: connectionId === sqlAuthConnection.id ? 'sql' : 'integrated',
@@ -345,7 +345,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     expect(buildBtn.disabled).toBe(false)
     await act(async () => { buildBtn.click() })
     expect(onBuild).toHaveBeenCalled()
-    expect(host.textContent).toContain('Tier B .NET Script Runtime Prerequisite')
+    expect(host.textContent).toContain('Tier B .NET script runtime prerequisite')
 
     // Switch to Windows Auth connection -> Error 27123 clears, Diff runs, Deploy & Watch jumps to SSISDB Operations
     const connSelect = host.querySelector('#ssis-deploy-conn') as HTMLSelectElement
@@ -726,7 +726,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     expect(host.textContent).toContain('/SSISDB/LiveFolder/FreshProj')
   })
 
-  it('finds cross-folder duplicate projects case-insensitively and renders DeployModal pickers, + Create new folder, Browse Catalog, and one-click Switch', async () => {
+  it('finds cross-folder duplicate projects case-insensitively and renders DeployModal pickers, + Create New Folder, Browse Catalog, and one-click Switch', async () => {
     const folders = [
       {
         folderId: 1,
@@ -792,9 +792,9 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     expect(folderSelect.tagName).toBe('SELECT')
     expect(folderSelect.textContent).toContain('Staging (2 projects)')
     expect(folderSelect.textContent).toContain('Legacy (1 project)')
-    expect(folderSelect.textContent).toContain('+ Create new folder')
+    expect(folderSelect.textContent).toContain('+ Create New Folder')
     expect(host.textContent).toContain('New project')
-    expect(host.textContent).toContain('Project Already Exists in Another SSISDB Folder')
+    expect(host.textContent).toContain('Project already exists in another SSISDB folder')
     expect(host.textContent).toContain('/SSISDB/Legacy')
     expect(host.textContent).toContain('LSN 19')
 
@@ -810,7 +810,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     // Expand Browse Catalog, filter by "Inventory", and click InventorySync -> selects Staging / InventorySync & clears duplicate warning!
     const browseBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Browse Catalog')) as HTMLButtonElement
     await act(async () => { browseBtn.click() })
-    const filterInput = host.querySelector('input[aria-label="Filter SSISDB folders and projects"]') as HTMLInputElement
+    const filterInput = host.querySelector('input[aria-label="Filter SSISDB Folders and Projects"]') as HTMLInputElement
     expect(filterInput).toBeTruthy()
     await act(async () => {
       filterInput.value = 'Inventory'
@@ -823,9 +823,9 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     expect((host.querySelector('#ssis-deploy-folder') as HTMLSelectElement).value).toBe('Staging')
     expect((host.querySelector('#ssis-deploy-target-project') as HTMLSelectElement).value).toBe('InventorySync')
     expect(host.textContent).toContain('Updates LSN 12')
-    expect(host.textContent).not.toContain('Project Already Exists in Another SSISDB Folder')
+    expect(host.textContent).not.toContain('Project already exists in another SSISDB folder')
 
-    // Switching project picker to + New project name... focuses #ssis-deploy-new-project after commit!
+    // Switching project picker to + New Project Name... focuses #ssis-deploy-new-project after commit!
     const projectSelect = host.querySelector('#ssis-deploy-target-project') as HTMLSelectElement
     await act(async () => {
       projectSelect.value = '__varia_new_project_name__'
@@ -835,7 +835,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     expect(newProjectInput).toBeTruthy()
     expect(document.activeElement).toBe(newProjectInput)
 
-    // Uncheck createFolderIfMissing, then choose + Create new folder... -> reveals & focuses #ssis-deploy-new-folder AND re-checks createFolderIfMissing!
+    // Uncheck createFolderIfMissing, then choose + Create New Folder... -> reveals & focuses #ssis-deploy-new-folder AND re-checks createFolderIfMissing!
     const createFolderCheckbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement
     await act(async () => { createFolderCheckbox.click() })
     expect(createFolderCheckbox.checked).toBe(false)
@@ -954,20 +954,20 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     const buildBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Build .ispac')) as HTMLButtonElement
     await act(async () => { buildBtn.click() })
 
-    expect(host.textContent).not.toContain('Tier B .NET Script Runtime Prerequisite')
+    expect(host.textContent).not.toContain('Tier B .NET script runtime prerequisite')
     expect(host.textContent).toContain('Tier B Self-Contained (win-x64) — no .NET runtime required on the target SQL Server host')
-    expect(host.textContent).toContain('Tier B ProxyPath Configuration Notice')
+    expect(host.textContent).toContain('Tier B ProxyPath configuration notice')
     expect(host.textContent).toContain('$Project::ProxyPath is not defined in Project.params')
 
-    // Non-ProxyPath warnings in Self-Contained mode use generic "Build & Deployment Warnings" heading, not ProxyPath notice.
+    // Non-ProxyPath warnings in Self-Contained mode use generic "Build & deployment warnings" heading, not ProxyPath notice.
     await act(async () => { buildBtn.click() })
-    expect(host.textContent).not.toContain('Tier B ProxyPath Configuration Notice')
-    expect(host.textContent).toContain('Build & Deployment Warnings')
+    expect(host.textContent).not.toContain('Tier B ProxyPath configuration notice')
+    expect(host.textContent).toContain('Build & deployment warnings')
     expect(host.textContent).toContain('Missing.conmgr was not found on disk')
 
     // Framework-dependent Tier B banner formats runtime label dynamically (net10.0 -> .NET 10) and strips duplicate IspacBuilder runtime sentence.
     await act(async () => { buildBtn.click() })
-    expect(host.textContent).toContain('Tier B .NET Script Runtime Prerequisite')
+    expect(host.textContent).toContain('Tier B .NET script runtime prerequisite')
     expect(host.textContent).toContain('without installing .NET 10 on the SQL Server host')
     expect(host.textContent).not.toContain('Ensure the target SQL Server / SSIS host has the matching .NET runtime installed')
   })
@@ -1053,7 +1053,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
       onClose: vi.fn()
     }))
     await act(async () => { await Promise.resolve() })
-    const searchInput = host2.querySelector<HTMLInputElement>('input[aria-label="Filter SSISDB folders and projects"]')!
+    const searchInput = host2.querySelector<HTMLInputElement>('input[aria-label="Filter SSISDB Folders and Projects"]')!
     expect(searchInput).toBeTruthy()
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => {
@@ -1132,7 +1132,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     // Browse Catalog search shows filtered counts AND allows collapsing/expanding folders during search
     const browseBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Browse Catalog')) as HTMLButtonElement
     await act(async () => { browseBtn.click() })
-    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter SSISDB folders and projects"]')!
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter SSISDB Folders and Projects"]')!
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => {
       setVal.call(filterInput, 'Inventory')

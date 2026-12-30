@@ -101,7 +101,7 @@ export default function DeadlockDocument({
         <label className="deadlock-list-picker">
           <span>Deadlock</span>
           <select
-            aria-label="Select deadlock graph"
+            aria-label="Select Deadlock Graph"
             value={activeDeadlockIndex}
             onChange={event => setDeadlockIndex(Number(event.target.value))}>
             {Array.from({ length: deadlockCount }, (_, i) => (

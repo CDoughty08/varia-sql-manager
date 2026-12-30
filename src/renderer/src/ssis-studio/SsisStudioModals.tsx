@@ -496,7 +496,7 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
           <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="trash" /></span>
           <h2 id="ssis-del-confirm-title">{kind === 'package' ? 'Delete SSIS Package' : kind === 'connection' ? 'Delete Connection Manager' : 'Delete Blueprint'}</h2>
         </div>
-        <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={onCancel}>
+        <button type="button" className="ui-button icon-button" aria-label="Close Dialog" disabled={busy} onClick={onCancel}>
           <Icon name="close" />
         </button>
       </div>

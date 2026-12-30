@@ -255,7 +255,7 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
       expect(designHtml).toContain('1-Click Undo Ready')
 
       const reuseHtml = render(enabled, createElement(SsisReuseWalkthroughVisual))
-      expect(reuseHtml).toContain('Linked Shared Script')
+      expect(reuseHtml).toContain('Linked shared script')
       expect(reuseHtml).toContain('Cross-Project Blueprint')
       expect(reuseHtml).toContain('[SsisInput]')
 
@@ -287,7 +287,7 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
 
       const deployHtml = render(enabled, createElement(SsisDeployPipelineVisual))
       expect(deployHtml).toContain('bin/Development/SalesDW.ispac')
-      expect(deployHtml).toContain('Pre-Deploy Diff')
+      expect(deployHtml).toContain('Pre-deploy diff')
       expect(deployHtml).toContain('27123')
 
       const compatHtml = render(enabled, createElement(SsisSsdtCompatMatrix))
@@ -385,9 +385,9 @@ describe('references in guide text', () => {
       const render = (child: ReactElement) => renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: child }))
       const inline = render(createElement(SettingRef, { id: 'queryResults.grid.copyColumnHeaders' }))
       expect(inline).toMatch(/<button type="button" class="link-button" title="Open Options › [^"]+">Include column headers when copying the results: Off<\/button><\/span>$/)
-      expect(inline).not.toContain('Open this Options page')
+      expect(inline).not.toContain('Open This Options Page')
       // A setting on a line of its own has room for the page's path and a button.
-      expect(render(createElement(SettingRef, { id: 'queryResults.grid.copyColumnHeaders', ownLine: true }))).toContain('aria-label="Open this Options page for Include column headers when copying the results"')
+      expect(render(createElement(SettingRef, { id: 'queryResults.grid.copyColumnHeaders', ownLine: true }))).toContain('aria-label="Open This Options Page for Include column headers when copying the results"')
       expect(render(createElement(GestureRef, { id: 'grid.addToSelection' }))).toMatch(/<button type="button" class="link-button"[^>]*>[^<]+<\/button> <span>[^<]+<\/span><\/span>$/)
       const text = (html: string) => html.replace(/<[^>]+>/g, '')
       expect(text(render(createElement(CommandRef, { id: 'file.new', context: 'workbench' })))).toMatch(/ › New Query .+ \(.+\)$/)

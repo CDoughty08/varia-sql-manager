@@ -118,7 +118,7 @@ export default function PackageNameModal({
             {mode === 'create' ? 'New SSIS Package' : 'Rename SSIS Package'}
           </h2>
         </div>
-        <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={onClose}>
+        <button type="button" className="ui-button icon-button" aria-label="Close Dialog" disabled={busy} onClick={onClose}>
           <Icon name="close" />
         </button>
       </div>
@@ -129,7 +129,7 @@ export default function PackageNameModal({
             : <>Rename package in <strong>{projectName}</strong> and update <code>.dtproj</code>.</>}
         </p>
         <div className="ssis-form-field">
-          <label htmlFor={`${fieldId}-name`}>Package name</label>
+          <label htmlFor={`${fieldId}-name`}>Package Name</label>
           <input
             id={`${fieldId}-name`}
             ref={inputRef}

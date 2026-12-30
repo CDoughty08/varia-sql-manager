@@ -609,7 +609,7 @@ function CrossEngineEditorBody({
         aria-pressed={stacked}
         title={stacked ? 'Switch to side-by-side panes' : 'Stack Transact-SQL above GoogleSQL'}
         onClick={() => setManualStacked(!stacked)}>
-        <Icon name="layout" /><span>Stack vertically</span>
+        <Icon name="layout" /><span>Stack Vertically</span>
       </button>}
       <span className="cross-engine-bar-counts" aria-hidden="true">
         {`${enabledSql.length} SQL · ${enabledBq.length} BigQuery`}
@@ -649,7 +649,7 @@ function CrossEngineEditorBody({
         <div className="cross-engine-info-strip" role="status">
           <Icon name="info" />
           <span>Split view has per-dialect IntelliSense and syntax checking.</span>
-          <button type="button" className="ui-button cross-engine-switch-btn" disabled={busy} onClick={() => switchView('split')}>Switch to Split view</button>
+          <button type="button" className="ui-button cross-engine-switch-btn" disabled={busy} onClick={() => switchView('split')}>Switch to Split View</button>
         </div>
         <div ref={fileHostRef} className="cross-engine-editor-host" />
         {guard.parseError && <div className="cross-engine-info-strip is-warning" role="status">
@@ -739,8 +739,8 @@ function TargetChips({ items, emptyLabel, locked, starting, accent, onRemove, on
     {folded.length > 0 && <button type="button" className="cross-engine-add-btn cross-engine-more-btn" disabled={locked} title={folded.join('\n')}
       aria-label={`${folded.length} more: ${folded.join(', ')}`} onClick={event => onPick(event.currentTarget.ownerDocument)}>{`+${folded.length}`}</button>}
     <button ref={picker} type="button" className={items.length ? (compactAdd ? 'cross-engine-add-btn is-compact' : 'cross-engine-add-btn') : 'cross-engine-add-btn is-empty'} disabled={locked}
-      aria-label={compactAdd ? 'Add or change targets' : undefined}
-      title={compactAdd ? 'Add or change targets' : undefined}
+      aria-label={compactAdd ? 'Add or Change Targets' : undefined}
+      title={compactAdd ? 'Add or Change Targets' : undefined}
       onClick={event => onPick(event.currentTarget.ownerDocument)}>
       {!items.length ? emptyLabel : compactAdd ? <Icon name="add" /> : '+ Add / Change'}
     </button>

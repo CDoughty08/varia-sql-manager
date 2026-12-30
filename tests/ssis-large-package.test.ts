@@ -212,7 +212,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     }).success).toBe(false)
   })
 
-  it('shows Retry and Copy Diagnostics actions on PackageDesignerTab load failure and recovers on Retry', async () => {
+  it('shows Retry and Copy diagnostics actions on PackageDesignerTab load failure and recovers on Retry', async () => {
     const pkgId = '22222222-2222-4222-8222-222222222222'
     const okGraph: SsisPackageGraphDto = {
       packageId: pkgId,
@@ -354,7 +354,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     expect(properties.loadFailure(pkgId)).toBe('The SSIS Studio backend operation failed.')
 
     const buttons = [...container.querySelectorAll('button')]
-    const copyBtn = buttons.find(b => b.textContent?.includes('Copy Diagnostics'))
+    const copyBtn = buttons.find(b => b.textContent?.includes('Copy diagnostics'))
     const retryBtn = buttons.find(b => b.textContent?.includes('Retry'))
     expect(copyBtn).toBeDefined()
     expect(retryBtn).toBeDefined()
@@ -412,7 +412,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     await act(async () => { root.unmount() })
   })
 
-  it.each([false, true])('shows Retry and Copy Diagnostics actions on DataFlowView load failure, recovers on Retry and saves against the version it loaded (session store: %s)', async keptInStore => {
+  it.each([false, true])('shows Retry and Copy diagnostics actions on DataFlowView load failure, recovers on Retry and saves against the version it loaded (session store: %s)', async keptInStore => {
     const pkgId = '33333333-3333-4333-8333-333333333333'
     const taskId = '{44444444-4444-4444-8444-444444444444}'
     const dfExec: SsisExecutableDto = {
@@ -578,7 +578,7 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
     expect(alert?.textContent).toContain('Error code: BACKEND_ERROR')
 
     const buttons = [...container.querySelectorAll('button')]
-    const copyBtn = buttons.find(b => b.textContent?.includes('Copy Diagnostics'))
+    const copyBtn = buttons.find(b => b.textContent?.includes('Copy diagnostics'))
     const retryBtn = buttons.find(b => b.textContent?.includes('Retry'))
     expect(copyBtn).toBeDefined()
     expect(retryBtn).toBeDefined()

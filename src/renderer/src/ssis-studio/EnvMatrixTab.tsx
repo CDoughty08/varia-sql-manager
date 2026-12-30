@@ -90,17 +90,17 @@ function statusMeta(status: SsisEnvCellStatus): {
     case 'Matched':
       return { label: 'Matched', shortLabel: 'Matched', tone: 'ok', icon: 'pass' }
     case 'OverrideActive':
-      return { label: 'Override Active', shortLabel: 'Override', tone: 'accent', icon: 'sync' }
+      return { label: 'Override active', shortLabel: 'Override', tone: 'accent', icon: 'sync' }
     case 'MissingRequired':
-      return { label: 'Missing Required', shortLabel: 'Missing Req', tone: 'error', icon: 'error' }
+      return { label: 'Missing required', shortLabel: 'Missing req', tone: 'error', icon: 'error' }
     case 'TypeMismatch':
-      return { label: 'Type Mismatch', shortLabel: 'Type Mismatch', tone: 'error', icon: 'error' }
+      return { label: 'Type mismatch', shortLabel: 'Type mismatch', tone: 'error', icon: 'error' }
     case 'SensitivityMismatch':
-      return { label: 'Sensitivity Mismatch', shortLabel: 'Sens. Mismatch', tone: 'warn', icon: 'warning' }
+      return { label: 'Sensitivity mismatch', shortLabel: 'Sens. mismatch', tone: 'warn', icon: 'warning' }
     case 'UnreferencedLocalParam':
-      return { label: 'Unreferenced Local', shortLabel: 'Unreferenced', tone: 'neutral', icon: 'circle-outline' }
+      return { label: 'Unreferenced local', shortLabel: 'Unreferenced', tone: 'neutral', icon: 'circle-outline' }
     case 'OrphanEnvVariable':
-      return { label: 'Orphan Variable', shortLabel: 'Orphan Var', tone: 'info', icon: 'info' }
+      return { label: 'Orphan variable', shortLabel: 'Orphan var', tone: 'info', icon: 'info' }
   }
 }
 
@@ -1405,7 +1405,7 @@ export default function EnvMatrixTab({
             void loadColumns(columnSpecs, next, { preserveQueued: true })
           }}
         />
-        <span>Package Params</span>
+        <span>Package params</span>
       </label>
 
       <button
@@ -1462,7 +1462,7 @@ export default function EnvMatrixTab({
         <span>Connection</span>
         <select
           className="ui-field ssis-compact-select"
-          aria-label="Target SQL Server connection"
+          aria-label="Target SQL Server Connection"
           title={shownLabel(pickerConnOptions, pickerConnId)}
           value={pickerConnId}
           disabled={pickerLoading}
@@ -1544,7 +1544,7 @@ export default function EnvMatrixTab({
         <Icon name="add" />
         <span>Add Column</span>
       </button>
-      <button type="button" className="ui-button icon-button" aria-label="Close Add Column picker" onClick={() => setPickerOpen(false)}>
+      <button type="button" className="ui-button icon-button" aria-label="Close Add Column Picker" onClick={() => setPickerOpen(false)}>
         <Icon name="close" />
       </button>
     </div>}
@@ -1575,7 +1575,7 @@ export default function EnvMatrixTab({
         Orphan Vars {statusRowCounts.OrphanEnvVariable}
       </button>
       <div className="ssis-toolbar-grow" />
-      <SearchField className="ssis-toolbar-search" label="Filter environment matrix rows" placeholder="Filter parameters" value={searchFilter} onChange={setSearchFilter} />
+      <SearchField className="ssis-toolbar-search" label="Filter Environment Matrix Rows" placeholder="Filter parameters" value={searchFilter} onChange={setSearchFilter} />
     </div>}
 
     {!trusted && <TrustBanner
@@ -1590,7 +1590,7 @@ export default function EnvMatrixTab({
       title="Connect to one or more SQL Servers with SSISDB"
       detail={`Open live SQL Server connections in SQL Workbench (e.g., SQL-DEV, SQL-QA, SQL-PROD) to compare ${projectName} across servers and environments side by side.`}
       actions={[{
-        label: 'Connect to Server…',
+        label: 'Connect to server…',
         primary: true,
         run: () => { void workbench?.commands?.execute('connection.connect', undefined, 'toolbar') }
       }]}
@@ -1631,7 +1631,7 @@ export default function EnvMatrixTab({
                         type="button"
                         className="ui-button icon-button ssis-env-pin-btn"
                         title={`Remove ${col.serverLabel} · ${col.folderName}/${col.environmentName}`}
-                        aria-label={`Remove column ${col.serverLabel} ${col.folderName}/${col.environmentName}`}
+                        aria-label={`Remove Column ${col.serverLabel} ${col.folderName}/${col.environmentName}`}
                         onClick={() => removeColumn(col.key)}
                       >
                         <Icon name="close" />
@@ -1677,7 +1677,7 @@ export default function EnvMatrixTab({
             </td>
             <td>
               {row.rowKind === 'orphanEnvVariable'
-                ? <span className="ssis-pill info">Orphan Var</span>
+                ? <span className="ssis-pill info">Orphan var</span>
                 : row.objectType === 20
                   ? <span className="ssis-pill neutral">$Project</span>
                   : <span className="ssis-pill neutral" title={row.objectName}>{row.objectName}</span>}
@@ -1730,7 +1730,7 @@ export default function EnvMatrixTab({
                   {queued && !row.sensitive && queued.actionKind !== 'bindParameterToEnvVar' && <EnvDraftInput
                     cellKey={key}
                     committedValue={queued.draftValue}
-                    ariaLabel={`Sync value for ${row.parameterName} on ${cell.serverLabel} ${cell.environmentName}`}
+                    ariaLabel={`Sync Value for ${row.parameterName} on ${cell.serverLabel} ${cell.environmentName}`}
                     onLiveChange={handleLiveDraftChange}
                     onCommit={updateDraftValue}
                   />}
@@ -1771,7 +1771,7 @@ export default function EnvMatrixTab({
             <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="sync" /></span>
             <h2>Apply SSISDB Environment Sync</h2>
           </div>
-          <button type="button" className="ui-button icon-button" aria-label="Close Apply Sync dialog" disabled={applying} onClick={closeApplyModal}>
+          <button type="button" className="ui-button icon-button" aria-label="Close Apply Sync Dialog" disabled={applying} onClick={closeApplyModal}>
             <Icon name="close" />
           </button>
         </div>
@@ -1855,7 +1855,7 @@ export default function EnvMatrixTab({
                 type="password"
                 className="ui-field"
                 autoComplete="new-password"
-                aria-label={`Secret value for ${item.row.parameterName} on ${item.cell.serverLabel} ${item.cell.environmentName}`}
+                aria-label={`Secret Value for ${item.row.parameterName} on ${item.cell.serverLabel} ${item.cell.environmentName}`}
                 placeholder="Write-only secret…"
                 disabled={applying}
                 value={sensitiveDrafts[item.key] ?? ''}

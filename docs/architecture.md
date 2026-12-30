@@ -1461,7 +1461,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     grids. Never reissue a billed windowed BigQuery sort in response to a mode change.
   - An ordinary run reveals on start and finish, subject to Close Results. An estimate reveals only at
     start. Direct single-query notes reveal Messages. Passive updates change the hidden indicator only.
-    **Output hidden** is a command in the existing Query Bar allocation. The indicator's error state comes
+    **Output Hidden** is a command in the existing Query Bar allocation. The indicator's error state comes
     from the current log and estimate. The dot clears when the output is visible. Announce changes from
     each visible document's own host. Prefix background announcements with its name. Keep commands and
     portals with that document through focus changes, including a separate OS window.

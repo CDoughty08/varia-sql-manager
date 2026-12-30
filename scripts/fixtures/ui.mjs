@@ -556,8 +556,8 @@ export const queryTransactionChipGap = scope => queryBar(scope).evaluate(bar => 
 export const queryScope = scope => queryBar(scope).locator(part.queryScope)
 export const queryConnection = scope => queryBar(scope).getByRole('group', { name: 'Connection', exact: true })
 /** The active query's server and database lists in its query bar. */
-export const queryServer = scope => ('mainFrame' in scope ? activeQuerySurface(scope) : scope).getByLabel('Query server', { exact: true })
-export const queryDatabase = scope => ('mainFrame' in scope ? activeQuerySurface(scope) : scope).getByLabel('Query database', { exact: true })
+export const queryServer = scope => ('mainFrame' in scope ? activeQuerySurface(scope) : scope).getByLabel('Query Server', { exact: true })
+export const queryDatabase = scope => ('mainFrame' in scope ? activeQuerySurface(scope) : scope).getByLabel('Query Database', { exact: true })
 /** What a server dragged from Object Explorer onto a query will do (the card under a tab, the editor's plate, the insert hint). */
 export const serverDropCard = page => page.getByRole('status', { name: 'Server drop', exact: true })
 /** The global file, command and layout notifications in the toast layer (matched by DOM locator even when a modal marks the layer inert). */
@@ -681,7 +681,7 @@ export const lineEndingStatus = page => editorStatus(page).getByTitle('Line endi
 export const encodingStatus = page => editorStatus(page).getByTitle('Encoding', { exact: true })
 export const readOnlyStatus = page => editorStatus(page).getByText('Read-only', { exact: true })
 export const memoryIndicator = page => statusBar(page).locator(part.memory)
-export const memoryBreakdown = page => page.getByRole('region', { name: 'Memory usage', includeHidden: true })
+export const memoryBreakdown = page => page.getByRole('region', { name: 'Memory Usage', includeHidden: true })
 export const memoryUsage = (page, feature) => page.locator(`.memory-details .memory-row[data-feature="${feature}"] .memory-usage`)
 /** The Search Indexer row's Saved on disk line: the saved index's files against its limit, and how it stands. */
 export const memorySaved = page => page.locator('.memory-details .memory-row[data-feature="index"] .memory-store')
@@ -733,7 +733,7 @@ export const partiallyVisibleDocumentTab = group => editorGroupTabs(group).evalu
   const box = tab.getBoundingClientRect()
   return { name: tab.getAttribute('aria-label'), x: view.right - 12, y: box.y + box.height / 2 }
 })
-export const newQueryInGroupButton = group => group.getByRole('button', { name: 'New query in this group', exact: true })
+export const newQueryInGroupButton = group => group.getByRole('button', { name: 'New Query in This Group', exact: true })
 /** A visible empty part of a tab strip, excluding tabs and their shelf controls. */
 export const emptyQueryStripPoint = group => group.getByRole('tablist', { name: 'Query documents', exact: true }).evaluate(strip => {
   const box = strip.getBoundingClientRect(), y = box.top + Math.min(12, box.height / 2)
@@ -793,7 +793,7 @@ export const selectOpenDocument = async (page, name) => {
 }
 export const pinDocumentButton = (page, name, pinned = false) => documentTabs(page).getByRole('button', { name: `${pinned ? 'Unpin' : 'Pin'} ${name}`, exact: true })
 /** Rename Tab's text box, in the tab being renamed. */
-export const tabNameBox = page => documentTabs(page).getByRole('textbox', { name: 'Tab name', exact: true })
+export const tabNameBox = page => documentTabs(page).getByRole('textbox', { name: 'Tab Name', exact: true })
 export const closeDocumentButton = (page, name) => documentTabs(page).getByRole('button', { name: 'Close ' + name, exact: true })
 /** The marks a document tab draws after its name. */
 export const unsavedMark = scope => scope.getByRole('img', { name: 'Unsaved changes', exact: true })
@@ -848,14 +848,14 @@ export function starExpansionNotice(page, count) {
 export function queryRunReview(page, kind) {
   const dialog = page.getByRole('dialog', { name: 'Review ' + kind, exact: true })
   return { dialog, target: dialog.getByText(/^(?:SQL Server|BigQuery) · /), sql: dialog.getByLabel('SQL to execute'),
-    approve: dialog.getByRole('button', { name: 'Run statement', exact: true }) }
+    approve: dialog.getByRole('button', { name: 'Run Statement', exact: true }) }
 }
 export function queryRunCost(page) {
   const dialog = queryCostPrompt(page)
   return { dialog, approve: dialog.getByRole('button', { name: 'Run', exact: true }) }
 }
 export const queryHintJobDetails = page => page.getByRole('region', { name: 'Job details', exact: true })
-export const queryHintJobStatements = (page, verb) => queryHintJobDetails(page).getByRole('button', named(verb + ' statements in grid'))
+export const queryHintJobStatements = (page, verb) => queryHintJobDetails(page).getByRole('button', named(verb + ' Statements in Grid'))
 export const queryHintOverflow = scope => editorSurface(scope).locator('.query-hint-overflow')
 export const queryHintMenuItem = (page, name) => openMenus(page).getByRole('menuitem', { name, exact: true })
 /** Options may open in a separate OS window. Scope tree pages and settings by their stable IDs, including Search. */
@@ -865,12 +865,12 @@ export function queryHintOptions(window) {
     dialog, heading: optionsHeading(dialog),
     page: id => dialog.locator(`[data-page="textEditor.queryHints.${id}"]`),
     control: id => dialog.locator(`[data-setting="textEditor.queryHints.${id}"]`),
-    hintKind: dialog.getByRole('combobox', { name: 'Hint to customize', exact: true }),
+    hintKind: dialog.getByRole('combobox', { name: 'Hint to Customize', exact: true }),
     appearance: dialog.getByRole('group', { name: 'Customize a hint', exact: true }),
     hintPreview: type => dialog.locator(`[data-hint-preview="${type}"]`),
     themePreview: name => dialog.getByRole('group', { name: name + ' preview', exact: true }),
     button: name => dialog.getByRole('button', { name, exact: true }),
-    preset: dialog.getByRole('combobox', { name: 'Visibility preset', exact: true }),
+    preset: dialog.getByRole('combobox', { name: 'Visibility Preset', exact: true }),
     preview: dialog.getByRole('table', { name: 'Preset preview', exact: true }),
     modified: dialog.getByRole('group', { name: 'Filter options', exact: true }).getByRole('button', { name: /^Modified \d+$/ }),
     search: dialog.getByRole('searchbox', { name: 'Search Options', exact: true }),
@@ -1014,7 +1014,7 @@ export async function aimGuide(source, target, position, scope = 'panel') {
 /** The close button on a panel's dock tab, which shows only while the tab does (a group of several panels, or Window › Panel Tabs). */
 export const closePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="sql"]').getByRole('button', { name: 'Close ' + paneTitles[id], exact: true })
 /** The ⋯ button in a panel's own header, which opens the panel's menu. */
-export const paneMenuButton = (page, id) => page.getByRole('button', { name: paneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="sql"]'))
+export const paneMenuButton = (page, id) => page.getByRole('button', { name: paneTitles[id] + ' Panel Menu', exact: true }).and(page.locator('[data-pane-workspace="sql"]'))
 /** SSIS Studio outer DockShell panes, scoped to `[data-pane-workspace="ssis"]`. */
 const ssisPaneTitles = { solutionExplorer: 'Solution Explorer', editor: 'SSIS Editor', variables: 'Variables', search: 'Find in Solution', properties: 'Properties', columnLineage: 'Column Lineage' }
 /**
@@ -1026,9 +1026,9 @@ export const toolbarAction = (toolbar, name) => toolbar.getByRole('button', { na
 export async function clickToolbarAction(toolbar, name) {
   const button = toolbarAction(toolbar, name)
   if (await button.isVisible()) return button.click()
-  await toolbar.getByRole('button', { name: 'More actions', exact: true }).click()
+  await toolbar.getByRole('button', { name: 'More Actions', exact: true }).click()
   const label = typeof name === 'string' ? new RegExp('^' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?: \\(|$)') : name
-  await toolbar.page().getByRole('menu', { name: 'More actions', exact: true }).locator('[role="menuitem"], [role="menuitemcheckbox"]').filter({ hasText: label }).first().click()
+  await toolbar.page().getByRole('menu', { name: 'More Actions', exact: true }).locator('[role="menuitem"], [role="menuitemcheckbox"]').filter({ hasText: label }).first().click()
 }
 export const ssisPane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="ssis"]`)
 /** How a Solution Explorer tree fits its pane, or one `width` pixels wide: the pixels it scrolls sideways, the rows wider than it, the row names cut short, and the buttons that stick out of their row. */
@@ -1127,7 +1127,7 @@ export const shortSearchCategories = (dock, width) => dock.evaluate((pane, size)
 }, width)
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
-export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))
+export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' Panel Menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))
 export const ssisDockEmpty = page => page.locator(`${ssisScope} .dock-empty`)
 export const ssisDockingGuides = page => page.locator('.docking-guides[data-pane-workspace="ssis"]:not([hidden])')
 export const ssisDocumentTabs = page => page.locator(ssisScope).getByRole('tablist', { name: 'SSIS documents', exact: true })
@@ -1158,7 +1158,7 @@ export const movePane = async (page, id, where) => {
 export const popoutTabs = page => page.getByRole('tablist', { name: /^Panels in this window: / })
 /** A panel's tab in a popout window, which drags back onto the main window. */
 export const popoutTab = (page, id) => popoutTabs(page).locator(`[data-popout-tab="${id}"]`)
-export const popoutDockButton = page => page.getByRole('button', { name: 'Move back into main window', exact: true })
+export const popoutDockButton = page => page.getByRole('button', { name: 'Move Back into Main Window', exact: true })
 /** Docks a popout's panels back and waits for its window to close. The button closes its own window, which can go
  *  before Playwright's click returns ("Target page, context or browser has been closed"): that is the click working. */
 export async function dockPopoutBack(page) {
@@ -1168,7 +1168,7 @@ export async function dockPopoutBack(page) {
   }
   await closed
 }
-export const queryPopoutDockButton = page => page.getByRole('button', { name: 'Move window back into main window', exact: true })
+export const queryPopoutDockButton = page => page.getByRole('button', { name: 'Move Window Back into Main Window', exact: true })
 /** Save Changes: the one question about the unsaved documents a command closes, when there are several. */
 export const unsavedDocuments = page => page.getByRole('dialog', { name: 'Save Changes', exact: true })
 export const closeWithoutSaving = page => unsavedDocuments(page).getByRole('button', { name: "Don't Save Any", exact: true }).click()
@@ -1230,7 +1230,7 @@ export const outputPane = (scope, { panel, documentId } = {}) => {
 }
 export const outputSash = scope => outputPane(scope).locator('xpath=ancestor::*[contains(concat(" ",normalize-space(@class)," ")," dv-groupview ")][1]').getByRole('separator', { name: /^Resize output/i })
 export const outputPosition = scope => outputPane(scope).getByRole('button', { name: /^Toggle output position/i })
-export const hideOutput = scope => outputPane(scope).getByRole('button', { name: /^Hide output/i })
+export const hideOutput = scope => outputPane(scope).getByRole('button', { name: /^Hide Output/i })
 export const showOutput = scope => queryBar(scope).getByRole('button', { name: /show output/i })
 export const outputViews = scope => outputPane(scope).getByRole('tablist', { name: /^Query output views/ })
 export const outputView = (scope, name) => outputViews(scope).getByRole('tab', named(name))
@@ -1259,7 +1259,7 @@ export const comparisonSidesCut = tools => tools.getByRole('group', { name: 'Sid
 /** The results search box's visible count, and its live region, which says only the settled count. */
 export const resultsSearchCount = page => resultsToolbar(page).locator(part.resultsSearchCount)
 /** The results toolbar's ⋯ (More results tools) and the menu it opens, which holds every tool of the toolbar. */
-export const moreResultsTools = page => resultsToolbar(page).getByRole('button', { name: 'More results tools', exact: true })
+export const moreResultsTools = page => resultsToolbar(page).getByRole('button', { name: 'More Results Tools', exact: true })
 export const resultsToolsMenu = page => page.getByRole('menu', { name: 'More results tools', exact: true })
 /** How the results toolbar sits in its pane: whether its groups fit it (none clipped past its edge, its last inside the
  *  head), the search box's width, and how far it folded (its data-fold words). */
@@ -1316,9 +1316,9 @@ export const pivotFacts = page => pivotPanel(page).locator('.profile-facts')
 export const pivotSource = page => pivotPanel(page).getByRole('group', { name: 'Pivot source', exact: true }).locator('.pivot-source')
 /** A profile card's figures, label to value ("NULLs" → "20 (20%)"). */
 export const profileFigures = card => card.locator('dl > div').evaluateAll(items => Object.fromEntries(items.map(item => [item.querySelector('dt').textContent, item.querySelector('dd').textContent])))
-export const outputProgress = scope => outputPane(scope).getByRole('group', { name: 'Output progress', exact: true })
+export const outputProgress = scope => outputPane(scope).getByRole('group', { name: 'Output Progress', exact: true })
 export async function openOutputProgress(scope) {
-  if (!await outputProgress(scope).isVisible()) await outputPane(scope).getByRole('button', { name: 'Output progress', exact: true }).click()
+  if (!await outputProgress(scope).isVisible()) await outputPane(scope).getByRole('button', { name: 'Output Progress', exact: true }).click()
   await expect(outputProgress(scope)).toBeVisible()
 }
 export const jobProgress = scope => outputProgress(scope).locator(part.jobProgress)
@@ -1525,7 +1525,7 @@ export const resultTabsFold = page => outputPane(page).locator(part.resultTabs).
 export const resultsOverflow = page => outputPane(page).getByRole('button', { name: /^All results, views and comparisons; [\d,]+ not shown as tabs$/ })
 /** The overflow picker (Go to Result…), its filter box, and one of its rows by its name ("Result 3, Table", "Pivot of Result 3"). */
 export const resultsPicker = page => page.getByRole('dialog', { name: 'Go to Result', exact: true })
-export const resultsPickerFilter = page => resultsPicker(page).getByRole('combobox', { name: 'Filter results, views and comparisons', exact: true })
+export const resultsPickerFilter = page => resultsPicker(page).getByRole('combobox', { name: 'Filter Results, Views and Comparisons', exact: true })
 export const resultsPickerOption = (page, name) => resultsPicker(page).getByRole('option', { name, exact: true })
 
 // Live grids (LiveGridPane): a grid its owner names, in a frame with the overlay, the error strip and the new-rows button.
@@ -1589,11 +1589,11 @@ export const activeServerRows = page => serverRows(page).filter({ has: page.loca
 export const explorerSearchBox = page => page.getByRole('searchbox', { name: 'Search in Object Explorer', exact: true })
 export const explorerSearchField = page => page.locator(part.explorerSearchField)
 /** Object Explorer's search hits, the options of its results list. */
-export const explorerSearchHits = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option')
+export const explorerSearchHits = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search Results', exact: true }).getByRole('option')
 /** The hit Enter in the box revealed last. */
-export const explorerSearchCurrent = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search results', exact: true }).getByRole('option', { selected: true })
+export const explorerSearchCurrent = page => page.locator(part.explorerSearch).getByRole('listbox', { name: 'Search Results', exact: true }).getByRole('option', { selected: true })
 /** The Search Objects tab's box, its hits (the options of its results list), and the selected hit. */
-export const objectSearchBox = page => page.locator(part.objectSearchTab).getByRole('searchbox', { name: 'Search objects', exact: true })
+export const objectSearchBox = page => page.locator(part.objectSearchTab).getByRole('searchbox', { name: 'Search Objects', exact: true })
 /** The Search Objects tab's server picker (shown with several servers): a server, or All servers. */
 export const objectSearchServer = page => page.locator(part.objectSearchTab).getByRole('combobox', { name: 'Server', exact: true })
 /** The server picker's options while it is open (its listbox, named Server too): each named by its server, environment and results. */
@@ -1638,7 +1638,7 @@ export const openRenameSchemaMenu = (page, schema) => explorerTree(page).locator
 // Dialogs
 
 /** One choice of the Connect dialog's Server type: 'SQL Server' or 'BigQuery'. */
-export const serverTypeChoice = (dialog, name) => dialog.getByRole('radiogroup', { name: 'Server type', exact: true }).getByRole('radio', { name, exact: true })
+export const serverTypeChoice = (dialog, name) => dialog.getByRole('radiogroup', { name: 'Server Type', exact: true }).getByRole('radio', { name, exact: true })
 /** The Connect dialog's Error details expander under a failed connect, or under the database note (Load databases). */
 export const connectErrorDetails = dialog => dialog.locator(`${part.connectFailure} details`)
 export const databaseErrorDetails = dialog => dialog.locator('[role="status"] + details')
@@ -1783,7 +1783,7 @@ export const shortcutsTable = dialog => dialog.getByRole('grid', { name: 'Shortc
 export const shortcutsRow = (dialog, title) => shortcutsTable(dialog).getByRole('row').filter({ has: dialog.page().getByText(title, { exact: true }) }).first()
 /** The box of a shared search field, which carries its height, corners and focus ring; `input` is its text field. */
 export const searchFieldOf = input => input.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " search-field ")][1]')
-export const shortcutsSearch = dialog => dialog.getByRole('searchbox', { name: 'Search shortcuts', exact: true })
+export const shortcutsSearch = dialog => dialog.getByRole('searchbox', { name: 'Search Shortcuts', exact: true })
 export const shortcutsInspector = (dialog, title) => dialog.getByRole('region', { name: `Shortcuts for ${title}`, exact: true })
 /** A query's own prompt (cost, safety or Run Mode), over its editor in whichever window holds it: named
  *  "<query>: <title>", so prompts in several queries can be told apart. */
@@ -1829,7 +1829,7 @@ export async function seeToast(page, text, options) {
 export const toastStackCount = page => toastStack(page).locator(part.toastStackCount)
 /** The line under the shown toasts saying how many more wait their turn ("1 more notification"), when any do. */
 export const toastsWaiting = page => toastStack(page).locator(part.toastsWaiting)
-export const clearAllToasts = page => toastStack(page).getByRole('button', { name: 'Clear all notifications', exact: true })
+export const clearAllToasts = page => toastStack(page).getByRole('button', { name: 'Clear All Notifications', exact: true })
 /** Every place (`x,y`) an element is drawn at while `act` runs, frame by frame: one place when nothing pushed it. */
 export async function placesDuring(locator, act) {
   await locator.evaluate(element => {
@@ -1923,7 +1923,7 @@ export const scriptSplitter = frame => frame.getByRole('separator', { name: 'Res
 /** The drawer's ways out (Open in Query Window, Save Script As…, Copy), by name, or all of them. */
 export const scriptActions = (frame, name) => scriptDrawer(frame).getByRole('group', { name: 'Script', exact: true }).getByRole('button', name === undefined ? {} : named(name))
 export const scriptNotice = frame => scriptDrawer(frame).getByRole('status')
-export const scriptText = frame => scriptDrawer(frame).getByRole('textbox', { name: 'Script text', exact: true })
+export const scriptText = frame => scriptDrawer(frame).getByRole('textbox', { name: 'Script Text', exact: true })
 /** Muted words after the title ("Database Properties"). */
 export const documentSubtitle = frame => documentHeader(frame).locator(part.documentSubtitle)
 /** The header's state pill ("Normal", "Restoring, Standby", Loading, Not found). */
@@ -2031,7 +2031,7 @@ export const multiTargetPopover = page => page.getByRole('dialog', { name: /^(?:
 /** The Run Mode prompt: over its query's editor, named "<query>: Execute across …", or a modal over the main window. */
 export const multiExecuteDialog = page => page.getByRole('dialog', { name: /^(?:.+: )?Execute across / })
 export const multiRunSummary = page => outputPane(page).getByRole('region', { name: 'Multi-server execution summary', exact: true })
-export const messagesFilterBar = page => outputPane(page).getByRole('region', { name: 'Filter messages by server', exact: true })
+export const messagesFilterBar = page => outputPane(page).getByRole('region', { name: 'Filter Messages by Server', exact: true })
 export const crossEngineBar = page => page.getByRole('toolbar', { name: 'Cross-Engine editor layout', exact: true })
 export const crossEnginePane = (page, dialect) => page.locator(`${part.crossEnginePane}[data-cross-dialect="${dialect}"]`)
 /** A pane's target chips as drawn: whether each server name is cut, and the width of its database (0 when left out). */
@@ -2051,9 +2051,9 @@ export async function chooseJamEnableAction(page, frame, name) {
   await jamMenu(page, 'Enable / Disable').getByRole('menuitem', named(name)).click()
 }
 export async function chooseJamMoreAction(page, frame, name) {
-  const trigger = jamToolbar(frame).getByRole('button', { name: 'More actions', exact: true })
+  const trigger = jamToolbar(frame).getByRole('button', { name: 'More Actions', exact: true })
   if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click()
-  await jamMenu(page, 'More actions').getByRole('menuitem', named(name)).click()
+  await jamMenu(page, 'More Actions').getByRole('menuitem', named(name)).click()
 }
 /** Asks for Suspend Jobs…, which a narrow toolbar (a 1024x768 display) keeps in More actions. */
 export async function chooseJamSuspend(page, frame) {
@@ -2095,7 +2095,7 @@ export const fieldRingAndNote = control => control.evaluate(element => {
 
 // Editor Tab Emphasis Studio (Options) and SQL editor tab groups.
 export const tabStudio = scope => scope.getByRole('region', { name: 'Editor Tab Emphasis Studio', exact: true })
-export const tabStyleCards = scope => tabStudio(scope).getByRole('radiogroup', { name: 'Active tab emphasis style', exact: true }).getByRole('radio')
+export const tabStyleCards = scope => tabStudio(scope).getByRole('radiogroup', { name: 'Active Tab Emphasis Style', exact: true }).getByRole('radio')
 export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-value="${styleId}"]`))
 export const tabStudioGroups = scope => scope.locator(part.tabStudioGroups)
 export const tabStudioTabIcon = scope => scope.locator(part.tabStudioTabIcon)

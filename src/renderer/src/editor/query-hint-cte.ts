@@ -85,7 +85,7 @@ export async function reviewCte(owner: Owner, tools: RunTools, review: Statement
     message: 'The CTE preview or its target could not be verified. Review it again before running.' })
   try {
     if (!current()) return
-    const accepted = await ask({ ...request, action: 'Run preview',
+    const accepted = await ask({ ...request, action: 'Run Preview',
       detail: detail + '. Run as Read-Only and replace this tab’s results.' + (big ? ' A row limit does not cap BigQuery charges.' : '') })
     if (!accepted) return
     if (!current() || !queries.canRunCte(id)) { refuse(); return }

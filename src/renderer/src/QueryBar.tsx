@@ -76,7 +76,7 @@ export function useExecutionScope(tabId?: string): { readonly selected: boolean;
   const sep = rangeKey.indexOf(':')
   const startLine = Number(rangeKey.slice(0, sep)), endLine = Number(rangeKey.slice(sep + 1))
   const range = startLine === endLine ? `Line ${startLine}` : `Lines ${startLine}–${endLine}`
-  return { selected: true, statementPreview: false, title: 'Execute selection', label: 'Run Selection', detail: range, pill: range }
+  return { selected: true, statementPreview: false, title: 'Execute Selection', label: 'Run Selection', detail: range, pill: range }
 }
 
 /** A previewed statement's label: its lines, and around them the words a short room leaves out. */
@@ -155,7 +155,7 @@ export function QueryPickers({ tabId, onActivate }: { tabId?: string; onActivate
   // Session defaults): choosing a dataset would not apply until Reset.
   const override = useDatasetOverride(tab?.id)
   return <>
-    <select id={serverId} className="ui-field" aria-label="Query server" aria-description={environment?.description} title={model.serverName ? `Server: ${model.serverName}` : 'This query is not connected'} disabled={!tab || model.serverDisabled}
+    <select id={serverId} className="ui-field" aria-label="Query Server" aria-description={environment?.description} title={model.serverName ? `Server: ${model.serverName}` : 'This query is not connected'} disabled={!tab || model.serverDisabled}
       value={model.serverValue} onChange={event => { if (tab) { onActivate?.(); void targets.changeConnection(tab.id, event.target.value || undefined, true) } }}>
       {model.servers.map(server => {
         const text = server.id === model.serverValue ? server.shortLabel : server.label
@@ -164,7 +164,7 @@ export function QueryPickers({ tabId, onActivate }: { tabId?: string; onActivate
     </select>
     <span className="query-connection-divider" aria-hidden="true" /><Icon name="database" className="query-connection-icon" />
     {/* A BigQuery query's box lists the project's datasets (its default dataset), with none as a choice. */}
-    {override ? <DatasetOverridePill tabId={tab?.id} /> : <select id={databaseId} className="ui-field" aria-label={model.datasets ? 'Query dataset' : 'Query database'} title={model.datasets ? `Default dataset: ${model.database || 'none'}` : `Database: ${model.database}`} disabled={model.databaseDisabled} value={model.database}
+    {override ? <DatasetOverridePill tabId={tab?.id} /> : <select id={databaseId} data-query-dataset={model.datasets || undefined} className="ui-field" aria-label={model.datasets ? 'Query Dataset' : 'Query Database'} title={model.datasets ? `Default dataset: ${model.database || 'none'}` : `Database: ${model.database}`} disabled={model.databaseDisabled} value={model.database}
       onChange={event => { if (tab) { onActivate?.(); targets.changeDatabase(tab.id, event.target.value) } }}>
       {model.databases.map(name => <option key={name} value={name}>{name || (model.datasets ? '<no default dataset>' : name)}</option>)}
     </select>}
@@ -325,7 +325,7 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
     <button ref={trigger} type="button" className="ui-button query-bar-action plan-menu-trigger"
       aria-label={state.label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
       data-active={state.active ? '' : undefined} disabled={disabled}
-      title={state.active ? `Execution plan options (${state.label})` : 'Execution plan options'}
+      title={state.active ? `Execution plan options (${state.label})` : 'Execution Plan Options'}
       onPointerDown={keepFocus}
       onKeyDown={triggerKeyDown}
       onClick={event => {
@@ -705,7 +705,7 @@ function ReadOnlyLockChip({
           </button>
         )}
         <button type="button" className="ui-button primary" disabled={disabled} onPointerDown={keepFocus} onClick={onUnlock}>
-          Unlock tab for writes
+          Unlock Tab for Writes
         </button>
       </div>
     </StateChipPopover>

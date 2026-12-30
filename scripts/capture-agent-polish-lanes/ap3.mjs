@@ -16,14 +16,14 @@ export async function captureAp3(outDir, profile, { launchMainApp, connectFakeSe
     await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], 'Job Activity Monitor')
     const frame = documentFrame(page, 'Job Activity Monitor')
     await expect(jobCell('Nightly')).toBeVisible()
-    await expect(jamTile(frame, 'Last run failed')).toHaveAttribute('aria-label', /^Last run failed: 1/)
+    await expect(jamTile(frame, 'Last Run Failed')).toHaveAttribute('aria-label', /^Last Run Failed: 1/)
 
     // 1. JAM: 0 jobs selected ("Select a job" state via Running tile when 0 jobs are running).
     await jamTile(frame, 'Running').click()
     await expect(jamTile(frame, 'Running')).toHaveAttribute('aria-pressed', 'true')
     await expect(jamToolbar(frame)).toContainText('Select a job')
     await captureMatrix(app, page, outDir, '01-jam-unselected')
-    await jamToolbar(frame).getByRole('button', { name: 'Clear filters', exact: true }).click()
+    await jamToolbar(frame).getByRole('button', { name: 'Clear Filters', exact: true }).click()
     await expect(jobCell('Nightly')).toBeVisible()
 
     // 2. JAM: 2 jobs selected.
@@ -35,13 +35,13 @@ export async function captureAp3(outDir, profile, { launchMainApp, connectFakeSe
     // 3. JAM: Last Run split drawer open with inline message preview.
     await jobCell('Nightly').click()
     await expect(jamToolbar(frame)).toContainText('1 job selected')
-    await jamToolbar(frame).getByRole('button', { name: 'Last run', exact: true }).click()
-    const lastRun = frame.getByRole('region', { name: 'Last run of Nightly', exact: true })
+    await jamToolbar(frame).getByRole('button', { name: 'Last Run', exact: true }).click()
+    const lastRun = frame.getByRole('region', { name: 'Last Run of Nightly', exact: true })
     await expect(lastRun).toBeVisible()
     await expect(lastRun.getByRole('separator', { name: 'Resize last run message', exact: true })).toBeVisible()
     await expect(lastRun.getByRole('region', { name: 'Step message preview', exact: true })).toContainText('Executed as user: sa.')
     await captureMatrix(app, page, outDir, '03-jam-last-run-drawer')
-    await lastRun.getByRole('button', { name: 'Hide the last run', exact: true }).click()
+    await lastRun.getByRole('button', { name: 'Hide the Last Run', exact: true }).click()
     await expect(lastRun).toHaveCount(0)
 
     // 4. JAM: Agent stopped, a chip whose popover has Start Agent….

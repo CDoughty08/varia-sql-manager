@@ -1,9 +1,9 @@
 // SQL Server Agent's Job Activity Monitor against the fake backend's jobs (tests/fixtures/backend.mjs, VARIA_TEST_BACKEND=workbench):
 // the Agent node's menu opens one live document per connection listing the jobs with
 // tiles and tones, the expanded Jobs folder's rows show their state chips (AG-12), list a job created elsewhere without Refresh
-// and end their view when collapsed, a view chip and Clear filters narrow and restore the list through live.update, two selected jobs get Start
-// as one request each with a result line per job, the status bar follows the newest started job to its outcome, the Last run
-// chevron shows the selected job's last run in place, the list's row menu and F5 refresh it (AG-10), Change owner and Attach schedule (AG-3b) send one request per job from their
+// and end their view when collapsed, a view chip and Clear Filters narrow and restore the list through live.update, two selected jobs get Start
+// as one request each with a result line per job, the status bar follows the newest started job to its outcome, the Last Run
+// chevron shows the selected job's last run in place, the list's row menu and F5 refresh it (AG-10), Change Owner and Attach Schedule (AG-3b) send one request per job from their
 // forms under the list (Escape closes one), View History opens the Log File Viewer (AG-5a) with the selected job
 // checked, whose sources, outcome filter, selected run, whole message and Delete History work against the fake history, the
 // SQL Server Agent error log (AG-5b) shows its rows and a row's message and Recycle asks first (Enter cancels), closing
@@ -79,7 +79,7 @@ try {
   await expect(frame()).toBeVisible()
   await expect.poll(async () => (await rows()).map(row => `${row.name} ${row.status} ${row.outcome} ${row.tone}`)).toEqual(['Nightly Idle Failed error', 'Backup Idle Succeeded none', 'Purge Idle Succeeded muted'])
   expect((await calls('live.subscribe')).find(call => call.source === 'agent.jobs')).toMatchObject({ source: 'agent.jobs', probes: [{ probe: 'agent.jobs.list' }, { probe: 'agent.jobs.service' }] })
-  await expect(tile('Last run failed')).toHaveAttribute('aria-label', /^Last run failed: 1/)
+  await expect(tile('Last Run Failed')).toHaveAttribute('aria-label', /^Last Run Failed: 1/)
   await expect(tile('Disabled')).toHaveAttribute('aria-label', /^Disabled: 1/)
   await page.screenshot({ path: 'artifacts/agent-jobs-dark.png' })
   expect(await jobCell('Nightly').evaluate(cell => getComputedStyle(cell).textOverflow), 'a value cut by its column ends with an ellipsis').toBe('ellipsis')
@@ -87,7 +87,7 @@ try {
 
   step = 'overview'
   // The Agent overview (AG-15) from the Agent node's menu: the fake server's service, tiles and checks, and a fix opening the owner
-  // of what it fixes (Show them: Job Activity Monitor on its Failed view).
+  // of what it fixes (Show Them: Job Activity Monitor on its Failed view).
   await chooseExplorerMenuItem(page, ['server-a', 'SQL Server Agent'], 'Agent Overview')
   await expect(documentTab(page, 'Agent Overview - server-a')).toHaveAttribute('aria-selected', 'true')
   const overview = documentFrame(page, 'SQL Server Agent')
@@ -106,14 +106,14 @@ try {
   expect(tileHeights).toHaveLength(4)
   expect(new Set(tileHeights).size).toBe(1)
   await expect(overview.getByRole('listitem', { name: 'Warning: 1 job notifies no one when it fails', exact: true }).getByRole('button', { name: 'Backup', exact: true })).toBeVisible()
-  await overview.getByRole('listitem', { name: 'Problem: 1 job failed in the last 24 hours', exact: true }).getByRole('button', { name: 'Show them', exact: true }).click()
+  await overview.getByRole('listitem', { name: 'Problem: 1 job failed in the last 24 hours', exact: true }).getByRole('button', { name: 'Show Them', exact: true }).click()
   await expect(documentTab(page, tabName)).toHaveAttribute('aria-selected', 'true')
-  await expect(tile('Last run failed')).toHaveAttribute('aria-pressed', 'true')
-  await tile('Last run failed').click()
-  await expect(tile('Last run failed')).toHaveAttribute('aria-pressed', 'false')
+  await expect(tile('Last Run Failed')).toHaveAttribute('aria-pressed', 'true')
+  await tile('Last Run Failed').click()
+  await expect(tile('Last Run Failed')).toHaveAttribute('aria-pressed', 'false')
   await page.getByRole('button', { name: 'Close Agent Overview - server-a', exact: true }).click()
   await expect.poll(async () => (await page.evaluate(() => window.__variaLive.snapshot().handles.filter(handle => handle.source === 'agent.overview'))).length).toBe(0)
-  console.log("Overview passed: the Agent node's menu opens the Agent overview with its checks, and Show them opens Job Activity Monitor on its failed jobs.")
+  console.log("Overview passed: the Agent node's menu opens the Agent overview with its checks, and Show Them opens Job Activity Monitor on its failed jobs.")
   step = 'tree'
   // AG-12: the expanded Agent node watches agent.tree; the expanded Jobs folder opens its own agent.jobs view (beside the
   // document's) whose rows give each job's chip, and collapsing the folder ends that view.
@@ -150,31 +150,31 @@ try {
     await expect(bulkBar()).toContainText('2 jobs selected')
   })
   expect(startPlaces, 'Start stays in place as jobs are picked').toHaveLength(1)
-  // A KPI tile asks the backend for that view; Clear filters shows every job again.
+  // A KPI tile asks the backend for that view; Clear Filters shows every job again.
   await tile('Disabled').click()
   await expect(tile('Disabled')).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(async () => (await rows()).map(row => row.name)).toEqual(['Purge'])
   await expect(bulkBar()).toContainText('Select a job')
   await expect(startVerb()).toBeDisabled()
   expect((await calls('live.update')).some(update => update.probes?.some(probe => probe.probe === 'agent.jobs.list' && probe.view === 'disabled'))).toBe(true)
-  await frame().getByRole('button', { name: 'Clear filters', exact: true }).click()
+  await frame().getByRole('button', { name: 'Clear Filters', exact: true }).click()
   await expect(tile('Disabled')).toHaveAttribute('aria-pressed', 'false')
   await expect.poll(async () => (await rows()).map(row => row.name)).toEqual(['Nightly', 'Backup', 'Purge'])
   await expect(bulkBar()).toContainText('Select a job')
-  console.log('Filters passed: a KPI tile narrows the list and drops the jobs it hides from the selection, and Clear filters restores the list.')
+  console.log('Filters passed: a KPI tile narrows the list and drops the jobs it hides from the selection, and Clear Filters restores the list.')
 
   step = 'inspect the failed SSIS step from the existing drawer'
   await jobCell('Nightly').click()
-  await bulkBar().getByRole('button', { name: 'Last run', exact: true }).click()
-  const nightlyRun = frame().getByRole('region', { name: 'Last run of Nightly', exact: true })
-  const executionLink = nightlyRun.getByRole('button', { name: 'SSIS execution 48213', exact: true })
+  await bulkBar().getByRole('button', { name: 'Last Run', exact: true }).click()
+  const nightlyRun = frame().getByRole('region', { name: 'Last Run of Nightly', exact: true })
+  const executionLink = nightlyRun.getByRole('button', { name: 'SSIS Execution 48213', exact: true })
   await executionLink.press('Enter')
   const lookup = page.getByRole('group', { name: 'Choose the SSIS catalog' })
-  const catalog = lookup.getByRole('combobox', { name: 'Connected server' })
+  const catalog = lookup.getByRole('combobox', { name: 'Connected Server' })
   await expect(catalog).toHaveValue('')
-  await expect(lookup.getByRole('button', { name: 'Inspect beside', exact: true })).toBeDisabled()
+  await expect(lookup.getByRole('button', { name: 'Inspect Beside', exact: true })).toBeDisabled()
   await catalog.selectOption({ index: 1 })
-  await lookup.getByRole('button', { name: 'Inspect beside', exact: true }).press('Enter')
+  await lookup.getByRole('button', { name: 'Inspect Beside', exact: true }).press('Enter')
   const candidate = documentFrame(page, 'SSIS candidate #48213')
   await expect(candidate.getByRole('region', { name: 'Selected candidate message' })).toContainText('Violation of PRIMARY KEY constraint')
   await expect(nightlyRun).toContainText('#12')
@@ -182,26 +182,26 @@ try {
   await page.screenshot({ path: 'artifacts/agent-monitor-ssis.png' })
   await closeDocumentButton(page, 'SSIS candidate #48213 - server-a').click()
   await expect(executionLink).toBeVisible()
-  await nightlyRun.getByRole('button', { name: 'Hide the last run', exact: true }).click()
+  await nightlyRun.getByRole('button', { name: 'Hide the Last Run', exact: true }).click()
   console.log('Job Activity Monitor preserved the selected failed run while comparing its SSIS messages.')
 
   step = 'inspect a running job beside the monitor'
   const running = resolve(control, 'agent-backup-running'), next = resolve(control, 'agent-backup-next')
   await writeFile(running, '')
   await jobCell('Backup').click()
-  await bulkBar().getByRole('button', { name: 'Last run', exact: true }).click()
-  const previousBackup = frame().getByRole('region', { name: 'Last run of Backup', exact: true })
+  await bulkBar().getByRole('button', { name: 'Last Run', exact: true }).click()
+  const previousBackup = frame().getByRole('region', { name: 'Last Run of Backup', exact: true })
   // As in the last run step below: a sample that beats the expand's acknowledgement leaves the drawer waiting for the next one.
   await expect(previousBackup).toContainText('#5', { timeout: 15_000 })
-  await previousBackup.getByRole('button', { name: 'Current run', exact: true }).click()
-  const currentBackup = frame().getByRole('region', { name: 'Current run of Backup', exact: true })
+  await previousBackup.getByRole('button', { name: 'Current Run', exact: true }).click()
+  const currentBackup = frame().getByRole('region', { name: 'Current Run of Backup', exact: true })
   await expect(currentBackup).toContainText('Copied the original backup.')
-  await currentBackup.getByRole('button', { name: 'Open beside', exact: true }).click()
+  await currentBackup.getByRole('button', { name: 'Open Beside', exact: true }).click()
   const fixedBackup = documentFrame(page, 'Backup')
   await expect(fixedBackup).toContainText('Run #17')
   await expect(liveGrid(fixedBackup, 'Run steps').locator(gridPart.cell, { hasText: /^Copy files$/ })).toBeVisible()
   await expect(fixedBackup.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
-  await expect(currentBackup.getByRole('button', { name: 'Focus run', exact: true })).toBeVisible()
+  await expect(currentBackup.getByRole('button', { name: 'Focus Run', exact: true })).toBeVisible()
   const backupId = 'a1b2c3d4-0000-4000-8000-000000000002'
   expect((await calls('live.subscribe')).filter(call => call.source === 'agent.history' && call.args?.fixed).at(-1))
     .toMatchObject({ args: { jobs: [backupId], run: { job: backupId, instance: 17 } } })
@@ -217,7 +217,7 @@ try {
   await expect(fixedBackup).toContainText('Copied the original backup.')
   await page.screenshot({ path: 'artifacts/agent-runs-beside.png' })
   await closeDocumentButton(page, 'Backup · 2026-11-16 01:00:00 · #18 - server-a').click()
-  await currentBackup.getByRole('button', { name: 'Hide run details', exact: true }).click()
+  await currentBackup.getByRole('button', { name: 'Hide Run Details', exact: true }).click()
   await rm(next)
   await rm(running)
   await jobCell('Backup').click()
@@ -255,9 +255,9 @@ try {
   const watching = statusBar(page).getByRole('button', { name: /^Watching [0-2](?: · |$)/ })
   await watching.click()
   const item = page.getByRole('dialog', { name: 'Watched runs', exact: true })
-  const backupLink = item.getByRole('button', { name: /^View job activity for Backup on / })
+  const backupLink = item.getByRole('button', { name: /^View Job Activity for Backup on / })
   await expect(backupLink).toBeVisible()
-  await expect(item.getByRole('button', { name: /^View job activity for Nightly on / })).toBeVisible()
+  await expect(item.getByRole('button', { name: /^View Job Activity for Nightly on / })).toBeVisible()
   await page.screenshot({ path: 'artifacts/agent-jobs-started.png' })
   await expect(backupLink).toHaveAccessibleDescription(/^Succeeded/, { timeout: 45000 })
   const alignment = await backupLink.evaluate(link => {
@@ -283,15 +283,15 @@ try {
   console.log('Start passed: Start sends one request per selected job, lists each result, and the status bar follows the job to its outcome.')
 
   step = 'last run'
-  // One job selected: the Last run toggle shows its last run in a split drawer with inline message preview and shortcuts.
+  // One job selected: the Last Run toggle shows its last run in a split drawer with inline message preview and shortcuts.
   await jobCell('Purge').click()
   await expect(bulkBar()).toContainText('1 job selected')
-  await bulkBar().getByRole('button', { name: 'Last run', exact: true }).click()
-  await expect(bulkBar().getByRole('button', { name: 'Last run', exact: true })).toHaveAttribute('aria-expanded', 'true')
-  const lastRun = frame().getByRole('region', { name: 'Last run of Purge', exact: true })
+  await bulkBar().getByRole('button', { name: 'Last Run', exact: true }).click()
+  await expect(bulkBar().getByRole('button', { name: 'Last Run', exact: true })).toHaveAttribute('aria-expanded', 'true')
+  const lastRun = frame().getByRole('region', { name: 'Last Run of Purge', exact: true })
   await expect(lastRun).toBeVisible()
   // A sample arriving before the expand acknowledgement leaves the drawer waiting for the next five-second sample.
-  await expect(liveGrid(page, 'Last run of Purge')).toContainText('(Job outcome)', { timeout: 15_000 })
+  await expect(liveGrid(page, 'Last Run of Purge')).toContainText('(Job outcome)', { timeout: 15_000 })
   await expect(lastRun.getByRole('separator', { name: 'Resize last run message', exact: true })).toBeVisible()
   const preview = lastRun.getByRole('region', { name: 'Step message preview', exact: true })
   await expect(preview).toContainText('Executed as user: sa.')
@@ -299,9 +299,9 @@ try {
   await expect(lastRun.getByRole('button', { name: 'Open Job', exact: true })).toBeEnabled()
   await expect(lastRun.getByRole('button', { name: 'Log File Viewer', exact: true })).toBeEnabled()
   expect((await calls('live.update')).filter(update => update.args).at(-1)?.args).toEqual({ expand: 'a1b2c3d4-0000-4000-8000-000000000003' })
-  await lastRun.getByRole('button', { name: 'Hide the last run', exact: true }).click()
+  await lastRun.getByRole('button', { name: 'Hide the Last Run', exact: true }).click()
   await expect(lastRun).toHaveCount(0)
-  console.log('Last run passed: the split drawer shows the selected job\'s last run and message preview and hides it again.')
+  console.log('Last Run passed: the split drawer shows the selected job\'s last run and message preview and hides it again.')
 
   step = 'more jobs than fit'
   // The Name column widens for a longer name that arrives later. A form that opens under the list takes its lower rows: the picked
@@ -323,7 +323,7 @@ try {
   await expect(formOver).toBeVisible()
   await expect.poll(async () => { const { rows, scrollTop } = await liveGridView(grid()); return { fewer: rows.length < beforeForm.rows.length, shown: rows.includes(lowest), moved: scrollTop > beforeForm.scrollTop } }).toEqual({ fewer: true, shown: true, moved: true })
   await page.screenshot({ path: 'artifacts/agent-jobs-form-picked.png' })
-  await formOver.getByLabel('New owner', { exact: true }).press('Escape')
+  await formOver.getByLabel('New Owner', { exact: true }).press('Escape')
   await expect(formOver).toHaveCount(0)
   await expect.poll(async () => await liveGridView(grid())).toEqual(beforeForm)
   await rm(resolve(control, 'agent-many-jobs'))
@@ -388,7 +388,7 @@ try {
   console.log('Row menu passed: a right-click on a job opens the monitor\'s own menu, whose Refresh and F5 read the list again; Alt+Down still filters a column.')
 
   step = 'change owner'
-  // Two jobs selected: Change owner reads the logins, then sends one changeJobOwner per job with its own result line; Escape closes a form.
+  // Two jobs selected: Change Owner reads the logins, then sends one changeJobOwner per job with its own result line; Escape closes a form.
   await jobCell('Nightly').click()
   await page.keyboard.press('Shift+ArrowDown')
   await expect(bulkBar()).toContainText('2 jobs selected')
@@ -399,12 +399,12 @@ try {
   })
   expect(listPlaces, 'the jobs stay in place while a form opens').toHaveLength(1)
   await expect(ownerForm).toContainText('Nightly, Backup')
-  await expect(ownerForm.getByRole('button', { name: 'Change owner', exact: true })).toBeDisabled()
-  await ownerForm.getByLabel('New owner', { exact: true }).press('Escape')
+  await expect(ownerForm.getByRole('button', { name: 'Change Owner', exact: true })).toBeDisabled()
+  await ownerForm.getByLabel('New Owner', { exact: true }).press('Escape')
   await expect(ownerForm).toHaveCount(0)
   await chooseJamMoreAction(page, frame(), 'Change Owner…')
-  await ownerForm.getByLabel('New owner', { exact: true }).fill('ops')
-  await ownerForm.getByLabel('New owner', { exact: true }).press('Enter')
+  await ownerForm.getByLabel('New Owner', { exact: true }).fill('ops')
+  await ownerForm.getByLabel('New Owner', { exact: true }).press('Enter')
   const ownerResults = frame().getByRole('log', { name: 'Change Job Owner results', exact: true })
   await expect(ownerResults.getByRole('listitem').filter({ hasText: 'Owner set to ops' })).toHaveCount(2)
   expect((await calls('actions.execute')).filter(call => call.action === 'changeJobOwner').map(call => ({ name: call.target.name, jobId: call.agentIdentity.jobId, owner: call.jobOwner }))).toEqual([
@@ -412,26 +412,26 @@ try {
   ])
   await frame().getByRole('region', { name: 'Change Job Owner', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
   await expect(ownerResults).toHaveCount(0)
-  console.log('Change owner passed: the form reads the logins and sends one request per selected job; Escape closes it.')
+  console.log('Change Owner passed: the form reads the logins and sends one request per selected job; Escape closes it.')
 
   step = 'job categories'
-  // Change category on two jobs: the form lists each job's current → new category before anything is sent, then one
+  // Change Category on two jobs: the form lists each job's current → new category before anything is sent, then one
   // changeJobCategory per job; Category ▾ opens the Category column's funnel.
   await jobCell('Nightly').click()
   await page.keyboard.press('Shift+ArrowDown')
   await expect(bulkBar()).toContainText('2 jobs selected')
   await chooseJamMoreAction(page, frame(), 'Change Category…')
   const categoryForm = frame().getByRole('region', { name: 'Change the category of 2 jobs', exact: true })
-  await expect(categoryForm.getByRole('button', { name: 'Change category', exact: true })).toBeDisabled()
-  await categoryForm.getByLabel('New category', { exact: true }).selectOption('ETL')
+  await expect(categoryForm.getByRole('button', { name: 'Change Category', exact: true })).toBeDisabled()
+  await categoryForm.getByLabel('New Category', { exact: true }).selectOption('ETL')
   // The focused picker's ring stays inside its control, clear of the note below it.
-  await categoryForm.getByLabel('New category', { exact: true }).focus()
-  const ring = await fieldRingAndNote(categoryForm.getByLabel('New category', { exact: true }))
+  await categoryForm.getByLabel('New Category', { exact: true }).focus()
+  const ring = await fieldRingAndNote(categoryForm.getByLabel('New Category', { exact: true }))
   expect(ring.ringBottom, 'the focus ring ends above the note').toBeLessThanOrEqual(ring.noteTop)
   const categoryPreview = categoryForm.getByRole('table', { name: 'Jobs to change', exact: true })
-  await expect(categoryPreview.getByRole('row')).toHaveText([/^Job\s*Current category/, /^NightlyDatabase Maintenance\s*ETL$/, /^BackupDatabase Maintenance\s*ETL$/])
+  await expect(categoryPreview.getByRole('row')).toHaveText([/^Job\s*Current Category/, /^NightlyDatabase Maintenance\s*ETL$/, /^BackupDatabase Maintenance\s*ETL$/])
   expect((await calls('actions.execute')).filter(call => call.action === 'changeJobCategory')).toEqual([])
-  await categoryForm.getByRole('button', { name: 'Change 2 jobs', exact: true }).click()
+  await categoryForm.getByRole('button', { name: 'Change 2 Jobs', exact: true }).click()
   const categoryResults = frame().getByRole('log', { name: 'Change Job Category results', exact: true })
   await expect(categoryResults.getByRole('listitem').filter({ hasText: 'Category set to ETL' })).toHaveCount(2)
   expect((await calls('actions.execute')).filter(call => call.action === 'changeJobCategory').map(call => ({ name: call.target.name, jobId: call.agentIdentity.jobId, category: call.jobCategory }))).toEqual([
@@ -464,7 +464,7 @@ try {
   await chooseExplorerMenuItem(page, [...jobsPath, 'Backup'], 'Change Category…')
   const oneJob = frame().getByRole('region', { name: 'Change the category of 1 job', exact: true })
   await expect(oneJob.getByRole('table', { name: 'Jobs to change', exact: true })).toContainText('Backup')
-  await oneJob.getByLabel('New category', { exact: true }).press('Escape')
+  await oneJob.getByLabel('New Category', { exact: true }).press('Escape')
   await expect(oneJob).toHaveCount(0)
   await expandExplorerPath(page, ...jobsPath)
   await chooseExplorerMenuItem(page, jobsPath, 'Remove Filter')
@@ -472,10 +472,10 @@ try {
   const folderRow = await revealExplorerRow(page, ...jobsPath)
   await folderRow.click()
   await page.keyboard.press('ArrowLeft')
-  console.log('Job categories passed: Change category previews current → new and sends one request per job; the Jobs folder filters by a category from its menu.')
+  console.log('Job categories passed: Change Category previews current → new and sends one request per job; the Jobs folder filters by a category from its menu.')
 
   step = 'attach schedule'
-  // All three jobs: Attach schedule picks a shared schedule (search, then its preview) and attaches it with one guarded save per job;
+  // All three jobs: Attach Schedule picks a shared schedule (search, then its preview) and attaches it with one guarded save per job;
   // Nightly already uses it, so Backup's and Purge's requests go, each under the same schedule guard (attaching leaves it as it is).
   await jobCell('Nightly').click()
   await page.keyboard.press('Shift+ArrowDown')
@@ -483,11 +483,11 @@ try {
   await expect(bulkBar()).toContainText('3 jobs selected')
   await chooseJamMoreAction(page, frame(), 'Attach Schedule…')
   const scheduleForm = frame().getByRole('region', { name: 'Attach a schedule to 3 jobs', exact: true })
-  await scheduleForm.getByRole('searchbox', { name: 'Search shared schedules', exact: true }).fill('nightly')
+  await scheduleForm.getByRole('searchbox', { name: 'Search Shared Schedules', exact: true }).fill('nightly')
   await scheduleForm.getByRole('list', { name: 'Shared schedules', exact: true }).getByRole('button', { name: /^Nightly 02:30/ }).click()
   await expect(scheduleForm.getByRole('region', { name: 'Shared schedule Nightly 02:30', exact: true })).toContainText('Next 5 runs')
   await page.screenshot({ path: 'artifacts/agent-jobs-attach-schedule.png' })
-  await scheduleForm.getByRole('button', { name: 'Attach schedule', exact: true }).click()
+  await scheduleForm.getByRole('button', { name: 'Attach Schedule', exact: true }).click()
   const attachResults = frame().getByRole('log', { name: 'Attach Schedule results', exact: true })
   await expect(attachResults.getByRole('listitem').filter({ hasText: 'Done' })).toHaveCount(3)
   await expect(attachResults.getByRole('listitem').filter({ hasText: 'Already uses this schedule' })).toHaveCount(1)
@@ -496,7 +496,7 @@ try {
   expect(attaches.map(call => call.agentSchedule)).toEqual(['2', '3'].map(job => ({ op: 'update', schedule: { id: 1, version: 2, modified: '2026-11-01T02:00:00.000' }, jobs: [{ jobId: `A1B2C3D4-0000-4000-8000-00000000000${job}`, version: 3, attach: true }] })))
   await frame().getByRole('region', { name: 'Attach Schedule', exact: true }).getByRole('button', { name: 'Close', exact: true }).click()
   await expect(attachResults).toHaveCount(0)
-  console.log('Attach schedule passed: the picked shared schedule is attached with one guarded save per job, skipping a job already on it.')
+  console.log('Attach Schedule passed: the picked shared schedule is attached with one guarded save per job, skipping a job already on it.')
 
   step = 'history'
   // View History opens the Log File Viewer with the selected job checked; All jobs, the outcome filter, a run's rows and its
@@ -523,7 +523,7 @@ try {
   await sources.getByRole('checkbox', { name: 'All jobs', exact: true }).check()
   await expect.poll(runs).toEqual(['Nightly Failed', 'Backup Succeeded', 'Nightly Succeeded'])
   // Sources inline search filters jobs and Sources toggle collapses/restores the rail cleanly.
-  const sourceSearch = sources.getByRole('searchbox', { name: 'Filter jobs and logs', exact: true })
+  const sourceSearch = sources.getByRole('searchbox', { name: 'Filter Jobs and Logs', exact: true })
   await sourceSearch.fill('Night')
   await expect(sources.getByRole('checkbox', { name: 'Nightly', exact: true })).toBeVisible()
   await expect(sources.getByRole('checkbox', { name: 'Backup', exact: true })).toHaveCount(0)
@@ -586,7 +586,7 @@ try {
   await page.screenshot({ path: 'artifacts/agent-error-log-dark.png' })
   expect(await headerPlaces(), 'the header keeps its buttons in place when a log is checked').toEqual(historyPlaces)
   const recycleCalls = async () => (await calls('actions.execute')).filter(call => call.action === 'recycleAgentErrorLog')
-  await chooseRecycle(page, viewer(), 'Agent log…')
+  await chooseRecycle(page, viewer(), 'Agent Log…')
   const recycle = page.getByRole('alertdialog', { name: 'Recycle SQL Server Agent Error Log', exact: true })
   await expect(recycle).toContainText('the oldest archive is deleted')
   await expect(recycle.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
@@ -594,7 +594,7 @@ try {
   await expect(recycle).toHaveCount(0)
   await expect(viewer().getByRole('button', { name: 'Recycle', exact: true })).toBeFocused()
   expect(await recycleCalls()).toEqual([])
-  await chooseRecycle(page, viewer(), 'Agent log…')
+  await chooseRecycle(page, viewer(), 'Agent Log…')
   const recyclePlaces = await placesDuring(agentLog, async () => {
     await recycle.getByRole('button', { name: 'Recycle', exact: true }).click()
     await expect(recycle).toHaveCount(0)
@@ -623,14 +623,14 @@ try {
   await expect(serverLogGrid).toContainText('SQL Server is terminating because of a system shutdown.')
   expect((await calls('live.subscribe')).find(call => call.source === 'server.errorLog')).toMatchObject({ args: { logs: [1], days: 7 }, probes: [{ probe: 'server.errorLog.read' }] })
   const serverRecycleCalls = async () => (await calls('actions.execute')).filter(call => call.action === 'recycleServerErrorLog')
-  await chooseRecycle(page, viewer(), 'SQL Server log…')
+  await chooseRecycle(page, viewer(), 'SQL Server Log…')
   const serverRecycle = page.getByRole('alertdialog', { name: 'Recycle SQL Server Error Log', exact: true })
   await expect(serverRecycle.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(serverRecycle).toHaveCount(0)
   await expect(viewer().getByRole('button', { name: 'Recycle', exact: true })).toBeFocused()
   expect(await serverRecycleCalls()).toEqual([])
-  await chooseRecycle(page, viewer(), 'SQL Server log…')
+  await chooseRecycle(page, viewer(), 'SQL Server Log…')
   await serverRecycle.getByRole('button', { name: 'Recycle', exact: true }).click()
   await expect(serverRecycle).toHaveCount(0)
   await seeToast(page, 'Started a new SQL Server error log')
@@ -648,7 +648,7 @@ try {
   for (const name of wideNames) await expect(documentHeader(viewer()).getByRole('button', { name, exact: true })).toBeVisible()
   // The filters keep one row there, and the text filter is the widest box of the row.
   const filters = viewer().getByRole('toolbar', { name: 'History filters', exact: true })
-  const logSearch = filters.getByRole('searchbox', { name: 'Job, step or message contains', exact: true })
+  const logSearch = filters.getByRole('searchbox', { name: 'Job, Step or Message Contains', exact: true })
   const [textFilter, stepFilter] = [await searchFieldOf(logSearch).boundingBox(), await filters.getByRole('spinbutton', { name: 'Step', exact: true }).boundingBox()]
   expect(await logSearch.evaluate(input => {
     const context = input.ownerDocument.createElement('canvas').getContext('2d')
@@ -673,10 +673,10 @@ try {
   const suspendDialog = jamSuspendDialog(page)
   await expect(suspendDialog).toBeVisible()
   // The live grid must not show through the dialog or run into its actions.
-  const snapshotLabel = suspendDialog.getByLabel('Snapshot label', { exact: true })
+  const snapshotLabel = suspendDialog.getByLabel('Snapshot Label', { exact: true })
   await expect(snapshotLabel).toBeFocused()
   expect(await suspendDialog.evaluate(dialog => getComputedStyle(dialog).backgroundColor)).toMatch(/^rgb\(/)
-  const suspendJobs = suspendDialog.getByRole('button', { name: 'Suspend 2 jobs', exact: true })
+  const suspendJobs = suspendDialog.getByRole('button', { name: 'Suspend 2 Jobs', exact: true })
   const [labelBox, suspendBox, cancelBox] = await Promise.all([
     snapshotLabel.boundingBox(), suspendJobs.boundingBox(), suspendDialog.getByRole('button', { name: 'Cancel', exact: true }).boundingBox()
   ])
@@ -703,10 +703,10 @@ try {
   const suspendPopover = jamSuspendPopover(page)
   await expect(suspendPopover).toBeVisible()
   await suspendPopover.getByRole('button', { name: 'Restore Jobs…', exact: true }).click()
-  await expect(suspendPopover.getByRole('button', { name: 'Restore 2 jobs', exact: true })).toBeDisabled()
+  await expect(suspendPopover.getByRole('button', { name: 'Restore 2 Jobs', exact: true })).toBeDisabled()
   await suspendPopover.getByRole('button', { name: 'Clear filters & re-check', exact: true }).click()
   await expect(tile('Disabled')).toHaveAttribute('aria-pressed', 'false')
-  const restoreBtn = suspendPopover.getByRole('button', { name: 'Restore 2 jobs', exact: true })
+  const restoreBtn = suspendPopover.getByRole('button', { name: 'Restore 2 Jobs', exact: true })
   await expect(restoreBtn).toBeEnabled()
   await restoreBtn.click()
   await expect(suspendChip).toHaveCount(0)
@@ -824,7 +824,7 @@ try {
   await expect.poll(async () => (await rows()).length).toBe(3)
 
   step = 'short window'
-  // In a narrower window verbs fold into More actions, so picking a job wraps nothing and the list stays where it is.
+  // In a narrower window verbs fold into More Actions, so picking a job wraps nothing and the list stays where it is.
   await resizeContent(app, page, 1230, 800)
   await expect(bulkBar().getByRole('button', { name: 'Enable / Disable', exact: true })).toHaveCount(0)
   const narrowPlaces = await placesDuring(grid(), async () => {
@@ -839,9 +839,9 @@ try {
   await expect(bulkBar()).toContainText('2 jobs selected')
   await chooseJamMoreAction(page, frame(), 'Change Category…')
   const shortForm = frame().getByRole('region', { name: 'Change the category of 2 jobs', exact: true })
-  await shortForm.getByLabel('New category', { exact: true }).selectOption('Database Maintenance')
+  await shortForm.getByLabel('New Category', { exact: true }).selectOption('Database Maintenance')
   await resizeContent(app, page, 860, 640)
-  const shortButton = shortForm.getByRole('button', { name: 'Change 2 jobs', exact: true })
+  const shortButton = shortForm.getByRole('button', { name: 'Change 2 Jobs', exact: true })
   await expect(shortButton).toBeInViewport({ ratio: 1 })
   const [formBox, buttonBox] = [await shortForm.boundingBox(), await shortButton.boundingBox()]
   expect(buttonBox.y + buttonBox.height, 'the Change button is inside its form').toBeLessThanOrEqual(formBox.y + formBox.height + 0.5)
@@ -855,27 +855,27 @@ try {
   const besideResults = frame().getByRole('region', { name: 'Attach a schedule to 2 jobs', exact: true })
   const firstSchedule = form => form.getByRole('list', { name: 'Shared schedules', exact: true }).getByRole('button').first()
   await expect(firstSchedule(besideResults), 'a whole schedule shows beside the results').toBeInViewport({ ratio: 1 })
-  await expect(besideResults.getByText('Shared schedule', { exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(besideResults.getByText('Shared Schedule', { exact: true })).toBeInViewport({ ratio: 1 })
   await expect(openResults.getByRole('button', { name: 'Close', exact: true })).toBeInViewport({ ratio: 1 })
   await page.keyboard.press('Escape')
   await openResults.getByRole('button', { name: 'Close', exact: true }).click()
   await jobCell('Nightly').click()
-  const lastRunToggle = bulkBar().getByRole('button', { name: 'Last run', exact: true })
+  const lastRunToggle = bulkBar().getByRole('button', { name: 'Last Run', exact: true })
   await lastRunToggle.click()
-  const openRun = frame().getByRole('region', { name: 'Last run of Nightly', exact: true })
+  const openRun = frame().getByRole('region', { name: 'Last Run of Nightly', exact: true })
   await expect(openRun).toBeInViewport({ ratio: 1 })
   const runHeight = async () => Math.round((await openRun.boundingBox()).height), wholeRun = await runHeight()
   for (const [action, title, role, field] of [
-    ['Change Owner…', 'Change the owner of 1 job', 'combobox', 'New owner'],
-    ['Attach Schedule…', 'Attach a schedule to 1 job', 'searchbox', 'Search shared schedules'],
-    ['Change Category…', 'Change the category of 1 job', 'combobox', 'New category']
+    ['Change Owner…', 'Change the owner of 1 job', 'combobox', 'New Owner'],
+    ['Attach Schedule…', 'Attach a schedule to 1 job', 'searchbox', 'Search Shared Schedules'],
+    ['Change Category…', 'Change the category of 1 job', 'combobox', 'New Category']
   ]) {
     await chooseJamMoreAction(page, frame(), action)
     const form = frame().getByRole('region', { name: title, exact: true })
     await expect(form.getByRole(role, { name: field, exact: true }), `${action} shows its field beside the last run`).toBeInViewport({ ratio: 1 })
-    if (field === 'Search shared schedules') await expect(firstSchedule(form), 'a whole schedule shows beside the last run').toBeInViewport({ ratio: 1 })
+    if (field === 'Search Shared Schedules') await expect(firstSchedule(form), 'a whole schedule shows beside the last run').toBeInViewport({ ratio: 1 })
     await expect(form.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 })
-    await expect(openRun.getByRole('button', { name: 'Hide the last run', exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(openRun.getByRole('button', { name: 'Hide the Last Run', exact: true })).toBeInViewport({ ratio: 1 })
     await page.keyboard.press('Escape')
     await expect(form).toHaveCount(0)
     await expect.poll(runHeight, { message: 'the last run has its height back' }).toBe(wholeRun)

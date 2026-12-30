@@ -3638,7 +3638,7 @@ button.rg-compare-chip[aria-pressed="true"] { border-color: var(--varia-focusBor
 .intellisense-popover-close { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-menu-foreground); cursor: pointer; flex: none; }
 .intellisense-popover-close:hover { background: var(--varia-button-secondaryHoverBackground); color: var(--varia-button-secondaryHoverForeground); transition: background var(--varia-motion-fast) var(--varia-motion-ease); }
 .intellisense-popover-section { display: grid; gap: var(--varia-space-2); padding-top: var(--varia-space-2); margin-top: var(--varia-space-2); border-top: 1px solid var(--varia-menu-separatorBackground); }
-.intellisense-popover-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--varia-descriptionForeground); }
+.intellisense-popover-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .intellisense-popover-meta { font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--varia-descriptionForeground); white-space: nowrap; }
 .intellisense-popover-rows, .intellisense-popover-sources { display: grid; gap: var(--varia-space-1); }
 .intellisense-popover-sources { max-height: 148px; overflow-y: auto; }
@@ -6193,7 +6193,7 @@ button.help-ssis-filter-chip[aria-pressed="true"] { background: var(--varia-chip
 .compare-targets { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; border: 0; min-width: 0; }
 .compare-group { display: flex; flex-direction: column; gap: 1px; }
 .compare-group + .compare-group { margin-top: var(--varia-space-1); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
-.compare-group-head { display: flex; align-items: center; gap: 4px; padding: 2px var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--varia-descriptionForeground); }
+.compare-group-head { display: flex; align-items: center; gap: 4px; padding: 2px var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-descriptionForeground); }
 .compare-target { display: flex; align-items: center; gap: var(--varia-space-2); min-height: var(--varia-row); padding: var(--varia-space-0) var(--varia-space-2); border-radius: var(--varia-radius-sm); }
 .compare-target:hover { background: var(--varia-list-hoverBackground); }
 .compare-target.picked { background: var(--varia-list-inactiveSelectionBackground); }
@@ -7656,7 +7656,7 @@ button.ssis-exec-cm-item[aria-selected="true"] { background: var(--varia-list-ac
 .multi-target-popover-body { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--varia-space-2); min-height: 0; overflow-y: auto; padding: var(--varia-space-2) var(--varia-space-3); }
 .multi-target-notice { padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-size: var(--varia-size-xs); }
 .multi-target-section { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-.multi-target-section-head { display: flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.multi-target-section-head { display: flex; align-items: center; gap: var(--varia-space-1); padding: var(--varia-space-0) 0; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 600; }
 .multi-target-section-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .multi-target-section-count { margin-left: auto; flex: none; font-weight: 500; text-transform: none; letter-spacing: normal; font-variant-numeric: tabular-nums; }
 .multi-target-empty { padding: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
@@ -10169,7 +10169,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 /* With every button in More actions, and once each row of choices is a list, the filters and the search box share what room is left, before the view's list is cut. Follow, More actions and Close keep theirs. */
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))) > .ssis-problem-config-pill { flex-shrink: 10000; min-width: 0; overflow: hidden; }
 :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))):not(:has(> .ssis-bar-choice:not([data-overflowed]))) > .ssis-bar-choice-list, :is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))):not(:has(> .ssis-bar-choice:not([data-overflowed]))) > .ssis-exec-search-box { flex-shrink: 100; min-width: 40px; }
-:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))):not(:has(> .ssis-bar-choice:not([data-overflowed]))) > .ssis-bar-choice-list[aria-label="Output view mode"] { flex-shrink: 1; }
+:is(.ssis-exec-log-toolbar, .ssis-problems-toolbar):not(:has([data-overflow-item]:not([data-overflowed]))):not(:has(> .ssis-bar-choice:not([data-overflowed]))) > .ssis-bar-choice-list[data-priority] { flex-shrink: 1; }
 /* The Timeline's figures grow during a run, so they give way before a button folds: buttons that went by them would come
    and go. The last figures go first, so the ones that stay can be read. */
 .ssis-gantt-summary {
@@ -10191,7 +10191,7 @@ button > .reserved-label > [data-reserve] { font-weight: 600; }
 .ssis-exec-filter-btn { height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
 .ssis-exec-filter-btn:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .ssis-exec-filter-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
-.ssis-exec-log-toolbar [aria-label="Output event filters"] .segmented-option { font-variant-numeric: tabular-nums; }
+.ssis-exec-log-toolbar [data-event-filters] .segmented-option { font-variant-numeric: tabular-nums; }
 .ssis-exec-meta-pid { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 7px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-exec-output-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 18px; user-select: text; background: var(--varia-editor-background); }
 .ssis-exec-output-body:has(> .empty-state) { display: flex; flex-direction: column; }

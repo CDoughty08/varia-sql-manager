@@ -19,25 +19,25 @@ export const integrationServicesSettings = [
     description: 'While a connection\'s SSISDB node is open in Object Explorer, Varia checks the catalog for changes made elsewhere, such as a deployment or a new folder, project or environment, and updates only the folders that changed, keeping what is expanded and selected. The check is one small query that pauses while Object Explorer is hidden. While it is off, the tree changes only on Refresh (F5) and after Varia\'s own changes.'
   },
   {
-    key: 'integrationServices.treeRefreshSeconds', page: 'integrationServices.general', group: 'Object Explorer', label: 'Check the catalog for changes every', type: 'integer',
+    key: 'integrationServices.treeRefreshSeconds', page: 'integrationServices.general', group: 'Object Explorer', label: 'Check the Catalog for Changes Every', type: 'integer',
     min: tree.min / 1000, max: tree.max / 1000, default: tree.default / 1000, unit: 'seconds', enabledBy: 'integrationServices.treeLive',
     keywords: ['ssis', 'ssisdb', 'catalog', 'interval', 'seconds', 'refresh'],
     description: 'How often an open SSISDB node checks the catalog for changes. Each check reads every catalog folder, project, package, environment, variable, reference and parameter the login may see, so a large catalog on a busy server may want a longer interval.'
   },
   {
-    key: 'integrationServices.operationsRefreshSeconds', page: 'integrationServices.general', group: 'Operations', label: 'Update Operations every', type: 'integer',
+    key: 'integrationServices.operationsRefreshSeconds', page: 'integrationServices.general', group: 'Operations', label: 'Update Operations Every', type: 'integer',
     min: operations.min / 1000, max: operations.max / 1000, default: operations.default / 1000, unit: 'seconds',
     keywords: ['ssis', 'ssisdb', 'operations', 'active operations', 'executions', 'interval', 'refresh', 'live'],
     description: 'How often an open Integration Services Operations document reads the catalog for new operations and the open ones\' status. It pauses while the document is hidden. A busy catalog on a busy server may want a longer interval.'
   },
   {
-    key: 'integrationServices.operationsWindowHours', page: 'integrationServices.general', group: 'Operations', label: 'Show operations created in the last', type: 'integer',
+    key: 'integrationServices.operationsWindowHours', page: 'integrationServices.general', group: 'Operations', label: 'Show Operations Created in the Last', type: 'integer',
     min: 1, max: ssisLimits.operationsWindowHours, default: ssisLimits.operationsDefaultWindowHours, unit: 'hours',
     keywords: ['ssis', 'operations', 'window', 'hours', 'history', 'executions'],
     description: 'The window a new Operations document opens on. Its Window filter changes it for that document only. The catalog keeps operations for its own retention period (365 days by default), so a longer window shows nothing older than that.'
   },
   {
-    key: 'integrationServices.operationsLimit', page: 'integrationServices.general', group: 'Operations', label: 'Show at most', type: 'integer',
+    key: 'integrationServices.operationsLimit', page: 'integrationServices.general', group: 'Operations', label: 'Show at Most', type: 'integer',
     min: 100, max: ssisLimits.operationsRows, default: ssisLimits.operationsDefaultRows, unit: 'operations',
     keywords: ['ssis', 'operations', 'rows', 'limit', 'maximum'],
     description: 'The most operations an Operations document holds: the newest ones of its window that pass its filters, open ones first. Open documents read their window again with the new limit. The tiles count every operation the login may see, whatever this limit and the filters are.'
@@ -48,7 +48,7 @@ export const integrationServicesSettings = [
     description: 'Asks before Stop Operation ends a running package or validation. The package stops after its current work; the catalog then lists it as Stopping, and Canceled once it has ended. While it is off, Stop Operation stops at once.'
   },
   {
-    key: 'integrationServices.runHistoryRuns', page: 'integrationServices.general', group: 'Run history', label: 'Runs a package\'s run history shows', type: 'enum',
+    key: 'integrationServices.runHistoryRuns', page: 'integrationServices.general', group: 'Run history', label: 'Runs a Package\'s Run History Shows', type: 'enum',
     values: ssisRunHistoryCounts.map(value => ({ value, label: value === 'all' ? 'All' : value })), default: '50',
     keywords: ['ssis', 'package', 'runs', 'executions', 'history', 'chart', 'bars', 'last'],
     description: `How many of a package\'s newest runs its run history chart and tiles cover. All is every run the package page lists (at most ${ssisLimits.packageRuns.toLocaleString('en-US')}). The chart\'s Runs control changes it too. A run\'s page always compares the run with the package\'s ${ssisLimits.executionRuns - 1} runs before it.`

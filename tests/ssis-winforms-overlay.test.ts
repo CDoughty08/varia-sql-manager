@@ -147,7 +147,7 @@ describe('WinFormsOverlay non-blocking chip/popover & SsisStudioService WinForms
     expect(host.textContent).toContain('OLE DB Source — Customers')
     expect(host.textContent).toContain('Data Flow Component (IDtsComponentUI)')
     expect(host.textContent).toContain('SQL Server 2025 (17.0)')
-    expect(host.textContent).toContain('Starting Host')
+    expect(host.textContent).toContain('Starting host')
 
     const compCard = host.querySelector('[data-ssis-winforms-session="wf-session-2"]')!
     const compBring = [...compCard.querySelectorAll('button')].find(b => b.textContent?.includes('Bring Dialog to Front'))!

@@ -12,7 +12,7 @@ export function ConnectionSample() {
   const [mode, setMode] = useState<AuthenticationMode>('sql'), { platform } = useWorkbench()
   const modes = authenticationModes.filter(id => !authenticationCatalog[id].windowsOnly || platform === 'win32')
   return <figure className="help-sample"><figcaption>Sample · how authentication changes the form</figcaption>
-    <label>Authentication<select aria-label="Sample authentication" value={mode} onChange={event => setMode(event.target.value as AuthenticationMode)}>
+    <label>Authentication<select aria-label="Sample Authentication" value={mode} onChange={event => setMode(event.target.value as AuthenticationMode)}>
       {modes.map(id => <option key={id} value={id}>{authenticationCatalog[id].label}</option>)}
     </select></label>
     <Variants of={modes.map(id => authenticationCatalog[id])} shown={modes.indexOf(mode)}>{auth => <><dl className="help-sample-fields"><div><dt>Server</dt><dd>training.example,1433</dd></div><div><dt>{auth.userLabel}</dt><dd>{auth.user === 'identity' ? 'Current signed-in identity' : auth.user === 'required' ? 'Required' : 'Optional'}</dd></div><div><dt>Password</dt><dd>{auth.password ? 'Entered in the real Connect dialog' : 'Not entered for this method'}</dd></div></dl>
@@ -24,7 +24,7 @@ export const sampleStatements = ["SELECT 'Hello, Varia' AS Greeting;", 'SELECT 2
 export function QuerySample() {
   const [selection, setSelection] = useState(false)
   return <figure className="help-sample"><figcaption>Sample · selection determines what Execute sends</figcaption>
-    <div className="help-sample-controls" role="group" aria-label="Sample query scope"><button type="button" aria-pressed={!selection} onClick={() => setSelection(false)}>Entire query</button><button type="button" aria-pressed={selection} onClick={() => setSelection(true)}>Select second statement</button></div>
+    <div className="help-sample-controls" role="group" aria-label="Sample query scope"><button type="button" aria-pressed={!selection} onClick={() => setSelection(false)}>Entire Query</button><button type="button" aria-pressed={selection} onClick={() => setSelection(true)}>Select Second Statement</button></div>
     <Variants of={[false, true]} shown={selection ? 1 : 0}>{selection => <>
       <pre aria-label="Sample SQL"><code>{sampleStatements[0]}{'\n'}{selection ? <mark>{sampleStatements[1]}</mark> : sampleStatements[1]}</code></pre>
       <p role="status">{selection ? 'Only the selected second statement would run: one result set.' : 'With no selection, both statements would run: two result sets.'}</p>
@@ -41,7 +41,7 @@ export function ResultsSample() {
   const visible = (filter: boolean) => rows.filter(row => !filter || row.status === 'Open').sort((a, b) => ascending ? a.rank - b.rank : 0)
   const headers = values['queryResults.grid.copyColumnHeaders']
   return <figure className="help-sample"><figcaption>Sample · explore returned rows</figcaption>
-    <div className="help-sample-controls"><button type="button" aria-pressed={filter} onClick={() => setFilter(!filter)}>Show Open rows only</button><button type="button" aria-pressed={ascending} onClick={() => setAscending(!ascending)}>Sort Rank ascending</button></div>
+    <div className="help-sample-controls"><button type="button" aria-pressed={filter} onClick={() => setFilter(!filter)}>Show Open Rows Only</button><button type="button" aria-pressed={ascending} onClick={() => setAscending(!ascending)}>Sort Rank Ascending</button></div>
     <Variants of={[false, true].map(visible)} shown={filter ? 1 : 0}>{visible => <>
       <table aria-label="Fictional returned rows"><thead><tr><th>Rank</th><th>Name</th><th>Status</th></tr></thead><tbody>{visible.map(row => <tr key={row.name}><td>{row.rank}</td><td>{row.name}</td><td>{row.status}</td></tr>)}</tbody></table>
       <p role="status">{visible.length} of 3 sample rows shown. Sorting and filtering change the view; they do not rerun the query.</p>
@@ -76,7 +76,7 @@ export function BigQueryResultsSample() {
       <li>{loadable ? 'Load into memory fits the free result memory, so the strip offers it; then every tool works.' : 'Too large to load into memory: Load Sample… reads some of its rows into a new result instead.'}</li>
       <li>BigQuery keeps the result about 24 hours; after that the strip offers Re-run.</li>
     </ul>}</>}</Variants>
-    <p className="help-muted">Follows your Keep results option ({settingValueLabel('queryResults.bigQuery.residence', values)}) with a fictional {bigQuerySampleFreeMb.toLocaleString('en-US')} MB of result memory free. Illustration only: it runs no query and connects to nothing.</p>
+    <p className="help-muted">Follows your Keep Results option ({settingValueLabel('queryResults.bigQuery.residence', values)}) with a fictional {bigQuerySampleFreeMb.toLocaleString('en-US')} MB of result memory free. Illustration only: it runs no query and connects to nothing.</p>
   </figure>
 }
 /** The fictional clock the schedule sample counts from, so its runs read the same on every computer and day. */
@@ -148,7 +148,7 @@ export function multiServerSampleOutcome(scenario: MultiServerSampleInput): {
   }
   const classification = classifyStatements(scenario.sql, scenario.provider)
   const outcome = scenario.provider === 'bigquery' && classification.hasBigQueryPermanentDdl
-    ? 'Coordinated Transaction is disabled for permanent BigQuery DDL. Varia pre-selects Fire and Forget with Pre-flight Dry Run (free) and Sequential rollout.'
+    ? 'Coordinated Transaction is disabled for permanent BigQuery DDL. Varia pre-selects Fire and Forget with Pre-flight dry run (free) and Sequential rollout.'
     : scenario.provider === 'bigquery' && classification.blocksBigQueryTransaction
       ? 'Coordinated Transaction is disabled for this BigQuery statement. Run it with Fire and Forget instead.'
       : scenario.provider === 'sqlserver' && classification.hasNonTransactionalTSql

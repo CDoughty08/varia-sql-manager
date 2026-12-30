@@ -149,7 +149,7 @@ export default function EventHandlersView({
         <span>Executable</span>
         <select
           title={targetText(activeTarget)}
-          aria-label="Event handler executable target"
+          aria-label="Event Handler Executable Target"
           value={activeTarget.targetId}
           onChange={event => onSelectTargetId(event.target.value)}
         >
@@ -160,10 +160,10 @@ export default function EventHandlersView({
       </label>
 
       <label className="ssis-eh-field">
-        <span>Event handler</span>
+        <span>Event Handler</span>
         <select
           title={eventText(selectedEventName)}
-          aria-label="Event handler type"
+          aria-label="Event Handler Type"
           value={selectedEventName}
           onChange={event => onSelectEventName(event.target.value)}
         >

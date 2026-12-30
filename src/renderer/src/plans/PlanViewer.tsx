@@ -835,7 +835,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         aria-label={`Filter: ${counted(matches.length, 'match', 'matches')}`}>
         Filter: {matches.length}<span className="plan-filter-pill-word"> {matches.length === 1 ? 'match' : 'matches'}</span>
       </button>
-      <button type="button" className="plan-filter-pill-clear" aria-label="Clear plan filter" onClick={() => { pendingPillFocus.current = 'graph'; clearFilter() }}>
+      <button type="button" className="plan-filter-pill-clear" aria-label="Clear Plan Filter" onClick={() => { pendingPillFocus.current = 'graph'; clearFilter() }}>
         <Icon name="close" />
       </button>
     </span>}
@@ -855,7 +855,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     >
       <div className="plan-missing-index-popover-head">
         <span className="plan-missing-index-popover-title"><Icon name="warning" className="state-chip-popover-icon" />Missing Index ({missingIndexes.length})</span>
-        <button type="button" className="plan-missing-index-popover-close" aria-label="Close missing index suggestions" onClick={() => {
+        <button type="button" className="plan-missing-index-popover-close" aria-label="Close Missing Index Suggestions" onClick={() => {
           setMissingIndexOpen(false)
           viewer.current?.querySelector<HTMLButtonElement>('.plan-missing-index-chip')?.focus({ preventScroll: true })
         }}>
@@ -895,7 +895,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     </StateChipPopover>}
   </>
   // Half as wide beside another plan, the toolbar scrolls: the zoom then stays in view with the chips.
-  const zoom = <ZoomControls store={zoomStore} disabled={noGraph} note={forcedNote} fitLabel="Fit batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
+  const zoom = <ZoomControls store={zoomStore} disabled={noGraph} note={forcedNote} fitLabel="Fit Batch" onZoom={zoomPlan} onReset={resetPlanZoom} onFit={fitBatch} />
   return <section ref={viewer} className="plan-viewer" aria-label="Execution plan viewer" onKeyDownCapture={event => {
     if (event.key !== 'Escape' || !hovered) return
     canvas.current?.dismissHover()
@@ -904,7 +904,7 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
   }}>
     <ScrollStrip className="plan-tools" label="Plan navigation" arrows="after" end={paired ? <>{chips}{zoom}</> : chips}>
       {live && <>
-        <Segmented id={modeId} label="Plan shown" manual value={mode === 'actual' && noCapture ? '' : mode} onChange={next => setMode(next as typeof mode)} segments={[
+        <Segmented id={modeId} label="Plan Shown" manual value={mode === 'actual' && noCapture ? '' : mode} onChange={next => setMode(next as typeof mode)} segments={[
           { value: 'live', label: 'Live', disabled: released },
           { value: 'actual', label: 'Actual', disabled: noCapture || live.running && !sources.length }
         ]} />
@@ -916,15 +916,15 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         <PlanTool icon="list-flat" label="Properties" pressed={inspector} run={() => { if (compact) setCompactInspector(value => !value); else void settings.toggle('queryResults.plan.properties') }} />
         <PlanTool icon="map" label="Minimap" pressed={minimap} disabled={showSql || forced || minimapState === 'small'}
           note={forcedNote ?? (showSql ? undefined : minimapState === 'small' ? 'the graph is too small to show it' : minimapState === 'whole' ? 'shows when part of the plan is out of view' : undefined)} run={() => void settings.toggle('queryResults.plan.minimap')} />
-        <PlanTool icon="row-flow" label="Row flow" pressed={flow} disabled={showSql || forced} note={forcedNote} description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." run={() => void settings.toggle('queryResults.plan.rowFlow')} />
+        <PlanTool icon="row-flow" label="Row Flow" pressed={flow} disabled={showSql || forced} note={forcedNote} description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." run={() => void settings.toggle('queryResults.plan.rowFlow')} />
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
       <div className="plan-tools-group">
-        <PlanTool icon={collapsed.has(selected) ? 'unfold' : 'fold'} label={collapsed.has(selected) ? 'Expand inputs' : 'Collapse inputs'} disabled={showSql || forced || !selectedNode || !branches.has(selected)} note={forcedNote} run={() => toggleBranch(selected)} />
-        <PlanTool icon="expand-all" label="Expand all" disabled={showSql || forced || !collapsed.size} note={forcedNote} run={() => setCollapsed(new Set())} />
+        <PlanTool icon={collapsed.has(selected) ? 'unfold' : 'fold'} label={collapsed.has(selected) ? 'Expand Inputs' : 'Collapse Inputs'} disabled={showSql || forced || !selectedNode || !branches.has(selected)} note={forcedNote} run={() => toggleBranch(selected)} />
+        <PlanTool icon="expand-all" label="Expand All" disabled={showSql || forced || !collapsed.size} note={forcedNote} run={() => setCollapsed(new Set())} />
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
-      <select className="ui-field" aria-label="Plan statement" title="Statement" value={current?.id ?? ''} onChange={event => selectStatement(event.target.value)} disabled={!content.statements.length}>
+      <select className="ui-field" aria-label="Plan Statement" title="Statement" value={current?.id ?? ''} onChange={event => selectStatement(event.target.value)} disabled={!content.statements.length}>
         {content.statements.map((entry, index) => {
           const share = statementShares.get(entry.id)
           const shareLabel = share !== undefined ? `Est. ${formatCostPercent(share, true)} of batch · ` : ''
@@ -932,18 +932,18 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
         })}
       </select>
       <div className="plan-tools-group">
-        <PlanTool icon="fit-statement" label="Fit statement" disabled={noGraph} note={forcedNote} run={() => canvas.current?.fit(activeStatement)} />
+        <PlanTool icon="fit-statement" label="Fit Statement" disabled={noGraph} note={forcedNote} run={() => canvas.current?.fit(activeStatement)} />
         {!paired && zoom}
       </div>
       <span className="toolbar-divider" aria-hidden="true" />
       <div className="plan-tools-group">
-        {openDocument && <PlanTool icon="go-to-file" label="Open plan document" disabled={!selectedSource} run={() => { if (selectedSource) openDocument(selectedSource.key) }} />}
+        {openDocument && <PlanTool icon="go-to-file" label="Open Plan Document" disabled={!selectedSource} run={() => { if (selectedSource) openDocument(selectedSource.key) }} />}
         {history && <PlanHistoryButton tool />}
         {(navigateXml || openDocument) && <PlanTool icon="code" label="Go to XML" disabled={!xmlTarget} run={() => { if (xmlTarget) { if (navigateXml) navigateXml(xmlTarget); else openDocument?.(current.sourceKey, xmlTarget) } }} />}
         <PlanTool icon="file-code" label="Statement SQL" pressed={showSql} disabled={!current?.text.trim()} run={() => setShowSql(value => !value)} />
       </div>
       {/* Comes with a second plan, so it follows the buttons that are always there. */}
-      {openDocument && (sources.length > 1 || !selectedSource && sources.length > 0) && <select className="ui-field" aria-label="Plan XML source" title="XML source" value={selectedSource?.key ?? ''} onChange={event => setXmlSource(event.target.value)}>
+      {openDocument && (sources.length > 1 || !selectedSource && sources.length > 0) && <select className="ui-field" aria-label="Plan XML Source" title="XML source" value={selectedSource?.key ?? ''} onChange={event => setXmlSource(event.target.value)}>
         {!selectedSource && <option value="" disabled>Selected plan is unavailable</option>}
         {sources.map(source => <option key={source.key} value={source.key}>{source.label}</option>)}
       </select>}
@@ -952,13 +952,13 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
     <span className="visually-hidden" role="status">{[...waiting ? [waiting] : [], ...content.notices].join(' ')}</span>
     <div ref={body} className="plan-body">
       <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineShown }}>
-        <SearchField inputRef={filterInput} className="plan-outline-search" label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
+        <SearchField inputRef={filterInput} className="plan-outline-search" label="Find Plan Operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={text => { setQuery(text); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
           <span className="plan-outline-summary" role="status">{appliedQuery.trim() || warningsOnly ? counted(shown.length, 'match', 'matches') : ranking === 'plan' ? counted(shown.length, 'operator') : `${shown.length} ranked`}</span>
         </div>
         <div className="plan-outline-actions">
-          <select className="ui-field plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>
+          <select className="ui-field plan-ranking" aria-label="Operator Ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>
             <option value="plan">Plan order</option><option value="cost">Estimated cost · optimizer</option><option value="cpu">CPU · summed threads</option><option value="elapsed">Elapsed · max thread</option><option value="rows">Row-estimate discrepancy</option>
           </select></div>
         <div className="plan-outline-list">
@@ -968,15 +968,15 @@ function PlanSurface({ seat, recovery, pairedView, sources, identity, scope = id
             scrollApiRef={outlineScrollApi} outlineMenu={outlineMenu} rowMenu={rowMenu} onChoose={stableChoose} onNavigate={stableNavigate} onCopy={copyOperator} />
           {shown.length === 0 && filterActive && allNodes.size > 0 && <div className="plan-outline-empty">
             <p>No operators match.</p>
-            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { clearFilter(); filterInput.current?.focus({ preventScroll: true }) }}>Clear filters</button>
+            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { clearFilter(); filterInput.current?.focus({ preventScroll: true }) }}>Clear Filters</button>
           </div>}
         </div>
       </aside>
       {outline && <PlanPaneSizer name="outline" value={outlineShown} minimum={120} room={bodyWidth} defaultWidth={220} resize={setOutlineWidth} commit={value => void settings.choose('queryResults.plan.outlineWidth', value)} />}
       <div className="plan-canvas-shell">
         <div className="plan-canvas" ref={root} hidden={showSql} tabIndex={0} role="region" aria-label="Query plan canvas" aria-description="Drag or scroll to pan. Pinch or Control-scroll to zoom. Hover over an operator for statistics, or use the outline or arrow keys to select it." aria-describedby={hoveredNode ? labelId + 'stats' : undefined} onKeyDown={navigate} />
-        {showSql && <section ref={sqlView} className="plan-sql-view" aria-label="Statement SQL from plan"><button type="button" onClick={() => { returnToGraph.current = true; setShowSql(false) }}>Back to graph</button><p>SQL text supplied by SQL Server for this statement.</p><pre tabIndex={0}>{current?.text || 'SQL text unavailable'}</pre></section>}
-        {!showSql && minimap && minimapState === 'shown' && content.layout && !gpuFailed && <button ref={minimapControl} type="button" className="plan-minimap-control" aria-label="Plan minimap" aria-description="Click or drag to center the viewport. Arrow keys pan; Home fits the batch. The overview groups operators into a fixed grid."
+        {showSql && <section ref={sqlView} className="plan-sql-view" aria-label="Statement SQL from plan"><button type="button" onClick={() => { returnToGraph.current = true; setShowSql(false) }}>Back to Graph</button><p>SQL text supplied by SQL Server for this statement.</p><pre tabIndex={0}>{current?.text || 'SQL text unavailable'}</pre></section>}
+        {!showSql && minimap && minimapState === 'shown' && content.layout && !gpuFailed && <button ref={minimapControl} type="button" className="plan-minimap-control" aria-label="Plan Minimap" aria-description="Click or drag to center the viewport. Arrow keys pan; Home fits the batch. The overview groups operators into a fixed grid."
           onBlur={() => canvas.current?.preferences(minimap, flow, collapsed)}
           onKeyDown={event => {
             if (event.key === 'Home') canvas.current?.fit()

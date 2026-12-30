@@ -35,7 +35,131 @@ static class SsisRunnerChecks
         await RunCliChecksAsync(check).ConfigureAwait(false);
         await RunRound1HardeningChecksAsync(check).ConfigureAwait(false);
         RunWave6SecretScrubberChecks(check);
+        await RunUi512AndUi513RegressionChecksAsync(check).ConfigureAwait(false);
         await RunSpawnedRunnerSmokeChecksAsync(check).ConfigureAwait(false);
+    }
+
+    private static async Task RunUi512AndUi513RegressionChecksAsync(Action<bool, string> check)
+    {
+        static string? ExpectRunnerError(Action action)
+        {
+            try
+            {
+                action();
+                return null;
+            }
+            catch (RunnerRequestException ex)
+            {
+                return ex.Code;
+            }
+        }
+
+        // UI-512 (#1740): Fail closed on encrypted <EncryptedData> under ProtectionLevel=0/5 and on mixed DPAPI markers under ProtectionLevel=2/3.
+        const string prot0WithPwEnc = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="0">
+              <DTS:Variables>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="S">
+                  <DTS:VariableValue DTS:DataType="8"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#" Salt="AAAA" IV="BBBB"><CipherData><CipherValue>CCCC</CipherValue></CipherData></EncryptedData></DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+            </DTS:Executable>
+            """;
+        const string prot5WithPwEnc = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="5">
+              <DTS:Variables>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="S">
+                  <DTS:VariableValue DTS:DataType="8"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#" Salt="AAAA" IV="BBBB"><CipherData><CipherValue>CCCC</CipherValue></CipherData></EncryptedData></DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+            </DTS:Executable>
+            """;
+        const string prot2WithDpapiMarker = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="2">
+              <DTS:Variables>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="S">
+                  <DTS:VariableValue DTS:DataType="8"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI_ONLY</CipherValue></CipherData></EncryptedData></DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+            </DTS:Executable>
+            """;
+        const string prot3WithDpapiMarker = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="3">
+              <DTS:Variables>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="S">
+                  <DTS:VariableValue DTS:DataType="8"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI_ONLY</CipherValue></CipherData></EncryptedData></DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+            </DTS:Executable>
+            """;
+
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(prot0WithPwEnc, null)) == RunnerErrorCodes.PasswordRequired,
+            "UI-512: ProtectionLevel=0 with <EncryptedData Salt/IV> and no password fails closed with PASSWORD_REQUIRED");
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(prot0WithPwEnc, "pw")) == RunnerErrorCodes.UnsupportedProtectionLevel,
+            "UI-512: ProtectionLevel=0 with <EncryptedData Salt/IV> and password fails closed with UNSUPPORTED_PROTECTION_LEVEL");
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(prot5WithPwEnc, null)) == RunnerErrorCodes.PasswordRequired,
+            "UI-512: ProtectionLevel=5 with <EncryptedData Salt/IV> and no password fails closed with PASSWORD_REQUIRED");
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(prot5WithPwEnc, "pw")) == RunnerErrorCodes.UnsupportedProtectionLevel,
+            "UI-512: ProtectionLevel=5 with <EncryptedData Salt/IV> and password fails closed with UNSUPPORTED_PROTECTION_LEVEL");
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(prot2WithDpapiMarker, "pw")) == RunnerErrorCodes.UnsupportedProtectionLevel,
+            "UI-512: ProtectionLevel=2 with mixed DPAPI <EncryptedData> fails closed with UNSUPPORTED_PROTECTION_LEVEL");
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(prot3WithDpapiMarker, "pw")) == RunnerErrorCodes.UnsupportedProtectionLevel,
+            "UI-512: ProtectionLevel=3 with mixed DPAPI <EncryptedData> fails closed with UNSUPPORTED_PROTECTION_LEVEL");
+
+        const string auxProt2WithDpapi = """
+            <SSIS:Project xmlns:SSIS="www.microsoft.com/SqlServer/SSIS" SSIS:ProtectionLevel="EncryptSensitiveWithPassword">
+              <SSIS:Properties><SSIS:Property SSIS:Name="Secret"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI</CipherValue></CipherData></EncryptedData></SSIS:Property></SSIS:Properties>
+            </SSIS:Project>
+            """;
+        const string auxManifestProt0WithEnc = """
+            <SSIS:Project xmlns:SSIS="www.microsoft.com/SqlServer/SSIS" SSIS:ProtectionLevel="DontSaveSensitive">
+              <SSIS:Properties><SSIS:Property SSIS:Name="PasswordVerifier" SSIS:Salt="AAAA" SSIS:IV="BBBB">CCCC</SSIS:Property></SSIS:Properties>
+            </SSIS:Project>
+            """;
+        const string auxParamsWithPwEnc = """
+            <SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+              <SSIS:Parameter SSIS:Name="Secret"><SSIS:Properties><SSIS:Property SSIS:Name="Value" SSIS:Sensitive="1" SSIS:Salt="AAAA" SSIS:IV="BBBB">CCCC</SSIS:Property></SSIS:Properties></SSIS:Parameter>
+            </SSIS:Parameters>
+            """;
+
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidateAuxiliaryXmlEncryptionFailClosed(auxProt2WithDpapi, "@Project.manifest", "pw")) == RunnerErrorCodes.UnsupportedProtectionLevel,
+            "UI-512: Auxiliary XML with ProtectionLevel=2 and DPAPI marker fails closed with UNSUPPORTED_PROTECTION_LEVEL");
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidateAuxiliaryXmlEncryptionFailClosed(auxManifestProt0WithEnc, "@Project.manifest", null)) == RunnerErrorCodes.PasswordRequired,
+            "UI-512: @Project.manifest declaring DontSaveSensitive with encrypted nodes fails closed without password");
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidateAuxiliaryXmlEncryptionFailClosed(auxManifestProt0WithEnc, "@Project.manifest", "pw")) == RunnerErrorCodes.UnsupportedProtectionLevel,
+            "UI-512: @Project.manifest declaring DontSaveSensitive with encrypted nodes fails closed with UNSUPPORTED_PROTECTION_LEVEL");
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidateAuxiliaryXmlEncryptionFailClosed(auxParamsWithPwEnc, "Project.params", null)) == RunnerErrorCodes.PasswordRequired,
+            "UI-512: Password-encrypted Project.params without password fails closed with PASSWORD_REQUIRED");
+        check(ExpectRunnerError(() => RunnerSubsetMutator.ValidateAuxiliaryXmlEncryptionFailClosed(auxParamsWithPwEnc, "Project.params", "pw")) is null,
+            "UI-512: Legitimate password-encrypted Project.params (no ProtectionLevel attr) succeeds when password is supplied");
+
+        // UI-513 (#1741): Valid 32-64 MiB packages parse and execute cleanly in SsisEngineExecutor and RunnerSubsetMutator.
+        var basePkg = BuildControlFlowPackageXml(0);
+        var chunk = $"<!-- {new string('x', 16 * 1024)} -->\n";
+        var sbLarge = new StringBuilder(34 * 1024 * 1024);
+        var insertAt = basePkg.LastIndexOf("</DTS:Executable>", StringComparison.Ordinal);
+        sbLarge.Append(basePkg, 0, insertAt);
+        var repeatCount = (33 * 1024 * 1024) / chunk.Length + 1;
+        for (var i = 0; i < repeatCount; i++) sbLarge.Append(chunk);
+        sbLarge.Append(basePkg, insertAt, basePkg.Length - insertAt);
+        var largePkgXml = sbLarge.ToString();
+
+        var defaultRejected = false;
+        try { _ = DtsxSerializer.Parse(largePkgXml); }
+        catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.XmlTooLarge) { defaultRejected = true; }
+        check(defaultRejected, "UI-513: 33 MiB package exceeds default 32 MiB SsisXmlLimits.Default as expected");
+
+        RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(largePkgXml, null);
+        var parsedLarge = DtsxSerializer.Parse(largePkgXml, SsisXmlLimits.LargePackage);
+        var engineExec = new Varia.Ssis.Engine.ControlFlow.SsisEngineExecutor();
+        var largeRes = await engineExec.ExecutePackageXmlAsync(largePkgXml).ConfigureAwait(false);
+        check(parsedLarge.ObjectName == "RunnerDemoPackage"
+            && largeRes.Succeeded
+            && Equals(largeRes.FinalVariables["User::Counter"], 15),
+            "UI-513: 33 MiB package passes RunnerSubsetMutator, DtsxSerializer(LargePackage), and SsisEngineExecutor.ExecutePackageXmlAsync cleanly");
     }
 
     private static void RunWave6SecretScrubberChecks(Action<bool, string> check)

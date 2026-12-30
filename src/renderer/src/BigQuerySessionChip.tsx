@@ -89,13 +89,13 @@ export function DatasetOverridePill({ tabId }: { tabId: string | undefined }) {
       {(override.project || override.unread) && <><bdi className="query-session-override-project">{override.project ?? 'session project'}</bdi><span aria-hidden="true">.</span></>}
       <bdi className="query-session-override-dataset">{override.dataset ?? '<no default dataset>'}</bdi>
     </span>
-    <button type="button" className="ui-button query-session-reset" aria-label={`Reset session default project and dataset (${override.text})`} disabled={running} aria-busy={resetting || undefined}
+    <button type="button" className="ui-button query-session-reset" aria-label={`Reset Session Default Project and Dataset (${override.text})`} disabled={running} aria-busy={resetting || undefined}
       title={running ? 'Wait for the query to finish, then reset.' : `Reset to ${billing ?? 'the connection\'s project'}: runs SET @@dataset_project_id = NULL and SET @@dataset_id = NULL in this tab's session.`}
       onPointerDown={keepFocus} onClick={event => {
         // A Reset that works unmounts this button: the keyboard goes on from the Dataset box that comes back.
         const bar = event.currentTarget.closest<HTMLElement>('[role="toolbar"]'), keyboard = event.detail === 0
         void commands.execute('query.resetBigQuerySessionDefaults', args, 'toolbar').then(() => {
-          if (keyboard && bar && !bar.contains(bar.ownerDocument.activeElement)) bar.querySelector<HTMLSelectElement>('select[aria-label="Query dataset"]')?.focus({ preventScroll: true })
+          if (keyboard && bar && !bar.contains(bar.ownerDocument.activeElement)) bar.querySelector<HTMLSelectElement>('select[data-query-dataset]')?.focus({ preventScroll: true })
         })
       }}>
       <Icon name="discard" />
@@ -154,13 +154,13 @@ export default function BigQuerySessionChip({ tabId }: { tabId: string | undefin
             <div className="bigquery-session-value">SET, temp tables, variables and transactions last for one run, as in the BigQuery console.</div></div>
         </div> : <>
           <div className="bigquery-session-row" data-changed={override?.project || override?.unread ? '' : undefined}>
-            <Icon name="project" /><div><div className="bigquery-session-key">Default project</div>
+            <Icon name="project" /><div><div className="bigquery-session-key">Default Project</div>
               <div className="bigquery-session-value">{override?.project ? <><bdi className="mono">{override.project}</bdi> (SET @@dataset_project_id) · jobs bill to <bdi className="mono">{billing}</bdi></>
                 : override?.unread ? 'Set by SET @@dataset_project_id; Varia could not read it back'
                   : <><bdi className="mono">{billing ?? 'The connection\'s project'}</bdi> (the connection&apos;s)</>}</div></div>
           </div>
           <div className="bigquery-session-row" data-changed={info?.defaultDataset ? '' : undefined}>
-            <Icon name="database" /><div><div className="bigquery-session-key">Default dataset</div>
+            <Icon name="database" /><div><div className="bigquery-session-key">Default Dataset</div>
               <div className="bigquery-session-value">{info?.defaultDataset ? <><bdi className="mono">{info.defaultDataset}</bdi> (SET @@dataset_id, wins over the Dataset box)</>
                 : override?.project || override?.unread ? 'None: the Dataset box is not sent while the session holds another project'
                   : <>{tab.database ? <bdi className="mono">{tab.database}</bdi> : 'None'} (Dataset box)</>}</div></div>

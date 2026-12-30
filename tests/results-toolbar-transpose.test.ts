@@ -176,9 +176,9 @@ describe('results toolbar Sort text by', () => {
     const { results, tab, container, draw, settings, output } = await ran()
     results.operations.begin('elsewhere', { kind: 'sort', target: 'Result 3', entry: 'e3' as never, cancel: () => {} })
     await draw(() => createElement(ResultsToolbar, { tabId: tab.id }))
-    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label^="Sort text by:"]')!
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label^="Sort Text By:"]')!
     await act(async () => { trigger.click() })
-    const chars = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Sort text by"] [role="menuitemradio"]')].find(button => button.textContent?.startsWith('Chars'))!
+    const chars = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Sort Text By"] [role="menuitemradio"]')].find(button => button.textContent?.startsWith('Chars'))!
     await act(async () => { chars.click() })
     expect(settings.getSnapshot().values['queryResults.grid.sortText']).toBe('value')
     expect(output.get(tab.id).grid?.sortText).toBe('chars')

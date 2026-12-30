@@ -208,17 +208,17 @@ const onceAt = (timing: AgentScheduleTiming) => timing.freqSubdayType === subday
 /** "Start from" chips: each only fills SSMS's own fields; the preset is not stored. */
 export const schedulePresets: readonly SchedulePreset[] = [
   {
-    id: 'everyDay', label: 'Every day at…',
+    id: 'everyDay', label: 'Every Day At…',
     apply: (current, today) => ({ ...current, ...recurring(current, today), freqType: freq.daily, freqInterval: 1, freqSubdayType: subday.once, freqSubdayInterval: 0, freqRelativeInterval: 0, freqRecurrenceFactor: 0 }),
     matches: timing => timing.freqType === freq.daily && timing.freqInterval === 1 && onceAt(timing)
   },
   {
-    id: 'weekdays', label: 'Weekdays at…',
+    id: 'weekdays', label: 'Weekdays At…',
     apply: (current, today) => ({ ...current, ...recurring(current, today), freqType: freq.weekly, freqInterval: 62, freqSubdayType: subday.once, freqSubdayInterval: 0, freqRelativeInterval: 0, freqRecurrenceFactor: 1 }),
     matches: timing => timing.freqType === freq.weekly && timing.freqInterval === 62 && timing.freqRecurrenceFactor === 1 && onceAt(timing)
   },
   {
-    id: 'weekly', label: 'Weekly on…',
+    id: 'weekly', label: 'Weekly On…',
     apply: (current, today) => ({
       ...current, ...recurring(current, today), freqType: freq.weekly, freqInterval: current.freqType === freq.weekly && current.freqInterval !== 62 ? current.freqInterval : 1 << new Date(dayNumber(today) * dayMs).getUTCDay(),
       freqSubdayType: subday.once, freqSubdayInterval: 0, freqRelativeInterval: 0, freqRecurrenceFactor: 1
@@ -226,7 +226,7 @@ export const schedulePresets: readonly SchedulePreset[] = [
     matches: timing => timing.freqType === freq.weekly && timing.freqInterval !== 62 && timing.freqRecurrenceFactor === 1 && onceAt(timing)
   },
   {
-    id: 'everyMinutes', label: 'Every N minutes',
+    id: 'everyMinutes', label: 'Every N Minutes',
     apply: (current, today) => ({
       ...current, ...recurring(current, today), freqType: freq.daily, freqInterval: 1, freqSubdayType: subday.minutes,
       freqSubdayInterval: current.freqSubdayType === subday.minutes ? current.freqSubdayInterval : 15, freqRelativeInterval: 0, freqRecurrenceFactor: 0, activeStartTime: 0, activeEndTime: endOfDay
@@ -234,7 +234,7 @@ export const schedulePresets: readonly SchedulePreset[] = [
     matches: timing => timing.freqType === freq.daily && timing.freqInterval === 1 && timing.freqSubdayType === subday.minutes
   },
   {
-    id: 'monthlyDay', label: 'Monthly on day…',
+    id: 'monthlyDay', label: 'Monthly on Day…',
     apply: (current, today) => ({
       ...current, ...recurring(current, today), freqType: freq.monthly, freqInterval: current.freqType === freq.monthly ? current.freqInterval : 1, freqSubdayType: subday.once, freqSubdayInterval: 0,
       freqRelativeInterval: 0, freqRecurrenceFactor: 1

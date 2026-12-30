@@ -233,7 +233,7 @@ describe('the property grid editor', () => {
     cleanups.push(registerExpressionEditorHook(async request => { requests.push(request); return { accepted: true, expression: '@[User::X] = 3' } }))
     const onApply = vi.fn()
     const host = mount(createElement(GenericPropertyGrid, { mode: 'executable', packageId: 'p', executable: task('ExpressionTask', `<DTS:ObjectData ${dts}><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>`), onApply, onCancel: vi.fn() }))
-    await act(async () => { button(host, 'Edit expression for Expression').click(); await Promise.resolve() })
+    await act(async () => { button(host, 'Edit Expression for Expression').click(); await Promise.resolve() })
     expect(requests[0]).toMatchObject({ scopeId: 'Package\\Task', propertyName: 'Expression', initialExpression: '@[User::X] = 1', allowAssignment: true })
     act(() => { button(host, 'Apply Changes').click() })
     const applied = onApply.mock.calls[0]![0] as SsisExecutableDto
@@ -370,7 +370,7 @@ describe('the property grid editor', () => {
   it('says the same of what the Expression Editor gives back', async () => {
     cleanups.push(registerExpressionEditorHook(async () => ({ accepted: true, expression: tooMuch })))
     const { host, apply } = editorOf(task('ExpressionTask', `<DTS:ObjectData ${dts}><ExpressionTask Expression="@[User::X] = 1" /></DTS:ObjectData>`), 'Expression')
-    await act(async () => { button(host, 'Edit expression for Expression').click(); await Promise.resolve() })
+    await act(async () => { button(host, 'Edit Expression for Expression').click(); await Promise.resolve() })
     expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/^Expression: Too long/)
     expect(apply().objectDataXml).toContain('Expression="@[User::X] = 1"')
   })

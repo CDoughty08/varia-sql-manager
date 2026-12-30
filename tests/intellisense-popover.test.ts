@@ -185,7 +185,7 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
     expect(document.body.querySelectorAll('.intellisense-popover [role="listbox"], .intellisense-popover [role="option"]')).toHaveLength(0)
     expect(document.body.querySelectorAll('.intellisense-popover [role="listitem"]')).toHaveLength(3)
     const buildBtn = document.body.querySelector<HTMLButtonElement>('.intellisense-popover-inline-action')!
-    expect(buildBtn.textContent).toContain('Build index')
+    expect(buildBtn.textContent).toContain('Build Index')
     act(() => { buildBtn.click() })
     expect(unbuilt.build).toHaveBeenCalledWith('sql-1')
     expect(unbuilt.ensureIndex).not.toHaveBeenCalled()
@@ -200,7 +200,7 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
     })
     await act(async () => { leftOut.trigger.click() })
     const refreshIdxBtn = document.body.querySelector<HTMLButtonElement>('.intellisense-popover-inline-action')!
-    expect(refreshIdxBtn.textContent).toContain('Refresh index')
+    expect(refreshIdxBtn.textContent).toContain('Refresh Index')
     act(() => { refreshIdxBtn.click() })
     expect(leftOut.build).toHaveBeenCalledWith('sql-1')
     expect(leftOut.ensureIndex).not.toHaveBeenCalled()

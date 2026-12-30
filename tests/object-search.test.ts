@@ -387,9 +387,9 @@ describe('ObjectSearchService', () => {
   it('shows a removable database scope with hidden characters made visible', () => {
     const html = renderToStaticMarkup(createElement(DatabaseScope, { database: 'Sales\u202e', onClear: () => {} }))
     expect(html).toContain('aria-label="Database scope"')
-    expect(html).toContain('aria-label="Clear database scope: Sales⟨U+202E⟩"')
+    expect(html).toContain('aria-label="Clear Database Scope: Sales⟨U+202E⟩"')
     expect(html).toContain('<bdi>Sales⟨U+202E⟩</bdi>')
-    expect(html).toContain('title="Search all databases"')
+    expect(html).toContain('title="Search All Databases"')
   })
 
   it('shows a removable BigQuery project or dataset scope with hidden characters made visible', () => {
@@ -398,7 +398,7 @@ describe('ObjectSearchService', () => {
     expect(projectHtml).toContain('<span>Project</span>')
     expect(projectHtml).toContain('aria-label="Clear project scope: varia-alpha⟨U+202E⟩"')
     expect(projectHtml).toContain('<bdi>varia-alpha⟨U+202E⟩</bdi>')
-    expect(projectHtml).toContain('title="Search all projects"')
+    expect(projectHtml).toContain('title="Search All Projects"')
     expect(projectHtml).toContain('codicon-project')
 
     const datasetHtml = renderToStaticMarkup(createElement(BigQueryScope, { project: 'varia-alpha', dataset: 'sales\u202e', onClear: () => {} }))
@@ -406,7 +406,7 @@ describe('ObjectSearchService', () => {
     expect(datasetHtml).toContain('<span>Dataset</span>')
     expect(datasetHtml).toContain('aria-label="Clear dataset scope: varia-alpha.sales⟨U+202E⟩"')
     expect(datasetHtml).toContain('<bdi>varia-alpha.sales⟨U+202E⟩</bdi>')
-    expect(datasetHtml).toContain('title="Search all datasets and projects"')
+    expect(datasetHtml).toContain('title="Search All Datasets and Projects"')
     expect(datasetHtml).not.toContain('codicon-project')
   })
 
@@ -1720,13 +1720,13 @@ describe('ObjectSearchService', () => {
     expect(indexSummary(undefined, diskLeftOut, now)).toBe('Index: 40 objects, 5 definitions in 2 databases · 2 databases have parts left out (disk space, larger than saved index disk limit) · read just now')
     expect(indexIncomplete(undefined, diskLeftOut)).toBe(true)
     expect(indexDiskShort(diskLeftOut)).toBe(true)
-    expect(indexDiskNote([diskLeftOut])).toContain('Saved index disk limit')
+    expect(indexDiskNote([diskLeftOut])).toContain('Saved Index Disk Limit')
     // Refused for disk space while still hot in memory (no leftOutUnits yet) still surfaces cause and disk note.
     const hotRefused = status({ leftOutCauses: ['diskSpace'] })
     expect(indexSummary(undefined, hotRefused, now)).toBe('Index: 40 objects, 5 definitions in 2 databases · not saved (disk space)')
     expect(indexIncomplete(undefined, hotRefused)).toBe(true)
     expect(indexDiskShort(hotRefused)).toBe(true)
-    expect(indexDiskNote([hotRefused])).toContain('Saved index disk limit')
+    expect(indexDiskNote([hotRefused])).toContain('Saved Index Disk Limit')
     // Damage or namesBound alone does not trigger the disk limit suggestion.
     const damagedUnit = status({ leftOutUnits: 1, leftOutCauses: ['damage', 'namesBound'] })
     expect(indexSummary(undefined, damagedUnit, now)).toBe('Index: 40 objects, 5 definitions in 2 databases · 1 database has parts left out (saved index damaged, names too large)')

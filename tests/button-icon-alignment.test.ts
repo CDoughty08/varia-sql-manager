@@ -222,7 +222,7 @@ describe('button-icon alignment DOM structure', () => {
     await settled()
 
     const host = await mount({ ...fixture, platform: 'win32' } as unknown as Workbench, createElement(OperatorsDocument, { documentId: id }))
-    const sendButton = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(btn => btn.textContent?.includes('Send test e-mail'))!
+    const sendButton = Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(btn => btn.textContent?.includes('Send Test E-mail'))!
     const icons = directIcon(sendButton)
     expect(icons).toHaveLength(1)
     expect(icons[0].classList.contains('codicon')).toBe(true)

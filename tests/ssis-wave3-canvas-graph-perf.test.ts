@@ -617,7 +617,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
     expect(container.querySelector('.ssis-toolbox-cat-count')).toBeNull()
     expect(container.querySelector('.ssis-toolbox-count')).not.toBeNull()
 
-    const searchInput = container.querySelector('input[aria-label="Filter pipeline columns"]') as HTMLInputElement
+    const searchInput = container.querySelector('input[aria-label="Filter Pipeline Columns"]') as HTMLInputElement
     expect(searchInput).not.toBeNull()
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -640,7 +640,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
         onFocusComponent: vi.fn()
       }))
     })
-    expect((container.querySelector('input[aria-label="Filter pipeline columns"]') as HTMLInputElement).value).toBe('')
+    expect((container.querySelector('input[aria-label="Filter Pipeline Columns"]') as HTMLInputElement).value).toBe('')
     act(() => root.unmount())
   })
 
@@ -722,7 +722,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
         }]
       }))
     })
-    const moreBtn = dfContainer.querySelector('button[aria-label="Insert mode for CleanPhone"]') as HTMLButtonElement
+    const moreBtn = dfContainer.querySelector('button[aria-label="Insert Mode for CleanPhone"]') as HTMLButtonElement
     expect(moreBtn).not.toBeNull()
     act(() => {
       moreBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -752,7 +752,7 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
     // The same button in the SSIS Toolbox.
     const cfRoot = createRoot(dfContainer), onInsertTask = vi.fn()
     act(() => { cfRoot.render(createElement(Toolbox, { onInsert: vi.fn(), onInsertSharedScript: onInsertTask, sharedScripts: [{ name: 'Util', kind: 'scriptTask', sourcePath: 'scripts/Util', tier: 'tierA', manifestIsShared: true, packageCount: 0, projectCount: 0, usageSummary: '', usages: [], contract: { inputs: [], outputs: [], inputColumns: [], outputColumns: [] } }] })) })
-    twice(dfContainer.querySelector('button[aria-label="Insert mode for Util"]')!)
+    twice(dfContainer.querySelector('button[aria-label="Insert Mode for Util"]')!)
     expect(onInsertTask).not.toHaveBeenCalled()
     twice(dfContainer.querySelector('[data-ssis-toolbox-shared-script]')!)
     expect(onInsertTask).toHaveBeenCalledTimes(1)

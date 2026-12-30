@@ -240,11 +240,11 @@ describe('ProjectParamsTab', () => {
     act(() => { newSensToggle.click() })
     const setSecretBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set Secret')!
     act(() => { setSecretBtn.click() })
-    const newSecretInput = host.querySelector<HTMLInputElement>('input[aria-label="New secret value for NewParam_1"]')!
+    const newSecretInput = host.querySelector<HTMLInputElement>('input[aria-label="New Secret Value for NewParam_1"]')!
     act(() => { setInputValue(newSecretInput, 'NEW_PARAM_SECRET') })
     const confirmNewSetBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!
     await act(async () => { confirmNewSetBtn.click(); await Promise.resolve() })
-    const newNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Parameter name NewParam_1"]')!
+    const newNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Parameter Name NewParam_1"]')!
     act(() => { setInputValue(newNameInput, 'RenamedSecretParam') })
 
     // Verify dirty revision incremented across consecutive edits (#10)
@@ -299,7 +299,7 @@ describe('Project.params of a project that keeps secrets out of its files', () =
     expect(store.get('proj-1')?.notice).toBe('')
 
     // With no secret left there is nothing to say.
-    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Clear secret for ApiToken"]')!.click() })
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Clear Secret for ApiToken"]')!.click() })
     await act(async () => { button('Save').click(); await Promise.resolve() })
     expect(notify).toHaveBeenCalledTimes(1)
   })
@@ -353,20 +353,20 @@ describe('VariablesDock', () => {
     const host = mount(createElement(VariablesDock, { projectId: 'proj-1', packageId: 'pkg-1', packageName: 'DailyWarehouseLoad', sessionStore: store, loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot }))
     const named = () => host.ownerDocument.activeElement?.getAttribute('aria-label')
     await act(async () => { await Promise.resolve() })
-    expect(named()).toBe('Variable name StagingRowCount')
+    expect(named()).toBe('Variable Name StagingRowCount')
 
     act(() => { store.setFilter('pkg-1', 'archive'); store.setScopeFilter('pkg-1', 'kind:container') })
-    expect(host.querySelector('input[aria-label="Variable name StagingRowCount"]')).toBeNull()
+    expect(host.querySelector('input[aria-label="Variable Name StagingRowCount"]')).toBeNull()
     // One the filters already show leaves them alone.
     act(() => store.revealVariable('pkg-1', 'User::ArchivePath'))
-    expect([named(), store.get('pkg-1')!.filter]).toEqual(['Variable name ArchivePath', 'archive'])
+    expect([named(), store.get('pkg-1')!.filter]).toEqual(['Variable Name ArchivePath', 'archive'])
     act(() => store.revealVariable('pkg-1', 'User::StagingRowCount'))
-    expect([named(), store.get('pkg-1')!.filter, store.get('pkg-1')!.scopeFilter]).toEqual(['Variable name StagingRowCount', '', 'all'])
+    expect([named(), store.get('pkg-1')!.filter, store.get('pkg-1')!.scopeFilter]).toEqual(['Variable Name StagingRowCount', '', 'all'])
 
     // The same one again, from elsewhere; what is typed next stays.
     act(() => (document.activeElement as HTMLElement).blur())
     act(() => store.revealVariable('pkg-1', 'User::StagingRowCount'))
-    expect(named()).toBe('Variable name StagingRowCount')
+    expect(named()).toBe('Variable Name StagingRowCount')
     act(() => (document.activeElement as HTMLElement).blur())
     act(() => { store.setFilter('pkg-1', 'archive') })
     expect([named(), store.get('pkg-1')!.filter]).toEqual([null, 'archive'])
@@ -398,20 +398,20 @@ describe('VariablesDock', () => {
 
     await act(async () => { await Promise.resolve() })
 
-    expect(host.querySelector<HTMLInputElement>('input[aria-label="Variable name StagingRowCount"]')?.value).toBe('StagingRowCount')
-    expect(host.querySelector<HTMLInputElement>('input[aria-label="Variable name ArchivePath"]')?.value).toBe('ArchivePath')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Variable Name StagingRowCount"]')?.value).toBe('StagingRowCount')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Variable Name ArchivePath"]')?.value).toBe('ArchivePath')
     expect(host.textContent).not.toContain('PackageName')
 
     // Filter to Container scope -> hides Package-scoped StagingRowCount and keeps Container-scoped ArchivePath
-    const scopeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Filter variables by scope"]')!
+    const scopeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Filter Variables by Scope"]')!
     expect(scopeSelect.title).toMatch(/^All Scopes \d+$/)
     act(() => {
       scopeSelect.value = 'kind:container'
       scopeSelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
     expect(scopeSelect.title).toBe('Containers')
-    expect(host.querySelector('input[aria-label="Variable name StagingRowCount"]')).toBeNull()
-    expect(host.querySelector('input[aria-label="Variable name ArchivePath"]')).not.toBeNull()
+    expect(host.querySelector('input[aria-label="Variable Name StagingRowCount"]')).toBeNull()
+    expect(host.querySelector('input[aria-label="Variable Name ArchivePath"]')).not.toBeNull()
 
     // Reset scope filter to all
     act(() => {
@@ -426,7 +426,7 @@ describe('VariablesDock', () => {
     expect(host.textContent).toContain('read-only')
 
     // Click inline fx button -> opens expression hook with scopeId + ancestor-only refs, evaluates preview without auto-saving (#2, #7)
-    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::ArchivePath"]')!
+    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit Expression for User::ArchivePath"]')!
     await act(async () => { fxBtn.click(); await Promise.resolve(); await Promise.resolve() })
     expect(exprHook).toHaveBeenCalledTimes(1)
     const hookReq = exprHook.mock.calls[0]![0]
@@ -465,7 +465,7 @@ describe('Unsaved variables in an expression', () => {
     }))
     await act(async () => { await Promise.resolve() })
     const openArchivePath = () => act(async () => {
-      host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::ArchivePath"]')!.click()
+      host.querySelector<HTMLButtonElement>('button[aria-label="Edit Expression for User::ArchivePath"]')!.click()
       await Promise.resolve(); await Promise.resolve()
     })
     await openArchivePath()
@@ -512,7 +512,7 @@ describe('Unsaved variables in an expression', () => {
       await settle()
       expect(evaluateExpression).not.toHaveBeenCalled()
       const openEditor = async (name: string) => {
-        await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="Edit expression for User::${name}"]`)!.click(); await vi.advanceTimersByTimeAsync(0) })
+        await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="Edit Expression for User::${name}"]`)!.click(); await vi.advanceTimersByTimeAsync(0) })
         return exprHook.mock.lastCall![0].variables!
       }
       await openEditor('Inner')
@@ -756,9 +756,9 @@ describe('Unsaved variables in an expression', () => {
     const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
     await settle()
     const row = () => host.querySelector('tr[data-var-name="User::ArchivePath"]')!
-    const rename = (from: string, to: string) => act(() => setInputValue(host.querySelector<HTMLInputElement>(`input[aria-label="Variable name ${from}"]`)!, to))
+    const rename = (from: string, to: string) => act(() => setInputValue(host.querySelector<HTMLInputElement>(`input[aria-label="Variable Name ${from}"]`)!, to))
     const editor = async () => {
-      await act(async () => { row().querySelector<HTMLButtonElement>('button[aria-label^="Edit expression"]')!.click(); await vi.advanceTimersByTimeAsync(0) })
+      await act(async () => { row().querySelector<HTMLButtonElement>('button[aria-label^="Edit Expression"]')!.click(); await vi.advanceTimersByTimeAsync(0) })
       return exprHook.mock.lastCall![0]
     }
     expect((await editor()).removedVariables).toEqual([])
@@ -824,10 +824,10 @@ describe('Unsaved variables in an expression', () => {
     await act(async () => {})
     let accept: (result: { accepted: boolean; expression: string }) => void = () => {}
     cleanups.push(registerExpressionEditorHook(() => new Promise(resolve => { accept = resolve })))
-    const open = () => act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::Added"]')!.click() })
+    const open = (action: 'Add' | 'Edit') => act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="${action} Expression for User::Added"]`)!.click() })
     let key = ''
     act(() => { key = store.addVariable('pkg-1')!; store.updateRow('pkg-1', key, { name: 'Added' }) })
-    await open()
+    await open('Add')
     await act(async () => { await store.save('pkg-1') })
     const added = () => store.get('pkg-1')!.rows.find(row => row.name === 'Added')
     expect(added()!.localKey).toBe(key)
@@ -837,7 +837,7 @@ describe('Unsaved variables in an expression', () => {
     expect(added()).toMatchObject({ expression: '"mine"', evaluateAsExpression: true })
 
     // Renamed as well, while another variable took the name it had.
-    await open()
+    await open('Edit')
     act(() => {
       store.updateRow('pkg-1', 'v9', { name: 'Renamed' })
       store.updateRow('pkg-1', store.addVariable('pkg-1')!, { name: 'Added' })
@@ -849,7 +849,7 @@ describe('Unsaved variables in an expression', () => {
     expect(notify).not.toHaveBeenCalled()
 
     // One that is gone takes nothing, the pane has nothing to save for it, and the user is told.
-    await open()
+    await open('Add')
     await act(async () => { current = varsSnapshot; await store.reload('pkg-1') })
     await act(async () => { accept({ accepted: true, expression: '"late"' }) })
     expect([added(), store.isDirty('pkg-1')]).toEqual([undefined, false])
@@ -876,7 +876,7 @@ describe('Unsaved variables in an expression', () => {
       await act(async () => {})
       let accept: (result: { accepted: boolean; expression: string }) => void = () => {}
       cleanups.push(registerExpressionEditorHook(() => new Promise(resolve => { accept = resolve })))
-      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::StagingRowCount"]')!.click() })
+      await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Add Expression for User::StagingRowCount"]')!.click() })
       return {
         host, store, loadVariables, notify, pane, studio, requestOpenPackageVariables,
         follow: (packageId: string) => act(async () => { store.followActivePackage(target(packageId)) }),
@@ -1147,7 +1147,7 @@ describe('ExpressionEditorModal', () => {
     mount(createElement(ExpressionEditorModal, { request: { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '@[User::Long]', variables }, evaluate, onApply: vi.fn(), onCancel: vi.fn() }))
     await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
     expect(evaluate).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain('Evaluation Unavailable')
+    expect(document.body.textContent).toContain('Evaluation unavailable')
     expect(document.body.textContent).toContain('This expression uses more unsaved values than a preview can take.')
   })
 
@@ -1221,7 +1221,7 @@ describe('ExpressionEditorModal', () => {
     expect(host.textContent).toContain('Rows: 142800')
 
     // Change interactive test override -> live re-evaluation
-    const overrideInput = host.querySelector<HTMLInputElement>('input[aria-label="Test override for @[User::StagingRowCount]"]')!
+    const overrideInput = host.querySelector<HTMLInputElement>('input[aria-label="Test Override for @[User::StagingRowCount]"]')!
     expect(overrideInput).toBeTruthy()
     act(() => { setInputValue(overrideInput, '500') })
     await act(async () => {
@@ -1350,8 +1350,8 @@ describe('ExpressionEditorModal', () => {
     expect(host.querySelector('.ssis-expr-diag-area')!.getAttribute('aria-live')).toBe('polite')
 
     // DT_BOOL "1" and "-1" both render as True
-    const flagOne = host.querySelector<HTMLSelectElement>('select[aria-label="Test override for @[User::FlagOne]"]')!
-    const flagNeg = host.querySelector<HTMLSelectElement>('select[aria-label="Test override for @[User::FlagNeg]"]')!
+    const flagOne = host.querySelector<HTMLSelectElement>('select[aria-label="Test Override for @[User::FlagOne]"]')!
+    const flagNeg = host.querySelector<HTMLSelectElement>('select[aria-label="Test Override for @[User::FlagNeg]"]')!
     expect(flagOne.value).toBe('True')
     expect(flagNeg.value).toBe('True')
 
@@ -1397,7 +1397,7 @@ describe('what the Expression Editor lists', () => {
     const host = mount(createElement(ExpressionEditorModal, {
       request: { projectId: 'proj-1', packageId: 'pkg-1', targetLabel: 'Task', propertyName: 'Expression', initialExpression: '1', ...request }, loadScope, evaluate, onApply: vi.fn(), onCancel: vi.fn()
     }))
-    return { list: () => host.querySelector('.ssis-expr-ref-col')!.textContent!.replace('Variables & ParametersDouble-click to insert', ''), filter: (text: string) => act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[type="search"]')!, text) }) }
+    return { list: () => host.querySelector('.ssis-expr-ref-col')!.textContent!.replace('Variables & parametersDouble-click to insert', ''), filter: (text: string) => act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[type="search"]')!, text) }) }
   }
   const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(300) })
   const studioWith = (api: object) => {
@@ -1591,7 +1591,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     await save()
     expect(saveVariables).toHaveBeenCalledTimes(2)
     // A masked value has no field: its type is marked, and the row refused before no longer is.
-    const portType = host.querySelector<HTMLSelectElement>('select[aria-label="Data type for Port"]')!
+    const portType = host.querySelector<HTMLSelectElement>('select[aria-label="Data Type for Port"]')!
     expect(runAt.getAttribute('aria-invalid')).toBeNull()
     expect(portType.title).toBe('The secret value is not a valid Int32 (DT_I4).')
     expect(document.activeElement).toBe(portType)
@@ -1603,10 +1603,10 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
 
     saveVariables.mockRejectedValueOnce(refusal(1, 'name'))
     await save()
-    expect(host.querySelector('input[aria-label="Variable name Order Count"]')?.getAttribute('aria-invalid')).toBe('true')
+    expect(host.querySelector('input[aria-label="Variable Name Order Count"]')?.getAttribute('aria-invalid')).toBe('true')
 
     // Any other failure marks no row.
-    act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Variable name Order Count"]')!, 'Orders') })
+    act(() => { setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Variable Name Order Count"]')!, 'Orders') })
     saveVariables.mockRejectedValueOnce(new Error('The file is read-only.'))
     await save()
     expect(store.get('k')!.error).toBe('The file is read-only.')
@@ -1661,7 +1661,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const pane = mount(createElement(VariablesDock, { projectId: 'p', packageId: 'k', packageName: 'LoadSales.dtsx', loadVariables: async () => vars, saveVariables, sessionStore: variables }))
     await act(async () => { await Promise.resolve() })
     const rows = () => pane.querySelector<HTMLInputElement>('input[aria-label="Value for Rows"]')
-    const varFilter = filterOf(pane, 'Filter package variables')
+    const varFilter = filterOf(pane, 'Filter Package Variables')
     act(() => { setInputValue(rows()!, 'abc') })
     // Twice without an edit between: each refusal is shown. Then one that only the backend finds.
     for (const wrong of ['abc', 'abc', '7']) {
@@ -1686,7 +1686,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const tab = mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesETL', loadParams: async () => params, saveParams: async () => params, setSecret: async () => true, sessionStore: store }))
     await act(async () => { await Promise.resolve() })
     const value = () => tab.querySelector<HTMLInputElement>('input[aria-label="Value for Rows"]')
-    const paramFilter = filterOf(tab, 'Filter project parameters')
+    const paramFilter = filterOf(tab, 'Filter Project Parameters')
     act(() => { setInputValue(value()!, 'abc') })
     act(() => { setInputValue(paramFilter, 'Port'); paramFilter.focus() })
     expect(value()).toBeNull()
@@ -1695,7 +1695,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(document.activeElement).toBe(value())
 
     act(() => { button(tab, 'Set Secret').click() })
-    const secret = tab.querySelector<HTMLInputElement>('input[aria-label="New secret value for Port"]')!
+    const secret = tab.querySelector<HTMLInputElement>('input[aria-label="New Secret Value for Port"]')!
     act(() => { setInputValue(secret, 'abc'); secret.focus() })
     await act(async () => {
       secret.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -1732,8 +1732,8 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const tab = mountPane(visible => createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesETL', visible, loadParams: async () => params, saveParams: async () => params, setSecret: async () => true, sessionStore: store }))
 
     for (const { pane: { host, show }, name, filterLabel, save } of [
-      { pane, name: 'Variable name', filterLabel: 'Filter package variables', save: () => variables.save('k') },
-      { pane: tab, name: 'Parameter name', filterLabel: 'Filter project parameters', save: () => store.save('p') }
+      { pane, name: 'Variable Name', filterLabel: 'Filter Package Variables', save: () => variables.save('k') },
+      { pane: tab, name: 'Parameter Name', filterLabel: 'Filter Project Parameters', save: () => store.save('p') }
     ]) {
       await show(true)
       const input = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
@@ -1810,7 +1810,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     const store = paramsStore(async () => loaded, saveParams, async () => true)
     const host = mount(createElement(ProjectParamsTab, { projectId: 'p', projectName: 'SalesETL', loadParams: async () => loaded, saveParams, setSecret: async () => true, sessionStore: store }))
     await act(async () => { await Promise.resolve() })
-    const type = host.querySelector<HTMLSelectElement>('select[aria-label="Data type for ApiToken"]')!
+    const type = host.querySelector<HTMLSelectElement>('select[aria-label="Data Type for ApiToken"]')!
     const refuse = async () => {
       act(() => {
         type.value = '9'
@@ -1985,7 +1985,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(badFlagSelect.getAttribute('aria-invalid')).toBe('true')
     expect(badFlagSelect.title).toContain('Boolean')
 
-    const badNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Variable name Row]Bad::x"]')!
+    const badNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Variable Name Row]Bad::x"]')!
     expect(badNameInput.getAttribute('aria-invalid')).toBe('true')
     expect(badNameInput.title).toContain('cannot contain [ ] :: or control characters')
 
@@ -2069,14 +2069,14 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(valInput.getAttribute('aria-invalid')).toBe('true')
     expect(valInput.title).toContain('Int32')
 
-    const badNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Parameter name Row]Bad::x"]')!
+    const badNameInput = host.querySelector<HTMLInputElement>('input[aria-label="Parameter Name Row]Bad::x"]')!
     expect(badNameInput.getAttribute('aria-invalid')).toBe('true')
     expect(badNameInput.title).toContain('cannot contain [ ] :: or control characters')
 
     // Trying to stage a non-integer secret for sensitive Int32 parameter refuses without echoing the secret
     const setSecretBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set Secret')!
     act(() => { setSecretBtn.click() })
-    const secretInput = host.querySelector<HTMLInputElement>('input[aria-label="New secret value for SecretPort"]')!
+    const secretInput = host.querySelector<HTMLInputElement>('input[aria-label="New Secret Value for SecretPort"]')!
     act(() => { setInputValue(secretInput, 'SECRET_NOT_INT_XYZ') })
     expect(secretInput.getAttribute('aria-invalid')).toBe('true')
     const setBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!
@@ -2157,13 +2157,13 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     await act(async () => { await Promise.resolve() })
 
     // DT_CY fallback option has a distinct label from Decimal (code 14)
-    const cySelect = host.querySelector<HTMLSelectElement>('select[aria-label="Data type for Budget"]')!
+    const cySelect = host.querySelector<HTMLSelectElement>('select[aria-label="Data Type for Budget"]')!
     const optionTexts = [...cySelect.options].map(o => o.textContent)
     expect(optionTexts).toContain('Decimal (DT_CY)')
     expect(optionTexts.filter(t => t === 'Decimal').length).toBe(1)
 
     // Switching TextVar from String (8) -> Int32 (3) immediately marks value invalid & removes green preview
-    const textTypeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Data type for TextVar"]')!
+    const textTypeSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Data Type for TextVar"]')!
     const textRow = host.querySelector<HTMLTableRowElement>('tr[data-var-name="User::TextVar"]')!
     act(() => {
       textTypeSelect.value = '3'
@@ -2173,7 +2173,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(textRow.querySelector('.ssis-eval-preview-text')).toBeNull()
 
     // Filter hides TextVar -> clicking Save resets filter, reveals TextVar, and focuses the invalid input!
-    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter package variables"]')!
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter Package Variables"]')!
     act(() => { setInputValue(filterInput, 'Budget') })
     expect(host.querySelector('input[aria-label="Value for TextVar"]')).toBeNull()
 
@@ -2182,7 +2182,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(saveVariables).toHaveBeenCalledTimes(0)
     const revealedRow = host.querySelector<HTMLTableRowElement>('tr[data-var-name="User::TextVar"]')!
     const revealedVal = revealedRow.querySelector<HTMLInputElement>('input[aria-label="Value for TextVar"]')!
-    const revealedTypeSelect = revealedRow.querySelector<HTMLSelectElement>('select[aria-label="Data type for TextVar"]')!
+    const revealedTypeSelect = revealedRow.querySelector<HTMLSelectElement>('select[aria-label="Data Type for TextVar"]')!
     expect(revealedVal).not.toBeNull()
     expect(document.activeElement).toBe(revealedVal)
 
@@ -2195,14 +2195,14 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     expect(revealedRow.querySelector('.ssis-eval-preview-text')?.textContent).toBe('not-a-number')
 
     // Clearing fx on FxInt exposes its invalid underlying design value -> aria-invalid + no green preview
-    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for User::FxInt"]')!
+    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit Expression for User::FxInt"]')!
     await act(async () => { fxBtn.click(); await Promise.resolve() })
     const fxRow = host.querySelector<HTMLTableRowElement>('tr[data-var-name="User::FxInt"]')!
     expect(fxRow.querySelector<HTMLInputElement>('input[aria-label="Value for FxInt"]')?.getAttribute('aria-invalid')).toBe('true')
     expect(fxRow.querySelector('.ssis-eval-preview-text')).toBeNull()
 
     // Duplicate name in same scope marks both name inputs invalid
-    const fxNameInput = fxRow.querySelector<HTMLInputElement>('input[aria-label="Variable name FxInt"]')!
+    const fxNameInput = fxRow.querySelector<HTMLInputElement>('input[aria-label="Variable Name FxInt"]')!
     act(() => { setInputValue(fxNameInput, 'TextVar') })
     expect(fxNameInput.getAttribute('aria-invalid')).toBe('true')
     expect(fxNameInput.title).toBe('There is more than one variable User::TextVar in the scope DailyWarehouseLoad. Rename or remove all but one.')
@@ -2233,7 +2233,7 @@ describe('UI-009: SSIS variable and Project.params validation', () => {
     // Open secret editor and press Enter while empty -> must NOT call setSecret
     const setSecretBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set Secret')!
     act(() => { setSecretBtn.click() })
-    const secretInput = host.querySelector<HTMLInputElement>('input[aria-label="New secret value for SecretPort"]')!
+    const secretInput = host.querySelector<HTMLInputElement>('input[aria-label="New Secret Value for SecretPort"]')!
     await act(async () => {
       secretInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
       await Promise.resolve()
@@ -2270,8 +2270,8 @@ describe('the name of a new row', () => {
       loadVariables: async () => varsSnapshot, saveVariables: async () => varsSnapshot
     }))
     await act(async () => { await Promise.resolve() })
-    const scope = host.querySelector<HTMLSelectElement>('select[aria-label="Filter variables by scope"]')!
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter package variables"]')!
+    const scope = host.querySelector<HTMLSelectElement>('select[aria-label="Filter Variables by Scope"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter Package Variables"]')!
     const add = () => act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Variable'))!.click() })
     const filterScope = (value: string) => act(() => { scope.value = value; scope.dispatchEvent(new Event('change', { bubbles: true })) })
     const scopeOf = (name: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="Scope for ${name}"]`)!.value
@@ -2300,7 +2300,7 @@ describe('the name of a new row', () => {
     }
     const host = mount(createElement(ProjectParamsTab, { projectId: 'proj-1', projectName: 'SalesEtl', loadParams: async () => snapshot, saveParams: async () => snapshot, setSecret: async () => true }))
     await act(async () => { await Promise.resolve() })
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter project parameters"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter Project Parameters"]')!
     act(() => { setInputValue(search, 'Batch') })
     act(() => { [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Parameter'))!.click() })
     typed(host, 'Region')
@@ -2317,7 +2317,7 @@ describe('the name of a new row', () => {
       if (name) expect([saved().at(-1), input.value]).toEqual([name, name])
     }
     // A stored row without an id is known by its name, which a save can change.
-    const old = host.querySelector<HTMLInputElement>('input[aria-label$=" name NoId"]')!
+    const old = host.querySelector<HTMLInputElement>('input[aria-label$=" Name NoId"]')!
     old.focus()
     act(() => { setInputValue(old, 'Renamed') })
     await act(async () => { await save() })

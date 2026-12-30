@@ -152,7 +152,7 @@ const ParameterRow = memo(function ParameterRow({
                 type="text"
                 className="ui-field bigquery-params-input"
                 data-autofocus={isAutoFocusRow && focusAdd ? '' : undefined}
-                aria-label={`Add item to ${label}`}
+                aria-label={`Add Item to ${label}`}
                 aria-invalid={error && focusAdd ? true : undefined}
                 aria-describedby={focusAdd ? errorId : undefined}
                 value={draft}
@@ -178,11 +178,11 @@ const ParameterRow = memo(function ParameterRow({
                   type="button"
                   className="ui-button bigquery-params-set-empty" data-control-variant="secondary"
                   title={`Send ${label} as an empty ARRAY<${binding.type}>`}
-                  aria-label={`Empty array for ${label}`}
+                  aria-label={`Empty Array for ${label}`}
                   aria-pressed={!!binding.allowEmptyArray}
                   onClick={() => onUpdate(rowKey, { allowEmptyArray: !binding.allowEmptyArray })}
                 >
-                  Empty array
+                  Empty Array
                 </button>
               )}
             </div>
@@ -228,11 +228,11 @@ const ParameterRow = memo(function ParameterRow({
               type="button"
               className="ui-button bigquery-params-set-empty" data-control-variant="secondary"
               title={`Send ${label} as an empty ${binding.type} value`}
-              aria-label={`Empty ${binding.type === 'BYTES' ? 'bytes' : 'string'} for ${label}`}
+              aria-label={`Empty ${binding.type === 'BYTES' ? 'Bytes' : 'String'} for ${label}`}
               aria-pressed={isEmpty}
               onClick={() => onUpdate(rowKey, { value: '', set: !isEmpty })}
             >
-              {binding.type === 'BYTES' ? 'Empty bytes' : 'Empty string'}
+              {binding.type === 'BYTES' ? 'Empty Bytes' : 'Empty String'}
             </button>
           )}
         </div>
@@ -454,7 +454,7 @@ export default function ParameterPopover({ tabId }: { readonly tabId: string | u
 
       <div className="bigquery-params-foot">
         <button type="button" className="ui-button" onClick={() => bigQueryParameters.clearTab(tabId)}>
-          Reset values
+          Reset Values
         </button>
         <button type="button" className="ui-button" onClick={() => { setOpen(false); setAutoFocusFromRequest(false) }}>
           Close

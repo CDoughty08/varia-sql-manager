@@ -703,7 +703,7 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(document.activeElement).toBe(tabs[5])
       expect(bigQueryProperties.view(docId)?.preview).toBeUndefined()
 
-      // Overview shows Identity & Lifecycle FactGrid + CapabilityChips + Description.
+      // Overview shows Identity & lifecycle FactGrid + CapabilityChips + Description.
       expect(el.textContent).toContain('Canonical order ledger synced hourly.')
       expect(el.querySelector('.cap-chips')).not.toBeNull()
 
@@ -720,20 +720,22 @@ describe('BigQueryPropertiesTab UI', () => {
       expect(el.textContent).toContain('Compression ratio')
       expect(el.textContent).toContain('4.4×')
 
-      // Columns tab renders filterable full-bleed LocalGrid with Expand all / Collapse all for nested STRUCTs.
+      // Columns tab renders filterable full-bleed LocalGrid with Expand All / Collapse All for nested STRUCTs.
       act(() => { tabs[3].click() })
       expect(el.querySelector('[role="tabpanel"]')?.className).toBe('inspector-pane-fill')
-      expect(el.querySelector('input[aria-label="Filter columns"]')).not.toBeNull()
-      const expandAllBtn = [...el.querySelectorAll('button')].find(btn => btn.textContent?.includes('Expand all'))!
+      expect(el.querySelector('input[aria-label="Filter Columns"]')).not.toBeNull()
+      const expandAllBtn = [...el.querySelectorAll('button')].find(btn => btn.textContent?.includes('Expand All'))!
       expect(expandAllBtn).toBeDefined()
       expect(el.textContent).toContain('6 columns')
       act(() => { expandAllBtn.click() })
+      expect(expandAllBtn.textContent).toContain('Collapse All')
       expect(el.textContent).toContain('10 rows (6 top-level)')
 
       // Labels tab renders chips with copy support.
       act(() => { tabs[5].click() })
       expect(el.querySelectorAll('.bq-label-chip')).toHaveLength(2)
-      const copyDomain = el.querySelector<HTMLButtonElement>('button[aria-label="Copy label domain"]')!
+      expect([...el.querySelectorAll('button')].some(button => button.textContent === 'Copy All')).toBe(true)
+      const copyDomain = el.querySelector<HTMLButtonElement>('button[aria-label="Copy Label domain"]')!
       await act(async () => { copyDomain.click(); await Promise.resolve() })
       expect(writeClipboardText).toHaveBeenCalledWith('domain=commerce')
 
@@ -1037,7 +1039,7 @@ describe('BigQueryPropertiesTab UI', () => {
       // Parameters tab renders filterable LocalGrid with count.
       act(() => { el.querySelector<HTMLButtonElement>('[data-inspector-tab="parameters"]')!.click() })
       expect(el.textContent).toContain('2 parameters')
-      expect(el.querySelector('input[aria-label="Filter parameters"]')).not.toBeNull()
+      expect(el.querySelector('input[aria-label="Filter Parameters"]')).not.toBeNull()
     } finally {
       cleanup()
     }

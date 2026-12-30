@@ -550,7 +550,7 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
 
     // 1. Inline Clear button renders in full tab mode when text is non-empty, matches toggle sizing, clears text, and refocuses input.
-    const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')
+    const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear Search"]')
     expect(clearBtn).not.toBeNull()
 
     // 2. Scroll down past the initial measured window (rows ~0..23 measured at 70 px; rows 24..119 unmeasured at 46 px).
@@ -576,7 +576,7 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     await act(async () => { clearBtn!.click() })
     expect(objectSearch.getSnapshot().documents.s1?.text).toBe('')
     expect(document.activeElement).toBe(input)
-    expect(host.querySelector('button[aria-label="Clear search"]')).toBeNull()
+    expect(host.querySelector('button[aria-label="Clear Search"]')).toBeNull()
   })
 
   it('renders Ignore Object Declaration toggle in tab mode and checkbox in pane options, disabling it in Names scope', async () => {
@@ -639,7 +639,7 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     const optionsBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Search options"]')
     expect(optionsBtn?.getAttribute('aria-label')).toBe('Search options')
     const checkbox = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
-      .find(el => el.parentElement?.textContent?.includes('Ignore Object Declaration'))
+      .find(el => el.parentElement?.textContent?.includes('Ignore object declaration'))
     expect(checkbox).toBeDefined()
     expect(checkbox?.checked).toBe(true)
     expect(checkbox?.disabled).toBe(false)

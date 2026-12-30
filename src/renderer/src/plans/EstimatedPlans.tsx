@@ -57,7 +57,7 @@ export function EstimatedPlanChip({ state, tabId }: { readonly state: EstimatedP
           {/* aria-disabled, not disabled: it is unavailable while the query asks or runs, and a disabled button cannot take the focus back. */}
           <button type="button" className="ui-button" data-control-variant="secondary" aria-disabled={!canEstimate || undefined} title={session ? 'Compile on a fresh connection' : 'Compile in this tab’s SQL session; resets @@ROWCOUNT and @@ERROR'}
             onClick={() => { if (!canEstimate) return; dismiss(); void queries.estimate(tabId, session ? 'isolated' : 'session') }}>
-            {session ? 'Estimate in isolation' : 'Estimate in query session'}
+            {session ? 'Estimate in Isolation' : 'Estimate in Query Session'}
           </button>
         </div>
       </>}
