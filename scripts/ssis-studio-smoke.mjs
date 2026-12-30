@@ -1175,7 +1175,7 @@ try {
   await expect(activeTrace).toContainText('Calc NetAmount')
   await expect(activeTrace).toContainText('Dst FactSales')
   // The same in the narrowest half of a split editor, for the bar of the traced column over the canvas too.
-  const pkgPane = designerBar.locator('../..'), dfPane = page.locator('.ssis-df-view').first(), lineageBar = dfPane.getByRole('status').filter({ hasText: 'GrossAmount' })
+  const pkgPane = designerBar.locator('../..'), lineageBar = pkgPane.getByRole('status').filter({ hasText: 'GrossAmount' })
   await expect(lineageBar).toContainText('3 components')
   for (const width of [440, 340, 243, 208]) {
     await barsFitAt(pkgPane, [designerBar], width)

@@ -205,11 +205,13 @@ describe('UI-559 (#1787): Zero-shift trust controls in Overview card and no in-f
 })
 
 describe('UI-560 (#1788): Column Lineage on demand, combined Data Flow toolbar, and toolbox tooltip', () => {
-  it('defaults showLineagePrefRef to false so entering Data Flow leaves Properties in front', () => {
+  it('defaults showLineagePrefRef and durable session dfShowLineagePanel to false so entering Data Flow leaves Properties in front', () => {
     const dfSrc = readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')
+    const sessionTypesSrc = readFileSync('src/renderer/src/ssis-studio/canvas/package-designer-session-types.ts', 'utf8')
     expect(dfSrc).toContain('useRef<boolean>(durableSession?.dfShowLineagePanel ?? false)')
     expect(dfSrc).toContain('showLineagePrefRef.current = durableSession?.dfShowLineagePanel ?? false')
     expect(dfSrc).not.toContain('durableSession?.dfShowLineagePanel ?? true')
+    expect(sessionTypesSrc).toContain('dfShowLineagePanel: false,')
   })
 
   it('portals Data Flow actions into PackageDesignerTab sub-tab toolbar slot when toolbarHost is provided', () => {
