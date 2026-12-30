@@ -14,7 +14,7 @@ import { allProjectsOf, editedConnectionRowKey, librariesAvailable, sharedScript
 import type { SsisSolutionAppearanceTarget } from '../services/types'
 import { solutionIcon } from '../solution-icon'
 import { useOptionalConnectionAccent } from './solution-accent'
-import { buildFilteredSolutions, collectVisibleRowKeys, parentsOfHiddenChanges } from './solution-tree-model'
+import { activePackageRun, buildFilteredSolutions, collectVisibleRowKeys, parentsOfHiddenChanges } from './solution-tree-model'
 import { RowMenuTargetContext } from './row-menu-target'
 import SolutionRootHeader from './SolutionRootHeader'
 import {
@@ -431,6 +431,9 @@ export default function SolutionTree({
     const folderExpanded = nodeKind === 'folder' ? row.getAttribute('aria-expanded') === 'true' : undefined
     const projectId = row.getAttribute('data-ssis-project-id') ?? undefined
     const packageId = row.getAttribute('data-ssis-package-id') ?? undefined
+    const packageRunId = nodeKind === 'package' && packageId
+      ? activePackageRun(ssisStudio?.getSnapshot?.().executionsByPackage?.[packageId])?.runId
+      : undefined
     const packageEntryPoint = nodeKind === 'package' ? row.getAttribute('data-ssis-package-entry-point') === 'true' : undefined
     const connectionId = row.getAttribute('data-ssis-connection-id') ?? undefined
     const blueprintName = row.getAttribute('data-ssis-blueprint-name') ?? undefined
@@ -446,6 +449,7 @@ export default function SolutionTree({
       ...(folderExpanded !== undefined ? { folderExpanded } : {}),
       ...(projectId ? { projectId } : {}),
       ...(packageId ? { packageId } : {}),
+      ...(packageRunId ? { packageRunId } : {}),
       ...(packageEntryPoint !== undefined ? { packageEntryPoint } : {}),
       ...(connectionId ? { connectionId } : {}),
       ...(blueprintName ? { blueprintName } : {}),

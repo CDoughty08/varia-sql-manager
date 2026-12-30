@@ -2439,6 +2439,12 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: '1_package', order: 2, title: 'Variables', mnemonic: 'v', when: "ssisNodeKind == 'package'" }]
   },
+  'ssisStudio.stopPackage': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Stop SSIS Package', category: 'Integration Services', icon: 'debug-stop', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_package', order: 3, title: 'Stop', mnemonic: 's', when: "ssisNodeKind == 'package' && ssisPackageHasRun" }]
+  },
   'ssisStudio.renamePackage': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,
     title: 'Rename SSIS Package…', category: 'Integration Services', palette: false,

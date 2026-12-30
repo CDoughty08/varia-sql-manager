@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { act, createElement, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { contextRecord } from '../src/shared/commands/context-keys'
 import type { SsisBlueprintSummaryView } from '../src/shared/ssis-studio/blueprints'
 import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 import type { SsisSharedScriptIndexEntry } from '../src/shared/ssis-studio/scripts'
@@ -17,6 +18,7 @@ import { ssisHostStatusText } from '../src/renderer/src/ssis-studio/host-status'
 import SolutionExplorerPane, { type SolutionExplorerProps } from '../src/renderer/src/ssis-studio/explorer/SolutionExplorerPane'
 import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import type { SsisPackageExecutionState } from '../src/renderer/src/ssis-studio/services/types'
 import { sharedScriptOpenRequest } from '../src/renderer/src/ssis-studio/services/workspace-collection'
 import { useSsisDocumentSync } from '../src/renderer/src/ssis-studio/useSsisDocumentSync'
 import { stylesheetRules } from './fixtures/css-rules'
@@ -319,6 +321,71 @@ describe('SolutionExplorerPane chrome parity & decomposition', () => {
     const collapseBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Collapse All"]')!
     act(() => { collapseBtn.click() })
     expect(tree.querySelector('[data-ssis-package-id="pkg-1"]')).toBeNull()
+  })
+
+  it('marks active runs without open tabs and stops only the run whose package menu was opened', async () => {
+    const standalone: SsisWorkspaceSnapshot = {
+      ...sampleWorkspace, kind: 'standalone', solutionId: 'solo', projects: [],
+      standalonePackage: { ...sampleWorkspace.projects[0]!.packages[0]!, id: 'solo-pkg' }
+    }
+    const run = (packageId: string, runId: string, status: SsisPackageExecutionState['status']): SsisPackageExecutionState => ({
+      packageId, runId, status, scope: 'package', packageName: 'CustomerLoad.dtsx', startedAtMs: 100,
+      nodeStatuses: {}, pathRowCounts: {}, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0
+    })
+    class Studio extends SsisStudioService {
+      showRuns(...runs: SsisPackageExecutionState[]) {
+        this.publish({ ...this.getSnapshot(), executionsByPackage: Object.fromEntries(runs.map(item => [item.packageId, item])) })
+      }
+    }
+    const studio = new Studio({ platform: 'win32', confirmClose: vi.fn() })
+    const stopPackageRun = vi.fn().mockResolvedValue(true)
+    studio.stopPackageRun = stopPackageRun
+    const commands = new CommandService({
+      state: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true })
+    })
+    const registered = ssisStudioContribution({ commands, ssisStudio: studio, ssisDocuments: {} as SsisDocumentService })
+    const menuTargets = new MenuTargetService()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); registered.dispose(); commands.dispose(); studio.dispose() })
+    act(() => root.render(createElement(WorkbenchProvider, {
+      workbench: { ...makeMockWorkbench(), ssisStudio: studio, menuTargets } as Workbench,
+      children: createElement(SolutionExplorerPane, makeProps({ workspaces: [sampleWorkspace, standalone] }))
+    })))
+    const row = (id: string) => host.querySelector<HTMLElement>(`[data-ssis-package-id="${id}"]`)!
+    const mark = (id: string) => row(id).querySelector('.ssis-tree-tw [role="img"]')
+    const active = run('pkg-1', 'one', 'running'), paused = run('solo-pkg', 'two', 'paused')
+    act(() => studio.showRuns(active, paused, run('pkg-2', 'old', 'succeeded')))
+    expect(studio.getSnapshot().openPackages).toEqual([])
+    expect(mark('pkg-1')?.getAttribute('aria-label')).toBe('Running')
+    expect(mark('solo-pkg')?.getAttribute('aria-label')).toBe('Paused')
+    expect(mark('pkg-2')).toBeNull()
+    expect(row('pkg-1').querySelector('.ssis-tree-tag')?.textContent).toBe('Entry')
+    expect(row('pkg-2').querySelector('.ssis-tree-tag')?.textContent).toBe('.varia')
+    act(() => row('pkg-1').focus())
+    const first = menuTargets.targetFor(document.activeElement)!.target
+    const second = menuTargets.targetFor(mark('solo-pkg'))!.target
+    expect(first).toMatchObject({ packageId: 'pkg-1', packageRunId: 'one' })
+    expect(second).toMatchObject({ packageId: 'solo-pkg', packageRunId: 'two' })
+    expect(menuTargets.targetFor(row('pkg-2'))!.target).not.toHaveProperty('packageRunId')
+    for (const id of ['ssisStudio.renamePackage', 'ssisStudio.deletePackage'] as const) {
+      expect(commands.isEnabled(id, { target: first })).toBe(false)
+      expect(commands.isEnabled(id, { target: menuTargets.targetFor(row('pkg-2'))!.target })).toBe(true)
+    }
+    expect(await commands.execute('ssisStudio.stopPackage', { target: second }, 'menu')).toBe(true)
+    expect(stopPackageRun.mock.calls).toEqual([['solo-pkg', 'two']])
+
+    // A native menu may stay open while the run ends or is replaced, even by another run of the same package.
+    act(() => studio.showRuns(run('pkg-1', 'three', 'starting'), { ...paused, status: 'cancelled' }))
+    expect(mark('pkg-1')?.getAttribute('aria-label')).toBe('Starting')
+    expect(mark('solo-pkg')).toBeNull()
+    expect(document.activeElement).toBe(row('pkg-1'))
+    for (const target of [first, second]) {
+      expect(await commands.execute('ssisStudio.stopPackage', { target }, 'menu')).toBe(false)
+    }
+    await commands.execute('ssisStudio.stopPackage', { target: menuTargets.targetFor(row('pkg-1'))!.target }, 'menu')
+    expect(stopPackageRun.mock.calls).toEqual([['solo-pkg', 'two'], ['pkg-1', 'three']])
   })
 
   it('gives every row its own context menu target, so the row is outlined and not the whole tree', () => {

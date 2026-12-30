@@ -8750,6 +8750,8 @@ button.agent-alert-method[aria-pressed="true"] { background: var(--varia-chip-ac
 .ssis-tree-row.is-selected { --ssis-row-background: var(--varia-list-activeSelectionBackground); background: var(--ssis-row-background); color: var(--varia-list-activeSelectionForeground); }
 .ssis-tree-indent { flex: none; align-self: stretch; background-image: repeating-linear-gradient(to right, transparent 0, transparent 15px, var(--varia-tree-indentGuidesStroke) 15px, var(--varia-tree-indentGuidesStroke) 16px); }
 .ssis-tree-tw { width: 16px; height: 16px; display: grid; place-items: center; flex: none; color: var(--varia-descriptionForeground); margin-left: 4px; }
+.ssis-tree-tw.is-active-run { color: var(--varia-list-highlightForeground); }
+.ssis-tree-row.is-selected .ssis-tree-tw.is-active-run { color: inherit; }
 .ssis-tree-ico { width: 16px; height: 16px; display: grid; place-items: center; flex: none; color: var(--varia-icon-foreground); }
 .ssis-tree-ico.is-folder { color: var(--varia-objectExplorer-folderIconForeground); }
 .ssis-tree-ico.state-locked { color: var(--varia-warningForeground); }
