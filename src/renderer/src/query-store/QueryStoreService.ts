@@ -438,6 +438,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     for (const slot of ['overview', 'ranked', 'detail', 'planXml', 'script'] as const) {
       this.nextGen(`${documentId}:${slot}`)
     }
+    this.compareSeqs.set(documentId, (this.compareSeqs.get(documentId) ?? 0) + 1)
   }
 
   private evictDocumentPlanCache(documentId: string): void {
@@ -591,6 +592,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.targetBindings.forget(documentId)
     this.evictDocumentPlanCache(documentId)
     this.inFlight.delete(documentId)
+    this.compareSeqs.delete(documentId)
     this.emit()
   }
 
@@ -1362,6 +1364,7 @@ export class QueryStoreService extends SnapshotStore<QueryStoreSnapshot> impleme
     this.comparisons.clear()
     this.gridStates.clear()
     this.planXmlCache.clear()
+    this.compareSeqs.clear()
     this.planXmlCacheBytes = 0
     this.comparisonXmlBytes = 0
     this.inFlight.clear()

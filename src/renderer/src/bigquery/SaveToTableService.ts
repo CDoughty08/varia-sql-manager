@@ -68,7 +68,7 @@ export class SaveToTableService extends SnapshotStore<SaveToTableSnapshot> {
   private isConnectionLive(connectionId: string): boolean {
     if (!this.deps.connections) return true
     const conn = this.deps.connections.get(connectionId)
-    return !!conn && !conn.lost
+    return !!conn && !conn.lost && (!conn.lifecycle || conn.lifecycle.state === 'connected')
   }
 
   private syncConnection(): void {

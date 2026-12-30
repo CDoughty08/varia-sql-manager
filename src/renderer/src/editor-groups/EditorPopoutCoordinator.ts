@@ -322,15 +322,22 @@ export class EditorPopoutCoordinator {
     this.host.publish(active)
     this.adapter.activate(active)
     this.adapter.onPaneStateChanged?.()
-    if (!targetPane.windowId) this.ensureMainWorkspace()
-    focusWindowOf(targetPane.root)
-    this.host.focusLater(targetPane.root.ownerDocument)
+    const switched = !targetPane.windowId && this.ensureMainWorkspace(() => {
+      focusWindowOf(targetPane.root)
+      this.host.focusLater(targetPane.root.ownerDocument)
+      return true
+    })
+    if (!switched) {
+      focusWindowOf(targetPane.root)
+      this.host.focusLater(targetPane.root.ownerDocument)
+    }
   }
 
-  private ensureMainWorkspace(): void {
+  private ensureMainWorkspace(focus?: () => boolean): boolean {
     if (this.workbench.workspace && this.workbench.workspace.active !== this.adapter.workspace) {
-      this.workbench.workspace.switchTo(this.adapter.workspace)
+      return this.workbench.workspace.switchTo(this.adapter.workspace, focus ? { focus } : {})
     }
+    return false
   }
 
   private dropStillThere<T extends { readonly group?: DockviewGroupPanel }>(pane: PaneRuntime, drop: T | undefined): T | undefined {
@@ -457,9 +464,15 @@ export class EditorPopoutCoordinator {
     this.host.publish(nextActive)
     if (nextActive) this.adapter.activate(nextActive)
     this.adapter.onPaneStateChanged?.()
-    if (!targetPane.windowId) this.ensureMainWorkspace()
-    focusWindowOf(targetPane.root)
-    this.host.focusLater(targetPane.root.ownerDocument)
+    const switched = !targetPane.windowId && this.ensureMainWorkspace(() => {
+      focusWindowOf(targetPane.root)
+      this.host.focusLater(targetPane.root.ownerDocument)
+      return true
+    })
+    if (!switched) {
+      focusWindowOf(targetPane.root)
+      this.host.focusLater(targetPane.root.ownerDocument)
+    }
   }
 
   moveWindowToMain(windowId: string): void {

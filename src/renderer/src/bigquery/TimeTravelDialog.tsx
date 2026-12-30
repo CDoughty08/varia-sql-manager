@@ -2,7 +2,7 @@
 // (15 min ago, 1 hr ago, 24 hr ago, custom UTC within the time-travel window) and Restore / Clone at Time
 // (`CREATE TABLE <dest> CLONE <src> FOR SYSTEM_TIME AS OF TIMESTAMP '...'`). Freezes each clicked preset timestamp
 // so the opened SQL matches the preview verbatim, while re-validating against the live clock on Open.
-import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import type { VariaApi } from '../../../shared/contracts'
 import {
   buildTimeTravelCloneSql, buildTimeTravelQuerySql, clampTimeTravelWindowHours, formatUtcInput, timeTravelPresets,
@@ -94,12 +94,16 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
     ? buildSqlFor(tsValidation.timestampIso)
     : ''
 
+  const subscribeConnections = useCallback(
+    (listener: () => void) => (connections?.subscribe ? connections.subscribe(listener) : () => {}),
+    [connections]
+  )
   const connLive = useSyncExternalStore(
-    listener => connections?.subscribe ? connections.subscribe(listener) : () => {},
+    subscribeConnections,
     () => {
       if (!connections) return true
       const conn = connections.get(request.connectionId)
-      return !!conn && !conn.lost
+      return !!conn && !conn.lost && (!conn.lifecycle || conn.lifecycle.state === 'connected')
     }
   )
   const disconnected = !connLive
@@ -109,7 +113,7 @@ export function TimeTravelDialogContent({ request, nowMs, onOpenSql, onClose, ap
   const handleOpen = () => {
     if (connections) {
       const liveConn = connections.get(request.connectionId)
-      if (!liveConn || liveConn.lost) {
+      if (!liveConn || liveConn.lost || (liveConn.lifecycle && liveConn.lifecycle.state !== 'connected')) {
         setSubmitError('The BigQuery connection is no longer connected.')
         return
       }

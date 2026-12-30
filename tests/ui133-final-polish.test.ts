@@ -17,6 +17,7 @@ import { QueryStoreService } from '../src/renderer/src/query-store/QueryStoreSer
 import PopoutFrame from '../src/renderer/src/popouts/PopoutFrame'
 import { EditorPopoutCoordinator } from '../src/renderer/src/editor-groups/EditorPopoutCoordinator'
 import { TimeTravelDialogContent } from '../src/renderer/src/bigquery/TimeTravelDialog'
+import RestoreDatabase from '../src/renderer/src/restore/RestoreDatabase'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { commandCatalog } from '../src/shared/commands/catalog'
 import { contextKeys } from '../src/shared/commands/context-keys'
@@ -415,9 +416,14 @@ describe('UI-567 (#1795): SSIS Properties padding, ssisWindow.* toggle catalog, 
   })
 })
 
-describe('UI-532 (#1760) & TimeTravelDialog disconnect (#1794)', () => {
-  it('EditorPopoutCoordinator.moveToMain() switches Main Window back to the tab workspace before focusing Main', () => {
-    const switchTo = vi.fn()
+describe('UI-532 (#1760), TimeTravelDialog & RestoreDatabase disconnect (#1794)', () => {
+  it('EditorPopoutCoordinator.moveToMain() passes a deferred { focus } callback to workspace.switchTo() instead of focusing into the hidden layer', () => {
+    let capturedFocus: (() => boolean) | undefined
+    const switchTo = vi.fn((ws: 'sql' | 'ssis', opts?: { readonly focus?: () => boolean }) => {
+      activeWorkspace = ws
+      capturedFocus = opts?.focus
+      return true
+    })
     let activeWorkspace: 'sql' | 'ssis' = 'ssis'
     const mainRoot = document.createElement('div')
     const popRoot = document.createElement('div')
@@ -431,13 +437,14 @@ describe('UI-532 (#1760) & TimeTravelDialog disconnect (#1794)', () => {
       root: popRoot,
       api: { groups: [], getPanel: () => undefined, activePanel: undefined }
     }
+    const focusLater = vi.fn()
     const coordinator = new EditorPopoutCoordinator(
       {
         commands: { execute: vi.fn() },
         attachWindow: vi.fn(),
         workspace: {
           get active() { return activeWorkspace },
-          switchTo: (ws: 'sql' | 'ssis') => { activeWorkspace = ws; switchTo(ws) }
+          switchTo
         }
       } as never,
       {
@@ -453,7 +460,7 @@ describe('UI-532 (#1760) & TimeTravelDialog disconnect (#1794)', () => {
         placeIdsInPane: vi.fn(),
         keepPinsFirst: vi.fn(),
         publish: vi.fn(),
-        focusLater: vi.fn(),
+        focusLater,
         unregisterPane: vi.fn()
       } as never
     )
@@ -462,12 +469,16 @@ describe('UI-532 (#1760) & TimeTravelDialog disconnect (#1794)', () => {
     coordinator.owners.set('doc-1', 'pop-w1')
     coordinator.moveToMain('doc-1')
 
-    expect(switchTo).toHaveBeenCalledWith('sql')
+    expect(switchTo).toHaveBeenCalledWith('sql', expect.objectContaining({ focus: expect.any(Function) }))
     expect(activeWorkspace).toBe('sql')
+    // Must not synchronously focus into the still-inert layer before App runs the deferred focus callback.
+    expect(focusLater).not.toHaveBeenCalled()
+    expect(capturedFocus?.()).toBe(true)
+    expect(focusLater).toHaveBeenCalledTimes(1)
   })
 
-  it('TimeTravelDialog disables submission and guards handleOpen when BigQuery connection disconnects', () => {
-    let connected = true
+  it('TimeTravelDialog disables submission when BigQuery connection disconnects or enters disconnecting lifecycle state', () => {
+    let lifecycleState: 'connected' | 'disconnecting' = 'connected'
     const listeners = new Set<() => void>()
     const onOpenSql = vi.fn()
     const onClose = vi.fn()
@@ -481,7 +492,7 @@ describe('UI-532 (#1760) & TimeTravelDialog disconnect (#1794)', () => {
 
     const fakeWorkbench = {
       connections: {
-        get: (id: string) => (id === 'bq-1' && connected ? { id: 'bq-1', server: 'proj', database: 'ds', lost: false } : undefined),
+        get: (id: string) => (id === 'bq-1' ? { id: 'bq-1', server: 'proj', database: 'ds', lost: false, lifecycle: { state: lifecycleState } } : undefined),
         subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
       },
       documents: { newQuery: vi.fn(), focusActive: vi.fn() }
@@ -502,12 +513,89 @@ describe('UI-532 (#1760) & TimeTravelDialog disconnect (#1794)', () => {
     const okBtn = () => [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open SQL in New Tab'))!
     expect(okBtn().disabled).toBe(false)
 
-    // Disconnect the BigQuery connection while dialog is open!
+    // Transitioning to disconnecting must disable submission immediately.
     act(() => {
-      connected = false
+      lifecycleState = 'disconnecting'
       for (const l of listeners) l()
     })
     expect(okBtn().disabled).toBe(true)
     expect(document.body.textContent).toContain('Connection lost')
+  })
+
+  it('RestoreDatabase marks sections inert and hides sub-dialogs when disconnected', () => {
+    const wb = workbenchFixture()
+    cleanups.push(wb.dispose)
+    wb.connections.add(
+      { id: 'c1', server: 'SRV', database: 'master', serverVersion: '16.0', providerId: 'sqlserver', authentication: 'sql', connectedAt: Date.now() } as never,
+      { server: 'SRV', database: 'master', authentication: 'sql' } as never
+    )
+    const doc = wb.documents.openCustom('restoreDatabase', 'Restore Database', 'c1', 'master')
+    const restoreInternal = wb.restore as unknown as {
+      publish: (snap: { documents: Record<string, unknown> }) => void
+      targetBindings: { bind: (docId: string, connId: string) => void }
+    }
+    restoreInternal.targetBindings.bind(doc.id, 'c1')
+    restoreInternal.publish({
+      documents: {
+        [doc.id]: {
+          id: doc.id,
+          mode: 'database',
+          server: 'SRV',
+          phase: 'ready',
+          sets: 'ready',
+          files: 'ready',
+          dialog: 'devices',
+          draft: {
+            source: 'device',
+            devices: ['C:\\Backups\\App.bak'],
+            destination: 'App',
+            selectedSets: [],
+            files: [],
+            relocateAll: false,
+            replace: false,
+            recovery: 'RECOVERY',
+            keepReplication: false,
+            restrictedUser: false,
+            closeConnections: false,
+            tailLog: false,
+            tailLogNoRecovery: true
+          },
+          facts: {
+            server: { server: 'SRV', linux: false, defaultDataPath: 'C:\\Data', defaultLogPath: 'C:\\Log', defaultBackupPath: 'C:\\Backups', destinations: [] },
+            historyDatabases: [],
+            sets: [],
+            files: []
+          },
+          frame: { collapsed: [], scriptOpen: false, scriptSize: 0.3 },
+          script: { state: 'idle', message: '' },
+          revision: 1,
+          scriptRevision: 0
+        }
+      }
+    })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    cleanups.push(() => {
+      act(() => root.unmount())
+      container.remove()
+    })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb as never,
+        children: createElement(RestoreDatabase, { documentId: doc.id })
+      }))
+    })
+
+    const section = () => container.querySelector<HTMLElement>('[data-restore-section="general"]')!
+    expect(section().hasAttribute('inert')).toBe(false)
+    expect(document.body.textContent).toContain('Select backup devices')
+
+    // Disconnect the server: sections become inert and the devices sub-dialog unmounts.
+    act(() => { wb.connections.remove('c1') })
+    expect(section().hasAttribute('inert')).toBe(true)
+    expect(document.body.textContent).not.toContain('Select backup devices')
   })
 })
