@@ -27,6 +27,7 @@ import { SsisDiffService } from '../src/main/ssis-studio/diff'
 import { SsisExtensionsService } from '../src/main/ssis-studio/extensions'
 import { SsisPluginsService } from '../src/main/ssis-studio/plugins'
 import { listSsisBlueprints } from '../src/main/ssis-studio/blueprints'
+import { folderLabelsOf, maxFolderLabelLength } from '../src/main/ssis-studio/session/folder-labels'
 import { searchSsisSolution } from '../src/main/ssis-studio/search'
 
 const tempDirs: string[] = []
@@ -374,6 +375,68 @@ afterEach(async () => {
     const dir = tempDirs.pop()!
     try { rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
+})
+
+describe('labels of open solutions shown under one name', () => {
+  const labels = (platform: NodeJS.Platform, ...paths: string[]) => folderLabelsOf(paths.map(path => ({ name: 'ContosoEtl', path })), platform)
+
+  it('names the nearest folder that differs, on either kind of path', () => {
+    expect(labels('win32', 'C:\\Work\\alpha\\src\\ContosoEtl.sln', 'C:\\Work\\beta\\src\\ContosoEtl.sln')).toEqual(['alpha', 'beta'])
+    expect(labels('linux', '/home/work/alpha/src/ContosoEtl.sln', '/home/work/beta/src/ContosoEtl.sln')).toEqual(['alpha', 'beta'])
+    expect(labels('win32', 'C:\\Work\\main\\ContosoEtl.sln', 'D:\\Old\\copy\\ContosoEtl.sln')).toEqual(['main', 'copy'])
+    // A backslash is an ordinary character there.
+    expect(labels('linux', '/work/a\\b/ContosoEtl.sln', '/work/c/ContosoEtl.sln')).toEqual(['a\\b', 'c'])
+  })
+
+  it('tells three apart, also where no single folder does', () => {
+    expect(labels('linux', '/w/alpha/src/x.sln', '/w/beta/src/x.sln', '/w/gamma/src/x.sln')).toEqual(['alpha', 'beta', 'gamma'])
+    expect(labels('linux', '/w/alpha/src/x.sln', '/w/beta/src/x.sln', '/w/beta/dev/x.sln')).toEqual(['alpha', 'beta/src', 'dev'])
+  })
+
+  it('does not name a folder that another copy is in as well', () => {
+    expect(labels('win32', 'C:\\x\\src\\E.sln', 'C:\\x\\src\\src\\E.sln')).toEqual(['x/src', 'src/src'])
+  })
+
+  it('goes by the name shown, whatever its case, and leaves a name used once alone', () => {
+    expect(folderLabelsOf([{ name: 'Sales', path: '/w/a/x.sln' }, { name: 'SALES', path: '/w/b/y.sln' }, { name: 'Ops', path: '/w/c/z.sln' }], 'linux')).toEqual(['a', 'b', undefined])
+    // Folders that differ only by case read alike.
+    expect(labels('linux', '/w/One/x.sln', '/w/one/y.sln')).toEqual(['x.sln', 'y.sln'])
+  })
+
+  it('never numbers one like a folder named with a digit', () => {
+    const all = labels('win32', 'D:\\E.sln', 'C:\\a\\1\\E.sln', 'D:\\a\\E.sln', 'D:\\b\\a\\E.sln')
+    expect(all[1]).toBe('1')
+    expect(new Set(all).size).toBe(4)
+  })
+
+  it('falls back to the file and then to a number, and stays short', () => {
+    expect(labels('win32', 'C:\\w\\ContosoEtl.sln', 'C:\\w\\ContosoEtl.slnx')).toEqual(['ContosoEtl.sln', 'ContosoEtl.slnx'])
+    expect(labels('win32', 'C:\\ContosoEtl.sln', 'D:\\ContosoEtl.sln')).toEqual(['C:', 'D:'])
+    expect(labels('win32', 'C:\\ContosoEtl.sln', 'D:\\work\\ContosoEtl.sln')).toEqual(['C:', 'work'])
+    // A drive and the only folder in it would be the whole path.
+    expect(labels('win32', 'C:\\src\\x.sln', 'C:\\x\\src\\x.sln')).toEqual(['C:', 'x'])
+    const long = 'f'.repeat(200)
+    expect(labels('linux', `/w/${long}a/x.sln`, `/w/${long}b/x.sln`)).toEqual(['1', '2'])
+    expect(labels('linux', `/w/${long}/x.sln`, '/w/b/x.sln').map(label => label!.length)).toEqual([maxFolderLabelLength, 1])
+  })
+
+  it('reaches the snapshot while both are open, and goes with the second one', async () => {
+    const { root, mock, session } = createHarness()
+    const open = async (folder: string) => {
+      mkdirSync(join(root, folder, 'src'), { recursive: true })
+      const solution = makeFixtureSolution(join(root, folder, 'src'), 'ContosoEtl', { projectName: 'Sales', packageNames: ['A1.dtsx'] })
+      mock.setSolutionSpec(solution.slnPath, [{ name: 'Sales', relativePath: 'Sales/Sales.dtproj', projectPath: solution.projPath }])
+      mock.setProjectSpec(solution.projPath, { projectName: 'Sales', packages: ['A1.dtsx'] })
+      return session.openFromDialogPath(solution.slnPath, undefined, 'add')
+    }
+    expect((await open('alpha')).folderLabel).toBeUndefined()
+    const both = await open('beta')
+    expect(both.workspaces!.map(ws => [ws.name, ws.folderLabel])).toEqual([['ContosoEtl.sln', 'alpha'], ['ContosoEtl.sln', 'beta']])
+    expect(both.folderLabel).toBe('beta')
+    expect(JSON.stringify(both)).not.toContain(JSON.stringify(root).slice(1, -1))
+    await session.closeSolution({ solutionId: both.workspaces![1]!.solutionId })
+    expect((await session.getWorkspace()).workspaces!.map(ws => ws.folderLabel)).toEqual([undefined])
+  })
 })
 
 describe('PR 6 — Multi-Solution Main Process, Scoped Teardown & Band Contention Guard', () => {

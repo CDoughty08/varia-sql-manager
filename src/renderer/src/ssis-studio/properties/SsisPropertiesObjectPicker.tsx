@@ -1,4 +1,5 @@
 // 36px Object Selector Bar at the top of the docked SSIS Properties pane.
+import type { ReactNode } from 'react'
 import type { IconId } from '../../../../shared/icons'
 import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
@@ -16,6 +17,7 @@ export interface SsisPropertiesObjectPickerProps {
   readonly actionDisabled?: boolean
   readonly actionTitle?: string
   readonly onAction?: () => void
+  readonly trailing?: ReactNode
 }
 
 function indentPrefix(depth?: number): string {
@@ -34,7 +36,8 @@ export default function SsisPropertiesObjectPicker({
   actionIcon,
   actionDisabled,
   actionTitle,
-  onAction
+  onAction,
+  trailing
 }: SsisPropertiesObjectPickerProps) {
   const currentKey = target ? propertyTargetKey(target) : ''
   const current = options.find(opt => opt.key === currentKey)
@@ -73,5 +76,6 @@ export default function SsisPropertiesObjectPicker({
       {actionIcon && <Icon name={actionIcon} />}
       <span>{actionLabel}</span>
     </button>}
+    {trailing}
   </div>
 }

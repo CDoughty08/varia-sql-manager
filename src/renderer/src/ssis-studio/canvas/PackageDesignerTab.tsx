@@ -33,7 +33,8 @@ import {
   projectByIdInWorkspaces,
   sharedScriptsForSolution,
   solutionForPackage,
-  solutionForProject
+  solutionForProject,
+  solutionDisplayName
 } from '../services/workspace-collection'
 import { collectPerfFallbackCandidates, findControlFlowExecutableMatchByCandidates } from '../services/ssisdb-bridge'
 import {
@@ -445,7 +446,7 @@ export default function PackageDesignerTab({
   const [dfFocusTarget, setDfFocusTarget] = useState<{ readonly componentId: string; readonly seq: number; readonly openEditor?: boolean } | null>(null)
   const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[] | undefined>(undefined)
   const [promoteScriptExec, setPromoteScriptExec] = useState<SsisExecutableDto | null>(null)
-  const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
+  const workspaceSolutionName = useServiceSelector(ssisStudio, s => solutionDisplayName(s.workspace))
   const [execActionBusy, setExecActionBusy] = useState(false)
   const [startingExecution, setStartingExecution] = useState(false)
   const [startingAtMs, setStartingAtMs] = useState<number | null>(null)
