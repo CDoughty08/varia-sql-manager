@@ -40,6 +40,8 @@ export type DockWorkspaceProps = Record<PaneId, ReactNode> & {
   readonly hidden?: boolean
 }
 
+const emptyActionPanes = ['editor', 'explorer'] as const
+
 const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function DockWorkspace({ hidden = false, ...panes }, ref) {
   const workbench = useWorkbench()
   const { panes: shown } = workbench
@@ -97,8 +99,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
       paneIds={paneIds}
       paneTitles={paneTitles}
       canPopOut={canPopOut}
-      emptyActionLabel="Open Query editor"
-      emptyActionPane="editor"
+      emptyActionPanes={emptyActionPanes}
       layoutManagerTitle="Window layouts"
       layoutManagerPlaceholder="e.g. Query analysis"
       hidden={hidden}

@@ -195,7 +195,7 @@ try {
   await page.screenshot({ path: resolve('artifacts', 'language-suggest-small-editor.png') })
   if (process.platform !== 'darwin') {
     await page.keyboard.press('Shift+F10')
-    const editorMenu = page.getByRole('menu', { name: 'Query editor', exact: true })
+    const editorMenu = page.getByRole('menu', { name: 'Query Editor', exact: true })
     await expect(editorMenu).toBeVisible()
     await widgetGeometry(page, editorMenu, page)
     await page.keyboard.press('Escape')

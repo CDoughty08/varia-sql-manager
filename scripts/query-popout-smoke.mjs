@@ -273,26 +273,33 @@ try {
   await expect(page.locator('.find-widget.visible')).toHaveCount(0)
   await popA.keyboard.press('Escape')
 
-  // Theme changes propagate into popA. A one-line query keeps its token colors through the switch: Monaco leaves a lone first
-  // line to idle time, so without ThemeService's tokenizing every token was drawn in the plain class first.
-  await popA.keyboard.press(`${mod}+a`)
-  await popA.keyboard.insertText("SELECT 101 AS popout_undo_check, N'x' AS label")
-  const tokenClasses = () => popA.evaluate(() => new Set([...document.querySelectorAll('.view-line span span')].map(span => span.className)).size)
-  await expect.poll(tokenClasses).toBeGreaterThan(2)
-  await popA.evaluate(() => {
-    const lines = document.querySelector('.view-lines')
-    window.fewestTokenClasses = Infinity
-    new MutationObserver(() => { window.fewestTokenClasses = Math.min(window.fewestTokenClasses, new Set([...lines.querySelectorAll('.view-line span span')].map(span => span.className)).size) }).observe(lines, { childList: true, subtree: true })
-  })
+  // A colored first line must not mask a plain second or third line on the first frame of the new theme.
   const bgVar = '--varia-dock-background'
   const darkBg = await variable(page, bgVar)
-  await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('theme.mode.light').click())
-  await expect.poll(() => variable(popA, bgVar)).not.toBe(darkBg)
-  expect(await variable(popA, bgVar)).toBe(await variable(page, bgVar))
-  await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('theme.mode.dark').click())
-  await expect.poll(() => variable(popA, bgVar)).toBe(darkBg)
-  await expect.poll(() => popA.evaluate(() => window.fewestTokenClasses)).toBeLessThan(Infinity)
-  expect(await popA.evaluate(() => window.fewestTokenClasses)).toBeGreaterThan(2)
+  for (const [mode, count] of [['light', 1], ['dark', 3]]) {
+    await popA.keyboard.press(`${mod}+a`)
+    await popA.keyboard.insertText(Array(count).fill("SELECT 101 AS popout_undo_check, N'x' AS label").join('\n'))
+    const previous = await variable(popA, bgVar)
+    await expect.poll(() => popA.evaluate(count => {
+      const lines = document.querySelector('.view-lines')
+      const colors = () => [...lines.querySelectorAll('.view-line')].map(line => new Set([...line.querySelectorAll('span span')].map(span => span.className)).size)
+      const initial = colors()
+      if (initial.length !== count || Math.min(...initial) <= 2) return false
+      window.fewestTokenClasses = Infinity
+      window.tokenObserver = new MutationObserver(() => {
+        const current = colors()
+        window.fewestTokenClasses = current.length === count ? Math.min(window.fewestTokenClasses, ...current) : 0
+      })
+      window.tokenObserver.observe(lines, { childList: true, subtree: true, attributeFilter: ['class'] })
+      return true
+    }, count)).toBe(true)
+    await application.evaluate(({ Menu }, mode) => Menu.getApplicationMenu().getMenuItemById('theme.mode.' + mode).click(), mode)
+    await expect.poll(() => variable(popA, bgVar)).not.toBe(previous)
+    expect(await variable(popA, bgVar)).toBe(await variable(page, bgVar))
+    await expect.poll(() => popA.evaluate(() => window.fewestTokenClasses)).toBeLessThan(Infinity)
+    expect(await popA.evaluate(() => { window.tokenObserver.disconnect(); return window.fewestTokenClasses })).toBeGreaterThan(2)
+  }
+  expect(await variable(popA, bgVar)).toBe(darkBg)
   // The two lines again, with their undo stop between them, for the checks below.
   await popA.keyboard.press(`${mod}+a`)
   await popA.keyboard.insertText('SELECT 101 AS popout_undo_check')
