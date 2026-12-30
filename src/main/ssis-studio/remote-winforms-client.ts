@@ -368,7 +368,7 @@ export class RemoteWinFormsClient {
 
   private assertOpenActive(inFlight: InFlightOpen): void {
     if (this.isOpenInvalidated(inFlight)) {
-      throw new Error('Remote WinForms session was canceled because the workbench was reset or closed.')
+      throw new Error('The remote Windows SSIS editor session was canceled because the workbench was reset or closed.')
     }
   }
 

@@ -371,7 +371,7 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
         if (this.connection.hasActiveBandOperation()) {
           throw new SsisHostError(
             'SSIS_HOST_BAND_BUSY',
-            `Cannot switch the remote Windows SSIS host from SQL band ${this.activeBand ?? 'default'} to ${targetBand} while a remote SSIS execution or WinForms editor is active. Wait for it to finish or close it first.`
+            `Cannot switch the remote Windows SSIS host from SQL band ${this.activeBand ?? 'default'} to ${targetBand} while a remote SSIS execution or Windows SSIS editor is active. Wait for it to finish or close it first.`
           )
         }
         await this.closeActiveConnection()
