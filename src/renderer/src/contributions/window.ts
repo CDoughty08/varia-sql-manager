@@ -11,8 +11,12 @@ const windowRoles: readonly (readonly [CommandId, RendererRole])[] = [
 ]
 
 /** Zoom, full screen, reload, and developer tools: Electron's roles, which main runs for custom menus and the palette. */
-export function windowContribution({ commands, planHistory, workspace }: Pick<Workbench, 'commands' | 'planHistory' | 'workspace'>, api: Pick<VariaApi, 'runRole'>, reloadPins?: () => ReloadPins | undefined): Disposable {
+export function windowContribution({ commands, planHistory, workspace, files }: Pick<Workbench, 'commands' | 'planHistory' | 'workspace' | 'files'>, api: Pick<VariaApi, 'runRole'>, reloadPins?: () => ReloadPins | undefined): Disposable {
   const registrations = windowRoles.map(([id, role]) => commands.register(id, { run: async () => {
+    if (role === 'reload' && files.pendingSessionRestore) {
+      await files.pendingSessionRestore
+      if (files.windowClosing) return
+    }
     const pins = role === 'reload' ? reloadPins?.() : undefined
     unwrap(await (pins ? api.runRole(role, pins) : api.runRole(role)))
   } }))

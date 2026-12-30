@@ -21,6 +21,8 @@ default. While off, pinned tabs still reopen, and a close asks about unsaved cha
 - View › Reload Window keeps the same tabs a close would (all eligible text tabs with restore on, only pinned ones with
   it off), using the text as the page unloads, edits made during a pending reload included. Queries reopen disconnected
   before eligible targets reconnect.
+- While SSIS Studio reopens saved solutions and tabs, you can work in SQL Workbench. Closing Varia or choosing
+  **Reload Window** waits for SSIS Studio to finish before saving the tabs, pins and editor groups again.
 - Queries reopen with output hidden. Showing it again uses your last [output position and sizes](editor-groups.md#in-the-editor).
   The session keeps no output preferences, results or Plan History document. Restoring a query never reopens a
   closed Query Editor panel or takes the foreground from Object Explorer. The query shown after a start has the keyboard,

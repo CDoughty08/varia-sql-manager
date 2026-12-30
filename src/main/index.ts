@@ -1140,6 +1140,14 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
     }
     if (closeApproved || reloadApproved) { reloadApproved = false; event.preventDefault(); return }
     const generation = rendererGeneration
+    // A raw reload (for example after a render fault) has no fresh checkpoint. A restore could finish while the
+    // consent dialog is open, so cancel this unload and let Reload Window capture the complete session first.
+    if (rendererReady && sessionCheckpoint?.generation === generation) {
+      void contents.executeJavaScript('0').catch(() => {}).then(() => {
+        if (!window.isDestroyed() && rendererReady && generation === rendererGeneration && !closePending) command('developer.reloadWindow')
+      })
+      return
+    }
     const checkpoint = sessionCheckpoint?.generation === generation + 1 ? sessionCheckpoint : undefined
     const keepsPins = checkpoint?.kind === 'reload' && checkpoint.record.documents.length > 0
     const keepsQueries = checkpoint?.kind === 'reload' && checkpoint.record.documents.some(tab => !tab.pinned)

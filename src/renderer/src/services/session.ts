@@ -352,7 +352,7 @@ export function reloadSession(documents: Parameters<typeof keptSession>[0], serv
 export interface SessionRestoreOptions {
   readonly api: Pick<VariaApi, 'hotExit' | 'takeSession' | 'finishSessionRestore'>
   readonly documents: Pick<DocumentService, 'getSnapshot' | 'reopen' | 'activate' | 'setPinned'> & Partial<Pick<DocumentService, 'reopenKept' | 'restorePassively'>>
-  readonly files: Pick<FileService, 'later' | 'release' | 'reportError'>
+  readonly files: Pick<FileService, 'later' | 'release' | 'reportError'> & Partial<Pick<FileService, 'deferSessionCapture'>>
   /** Where the reopened tabs go back into their editor groups. */
   readonly groups?: Pick<EditorGroupService, 'restore'>
   readonly connectionTargets?: Pick<ConnectionTargetService, 'restore'>
@@ -422,9 +422,12 @@ export async function restoreSession({ api, documents, files, groups, connection
       if (documents.restorePassively) documents.restorePassively(install)
       else install()
       if (restored.activeWorkspace) restoreWorkspace?.(restored.activeWorkspace)
-      if (restored.ssisWorkspaces?.length || restored.ssisRestoreToken || restored.ssisProblems?.length) {
+      const finish = async () => {
+        if (restored.restoreGeneration !== undefined) unwrap(await api.finishSessionRestore(restored.restoreGeneration))
+      }
+      const restoreSsis = async () => {
         if (restoreSsisSession) {
-          void Promise.resolve(restoreSsisSession({
+          await restoreSsisSession({
             ...(restored.ssisWorkspaces?.length ? { ssisWorkspaces: restored.ssisWorkspaces } : {}),
             ...(restored.ssisActiveWorkspaceIndex !== undefined ? { ssisActiveWorkspaceIndex: restored.ssisActiveWorkspaceIndex } : {}),
             ...(restored.ssisDocuments?.length ? { ssisDocuments: restored.ssisDocuments } : {}),
@@ -433,12 +436,17 @@ export async function restoreSession({ api, documents, files, groups, connection
             ...(restored.ssisProblems?.length ? { ssisProblems: restored.ssisProblems } : {}),
             ...(restored.ssisRestoreToken ? { ssisRestoreToken: restored.ssisRestoreToken } : {}),
             ...(restored.ssisRestoreName ? { ssisRestoreName: restored.ssisRestoreName } : {})
-          })).catch(() => {})
+          })
         } else if (restored.ssisRestoreToken) {
-          void Promise.resolve(restoreSsisWorkspace?.(restored.ssisRestoreToken, restored.ssisRestoreName)).catch(() => {})
+          await restoreSsisWorkspace?.(restored.ssisRestoreToken, restored.ssisRestoreName)
         }
       }
-      if (restored.restoreGeneration !== undefined) unwrap(await api.finishSessionRestore(restored.restoreGeneration))
+      if (restored.ssisWorkspaces?.length || restored.ssisRestoreToken || restored.ssisProblems?.length) {
+        // Main keeps the original checkpoint through page replacement. Don't hold the SQL file task across first paint.
+        const ready = restoreSsis().catch(() => files.reportError('Some SSIS Studio items could not be reopened.', 'warning')).then(finish)
+        if (files.deferSessionCapture) files.deferSessionCapture(ready)
+        else await ready
+      } else await finish()
     } finally { await files.release(registered) }
     if (problems.length) files.reportError(problems.join(' '), 'warning')
   }
