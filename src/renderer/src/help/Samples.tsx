@@ -189,7 +189,7 @@ export function ssisStudioSampleSummary(mode: SsisStudioSampleMode): {
       canInspectAndLint: true,
       canBuildAndDeploy: false,
       scriptRuntime: 'Read-only Roslyn AdhocWorkspace (allowlisted refs only)',
-      guidance: 'Safe for untrusted Git repositories: XML browsing, PixiJS Control/Data Flow, Column Lineage, Solution Search, Offline Linter (SSIS001–SSIS012), Local File Semantic Diff, Expression evaluation and Roslyn diagnostics work while script builds, Git/PR Diff, Test Connection, Metadata Refresh, .ispac deploy, Validate Package and local execution stay blocked.'
+      guidance: 'In untrusted Git repositories you can browse XML, PixiJS Control/Data Flow and Column Lineage, run Solution Search, Offline Linter (SSIS001–SSIS012), expression evaluation and Roslyn diagnostics, and use Git Diff in Local File mode. The Working Tree, Branch vs Branch and PR Link modes require trust, as do script builds, Test Connection, Metadata Refresh, .ispac deploy, Validate Package and local execution.'
     }
   }
   if (mode === 'trustedTierB') {
@@ -197,14 +197,14 @@ export function ssisStudioSampleSummary(mode: SsisStudioSampleMode): {
       canInspectAndLint: true,
       canBuildAndDeploy: true,
       scriptRuntime: `Out-of-process ${defaultTierBDisplayName} worker over CurrentUser-DACL Named Pipe (10,000-row batches)`,
-      guidance: `Trusted folder with Tier B opt-in: compile linked or local ${defaultTierBDisplayName} scripts with native or NuGet dependencies via $Project::ProxyPath or SHA-256 Verified Cache, run Semantic Git/PR Diff and Schema Propagation, pack deterministic .ispac into bin/ without dirtying .dtsx, and run locally with Live Data Viewers and Gantt Timelines.`
+      guidance: `With Tier B enabled in a trusted folder, compile linked or local ${defaultTierBDisplayName} scripts with native or NuGet dependencies via $Project::ProxyPath or SHA-256 Verified Cache, use all Git Diff modes and Schema Propagation, pack deterministic .ispac into bin/ without dirtying .dtsx, and run locally with Live Data Viewers and Gantt Timelines.`
     }
   }
   return {
     canInspectAndLint: true,
     canBuildAndDeploy: true,
     scriptRuntime: 'Native .NET Framework 4.7.2 assembly with zero-GAC embedded AssemblyResolve',
-    guidance: 'Trusted folder with Tier A default: pure-managed NuGet packages, linked shared scripts and solution-local C# libraries bundle into bin/ outputs without SQL Server GAC installs or modifying source .dtsx files, with full Git/PR Diff, Environment Matrix sync, COM Validate Package and Live Data Viewers.'
+    guidance: 'In a trusted folder, Tier A bundles pure-managed NuGet packages, linked shared scripts and solution-local C# libraries into bin/ outputs without SQL Server GAC installs or changes to source .dtsx files. You can use all Git Diff modes, Environment Matrix sync, COM Validate Package and Live Data Viewers.'
   }
 }
 

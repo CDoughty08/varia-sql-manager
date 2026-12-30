@@ -485,7 +485,7 @@ try {
   await fillLogin(pages.dialog, 'pages-server')
   await submitConnect(pages.window, pages.dialog)
   await toolbarButton(page, 'Activity Monitor').click()
-  const pageTabs = documentTabs(page).getByRole('tab', { name: /^(Activity Monitor - pages-server|Query Store - AppData · pages-server)$/ })
+  const pageTabs = documentTabs(page).getByRole('tab', { name: /^(Activity Monitor - pages-server|Query Store - AppData - pages-server)$/ })
   await expect(pageTabs).toHaveCount(1)
   await expandExplorerPath(page, 'pages-server', 'Databases', 'AppData', 'Query Store')
   await (await revealExplorerRow(page, 'pages-server', 'Databases', 'AppData', 'Query Store', 'Regressed Queries')).dblclick()

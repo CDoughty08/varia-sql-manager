@@ -3,6 +3,7 @@
 // below ExpressionEditorModal 900 and MenuService 30000).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
+import { pageTitle } from '../../../../shared/page-title'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import { openExpressionEditor, type SsisExpressionEditorControl } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
@@ -470,7 +471,7 @@ export default function SsisEditorModal({
     : (route.editor === 'executeSql' || route.editor === 'scriptTask')
   const fixedHeightModal = !showPropertyGrid && (route.editor === 'scriptTask' || route.editor === 'scriptComponent')
 
-  const headingTitle = showPropertyGrid ? `${route.subtitle} — Properties` : route.title
+  const headingTitle = showPropertyGrid ? pageTitle('Properties', route.subtitle) : route.title
   const rawDirtyDocName = showPropertyGrid || !route.subtitle || route.subtitle === headingTitle || headingTitle.startsWith(route.subtitle)
     ? headingTitle
     : `${route.subtitle} (${headingTitle})`
@@ -664,7 +665,7 @@ export default function SsisEditorModal({
         title={headingTitle}
         icon={route.icon}
         badges={<>
-          <span className="ssis-pill neutral">{route.subtitle}</span>
+          {!showPropertyGrid && <span className="ssis-pill neutral">{route.subtitle}</span>}
           {dirty && <span className="ssis-pill warn">Unsaved</span>}
         </>}
         actions={canToggleGeneric ? <button

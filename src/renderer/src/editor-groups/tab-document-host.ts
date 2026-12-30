@@ -26,6 +26,8 @@ export type TabDialect = 'tsql' | 'bigquery' | 'cross'
 export interface TabDocumentItem {
   readonly id: string
   readonly name: string
+  /** First line only when the subtitle carries part of the name. Lists and accessible labels keep the full name. */
+  readonly tabLabel?: string
   readonly dirty: boolean
   readonly pinned?: boolean
   readonly icon: IconId

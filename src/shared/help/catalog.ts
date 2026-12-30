@@ -255,7 +255,7 @@ export const guideCatalog = {
       { id: 'design', title: '2. Design with Toolbox and Data Flow' },
       { id: 'reuse', title: '3. Shared scripts and cross-project blueprints' },
       { id: 'run', title: '4. Cross-platform and Remote Host runs' },
-      { id: 'analyze', title: '5. Search, Linter, Env Matrix and Semantic Git Diff' },
+      { id: 'analyze', title: '5. Search, Linter, Env Matrix and Git Diff' },
       { id: 'deploy', title: '6. Build .ispac and deploy to SSISDB' },
       { id: 'catalog-ops', title: '7. Manage SSISDB environments, bindings and presets' },
       { id: 'ssdt-compat', title: 'Visual Studio SSDT and cross-platform compatibility' }

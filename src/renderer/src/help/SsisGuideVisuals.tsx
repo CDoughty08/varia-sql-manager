@@ -191,9 +191,9 @@ interface TrustCapabilityRow {
 
 const trustCapabilities: readonly TrustCapabilityRow[] = [
   { label: 'Browse .sln, .dtproj, .dtsx & Column Lineage', detail: 'Control Flow, Data Flow, Event Handlers and XML properties', allowedInRestricted: true },
-  { label: 'Solution Search, Offline Linter & Roslyn Diagnostics', detail: 'SSIS001-SSIS012, Local File Semantic Diff and expression evaluation', allowedInRestricted: true },
+  { label: 'Solution Search, Offline Linter & Roslyn Diagnostics', detail: 'SSIS001-SSIS012, Git Diff in Local File mode and expression evaluation', allowedInRestricted: true },
   { label: 'Build C# Scripts, Test Connection & Metadata Refresh', detail: 'Requires Trust Folder to block untrusted MSBuild or outbound probes', allowedInRestricted: false },
-  { label: 'Git/PR Diff, .ispac Deploy, Validate Package & Local Run', detail: 'Unlocks Git fetch, SSISDB deploy, Live Data Viewers and the Windows SSIS editor', allowedInRestricted: false }
+  { label: 'Git Diff (except Local File), .ispac Deploy, Validate Package & Local Run', detail: 'Unlocks Working Tree, Branch vs Branch and PR Link modes, SSISDB deploy, Live Data Viewers and the Windows SSIS editor', allowedInRestricted: false }
 ]
 
 export function SsisTrustModeVisual() {
@@ -904,7 +904,7 @@ export function SsisAnalyzeTrioVisual() {
 
       <figure className="help-ssis-card">
         <div className="help-ssis-card-head">
-          <figcaption className="help-ssis-card-title"><Icon name="git-compare" /><span>4-Layer Semantic Git &amp; PR Diff</span></figcaption>
+          <figcaption className="help-ssis-card-title"><Icon name="git-compare" /><span>Git Diff in four layers</span></figcaption>
           <span className="help-ssis-pill is-neutral">github.com &amp; GHE</span>
         </div>
         <div className="help-ssis-mode-pills">
@@ -913,7 +913,7 @@ export function SsisAnalyzeTrioVisual() {
           <span className="help-ssis-pill is-neutral">PR Link</span>
           <span className="help-ssis-pill is-neutral">Local File</span>
         </div>
-        <div className="help-ssis-diff-mini" aria-label="Sample Semantic SSIS Diff">
+        <div className="help-ssis-diff-mini" aria-label="Sample Git Diff">
           <div className="help-ssis-diff-prop">
             <span><code>CommandTimeout</code></span>
             <span><code>30</code> to <code>120</code></span>
@@ -1063,7 +1063,7 @@ export const ssisSsdtCompatItems: readonly SsdtCompatItem[] = [
     category: 'limits',
     statusLabel: 'Windows Host / Auth Limits',
     icon: 'ssis-host',
-    ssdtBehavior: 'Authoring, Clean-Git editing, Local .NET execution, Linter, Semantic Diff, Env Matrix and .ispac builds work natively on Windows, Linux and macOS.',
+    ssdtBehavior: 'Authoring, Clean-Git editing, Local .NET execution, Linter, Git Diff, Env Matrix and .ispac builds work natively on Windows, Linux and macOS.',
     runtimeBehavior: 'Native COM/ACE drivers, MSDTC, COM Validate Package and the Tier 2 Windows SSIS editor require Local Windows or a paired VariaRemoteHostService host (User-Session for 2A PNG-tile stream; Windows Server RDS for 2B RemoteApp). SSISDB deploy/import on box SQL Server requires Windows Auth or Kerberos (Error 27123).',
     guidance: 'Use Local .NET or Hybrid Split for cross-platform workflows, pair VariaRemoteHostService for Windows-only drivers/editors, and use Windows Auth / Kerberos for SSISDB server operations.'
   }

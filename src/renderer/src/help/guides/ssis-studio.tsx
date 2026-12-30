@@ -51,7 +51,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
     analyze: <>
       <ul className="help-ssis-action-list">
         <li><strong>Solution-Wide Search &amp; Impact:</strong> Run <CommandRef id="ssis.findInSolution" context="ssisStudio" /> to search SQL, expressions, variables, parameters, connections and C# across the solution, <CommandRef id="ssis.findAllReferences" context="ssisStudio" /> to trace symbol usages, or <CommandRef id="workbench.search" context="ssisStudio" /> for Quick Search hits with sensitive values redacted.</li>
-        <li><strong>Semantic Git &amp; PR Diff:</strong> Run <CommandRef id="ssisStudio.compareGitDiff" context="ssisStudio" /> to compare Working Tree, Branch vs. Branch, remote-verified GitHub/GHE PR links or offline Local Files without raw XML noise.</li>
+        <li>Run <CommandRef id="ssisStudio.compareGitDiff" context="ssisStudio" /> to compare Working Tree, Branch vs. Branch, remote-verified GitHub/GHE PR links or offline Local Files without raw XML noise.</li>
       </ul>
       <SsisAnalyzeTrioVisual />
     </>,

@@ -649,7 +649,7 @@ keys it uses are listed below.
 | Promote to Shared Script… (not in the palette) | `ssisCanvas.promoteScriptToShared` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Promote to Shared Script… |
 | Attach Data Viewer to Path | `ssisCanvas.attachDataViewer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Attach Data Viewer |
 | Find in Live Data Viewer | `ssisDataViewer.find` | Ctrl+F (`outputGridFocus`) | Ctrl+F (`outputGridFocus`) | ⌘F (`outputGridFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Compare with Git HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR… |
+| Git Diff… | `ssisStudio.compareGitDiff` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Git Diff… |
 | Check for Blueprint Updates… | `ssisStudio.checkBlueprintUpdates` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Check for Blueprint Updates… |
 
 ### Tools
@@ -1614,7 +1614,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `3_entry` | Set as **E**ntry Point | `ssisStudio.setEntryPointPackage` | `ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint` |
 | `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection' \|\| (ssisNodeKind == 'script' && ssisProjectState != '')` |
 | `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'blueprints')` |
-| `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
+| `4_diff` | **G**it Diff… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
 | `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
 | `5_security` | **T**rust Folder | `ssisStudio.trustFolder` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && !ssisProjectTrusted` |
 | `5_security` | **M**anage Saved Passwords… | `ssisStudio.manageVault` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project'` |

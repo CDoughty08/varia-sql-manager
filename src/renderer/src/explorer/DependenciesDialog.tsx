@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, type KeyboardEvent } from 'react'
 import { kindSpecs } from '../../../shared/explorer/catalog.ts'
 import { dependencyDirectionLabels, dependencyDirections, dependencyLeafWords, dependencyLimits } from '../../../shared/explorer/dependencies.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
+import { pageTitle } from '../../../shared/page-title'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { findInWindows, returnFocusTo } from '../core/focus'
 import Icon from '../Icon'
@@ -78,7 +79,7 @@ function DependenciesForm({ open }: { open: OpenDependencies }) {
     event.stopPropagation()
   }
   return <div className="modal-backdrop"><div className="connection-modal dependencies-dialog" role="dialog" aria-modal="true" aria-labelledby="dependencies-title" tabIndex={-1} onKeyDown={formKeys}>
-    <div className="connection-heading"><h2 id="dependencies-title">Object Dependencies – {name}</h2>
+    <div className="connection-heading"><h2 id="dependencies-title">{pageTitle('Object Dependencies', name)}</h2>
       <button type="button" className="icon-button" aria-label="Close Object Dependencies" onClick={close}><Icon name="close" /></button></div>
     <div className="connection-scroll dependencies-body">
       <fieldset className="property-section dependencies-choice">

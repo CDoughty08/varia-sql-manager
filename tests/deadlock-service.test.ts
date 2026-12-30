@@ -525,7 +525,7 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     try {
       accept(first, 1)
       const tab = fixture.deadlocks.open(first)
-      expect(fixture.documents.get(tab)?.name).toMatch(/^Deadlocks - /)
+      expect(fixture.documents.get(tab)?.name).toMatch(/^Recent Deadlocks - /)
       await vi.waitFor(() => expect(fixture.deadlocks.get(tab)?.loading).toBe(false))
       expect(fixture.documents.canFollowTarget(tab, targetId)).toBe(true)
       expect(fixture.documents.canFollowTarget(tab, '00000000-0000-4000-8000-000000000002')).toBe(false)
@@ -692,6 +692,10 @@ describe('DeadlockService and RecentDeadlocksDocument', () => {
     const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label="Deadlock collection note"]')!
     expect(chip().dataset.tone).toBe('info')
     expect(chip().textContent).toContain('Ring Buffer Supplemented')
+    expect(container.querySelector('.document-title')?.textContent).toBe('Recent Deadlocks')
+    const heading = container.querySelector('.deadlock-recent-list-head span')!
+    expect(heading.textContent).toBe('Events (4+)')
+    expect(heading.getAttribute('title')).toBe('Read from the ring buffer and the latest .xel file')
     // The list names the victim with the badge the viewer uses.
     const victim = container.querySelector('.deadlock-recent-item .status-pill[data-tone="critical"]')!
     expect(victim.textContent).toBe('Victim SPID 54')
