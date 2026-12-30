@@ -83,7 +83,8 @@ When parts of an index have been evicted to the encrypted SQLite store (definiti
   `RESTRICTED_USER` stays included so DBAs still index it), two at a time; an unexpected failure stops the other
   read in flight. `AUTO_CLOSE` and `SINGLE_USER` databases are excluded from bulk listing without calling `HAS_DBACCESS`
   so they are neither woken nor contested, and are reported as skipped (`AUTO_CLOSE`, `SINGLE_USER`); Refresh on an
-  individual database node in Object Explorer still indexes it directly. Each database is one constant batch of catalog
+  individual database node in Object Explorer still indexes it directly. An `AUTO_CLOSE` database is `RECOVERING`
+  while another session's use opens it again, and is listed then too, so a check never takes it for a dropped one. Each database is one constant batch of catalog
   views on the " - Object Search" pool (`READ UNCOMMITTED`, `LOCK_TIMEOUT 5000`, `DEADLOCK_PRIORITY LOW`) through
   `QUOTENAME(@db).sys.sp_executesql`; on Azure SQL Database each database gets its own connection. No metadata built-ins.
   Definitions come from `sys.sql_modules`, `sys.check_constraints`, `sys.default_constraints`, `sys.computed_columns`,

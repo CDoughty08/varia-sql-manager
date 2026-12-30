@@ -69,6 +69,8 @@ internal static class SearchChecks
         check(ObjectSearchSql.ExcludedDatabases.Contains("d.is_auto_close_on = 1 OR d.user_access = 1", StringComparison.Ordinal)
             && !ObjectSearchSql.ExcludedDatabases.Contains("HAS_DBACCESS", StringComparison.Ordinal),
             "the excluded database listing reports online AUTO_CLOSE and SINGLE_USER databases without calling HAS_DBACCESS");
+        check(ObjectSearchSql.ExcludedDatabases.Contains("(d.state = 0 OR d.state = 2 AND d.is_auto_close_on = 1)", StringComparison.Ordinal),
+            "the excluded database listing keeps an AUTO_CLOSE database while it is opened again (RECOVERING)");
         check(!Batch(true).Contains("is_ms_shipped = 0", StringComparison.Ordinal) && !Batch(true).Contains("ep.major_id IS NULL", StringComparison.Ordinal)
             && Batch(true).Contains("FROM sys.objects AS o", StringComparison.Ordinal),
             "a database's batch lists every object of its own catalog, Microsoft-shipped and diagram support ones too");

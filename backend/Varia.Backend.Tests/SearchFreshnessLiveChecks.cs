@@ -234,6 +234,54 @@ internal static class SearchFreshnessLiveChecks
                     "manual per-database Refresh still indexes an AUTO_CLOSE database and clears its skip (held=" + refreshHeld + ", hits=" + refreshHits
                     + ", state=" + manualRefresh.Status.State + ", skip=" + refreshSkip?.Code + " " + refreshSkip?.Message + ")");
 
+                // Any session's use of a closed AUTO_CLOSE database (Object Explorer's own listing, say) opens it, and it is RECOVERING
+                // meanwhile: a listing taken then still names it, or a refresh would drop it as gone, with no skip to say so. Only
+                // listings that began and ended while it was RECOVERING count.
+                var unpooled = new SqlConnectionStringBuilder(ConnectionSettings.Build(live("master")).ConnectionString) { Pooling = false }.ConnectionString;
+                var (recovering, listedThen) = (0, 0);
+                using (var stop = new CancellationTokenSource())
+                {
+                    var waking = Task.Run(async () =>
+                    {
+                        await using var waker = new SqlConnection(unpooled);
+                        await waker.OpenAsync();
+                        await using var wake = waker.CreateCommand();
+                        wake.CommandText = "SELECT HAS_DBACCESS(@db); WAITFOR DELAY '00:00:00.020';";
+                        wake.Parameters.AddWithValue("@db", optDb);
+                        while (!stop.IsCancellationRequested) await wake.ExecuteNonQueryAsync();
+                    });
+                    try
+                    {
+                        await using var lister = new SqlConnection(unpooled);
+                        await lister.OpenAsync();
+                        await using var list = lister.CreateCommand();
+                        const string state = "SELECT d.state FROM sys.databases AS d WHERE d.name = @db;\n";
+                        list.CommandText = ObjectSearchSql.Prologue + state + ObjectSearchSql.ExcludedDatabases + "\n" + state;
+                        list.Parameters.AddWithValue("@db", optDb);
+                        var watch = System.Diagnostics.Stopwatch.StartNew();
+                        while (recovering < 5 && !waking.IsCompleted && watch.Elapsed < TimeSpan.FromSeconds(60))
+                        {
+                            await using var listing = await list.ExecuteReaderAsync();
+                            var before = await listing.ReadAsync() ? listing.GetByte(0) : -1;
+                            await listing.NextResultAsync();
+                            var named = false;
+                            while (await listing.ReadAsync()) named |= listing.GetString(0) == optDb;
+                            await listing.NextResultAsync();
+                            var after = await listing.ReadAsync() ? listing.GetByte(0) : -1;
+                            if (before != 2 || after != 2) continue;
+                            recovering++;
+                            if (named) listedThen++;
+                        }
+                    }
+                    finally
+                    {
+                        stop.Cancel();
+                        await waking;
+                    }
+                }
+                check(recovering == 5 && listedThen == recovering,
+                    "an AUTO_CLOSE database another session's use is opening is still listed, so a refresh never drops it as gone (" + listedThen + " of " + recovering + " listings)");
+
                 var setSingleUser = await sql("ALTER DATABASE " + Bracket(optDb) + " SET AUTO_CLOSE OFF; ALTER DATABASE " + Bracket(optDb) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE;", "master");
                 check(setSingleUser.Error is null, "sets scratch database to SINGLE_USER: " + setSingleUser.Error);
                 var singleUserBuild = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);

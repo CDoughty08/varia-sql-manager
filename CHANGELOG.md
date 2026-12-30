@@ -27,6 +27,7 @@
 - **SSIS Studio** keeps your solutions, pinned tabs and split editor groups if you close or reload Varia while they are reopening.
 - **Plan comparison toggles that did not look pressed:** Differences and Pairing list now look pressed while they are on, and Compare selected plans is the filled button.
 - **Plan comparison** prompts you to choose two plans, skips zero counts and labels saved files by name and revision. The bars beside changed operators stay the same width in both lists, even when selected.
+- **Refresh dropping an AUTO_CLOSE database from Search Objects:** If the database was just being opened by another session, Refresh could leave it out of the index without saying so. It is now indexed.
 - **Match count cut off in the plan outline:** It now reads "20 matches", or "20 ranked" when the operators are ranked.
 - **Empty plan outline when a filter matched nothing:** It now says that no operators match and has Clear filters. So does the Sessions list in Activity Monitor.
 - **Long names in Missing indexes needing a scroll bar:** They now wrap.
