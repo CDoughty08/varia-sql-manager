@@ -446,6 +446,12 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     ?? reader.GetAttribute("Name");
                 if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
                 {
+                    var propSalt = ReadOptionalSalt(reader);
+                    var propIv = ReadOptionalIv(reader);
+                    if (!string.IsNullOrWhiteSpace(propSalt) && !string.IsNullOrWhiteSpace(propIv))
+                    {
+                        hasInlineSaltIv = true;
+                    }
                     var propProt = reader.ReadElementContentAsString()?.Trim();
                     ClassifyProtectionLevel(propProt, ref hasDeclaredProt, ref anyUserKeyProt, ref anyPasswordProt, ref anyUnknownProt);
                     // ReadElementContentAsString leaves the reader positioned on the next sibling node;

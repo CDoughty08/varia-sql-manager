@@ -792,6 +792,24 @@ internal static class SsisCryptoChecks
             && decConmgrPwNodes[0].Value == "FreshConmgrPass!55"
             && !decEditedConmgr.Contains("StaleConmgrPass!11", StringComparison.Ordinal),
             "UI-510: EncryptConnectionManagerXml replaces stale <DTS:Password> when inline Pwd= is edited");
+
+        const string mixedCaseAttrXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:ConnectionManager xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="MixedFtp" DTS:CreationName="FTP" DTS:DTSID="{40404040-4040-4040-4040-404040404040}">
+              <DTS:ObjectData>
+                <DTS:FtpConnection DTS:ServerName="ftp.example" DTS:serverPassword="MixedCaseFtp!2026">
+                  <DTS:ServerPassword DTS:Name="ServerPassword" Sensitive="1">OldMixedFtp!1999</DTS:ServerPassword>
+                </DTS:FtpConnection>
+              </DTS:ObjectData>
+            </DTS:ConnectionManager>
+            """;
+        var encMixed = crypto.EncryptConnectionManagerXml(mixedCaseAttrXml, pw, SsisProtectionLevel.EncryptSensitiveWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        var decMixed = crypto.DecryptConnectionManagerXml(encMixed, pw);
+        var decMixedFtpNodes = SsisXml.Parse(decMixed).Descendants(SsisNamespaces.Dts + "ServerPassword").ToList();
+        check(decMixedFtpNodes.Count == 1
+            && decMixedFtpNodes[0].Value == "MixedCaseFtp!2026"
+            && !decMixed.Contains("OldMixedFtp!1999", StringComparison.Ordinal),
+            "UI-510: Mixed-case DTS:serverPassword emits canonical <DTS:ServerPassword> and replaces stale child");
     }
 
     private static bool ThrowsCode(Action action, string expectedCode, params string[] forbiddenSubstrings)

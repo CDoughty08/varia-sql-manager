@@ -658,7 +658,7 @@ public sealed class MtlsHostServer : IAsyncDisposable
                     updatedXml = outcome.UpdatedXml,
                     warnings = outcome.Warnings,
                     errors = outcome.Errors
-                }, JsonOptions).ConfigureAwait(false);
+                }, JsonOptions, awaitCts.Token).ConfigureAwait(false);
             }
             else
             {
@@ -667,8 +667,13 @@ public sealed class MtlsHostServer : IAsyncDisposable
                     ok = false,
                     error = outcome.ErrorCode,
                     message = outcome.ErrorMessage
-                }, JsonOptions).ConfigureAwait(false);
+                }, JsonOptions, awaitCts.Token).ConfigureAwait(false);
             }
+        }
+        catch (OperationCanceledException) when (awaitCts.IsCancellationRequested && !context.RequestAborted.IsCancellationRequested)
+        {
+            // Revocation or shutdown cancelled this await while writing the response; abort cleanly.
+            try { context.Abort(); } catch { }
         }
         finally
         {

@@ -1777,9 +1777,14 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
                         continue;
                     }
 
-                    var targetElemName = localName is "Password" or "ServerPassword" or "ProxyPassword" or "FtpPassword" or "SmtpPassword"
-                        ? SsisNamespaces.Dts + localName
-                        : SsisNamespaces.Dts + "Password";
+                    var canonicalElementLocalName =
+                        localName.Equals("Password", StringComparison.OrdinalIgnoreCase) ? "Password" :
+                        localName.Equals("ServerPassword", StringComparison.OrdinalIgnoreCase) ? "ServerPassword" :
+                        localName.Equals("ProxyPassword", StringComparison.OrdinalIgnoreCase) ? "ProxyPassword" :
+                        localName.Equals("FtpPassword", StringComparison.OrdinalIgnoreCase) ? "FtpPassword" :
+                        localName.Equals("SmtpPassword", StringComparison.OrdinalIgnoreCase) ? "SmtpPassword" :
+                        "Password";
+                    var targetElemName = SsisNamespaces.Dts + canonicalElementLocalName;
                     var isPrimaryAttr = localName.Equals("Password", StringComparison.OrdinalIgnoreCase)
                         || localName.Equals("Pwd", StringComparison.OrdinalIgnoreCase);
                     var existingChildren = isPrimaryAttr

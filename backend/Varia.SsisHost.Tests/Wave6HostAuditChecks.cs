@@ -1903,17 +1903,17 @@ public static class Wave6HostAuditChecks
             }
 
             var connHandler = new ConnectionTestHandler(runtimeLoader: null, executor: null, remotePolicy: policy, dnsResolver: FakeDns);
-            string? RunConnTestCode(string creationName, string connectionString)
+            string? RunConnTestCode(string creationName, string connectionString, string? workspaceRoot = null)
             {
                 using var ctx = new RequestContext(1, ConnectionTestHandler.MethodName, 5000);
-                var res = (Dictionary<string, object?>)connHandler.HandleAsync(
-                    new Dictionary<string, object?>(StringComparer.Ordinal)
-                    {
-                        ["creationName"] = creationName,
-                        ["connectionString"] = connectionString,
-                        ["timeoutSeconds"] = 2L
-                    },
-                    ctx).GetAwaiter().GetResult();
+                var req = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["creationName"] = creationName,
+                    ["connectionString"] = connectionString,
+                    ["timeoutSeconds"] = 2L
+                };
+                if (workspaceRoot is not null) req["workspaceRoot"] = workspaceRoot;
+                var res = (Dictionary<string, object?>)connHandler.HandleAsync(req, ctx).GetAwaiter().GetResult();
                 return res["ok"] is true ? null : (string?)res["code"];
             }
 
@@ -1927,13 +1927,15 @@ public static class Wave6HostAuditChecks
                 ("OLEDB FILEDSN outside root", "OLEDB", @"Provider=MSDASQL;Data Source=public.example.test;FILEDSN=C:\Windows\secret.dsn", "POLICY_PATH_DENIED"),
                 ("OLEDB SAVEFILE outside root", "OLEDB", @"Provider=MSDASQL;Data Source=public.example.test;SAVEFILE=C:\Windows\out.dsn", "POLICY_PATH_DENIED"),
                 ("OLEDB ProxyURL SSRF", "OLEDB", "Provider=SQLNCLI11;Data Source=public.example.test;ProxyURL=http://169.254.169.254:8080", "SSRF_BLOCKED"),
+                ("OLEDB SQLNCLI11 AttachDbFilename + metadata Data Source SSRF", "OLEDB", $"Provider=SQLNCLI11;Data Source=169.254.169.254;AttachDbFilename={allowedFile}", "SSRF_BLOCKED"),
                 ("Custom ODATA ServiceUrl SSRF", "ODATA", "ServiceUrl=http://169.254.169.254/odata", "SSRF_BLOCKED"),
                 ("Custom ODATA ProxyURL SSRF", "ODATA", "ServiceUrl=https://public.example.test/odata;ProxyURL=http://169.254.169.254:8080", "SSRF_BLOCKED"),
                 ("Custom ODATA file:// URL", "ODATA", "ServiceUrl=file:///C:/Windows/win.ini", "POLICY_PATH_DENIED"),
                 ("Custom ODBC FILEDSN outside root", "ODBC", @"FILEDSN=C:\Windows\secret.dsn", "POLICY_PATH_DENIED"),
                 ("Custom ODBC SAVEFILE outside root", "ODBC", @"SAVEFILE=C:\Windows\evil.dsn", "POLICY_PATH_DENIED"),
                 ("Custom ADO.NET DataSource SSRF", "ADO.NET", "DataSource=169.254.169.254", "SSRF_BLOCKED"),
-                ("Custom ADO.NET DataSource drive path outside root", "ADO.NET", @"DataSource=C:\Windows\win.ini", "POLICY_PATH_DENIED")
+                ("Custom ADO.NET DataSource drive path outside root", "ADO.NET", @"DataSource=C:\Windows\win.ini", "POLICY_PATH_DENIED"),
+                ("Custom ADO.NET UNC ADS path", "ADO.NET", @"DataSource=\\public.example.test\share\file.db:ads", "POLICY_PATH_DENIED")
             };
 
             foreach (var (label, cn, cs, expectedCode) in connCases)
@@ -1941,6 +1943,75 @@ public static class Wave6HostAuditChecks
                 var code = RunConnTestCode(cn, cs);
                 check(code == expectedCode, $"UI-509: ConnectionTestHandler blocked {label} with {expectedCode} (got {code ?? "OK"})");
             }
+
+            // Review #1: Valid tcp:, host:port, and IPv6 network endpoints MUST pass policy (not falsely rejected by ADS colon check).
+            check(RunConnTestCode("ADO.NET", "Data Source=tcp:public.example.test,1433") == "SSIS_RUNTIME_MISSING",
+                "UI-509: Valid tcp:public.example.test,1433 passes policy check");
+            check(RunConnTestCode("ODATA", "ServiceUrl=https://public.example.test/odata;ProxyURL=public.example.test:8080") == "SSIS_RUNTIME_MISSING",
+                "UI-509: Valid bare ProxyURL=public.example.test:8080 passes policy check");
+            check(RunConnTestCode("ADO.NET", "Data Source=[2001:db8::1],1433") == "SSIS_RUNTIME_MISSING",
+                "UI-509: Valid public IPv6 Data Source=[2001:db8::1],1433 passes policy check");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy("SMTP", "SmtpServer=public.example.test:587", policy, FakeDns)) is null,
+                "UI-509: RemoteHostPolicyGuard permits valid SmtpServer=public.example.test:587");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy("OLEDB", "Provider=SQLNCLI11;Data Source=tcp:public.example.test,1433", policy, FakeDns)) is null,
+                "UI-509: RemoteHostPolicyGuard permits valid tcp:public.example.test,1433");
+            check(RemoteHostPolicyGuard.IsUncPath(@"\\public.example.test\share\file.txt:ads"),
+                "UI-509: IsUncPath still classifies UNC ADS paths as UNC");
+
+            // Review #2a: Relative connection-string paths MUST NOT be combined with caller workspaceRoot (CWD traversal defense).
+            var deepWorkspace = Path.Combine(tempRoot, "a", "b");
+            Directory.CreateDirectory(deepWorkspace);
+            check(RunConnTestCode("OLEDB", @"Provider=Microsoft.ACE.OLEDB.12.0;Data Source=..\..\Windows\win.ini", workspaceRoot: deepWorkspace) == "POLICY_PATH_DENIED",
+                "UI-509: Relative OLE DB Data Source fails closed even when caller supplies deep workspaceRoot");
+            check(RunConnTestCode("OLEDB", $"Provider=SQLNCLI11;Data Source=169.254.169.254;AttachDbFilename={allowedFile}", workspaceRoot: tempRoot) == "SSRF_BLOCKED",
+                "UI-509: SQLNCLI11 AttachDbFilename + metadata Data Source blocked with SSRF_BLOCKED even with workspaceRoot");
+
+            // Review #2b: AttachDbFilename on SQLNCLI11 MUST still enforce Data Source SSRF even when allowUnrestrictedFilePaths=true!
+            var unrestrictedFileStrictNet = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: Array.Empty<string>(),
+                allowPrivateTargets: false,
+                allowUnrestrictedFilePaths: true);
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy(
+                    "OLEDB",
+                    $"Provider=SQLNCLI11;Data Source=169.254.169.254;AttachDbFilename={allowedFile}",
+                    unrestrictedFileStrictNet,
+                    FakeDns)) == "SSRF_BLOCKED",
+                "UI-509: RemoteHostPolicyGuard blocks SQLNCLI11 AttachDbFilename + metadata Data Source even when allowUnrestrictedFilePaths=true");
+
+            // Review #3: file:// UNC URIs enforce BlockedTargetHosts even when allowPrivateTargets=true & allowUnrestrictedFilePaths=true, and sftp:// enforces SSRF.
+            var blockedHostPolicy = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: Array.Empty<string>(),
+                allowPrivateTargets: true,
+                allowUnrestrictedFilePaths: true,
+                blockedTargetHosts: new[] { "blocked.example.test" });
+            var blockedHostHandler = new ConnectionTestHandler(runtimeLoader: null, executor: null, remotePolicy: blockedHostPolicy, dnsResolver: FakeDns);
+            using (var blockedCtx = new RequestContext(2, ConnectionTestHandler.MethodName, 5000))
+            {
+                var fileUncRes = (Dictionary<string, object?>)blockedHostHandler.HandleAsync(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["creationName"] = "ODATA",
+                        ["connectionString"] = "ServiceUrl=file://blocked.example.test/share/a.xlsx",
+                        ["timeoutSeconds"] = 2L
+                    },
+                    blockedCtx).GetAwaiter().GetResult();
+                check(fileUncRes["ok"] is false && (string?)fileUncRes["code"] == "SSRF_BLOCKED",
+                    $"UI-509: ConnectionTestHandler blocks file:// UNC URI matching BlockedTargetHosts (got {fileUncRes["code"]})");
+            }
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy(
+                    "ODATA",
+                    "ServiceUrl=file://blocked.example.test/share/a.xlsx",
+                    blockedHostPolicy,
+                    FakeDns)) == "SSRF_BLOCKED",
+                "UI-509: RemoteHostPolicyGuard blocks file:// UNC URI matching BlockedTargetHosts");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy(
+                    "FTP",
+                    "ServerURL=sftp://169.254.169.254/drop",
+                    policy,
+                    FakeDns)) == "SSRF_BLOCKED",
+                "UI-509: RemoteHostPolicyGuard enforces SSRF on sftp:// URLs");
         }
         finally
         {

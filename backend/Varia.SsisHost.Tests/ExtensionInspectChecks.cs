@@ -337,6 +337,9 @@ WHERE dt &gt;= '2026-01-01'</QueryText>
         check(ExtensionReflectionCore.IsEncryptedPackageXml(
                 "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"5\"><DTS:Property DTS:Name=\"P\" DTS:Salt=\"AAAA\" DTS:IV=\"BBBB\">CIPHER</DTS:Property></DTS:Executable>"),
             "UI-516: Inline Salt+IV inside ServerStorage (5) detected as encrypted");
+        check(ExtensionReflectionCore.IsEncryptedPackageXml(
+                "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\" DTS:Salt=\"AAAA\" DTS:IV=\"BBBB\">0</DTS:Property></DTS:Executable>"),
+            "UI-516: Inline Salt+IV on legacy ProtectionLevel property element detected as encrypted");
         check(ExtensionReflectionCore.IsEncryptedPackageXml("<DTS:Executable broken"),
             "UI-516: Malformed XML fails closed as encrypted");
 

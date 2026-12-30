@@ -394,10 +394,30 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
         if (policy.RemoteHostPolicyActive)
         {
-            var policyViolation = await ValidateHttpOrSmtpConnectionPolicyAsync(request, sw, policy, dnsResolver, token, "HTTP").ConfigureAwait(false);
+            var primaryResolution = await RemoteHostPolicyGuard.ResolveAndValidateTargetAsync(uri.DnsSafeHost, policy, dnsResolver, token).ConfigureAwait(false);
+            if (!primaryResolution.Allowed || primaryResolution.ResolvedAddress is null)
+            {
+                return new HostConnectionTestOutcome(
+                    false,
+                    "failed",
+                    sw.ElapsedMilliseconds,
+                    primaryResolution.ErrorMessage ?? "HTTP target blocked by remote host SSRF policy.",
+                    Code: primaryResolution.ErrorCode ?? "SSRF_BLOCKED");
+            }
+
+            var policyViolation = await ValidateHttpOrSmtpConnectionPolicyAsync(
+                request,
+                sw,
+                policy,
+                dnsResolver,
+                token,
+                "HTTP",
+                alreadyValidatedUrl: urlText,
+                alreadyValidatedHost: null).ConfigureAwait(false);
             if (policyViolation is not null)
                 return policyViolation;
-            return await TestHttpDirectValidatedIpAsync(uri, sw, policy, dnsResolver, token).ConfigureAwait(false);
+
+            return await TestHttpDirectValidatedIpAsync(uri, primaryResolution.ResolvedAddress, sw, token).ConfigureAwait(false);
         }
 
         var req = (HttpWebRequest)WebRequest.Create(uri);
@@ -437,15 +457,13 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
     }
 
     /// <summary>
-    /// TOCTOU-free HTTP/HTTPS HEAD probe under remote-host policy: resolves DNS once, validates
-    /// every returned IP against SSRF rules (unwrapping IPv4-mapped IPv6), and connects directly to
-    /// the validated IPAddress via TcpClient (+ SslStream SNI/hostname verification for HTTPS).
+    /// TOCTOU-free HTTP/HTTPS HEAD probe under remote-host policy: connects directly to the
+    /// single pre-validated IPAddress via TcpClient (+ SslStream SNI/hostname verification for HTTPS).
     /// </summary>
     private static async Task<HostConnectionTestOutcome> TestHttpDirectValidatedIpAsync(
         Uri uri,
+        IPAddress validatedIp,
         Stopwatch sw,
-        RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver,
         CancellationToken token)
     {
         var pathAndQuery = string.IsNullOrEmpty(uri.PathAndQuery) ? "/" : uri.PathAndQuery;
@@ -455,18 +473,6 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "HTTP URL contains forbidden control characters.", Code: "INVALID_CONNECTION");
         }
 
-        var resolution = await RemoteHostPolicyGuard.ResolveAndValidateTargetAsync(uri.DnsSafeHost, policy, dnsResolver, token).ConfigureAwait(false);
-        if (!resolution.Allowed || resolution.ResolvedAddress is null)
-        {
-            return new HostConnectionTestOutcome(
-                false,
-                "failed",
-                sw.ElapsedMilliseconds,
-                resolution.ErrorMessage ?? "HTTP target blocked by remote host SSRF policy.",
-                Code: resolution.ErrorCode ?? "SSRF_BLOCKED");
-        }
-
-        var validatedIp = resolution.ResolvedAddress;
         using var tcp = new TcpClient(validatedIp.AddressFamily);
         using var reg = token.Register(() => { try { tcp.Dispose(); } catch { } });
         await tcp.ConnectAsync(validatedIp, uri.Port).ConfigureAwait(false);
@@ -600,10 +606,6 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
         if (policy.RemoteHostPolicyActive)
         {
-            var policyViolation = await ValidateHttpOrSmtpConnectionPolicyAsync(request, sw, policy, dnsResolver, token, "SMTP").ConfigureAwait(false);
-            if (policyViolation is not null)
-                return policyViolation;
-
             var resolution = await RemoteHostPolicyGuard.ResolveAndValidateTargetAsync(host, policy, dnsResolver, token).ConfigureAwait(false);
             if (!resolution.Allowed || resolution.ResolvedAddress is null)
             {
@@ -614,6 +616,18 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
                     resolution.ErrorMessage ?? "SMTP target blocked by remote host SSRF policy.",
                     Code: resolution.ErrorCode ?? "SSRF_BLOCKED");
             }
+
+            var policyViolation = await ValidateHttpOrSmtpConnectionPolicyAsync(
+                request,
+                sw,
+                policy,
+                dnsResolver,
+                token,
+                "SMTP",
+                alreadyValidatedUrl: null,
+                alreadyValidatedHost: rawHost).ConfigureAwait(false);
+            if (policyViolation is not null)
+                return policyViolation;
 
             var validatedIp = resolution.ResolvedAddress;
             using var validatedClient = new TcpClient(validatedIp.AddressFamily);
@@ -676,16 +690,15 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         Func<string, Task<IPAddress[]>>? dnsResolver,
         CancellationToken token)
     {
-        var isFileBacked = RemoteHostPolicyGuard.IsFileBackedOleDbProvider(request.CreationName, request.ConnectionString);
+        var isFileOnlyProvider = RemoteHostPolicyGuard.IsFileOnlyOleDbProvider(request.CreationName, request.ConnectionString);
 
         // Always enforce embedded file-path keys (DBQ, File Name, FileName, AttachDbFilename, Initial File Name, FILEDSN, SAVEFILE)
         // and any URL keys (ServerURL, URL, ProxyURL, ServiceUrl, etc.) on every OLE DB / Excel connection string.
-        var fileKeys = isFileBacked
+        var fileKeys = isFileOnlyProvider
             ? RemoteHostPolicyGuard.FileBackedConnectionFilePathKeys
             : RemoteHostPolicyGuard.EmbeddedConnectionFilePathKeys;
         var fileViolation = ValidateConnectionFilePaths(
             request.ConnectionString,
-            request.WorkspaceRoot,
             fileKeys,
             sw,
             policy,
@@ -696,7 +709,6 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
         var (urlViolation, _) = await ValidateConnectionUrlValuesAsync(
             request.ConnectionString,
-            request.WorkspaceRoot,
             sw,
             policy,
             dnsResolver,
@@ -705,7 +717,7 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         if (urlViolation is not null)
             return urlViolation;
 
-        if (isFileBacked)
+        if (isFileOnlyProvider)
         {
             if (validatedFileCount == 0)
             {
@@ -720,7 +732,6 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             {
                 var secondaryViolation = await ValidateConnectionHostValuesAsync(
                     secondaryHosts,
-                    request.WorkspaceRoot,
                     sw,
                     policy,
                     dnsResolver,
@@ -743,7 +754,6 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
         return await ValidateConnectionHostValuesAsync(
             serverTargets,
-            request.WorkspaceRoot,
             sw,
             policy,
             dnsResolver,
@@ -882,15 +892,14 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         Func<string, Task<IPAddress[]>>? dnsResolver,
         CancellationToken token)
     {
-        var isFileBacked = RemoteHostPolicyGuard.IsFileBackedOleDbProvider(request.CreationName, request.ConnectionString);
+        var isFileOnlyProvider = RemoteHostPolicyGuard.IsFileOnlyOleDbProvider(request.CreationName, request.ConnectionString);
 
         // H1 + H2: Validate EVERY canonical file path attribute (pre-GetFileAttributesW UNC guard + AllowedRoots + post-canonical UNC guard).
-        var fileKeys = isFileBacked
+        var fileKeys = isFileOnlyProvider
             ? RemoteHostPolicyGuard.FileBackedConnectionFilePathKeys
             : RemoteHostPolicyGuard.EmbeddedConnectionFilePathKeys;
         var fileViolation = ValidateConnectionFilePaths(
             request.ConnectionString,
-            request.WorkspaceRoot,
             fileKeys,
             sw,
             policy,
@@ -902,7 +911,6 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         // H1: Validate EVERY canonical URL attribute across ServerURL / Url / ServiceUrl / ProxyURL / etc.
         var (urlViolation, validatedUrlCount) = await ValidateConnectionUrlValuesAsync(
             request.ConnectionString,
-            request.WorkspaceRoot,
             sw,
             policy,
             dnsResolver,
@@ -912,7 +920,7 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             return urlViolation;
 
         // H1 + P0-07: Validate EVERY canonical host synonym (including DataSource, Network Address, Failover Partner, ProxyServer/ProxyHost).
-        var hostKeys = isFileBacked
+        var hostKeys = isFileOnlyProvider
             ? RemoteHostPolicyGuard.FileBackedSecondaryHostKeys
             : RemoteHostPolicyGuard.ConnectionHostKeys;
         var hostVals = RemoteHostPolicyGuard.ExtractAllConnectionStringValues(request.ConnectionString, hostKeys);
@@ -929,7 +937,6 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         {
             var hostViolation = await ValidateConnectionHostValuesAsync(
                 hostVals,
-                request.WorkspaceRoot,
                 sw,
                 policy,
                 dnsResolver,
@@ -960,11 +967,12 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver,
         CancellationToken token,
-        string label)
+        string label,
+        string? alreadyValidatedUrl,
+        string? alreadyValidatedHost)
     {
         var fileViolation = ValidateConnectionFilePaths(
             request.ConnectionString,
-            request.WorkspaceRoot,
             RemoteHostPolicyGuard.EmbeddedConnectionFilePathKeys,
             sw,
             policy,
@@ -975,12 +983,12 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
         var (urlViolation, _) = await ValidateConnectionUrlValuesAsync(
             request.ConnectionString,
-            request.WorkspaceRoot,
             sw,
             policy,
             dnsResolver,
             token,
-            label).ConfigureAwait(false);
+            label,
+            alreadyValidatedUrl).ConfigureAwait(false);
         if (urlViolation is not null)
             return urlViolation;
 
@@ -991,12 +999,12 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         {
             var hostViolation = await ValidateConnectionHostValuesAsync(
                 hostVals,
-                request.WorkspaceRoot,
                 sw,
                 policy,
                 dnsResolver,
                 token,
-                label).ConfigureAwait(false);
+                label,
+                alreadyValidatedHost).ConfigureAwait(false);
             if (hostViolation is not null)
                 return hostViolation;
         }
@@ -1006,7 +1014,6 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
     private static HostConnectionTestOutcome? ValidateConnectionFilePaths(
         string connectionString,
-        string? workspaceRoot,
         string[] keys,
         Stopwatch sw,
         RemoteHostPolicyOptions policy,
@@ -1017,11 +1024,10 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         validatedCount = 0;
         for (var i = 0; i < fileVals.Count; i++)
         {
-            var rawVal = fileVals[i];
-            var candidate = !Path.IsPathRooted(rawVal) && !RemoteHostPolicyGuard.IsUncPath(rawVal) && !string.IsNullOrEmpty(workspaceRoot)
-                ? Path.Combine(workspaceRoot!, rawVal)
-                : rawVal;
-            if (!RemoteHostPolicyGuard.TryValidatePolicyFilePath(candidate, policy, out _, out var errCode, out var errMsg))
+            // Pass raw connection-string path directly without combining caller workspaceRoot:
+            // OleDbConnection and ManagedDTS receive the unmodified connection string and resolve
+            // relative paths against process CWD, so TryValidatePolicyFilePath must enforce absolute paths.
+            if (!RemoteHostPolicyGuard.TryValidatePolicyFilePath(fileVals[i], policy, out _, out var errCode, out var errMsg))
             {
                 return new HostConnectionTestOutcome(
                     false,
@@ -1037,22 +1043,30 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
     private static async Task<(HostConnectionTestOutcome? Violation, int ValidatedCount)> ValidateConnectionUrlValuesAsync(
         string connectionString,
-        string? workspaceRoot,
         Stopwatch sw,
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver,
         CancellationToken token,
-        string label)
+        string label,
+        string? skipFirstExactUrl = null)
     {
         var urlVals = RemoteHostPolicyGuard.ExtractAllConnectionStringValues(
             connectionString,
             RemoteHostPolicyGuard.ConnectionUrlKeys);
         var validatedCount = 0;
+        var skippedPrimary = false;
         for (var i = 0; i < urlVals.Count; i++)
         {
+            if (!skippedPrimary
+                && skipFirstExactUrl is not null
+                && string.Equals(urlVals[i].Trim(), skipFirstExactUrl.Trim(), StringComparison.Ordinal))
+            {
+                skippedPrimary = true;
+                validatedCount++;
+                continue;
+            }
             var violation = await ValidatePolicyUrlOrEndpointAsync(
                 urlVals[i],
-                workspaceRoot,
                 sw,
                 policy,
                 dnsResolver,
@@ -1067,7 +1081,6 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
     private static async Task<HostConnectionTestOutcome?> ValidatePolicyUrlOrEndpointAsync(
         string rawUrl,
-        string? workspaceRoot,
         Stopwatch sw,
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver,
@@ -1084,6 +1097,15 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         {
             if (Uri.TryCreate(trimmed, UriKind.Absolute, out var fileUri) && !string.IsNullOrWhiteSpace(fileUri.LocalPath))
             {
+                if ((fileUri.IsUnc || !string.IsNullOrWhiteSpace(fileUri.DnsSafeHost))
+                    && !string.IsNullOrWhiteSpace(fileUri.DnsSafeHost))
+                {
+                    var uncHostRes = await RemoteHostPolicyGuard.ResolveAndValidateTargetAsync(fileUri.DnsSafeHost, policy, dnsResolver, token).ConfigureAwait(false);
+                    if (!uncHostRes.Allowed)
+                    {
+                        return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, uncHostRes.ErrorMessage ?? $"{label} file:// UNC host blocked by SSRF policy.", Code: uncHostRes.ErrorCode ?? "SSRF_BLOCKED");
+                    }
+                }
                 if (!RemoteHostPolicyGuard.TryValidatePolicyFilePath(fileUri.LocalPath, policy, out _, out var errCode, out var errMsg))
                 {
                     return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, errMsg ?? $"{label} file:// URL is denied by remote host policy.", Code: errCode ?? "POLICY_PATH_DENIED");
@@ -1107,14 +1129,11 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             return null;
         }
 
-        if (RemoteHostPolicyGuard.HasForbiddenDevicePathOrAds(trimmed)
+        if (RemoteHostPolicyGuard.HasForbiddenDevicePathOrControlChars(trimmed)
             || RemoteHostPolicyGuard.IsUncPath(trimmed)
             || IsWindowsDrivePath(trimmed))
         {
-            var candidate = !Path.IsPathRooted(trimmed) && !RemoteHostPolicyGuard.IsUncPath(trimmed) && !string.IsNullOrEmpty(workspaceRoot)
-                ? Path.Combine(workspaceRoot!, trimmed)
-                : trimmed;
-            if (!RemoteHostPolicyGuard.TryValidatePolicyFilePath(candidate, policy, out _, out var errCode, out var errMsg))
+            if (!RemoteHostPolicyGuard.TryValidatePolicyFilePath(trimmed, policy, out _, out var errCode, out var errMsg))
             {
                 return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, errMsg ?? $"{label} path is denied by remote host policy.", Code: errCode ?? "POLICY_PATH_DENIED");
             }
@@ -1145,21 +1164,28 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
     private static async Task<HostConnectionTestOutcome?> ValidateConnectionHostValuesAsync(
         IReadOnlyList<string> hostVals,
-        string? workspaceRoot,
         Stopwatch sw,
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver,
         CancellationToken token,
-        string label)
+        string label,
+        string? skipFirstExactHost = null)
     {
+        var skippedPrimary = false;
         for (var i = 0; i < hostVals.Count; i++)
         {
             var rawHost = hostVals[i];
+            if (!skippedPrimary
+                && skipFirstExactHost is not null
+                && string.Equals(rawHost.Trim(), skipFirstExactHost.Trim(), StringComparison.Ordinal))
+            {
+                skippedPrimary = true;
+                continue;
+            }
             if (RemoteHostPolicyGuard.LooksLikeNetworkUri(rawHost))
             {
                 var uriViolation = await ValidatePolicyUrlOrEndpointAsync(
                     rawHost,
-                    workspaceRoot,
                     sw,
                     policy,
                     dnsResolver,
@@ -1170,12 +1196,9 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
                 continue;
             }
 
-            if (RemoteHostPolicyGuard.HasForbiddenDevicePathOrAds(rawHost) || IsWindowsDrivePath(rawHost))
+            if (RemoteHostPolicyGuard.HasForbiddenDevicePathOrControlChars(rawHost) || IsWindowsDrivePath(rawHost))
             {
-                var candidate = !Path.IsPathRooted(rawHost) && !RemoteHostPolicyGuard.IsUncPath(rawHost) && !string.IsNullOrEmpty(workspaceRoot)
-                    ? Path.Combine(workspaceRoot!, rawHost)
-                    : rawHost;
-                if (!RemoteHostPolicyGuard.TryValidatePolicyFilePath(candidate, policy, out _, out var errCode, out var errMsg))
+                if (!RemoteHostPolicyGuard.TryValidatePolicyFilePath(rawHost, policy, out _, out var errCode, out var errMsg))
                 {
                     return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, errMsg ?? $"{label} file path is denied by remote host policy.", Code: errCode ?? "POLICY_PATH_DENIED");
                 }

@@ -523,10 +523,11 @@ internal static class RemoteHostPolicyGuard
     public const long MaxSingleArchiveEntryBytes = 64L * 1024 * 1024;
     public const long MaxCumulativeArchiveBytes = 128L * 1024 * 1024;
 
-    public static bool IsFileBackedOleDbProvider(string creationName, string connectionString)
+    internal static bool IsFileOnlyOleDbProvider(string creationName, string connectionString)
     {
         var upperCn = (creationName ?? string.Empty).Trim().ToUpperInvariant();
-        if (upperCn == "EXCEL" || upperCn.StartsWith("EXCEL:", StringComparison.Ordinal))
+        if (upperCn == "EXCEL" || upperCn.StartsWith("EXCEL:", StringComparison.Ordinal)
+            || upperCn.IndexOf("SQLITE", StringComparison.Ordinal) >= 0)
             return true;
 
         var providers = ExtractAllConnectionStringValues(connectionString, "Provider");
@@ -542,6 +543,14 @@ internal static class RemoteHostPolicyGuard
             }
         }
 
+        return false;
+    }
+
+    public static bool IsFileBackedOleDbProvider(string creationName, string connectionString)
+    {
+        if (IsFileOnlyOleDbProvider(creationName, connectionString))
+            return true;
+
         if (ExtractAllConnectionStringValues(connectionString, "DBQ", "File Name", "FileName", "AttachDbFilename").Count > 0)
             return true;
 
@@ -551,7 +560,7 @@ internal static class RemoteHostPolicyGuard
     public static bool IsUncPath(string path)
     {
         if (string.IsNullOrEmpty(path) || path.Length < 2) return false;
-        if (HasForbiddenDevicePathOrAds(path)) return false;
+        if (HasForbiddenDevicePathOrControlChars(path)) return false;
         return path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal);
     }
 
@@ -2055,7 +2064,8 @@ internal static class RemoteHostPolicyGuard
         if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("ftps://", StringComparison.OrdinalIgnoreCase))
+            || trimmed.StartsWith("ftps://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase))
         {
             ValidateUriTargetSync(trimmed, label, policy, dnsResolver);
             return;
@@ -2064,6 +2074,11 @@ internal static class RemoteHostPolicyGuard
         {
             if (Uri.TryCreate(trimmed, UriKind.Absolute, out var fileUri) && !string.IsNullOrWhiteSpace(fileUri.LocalPath))
             {
+                if (fileUri.IsUnc || !string.IsNullOrWhiteSpace(fileUri.DnsSafeHost))
+                {
+                    if (!string.IsNullOrWhiteSpace(fileUri.DnsSafeHost))
+                        ValidateTargetHostSync(fileUri.DnsSafeHost, label, policy, dnsResolver);
+                }
                 ValidateRequiredPolicyFilePath(fileUri.LocalPath, label, policy);
                 return;
             }
@@ -2360,8 +2375,8 @@ internal static class RemoteHostPolicyGuard
             return;
         }
 
-        var isFileBacked = IsFileBackedOleDbProvider(upper, rawConnStr);
-        if (isFileBacked)
+        var isFileOnlyProvider = IsFileOnlyOleDbProvider(upper, rawConnStr);
+        if (isFileOnlyProvider)
         {
             // H1: Validate EVERY occurrence of canonical file-backed connection path keys!
             var filePaths = ExtractAllConnectionStringValues(rawConnStr, FileBackedConnectionFilePathKeys);
@@ -2378,8 +2393,8 @@ internal static class RemoteHostPolicyGuard
         var trimmed = rawConnStr.Trim();
         var isWmi = IsWmiConnectionCreationName(upper);
 
-        // 1. Validate any embedded file-path attributes in non-file connection strings (e.g. AttachDbFilename, DBQ, ODBC FILEDSN/SAVEFILE).
-        if (!isFileBacked)
+        // 1. Validate any embedded file-path attributes in non-file-only connection strings (e.g. AttachDbFilename, DBQ, ODBC FILEDSN/SAVEFILE).
+        if (!isFileOnlyProvider)
         {
             var extraFiles = ExtractAllConnectionStringValues(rawConnStr, EmbeddedConnectionFilePathKeys);
             for (var i = 0; i < extraFiles.Count; i++)
@@ -2401,7 +2416,7 @@ internal static class RemoteHostPolicyGuard
         }
 
         // 3. Validate host/server attributes across OLEDB, ADO.NET, ODBC, SMTP, FTP, MSOLAP, SMOServer, WMI, etc.
-        var hostKeys = isFileBacked ? FileBackedSecondaryHostKeys : ConnectionHostKeys;
+        var hostKeys = isFileOnlyProvider ? FileBackedSecondaryHostKeys : ConnectionHostKeys;
         var hostVals = ExtractAllConnectionStringValues(rawConnStr, hostKeys);
         for (var i = 0; i < hostVals.Count; i++)
         {
@@ -2411,7 +2426,7 @@ internal static class RemoteHostPolicyGuard
                 ValidateUrlOrFilePath(rawHost, $"{upper} connection endpoint", policy, dnsResolver);
                 continue;
             }
-            if (!isWmi && (HasForbiddenDevicePathOrAds(rawHost) || (rawHost.Length >= 2 && char.IsLetter(rawHost[0]) && rawHost[1] == ':')))
+            if (!isWmi && (HasForbiddenDevicePathOrControlChars(rawHost) || (rawHost.Length >= 2 && char.IsLetter(rawHost[0]) && rawHost[1] == ':')))
             {
                 ValidateRequiredPolicyFilePath(rawHost, $"{upper} connection file path", policy);
                 continue;
@@ -2787,22 +2802,31 @@ internal static class RemoteHostPolicyGuard
         }
     }
 
+    internal static bool HasForbiddenDevicePathOrControlChars(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            var ch = value[i];
+            if (ch == '\0' || char.IsControl(ch)) return true;
+        }
+        return value.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || value.StartsWith(@"\\.\", StringComparison.Ordinal)
+            || value.StartsWith(@"\??\", StringComparison.Ordinal)
+            || value.StartsWith("/??/", StringComparison.Ordinal)
+            || value.StartsWith("//?/", StringComparison.Ordinal)
+            || value.StartsWith("//./", StringComparison.Ordinal)
+            || value.StartsWith(@"\/", StringComparison.Ordinal)
+            || value.StartsWith(@"/\", StringComparison.Ordinal);
+    }
+
     public static bool HasForbiddenDevicePathOrAds(string path)
     {
+        if (HasForbiddenDevicePathOrControlChars(path)) return true;
         for (var i = 0; i < path.Length; i++)
         {
-            var ch = path[i];
-            if (ch == '\0' || char.IsControl(ch)) return true;
-            if (ch == ':' && !(i == 1 && char.IsLetter(path[0]))) return true;
+            if (path[i] == ':' && !(i == 1 && char.IsLetter(path[0]))) return true;
         }
-        return path.StartsWith(@"\\?\", StringComparison.Ordinal)
-            || path.StartsWith(@"\\.\", StringComparison.Ordinal)
-            || path.StartsWith(@"\??\", StringComparison.Ordinal)
-            || path.StartsWith("/??/", StringComparison.Ordinal)
-            || path.StartsWith("//?/", StringComparison.Ordinal)
-            || path.StartsWith("//./", StringComparison.Ordinal)
-            || path.StartsWith(@"\/", StringComparison.Ordinal)
-            || path.StartsWith(@"/\", StringComparison.Ordinal);
+        return false;
     }
 
     /// <summary>
