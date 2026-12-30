@@ -981,27 +981,25 @@ try {
   await salesCard.getByRole('button', { name: 'Variables', exact: true }).click()
   await expect(varsGrid).toBeVisible()
   await expect.poll(async () => (await ssisPane(page, 'editor').boundingBox()).width).toBeGreaterThan(800)
-  // With Overview in front the pane names its package; with the package in front it says what it is, for as long as that
-  // leaves Save in view. The rest of the bar stays where it is.
+  // The pane always names its package and keeps the count. Only an outer tab takes over the heading.
   const varsPane = page.getByRole('region', { name: /^Package Variables — / })
-  const varsBarAt = async (width, { title, name }) => {
+  const variablesHeading = bar => bar.getByText(/^(?:Package )?Variables$/)
+  const varsBarAt = async (width, tabbed = false) => {
     await varsPane.evaluate((node, limit) => { node.style.width = limit + 'px' }, width)
-    await expect(varsBar.getByText('Package Variables', { exact: true }), `pane title at ${width} px`).toBeVisible({ visible: title })
-    await expect(varsBar.getByText('LoadSales.dtsx', { exact: true }), `package name at ${width} px`).toBeVisible({ visible: name })
+    await expect(variablesHeading(varsBar), `pane title at ${width} px`).toBeVisible({ visible: !tabbed })
+    await expect(varsBar.getByText('2', { exact: true }), `variable count at ${width} px`).toBeVisible()
+    const name = varsBar.getByText('LoadSales.dtsx', { exact: true })
+    await expect(name, `package name at ${width} px`).toBeVisible()
+    await expect(name).toHaveAttribute('title', 'LoadSales.dtsx')
     await expect.poll(async () => (await toolbarReach(varsBar)).overflow, { message: `Variables toolbar at ${width} px` }).toBe(0)
+    // Wider probes can extend past the dock itself. At side-dock widths nothing should cover a button.
+    if (width <= 415) expect((await toolbarReach(varsBar)).covered, `out of reach at ${width} px`).toEqual([])
+    if (width === 332) expect(await name.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
+    if (width === 360 && !tabbed) await expect(name).toHaveCSS('text-overflow', 'ellipsis')
     return toolbarEdges(varsBar)
   }
-  // The narrowest pane with the title, the name and the label of the scope list, where the bar is fullest.
-  await varsBarAt(960, { title: true, name: true })
-  const overviewVarsBar = [], varsBarWidths = [930, 830, 800, 700, 660, 640]
-  for (const width of varsBarWidths) overviewVarsBar.push(await varsBarAt(width, { title: false, name: true }))
-  // Down to the width of a pane docked at the side, a short name stands there whole.
-  for (const width of [540, 482, 332]) {
-    await varsBarAt(width, { title: false, name: true })
-    // The dock itself may be narrower than the other widths and cut the pane off.
-    if (width === 332) expect((await toolbarReach(varsBar)).covered, `out of reach in the Variables toolbar at ${width} px`).toEqual([])
-    if (width !== 482) expect(await varsBar.getByText('LoadSales.dtsx', { exact: true }).evaluate(node => node.scrollWidth - node.clientWidth), `cut from the package name at ${width} px`).toBe(0)
-  }
+  const overviewVarsBar = [], varsBarWidths = [960, 930, 830, 800, 700, 660, 630, 540, 520, 480, 415, 360, 332, 260, 200]
+  for (const width of varsBarWidths) overviewVarsBar.push(await varsBarAt(width))
   await varsPane.evaluate(node => { node.style.width = '830px' })
   // The width it has in a default window: the grid's last column, Delete, needs no scrolling.
   await expect.poll(() => varsGrid.evaluate(node => node.parentElement.scrollWidth - node.parentElement.clientWidth)).toBe(0)
@@ -1127,14 +1125,13 @@ try {
   }, { timeout: 20_000 }).toBe(true)
 
   // Beside Find in Solution the pane's tab says what it is, so the bar names the package only.
-  await expect(ssisPaneTab(page, 'variables')).toBeVisible()
-  for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: false, name: true }), `Variables toolbar under its tab at ${width} px`).toEqual(overviewVarsBar[index])
+  await expect(ssisPaneTab(page, 'variables').getByText('Variables', { exact: true })).toBeVisible()
+  for (const width of [960, 830, 630, 480, 332, 200]) await varsBarAt(width, true)
   // Alone again it has no tab, and says so itself.
   await ssisPaneTab(page, 'search').click()
   await ssisClosePaneButton(page, 'search').click()
   await expect(ssisPaneTab(page, 'variables')).toBeHidden()
-  for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width, { title: true, name: false }), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
-  for (const width of [540, 332]) await varsBarAt(width, { title: false, name: false })
+  for (const [index, width] of varsBarWidths.entries()) expect(await varsBarAt(width), `Variables toolbar at ${width} px`).toEqual(overviewVarsBar[index])
   await nativeLayout('ssisWindow.search')
   await ssisPaneTab(page, 'variables').click()
   await varsPane.evaluate(node => { node.style.removeProperty('width') })
@@ -1888,6 +1885,10 @@ try {
   await expect(popoutTabs(tools).getByRole('tab')).toHaveCount(2)
   await expect(popoutTab(tools, 'variables')).toHaveAttribute('aria-selected', 'true')
   await expect(ssisPane(tools, 'variables')).toBeVisible()
+  await expect(popoutTab(tools, 'variables').getByText('Variables', { exact: true })).toBeVisible()
+  const popoutVarsBar = tools.getByRole('toolbar', { name: 'Package Variables toolbar' })
+  await expect(popoutVarsBar).toBeVisible()
+  await expect(variablesHeading(popoutVarsBar)).toBeHidden()
   await popoutTab(tools, 'search').click()
   await expect(popoutTab(tools, 'search')).toHaveAttribute('aria-selected', 'true')
   await expect(ssisPane(tools, 'search')).toBeVisible()

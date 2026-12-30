@@ -1,5 +1,6 @@
 import { useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
 import type { SsisRecentView } from '../../../shared/ssis-studio/contracts'
+import { ssisPaneTitles } from '../../../shared/ssis-studio/layouts'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
@@ -9,7 +10,6 @@ import SolutionExplorer from './SolutionExplorer'
 import { SsisShellActionsContext } from './SsisDocumentPanels'
 import SsisSearchDock from './SsisSearchDock'
 import PaneKeyboard from './properties/PaneKeyboard'
-import { usePanePackagePlace } from './properties/pane-package'
 import VariablesDock from './VariablesDock'
 
 export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRecentView[] }) {
@@ -81,7 +81,6 @@ export function SsisVariablesPane({
     return doc?.kind === 'package' && doc.packageId && doc.packageId !== target?.packageId ? doc.name : undefined
   })
   const visible = useServiceSelector(ssisPanes, panes => panes.variables)
-  const packageInFront = usePanePackagePlace('variables', target?.packageId) === 'front'
   const loadVariables = useCallback((projId: string | undefined, pkgId: string) => ssisStudio.getPackageVariables(projId, pkgId), [ssisStudio])
   const saveVariables = useCallback((input: Parameters<typeof ssisStudio.savePackageVariables>[0]) => ssisStudio.savePackageVariables(input), [ssisStudio])
   const evaluateExpression = useCallback((input: Parameters<typeof ssisStudio.evaluateExpression>[0]) => ssisStudio.evaluateExpression(input), [ssisStudio])
@@ -93,7 +92,7 @@ export function SsisVariablesPane({
       <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
         <div className="ssis-dock-title-group">
           <Icon name="ssis-expression" />
-          <strong className="ssis-dock-title">Package Variables</strong>
+          <strong className="ssis-dock-title">{ssisPaneTitles.variables}</strong>
         </div>
         <div className="ssis-toolbar-grow" />
         <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" onClick={onRequestClose}>
@@ -110,7 +109,6 @@ export function SsisVariablesPane({
     packageId={target.packageId}
     packageName={target.packageName}
     activePackageName={activePackageName}
-    packageInFront={packageInFront}
     visible={visible}
     sessionStore={ssisDocuments.variables}
     loadVariables={loadVariables}

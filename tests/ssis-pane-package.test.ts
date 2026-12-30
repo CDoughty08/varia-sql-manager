@@ -35,14 +35,13 @@ it('says where the package a pane describes is', () => {
   expect(place([])).toBe('behind')
 })
 
-it('names that package in Properties, Column Lineage and Variables, and gives way in two of them only while it is in front', () => {
+it('names the package in Column Lineage and Variables, and in Properties unless the package is in front', () => {
   const store = <T,>(value: T) => ({ subscribe: () => () => {}, getSnapshot: () => value })
   const properties = new SsisPropertiesStore()
   properties.select({ kind: 'package', projectId: 'p', packageId: 'sales', packageName: 'LoadSales' } as never)
   const workspace = { ...emptySsisWorkspace, solutionId: 's', name: 'Contoso', kind: 'sln', projects: [{ id: 'p', name: 'Etl', packages: [{ id: 'sales', name: 'LoadSales.dtsx' }], connectionManagers: [], scripts: [] }] }
   const binding = { ownerKey: 'k', packageId: 'sales', components: [], tracesByLineageId: {}, diagnostics: [], activeLineageId: null, selectedComponentId: null, onSelectLineage: vi.fn(), onFocusComponent: vi.fn() }
   const variables = new VariablesSessionStore({ loadVariables: () => new Promise(() => {}), saveVariables: vi.fn(), registerDirtyDocument: () => ({ dispose: () => {} }), markDocumentClean: () => {} })
-  variables.followActivePackage({ projectId: 'p', packageId: 'sales', packageName: 'LoadSales.dtsx' })
   const render = (groups: unknown[]) => {
     const host = document.createElement('div')
     const root = createRoot(host)
@@ -54,17 +53,27 @@ it('names that package in Properties, Column Lineage and Variables, and gives wa
     }
     act(() => { root.render(createElement(WorkbenchProvider, { workbench: workbench as never, children: [createElement(SsisColumnLineagePane, { key: 'l' }), createElement(SsisPropertiesPane, { key: 'p', onRequestClose: vi.fn() }), createElement(SsisVariablesPane, { key: 'v', mounted: true, onRequestClose: vi.fn() })] })) })
     const text = ['.ssis-lineage-package', '.ssis-properties-pane .pane-header'].map(selector => host.querySelector(selector)?.textContent)
-    // A narrow Variables bar leaves the name out while it is marked as in front.
-    const inFront = host.querySelector('.ssis-dock-pkg-name')!.classList.contains('is-front')
-    act(() => { host.querySelector('.ssis-variables-dock')!.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
-    expect(workbench.ssisStudio.setActivePanel).toHaveBeenLastCalledWith('ssis-variables-dock')
+    const pane = host.querySelector('.ssis-variables-dock')!
+    expect(pane.querySelector('.ssis-dock-title')?.textContent).toBe('Variables')
+    const name = pane.querySelector('.ssis-dock-pkg-name')
+    if (variables.boundTarget) {
+      expect(name?.getAttribute('title')).toBe(variables.boundTarget.packageName)
+      expect(pane.getAttribute('aria-label')).toBe(`Package Variables — ${variables.boundTarget.packageName}`)
+      act(() => { pane.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
+      expect(workbench.ssisStudio.setActivePanel).toHaveBeenLastCalledWith('ssis-variables-dock')
+    } else {
+      expect(pane.getAttribute('aria-label')).toBe('Package Variables')
+    }
     act(() => { root.unmount() })
-    return [...text, inFront]
+    return [...text, name?.textContent]
   }
-  expect(render([main('pkg:sales', ['pkg:sales'])])).toEqual(['LoadSales.dtsx', 'Properties', true])
+  expect(render([main('overview')])).toEqual(['LoadSales.dtsx', 'PropertiesLoadSales.dtsx', undefined])
+  const packageName = 'DailySalesForAllStoresInTheRegion.dtsx'
+  variables.followActivePackage({ projectId: 'p', packageId: 'sales', packageName })
+  expect(render([main('pkg:sales', ['pkg:sales'])])).toEqual(['LoadSales.dtsx', 'Properties', packageName])
   // A tab that is no package, such as Overview or Project.params.
-  expect(render([main('overview', ['overview', 'pkg:sales'])])).toEqual(['LoadSales.dtsx', 'PropertiesLoadSales.dtsx', false])
-  expect(render([main('pkg:demo'), { id: 'g2', documents: ['pkg:sales'], active: 'pkg:sales', windowId: 'w1' }])).toEqual(['LoadSales.dtsx, in another window', 'PropertiesLoadSales.dtsx, in another window', false])
+  expect(render([main('overview', ['overview', 'pkg:sales'])])).toEqual(['LoadSales.dtsx', 'PropertiesLoadSales.dtsx', packageName])
+  expect(render([main('pkg:demo'), { id: 'g2', documents: ['pkg:sales'], active: 'pkg:sales', windowId: 'w1' }])).toEqual(['LoadSales.dtsx, in another window', 'PropertiesLoadSales.dtsx, in another window', packageName])
 })
 
 it('saves what is edited in Properties and Variables while the focus is there', () => {
